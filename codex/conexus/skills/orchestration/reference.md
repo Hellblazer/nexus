@@ -223,7 +223,7 @@ Not for file:line answers (Serena or Grep), anything already in a local RDR, bea
 | Plan exists, start implementing | `/conexus:plan-validation` first |
 | Symbol callers via grep | `/conexus:serena-code-nav` |
 | Implement review feedback blindly | `/conexus:receiving-review` first |
-| Manual worktree setup | `isolation: "worktree"` on the Agent tool, or `/conexus:git-worktrees` |
+| Manual worktree setup | a git worktree you create first (`git worktree add`), named in the brief as the child's working directory, or `/conexus:git-worktrees` |
 
 ## Red Flags
 

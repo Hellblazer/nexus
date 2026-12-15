@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -51,7 +57,7 @@ effort: low|medium|high
 
 ### Skill Types
 
-**Agent-delegating skills** (majority): Invoke a specific agent via Agent tool relay. Expected sections:
+**Agent-delegating skills** (majority): Invoke a specific agent via `spawn_agent` relay. Expected sections:
 - **Agent Invocation** heading (or **Relay Template** heading) — cross-reference to RELAY_TEMPLATE.md
 - `## Success Criteria`
 - `## Agent-Specific PRODUCE` — T1/T2/T3 outputs
@@ -78,7 +84,7 @@ Agent-delegating skills reference the canonical relay template:
 ```markdown
 ## Agent Invocation
 
-Use the Agent tool with standardized relay format.
+Use `spawn_agent` with standardized relay format.
 See [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md) for required fields and examples.
 ```
 

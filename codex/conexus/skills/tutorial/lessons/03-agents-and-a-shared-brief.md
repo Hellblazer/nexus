@@ -2,7 +2,7 @@
 
 ## Do
 
-An agent starts with none of your conversation. Here you give one a brief by writing it to T1, where the agent can read it, and the agent writes one finding back. The agent is one `general-purpose` subagent, started with the Agent tool. It runs on your plan and costs money, so the skill asks for its own yes first, in every storage mode. If you decline, stop here: a declined lesson writes nothing, and it is offered again on resume.
+An agent starts with none of your conversation. Here you give one a brief by writing it to T1, where the agent can read it, and the agent writes one finding back. The agent is one `general-purpose` subagent, started with `spawn_agent`. It runs on your plan and costs money, so the skill asks for its own yes first, in every storage mode. If you decline, stop here: a declined lesson writes nothing, and it is offered again on resume.
 
 After the yes:
 
@@ -17,7 +17,7 @@ After the yes:
    no T2, no T3, no files. Return the id that put gave you.
    ```
 
-3. Start the agent with the Agent tool, subagent type `general-purpose`, and this prompt:
+3. Start the agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a `message` that carries the full brief, then `wait_agent` for the result; the prompt is:
 
    ```text
    ## Relay: general-purpose

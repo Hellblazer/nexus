@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -31,7 +37,7 @@ Delegates to the **strategic-planner** agent.
 
 Default: **opus** (`${PLUGIN_ROOT}/skills/strategic-planner/SKILL.md` pins `model: opus` in its
 frontmatter, and an agent's own declaration beats the session default, so
-omitting `model` on the Agent tool gets opus). Pass `model: sonnet`
+omitting `model` on `spawn_agent` gets opus). Pass `model: sonnet`
 explicitly for the cheap end of the table below:
 
 | Task Shape | Model | When |
@@ -58,7 +64,7 @@ Before dispatching the strategic-planner agent, seed T1 scratch with link target
 
 ## Agent Invocation
 
-Use the Agent tool to invoke **strategic-planner**:
+Invoke **strategic-planner**: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a `task_name` of `strategic-planner` and a `message` that begins `$conexus:strategic-planner` (so the child reads that role skill), carries the full brief and states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`); do not call the Context7 tools (`mcp__context7__*`)), then `wait_agent` for the result:
 
 ```markdown
 ## Relay: strategic-planner

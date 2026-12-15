@@ -148,7 +148,7 @@ Skills should reference this template rather than inline it. `<plugin-root>` in 
 ```markdown
 ## Agent Invocation
 
-Use the Agent tool with standardized relay format.
+Use `spawn_agent` with standardized relay format.
 See [RELAY_TEMPLATE.md](<plugin-root>/resources/agent-shared/RELAY_TEMPLATE.md) for required fields.
 ```
 

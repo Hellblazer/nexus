@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -182,7 +188,7 @@ ship-blocking. Report it as a Critical and name the fix line that introduced it.
 
 **Git in the brief.** The guard judges a subagent's git from the primary checkout, so the brief gives the worktree root (made before dispatch), the one git shape and who pushes: [reference.md](./reference.md) § Git in an implementer brief.
 
-**Worktree base commit.** An `isolation: "worktree"` dispatch may not start at the primary's `HEAD`, so a dispatch whose work depends on a particular commit names that commit in the brief and has the agent check it first (`git merge-base --is-ancestor <commit> HEAD`), or the orchestrator creates the worktree at that commit (`git worktree add <path> <commit>`) and points the agent at it.
+**Worktree base commit.** A dispatch into a worktree may not start at the primary's `HEAD`, so a dispatch whose work depends on a particular commit names that commit in the brief and has the agent check it first (`git merge-base --is-ancestor <commit> HEAD`), or the orchestrator creates the worktree at that commit (`git worktree add <path> <commit>`) and points the agent at it.
 
 **Shared-host clauses.** Every developer, test or debugger brief that touches a test host or the laptop carries these four, verbatim or tightened, because the agent cannot infer them and a stop message arrives after the script has started:
 

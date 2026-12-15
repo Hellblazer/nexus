@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -49,7 +55,7 @@ The skill body should:
 1. **Seed T1 link context** to the audit prompt record's tumbler so audit findings auto-link (look it up with a catalog search: tumblers are per install; skip the seed when the catalog has none)
 2. **Run the main-session transcript pre-step** — NOT delegatable (see skill body §Main-Session PRE-STEP). Honor the `--no-transcripts` flag if passed.
 3. **Load the canonical prompt** from the shipped `${PLUGIN_ROOT}/resources/rdr_process/AUDIT-PROMPT.md` (T2 `nexus_rdr/067-canonical-prompt-v1` overrides it when present) and substitute `{project}` + `{transcript_excerpts}`
-4. **Dispatch `deep-research-synthesizer`** via Agent tool with `model: "sonnet"` and the substituted prompt as the task body
+4. **Dispatch `deep-research-synthesizer`** via `spawn_agent` with `model: "sonnet"` and the substituted prompt as the task body
 5. **Parse the subagent output** for verdict, incident count, confidence, drift distribution
 6. **The skill body owns `memory_put`** — persist the full output to T2 `rdr_process/audit-<project>-<YYYY-MM-DD>` permanently (omit `ttl`). Do NOT rely on the subagent to self-persist (Phase 1b finding: 0/3 runs self-persisted).
 7. **Surface a compact summary** to the user: verdict, rate, confidence, drift distribution, T2 record id for the full record

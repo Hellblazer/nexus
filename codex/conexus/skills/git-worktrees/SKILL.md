@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -144,7 +150,7 @@ project-specific rule drifts from the first until the stale one wins.
 
 ## Agent Isolation
 
-The Agent tool supports `isolation: "worktree"` natively — it creates a temporary git worktree automatically and cleans up if no changes are made. Prefer this for parallel agent work over manual worktree management.
+`spawn_agent` has no isolation option: create the git worktree yourself before dispatch and name it in the brief as the child's working directory.
 
 ## Quick Reference
 
@@ -156,7 +162,7 @@ The Agent tool supports `isolation: "worktree"` natively — it creates a tempor
 | Neither exists | Check CLAUDE.md → ask user |
 | Not ignored | Add to .gitignore + commit |
 | Tests fail baseline | Report + ask |
-| Parallel agents | Use `isolation: "worktree"` on Agent tool |
+| Parallel agents | Create the worktree before dispatch and name it in the brief |
 | Another session shares this checkout | Each session takes its own worktree; the shared one goes reference-only |
 | Relocating a session mid-flight | Verify in the new worktree BEFORE reverting the source |
 | Verifying a change | Run it from the worktree holding the edits, not from the reference checkout |

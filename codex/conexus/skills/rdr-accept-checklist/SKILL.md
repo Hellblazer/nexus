@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -40,8 +46,8 @@ Accepts an RDR after it passes the gate. This is the author/reviewer decision po
 > state which step broke, and provide the retry command. "Let me finish this directly"
 > is the exact behavior this prohibition exists to prevent.
 >
-> If the Agent tool is not available (e.g., you are a subagent), report:
-> "Cannot dispatch planning chain — Agent tool unavailable. Run /conexus:rdr-accept from the main conversation."
+> If `spawn_agent` is not available (e.g., you are a subagent), report:
+> "Cannot dispatch planning chain — `spawn_agent` unavailable. Run /conexus:rdr-accept from the main conversation."
 
 ## When This Skill Activates
 
@@ -86,7 +92,7 @@ In any brief or relay, put the absolute path itself where `<RDR dir>` stands, ne
    - **If no:** Continue — no beads created
    - **If yes — execute the full chain (3 sequential dispatches + catalog enrichment, orchestrated by this skill):**
      1. Write T1 scratch entry tagged `rdr-planning-context`: mcp__nexus__scratch(action="put", content="RDR {id}: planning context for {title}. RDR file: {rdr_file}", tags="rdr-planning-context,rdr-{id}"
-     2. **Dispatch strategic-planner** (Agent tool) — create phased plan with beads. **Wait for completion.** The dispatch brief includes the prose register (`<RDR dir>/REGISTER.md`, fallback `${PLUGIN_ROOT}/resources/rdr/REGISTER.md`): the plan is read by the people who execute it; each step says one thing; no step needs interpreting.
+     2. **Dispatch strategic-planner** (`spawn_agent`) — create phased plan with beads. **Wait for completion.** The dispatch brief includes the prose register (`<RDR dir>/REGISTER.md`, fallback `${PLUGIN_ROOT}/resources/rdr/REGISTER.md`): the plan is read by the people who execute it; each step says one thing; no step needs interpreting.
      3. **Call `mcp__nexus__nx_plan_audit`** — audit the plan against codebase. T1 scratch has rdr-planning-context tag.
      4. **Call `mcp__nexus__nx_enrich_beads`** once for each implementation bead (not the epic, phase containers, review beads or decision beads), with the bead's title and description as `bead_description` and its audit findings as `context`. The tool returns text and writes nothing. If the text is empty, report that bead as not enriched and go on. Otherwise write the text unchanged with the Write tool to a file and run `bd update <id> --append-notes "$(cat <file>)"`. Never use `--description` or `--body-file`: both replace the description. Then set `epic_bead:` in the RDR's T2 record (`{repo}_rdr`, title `{id}`) to the epic's id.
      5. **Catalog links** (if catalog initialized): Search for related RDRs and create `relates` links:
@@ -99,7 +105,7 @@ In any brief or relay, put the absolute path itself where `<RDR dir>` stands, ne
 ## Agent Invocation
 
 Steps 1-6 execute directly — no agent delegation. Step 7 (planning handoff) uses one agent dispatch and two MCP tool calls **sequentially**:
-1. `strategic-planner` (Agent tool) — creates plan and beads
+1. `strategic-planner` (`spawn_agent`) — creates plan and beads
 2. `mcp__nexus__nx_plan_audit` — validates plan against codebase (no agent spawn)
 3. `mcp__nexus__nx_enrich_beads` — enriches beads with execution context (no agent spawn)
 
@@ -131,4 +137,4 @@ Outputs produced directly by this skill (Steps 1-6):
 - **Filesystem**: Updated RDR markdown (frontmatter `status: accepted`, `accepted_date`), regenerated `{rdr_dir}/README.md`
 - **T1 scratch**: mcp__nexus__scratch(action="put", content="RDR NNN: accepted YYYY-MM-DD" for ephemeral tracking during multi-step acceptance flow
 - **T1 scratch**: rdr-planning-context tag entry via scratch tool (for nx_plan_audit context)
-- **Agent dispatch + MCP calls**: strategic-planner (Agent tool) → `mcp__nexus__nx_plan_audit` → `mcp__nexus__nx_enrich_beads` (optional, user-confirmed, orchestrated by this skill)
+- **Agent dispatch + MCP calls**: strategic-planner (`spawn_agent`) → `mcp__nexus__nx_plan_audit` → `mcp__nexus__nx_enrich_beads` (optional, user-confirmed, orchestrated by this skill)

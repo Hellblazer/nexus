@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -129,7 +135,7 @@ The listing reads `.nexus/tutorial/*.md` in the directory the session runs in, u
 
 ## Agent Invocation
 
-Lessons 3 and 7 start subagents with the Agent tool, after the learner's yes to the cost. Use the relay format: see [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md). The lesson briefs carry the fields Task, Input Artifacts, Deliverable and Quality Criteria, with no Bead line, because the learner has no bead tracker. The lesson supplies each brief. Under `rdr` the subagent runs are the RDR skills' own (the gate critic and the fix-check dispatches), each behind its own yes, and not a lesson's brief; `rdr/TRACK.md` names them.
+Lessons 3 and 7 start subagents with `spawn_agent`, after the learner's yes to the cost. Use the relay format: see [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md). The lesson briefs carry the fields Task, Input Artifacts, Deliverable and Quality Criteria, with no Bead line, because the learner has no bead tracker. The lesson supplies each brief. Under `rdr` the subagent runs are the RDR skills' own (the gate critic and the fix-check dispatches), each behind its own yes, and not a lesson's brief; `rdr/TRACK.md` names them.
 
 ## Agent-Specific PRODUCE
 

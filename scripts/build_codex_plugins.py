@@ -28,7 +28,8 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
-def _adapt(text: str) -> str:
+def _adapt(text: str, roles: dict[str, tuple[str, str]] | None = None) -> str:
+    """Rewrite names and paths; with roles, also translate Claude-only constructs (see RULES)."""
     text = re.sub(r"mcp__plugin_(?:conexus|sn)_([a-zA-Z0-9-]+)",
                   lambda m: "mcp__" + m[1].replace("-", "_"), text)
     text = re.sub(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/agents/([\w-]+)\.md",
@@ -36,10 +37,230 @@ def _adapt(text: str) -> str:
     text = re.sub(r"\$\{?CLAUDE_PLUGIN_ROOT\}?", "${PLUGIN_ROOT}", text)
     text = re.sub(r"^!(`nx [^`]+`)$", r"Run \1 to gather context.", text, flags=re.M)
     text = text.replace("$ARGUMENTS", "the user's arguments")
-    return "\n".join(line.rstrip() for line in text.rstrip().splitlines()) + "\n"
+    text = "\n".join(line.rstrip() for line in text.rstrip().splitlines()) + "\n"
+    return translate(text, roles) if roles is not None else text
 
 
-def _skill(path: Path, name: str, role: bool) -> str:
+# --- Claude-to-Codex translation table -------------------------------------
+# One ordered list of (name, pattern, replacement). A replacement is a string
+# (regex syntax, may use \1 and friends) or a function of (match, roles). The
+# table is applied to Markdown and YAML text only; Python sources are copied.
+# tests/test_codex_residue.py holds the matching denylist: a Claude-only
+# construct that no rule here removes, and that its allowlist does not excuse
+# with a reason, fails the build's test.
+TIER_EFFORT: dict[str, str] = {"opus": "high", "sonnet": "medium", "haiku": "low"}
+# Claude role frontmatter grants a role its tools. Codex children inherit the
+# parent's tools, so the dispatch message states the restriction as text.
+_DENIED = {"mcp__plugin_sn_serena": "the Serena tools (`mcp__serena__*`)",
+           "mcp__plugin_sn_context7": "the Context7 tools (`mcp__context7__*`)"}
+
+
+def _roles(root: Path) -> dict[str, tuple[str, str]]:
+    """role name -> (plugin that ships it, tool restrictions in words)."""
+    roles: dict[str, tuple[str, str]] = {}
+    for plugin, directory in (("conexus", "conexus/agents"), ("conexus-prose-edit", "prose-edit/agents")):
+        for path in sorted((root / directory).glob("*.md")):
+            front = path.read_text(encoding="utf-8").split("---\n", 2)[1]
+            denied = re.search(r"^disallowedTools: \[(.*)\]$", front, re.M)
+            allowed = re.search(r"^tools: \[(.*)\]$", front, re.M)
+            rules = []
+            if allowed:
+                rules.append("use only the read, search and file-listing tools and change nothing")
+            if denied:
+                rules.extend("do not call " + _DENIED[t.strip()] for t in denied[1].split(",") if t.strip() in _DENIED)
+            roles[path.stem] = (plugin, "; ".join(rules) or "no tool restrictions")
+    return roles
+
+
+def _spawn(role: str | None, roles: dict[str, tuple[str, str]]) -> str:
+    """The Codex form of dispatching a role: independent child, role skill, brief, restrictions, wait."""
+    base = 'call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence)'
+    if role not in roles:
+        return base + ", a `message` that carries the full brief, then `wait_agent` for the result"
+    plugin, restrict = roles[role]
+    return (base + f", a `task_name` of `{role}` and a `message` that begins `${plugin}:{role}` (so the child reads that "
+            f"role skill), carries the full brief and states the role's tool restrictions as text (the child has all "
+            f"your tools; {restrict}), then `wait_agent` for the result")
+
+
+def _by_role(template: str):
+    return lambda m, roles: template.format(spawn=_spawn(m["r"], roles), **m.groupdict())
+
+
+def _section(title: str, body: str, until: str) -> tuple[str, str, str]:
+    return (f"section {title}", rf"^{title}\n.*?(?=^{until})", body)
+
+
+RULES: list[tuple[str, str, object]] = [
+    # -- sub-agent dispatch: Claude's Agent tool -> Codex spawn_agent + wait_agent
+    ("dispatch-role-parenthetical",
+     r"Dispatch the \*\*(?P<r>[\w-]+)\*\* agent \(Agent tool, `subagent_type: conexus:(?P=r)`\) with the following relay\.",
+     _by_role("Dispatch the **{r}** agent: {spawn}. The `message` carries the following relay.")),
+    ("dispatch-line-editor",
+     r"Dispatch the `(?P<r>[\w-]+)` agent with the Agent tool \(`subagent_type` `conexus-prose-edit:(?P=r)`, "
+     r"`run_in_background` false\)\. The prompt is the text",
+     _by_role("Dispatch the `{r}` agent: {spawn}. The `message` is that role line, then the text")),
+    ("dispatch-invoke-bold",
+     r"Use the Agent tool to invoke \*\*(?P<r>[\w-]+)\*\*:", _by_role("Invoke **{r}**: {spawn}:")),
+    ("dispatch-via-backtick",
+     r"Dispatch the `(?P<r>[\w-]+)` agent via Agent tool with this relay:",
+     _by_role("Dispatch the `{r}` agent: {spawn}. The relay is:")),
+    ("dispatch-general-purpose",
+     r"Use the Agent tool with `subagent_type=\"general-purpose\"`\.",
+     lambda m, roles: "Dispatch it: " + _spawn(None, roles) + "."),
+    ("dispatch-general-purpose-tutorial",
+     r"Start the agent with the Agent tool, subagent type `general-purpose`, and this prompt:",
+     lambda m, roles: "Start the agent: " + _spawn(None, roles) + "; the prompt is:"),
+    ("dispatch-general-purpose-agents",
+     r"`general-purpose` (agents|subagent) with the Agent tool", r"\1 with `spawn_agent` (no role skill)"),
+    ("agent-isolation-worktree",
+     r"`isolation: \"worktree\"` on the Agent tool",
+     "a git worktree you create first (`git worktree add`), named in the brief as the child's working directory"),
+    ("agent-isolation-supports",
+     r"The Agent tool supports `isolation: \"worktree\"` natively — it creates a temporary git worktree automatically "
+     r"and cleans up if no changes are made\. Prefer this for parallel agent work over manual worktree management\.",
+     "`spawn_agent` has no isolation option: create the git worktree yourself before dispatch and name it in the brief "
+     "as the child's working directory."),
+    ("agent-isolation-prose",
+     r"An `isolation: \"worktree\"` dispatch", "A dispatch into a worktree"),
+    ("agent-isolation-use",
+     r"Use `isolation: \"worktree\"` on Agent tool", "Create the worktree before dispatch and name it in the brief"),
+    ("agent-tool-call", r"on the Agent tool call", "on the `spawn_agent` call"),
+    ("agent-tool", r"\(?(?:the )?Agent tool\b(?:'s)?", lambda m, roles: m[0].replace("the Agent tool", "`spawn_agent`")
+        .replace("Agent tool", "`spawn_agent`")),
+    # -- model tiers: Claude model names -> spawn_agent reasoning_effort
+    ("model-selection-default",
+     r"Default: \*\*(\w+)\*\* \(`[^`]+` pins `model: \w+` in its\s+frontmatter, and an agent's own\s+declaration beats the session "
+     r"default, so\s+omitting `model` on\s+`spawn_agent`\s+gets \w+\)\. Pass `model: (\w+)`\s+explicitly for the (\w+) end of the table\s*below:",
+     lambda m, roles: (f"Default: **{TIER_EFFORT[m[1]]}** reasoning effort (a Codex child inherits your model and effort "
+                       f"unless `spawn_agent` is given `reasoning_effort`, so pass `reasoning_effort: \"{TIER_EFFORT[m[1]]}\"` "
+                       f"for this role). Pass `reasoning_effort: \"{TIER_EFFORT[m[2]]}\"` explicitly for the {m[3]} end of the table below:")),
+    ("model-selection-critic",
+     r"defaults to \*\*sonnet\*\* \(its frontmatter pins it; omitting `model` gets sonnet\)\. Escalate at dispatch time via "
+     r"`spawn_agent`'s `model` parameter:",
+     "defaults to **medium** reasoning effort (pass `reasoning_effort: \"medium\"`). Escalate at dispatch time with `spawn_agent`'s "
+     "`reasoning_effort` parameter:"),
+    ("dev-model-label", r"dev-model:(\w+)", lambda m, roles: "dev-effort:" + TIER_EFFORT.get(m[1], m[1])),
+    ("model-param", r"model:( ?)(\")?(opus|sonnet|haiku)(\")?",
+     lambda m, roles: f"reasoning_effort:{m[1]}{m[2] or ''}{TIER_EFFORT[m[3]]}{m[4] or ''}"),
+    ("model-column", r"\| Model \|", "| Effort |"),
+    ("model-heading", r"^## Model Selection$", "## Effort Selection"),
+    ("model-bold", r"\*\*(Developer )?[Mm]odel\.\*\*", lambda m, roles: f"**{m[1] or ''}{'effort' if m[1] else 'Effort'}.**"),
+    ("model-options-comment", r"# Model options: opus \(complex reasoning\), sonnet \(balanced\), haiku \(fast/cheap\)",
+     "# Reasoning effort options: high (complex reasoning), medium (balanced), low (fast/cheap)"),
+    ("model-summary", r"^model_summary:", "effort_summary:"),
+    ("tier-key", r"^  (opus|sonnet|haiku):", lambda m, roles: f"  {TIER_EFFORT[m[1]]}:"),
+    ("tier-word", r"\b(opus|sonnet|haiku)\b", lambda m, roles: TIER_EFFORT[m[1]]),
+    ("tier-word-capital", r"\b(Opus|Sonnet|Haiku)\b(?! \d)",
+     lambda m, roles: TIER_EFFORT[m[1].lower()].capitalize() + "-effort"),
+    # -- Claude hooks that Codex does not run for these packages
+    ("hook-relay", r"The SubagentStart hook lists its fields and ", "Codex runs no start hook that lists the relay fields; "),
+    ("hook-context",
+     r"the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart prints only an index "
+     r"\(read the rest on demand with",
+     "Codex runs no start hook, so a dispatched agent starts without injected T2 context: read it on demand with"),
+    ("hook-not-injected", r"\(not injected by SubagentStart hook\)", "(not injected in Codex)"),
+    ("hook-checklist-injection",
+     r" \(the SubagentStart hook injects the first five of these questions into every implementer dispatch\)", ""),
+    ("hook-start-rules", r"the agent's start-hook rules tell it to re-check its inbox", "tell it in the brief to re-check its inbox"),
+    ("hook-sessionstart-routing", r"\(what the SessionStart text points here for\)", "(what the skill list points here for)"),
+    ("hook-sessionstart-text", r"Keep any SessionStart text to", "Keep any session-start text to"),
+    ("hook-sessionstart-preamble", r"SessionStart", "session start"),
+    ("hook-subagentstart", r"SubagentStart", "sub-agent start"),
+    # -- conversation tools
+    ("ask-user-question-unavailable",
+     r"When `AskUserQuestion` is not available \(a headless `claude -p` session\)",
+     "When the question tool is not available (a headless `codex exec` session)"),
+    ("ask-user-question-the", r"the `?AskUserQuestion`?( tool)?", "the `request_user_input_async` tool"),
+    ("ask-user-question-article", r"\ban `?AskUserQuestion`?", "a `request_user_input_async`"),
+    ("ask-user-question", r"`?AskUserQuestion`?( tool)?", "`request_user_input_async`"),
+    ("handback-orchestration", r"SubagentHandback \(or SendMessage\) to orchestrator", "Your final message to the orchestrator"),
+    ("handback-developer",
+     r"through SubagentHandback where you have it \(plain final text is not delivered there\), else SendMessage, else your final message",
+     "through your final message (Codex returns a child's last message to its caller)"),
+    ("handback-bare", r"SubagentHandback", "your final message"),
+    ("send-message", r"`?SendMessage`?", "`send_message`"),
+    ("background-verification",
+     r"Never `run_in_background`, never `Monitor`\. A dispatched subagent cannot receive Monitor events or "
+     r"background-task-completion notifications; those route to the MAIN loop only\. Waiting on either strands the agent\.",
+     "Never leave a verification command running in a background terminal session: wait for it to finish inside the turn "
+     "and read its output before you hand back."),
+    ("background-idle",
+     r"Never idle on `run_in_background` or `Monitor` waiting for your own verification to finish\. A dispatched subagent "
+     r"cannot receive `Monitor` events or background-task-completion notifications — those route to the MAIN loop only, "
+     r"never to you\. Waiting on either strands your turn with no way to resume\.",
+     "Never leave your own verification running in a background terminal session and stop: wait for it to finish inside "
+     "your turn and read its output before you hand back."),
+    ("harness-background",
+     r"The harness may run the agent in the background even so: then the tool result only says the agent started, and the "
+     r"reply comes later as a message from the agent\. Wait for that message and do nothing else meanwhile\.",
+     "`wait_agent` returns its reply; do nothing else meanwhile."),
+    ("section-resume",
+     r"(?s)^## Resuming a Worktree Agent After a `/clear`\n.*?(?=^## )",
+     "## Resuming a Worktree Agent\n\nAfter the session is cleared or restarted, prefer a fresh child over resuming the old one: "
+     "dispatch it into the same worktree and relay the old one's last-known state (branch, file list, what it had done) in the brief. "
+     "Read the worktree's state with `git -C <worktree-path> diff` and `git -C <worktree-path> status --short`, never a bare "
+     "`git diff` from another directory. If the coordinator must commit for it, commit pathspec-limited after reading that diff.\n\n"),
+    ("background-flag", r", `run_in_background` false", ""),
+    # -- tool discovery
+    ("toolsearch-block",
+     r"(?s)\*\*Tool names vary by backend \(JetBrains vs LSP\)\.\*\* Load with both variants.*?```\n\n"
+     r"Then call `mcp__serena__initial_instructions` for full backend-specific parameter docs\.",
+     "**Codex starts Serena with its LSP backend.** Its tools are listed under the `serena` server with the "
+     "names below (`mcp__serena__find_symbol` and the like); there is no loading step. Call "
+     "`mcp__serena__initial_instructions` for the parameter docs when the server offers it."),
+    ("toolsearch-gotcha", r"- \*\*All tools are deferred\.\*\* They do not exist until loaded via `ToolSearch`\. Do Setup above before any call\.",
+     "- **Tools come from the `serena` server.** If a tool named here is missing from your tool list, the server did not start or the tool is hidden: say so and fall back to Grep."),
+    ("toolsearch-again", r"search for the tools again with ToolSearch when they are not listed, call", "check the tool list again, call"),
+    ("toolsearch-parenthetical", r" \(search for (?:it|them|the tools) with ToolSearch when (?:it is|they are) not (?:loaded|listed)\)", ""),
+    ("toolsearch-registry", r"\[ToolSearch, ", "["),
+    ("jetbrains-names", r"mcp__serena__jet_brains_\w+,\s*", ""),
+    ("jetbrains-names-last", r",\s*mcp__serena__jet_brains_\w+", ""),
+    ("serena-not-exposed", r"\(its (pattern|file) search is not exposed under Claude Code\)",
+     r"(its \1 search is not part of the Codex Serena context)"),
+    # -- project instructions, paths and invocations
+    ("instructions-file-either", r"AGENTS\.md or CLAUDE\.md", "AGENTS.md"),
+    ("instructions-file", r"CLAUDE\.md( files)?", lambda m, roles: "AGENTS.md" + (" files" if m[1] else "")),
+    ("section-transcripts",
+     r"(?s)^## Main-Session PRE-STEP \(NOT DELEGATABLE\)\n.*?(?=^## Bead Sweeps)",
+     "## Transcript Pre-Step\n\nCodex keeps no per-project transcript tree that this audit can mine, so the transcript pre-step "
+     "is skipped as if `--no-transcripts` was passed: leave `{transcript_excerpts}` empty and dispatch. The canonical prompt "
+     "supports the empty case.\n\n"),
+    ("transcripts-fast-path",
+     r"if the target project has no `~/\.claude/projects/\*` directory, or `--no-transcripts` was passed, skip the entire pre-step and dispatch",
+     "the transcript pre-step is always skipped under Codex (no per-project transcript tree), as it is when `--no-transcripts` is passed: dispatch"),
+    ("transcripts-checklist", r"do NOT attempt to glob `~/\.claude/projects/\*` from within the subagent context",
+     "do NOT attempt to mine session transcripts from within the subagent context"),
+    ("transcripts-prompt", r"Do NOT attempt to glob `~/\.claude/projects/\*` yourself — that tree is not efficiently scannable from a subagent context, and the main session is authoritative",
+     "Do NOT attempt to mine session transcripts yourself: the main session is authoritative"),
+    ("agent-memory", r"\(`memory: user`, under `~/\.claude/agent-memory/`\)", "(a per-role memory store that Codex does not provide)"),
+    ("invocation", r"(?<![\w/])/conexus(-prose-edit)?:([a-z][\w-]*)", r"$conexus\1:\2"),
+    ("headless-invocation", r"`claude -p '([^']*)'`", r"`codex exec '\1'`"),
+    ("headless-session", r"headless `claude -p`", "headless `codex exec`"),
+    ("llm-backend-prerequisite", r"each a `?claude -p`? subprocess",
+     "each a headless LLM subprocess (it needs the `claude` CLI on PATH or `anthropic_api_key` set in Nexus config; with "
+     "neither, `nx_answer` plan steps fail with \"no LLM backend is available\")"),
+    ("llm-backend", r"`?claude -p`? (subprocess|planner|call)", r"headless LLM \1"),
+    ("llm-backend-bare", r"`?claude -p`?", "headless LLM"),
+    ("claude-code-in-claude-code", r"in Claude Code its full name is `([^`]+)`", r"its full name is `\1`"),
+    ("claude-code-mcp", r"in Claude Code look at `/mcp`", "look at `/mcp`"),
+    ("claude-code", r"Claude Code", "Codex"),
+    ("disable-model-invocation",
+     r"\(`disable-model-invocation: true`\), so it is out of the model's skill listing;",
+     "(`allow_implicit_invocation: false`), so the model does not pick it by itself;"),
+]
+RULES = [rule for rule in RULES if rule[0].startswith(("dispatch-", "agent-"))]  # dispatch step only
+_COMPILED = [(name, re.compile(pattern, re.M), replacement) for name, pattern, replacement in RULES]
+
+
+def translate(text: str, roles: dict[str, tuple[str, str]]) -> str:
+    """Apply the Claude-to-Codex table in order."""
+    for _name, pattern, replacement in _COMPILED:
+        text = pattern.sub((lambda m, r=replacement: r(m, roles)) if callable(replacement) else replacement, text)
+    return text
+
+
+def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, str]]) -> str:
     _, raw, body = path.read_text(encoding="utf-8").split("---\n", 2)
     # Command argument hints follow Claude syntax and can be invalid YAML.
     description = next(line.removeprefix("description: ").strip() for line in raw.splitlines()
@@ -61,9 +282,12 @@ def _skill(path: Path, name: str, role: bool) -> str:
         start = body.index("3. `allow_rules.missing`")
         end = body.index("3b. The MarkupEditor check", start)
         body = body[:start] + "3. Use Codex permissions for temporary files. Skip the Claude permissions step.\n" + body[end:]
-    header = _adapt(json.dumps(description, ensure_ascii=False)).strip()
+    header = _adapt(json.dumps(description, ensure_ascii=False), roles).strip()
     guidance = (ADAPTERS / "guidance.md").read_text(encoding="utf-8")
-    return f"---\nname: {name}\ndescription: {header}\n---\n\n{guidance}\n{_adapt(body.lstrip())}"
+    if role:
+        guidance += (f"\n**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** "
+                     f"{roles[name][1]}.\n")
+    return f"---\nname: {name}\ndescription: {header}\n---\n\n{guidance}\n{_adapt(body.lstrip(), roles)}"
 
 
 def _servers(plugin: str, root: Path = ROOT) -> dict:
@@ -119,6 +343,7 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
     market = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
     entries = []
     written: set[Path] = set()
+    roles = _roles(root)
     if verify_ref and not local:
         wanted = [e for e in market["plugins"] if e["name"] in DESCRIPTIONS]
         for ref in sorted({e["source"]["ref"] for e in wanted}):
@@ -175,12 +400,12 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                 raise ValueError(f"expected a regular source file at {path}")
             if path.name == "SKILL.md" or path.parent.name in {"commands", "agents"}:
                 skill = path.parent.name if path.name == "SKILL.md" else path.stem
-                write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents"))
+                write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents", roles))
                 continue
             data = path.read_text(encoding="utf-8")
             # The orchestration and RDR skills link to the pipeline order in registry.yaml.
             if path.suffix == ".md" or path.name in {"registry.yaml", "sequential_thinking.py"}:
-                data = _adapt(data)
+                data = _adapt(data, roles if path.suffix != ".py" else None)
             if path.name == "brief.py":
                 # The Codex setup workflow has no Claude settings dependency.
                 start = data.index("def allow_rules()")

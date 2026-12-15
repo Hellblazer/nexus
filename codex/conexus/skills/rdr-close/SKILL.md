@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -60,7 +66,7 @@ If diverged, carry the notes into the post-mortem (Step 2).
 
 ### Step 1.75: Automatic Critique
 
-Dispatch `/conexus:substantive-critique <rdr-id>` via the Agent tool and parse the `## Verdict` block from the response. This is the authoritative gate signal (CA-1 verified n=4 for outcome-category determinism; finding-level variance is expected).
+Dispatch `/conexus:substantive-critique <rdr-id>` via `spawn_agent` and parse the `## Verdict` block from the response. This is the authoritative gate signal (CA-1 verified n=4 for outcome-category determinism; finding-level variance is expected).
 
 **Verdict extraction** — try in order, take the first hit:
 
@@ -116,7 +122,7 @@ mcp__nexus__memory_put(
 
 `{kind}` is `fixed-not-rerun`, `accepted-gap` or `critic-wrong`; a record with no `kind:` counts as `unclassified`. The audit preamble (`nx rdr preamble rdr-audit`) reports each kind separately. Only `accepted-gap` and `critic-wrong` count as real overrides: above 20% of closes in a 30-day window the preamble flags the critic prompt for tuning. Nothing in this step changes with that flag.
 
-**Scenario 4 — timeout or transport failure**: if the Agent tool dispatch fails, times out (>5 minutes without response), or returns an unparseable response (not just a missing Verdict block, but genuinely malformed output), ask: "Critic dispatch failed. Proceed without critique? (y/N)". Never block or proceed silently; the user chooses.
+**Scenario 4 — timeout or transport failure**: if `spawn_agent` dispatch fails, times out (>5 minutes without response), or returns an unparseable response (not just a missing Verdict block, but genuinely malformed output), ask: "Critic dispatch failed. Proceed without critique? (y/N)". Never block or proceed silently; the user chooses.
 
 ### Step 2: Create Post-Mortem
 

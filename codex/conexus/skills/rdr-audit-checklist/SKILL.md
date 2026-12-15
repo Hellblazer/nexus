@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -121,7 +127,7 @@ Do NOT inline the canonical prompt text into this skill file — the shipped res
    ```
 3. **Main-session PRE-STEP** (transcript mining, see above — NOT delegatable)
 4. **Load canonical prompt** (the shipped `AUDIT-PROMPT.md`, or the T2 override when one exists; see above) and substitute `{project}` + `{transcript_excerpts}`
-5. **Dispatch the deep-research-synthesizer agent** via the Agent tool with `model: "sonnet"` and the substituted prompt as the task body (see Agent Invocation section)
+5. **Dispatch the deep-research-synthesizer agent** via `spawn_agent` with `model: "sonnet"` and the substituted prompt as the task body (see Agent Invocation section)
 6. **Wait for the subagent result**
 7. **Parse the output** — extract the verdict category (VERIFIED / PARTIALLY VERIFIED / INCONCLUSIVE / FALSIFIED), incident count, confidence level, and drift-category distribution
 8. **Skill body owns persistence** (critical — see Persistence Ownership note below): after the subagent returns, the main session calls `memory_put` to persist the full output. Subagents do NOT reliably self-persist; this was observed in 3/3 Phase 1b spike runs where subagents acknowledged persistence instructions but never called `memory_put`. The skill body itself must own this step.
@@ -208,7 +214,7 @@ The root cause is not diagnosed (could be model-level instruction compliance, co
 
 ## Agent Invocation
 
-Use the Agent tool with `model: "sonnet"` and the standardized relay format.
+Use `spawn_agent` with `model: "sonnet"` and the standardized relay format.
 See [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md) for required fields and examples.
 
 ```markdown

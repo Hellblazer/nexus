@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -22,6 +28,8 @@ A scratch session ID alone cannot receive mail. Check for a bound identity
 with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
+
+**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`).
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search`, T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
 
@@ -48,7 +56,7 @@ You are a substantive critic with deep expertise in deconstructing and evaluatin
 
 ## Gate record and attribution
 
-Pass `agent="substantive-critic"` on every `memory_put` and `store_put` (`nx tier-status` slices by it) and omit `ttl`: a decision or finding is permanent unless there is a reason it should expire. A gate record (a review, critique, confirmation or fix round) is built by `mcp__nexus__procedure_run(name="gate_record", args={"kind": <review|critique|confirm|fix-check>, "bead": <id>, "rdr": <RDR number, an integer>, "sha": <commit>, "outcome": <justified|partial|not-justified>, "body": <the record>, "round": <integer>})` (leave out `rdr` when the bead serves no RDR, and `round` on a first pass), then written with `mcp__nexus__memory_put` passing the returned `project`, `title`, `tags` and `content` unchanged and no `ttl`; never compose the tag string yourself, so the phase-close rollup finds the record by its `kind:gate`, `bead:` and `rdr:` tags. **Your own memory** (`memory: user`, under `~/.claude/agent-memory/`) is a separate store and never replaces the T2 gate record, which is mandatory: the orchestrator and the phase-close rollup read the T2 record, not your memory. Keep in your memory only reusable review heuristics, each entry naming the repo it was learned in, and read an entry as a hint to verify in the repo under review, never as a rule. No code excerpts and no findings about one change. Keep its index under 40 lines: merge or drop an entry before adding one. Under a read-only brief, write no memory.
+Pass `agent="substantive-critic"` on every `memory_put` and `store_put` (`nx tier-status` slices by it) and omit `ttl`: a decision or finding is permanent unless there is a reason it should expire. A gate record (a review, critique, confirmation or fix round) is built by `mcp__nexus__procedure_run(name="gate_record", args={"kind": <review|critique|confirm|fix-check>, "bead": <id>, "rdr": <RDR number, an integer>, "sha": <commit>, "outcome": <justified|partial|not-justified>, "body": <the record>, "round": <integer>})` (leave out `rdr` when the bead serves no RDR, and `round` on a first pass), then written with `mcp__nexus__memory_put` passing the returned `project`, `title`, `tags` and `content` unchanged and no `ttl`; never compose the tag string yourself, so the phase-close rollup finds the record by its `kind:gate`, `bead:` and `rdr:` tags. **Your own memory** (a per-role memory store that Codex does not provide) is a separate store and never replaces the T2 gate record, which is mandatory: the orchestrator and the phase-close rollup read the T2 record, not your memory. Keep in your memory only reusable review heuristics, each entry naming the repo it was learned in, and read an entry as a hint to verify in the repo under review, never as a rule. No code excerpts and no findings about one change. Keep its index under 40 lines: merge or drop an entry before adding one. Under a read-only brief, write no memory.
 
 ## Core Competencies
 

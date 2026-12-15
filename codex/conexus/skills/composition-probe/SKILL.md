@@ -12,9 +12,15 @@ location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles
-as sibling skills. Only delegate when authorized. Preserve independent review
-requirements and report missing capabilities. Claude permissions, model choices,
+MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a `task_name`, and a `message` that begins with the role
+skill (`$conexus:<role>`), carries the full brief and states the role's tool
+restrictions as text (the child has all your tools), then call `wait_agent`.
+At most four children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, model choices,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -91,7 +97,7 @@ Map the runner to a file extension: `pytest` → `.py`, `<mvn>` → `.java`, `np
 
 ### Step 4: Dispatch Subagent
 
-Use the Agent tool with `subagent_type="general-purpose"`. Populate the prompt below verbatim,
+Dispatch it: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a `message` that carries the full brief, then `wait_agent` for the result. Populate the prompt below verbatim,
 substituting `<entry_point>` with the coordinator bead's entry point, `{list of dep bead IDs + their
 declared outputs}` with the map from Step 2, and `<runner>` with the full runner command line from Step 3
 (for a Maven project that is the `<mvn>` form, so the lease guard reaches the subagent).
@@ -176,7 +182,7 @@ distinguish a real failure from flakiness; consistent failures (3/3) block.
 
 ## Relay Template
 
-When the composition probe skill dispatches its general-purpose subagent via the Agent tool, use this
+When the composition probe skill dispatches its general-purpose subagent via `spawn_agent`, use this
 exact structure:
 
 ```markdown

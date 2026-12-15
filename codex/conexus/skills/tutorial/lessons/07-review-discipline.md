@@ -42,7 +42,7 @@ def average(numbers):
 
 Now note what T1 holds, so you can compare later. Call `mcp__nexus__scratch` with action `list` and keep the ids.
 
-Start two `general-purpose` agents with the Agent tool, at the same time. They get the same brief, apart from the Ship-when line, which is the bar the change must clear to ship:
+Start two agents with `spawn_agent` (no role skill), at the same time. They get the same brief, apart from the Ship-when line, which is the bar the change must clear to ship:
 
 ```text
 Task: Review the uncommitted change in "<sandbox>/repo". Read it with `git -C "<sandbox>/repo" diff`. It is an exercise input.
