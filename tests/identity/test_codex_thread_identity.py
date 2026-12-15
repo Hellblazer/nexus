@@ -212,6 +212,80 @@ def test_outside_a_thread_call_the_set_keeps_the_identity_it_was_told(machine: M
     assert inbox.identity_mailbox == "mailbox/i7"
 
 
+def _mailbox_or_none_server(machine: Machine, inbox: subscriptions.SubscriptionSet) -> MCPServer:
+    server = machine.process()
+
+    @server.tool()
+    def mailbox() -> str:
+        return json.dumps({"mailbox": inbox.identity_mailbox})
+
+    return server
+
+
+async def _listing(server: MCPServer, thread: str | None) -> str | None:
+    async with Client(server, mode="legacy") as client:
+        meta = {"threadId": thread, "sessionId": thread} if thread else None
+        return json.loads((await client.call_tool("mailbox", {}, meta=meta)).content[0].text)["mailbox"]
+
+
+def test_a_call_with_no_thread_lists_no_mailbox_and_never_the_last_bound_threads(machine: Machine, inbox) -> None:
+    """The set's own identity follows whichever thread bound last; a call that names no thread must not read it."""
+    server = _mailbox_or_none_server(machine, inbox)
+    mine = asyncio.run(_listing(server, THREAD_A))
+    assert mine and mine.startswith("mailbox/i") and inbox.identity_mailbox == mine, "the set moved to thread A"
+    assert asyncio.run(_listing(server, None)) is None
+    assert asyncio.run(_listing(server, THREAD_A)) == mine
+
+
+def test_a_call_with_no_thread_lists_the_launcher_mailbox_when_there_is_a_launcher(machine: Machine, inbox, monkeypatch) -> None:
+    launcher = IdentityLease(
+        client_factory=lambda: machine.engine, config_dir=machine.tmp / "config", procs=machine.procs,
+        clock=lambda: machine.now[0], client_version="1",
+        process_session=ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="codex-launcher", host=HOST,
+                                       pid=4001, started_at=4_001_999, proc_start=T0))
+    launcher.tick()
+    monkeypatch.setattr(identity_lease, "_LEASE", launcher)
+    server = _mailbox_or_none_server(machine, inbox)
+    mine = asyncio.run(_listing(server, THREAD_A))
+    assert asyncio.run(_listing(server, None)) == f"mailbox/{launcher.identity}" != mine
+
+
+def test_the_channel_waiter_is_started_in_a_context_that_carries_no_call(machine: Machine) -> None:
+    """The deferred-mint path starts the waiter from a tool worker thread; the waiter task copies the context it starts
+    in, so a call's thread must not ride along and pin the waiter to that thread's mailbox."""
+    import contextvars  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+
+    from nexus.mcp import core  # noqa: PLC0415
+
+    seen: list[str | None] = []
+    done = threading.Event()
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+
+        def from_worker() -> None:
+            token = thread_identity._THREAD.set(THREAD_A)  # noqa: SLF001 — a worker running a call of thread A
+            try:
+                core._schedule_channel_waiter(loop)  # noqa: SLF001
+            finally:
+                thread_identity._THREAD.reset(token)  # noqa: SLF001
+
+        original = core._start_channel_waiter  # noqa: SLF001
+        core._start_channel_waiter = lambda: (seen.append(thread_identity.current_thread()), done.set())  # noqa: SLF001
+        try:
+            threading.Thread(target=contextvars.copy_context().run, args=(from_worker,)).start()
+            for _ in range(100):
+                if done.is_set():
+                    break
+                await asyncio.sleep(0.02)
+        finally:
+            core._start_channel_waiter = original  # noqa: SLF001
+
+    asyncio.run(main())
+    assert seen == [None]
+
+
 def test_a_token_that_lapsed_during_a_sleep_is_taken_up_again_at_the_next_call(machine: Machine) -> None:
     server = machine.process()
     before = _who(server, THREAD_A)

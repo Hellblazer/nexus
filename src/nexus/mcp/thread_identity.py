@@ -47,6 +47,9 @@ MAX_THREADS = 16
 POLL_S = 1.0
 
 _THREAD: contextvars.ContextVar[str | None] = contextvars.ContextVar("nx_mcp_client_thread", default=None)
+#: True while a ``tools/call`` that names no client thread is served: its identity is the launcher's or none, never the
+#: set's own, which follows whichever thread bound last.
+_NO_THREAD_CALL: contextvars.ContextVar[bool] = contextvars.ContextVar("nx_mcp_no_thread_call", default=False)
 
 
 def thread_session_id(thread_id: str) -> str:
@@ -68,9 +71,13 @@ def current_thread() -> str | None:
 
 def call_identity() -> Any:
     """The identity of the call's own thread for the mailbox listing: its lease's identity, None while that thread has
-    none, and :data:`subscriptions.NO_CALL` outside a thread call (the set's own identity then stands)."""
-    from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
+    none, the launcher's (or none) for a call that names no thread, and :data:`subscriptions.NO_CALL` outside any call
+    (the set's own identity then stands)."""
+    from nexus.mcp import identity_lease, subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
 
+    if _NO_THREAD_CALL.get():
+        launcher = identity_lease.current()
+        return launcher.identity if launcher is not None and launcher.bound else None
     thread_id, identities = _THREAD.get(), _IDENTITIES
     if thread_id is None or identities is None:
         return subscriptions.NO_CALL
@@ -189,7 +196,11 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
         launcher = identity_lease.current()
         if launcher is not None:
             await asyncio.to_thread(launcher.ensure_live)
-        return await call_next(ctx)
+        flag = _NO_THREAD_CALL.set(True)
+        try:
+            return await call_next(ctx)
+        finally:
+            _NO_THREAD_CALL.reset(flag)
     try:
         lease = await asyncio.to_thread(identities.ensure, thread_id)
     except Exception as exc:  # noqa: BLE001 — identity is additive: a call goes on without one

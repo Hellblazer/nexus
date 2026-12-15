@@ -906,7 +906,7 @@ def _retry_deferred_t1_mint() -> None:
     # after the T1 call that completed the mint has returned. Without this a
     # session that started with the service down never gets channel push.
     try:
-        state["loop"].call_soon_threadsafe(_start_channel_waiter)
+        _schedule_channel_waiter(state["loop"])
     except Exception as exc:  # noqa: BLE001 — the waiter is best-effort delivery; the drain hook is the floor
         _log.warning("channel_waiter_not_scheduled_after_deferred_mint", error=str(exc))
 
@@ -1224,6 +1224,13 @@ def _aura_loader(waiter: Any, subs: Any) -> Callable[[str | None], None] | None:
     except Exception as e:  # noqa: BLE001 -- auras are optional; the waiter starts without them
         _log.warning("auras_loader_failed", session_id=subs.session_id, error=str(e))
         return None
+
+
+def _schedule_channel_waiter(loop: Any) -> None:
+    """Start the channel waiter on *loop* from another thread, in an empty context. The caller is a tool worker whose
+    context carries its call (under Codex, the client thread); the waiter task copies the context it starts in, and the
+    waiter serves the process, so it must not inherit one thread's identity."""
+    loop.call_soon_threadsafe(_start_channel_waiter, context=contextvars.Context())
 
 
 def _start_channel_waiter() -> None:
