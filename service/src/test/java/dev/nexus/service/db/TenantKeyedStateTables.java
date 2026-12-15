@@ -400,6 +400,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("CollectionSupersededException.tenant", "payload of an exception thrown to one caller (nexus-mp8ys)");
         notKeyed.put("UnknownCollectionIdException.tenant", "payload of an exception thrown to one caller (RDR-229 P3.5a)");
         notKeyed.put("BlankChunkTextException.blanks", "payload of an exception thrown to one caller (nexus-emptychunk-engine)");
+        notKeyed.put("SearchStatementTimeoutException.tenant", "payload of an exception thrown to one caller (search-503)");
+        notKeyed.put("SearchStatementTimeoutException.collections", "payload of an exception thrown to one caller: the collections one timed-out search named (search-503)");
         notKeyed.put("CombinedWriteService.ChunkSplit.srcIdx", "request positions of one write's chunks, a record built per call (nexus-emptychunk-engine)");
         notKeyed.put("CollectionSelectorFilter.Resolver.tenant", "the tenant of one request: the resolver is built per request and dies with it (RDR-229 P3.5a)");
         notKeyed.put("CollectionSelectorFilter.Resolver.expected", "the ids one request named, by label: the resolver is built per request and dies with it (RDR-229 P3.5a)");
