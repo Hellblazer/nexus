@@ -3,200 +3,97 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Nexus getting started, inside Claude Code: indexing and search, knowledge and the catalog, exploration, questions across many documents, RDRs, the handoff between sessions, and maintenance.">
+<meta name="description" content="Search a repository you know well, save a decision and pick up where you stopped in a new Claude Code session.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="assets/dome.svg">
 <title>Nexus Getting Started</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
-@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
-h2{font-size:27px}
-h3{font-size:18px;margin-top:26px}
-p{margin:12px 0;max-width:68ch}
-.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-.hidden{display:none!important}
-
-/* rail */
-.rail{position:sticky;top:24px}
-.rail .eyebrow{margin-bottom:8px}
-.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
-.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
-.rail a:hover{background:var(--paper)}
-.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
-
-/* lessons */
-.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
-.lesson:first-of-type{border-top:0;padding-top:8px}
-.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
-.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
-.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative;margin:12px 0}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
-pre.out b{color:var(--ink);font-weight:500}
-.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
-.callout p{margin:4px 0}
-.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
-
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-
-
-/* figures */
-figure.fig{margin:18px 0;max-width:68ch}
-figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
-figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
-figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
-figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
-figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
-figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
-figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
-figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
-figure.fig .you-edge{stroke:var(--brass)}
-figure.fig .dash{stroke-dasharray:4 3}
-
-/* investigate further */
-.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
-.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
-.further li{margin:4px 0}
-
-/* tier diagram */
-.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
-@media (max-width:560px){.tiers{grid-template-columns:1fr}}
-.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
-.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
-.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
-.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
-.tier code{font-size:.85em}
-.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
-
-/* entry table */
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto}
-.gloss-wrap{margin:22px 0 8px;max-width:68ch}
-details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
-details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
-details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details.gloss[open] summary::after{content:"–"}
-details.gloss table{margin:0;font-size:14px}
-details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
-details.gloss tr:last-child td{border-bottom:0}
-ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
-ol.plain li,ul.plain li{margin:3px 0}
-.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
-.finish h2{font-size:24px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-@media (prefers-reduced-motion:reduce){.copy{transition:none}}
-</style>
-<style>
-.further .ttl{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="index.html"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="index.html#install">Install</a>
+    <a href="index.html#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
 <div class="wrap">
 <nav class="rail" aria-label="Lessons">
-  <div class="eyebrow">Getting started</div>
+  <button class="contents" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
   <ol id="toc">
     <li><a href="#l1">1. Index your repository, then search it</a></li>
-    <li><a href="#l2">2. Add notes and documents to knowledge</a></li>
-    <li><a href="#l3">3. Explore: research, links, and the topic map</a></li>
-    <li><a href="#l4">4. Questions that need many documents</a></li>
+    <li><a href="#l2">2. Save a note or a document</a></li>
+    <li><a href="#l3">3. Follow a paper into the code</a></li>
+    <li><a href="#l4">4. Compare the documentation with the code</a></li>
     <li><a href="#l5">5. Record a decision with an RDR</a></li>
-    <li><a href="#handoff">6. End a session, start the next one</a></li>
-    <li><a href="#l7">7. Keep Nexus healthy</a></li>
-    <li><a href="#appendix">Appendix: what sits underneath</a></li>
-    <li><a href="#complete">Complete</a></li>
+    <li><a href="#handoff">6. Pick up where you stopped</a></li>
+    <li><a href="#l7">7. Check and update Nexus</a></li>
+    <li><a href="#appendix">How sessions use memory</a></li>
+    <li><a href="#complete">What to try next</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="tutorial.html">Tutorial →</a><br><a href="rdr.html">Working with RDRs →</a><br><a href="research.html">Research with Nexus →</a><br><a href="research-in-nexus.html">Research in Nexus →</a><br><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><br><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><br><a href="tuple-space.html">The tuple space →</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
 </nav>
 
 <main>
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · getting started</span><a href="./">← Install guide</a></div>
-<h1>Nexus Getting Started</h1>
-<p class="lede">Everything here happens inside Claude Code. Each lesson gives you something to type and says what you will see.</p>
-<p class="note">Words in <span class="ph">&lt;ORANGE CAPITALS IN ANGLE BRACKETS&gt;</span> are placeholders. Replace them with something from your project.</p>
-<p class="note">Install Nexus with the <a href="./">install guide</a>, then run <code>claude</code> in one of your projects. If you chose CLI only, type <code>/conexus:setup</code> first.</p>
-<div class="callout rule"><p>Describe what you want in your own words. Say "this test fails and I do not know why", and Claude hands the job to the debugger agent. The <code>/conexus:…</code> commands start one skill or agent directly. You never have to use them.</p></div>
+<h1 id="main" tabindex="-1">Getting started with Nexus</h1>
+<p class="lede">Nexus gives Claude a way to search the code and documents in your project and to keep what you learn about them from one session to the next. You can start with the files you already have in a Git repository.</p>
+<p>Choose a project you know reasonably well and start Claude Code there. For the first few searches it helps to have some idea of what Claude ought to find. Later you’ll add some material of your own, record a design decision and start a fresh session to see what Claude can pick up from the work you’ve done.</p>
+<p class="note">You’ll need the Nexus plugin for Claude Code. The <a href="./">installation guide</a> walks you through setting it up. If you chose CLI only during installation, type <code>/conexus:setup</code> first.</p>
+<p>To work at your own pace, <a href="#l1">start with lesson 1</a>. Replace anything in <span class="ph">&lt;ANGLE BRACKETS&gt;</span> with a name or path from your project.</p>
+
+<details class="gloss" id="paste-prompt">
+<summary>Guided tutorial with Claude</summary>
+<div style="padding:0 14px 6px">
+<p>Copy this prompt into Claude Code. Claude will check your installation and walk you through the tutorial one lesson at a time.</p>
+<div class="cmd"><pre>I want to learn to work well with Nexus in Claude Code.
+1. Check whether the conexus plugin is installed and current: the
+   /conexus:tutorial command exists. If it does not, stop and tell me to
+   install or update the conexus plugin by following the install guide at
+   https://hellblazer.github.io/nexus/ first.
+2. If the plugin is installed but Nexus is not set up, run /conexus:setup and
+   follow it. It asks me before it installs anything.
+3. When setup says it is done, tell me to reconnect the nexus server
+   (/mcp, nexus, Reconnect) and wait for me, or to start a new session and
+   run /conexus:tutorial there.
+4. Then run /conexus:tutorial and teach me one lesson at a time.
+Never ask me for a token or key in this chat.</pre><button class="copy" type="button" hidden>Copy</button></div>
+</div>
+</details>
 
 <!-- ============ 1 ============ -->
 <section class="lesson" id="l1">
 <div class="lhead"><span class="lnum">1</span><h2>Index your repository, then search it</h2></div>
-<p class="why">Indexing cuts each file into chunks and adds them to the knowledge store. After that, Claude finds code by meaning instead of opening files one at a time.</p>
+<p class="why">When you index a repository, Nexus divides the files into passages called <em>chunks</em>. A search can then take you to the part of a file that deals with a particular problem, even if all you remember about the code is what it does.</p>
 
-<h3>Index</h3>
+<h3>Index the project</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Index this repository into Nexus.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Index this repository into Nexus.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <code>nx index repo .</code>. A large repository takes a while. Run it again later and Nexus skips the files that have not changed.</p>
+<p>Claude runs <code>nx index repo .</code> in the project directory. The first run can take a while because Nexus has to read each file. Later runs skip files that haven’t changed.</p>
 
-<h3>Find out what is in the index</h3>
+<h3>Pick a topic</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Which topics did Nexus find in this repository? List them with a short description of each.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Which topics did Nexus find in this repository? List them with a short description of each.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What you see</div>
-<p>Claude runs <code>nx taxonomy list</code>. Each topic is a group of related code that Nexus found by itself. Pick one for the next step.</p>
+<p>Claude runs <code>nx taxonomy list</code>. Each topic in the list represents a group of related passages Nexus found in your project. The names may be a little different from the ones you use. Pick a topic you recognize and use its name in the next prompt.</p>
 
 <h3>Search one topic</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Use Nexus search to show me the main files for the topic "<span class="ph">&lt;TOPIC&gt;</span>", and explain in a few sentences what they do.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Use Nexus search to show me the main files for the topic "<span class="ph">&lt;TOPIC&gt;</span>", and explain in a few sentences what they do.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What you see</div>
-<p>Claude calls the <code>search</code> tool on the <code>nexus</code> server and answers from the chunks it gets back, each with a file path and line number. Open one of the files and check the answer against it.</p>
-<div class="callout"><p>If Claude uses <code>grep</code>, say <em>"Use Nexus search, not grep."</em> Grep finds exact words. Nexus search finds meaning, so it also finds code that uses other words for the same idea.</p></div>
+<p>Claude will give you an account of how this part of the project works, with references to files and line numbers. Open one of the files and check the explanation against the lines Claude cites.</p>
+<div class="callout"><p>If Claude reached for <code>grep</code> out of habit, ask it to try again with Nexus search. The difference is easiest to see when you describe what the code does in words that never appear in the source.</p></div>
 
 <h3>Ask your own questions</h3>
-<p>Plain questions work better than keywords, and these three work in any repository:</p>
+<p>Once you’ve checked a familiar example, try a question you don’t know the answer to.</p>
 <div class="cmd"><pre>Where in this codebase is <span class="ph">&lt;SOMETHING YOU KNOW EXISTS&gt;</span> handled?
 Is there any code in this repository that <span class="ph">&lt;DOES SOMETHING YOU ARE NOT SURE ABOUT&gt;</span>?
-Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are they connected?</pre><button class="copy" type="button">Copy</button></div>
-<p>Start with something you know is there, to check that Nexus finds it. Then ask about something you are not sure of.</p>
+Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are they connected?</pre><button class="copy" type="button" hidden>Copy</button></div>
 
 <div class="further"><p class="ttl">Investigate further</p><ul>
 <li>Ask Claude: <em>"Search for <span class="ph">&lt;AN EXACT CLASS OR FUNCTION NAME&gt;</span> and include exact-text matches."</em> This finds rare names that a search by meaning misses.</li>
@@ -205,30 +102,30 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 
 <!-- ============ 2 ============ -->
 <section class="lesson" id="l2">
-<div class="lhead"><span class="lnum">2</span><h2>Add notes and documents to knowledge</h2></div>
-<p class="why">The knowledge store is permanent and searched by meaning. Here you add a note and a document, then meet the catalog, which records how documents link.</p>
+<div class="lhead"><span class="lnum">2</span><h2>Save a note or a document</h2></div>
+<p class="why">Much of what you learn while working on a project turns out to be useful on the next one. You can put those notes in the Nexus knowledge store, where you’ll be able to search for them alongside longer documents and papers.</p>
 
-<h3>A note in a subject collection</h3>
-<p>A collection is a named group of documents, and its name is a subject.</p>
+<h3>Save a note</h3>
+<p>The first thing to choose is a collection, a named group of documents. Use a subject you’re likely to come back to. A note about handling a network partition, for example, might go into a collection called <code>distributed-systems</code>.</p>
 <div class="see">What you type</div>
 <div class="cmd"><pre>Store this in Nexus knowledge, in the collection "<span class="ph">&lt;SUBJECT&gt;</span>", with the title "<span class="ph">&lt;SHORT-TITLE&gt;</span>":
-<span class="ph">&lt;A LESSON YOU LEARNED THAT IS TRUE BEYOND THIS PROJECT&gt;</span></pre><button class="copy" type="button">Copy</button></div>
+<span class="ph">&lt;A LESSON YOU LEARNED THAT IS TRUE BEYOND THIS PROJECT&gt;</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What you see</div>
-<p>Claude makes a <code>store_put</code> call and reports the document ID. A search on that subject then finds the note from any project.</p>
-<div class="callout rule"><p>Name a collection after a subject that will outlast your projects, such as <code>distributed-systems</code>, since Nexus refuses <code>knowledge</code>, <code>notes</code>, <code>default</code>, <code>tmp</code> and <code>test</code>.</p></div>
+<p>Claude calls <code>store_put</code> and gives you the document ID. Try asking Claude to find the note by describing the problem you wrote about. That same search will work when you’re in a different project.</p>
+<div class="callout rule"><p>A specific subject makes a collection easier to recognize later on. Nexus won’t accept <code>knowledge</code>, <code>notes</code>, <code>default</code>, <code>tmp</code> or <code>test</code> as collection names.</p></div>
 
-<h3>Documents</h3>
+<h3>Add a Markdown file and a PDF</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Index <span class="ph">&lt;PATH/TO/A-MARKDOWN-FILE.md&gt;</span> and <span class="ph">&lt;PATH/TO/A-PAPER.pdf&gt;</span> into Nexus.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Index <span class="ph">&lt;PATH/TO/A-MARKDOWN-FILE.md&gt;</span> and <span class="ph">&lt;PATH/TO/A-PAPER.pdf&gt;</span> into Nexus.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude runs <code>nx index md</code> and <code>nx index pdf</code>, and PDFs go through MinerU, which keeps layout, tables and formulas. The first PDF downloads MinerU's model weights, about 1.2 GB, once. If you installed with <code>--slim</code>, it also installs PDF support first.</p>
+<p>Claude runs <code>nx index md</code> and <code>nx index pdf</code>. MinerU extracts text, tables and formulas from PDFs. The first PDF needs a one-time download of about 1.2 GB for the models. If you installed with <code>--slim</code>, Nexus first adds PDF support.</p>
 
-<h3>The catalog</h3>
-<p>The catalog lists every repository, note and document, and the links between them. A link has a type, such as <code>cites</code>, <code>implements</code>, <code>supersedes</code> or <code>relates</code>. Search finds text. The catalog tells you which documents exist and how they connect.</p>
+<h3>See what links to the paper</h3>
+<p>A search for a paper by subject may also turn up several papers on much the same subject. If you want to know which of them the author actually cited, you’ll want to look in the catalog.</p><p>The catalog records relationships between documents. A design may cite a paper, a source file may implement that design, and a later decision may supersede it. Each of those relationships has a name you can ask for.</p>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Which documents in the Nexus catalog are linked to <span class="ph">&lt;THE TITLE OF THE PAPER&gt;</span>?</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Which documents in the Nexus catalog are linked to <span class="ph">&lt;THE TITLE OF THE PAPER&gt;</span>?</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What you see</div>
-<p>Claude calls <code>show</code> or <code>links</code> on the <code>nexus-catalog</code> server and lists the linked documents with each link type.</p>
+<p>Claude calls <code>show</code> or <code>links</code> on the <code>nexus-catalog</code> server and lists the links it finds, along with their types. A paper you’ve just added may have very few links. In the next lesson you’ll add one yourself.</p>
 
 <div class="further"><p class="ttl">Investigate further</p><ul>
 <li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/collections.md">Collections</a>: the rules for collection names.</li>
@@ -237,29 +134,29 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 
 <!-- ============ 3 ============ -->
 <section class="lesson" id="l3">
-<div class="lhead"><span class="lnum">3</span><h2>Explore: research, links, and the topic map</h2></div>
-<p class="why">You ask, Claude searches, you follow what it finds, and the store gets better each time.</p>
+<div class="lhead"><span class="lnum">3</span><h2>Follow a paper into the code</h2></div>
+<p class="why">Choose a subject that came up in the paper you just indexed, preferably something you’ve had occasion to implement. We’ll start with a broad search and then follow one of the results back into your project.</p>
 
 <h3>Research a subject</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>/conexus:research <span class="ph">&lt;A SUBJECT THAT YOUR PROJECT DEPENDS ON&gt;</span></pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>/conexus:research <span class="ph">&lt;A SUBJECT THAT YOUR PROJECT DEPENDS ON&gt;</span></pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What you see</div>
-<p>A research agent searches the knowledge store, then the web, then your code, and returns a summary with sources. The findings go into the store, so the next search on that subject finds them.</p>
+<p>The research agent checks the knowledge store, the web and your code. It saves its findings for later searches and gives you a summary with sources.</p>
 
-<h3>Follow what you found</h3>
-<div class="cmd"><pre>Open <span class="ph">&lt;ONE DOCUMENT OR FILE FROM THE RESULT&gt;</span> and tell me what else in the store is related to it.</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude uses <code>show</code>, <code>links</code> and <code>search</code> to say what the document is and what it connects to. Ask about one of those and you keep moving without knowing any names in advance.</p>
+<h3>Follow a link</h3>
+<div class="cmd"><pre>Open <span class="ph">&lt;ONE DOCUMENT OR FILE FROM THE RESULT&gt;</span> and tell me what else in the store is related to it.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Claude can use <code>show</code> to identify the document, <code>links</code> to follow the relationships the catalog already knows about and <code>search</code> to look for other material on the subject. Pick one of the results and ask Claude to explain the connection. Sometimes the most interesting connection is one nobody has recorded yet.</p>
 
 <h3>Connect a document to code</h3>
-<p>Most links appear on their own. Add one when you know a connection that Nexus does not.</p>
+<p>If you know which file implements a design and the catalog doesn’t show the connection, add the link yourself.</p>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Link <span class="ph">&lt;THE PAPER OR DESIGN DOCUMENT&gt;</span> to <span class="ph">&lt;THE FILE OR MODULE THAT IMPLEMENTS IT&gt;</span> with an "implements" link.</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude makes a <code>link</code> call. After that, a question about the design finds the code, and the other way round.</p>
+<div class="cmd"><pre>Link <span class="ph">&lt;THE PAPER OR DESIGN DOCUMENT&gt;</span> to <span class="ph">&lt;THE FILE OR MODULE THAT IMPLEMENTS IT&gt;</span> with an "implements" link.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Claude calls <code>link</code> to record the relationship. To check it, start at the other end this time. Give Claude the name of the file and ask which design it implements.</p>
 <p class="note">For indexed papers, ask Claude to <em>"enrich the <span class="ph">&lt;COLLECTION&gt;</span> collection with bibliographic data."</em> It runs <code>nx enrich bib</code>, which adds <code>cites</code> links.</p>
 
-<h3>Shape the topic map</h3>
+<h3>Check the topic map</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Show me the topic map for this project. Which topics appear in both the code and the documentation?</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Show me the topic map for this project. Which topics appear in both the code and the documentation?</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p>Claude runs <code>nx taxonomy list</code> and <code>nx taxonomy hubs</code>. Hubs connect several collections and are often a project's main ideas. If a topic is wrong, say so and Claude renames it. To review every topic, run <code>nx taxonomy review</code> in a terminal and accept, rename or merge each one.</p>
 
 <div class="further"><p class="ttl">Investigate further</p><ul>
@@ -269,16 +166,16 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 
 <!-- ============ 4 ============ -->
 <section class="lesson" id="l4">
-<div class="lhead"><span class="lnum">4</span><h2>Questions that need many documents</h2></div>
-<p class="why">Some questions need more than a search or two, such as comparing the docs with the code. For these, Claude plans several steps and combines the results.</p>
+<div class="lhead"><span class="lnum">4</span><h2>Compare the documentation with the code</h2></div>
+<p class="why">In the first lesson you picked a topic and looked at some of the code that deals with it. Go back to that topic, this time with the documentation alongside you. It’s particularly interesting to do this for a feature whose behaviour has changed over the years.</p>
 
 <div class="see">What you type</div>
-<div class="cmd"><pre>Compare what the documentation says about <span class="ph">&lt;A CONCEPT FROM LESSON 1&gt;</span> with what the code actually does.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Compare what the documentation says about <span class="ph">&lt;A CONCEPT FROM LESSON 1&gt;</span> with what the code actually does.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What you see</div>
-<p>Claude calls <code>nx_answer</code>, which searches the docs and the code and returns one answer with sources. It is slow, so start it and do something else, and for a simple question just ask normally.</p>
+<p>Claude calls <code>nx_answer</code>, which searches both the documentation and the code and assembles a comparison with references to each. Follow a pair of those references and see if you agree with the comparison. This can take a while, so if you’re just trying to locate a function, the simpler search from lesson 1 is usually enough.</p>
 
 <h3>Other commands to know</h3>
-<p>Each command starts one skill or agent directly. A skill is a named procedure, and an agent is a helper Claude starts for one job.</p>
+<p>Each of the commands below starts a particular procedure (a skill) or a helper Claude can call on for a job (an agent). You can also describe the problem in your own words, especially if you’re unsure which command to use.</p>
 <div class="tbl"><table>
 <tr><th>Task</th><th>Command</th></tr>
 <tr><td>Understand a codebase that is new to you</td><td><code>/conexus:analyze-code</code></td></tr>
@@ -293,32 +190,32 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <!-- ============ 5 ============ -->
 <section class="lesson" id="l5">
 <div class="lhead"><span class="lnum">5</span><h2>Record a decision with an RDR</h2></div>
-<p class="why">An RDR (Research, Design, Review) is a short document you write before you code. It records the problem, the options, and the option you chose. Write one when a problem has more than one good fix, or when a change affects people who depend on it.</p>
+<p class="why">Suppose the documentation promises one thing and the code does another. It may be quite clear how the discrepancy arose and much less clear which one you ought to change. A Research, Design and Review record (RDR) gives you a place to consider the alternatives and keep the reasoning behind your eventual decision.</p>
 
 <div class="see">What you type</div>
-<div class="cmd"><pre>/conexus:rdr-create</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>/conexus:rdr-create</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What you see</div>
-<p>Claude creates the document as a <code>draft</code>, writes the problem from your conversation, and gives it a number. Change a draft as often as you like, and <a href="rdr.html"><strong>Working with RDRs</strong></a> follows one decision from start to close.</p>
+<p>Claude uses your conversation to describe the problem, gives the RDR a number and marks it <code>draft</code>. You can revise it as you learn more. <a href="rdr.html"><strong>Working with RDRs</strong></a> follows the draft through research and review, and shows how to use the accepted design during implementation.</p>
 </section>
 
 <!-- ============ 6 ============ -->
 <section class="lesson" id="handoff">
-<div class="lhead"><span class="lnum">6</span><h2>End a session, start the next one</h2></div>
-<p class="why">Write a handoff before you end a session, and the next session starts from it.</p>
-<p>Closing a session or typing <code>/clear</code> loses the conversation, and <a href="#memory">memory</a> keeps facts and decisions but not where you were. <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/continuation.md"><code>/conexus:continuation</code></a> records that.</p>
+<div class="lhead"><span class="lnum">6</span><h2>Pick up where you stopped</h2></div>
+<p class="why">There are two things you’ll probably want Claude to remember when you come back to the project. One is the decision you made. The other is where you got to before you stopped working.</p>
+<p>Project <a href="#memory">memory</a> is a good place to keep a decision you’ll still care about in six months. The fact that you’ve just run a particular test on a particular branch is more useful to whoever picks up the work tomorrow morning. Before you close the session or type <code>/clear</code>, run <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/commands/continuation.md"><code>/conexus:continuation</code></a> to write a handoff for that person.</p>
 
 <div class="see">What you type when you are about to stop</div>
-<div class="cmd"><pre>/conexus:continuation</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>/conexus:continuation</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What Claude does</div>
-<p>Claude writes one file under <code>/tmp</code> with what is finished, the branch, the open work, and what the next session must keep or avoid. Then it answers with three lines. Copy the third.</p>
-<div class="cmd"><pre><span class="c">You:</span>    /conexus:continuation
+<p>Claude writes a file in <code>/tmp</code> with your branch, what you finished and what’s still open. Copy the <code>cat</code> line from Claude’s reply so you get the path to your own file.</p>
+<pre class="out"><span class="c">You:</span>    /conexus:continuation
 
 <span class="c">Claude:</span> Paste this in the next session after /clear:
 
-        cat /tmp/<span class="ph">&lt;HANDOFF-FILE&gt;</span>.md</pre><button class="copy" type="button">Copy</button></div>
+        cat /tmp/<span class="ph">&lt;HANDOFF-FILE&gt;</span>.md</pre>
 
 <div class="see">In the next session</div>
-<p>Type <code>/clear</code>, or start a new session, paste the line as your first message, and Claude reads the file and carries on.</p>
+<p>Once you’ve copied the line, type <code>/clear</code> or start a new session. Paste the line as your first message. Claude will read the file and can tell you what’s still open before you go on.</p>
 
 <figure class="fig"><svg viewBox="0 0 680 210" role="img" aria-label="The session handoff. A session ends with slash conexus continuation, which writes a file under tmp. You clear or start a new session and paste cat and the file path. The next session reads the file and continues. Memory persists across both sessions independently."><defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor" stroke="none"/></marker><marker id="a2-y" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="var(--brass)" stroke="none"/></marker></defs>
 <rect class="box" x="10" y="30" width="170" height="56" rx="6"/><text x="95" y="53" text-anchor="middle" font-weight="600">Session A</text><text x="95" y="72" text-anchor="middle" class="lbl">work, tool calls, decisions</text>
@@ -333,7 +230,7 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <rect class="box" x="580" y="30" width="90" height="56" rx="6"/><text x="625" y="53" text-anchor="middle" font-weight="600">Memory</text><text x="625" y="72" text-anchor="middle" class="lbl">facts persist</text>
 <path d="M180 36 C 200 4, 560 4, 580 36" class="dash"/>
 <path d="M625 86 L625 158 L602 158" marker-end="url(#a2)" class="dash"/><text x="658" y="120" class="lbl" transform="rotate(90 658 120)">loaded at start</text>
-</svg><figcaption>The handoff between sessions, with the two steps you take in orange.</figcaption></figure>
+</svg><figcaption>Run <code>/conexus:continuation</code> in the old session and paste the command it gives you into the new one.</figcaption></figure>
 
 <h3>When to run it</h3>
 <div class="tbl"><table>
@@ -341,34 +238,33 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <tr><td>You are about to stop, or a task is done</td><td>Run it. For a new task, type <code>/clear</code> and start in the empty session.</td></tr>
 <tr><td>The context window is filling</td><td>Run it, type <code>/clear</code>, and paste the handoff. <a href="#context-window">The appendix</a> explains the window.</td></tr>
 </table></div>
-<p>If you forget, ask <em>"What do you know about this project, and what was I working on?"</em> Memory answers, and the last file is still in <code>/tmp</code>. Files in <code>/tmp</code> disappear when the computer restarts.</p>
+<p>If you forgot the handoff, ask Claude “What do you know about this project, and what was I working on?” A previous handoff may still be in <code>/tmp</code>, but it can disappear on restart.</p>
 </section>
 
 <!-- ============ 7 ============ -->
 <section class="lesson" id="l7">
-<div class="lhead"><span class="lnum">7</span><h2>Keep Nexus healthy</h2></div>
-<p class="why">A health check, a backup before you update, the update itself, and a current index.</p>
+<div class="lhead"><span class="lnum">7</span><h2>Check and update Nexus</h2></div>
 
 <h3>Health check</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Run nx doctor and tell me if anything is wrong.</pre><button class="copy" type="button">Copy</button></div>
-<p>No line may show ✗. Read every ⚠ line. A <code>[ ]</code> line does not apply to your setup, so it is not a failure. Lines that start with <code>Data move</code> or <code>RDR-229</code> can show ⚠ for a while after an update. They clear on their own. "Orphan uv install" is normal right after <code>nx self install</code>, as the <a href="./#after">install guide</a> says.</p>
+<div class="cmd"><pre>Run nx doctor and tell me if anything is wrong.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Investigate any ✗ and read the warnings. A <code>[ ]</code> means the check doesn’t apply. Warnings for <code>Data move</code> and <code>RDR-229</code> usually clear as an upgrade finishes. You may see “Orphan uv install” just after <code>nx self install</code>. The <a href="./#after">install guide</a> explains why.</p>
 
 <h3>Back up before you update</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Back up the Nexus database.</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude runs <code>nx backup</code>, which writes the database to one file in <code>~/nexus-backups/</code> while the engine keeps running. The file is about as large as the database. Nothing backs up for you, not <code>nx upgrade</code> and not a hook. If the engine refuses to start because of old-format rows, it needs a backup taken after that refusal. An older backup does not count.</p>
+<div class="cmd"><pre>Back up the Nexus database.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>On a local install, <code>nx backup</code> writes a file about the size of the database in <code>~/nexus-backups/</code>. You can keep working while it runs. Upgrades don’t make a backup for you. If the engine refuses to start because it found old-format rows, make another backup after the refusal. An earlier one won’t count.</p>
 <p>On a managed service, <code>nx backup</code> writes your tenant to a <code>.nxtenant</code> file. That needs engine 0.1.191 or later. To check the file offline, run <code>nx backup --check <span class="ph">&lt;FILE&gt;</span></code>.</p>
 
 <h3>Update</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>/conexus:upgrade</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>/conexus:upgrade</pre><button class="copy" type="button" hidden>Copy</button></div>
 <p>The skill shows what the update would change and then runs it. In a terminal, follow the <a href="./#update">install guide</a>.</p>
 
 <h3>Keep the index current</h3>
 <div class="see">What you type</div>
-<div class="cmd"><pre>Install the Nexus git hooks in this repository.</pre><button class="copy" type="button">Copy</button></div>
-<p>Claude runs <code>nx hooks install</code>, and after that git indexes the changed files after each commit.</p>
+<div class="cmd"><pre>Install the Nexus git hooks in this repository.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Claude runs <code>nx hooks install</code>. After each commit in the primary checkout the hook indexes the changed files. It skips linked worktrees.</p>
 
 <div class="further"><p class="ttl">Investigate further</p><ul>
 <li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/getting-started.md#troubleshooting">Getting started: troubleshooting</a>: more problems and their fixes.</li>
@@ -377,8 +273,8 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 
 <!-- ============ appendix ============ -->
 <section class="lesson" id="appendix">
-<div class="lhead"><h2>Appendix: what sits underneath</h2></div>
-<p class="why">You can use Nexus without this, so open a part only when a lesson makes you curious.</p>
+<div class="lhead"><h2>How sessions use memory</h2></div>
+
 <div class="gloss-wrap">
 
 <details class="gloss" id="session-start"><summary>What Claude receives when a session starts</summary><div style="padding:0 14px 6px">
@@ -386,7 +282,7 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 </div></details>
 
 <details class="gloss" id="stores"><summary>The three stores</summary><div style="padding:0 14px 6px">
-<p>Scratch lasts one session. Memory holds facts and decisions for one project, and is permanent by default. Knowledge is permanent and found by meaning. Claude picks a store as it works, and <code>nx memory list -p PROJECT</code> shows a project's memory entries.</p>
+<p>Claude uses scratch for work in progress and memory for decisions you’ll need again on this project. Documents you want to find across projects go into the knowledge store. To see what Claude remembers about a project, run <code>nx memory list -p PROJECT</code>.</p>
 <figure class="fig"><svg viewBox="0 0 680 230" role="img" aria-label="Three stores by lifetime. Scratch lives one session, memory one project, knowledge permanently. Each store has its own writer: the scratch tool, memory_put, and nx index or nx store. A promote tool or command can copy an entry to the next store."><defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor" stroke="none"/></marker></defs>
 <text x="100" y="18" class="sm" text-anchor="middle">one session</text><text x="340" y="18" class="sm" text-anchor="middle">one project</text><text x="580" y="18" class="sm" text-anchor="middle">permanent</text>
 <rect class="box" x="10" y="34" width="180" height="76" rx="6"/><text x="100" y="60" text-anchor="middle" font-weight="600">Scratch</text><text x="100" y="80" text-anchor="middle" class="lbl">Claude and its agents</text><text x="100" y="96" text-anchor="middle" class="lbl">deleted at session end</text>
@@ -400,30 +296,31 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <line x1="340" y1="158" x2="340" y2="112" marker-end="url(#a1)"/>
 <rect class="box" x="490" y="160" width="180" height="44" rx="6"/><text x="580" y="179" text-anchor="middle" font-weight="600">nx index · nx store</text><text x="580" y="195" text-anchor="middle" class="lbl">repositories, PDFs, notes</text>
 <line x1="580" y1="158" x2="580" y2="112" marker-end="url(#a1)"/>
-</svg><figcaption>The three stores by lifetime, each with its own writer, and dashed arrows for the optional promote copies.</figcaption></figure>
+</svg><figcaption>The dashed arrows show where you can copy a note if you want to keep it longer.</figcaption></figure>
 <p><a href="https://github.com/Hellblazer/nexus/blob/main/docs/storage-tiers.md">Storage tiers</a> has the details.</p>
 </div></details>
 
 <details class="gloss" id="memory"><summary>Memory and scratch</summary><div style="padding:0 14px 6px">
-<p>Claude reads memory first in every session, and if it remembers something wrong, say so and it updates the entry. Scratch is shared by the helper agents in one session so they can coordinate, and it is mostly gone when the session ends. A note Claude flags is copied to memory at the end. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/storage-tiers.md#t2----memory-bank">Storage tiers: T2</a> has the details.</p>
+<p>If Claude remembers a decision incorrectly, tell it what changed and ask it to update the entry. Agents working in the same session can share scratch notes. At the end of the session, flagged notes go into memory. See <a href="https://github.com/Hellblazer/nexus/blob/main/docs/storage-tiers.md#t2----memory-bank">Storage tiers: T2</a>.</p>
 </div></details>
 
 <details class="gloss" id="rendering"><summary>Rendering: one document from the stores</summary><div style="padding:0 14px 6px">
-<p>Ask for everything you know about a subject as one Markdown document. Claude writes it from the stores. Edit the file, or tell Claude what changed, and it writes each change back to the store it belongs in. Without that step, the document and the stores drift apart.</p>
-<div class="cmd"><pre>Render everything we have on <span class="ph">&lt;A SUBJECT YOU HAVE WORKED ON&gt;</span> as a Markdown document: what we know, what we decided, and what is still open.</pre><button class="copy" type="button">Copy</button></div>
+<p>Ask Claude to collect what you know about a subject in one Markdown file. If you edit the file, ask Claude to write the changes back to the original stores. Otherwise the next search will still find the earlier version.</p>
+<div class="cmd"><pre>Render everything we have on <span class="ph">&lt;A SUBJECT YOU HAVE WORKED ON&gt;</span> as a Markdown document: what we know, what we decided, and what is still open.</pre><button class="copy" type="button" hidden>Copy</button></div>
 </div></details>
 
 <details class="gloss" id="context-window"><summary>The context window</summary><div style="padding:0 14px 6px">
-<p>Claude works within a fixed amount of text. When it fills, Claude Code compresses the conversation without asking, and detail is lost. Run <code>/context</code> to see how full it is. One task per session keeps it small.</p>
-<div class="cmd"><pre>/context</pre><button class="copy" type="button">Copy</button></div>
+<p>Run <code>/context</code> to check how much room you have left in the conversation. When the window fills, Claude Code summarizes the conversation and can lose details. That’s a good reason to write a handoff before starting a new task.</p>
+<div class="cmd"><pre>/context</pre><button class="copy" type="button" hidden>Copy</button></div>
 </div></details>
 
 </div>
 </section>
 
 <div class="finish">
-<h2 id="complete">Complete</h2>
-<p>Search results and session context get better as you index and record more. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md#setup-turning-on-push-delivery">Tuple space: turning on push delivery</a> has the launch flag and steps for instant mail between sessions (otherwise mail arrives at your next prompt).</p>
+<h2 id="complete">What to try next</h2>
+<p>To try the <a href="#paste-prompt">guided tutorial with Claude</a>, copy the prompt into Claude Code. The <a href="tutorial.html">tutorial page</a> also has a separate track for decision records.</p>
+<p>By default, messages from other sessions arrive at your next prompt. <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md#setup-turning-on-push-delivery">Tuple space: turning on push delivery</a> explains how to receive them while Claude is working.</p>
 <p>Reference: <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/README.md">Plugin README</a> · <a href="https://github.com/Hellblazer/nexus/blob/main/docs/cli-reference.md">CLI reference</a> · <a href="https://github.com/Hellblazer/nexus/blob/main/docs/querying-guide.md">Querying guide</a> · <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr.md">RDR</a> · <a href="https://github.com/Hellblazer/nexus/blob/main/docs/storage-tiers.md">Storage tiers</a></p>
 </div>
 
@@ -431,18 +328,5 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 </main>
 </div>
 
-<script>
-(function(){
-  document.querySelectorAll(".copy").forEach(function(btn){
-    btn.addEventListener("click",function(){
-      var pre=btn.parentElement.querySelector("pre");
-      var text=pre.textContent.split("\n").map(function(l){return l.replace(/\s+#.*$/,"");}).filter(function(l){return l.trim();}).join("\n");
-      function ok(){btn.textContent="Copied";setTimeout(function(){btn.textContent="Copy";},1400);}
-      function fail(){btn.textContent="Select and copy";setTimeout(function(){btn.textContent="Copy";},2200);}
-      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(ok,fail);}else{fail();}
-    });
-  });
-})();
-</script>
 </body>
 </html>

@@ -64,6 +64,18 @@ _CASES = {
         "  Nothing is lost and nothing is running: this is a standing condition, which a restart does not clear; the corrupt "
         "rows or the other index are the operator's to repair.",
     ),
+    "library upgrade deferred": (
+        _entry("data-move-library-upgrade", "deferred: the data-move library upgrade waits for move azcro-x; restart the engine after it ends",
+               on_stop="nothing is lost; a restart after the moves end installs the upgrade"),
+        "The engine notes: the data-move library upgrade waits for move azcro-x; restart the engine after it ends, listed for 3 h 05 m.",
+        "  Nothing is lost; a restart after the moves end installs the upgrade.",
+    ),
+    "retired library schemas": (
+        _entry("data-move-library-retired", "retired library schemas remain: dml_utils_retired_9196f4b (the engine never drops them)",
+               on_stop="nothing runs here; the schemas stay until an operator drops them"),
+        "The engine notes: retired library schemas remain: dml_utils_retired_9196f4b (the engine never drops them), listed for 3 h 05 m.",
+        "  Nothing runs here; the schemas stay until an operator drops them.",
+    ),
     "search index build (pci)": (
         _entry("pci-reconcile", "building search indexes", done=3, total=7, unit="indexes"),
         "The engine is building search indexes, running for 3 h 05 m: 3 of 7 indexes.",

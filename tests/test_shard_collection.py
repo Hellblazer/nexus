@@ -165,8 +165,8 @@ def test_the_plugin_writes_nothing_without_a_split_or_a_report_dir(pytester: pyt
 def test_a_pytest_started_inside_a_test_never_writes_over_the_shards_report(
     pytester: pytest.Pytester, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The split-shard probe (tests/test_mode_declarations_are_explicit.py) runs --splits 4 children inside
-    a CI shard; they inherit NX_DDL_REPORT_DIR and PYTEST_XDIST_WORKER (review of 624a0a007)."""
+    """A pytest child run with --splits (the retired mode-declarations census had such a probe) inside
+    a CI shard inherits NX_DDL_REPORT_DIR and PYTEST_XDIST_WORKER (review of 624a0a007)."""
     pytester.makepyfile(test_few="def test_a():\n    pass\n\ndef test_b():\n    pass\n")
     pytester.makeconftest("pytest_plugins = ['tests._shard_collection_plugin']\n")
     monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))

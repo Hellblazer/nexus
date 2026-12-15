@@ -7,20 +7,29 @@ Claude Code registers a channel listener only when ``claude`` is launched with
 ``--channels`` (or ``--dangerously-load-development-channels``); no setting or
 environment variable does it without the flag. Claude Desktop's Code tab
 launches ``claude`` with neither, so the MCP channel waiter's notifications
-reach nobody there. The SessionStart guidance and ``nx tuple wait`` both ask
-this module whether the flag is present, so the channel-free waiter runs only
-where the channel cannot.
+reach nobody there. The SessionStart guidance, ``nx tuple wait`` and the MCP
+channel waiter all ask this module whether the flag is present, so the
+channel-free waiter runs only where the channel cannot, and the channel waiter
+stands down where it cannot be heard.
 
 The read is the one RDR-211's channel gate used and RDR-213 deleted (commit
 f07e37a01): the ``claude`` process's own command line via ``ps -ww -o
 command=``, flags matched as whole tokens (measured for both the server and
 plugin forms in bead nexus-tk2cz). RDR-213 deleted it as proof that a claim was
-safe; here it only picks which wake path to suggest. A present flag does not
+safe; here it picks which wake path the session gets. A present flag does not
 prove a registered channel (a plugin off the channel allowlist, channels
 disabled by the organisation, an unconfirmed development-channel dialog): such a
-session reads as "channel" and gets no waiter, so its mail waits for the next
+session reads as "channel" and gets no ``nx tuple wait`` waiter, so its mail waits for the next
 prompt and its board posts are not pushed, as before RDR-233; ``nx tuple wait
---force`` covers it. A false "no flag" costs a duplicate wake per row.
+--force`` covers it.
+
+A false "no flag" costs more than a duplicate wake. A ``False`` read limits the
+MCP ``ChannelWaiter`` for that process's life to the topics an aura holds: it
+parks no wait on the session's mailbox or board topics and sends no notices. The
+session's mail and board posts then reach it only through ``nx tuple wait`` (when
+the model arms it) and the prompt-time drain hook. A wrong ``False`` therefore
+leaves a session that can hear the channel on the model-armed path until the
+process ends.
 
 The answer is three-valued. ``None`` (no ``claude`` ancestor, or its command
 line unreadable) means "cannot tell", and each caller keeps its pre-RDR-233

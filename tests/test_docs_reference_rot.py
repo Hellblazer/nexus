@@ -90,6 +90,7 @@ SHA_ALLOWLIST: dict[str, str] = {
     "a6cd544": "rdr-246: a commit in Hellblazer/dml_utils (PR #1, bytea keys), superseded as the pin by 28b0b3aa9, not a commit here",
     "28b0b3aa9": "rdr-246: the merge of Hellblazer/dml_utils PR #2 (bytea keys and the committing procedure), the commit nexus pins, not a commit here",
     "9196f4b1c": "rdr-246: the merge of Hellblazer/dml_utils PR #3 (four-column keys), the commit nexus pins, not a commit here",
+    "33b7976": "rdr-265: a commit in Hellblazer/labrun (midnite sessions column, labrun PR #247), the reader the RDR checked, not a commit here",
     "328b6b68": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codetrans-dl queries-corpus, not a commit here",
     "3c26def7": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codetrans-dl qrels, not a commit here",
     "60a64fc8": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codetrans-contest queries-corpus, not a commit here",
@@ -98,6 +99,7 @@ SHA_ALLOWLIST: dict[str, str] = {
     "a5f9ffe7": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codefeedback-st qrels, not a commit here",
     "ef78e2c8": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codefeedback-mt queries-corpus, not a commit here",
     "a81bd47c": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codefeedback-mt qrels, not a commit here",
+    "1bf0ec86": "rdr-261 close record: the git tree of the ten agent bodies the 2026-12-02 eval scored (`git cat-file -t` says tree), not a commit",
     "9a918a5c": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/synthetic-text2sql queries-corpus, not a commit here",
     "14c01767": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/synthetic-text2sql qrels, not a commit here",
     "abc123def456": "rdr-053: chash placeholder in a usage example",
@@ -144,6 +146,15 @@ SHA_ALLOWLIST: dict[str, str] = {
     "6cf0703": "rdr-066: feature-branch commit squashed away at merge (2026-04-11)",
     "44e9fe9": "rdr-066: feature-branch commit squashed away at merge (2026-04-11)",
     "86a5fa0ff1": "rdr-259: the nexus-5y47c guard branch tip its research read, before the 2026-11-26 rebase onto develop; the T2 confirmation record is keyed to it, so the citation keeps the read sha",
+    "04e052f": "rdr-269: a commit in the lamina repository (the tree the draft read lamina's ledger at), not a commit here",
+    "0374bdf82c": "rdr-269: a commit in the lamina repository (where the licence of the script under trial was read), not a commit here",
+    "f72b493549": "rdr-268: tip of i401's feature/nexus-hxa24-dual-host, the Codex build the research ran against; the branch is not on develop",
+    "f72b493549f1938eb28f0a03c25c3ba290a1285d": "rdr-268: the same feature/nexus-hxa24-dual-host tip as f72b493549, written in full",
+    "c8ba36e6f9a1": "rdr-268: the RDR file's blob id (git rev-parse HEAD:<file>), which the gate record and fix check in T2 are keyed to; a blob, not a commit",
+    "01a2727e": "rdr-268: the first segment of an owner tumbler's uuid in the continuity evidence, not a commit",
+    "a8d9d8218f58": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
+    "e2a8f5c4bcbc": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
+    "c91efea154ae": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
 }
 
 #: ``nexus-`` + five letters that are prose, not ids, and ids that are gone.
@@ -155,6 +166,8 @@ BEAD_ALLOWLIST: dict[str, str] = {
     "nexus-inode": "prose: 'nexus-inode-*' (a pathname fragment)",
     "nexus-shkww": "post-mortem 175: bead deleted; the record narrates its own misfiling",
     "nexus-exact": "prose: 'nexus-exact-probe-' (the fixed prefix of the taxonomy prune verification sentinel)",
+    "nexus-local": "path fragment: '.codex/plugins/cache/nexus-local/' (the Codex plugin marketplace name in rdr-268's evidence)",
+    "nexus-codex": "path fragment: '.local/share/nexus-codex/' (the Codex runtime directory in rdr-268's evidence)",
 }
 
 #: RDR numbers with no file in docs/rdr/. Value -> reason.

@@ -870,8 +870,9 @@ def cite_cmd(
       * 1 — top distance above --min-similarity; stderr warning, stdout empty
         for the markdown path; JSON still returns candidates with
         ``threshold_met=false``
-      * 2 — usage errors: empty chash_index (fresh install), empty
-        collection, or unknown collection
+      * 2 — the store holds no chunks (index content first with
+        ``nx index``), the collection has no indexed content, or the
+        resolver cannot open
     """
     import json as _json  # noqa: PLC0415 — deliberate function-scoped import (defer heavy/optional dep, avoid circular import)
 

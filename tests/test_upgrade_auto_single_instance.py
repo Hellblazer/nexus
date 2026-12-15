@@ -358,6 +358,7 @@ def plain_upgrade(monkeypatch, config_dir: Path) -> dict[str, object]:
     monkeypatch.setattr(upgrade_mod, "_run_upgrade", lambda **_k: None)
     monkeypatch.setattr(upgrade_mod, "_cycle_supervised_daemons_to_current", lambda **_k: None)
     monkeypatch.setattr(upgrade_mod, "_converge_preconditions", lambda **_k: None)
+    monkeypatch.setattr(upgrade_mod, "_wait_for_engine_data_moves", lambda: None)   # nexus-880-upgrade-floor-wait: asks the engine
     for quiet in ("_migrate_repos_json_to_catalog", "_converge_plugins", "_refresh_generated_agents", "_emit_name_vs_embed_dim_advisory", "_refresh_all_git_hooks"):  # the hook refresh reads the repo list from the catalog
         monkeypatch.setattr(upgrade_mod, quiet, lambda **_k: None)
     monkeypatch.setattr("nexus.upgrade_ladder.http_store.DeferredLadderLedger", InMemoryCompletionLedger)

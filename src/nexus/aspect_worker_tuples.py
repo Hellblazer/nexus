@@ -429,6 +429,7 @@ class TupleQueueSide:
         document_sensitive: Callable[[str], bool] | None = None,
         collection_id_for: Callable[[str], int | None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        should_stop: Callable[[], bool] | None = None,
     ) -> None:
         from nexus.aspect_extractor import worst_case_extract_seconds  # noqa: PLC0415 — deferred: heavy module
 
@@ -449,6 +450,9 @@ class TupleQueueSide:
         self._collection_id_for = collection_id_for or (lambda _label: None)
         self._batch_ids: dict[str, int | None] = {}
         self._clock = clock
+        #: True once the worker was told to stop claiming. ``claim_batch`` reads it before each slot: a parked
+        #: ``in`` cannot be cancelled, so the park must not START after the stop.
+        self._should_stop = should_stop or (lambda: False)
         self._held: dict[str, HeldClaim] = {}
         self._held_lock = threading.Lock()
         self._superseded: OrderedDict[str, int] = OrderedDict()
@@ -459,6 +463,10 @@ class TupleQueueSide:
         self._handback_failed: list[HeldClaim] = []
         self._handback_streak = 0
         self.parked = False
+        #: True when the last ``claim_batch`` returned because the stop was seen before its first request.
+        #: Such a visit says nothing about the engine, so the worker does not tell its host the engine
+        #: answered. Any other visit, however it ended, did reach for the engine.
+        self.stopped_before_request = False
 
     # ── claiming ──────────────────────────────────────────────────────────
 
@@ -496,7 +504,9 @@ class TupleQueueSide:
         Slots 1..N-1 are ``inp``. Slot 0 is the parked ``in`` when *park* is
         true and the other slots found nothing (a worker holding claims must not
         sit in a park), else an ``inp``. A slot that raises ends the visit: the
-        claims already taken are returned with ``failed=True``. An engine with
+        claims already taken are returned with ``failed=True``. A stop seen before a slot ends the visit
+        there (no further ``inp``, and above all no park: the request in flight cannot be cancelled, so
+        a park begun after the stop holds the thread for its whole length). An engine with
         no ``aspects`` template (``UnknownSubspaceError``) is logged once per
         process and not asked again for an hour."""
         from nexus.db.t2.http_tuple_store import (  # noqa: PLC0415 — deferred: keeps this module's import light
@@ -504,11 +514,17 @@ class TupleQueueSide:
             UnknownSubspaceError,
         )
 
+        self.stopped_before_request = False
+        sent = False
         claims: list[HeldClaim] = []
         self._batch_ids = {}  # one registry read per collection per batch: a batch is mostly one collection
         order = list(range(1, self._batch_size)) + [0]
         try:
             for slot in order:
+                if self._should_stop():
+                    self.stopped_before_request = not sent
+                    return claims, False
+                sent = True
                 parked = park and slot == 0 and not claims
                 claimant = self.claimant(slot)
                 if parked:
@@ -527,7 +543,8 @@ class TupleQueueSide:
                 if got is None:
                     continue
                 claims.append(self._hold(slot, claimant, got))
-            self._walk_past_elsewhere(claims)
+            if not self._should_stop():
+                self._walk_past_elsewhere(claims)
         except UnknownSubspaceError:
             if self._unsupported_until is None:
                 _log.warning(

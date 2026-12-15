@@ -36,6 +36,7 @@ body is fetched by the caller, as for the other engine-status rows.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import structlog
@@ -63,6 +64,14 @@ _ENGINE_STATE_ROWS: dict[str, tuple[str, str, str]] = {
         "Until then a blocked or failed data move is not reported here",
     ),
 }
+
+#: The engine's ``boot_work`` ids of the data-move library notes (``LibraryUpgradeBootWork``, nexus-azcro): an upgrade of the dml_utils
+#: library that a live move holds (a restart after the move installs it), and schemas of an old install the engine renamed aside and never drops.
+LIBRARY_UPGRADE_ID = "data-move-library-upgrade"
+LIBRARY_RETIRED_ID = "data-move-library-retired"
+_LIBRARY_IDS = (LIBRARY_UPGRADE_ID, LIBRARY_RETIRED_ID)
+UPGRADE_LABEL = "Data move library upgrade"
+RETIRED_LABEL = "Retired data-move library"
 
 SUMMARY_LABEL = "Data moves"
 #: ``reason_class`` of a ``blocked:`` entry whose move waits for an in-flight index build (``MoveReasons.WAITING_FOR_BUILDS``).
@@ -100,7 +109,7 @@ def _entries(status: dict[str, Any]) -> list[dict[str, Any]] | None:
     return [
         e for e in work
         if isinstance(e, dict) and isinstance(e.get("id"), str)
-        and (e["id"].startswith(ID_PREFIX) or e["id"] in _ENGINE_STATE_ROWS)
+        and (e["id"].startswith(ID_PREFIX) or e["id"] in _ENGINE_STATE_ROWS or e["id"] in _LIBRARY_IDS)
     ]
 
 
@@ -196,6 +205,51 @@ def _counts(entry: dict[str, Any]) -> str:
     return ""
 
 
+_RETIRED_SCHEMA = re.compile(r"\b((?:dml|ddl)_utils(?:_lib|_data)?)_retired_([0-9a-f]{7})\b")
+
+
+def _library_rows(entries: list[dict[str, Any]]) -> list[HealthResult]:
+    """The rows of the library notes: a deferred upgrade is a warning that names the move holding it and how to free it; retired
+    schemas are a note with the DROP an operator runs when the old run records are no longer wanted."""
+    rows: list[HealthResult] = []
+    for entry in entries:
+        what = str(entry.get("what") or "")
+        if entry["id"] == LIBRARY_UPGRADE_ID:
+            rows.append(HealthResult(
+                label=UPGRADE_LABEL, ok=False, warn=True, detail=_after_state(what) or "the library upgrade is deferred",
+                fix_suggestions=[
+                    "The engine found the dml_utils library of the older release and a data move that is live on it, so it kept "
+                    "the old library and installed nothing: moves keep running and nothing is lost. Restart the engine after "
+                    "the move ends and the next boot renames the old install aside and installs the new library",
+                    "A move that failed leaves an unfinished run that holds the upgrade, because an operator can re-arm a failed "
+                    "move and it then resumes from that run. A superseding move (a new move whose INSERT names the failed label in supersedes) closes the old move "
+                    "and frees the hold. A run no move will resume is ended as nexus_admin with "
+                    "`SELECT dml_utils.archive_migration_run('<run label>');` (it cancels an unfinished run, then archives it). "
+                    "The run labels, which carry a tenant and so are not in the status, are in the engine log (event=data_move_library_upgrade_held_by_runs) and in "
+                    "`SELECT label FROM dml_utils_data.migration_run WHERE completed_at IS NULL AND cancelled_at IS NULL "
+                    "AND archived_at IS NULL`",
+                ],
+            ))
+        elif entry["id"] == LIBRARY_RETIRED_ID:
+            found = sorted(set(_RETIRED_SCHEMA.findall(what)))
+            schemas = ", ".join(f"{lib}_retired_{sfx}" for lib, sfx in found)
+            tables = ", ".join(
+                f"liquibase.{lib}_databasechangelog_retired_{sfx}, liquibase.{lib}_databasechangeloglock_retired_{sfx}"
+                for lib, sfx in sorted({(lib.split("_lib")[0].split("_data")[0], sfx) for lib, sfx in found})
+            )
+            rows.append(HealthResult(
+                label=RETIRED_LABEL, ok=True, detail=what or "retired library schemas remain",
+                fix_suggestions=[
+                    "An older engine's dml_utils install was renamed aside when the library was upgraded; no row was changed "
+                    "or deleted, and the engine never drops it. Nothing reads these schemas. They hold the old run records; "
+                    "drop them when you no longer want those. As dml_utils_owner (`SET ROLE dml_utils_owner` from the "
+                    "migration login): " + (f"`DROP SCHEMA {schemas} CASCADE; DROP TABLE {tables};`" if found else
+                                            "drop the schemas the row names and their two liquibase tracking tables"),
+                ],
+            ))
+    return rows
+
+
 def check_data_moves(engine_status: object = _ENGINE_STATUS_UNSET) -> list[HealthResult]:
     """One red row per ``blocked:`` or ``failed:`` data move, a warning per ``stalled:`` one, a note per ``paused:`` one,
     and a summary row. Nothing for a move that is working.
@@ -220,7 +274,8 @@ def check_data_moves(engine_status: object = _ENGINE_STATUS_UNSET) -> list[Healt
             label=SUMMARY_LABEL, ok=True, detail="not applicable: the engine's status endpoint could not be read",
         )]
     entries = _entries(status)
-    moves = None if entries is None else [e for e in entries if e["id"] not in _ENGINE_STATE_ROWS]
+    library_rows = _library_rows([e for e in entries or [] if e["id"] in _LIBRARY_IDS])
+    moves = None if entries is None else [e for e in entries if e["id"] not in _ENGINE_STATE_ROWS and e["id"] not in _LIBRARY_IDS]
     if moves is None:
         return [HealthResult(
             label=SUMMARY_LABEL, ok=True, detail="not applicable: this engine does not report its work (boot_work)",
@@ -239,8 +294,8 @@ def check_data_moves(engine_status: object = _ENGINE_STATUS_UNSET) -> list[Healt
             ))
     if not moves:
         if not rows:
-            return [HealthResult(label=SUMMARY_LABEL, ok=True, detail="no data move is open or failed")]
-        return rows
+            return [HealthResult(label=SUMMARY_LABEL, ok=True, detail="no data move is open or failed")] + library_rows
+        return rows + library_rows
     tally: dict[str, int] = {}
     for entry in moves:
         label = entry["id"][len(ID_PREFIX):]
@@ -327,4 +382,4 @@ def check_data_moves(engine_status: object = _ENGINE_STATUS_UNSET) -> list[Healt
             ))
     summary = ", ".join(f"{n} {state}" for state, n in sorted(tally.items()))
     rows.append(HealthResult(label=SUMMARY_LABEL, ok=True, detail=f"{len(moves)} open or failed: {summary}"))
-    return rows
+    return rows + library_rows

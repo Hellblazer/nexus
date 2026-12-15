@@ -14,7 +14,7 @@ The conexus plugin ships one development process to every Claude Code user: work
 
 Two files, read by the plugin's hooks: a project's tracked `.nexus/project.json` (tighten-only: a project may make the plugin stricter or add its own text, and never loosen a rule or turn telemetry on, because whoever controls a repository writes the file) and the user's `<account home>/.config/nexus/conexus.json`. The user-facing reference is [`docs/settings.md`](../settings.md): every key, how two values combine, the failure table and the advice row ids. Its key table is generated from `SETTINGS` in `_audience.py` (`uv run python -m tests._settings_doc` prints it) and `tests/test_settings_docs_lint.py` fails when the two disagree, when the page is absent, or when its advice row ids differ from `ADVICE_ROW_IDS`. The design of record is RDR-259.
 
-The two older markers, `.nexus/dev-process.json` (the Phase 2 file) and `scripts/agent-worktree-preflight.sh` (the Phase 1 file), are gone: a checkout with no `.nexus/project.json` reads plain (the seatbelt) whatever those files say. A project that relied on `.nexus/dev-process.json` for the strict guard writes `.nexus/project.json` with `"subagent_git": "strict"`.
+The two older markers, `.nexus/dev-process.json` (the Phase 2 file) and `scripts/agent-worktree-preflight.sh` (the Phase 1 file), are no longer read as markers (the preflight script itself still exists and worktree agents run it): a checkout with no `.nexus/project.json` reads plain (the seatbelt) whatever those files say. A project that relied on `.nexus/dev-process.json` for the strict guard writes `.nexus/project.json` with `"subagent_git": "strict"`.
 
 The default for every key is the same for everyone: the seatbelt, neutral text, no blocked advice row, no telemetry, the T1 nudge on. The seven destructive and other-party tools (`memory_delete`, `answer_plan_delete` and its old name, `memory_consolidate`, `nx_tidy`, `tuple_in`, `mailbox_send`) are auto-approved for every user; a user who wants a prompt adds an `ask` rule in their own Claude Code settings, and the plugin's approver answers on PreToolUse only, so Claude Code's own rule decides.
 
@@ -32,7 +32,7 @@ Invariants, each of which is a test:
 
 ## Declaring a rule: `tests/plugin-audience.yaml`
 
-Every `hooks.json` registration, every module that carries text or reads a setting, every injected constant and every rule that is not a constant has an entry, with `audience` (`EVERY-USER`, `SETTING:<key>` or `REMOVE`), `gate` (`none`, `setting` or `data`), `evidence` (the ledger row, the incident or the decision of record), `target_state` and `phase`. A registration is keyed on event plus argv: 23 registrations, 23 distinct argv; auto-approve is registered on PreToolUse only (8.5.8).
+Every `hooks.json` registration, every module that carries text or reads a setting, every injected constant and every rule that is not a constant has an entry, with `audience` (`EVERY-USER`, `SETTING:<key>` or `REMOVE`), `gate` (`none`, `setting` or `data`), `evidence` (the ledger row, the incident or the decision of record), `target_state` and `phase`. A registration is keyed on event plus argv: 24 registrations, 24 distinct argv; auto-approve is registered on PreToolUse only (8.5.8).
 
 `tests/test_plugin_audience_lint.py` (checker: `tests/_audience_manifest.py`) fails on:
 

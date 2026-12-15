@@ -7,8 +7,8 @@ timeout-ordering arithmetic, the parked-502 gateway retry) that do not need
 a live tuple row and are cheaper and more deterministic as mock-transport /
 monkeypatch tests than as engine round trips.
 
-Seven templates are loaded at engine boot (``service/src/main/resources/
-tuples/templates/{aspects,board,board-ci,lock,mailbox,memory-notice,queue}.yaml``; the
+Eight templates are loaded at engine boot (``service/src/main/resources/
+tuples/templates/{aspects,board,board-ci,lock,mailbox,memory-notice,queue,session-state}.yaml``; the
 ``ledger/<session_id>`` template was retired by nexus-onjvw and
 ``directory/<name>`` by nexus-hczdo.2.1). The tests below exercise mailbox and
 board, plus ``lock/<resource>`` as the ``id_from=keys`` reply target:
@@ -926,12 +926,12 @@ class TestTimeoutOrdering:
         captured: dict = {}
 
         def fake_post(self, path, payload, **kwargs):
-            captured.update(kwargs)
-            return {"tuples": []}
+            captured.update(kwargs, path=path)
+            return {"results": []}
 
         monkeypatch.setattr(HttpTupleStore, "_post", fake_post)
         store.rd("mailbox/x", timeout_s=10)
-        assert captured["timeout"] == 10 + _PARK_TIMEOUT_MARGIN_S
+        assert (captured["path"], captured["timeout"]) == ("/wait", 10 + _PARK_TIMEOUT_MARGIN_S)
 
     def test_rd_with_no_timeout_s_passes_no_timeout_override(
         self, monkeypatch: pytest.MonkeyPatch,
@@ -940,12 +940,12 @@ class TestTimeoutOrdering:
         captured: dict = {}
 
         def fake_post(self, path, payload, **kwargs):
-            captured.update(kwargs)
+            captured.update(kwargs, path=path)
             return {"tuples": []}
 
         monkeypatch.setattr(HttpTupleStore, "_post", fake_post)
         store.rd("mailbox/x")
-        assert captured["timeout"] is None
+        assert (captured["path"], captured["timeout"]) == ("/rd", None)
 
     def test_in_park_timeout_is_above_timeout_s(self, monkeypatch: pytest.MonkeyPatch) -> None:
         store = HttpTupleStore.__new__(HttpTupleStore)
@@ -976,13 +976,13 @@ class TestGatewayRetry:
             calls.append(request.url.path)
             if len(calls) == 1:
                 return httpx.Response(502, text="bad gateway")
-            return httpx.Response(200, json={"tuples": [{
+            return httpx.Response(200, json={"results": [{"subspace": "mailbox/x", "tuples": [{
                 "id": "a" * 64, "subspace": "mailbox/x", "template": "mailbox/<address>",
                 "keys": {"to": "x"}, "dims": {"from": "y"}, "body": "hi",
                 "claim_state": None, "claimant": None, "lease_until": None,
                 "attempts": 0, "consumed_at": None, "consumed_by": None,
                 "expires_at": None, "created_at": None,
-            }]})
+            }]}]})
 
         store._client = httpx.Client(
             base_url="https://mock.test", transport=httpx.MockTransport(handler),
@@ -990,7 +990,7 @@ class TestGatewayRetry:
 
         rows = store.rd("mailbox/x", {"to": "x"}, timeout_s=5)
 
-        assert calls == ["/v1/tuples/rd", "/v1/tuples/rd"]
+        assert calls == ["/v1/tuples/wait", "/v1/tuples/wait"]  # a blocking ascending rd rides /wait
         assert len(rows) == 1
         assert rows[0].id == "a" * 64
 

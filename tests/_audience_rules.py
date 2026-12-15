@@ -67,6 +67,7 @@ CHILD_ENV_NAMES = ("telemetry_child_env", "_telemetry_child_env")
 READER_SETTING: dict[str, str] = {
     "guard_mode": "subagent_git",
     "telemetry_enabled": "telemetry",
+    "session_state_post_enabled": "session_state_post",
     "t1_nudge_enabled": "t1_nudge",
     "advice_blocked": "advice_block",
     "project_text": "preflight",

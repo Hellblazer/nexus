@@ -75,12 +75,12 @@ class TenantExportIdTwinModelTest {
     }
 
     @Test
-    void theRegistrysOwnIdIsDeclaredAndTheKeyIsStillTheName() {
+    void theRegistrysOwnIdIsDeclaredComputedAndIsTheKey() {
         ExportTable registry = TenantExport.entry("catalog_collections").orElseThrow();
         assertThat(registry.triggerMaintained()).contains("collection_id", "superseded_by_id");
         assertThat(registry.notReferences()).contains("collection_id", "superseded_by_id");
         assertThat(registry.reassignedId()).isNull();
         assertThat(registry.primaryKey().stream().map(TenantExport.Column::name).toList())
-            .isEqualTo(List.of("tenant_id", "name"));
+            .as("RDR-229 Q5: the declared key is the id, which the import still computes").isEqualTo(List.of("tenant_id", "collection_id"));
     }
 }

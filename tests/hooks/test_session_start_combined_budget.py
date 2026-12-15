@@ -123,10 +123,12 @@ def _real_guidance_emitter_output() -> str:
         def __init__(self) -> None:
             self.stale: list = []
 
+    # Sam 2026-12-10, RDR facts from T2: the emitter adds one bullet in a project with an RDR directory. The budget bounds the
+    # LARGEST start, so the gate is held on and the bullet is always in the measure, whatever directory the test runs from.
     with patch(
         "nexus.upgrade_finish.detect_stale_processes",
         return_value=_FakeSkewReport(),
-    ):
+    ), patch("nexus.hooks._project_has_rdr_dir", return_value=True):
         return render_session_start(
             _REAL_SESSION_ID,
             mailbox_arm_text=f"\n\n{mailbox_arm_instruction()}",

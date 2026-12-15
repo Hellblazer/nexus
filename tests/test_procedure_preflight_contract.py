@@ -344,8 +344,7 @@ def test_a_changed_lint_marked_test_file_is_collected_by_the_changed_tests_step(
         "addopts = \"-m 'not integration and not slow and not lint'\"\n"
         'markers = ["lint: x", "slow: x", "integration: x"]\n'
     )
-    guard = "tests/test_mode_declarations_are_explicit.py"
-    _change(repo, {"pyproject.toml": cfg, guard: "def test_guard():\n    pass\n"})
+    _change(repo, {"pyproject.toml": cfg})
     _git(repo, "tag", "-f", "base")
     marked = {
         "lint": "tests/test_l.py",
@@ -362,8 +361,8 @@ def test_a_changed_lint_marked_test_file_is_collected_by_the_changed_tests_step(
     cmd = _command(_Run(repo)(), "the changed test files")
     rc, lines = _run(repo, _real_tools(tmp_path), cmd, BASH, _UNSET_PYTEST)
     assert rc == 0, lines
-    # the guard and the lint file run; the slow and the integration file do not
-    assert any(re.search(r"\b2 passed, 2 deselected in ", line) for line in lines), lines
+    # the lint file runs; the slow and the integration file do not
+    assert any(re.search(r"\b1 passed, 2 deselected in ", line) for line in lines), lines
     assert "integration row" in _command_text(_Run(repo)(), "the changed test files")
 
 
@@ -389,14 +388,14 @@ def test_every_pytest_command_turns_colour_off(repo: Path) -> None:
 
 def test_a_coloured_environment_still_reads_its_summary(repo: Path, tmp_path: Path) -> None:
     """The real pytest under FORCE_COLOR and PY_COLORS: the changed-tests step still passes."""
-    _change(repo, {"tests/test_mode_declarations_are_explicit.py": "def test_g():\n    pass\n"})
+    _change(repo, {"tests/test_b.py": "def test_b():\n    pass\n"})
     _git(repo, "tag", "-f", "base")
     _change(repo, {"tests/test_c.py": "def test_c():\n    pass\n"})
     cmd = _command(_Run(repo)(), "the changed test files")
     env = {**_UNSET_PYTEST, "FORCE_COLOR": "1", "PY_COLORS": "1"}
     rc, lines = _run(repo, _real_tools(tmp_path), cmd, BASH, env)
     assert rc == 0, lines
-    assert any(re.fullmatch(r"2 passed in [0-9.]+s", line) for line in lines), lines
+    assert any(re.fullmatch(r"1 passed in [0-9.]+s", line) for line in lines), lines
 
 
 @pytest.mark.parametrize("shell", _SHELLS)

@@ -517,13 +517,6 @@ class TestDynamicSharedMemory:
         assert src.index("f.write(wal_cap_conf(cluster_parent))") < src.index("f.write(dsm_conf(cluster_parent))")
 
 
-def test_the_split_shard_probe_keeps_its_clusters_in_its_private_tmpdir() -> None:
-    """The probe globs its own TMPDIR for clusters; on Linux without
-    NX_TEST_PG_ROOT=default they would land in /dev/shm, unseen and stranded."""
-    probe = Path(__file__).with_name("test_mode_declarations_are_explicit.py").read_text()
-    assert '"NX_TEST_PG_ROOT": "default"' in probe
-
-
 class TestWalCapOnlyWhereItHelps:
     """On disk the 64 MB cap only multiplies checkpoints; macOS stays unchanged."""
 

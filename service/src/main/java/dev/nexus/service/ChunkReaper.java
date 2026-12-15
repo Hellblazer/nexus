@@ -360,6 +360,8 @@ final class ChunkReaper {
         GATE_BUSY(false),
         /** A lock wait other than the gate timed out: a chunk row a client is refreshing, or the sibling registration. */
         LOCK_TIMEOUT(false),
+        /** The server picked this pass's transaction as a deadlock victim (40P01): a lock order the reaper shares with another writer; nothing was moved, retried next pass. */
+        DEADLOCK(false),
         /** The collection's census timed out {@value ChunkReaper#CENSUS_BACKOFF_AFTER} passes running and is resting. */
         CENSUS_BACKOFF(false),
         /** A statement other than the census timed out {@value ChunkReaper#TIMEOUT_BACKOFF_AFTER} passes running and is resting. */
@@ -512,6 +514,8 @@ final class ChunkReaper {
     private final AtomicLong gateBusyTotal = new AtomicLong();
     /** Collections skipped since boot because a lock wait other than the sweep gate timed out. Not a refusal. */
     private final AtomicLong lockTimeoutTotal = new AtomicLong();
+    /** Collections skipped since boot because the server chose a reaper statement as a deadlock victim (40P01). Not a refusal. */
+    private final AtomicLong deadlockTotal = new AtomicLong();
     /** Census statements that hit their bound since boot (each also a refusal). */
     private final AtomicLong censusTimedOutTotal = new AtomicLong();
     /** Collections skipped since boot because their census is resting after repeated timeouts. Not a refusal. */
@@ -668,6 +672,10 @@ final class ChunkReaper {
     /** Collections skipped since boot because a lock wait other than the sweep gate timed out. */
     long lockTimeoutTotal() {
         return lockTimeoutTotal.get();
+    }
+
+    long deadlockTotal() {
+        return deadlockTotal.get();
     }
 
     /** Census statements that hit their bound since boot. */
@@ -1054,6 +1062,9 @@ final class ChunkReaper {
                 return skip(tenant, name, chainMessage(e).contains(GATE_MESSAGE_MARKER)
                     ? Refusal.GATE_BUSY : Refusal.LOCK_TIMEOUT);
             }
+            if ("40P01".equals(sqlState(e))) {
+                return skip(tenant, name, Refusal.DEADLOCK);
+            }
             if ("57014".equals(sqlState(e))) {
                 // The dry run or the move hit its 25 s bound: a counted refusal, audited once, resting after the
                 // third in a row, never a stack trace every hour.
@@ -1259,6 +1270,14 @@ final class ChunkReaper {
                     "a lock wait timed out during expiry; retried next pass");
                 return new ExpiryResult(quarantine, expired, protectedCount, Refusal.LOCK_TIMEOUT, null);
             }
+            if ("40P01".equals(sqlState(e))) {
+                long n = deadlockTotal.incrementAndGet();
+                log.info("event=reaper_{}expire_skipped tenant={} quarantine={} reason={} deadlock_total={} "
+                        + "expired_before_refusal={} expiry_protected_before_refusal={} detail={}", v, tenant,
+                    quarantine, Refusal.DEADLOCK, n, expired, protectedCount,
+                    "the server chose the expiry as a deadlock victim and rolled it back; retried next pass");
+                return new ExpiryResult(quarantine, expired, protectedCount, Refusal.DEADLOCK, null);
+            }
             if ("57014".equals(sqlState(e))) {
                 // The expiry (or the listing of the sibling's origins) hit its bound: a counted refusal, audited
                 // once under the sibling's name, resting after the third in a row.
@@ -1308,11 +1327,13 @@ final class ChunkReaper {
 
     /** A collision with a live writer: counted on its own, logged at INFO, never audited, retried next pass. */
     private CollectionResult skip(String tenant, String collection, Refusal reason) {
-        long n = (reason == Refusal.GATE_BUSY ? gateBusyTotal : lockTimeoutTotal).incrementAndGet();
+        long n = (reason == Refusal.GATE_BUSY ? gateBusyTotal : reason == Refusal.DEADLOCK ? deadlockTotal : lockTimeoutTotal).incrementAndGet();
         log.info("event=reaper_collection_skipped tenant={} collection={} reason={} {}_total={} detail={}",
-            tenant, collection, reason, reason == Refusal.GATE_BUSY ? "gate_busy" : "lock_timeout", n,
+            tenant, collection, reason, reason == Refusal.GATE_BUSY ? "gate_busy" : reason == Refusal.DEADLOCK ? "deadlock" : "lock_timeout", n,
             reason == Refusal.GATE_BUSY
                 ? "a manifest writer holds the sweep gate; retried next pass"
+                : reason == Refusal.DEADLOCK
+                ? "the server chose this pass's transaction as a deadlock victim and rolled it back; retried next pass"
                 : "a lock wait timed out (a chunk row a client is refreshing, or the sibling registration); retried next pass");
         return new CollectionResult(collection, 0, 0, 0, reason, null);
     }

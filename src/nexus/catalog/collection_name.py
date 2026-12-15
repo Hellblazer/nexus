@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
-from nexus.catalog.rows.legacy_names import candidate_attributes, version_of_blank_row_label
+from nexus.catalog.rows.legacy_names import candidate_attributes, is_conformant_collection_name
+from nexus.collection_errors import BlankModelVersionError
 from nexus.corpus import CANONICAL_EMBEDDING_MODELS, CONTENT_TYPES, LOCAL_EMBEDDING_MODELS
 
 if TYPE_CHECKING:
@@ -30,11 +31,6 @@ if TYPE_CHECKING:
     from nexus.catalog.tumbler import Tumbler
 
 _log = structlog.get_logger(__name__)
-
-#: The embedding-model tokens a conformant collection name may carry, cloud and local: the
-#: closed set ``CollectionName.parse`` validates against, and the one the blank-version
-#: fallback keeps validating (``legacy_names`` cannot import it from ``nexus.corpus``).
-KNOWN_EMBEDDING_MODELS: frozenset[str] = CANONICAL_EMBEDDING_MODELS | LOCAL_EMBEDDING_MODELS
 
 #: The ``lifecycle_state`` values a ``for_tuple`` row may carry and still be written to (RDR-229
 #: P2.5). The engine's CHECK allows these and ``quarantine`` (hygiene-002); its tuple filter is
@@ -190,19 +186,13 @@ def version_from_for_tuple_row(
 
     An EMPTY ``model_version`` (the column is ``NOT NULL DEFAULT ''`` and an
     upsert never rewrites it, so such rows exist and cannot be repaired by
-    re-registering) falls back to the returned conformant name, with a warning.
-    When the name carries no version either (a legacy slug or a non-conformant
-    label: ``for_tuple`` answers such a pre-RDR-103 row since engine
-    0.1.200, RDR-229 P2.8) the answer is ``None``, a row with no readable version:
-    the caller answers the row as it is and refuses only a bump. A name that
-    parses to version 0 raises.
-
-    The fallback is temporary and lives in
-    :func:`nexus.catalog.rows.legacy_names.version_of_blank_row_label` (a migration
-    source, RDR-229 P2.2): P1.2's production census (nexus-p2m1x.2) counts rows with an
-    empty ``model_version``, and it comes out once D2's cloud run completes (no bead owns
-    the removal). It refuses a model token outside :data:`KNOWN_EMBEDDING_MODELS`, as
-    ``CollectionName.parse`` did.
+    re-registering) raises :class:`BlankModelVersionError` (a ``ValueError``) when the
+    row's name is conformant: the engine's data move repairs those, and since
+    nexus-p2m1x.39 (Sam, 2026-12-13) the version is no longer read from the name. When
+    the name is a legacy slug or any non-conformant label (``for_tuple`` answers such a
+    pre-RDR-103 row since engine 0.1.200, RDR-229 P2.8) the answer is ``None``, a row
+    with no readable version: the caller answers the row as it is and refuses only a
+    bump. The conformance test is :func:`nexus.catalog.rows.legacy_names.is_conformant_collection_name`.
     """
     got = (row.get("content_type"), row.get("owner_id"), row.get("embedding_model"))
     want = (content_type, owner_id, embedding_model)
@@ -219,7 +209,11 @@ def version_from_for_tuple_row(
         )
     raw = row.get("model_version")
     if raw == "":
-        return version_of_blank_row_label(row.get("name"), models=KNOWN_EMBEDDING_MODELS)
+        name = row.get("name")
+        if isinstance(name, str) and is_conformant_collection_name(name):
+            raise BlankModelVersionError(name)
+        _log.warning("collection_for_row_model_version_unreadable", collection=name)
+        return None
     version = row_version_number(raw)
     if version is None:
         raise ValueError(

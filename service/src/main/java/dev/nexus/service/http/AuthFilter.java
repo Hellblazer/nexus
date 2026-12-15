@@ -349,7 +349,7 @@ public final class AuthFilter extends Filter {
         // the ask answer records and nothing else. BoardReadGuard judges the parsed request (method, exact path, the
         // one project as a query parameter, no id lookup); MemoryHandler re-checks it as defense in depth layer 2.
         // RDR-264 Step 5: it also admits POST /v1/tuples/rd and /wait with no query string; TupleHandler, which reads
-        // the body, refuses everything but the two notice subspaces.
+        // the body, refuses everything but the two notice subspaces and (RDR-265 Step 3) session/state.
         if (dev.nexus.service.db.TokenStore.SCOPE_BOARD_READ.equals(scope)
                 && !BoardReadGuard.admitsRequest(exchange.getRequestMethod(), exchange.getRequestURI())) {
             log.debug("event=auth_rejected path={} method={} reason=board_read_scope_surface_forbidden",

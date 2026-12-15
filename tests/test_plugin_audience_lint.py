@@ -533,8 +533,8 @@ _ENV_VARS = ["NX_SERVICE_URL", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE
 @pytest.mark.parametrize("var", _ENV_VARS)
 def test_a_forbidden_variable_read_on_the_pinned_endpoint_path_fails(var: str) -> None:
     source = _read(rules.ENDPOINT_RESOLVE).replace(
-        'def pinned_endpoint(config_dir: Path) -> "tuple[str, str] | tuple[None, None]":\n',
-        f'def pinned_endpoint(config_dir: Path) -> "tuple[str, str] | tuple[None, None]":\n    os.environ.get("{var}")\n', 1)
+        'def pinned_endpoint(config_dir: Path, *, lease_margin: float = 0.0) -> "tuple[str, str] | tuple[None, None]":\n',
+        f'def pinned_endpoint(config_dir: Path, *, lease_margin: float = 0.0) -> "tuple[str, str] | tuple[None, None]":\n    os.environ.get("{var}")\n', 1)
     assert var in source
     assert rules.telemetry_read_problems(source, rules.ENDPOINT_ROOTS, "ep"), var
 

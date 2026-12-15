@@ -998,6 +998,8 @@ public final class StatusHandler implements HttpHandler {
             .append(",\"canary\":{\"green\":").append(c.green())
             .append(",\"red\":").append(c.red())
             .append(",\"unmeasured\":").append(c.unmeasured())
+            // nexus-enew7 step 3: a count of the indexes a remedy could not lift, never a name, a recall or a remedy (this route is unauthenticated).
+            .append(",\"held\":").append(c.held())
             .append(",\"last_run_at\":");
         appendSeconds(body, c.lastRunAt());
         body.append("}}");

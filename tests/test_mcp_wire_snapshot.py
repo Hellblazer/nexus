@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+# owner: client
+# guards: nexus-cnzei.5; src/nexus/mcp/core.py,src/nexus/mcp/catalog.py,scripts/mcp_wire_snapshot.py
+# class: U
 """Wire-schema snapshot pin for both nexus MCP servers (nexus-cnzei.5).
 
 Companion to ``tests/test_mcp_package.py``'s exact-name-SET tests

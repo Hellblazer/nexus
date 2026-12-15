@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 READS = {"opened": ["pyproject.toml"]}
 LINT = "import pytest\npytestmark = pytest.mark.lint\n\ndef test_it():\n    pass\n"
-CONFTEST = '_SESSION_ITEMS_CENSUS_TEST_NODEIDS: frozenset[str] = frozenset({"tests/test_guard.py::test_guard"})\n'
+CONFTEST = "# the conftest of the throwaway repo\n"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -44,7 +44,6 @@ def repo(tmp_path: Path) -> Path:
     _git(r, "config", "user.name", "t")
     _write(r, {
         "tests/conftest.py": CONFTEST,
-        "tests/test_guard.py": "def test_guard():\n    pass\n",
         "tests/test_scan.py": LINT,
         "tests/test_census.py": "import pytest\n\n@pytest.mark.census\ndef test_c():\n    pass\n",
         "tests/test_plain.py": "def test_p():\n    pass\n",
@@ -73,24 +72,17 @@ def _manifest(repo: Path, **surfaces: dict) -> dict:
     return {"tests": tests}
 
 
-def test_discovery_finds_lint_census_and_session_items_files_and_no_plain_test(repo: Path) -> None:
+def test_discovery_finds_lint_and_census_files_and_no_plain_test(repo: Path) -> None:
     known = mt.python_meta_tests(repo)
     assert known == {
         "tests/test_scan.py": {"lint"},
         "tests/test_census.py": {"census"},
         "tests/test_imports.py": {"lint"},
-        "tests/test_guard.py": {"session-items"},
     }
 
 
 def test_java_discovery_takes_source_walkers_and_leaves_out_integration_tests(repo: Path) -> None:
     assert mt.java_meta_tests(repo) == ["service/src/test/java/x/WalkGateTest.java"]
-
-
-def test_a_conftest_without_the_session_items_registry_stops_the_script(repo: Path) -> None:
-    (repo / "tests/conftest.py").write_text("x = 1\n")
-    with pytest.raises(SystemExit, match="_SESSION_ITEMS_CENSUS_TEST_NODEIDS"):
-        mt.python_meta_tests(repo)
 
 
 @pytest.mark.parametrize(
@@ -155,13 +147,6 @@ def test_a_meta_test_reading_through_an_opaque_subprocess_runs_whatever_the_diff
     assert sel.always["tests/test_scan.py"].endswith("uv run python scripts/x.py")
 
 
-def test_the_session_items_guard_runs_only_with_changed_test_files(repo: Path) -> None:
-    manifest = _manifest(repo, test_scan=READS, test_census=READS, test_imports=READS)
-    assert "tests/test_guard.py" not in mt.select(repo, ["docs/a.md"], "base", manifest).selected
-    sel = mt.select(repo, ["tests/test_plain.py"], "base", manifest)
-    assert "1 changed test file" in sel.selected["tests/test_guard.py"]
-
-
 def test_an_engine_source_change_selects_the_java_walkers_and_a_docs_change_does_not(repo: Path) -> None:
     manifest = _manifest(repo, test_scan=READS, test_census=READS, test_imports=READS)
     sel = mt.select(repo, ["service/src/main/java/x/Main.java"], "base", manifest)
@@ -174,7 +159,7 @@ def test_the_report_counts_every_kind_and_names_each_pick(repo: Path, capsys: py
     manifest = _manifest(repo, test_scan={"opened": ["docs/a.md"]}, test_imports=READS)
     mt.report(mt.select(repo, ["docs/a.md"], "base", manifest))
     out = capsys.readouterr().out
-    assert "meta-tests known: 4 Python (2 lint, 1 census, 1 session-items), 1 Java" in out
+    assert "meta-tests known: 3 Python (2 lint, 1 census), 1 Java" in out
     assert "tests/test_scan.py: reads docs/a.md" in out
     assert "tests/test_census.py: not in the manifest" in out
 
@@ -384,9 +369,10 @@ REPLAYS = json.loads(__import__("gzip").decompress((Path(__file__).parent / "met
 
 
 def test_every_repeat_offender_has_a_replay() -> None:
-    """Nine offenders in the T2 record (seven Python, two Java), one replay each. The names stay in
-    the fixture: one is a verb's name that a census keeps out of every other file."""
-    assert len(REPLAYS) == len({r["offender"] for r in REPLAYS}) == 9
+    """Eight offenders left of the T2 record's nine (six Python, two Java), one replay each: the
+    mode-declarations census was retired (RDR-258 Phase 1 review 1) and its replay went with it. The names
+    stay in the fixture: one is a verb's name that a census keeps out of every other file."""
+    assert len(REPLAYS) == len({r["offender"] for r in REPLAYS}) == 8
     assert sum(r["file"].endswith(".java") for r in REPLAYS) == 2
     assert all((REPO_ROOT / r["file"]).is_file() for r in REPLAYS)
 
@@ -423,40 +409,6 @@ def test_every_meta_scans_root_declared_in_the_repo_exists() -> None:
 
 
 # ── review fixes (code review of 41b5575aa) ──────────────────────────────────
-
-
-def _built_and_committed(repo: Path, conftest_extra: str = "") -> None:
-    _with_tracer(repo)
-    _write(repo, {
-        "tests/test_imports.py": LINT,
-        "tests/conftest.py": CONFTEST + conftest_extra,
-    })
-    mt.main(["build", "--repo", str(repo), "--jobs", "2"])
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "manifest")
-    _git(repo, "tag", "-f", "base")
-
-
-SKIP_IN_CONFTEST = (
-    "import pytest\n"
-    "def pytest_runtest_setup(item):\n"
-    "    if item.name == 'test_guard':\n"
-    "        pytest.skip('session.items shrank')\n"
-)
-
-
-@pytest.mark.parametrize(("conftest_extra", "rc"), [("", 0), (SKIP_IN_CONFTEST, 1)], ids=["passes", "skips-in-conftest"])
-def test_the_guard_counts_only_when_it_passes_a_skip_reported_at_the_conftest_fails_the_run(
-    repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str], conftest_extra: str, rc: int
-) -> None:
-    _built_and_committed(repo, conftest_extra)
-    # A sibling beside the census in the guard file: its pass is no evidence the census judged.
-    (repo / "tests/test_guard.py").write_text("def test_guard():\n    pass\n\ndef test_sibling():\n    pass\n")
-    (repo / "tests/test_plain.py").write_text("def test_p():\n    assert True\n")
-    assert mt.main(["run", "--repo", str(repo), "--base", "base"]) == rc
-    out = capsys.readouterr().out
-    assert "session-items guard with the changed test files ran in" in out
-    assert ("the session-items guard did not pass" in out) is bool(rc)
 
 
 def test_a_failing_meta_test_is_named_in_the_short_summary(
@@ -574,41 +526,6 @@ def test_select_reads_changed_names_from_stdin_one_per_line_or_nul_separated(
         assert json.loads(capsys.readouterr().out)["changed"] == ["docs/a b.md", "docs/c.md"]
 
 
-#: A stand-in for tests/conftest.py's NX_CENSUS_ONLY_JOB: skip-mark (never deselect) every item
-#: outside the guard module, so the census still sees them collected.
-CENSUS_ONLY_IN_CONFTEST = (
-    "import os, pytest\n"
-    "def pytest_collection_modifyitems(config, items):\n"
-    "    if os.environ.get('NX_CENSUS_ONLY_JOB') == '1':\n"
-    "        for item in items:\n"
-    "            if not item.nodeid.startswith('tests/test_guard.py::'):\n"
-    "                item.add_marker(pytest.mark.skip(reason='census-only'))\n"
-)
-
-
-def test_the_changed_test_files_are_collected_for_the_guard_and_not_run(
-    repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _built_and_committed(repo, CENSUS_ONLY_IN_CONFTEST)
-    (repo / "tests/test_plain.py").write_text("def test_p():\n    assert False, 'needs the engine'\n")
-    assert mt.main(["run", "--repo", str(repo), "--base", "base"]) == 0
-    assert "FAILED tests/test_plain.py" not in capsys.readouterr().out
-
-
-def test_a_session_finish_guard_forcing_a_red_fails_the_run_when_the_census_passes(
-    repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # tests/conftest.py's sessionfinish guards set exitstatus 1 and name no node.
-    forced = ("def pytest_sessionfinish(session):\n"
-              "    print('FAIL: a sessionfinish guard')\n"
-              "    session.exitstatus = 1\n")
-    _built_and_committed(repo, CENSUS_ONLY_IN_CONFTEST)
-    (repo / "tests/conftest.py").write_text(CONFTEST + CENSUS_ONLY_IN_CONFTEST + forced)
-    (repo / "tests/test_plain.py").write_text("def test_p():\n    assert False\n")
-    assert mt.main(["run", "--repo", str(repo), "--base", "base"]) == 1
-    assert "FAIL: a sessionfinish guard" in capsys.readouterr().out
-
-
 def test_a_scripts_module_imported_through_a_tests_helper_selects_the_test(repo: Path) -> None:
     _write(repo, {
         "scripts/checker.py": "C = 1\n",
@@ -623,24 +540,6 @@ def test_a_scripts_module_imported_through_a_tests_helper_selects_the_test(repo:
 def test_a_bare_name_present_in_two_roots_yields_both_files(repo: Path) -> None:
     _write(repo, {"scripts/twin.py": "", "tests/twin.py": "", "tests/test_twin.py": "import twin\n"})
     assert mt.module_files(repo, "tests/test_twin.py") == {"scripts/twin.py", "tests/twin.py"}
-
-
-@pytest.mark.parametrize("where", ["guard-sibling", "changed-guard-file"])
-def test_a_failure_outside_the_changed_test_files_stays_red_when_the_census_passes(
-    repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str], where: str
-) -> None:
-    _built_and_committed(repo)
-    if where == "guard-sibling":
-        # A ratchet beside the census in the guard file: not engine-bound, and run nowhere else.
-        (repo / "tests/test_guard.py").write_text("def test_guard():\n    pass\n\ndef test_ratchet():\n    assert False\n")
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "-qm", "ratchet")
-        _git(repo, "tag", "-f", "base")
-    (repo / "tests/test_plain.py").write_text("def test_p():\n    assert True\n")
-    if where == "changed-guard-file":
-        (repo / "tests/test_guard.py").write_text("def test_guard():\n    pass\n\ndef test_ratchet():\n    assert False\n")
-    assert mt.main(["run", "--repo", str(repo), "--base", "base"]) == 1
-    assert "advisory" not in capsys.readouterr().out
 
 
 def test_a_relative_import_resolves_from_the_test_package(repo: Path) -> None:

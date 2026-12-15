@@ -14,7 +14,10 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    tests/ helper) directly or through any chain of imports. The graph is built with ``ast`` over
    ``src/nexus``, ``tests``, ``scripts`` and ``conexus``: ``import``, ``from .. import``, relative imports,
    function-local imports, the parent packages an import executes, and dotted-module strings
-   (``patch("nexus.x.y")``, ``-m nexus.x``, ``pytest_plugins``). A test that spawns ``nx`` depends on the
+   (``patch("nexus.x.y")``, ``-m nexus.x``, ``pytest_plugins``), and ``importlib.import_module`` / ``__import__``
+   with a spelled-out name (a literal, a ``+`` of literals, an f-string with no field, a literal ``fromlist``).
+   Not followed: a name with a placeholder, one that comes from a variable or constant, a relative name,
+   ``importlib.util.find_spec`` and ``runpy``. A test that spawns ``nx`` depends on the
    console-script entry modules in pyproject.toml.
 2. **File reads.** It names a changed non-Python file (toml, ledger, doc, workflow yml, fixture, shell script)
    by path, by basename, by a pathlib chain (``ROOT / "docs" / "x.md"``), by a directory literal that holds it
@@ -82,7 +85,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 14
+CACHE_VERSION = 15
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
@@ -155,6 +158,8 @@ _TOKEN_RE = re.compile(
 )
 _ROUTE_RE = re.compile(r'"(/v1/[^"\s]*)"')
 _DOTTED_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$")
+#: a module name as ``import_module`` takes it: one segment or more (``_DOTTED_RE`` wants a dot)
+_MODULE_NAME_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 #: A test file that asks for the engine substrate: the tenant marker or fixtures, or the substrate helpers.
 _SUBSTRATE_RE = re.compile(r"t2_tenant|t2_service_env|_engine_substrate|fresh_tenant|substrate_env|ensure_engine")
 _WORD_RE = re.compile(r"[A-Za-z][\w-]{1,40}")
@@ -284,6 +289,18 @@ def _runs(parts: list[ast.Constant | None]) -> list[tuple[str, list[int]]]:
 
 def _const_str(node: ast.AST) -> ast.Constant | None:
     return node if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _literal_text(node: ast.AST) -> str | None:
+    """The text of a string the source spells out whole: a literal, a ``+`` of literals, an f-string with no field."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal_text(node.left), _literal_text(node.right)
+        return left + right if left is not None and right is not None else None
+    if isinstance(node, ast.JoinedStr) and all(isinstance(v, ast.Constant) for v in node.values):
+        return "".join(v.value for v in node.values)
+    return None
 
 
 def _div_parts(node: ast.AST, acc: list[ast.Constant | None], skip: set[int]) -> None:
@@ -458,6 +475,15 @@ def extract_facts(text: str, rel: str) -> dict:
             if name == "add_command" and node.args and isinstance(node.args[0], ast.Name):
                 kw = next((k.value.value for k in node.keywords if k.arg == "name" and isinstance(k.value, ast.Constant)), None)
                 adds.append((node.args[0].id, kw if isinstance(kw, str) else None))
+            if name in ("import_module", "__import__"):
+                # a module loaded by name is an import when the name is spelled out; a relative one needs ``package=``
+                arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg == "name"), None)
+                dyn = _literal_text(arg) if arg is not None else None
+                if dyn and _MODULE_NAME_RE.match(dyn):
+                    imports.add(dyn)
+                    fl = node.args[3] if len(node.args) > 3 else next((k.value for k in node.keywords if k.arg == "fromlist"), None)
+                    if isinstance(fl, (ast.List, ast.Tuple)):  # like ImportFrom: the names may be submodules
+                        imports.update(f"{dyn}.{e.value}" for e in fl.elts if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value.isidentifier())
             if name in _JOIN_FUNCS:
                 for run, ids in _runs([_const_str(a) for a in node.args]):
                     ct = _clean_token(run)

@@ -126,14 +126,10 @@ def test_a_python_change_gets_ruff_its_tests_and_the_standing_checks(
         # pipefail, so a diff git cannot read fails the step instead of running nothing.
         "( set -o pipefail; git diff -z --no-renames --diff-filter=d --name-only base...HEAD -- "
         "':(glob)src/**/*.py' | xargs -0 -r uvx ruff@0.15.18 check --force-exclude -- )",
-        # R13: the default-loop guard that judges only what its invocation collected
-        # rides in the same invocation as the changed tests; NOT_SLOW so a changed lint- or
-        # slow-marked file is collected, not deselected. NX_CLASS_A_MODE=report: the census is a class-A check in
-        # report mode (RDR-258 Phase 1), so an offender is a warning here and the step does not refuse.
-        "( set -o pipefail; { git diff -z --no-renames --diff-filter=d --name-only base...HEAD -- "
-        "':(glob)tests/**/test_*.py' && printf '%s\\0' "
-        "tests/test_mode_declarations_are_explicit.py; } | "
-        "xargs -0 -r env NX_CLASS_A_MODE=report uv run pytest -q -rf -p no:randomly --color=no -m 'not integration and not slow and not class_a' -- )",
+        # The changed test files; NOT_SLOW so a changed lint- or slow-marked file is collected, not deselected.
+        "( set -o pipefail; git diff -z --no-renames --diff-filter=d --name-only base...HEAD -- "
+        "':(glob)tests/**/test_*.py' | "
+        "xargs -0 -r uv run pytest -q -rf -p no:randomly --color=no -m 'not integration and not slow and not class_a' -- )",
     ]
     assert _bare(_commands(out)["code"]) == [
         "scripts/build-gate-jar.sh",
@@ -252,7 +248,7 @@ def test_a_docs_only_change_gets_the_docs_readers_and_no_code_checks(
         "f=$(uv run python scripts/select_docs_reader_tests.py --repo .)"
         # CI's docs lane: -o addopts= so lint-marked docs scans run too, integration and slow stay out.
         " && printf '%s\\n' \"$f\" | xargs uv run pytest -q -rf -p no:randomly --color=no"
-        " -o addopts= -m 'not integration and not slow'",
+        " -o addopts= -m 'not integration and not slow and not class_a'",
         BEAD_MANIFEST,
         FOLD_CHECK,  # CHANGELOG.md changed
     ]
@@ -427,11 +423,7 @@ def test_a_deleted_test_file_never_reaches_pytest(repo: Path, stubs: Path) -> No
     _git(repo, "tag", "-f", "base")
     _change(repo, {"tests/test_gone.py": None, "tests/deep/test_new.py": "x\n"})
     lines = _shell(repo, stubs, _command(_Run(repo)(), "the changed test files"))
-    # R13: the default-loop guard rides along in the same invocation.
-    assert _operands(lines) == [
-        "tests/deep/test_new.py",
-        "tests/test_mode_declarations_are_explicit.py",
-    ]
+    assert _operands(lines) == ["tests/deep/test_new.py"]
 
 
 @pytest.mark.skipif(BASH is None, reason="needs bash")

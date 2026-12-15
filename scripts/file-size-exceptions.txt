@@ -9,7 +9,7 @@ service/src/main/java/dev/nexus/service/db/CatalogRepository.java 15193
 service/src/main/java/dev/nexus/service/db/SchemaMigrator.java 1515
 service/src/main/java/dev/nexus/service/db/TaxonomyRepository.java 3220
 service/src/main/java/dev/nexus/service/db/TelemetryRepository.java 2950
-service/src/main/java/dev/nexus/service/db/TupleRepository.java 3554
+service/src/main/java/dev/nexus/service/db/TupleRepository.java 3494
 service/src/main/java/dev/nexus/service/http/CatalogHandler.java 4152
 service/src/main/java/dev/nexus/service/http/ChunkKeysAdminHandler.java 1535
 service/src/main/java/dev/nexus/service/http/TelemetryHandler.java 1646
@@ -66,7 +66,7 @@ service/src/test/java/dev/nexus/service/vectors/Rdr192EngineLivenessMatrixIntegr
 service/src/test/java/dev/nexus/service/vectors/Rdr192LiveCExplainEvidenceIntegrationTest.java 1214
 src/nexus/aspect_extractor.py 2661
 src/nexus/aspect_readers.py 2370
-src/nexus/aspect_worker.py 1765
+src/nexus/aspect_worker.py 1611
 src/nexus/catalog/http_catalog_client.py 5371
 src/nexus/catalog/store_hook.py 2614
 src/nexus/commands/catalog.py 2242
@@ -102,7 +102,7 @@ src/nexus/exporter.py 2279
 src/nexus/health.py 13602
 src/nexus/indexer.py 7679
 src/nexus/indexer_utils.py 1865
-src/nexus/mcp/channel.py 1779
+src/nexus/mcp/channel.py 1639
 src/nexus/mcp/core.py 17349
 src/nexus/mcp_infra.py 4744
 src/nexus/operators/dispatch.py 1959
@@ -121,7 +121,7 @@ tests/catalog/test_http_catalog_client.py 3276
 tests/catalog/test_manifest_write_many.py 1280
 tests/catalog/test_multi_batch_write.py 1193
 tests/catalog/test_recovery_bundle.py 1414
-tests/conftest.py 5733
+tests/conftest.py 5064
 tests/daemon/test_rdr149_lifecycle_conformance.py 3093
 tests/daemon/test_service_registry.py 1170
 tests/daemon/test_storage_service_daemon.py 5622
@@ -190,7 +190,7 @@ tests/test_continuation_envelope.py 1223
 tests/test_doc_indexer.py 3540
 tests/test_doc_skill_decay_lint.py 1175
 tests/test_doctor_cmd.py 2074
-tests/test_engine_substrate_pg_root.py 1507
+tests/test_engine_substrate_pg_root.py 1500
 tests/test_enrich_aspects.py 2965
 tests/test_enrich_command.py 1193
 tests/test_exporter.py 1546
@@ -216,10 +216,8 @@ tests/test_macos_guest_driver.py 1394
 tests/test_mcp_channel.py 3297
 tests/test_mcp_server.py 3572
 tests/test_mcp_tool_description_lint.py 1109
-tests/test_mcp_tuple_tools.py 1031
 tests/test_memory_curate.py 1270
 tests/test_mineru_child_dll_dirs.py 1246
-tests/test_mode_declarations_are_explicit.py 1621
 tests/test_nx_answer.py 5907
 tests/test_nx_answer_run_complete.py 1090
 tests/test_nx_bare_exec_lint.py 1180

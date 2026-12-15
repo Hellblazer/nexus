@@ -125,6 +125,7 @@ class HttpTokenStore:
             there would break admin flows. Unarmed boxes see no change
             (``bearer_for`` returns ``None``); a mint failure raises
             ``DataTokenMintError`` — the designed no-fallback path.
+        timeout: seconds for each request (default 30); the doctor's held-canary read passes a short one.
     """
 
     def __init__(
@@ -134,7 +135,9 @@ class HttpTokenStore:
         *,
         _token: str | None = None,
         prefer_data_token: bool = False,
+        timeout: float = 30.0,
     ) -> None:
+        self._timeout = timeout
         if base_url is not None:
             if _token is None:
                 _token = os.environ.get("NX_SERVICE_TOKEN", "")
@@ -198,7 +201,7 @@ class HttpTokenStore:
         # one of these per session-token refresh, and a per-client context re-read the CA bundle from an install
         # generation that may have been removed since the process started.
         return httpx.Client(
-            base_url=self._base_url, headers=headers, timeout=30.0,
+            base_url=self._base_url, headers=headers, timeout=self._timeout,
             **bearer_httpx_kwargs(),  # nexus-ec37o: the proxy and CA come from config.yml, never the environment
             event_hooks={"request": [stamp_request]},
         )

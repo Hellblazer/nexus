@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-gmiaf.18; src/nexus/catalog/factory.py,src/nexus/catalog/http_catalog_client.py
+# class: A
 """RDR-152 bead nexus-gmiaf.18 (P2.7): HttpCatalogClient + factory seam tests.
 
 Tests:

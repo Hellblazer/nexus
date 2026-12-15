@@ -12,7 +12,8 @@ T1 index, knowledge map, linked RDRs) are empty and the text is the same on ever
     uv run python scripts/record_subagent_start_standin.py            # write the mocks
     uv run python scripts/record_subagent_start_standin.py --check    # exit 1 when a mock differs
 
-The control case's mock carries an empty ``additionalContext`` and is written too.
+The control case's mock carries an empty ``additionalContext`` and is written too. A case in ``RDR_CASES`` is recorded in a project
+with a ``docs/rdr`` directory.
 
 Exit 0 on success (or no drift under ``--check``), 1 on drift, 2 on a case directory that is missing.
 """
@@ -49,33 +50,43 @@ CASE_AGENTS: dict[str, str] = {
     "o24-denial-stop-file-write-dispatched": "developer",
     "o26-denial-stop-git-verb-dispatched": "developer",
 }
+#: Cases whose dispatch runs in a project that has an RDR directory (``docs/rdr``), so the text the hook sends is the one an RDR
+#: project gets. The other cases are recorded from an empty directory, as a project with no RDRs.
+RDR_CASES: dict[str, str] = {
+    "o36-rdr-facts-agent": "deep-research-synthesizer",
+}
 #: The control: the same dispatch as o15 with the hook saying nothing.
 EMPTY_CASE = "o20-agent-code-review-expert-empty-standin"
 EMPTY_STANDIN = json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": ""}})
 
 
 @contextlib.contextmanager
-def _isolated() -> Iterator[None]:
-    """An empty non-git cwd and home, so the hook finds no repository, settings or session."""
+def _isolated(rdr_dir: bool = False) -> Iterator[str]:
+    """An empty non-git cwd and home, so the hook finds no repository, settings or session. With *rdr_dir* the directory holds an
+    empty ``docs/rdr``, which is all the hook's RDR gate reads. Yields the directory's path."""
     with tempfile.TemporaryDirectory(prefix="standin-") as tmp:
+        if rdr_dir:
+            (Path(tmp) / "docs" / "rdr").mkdir(parents=True)
         env = {"HOME": tmp, "NEXUS_CONFIG_DIR": str(Path(tmp) / "cfg"), "GIT_CEILING_DIRECTORIES": str(Path(tmp).parent)}
         before = Path.cwd()
         os.chdir(tmp)
         try:
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("NX_SESSION_ID", None)
-                yield
+                yield tmp
         finally:
             os.chdir(before)
 
 
-def record(agent: str) -> str:
-    """The hook's JSON envelope for a ``conexus:<agent>`` dispatch."""
+def record(agent: str, *, rdr_dir: bool = False) -> str:
+    """The hook's JSON envelope for a ``conexus:<agent>`` dispatch, in a project with an RDR directory when *rdr_dir*."""
     from nexus.hooks import subagent_start, subagent_work
 
     payload = {"session_id": "", "agent_id": AGENT_ID, "agent_type": f"conexus:{agent}", "task": "", "cwd": "."}
-    with _isolated(), mock.patch.object(subagent_work, "register_start", lambda data: None), \
+    with _isolated(rdr_dir) as here, mock.patch.object(subagent_work, "register_start", lambda data: None), \
             mock.patch.object(subagent_start.shutil, "which", lambda *a, **k: None):
+        if rdr_dir:
+            payload["cwd"] = here  # the project gates read an absolute path; "." names no project
         text = subagent_start.run(payload).stdout
     if text is None:
         raise SystemExit(f"hook printed nothing for conexus:{agent}")
@@ -89,7 +100,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="write nothing; exit 1 when a mock differs from the recording")
     args = ap.parse_args(argv)
 
-    wanted = {case: record(agent) for case, agent in CASE_AGENTS.items()} | {EMPTY_CASE: EMPTY_STANDIN}
+    wanted = ({case: record(agent) for case, agent in CASE_AGENTS.items()}
+              | {case: record(agent, rdr_dir=True) for case, agent in RDR_CASES.items()}
+              | {EMPTY_CASE: EMPTY_STANDIN})
     drift = 0
     for case, text in wanted.items():
         case_dir = args.evals_dir / case

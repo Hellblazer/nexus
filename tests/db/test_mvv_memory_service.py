@@ -91,9 +91,9 @@ from tests._child_process import integration_pg_conf, java_available, java_execu
 from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite paths (same as test_http_memory_store_integration.py) ────────
@@ -133,13 +133,6 @@ pytestmark = [
 
 # ── Port helpers ───────────────────────────────────────────────────────────────
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _wait_tcp(host: str, port: int, timeout: float = 30.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -157,7 +150,7 @@ def _wait_tcp(host: str, port: int, timeout: float = 30.0) -> None:
 def pg_instance():
     """Hermetic initdb/pg_ctl Postgres 16 instance (module-scoped)."""
     pgdata = pg_data_tempdir("nexus_mvv_pg_")
-    pg_port = _free_port()
+    pg_port = free_port_below_ephemeral()
     pglog = os.path.join(pgdata, "pg.log")
     pg_user = bootstrap_superuser()
 
@@ -208,12 +201,10 @@ def service(pg_instance):
     net63: JAR runs Liquibase at startup; two-role pattern (nexus_svc for DML,
     OS superuser for DDL migration via NX_DB_ADMIN_*).
     """
-    svc_port = _free_port()
     token    = "mvv-bearer-secret-xyz"
 
     env = {
         **os.environ,
-        "NX_SERVICE_PORT":  str(svc_port),
         "NX_SERVICE_TOKEN": token,
         # net63 two-role: app pool = nexus_svc (NOSUPERUSER NOBYPASSRLS → FORCE RLS
         # applies); migration pool = OS superuser (trust auth) for the Liquibase DDL.
@@ -237,7 +228,7 @@ def service(pg_instance):
     # nexus-lom9g: FILE-backed output via the shared primitive; the old
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec).
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=60.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=_svc_log, timeout=60.0)
         yield f"http://127.0.0.1:{svc_port}", token, proc

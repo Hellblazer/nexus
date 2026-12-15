@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import pathlib
 import sys
+import types
 
 import pytest
 
@@ -60,3 +61,19 @@ def test_a_settings_file_in_a_decoy_home_does_not_count(tmp_path, monkeypatch):
     real_file = os.path.join(real, ".config", "nexus", "conexus.json")
     if not os.path.isfile(real_file):
         assert _audience.telemetry_enabled() is False
+
+
+def test_the_windows_profile_wrapper_returns_what_the_profile_module_answers(audience_copy, monkeypatch):
+    """The wrapper in ``_audience.py`` hands over to ``_audience_profile.windows_profile_dir`` (a lazy sibling import), on every
+    platform and for both byte copies: the plugin finds the sibling beside it, the wheel's copy falls back to the package."""
+    stand_in = types.ModuleType("stand_in")
+    stand_in.windows_profile_dir = lambda: "STAND-IN"
+    decoy = types.ModuleType("decoy")
+    decoy.windows_profile_dir = lambda: "WRONG-MODULE"
+    if "_plugin_" in audience_copy.__name__:
+        monkeypatch.setitem(sys.modules, "_audience_profile", stand_in)
+        monkeypatch.setitem(sys.modules, "nexus.hooks._audience_profile", decoy)
+    else:
+        monkeypatch.setitem(sys.modules, "_audience_profile", None)  # not importable beside the wheel's copy
+        monkeypatch.setitem(sys.modules, "nexus.hooks._audience_profile", stand_in)
+    assert audience_copy._windows_profile_dir() == "STAND-IN"

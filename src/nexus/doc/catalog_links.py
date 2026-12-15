@@ -271,7 +271,8 @@ def scan_and_resolve_catalog_links(
 
 
 #: Schemes safe to emit as a clickable link target. A strict SUBSET of
-#: `_KNOWN_URI_SCHEMES` (the catalog's full register-boundary allowlist):
+#: `_KNOWN_URI_SCHEMES` (the schemes the client recognises; nothing validates against
+#: it at register, the engine owns that):
 #: excludes ``file`` (a host-local path — the very thing this helper
 #: exists to never leak), ``nx-note`` (a note's stored identity,
 #: RDR-231 — it names a T3 note, nothing a reader's browser follows), ``nx-orphan-backfill`` (an internal marker with

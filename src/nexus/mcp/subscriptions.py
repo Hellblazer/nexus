@@ -341,18 +341,17 @@ class SubscriptionSet:
                 f"subscribed at once, and {topic!r} would pass that"
             )
         self._aura_board[topic] = (datetime.now(UTC).isoformat(), {aura})
-        if topic not in self._board:
-            self._bump()
+        # A waiter that parks only on aura topics reads aura_topics(), which this changed even when the session
+        # already subscribes the topic.
+        self._bump()
 
     def release_auras(self) -> None:
         """Drop every aura-owned hold (a reload or a session handoff makes
         them again). The session's own subscriptions are untouched."""
         if not self._aura_board:
             return
-        dropped_delivered = any(t not in self._board for t in self._aura_board)
         self._aura_board.clear()
-        if dropped_delivered:
-            self._bump()
+        self._bump()  # aura_topics() changed, which a channel-less waiter parks on, whoever else holds the topic
 
     def unsubscribe(self, subspace: str) -> None:
         """Remove *subspace*. The identity mailbox can never be
@@ -366,7 +365,7 @@ class SubscriptionSet:
             del self._board[subspace]
             self._bump()
 
-    def entries(self) -> list[dict[str, Any]]:
+    def entries(self, *, aura_own_since: bool = False) -> list[dict[str, Any]]:
         """This set's DELIVERED subspaces, in the order
         ``tuple_subscriptions`` renders them: the identity mailbox first
         (when one is bound), then board topics. No cursor: delivery position lives in the
@@ -376,7 +375,14 @@ class SubscriptionSet:
         minus ``DEFAULT_BOARD_START_SKEW_S`` (30 s), so a post made in
         that margin before the subscribe is pushed too. This is the one place
         :mod:`nexus.mcp.channel`'s waiter reads to decide what to wait on
-        (:meth:`~nexus.mcp.channel.ChannelWaiter._build_specs`)."""
+        (:meth:`~nexus.mcp.channel.ChannelWaiter._build_specs`).
+
+        A topic both the session and an aura hold takes the earlier of the two
+        start positions, because both share the session's per-subscriber stamp.
+        With *aura_own_since* it takes the aura's hold time instead: a waiter
+        that never parked the session's topic before the aura held it has
+        stamped nothing there, and the earlier position would replay every row
+        since the session subscribed to the aura."""
         out: list[dict[str, Any]] = []
         if self.identity_mailbox:
             out.append({"subspace": self.identity_mailbox})
@@ -388,7 +394,7 @@ class SubscriptionSet:
                 # One delivered entry for a topic both hold: the earlier start
                 # position, so neither owner misses a row (both share the
                 # session's per-subscriber stamp, so nothing is delivered twice).
-                since = min(since, held[0])
+                since = held[0] if aura_own_since else min(since, held[0])
             if since:
                 entry["since"] = since
             out.append(entry)

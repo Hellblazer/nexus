@@ -277,7 +277,7 @@ All nexus-service network calls (staleness checks, upserts, deletes, queries) ar
 with `_vector_with_retry` — an exponential backoff helper in `retry.py` (renamed from
 `_chroma_with_retry` at RDR-155 P4b; it wraps the `/v1/vectors` HTTP calls to the service). If a call raises a
 transient error (HTTP 502/503/504/429, or a transport-level error such as `ConnectError` or
-`ReadTimeout`), it is retried up to 5 times with delays of 2 → 4 → 8 → 16 → 30 s (capped).
+`ReadTimeout`), it is tried up to 5 times in all (four retries), sleeping 2, 4, 8 and 16 s between attempts (the delay doubles from 2 s and is capped at 30 s; a rate-limit reply can widen the limit to 8 attempts).
 Non-retryable errors (400, 401, 403, 404) raise immediately without retry. An upsert that times out is not retried either: it raises `VectorUpsertTimeoutError`, because the engine may still be writing the batch.
 
 Each retry attempt is logged at WARNING level with the event key

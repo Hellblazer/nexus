@@ -2021,7 +2021,7 @@ public final class CatalogRepository {
     private static final Set<String> UPDATABLE_DOC_COLUMNS = Set.of(
         "title", "author", "year", "content_type", "file_path", "corpus",
         "physical_collection", "physical_collection_id", "chunk_count", "head_hash", "indexed_at",
-        "meta", "metadata", "source_mtime", "alias_of", "source_uri",
+        "meta", "metadata", "meta_delete_keys", "source_mtime", "alias_of", "source_uri",
         "bib_year", "bib_authors", "bib_venue", "bib_citation_count",
         "bib_semantic_scholar_id", "bib_openalex_id", "bib_doi", "bib_enriched_at");
 
@@ -2306,10 +2306,12 @@ public final class CatalogRepository {
                     + "' (allowed: " + UPDATABLE_DOC_COLUMNS + ")");
             }
         }
+        final List<String> metaDeleteKeys = CatalogMetaDeleteKeys.of(fields);
         var step = ctx.update(CATALOG_DOCUMENTS);
         UpdateSetMoreStep<?> more = null;
         for (var e : fields.entrySet()) {
             if (e.getValue() == null) continue;
+            if ("meta_delete_keys".equals(e.getKey())) continue;   // not a column: folded into the meta SET below (nexus-zir6y)
             // Strip deleted_at — must not be settable via updateDocument
             if ("deleted_at".equals(e.getKey()) || DocumentCollectionRef.ID.equals(e.getKey())) continue;   // the id is stamped below, from the resolved row
             // RDR-229 P4.1 step 4 drops catalog_documents.physical_collection: a move writes the id alone (the SET below, which replaces this placeholder), and the
@@ -2333,8 +2335,10 @@ public final class CatalogRepository {
             // contract; the bare SET silently dropped pre-existing keys
             // in service mode. jsonb_concat == the || operator.
             if ("meta".equals(e.getKey()) || "metadata".equals(e.getKey())) {
+                // nexus-zir6y: meta_delete_keys come out of the stored value first, then the incoming keys land, so a key named
+                // in both is set (the order the chunk-metadata merge and the manifest writes use).
                 Field<String> merged = DSL.function("jsonb_concat", String.class,
-                    DSL.coalesce(F_DOC_META, jsonbVal("{}")),
+                    CatalogMetaDeleteKeys.strip(DSL.coalesce(F_DOC_META, jsonbVal("{}")), metaDeleteKeys),
                     jsonbVal(jsonOrNull(e.getValue())));
                 more = (more == null)
                     ? step.set(F_DOC_META, merged)
@@ -2367,6 +2371,11 @@ public final class CatalogRepository {
             @SuppressWarnings("unchecked")
             Field<Object> f = (Field<Object>) DSL.field(DSL.name("catalog_documents", e.getKey()));
             more = (more == null) ? step.set(f, e.getValue()) : more.set(f, e.getValue());
+        }
+        if (!metaDeleteKeys.isEmpty() && fields.get("meta") == null && fields.get("metadata") == null) {
+            // nexus-zir6y: keys to remove and nothing to merge in.
+            Field<String> stripped = CatalogMetaDeleteKeys.strip(DSL.coalesce(F_DOC_META, jsonbVal("{}")), metaDeleteKeys);
+            more = (more == null) ? step.set(F_DOC_META, stripped) : more.set(F_DOC_META, stripped);
         }
         if (more == null) return null;
         // RDR-231 collection update: a moved note's URI names its new collection. The old collection
@@ -2433,7 +2442,7 @@ public final class CatalogRepository {
         boolean sawMeta = false;
         for (var e : fields.entrySet()) {
             if (e.getValue() == null || "deleted_at".equals(e.getKey())) continue;
-            if (!"meta".equals(e.getKey()) && !"metadata".equals(e.getKey())) return false;
+            if (!"meta".equals(e.getKey()) && !"metadata".equals(e.getKey()) && !"meta_delete_keys".equals(e.getKey())) return false;
             sawMeta = true;
         }
         return sawMeta;
@@ -10166,9 +10175,7 @@ public final class CatalogRepository {
                 // exactly like effectiveModel above.
                 lifecycleState = "live";
             } else {
-                if (nne(s(coll, "superseded_by")).isEmpty()) {
-                    LabelReuseGuard.requireReusable(ctx, tenant, name, gate3);   // ask p41-label-reuse-scope: refused before the new row's own checks; a tombstone registration is exempt
-                }
+                var newRowModel = CollectionMint.requireReusableTupleFirst(ctx, tenant, coll, contentType, requestedModel, requestedState, gate3);   // ask p41-label-reuse-scope: the guard, tuple lock first, refused before the new row's own checks; a tombstone registration is exempt
                 if (clientRoute) {
                     CollectionRegistration.requireClientNameNotQuarantine(name);
                     // RDR-229 P3.6: the label rule, on a NEW user-supplied label only (an existing row re-registers
@@ -10181,7 +10188,7 @@ public final class CatalogRepository {
                 modelVersion = CollectionRegistration.requiredModelVersion(coll);
                 CollectionRegistration.requireNameAgreesWithState(name, requestedState != null ? requestedState : "live");
                 // The profile/model/dimension rule is shared with the minting registration (CollectionRegistration).
-                var newModel = CollectionRegistration.resolveNewRowModel(ctx, tenant, contentType, requestedModel, name);
+                var newModel = newRowModel.get();   // read once, before the guard when it could be locked on
                 effectiveModel     = newModel.model();
                 effectiveDimension = newModel.dimension();
                 lifecycleState = requestedState != null ? requestedState : "live";
@@ -14113,7 +14120,7 @@ public final class CatalogRepository {
         // (item 10); the batch report names a refused row instead because it has others to carry on with.
         CollectionLabel.validateImport(s(coll, "name"));   // the shape and not_reserved (nexus-qkj8a), never the minted form
         LabelReserved.requireFree(ctx, tenant, s(coll, "name"));   // linda 2026-11-23, folio's review SB2: 409 label_reserved
-        LabelReuseGuard.requireReusable(ctx, tenant, s(coll, "name"), gate3);   // ask p41-label-reuse-scope: 409 label_held_by_retired_content (a fresh row, so no retired holder of a tombstone's state)
+        CollectionMint.requireReusableImport(ctx, tenant, coll, gate3);   // ask p41-label-reuse-scope: 409 label_held_by_retired_content, tuple lock first (a fresh row, so no retired holder of a tombstone's state)
         CollectionMint.refuseLiveTupleConflicts(ctx, tenant, List.of(coll), gate3);
         final boolean idOnly = RegistryIdOnly.now(ctx);   // RDR-229 P4.1 A3a: id-only INSERT, as in the batch
         // Columns in the statement, in the order of importInsertValues (see the batch); CollectionLifecycleWritersPinTest sees LIFECYCLE_STATE here.

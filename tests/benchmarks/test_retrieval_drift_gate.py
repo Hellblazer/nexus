@@ -63,7 +63,8 @@ from nexus._install.layout_core import exe_name
 from nexus.db.pg_provision import bootstrap_superuser
 
 from tests._child_process import integration_pg_conf, java_available, java_executable, pg_data_tempdir, stop_group
-from tests.db._service_fixture import spawn_service, wait_for_service
+from tests.db._service_fixture import wait_for_service
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 
 from tests.benchmarks.test_retrieval_ndcg import ndcg_at_k
 from tests.db._service_fixture import ENGINE_ADMIN_DB_ENV_KEYS, SERVICE_ROLES_SQL, pg_bin_dir
@@ -121,13 +122,6 @@ _BAND = 0.05
 _ABS_FLOOR = 0.30
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _wait_tcp(host: str, port: int, timeout: float = 120.0) -> None:
     # Generous: the jar runs ~120 Liquibase changesets + loads the bge-768
     # ONNX model before it listens (same rationale as test_embed_parity).
@@ -145,7 +139,7 @@ def _wait_tcp(host: str, port: int, timeout: float = 120.0) -> None:
 def pg_instance():
     """Hermetic PostgreSQL with the service schema (Liquibase runs in-jar)."""
     pgdata = pg_data_tempdir("nexus_ndcg_gate_pg_")
-    pg_port = _free_port()
+    pg_port = free_port_below_ephemeral()
     pg_user = bootstrap_superuser()
     try:
         subprocess.run(
@@ -179,11 +173,9 @@ def pg_instance():
 @pytest.fixture(scope="module")
 def java_service(pg_instance):
     """The shaded jar in local-embed mode (server-side bge-768)."""
-    svc_port = _free_port()
     chroma_data = tempfile.mkdtemp(prefix="nexus-ndcg-gate-chroma-")
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(svc_port),
         "NX_SERVICE_TOKEN": _TOKEN,
         "NX_DB_URL": (
             f"jdbc:postgresql://127.0.0.1:{pg_instance['port']}"
@@ -203,7 +195,7 @@ def java_service(pg_instance):
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec). This file sits
     # OUTSIDE tests/db/ and was missed by the first sweep's grep scope.
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=120.0)
     try:
         # 120s preserved: this jar also loads the bge-768 ONNX model before
         # listening, per the local _wait_tcp's own note.

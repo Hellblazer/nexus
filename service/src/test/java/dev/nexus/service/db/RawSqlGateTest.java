@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+// owner: engine
+// guards: nexus-xtmtf, nexus-mzuj9; service/src/main/java
+// class: U
 package dev.nexus.service.db;
 
 import static org.assertj.core.api.Assertions.assertThat;

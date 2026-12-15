@@ -8,6 +8,7 @@ and is not persisted: it is made again at each load (nexus-mdbds.11.1)."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
@@ -130,3 +131,55 @@ def test_the_registry_entry_carries_the_pid_the_aura_loader_checks(tmp_path) -> 
     assert resolve_session_entry(_SID, sessions_dir=tmp_path, pid_alive=alive) == ("tamsin", 77)
     assert resolve_session_name(_SID, sessions_dir=tmp_path, pid_alive=alive) == "tamsin"
     assert resolve_session_entry("nobody", sessions_dir=tmp_path, pid_alive=alive) is None
+
+
+def _subscribed_long_ago(topic: str, started: str) -> SubscriptionSet:
+    """A set the session subscribed to *topic* at *started* (a resumed record carries it as ``board_since``)."""
+    return SubscriptionSet.from_json({"session_id": _SID, "board": [topic], "board_since": {topic: started}})
+
+
+def test_an_aura_hold_on_a_topic_the_session_subscribes_bumps_the_set() -> None:
+    subs = SubscriptionSet(session_id=_SID)
+    _subscribe(subs, _TOPIC)
+    seen: list[int] = []
+    subs.add_listener(lambda s: seen.append(s.version))
+    before = subs.version
+
+    subs.subscribe_aura("ci-red", _TOPIC)
+
+    assert subs.version == before + 1 and seen == [before + 1]
+    subs.subscribe_aura("other-aura", _TOPIC)  # a second aura changes nothing a waiter reads
+    assert subs.version == before + 1
+
+
+def test_releasing_an_aura_hold_on_a_topic_the_session_subscribes_bumps_the_set() -> None:
+    subs = SubscriptionSet(session_id=_SID)
+    _subscribe(subs, _TOPIC)
+    subs.subscribe_aura("ci-red", _TOPIC)
+    before = subs.version
+
+    subs.release_auras()
+
+    assert subs.aura_topics() == []
+    assert subs.version == before + 1
+    subs.release_auras()  # nothing held: nothing changed
+    assert subs.version == before + 1
+
+
+def test_a_topic_both_hold_reaches_back_to_the_session_start_by_default_and_to_the_aura_hold_when_asked() -> None:
+    old = "2026-01-01T00:00:00+00:00"
+    subs = _subscribed_long_ago(_TOPIC, old)
+    held_at = datetime.now(UTC)
+    subs.subscribe_aura("ci-red", _TOPIC)
+
+    (shared,) = [e for e in subs.entries() if e["subspace"] == _TOPIC]
+    (aura_own,) = [e for e in subs.entries(aura_own_since=True) if e["subspace"] == _TOPIC]
+
+    assert shared["since"] == old
+    assert datetime.fromisoformat(aura_own["since"]) >= held_at
+    # a topic only the session holds, or only an aura holds, is the same either way
+    _subscribe(subs, "board/session-only")
+    subs.subscribe_aura("ci-red", "board/aura-only")
+    assert [e for e in subs.entries() if e["subspace"] != _TOPIC] == [
+        e for e in subs.entries(aura_own_since=True) if e["subspace"] != _TOPIC
+    ]

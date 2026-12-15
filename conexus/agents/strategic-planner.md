@@ -163,7 +163,7 @@ close a round. It is not a concession.
 **Round count is a signal about the plan's subject, not its quality.**
 Three rounds of real-in-isolation findings on a low-stakes feature means
 the audit is refining faster than the feature is worth. Say so plainly
-and ship the plan. On 2026-08-23 a five-round loop ran against one
+and ship the plan. In one observed run a five-round loop ran against one
 plan; rounds three through five refined hypothetical CI
 semantics for a release cut that had never been performed once. Every
 finding was real. The loop was still the defect.

@@ -334,7 +334,36 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
         for (String label : java.util.stream.Stream.of(quarantineCollection, originCollection).sorted().distinct().toList()) {
             dev.nexus.service.db.CatalogRepository.acquireSweepGateShared(ctx, tenant, label);
         }
-        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), List.of(quarantineCollection, originCollection));
+        holdTheRegistryRows(ctx, tenant, List.of(quarantineCollection, originCollection));
+    }
+
+    /**
+     * {@code FOR KEY SHARE} on every registry row of {@code labels}, retired ones too, in two statements. A locking statement under READ COMMITTED that had to wait
+     * for a row resumes with the snapshot it started with: a live row a registration committed while it waited (the registration holds the tombstone of the label
+     * {@code FOR UPDATE} first, then commits the new live row) is not among the rows it locks. The second statement's snapshot post-dates that wait, so it holds
+     * that row too, and the function that resolves the label live-first reads a row this transaction holds. A third registration landing between the two
+     * statements is not held; it would have to win the tombstone's row lock again, which a reaper holding it does not allow.
+     */
+    private static void holdTheRegistryRows(org.jooq.DSLContext ctx, String tenant, List<String> labels) {
+        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), labels);
+        dev.nexus.service.db.CollectionRegistry.lockForCleanup(ctx, tenant, List.of(), labels);
+    }
+
+    /**
+     * RDR-229 P4.1, nexus-p2m1x.35: the move's holds, in the order of the gc routes ({@code GcCollectionReads}): the sweep gate of the origin EXCLUSIVE first
+     * (the gate the function takes itself, re-entrant here; never shared first, which two reapers upgrading would deadlock on, 40P01), then every registry row of
+     * the origin's and the quarantine sibling's label {@code FOR KEY SHARE} in {@code collection_id} order, retired ones too. The function resolves the origin id
+     * before its own gate take and re-reads both labels at the chunk copy, the origin tag, the sibling's attributes and the audit row; holding the gate and the
+     * rows first means a one-row rename of the origin (which takes the gate shared and the row {@code FOR UPDATE}) has finished or waits, so the label names one
+     * row from the function's first read to its last write. A sibling that is not registered yet has no row to hold (the function registers it). The gate's wait
+     * runs out as 55P03 with the sweep gate marker ({@code gate_busy}); a row lock that does not come within {@code lockTimeoutMs} is a 55P03 without it
+     * ({@code lock_timeout}). Both are skips in {@code ChunkReaper}.
+     */
+    private static void holdForTheMove(org.jooq.DSLContext ctx, String tenant, String collection, String quarantineCollection,
+                                       int statementTimeoutMs, int lockTimeoutMs) {
+        dev.nexus.service.db.CatalogRepository.acquireSweepGateExclusiveHeldByGc(ctx, tenant, collection);   // sets its own 2 s lock bound
+        PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);                       // the caller's bounds again, for the rows
+        holdTheRegistryRows(ctx, tenant, List.of(collection, quarantineCollection));
     }
 
     private Pass call(String tenant, String collection, String quarantineCollection, String quarantinedAt,
@@ -346,6 +375,9 @@ public class ReaperRepository {   // not final: ChunkReaperIntegrationTest raise
             // The statement bound is its OWN statement before the call: the function body's own set_config of
             // statement_timeout cannot bound the statement already running it.
             PgSession.setStatementAndLockBounds(ctx, statementTimeoutMs, lockTimeoutMs);
+            if (!dryRun) {
+                holdForTheMove(ctx, tenant, collection, quarantineCollection, statementTimeoutMs, lockTimeoutMs);
+            }
             return ctx.selectFrom(REAPER_QUARANTINE_CHUNKS.call(
                     tenant, collection, quarantineCollection, quarantinedAt, rowLimit, interval,
                     floorFraction, floorMinChunks, dryRun))

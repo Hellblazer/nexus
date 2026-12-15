@@ -147,7 +147,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("CollectionTupleLock.Tuple.tenantId", "one component of a tuple a caller passes to take a per-tuple "
             + "advisory lock for that transaction; never stored, so a tenant reset has nothing to drop");
         notKeyed.put("RestoreIdFill.Filled.map", "one restore load's source-to-target id map, a value returned from a table's fill and dropped when the load ends (RDR-229 P3.11); never cached");
-        notKeyed.put("RestoreIdFill.Filled.relabelled", "one restore load's relabels, a value returned from the registry's fill and reported once (RDR-229 P3.11); never cached");
+        notKeyed.put("RestoreIdFill.REQUIRED_IDS", "the table.id_column names the expand's NOT_NULL lists guard, read once from the bundled lists at class load (nexus-p2m1x.35.3); constant schema names, no tenant state");
+        notKeyed.put("RestoreIdFill.Filled.relabelled","one restore load's relabels, a value returned from the registry's fill and reported once (RDR-229 P3.11); never cached");
         notKeyed.put("NonUniqueTwinCensus.P41_FULL", "P4.1's drop list, immutable, read once from p31-checks.tsv: table and column names, no tenant's data (RDR-229 P4.1 A1)");
         notKeyed.put("NonUniqueTwinCensus.Plain.columns", "one index's deparsed column definitions, a value of one census call (RDR-229 P4.1 A1); never cached");
         notKeyed.put("NonUniqueTwinCensus.Plain.options", "one index's sort options, a value of one census call (RDR-229 P4.1 A1); never cached");
@@ -278,6 +279,19 @@ final class TenantKeyedStateTables {
         notKeyed.put("DmlUtilsInstaller.status", "the latest data-move library install outcome (nexus-f3yqd.2.11): one "
             + "last-result slot for the engine's one database, written by the boot migration and read by the move worker; "
             + "it holds no tenant's data");
+        notKeyed.put("DmlUtilsInstaller.Library.schemas", "the schema names one vendored library installs into (nexus-azcro), "
+            + "fixed in the LIBRARIES constant; no tenant's data and nothing cached");
+        for (var held : new String[] {"LibraryRetirement.Result.holds", "LibraryRetirement.Live.incompleteRuns",
+            "LibraryRetirement.Live.openMoves", "DmlUtilsInstaller.Status.holds"}) {
+            notKeyed.put(held, "the move labels (never a tenant, a run label is reduced to its move's label) one retirement check "
+                + "found holding the library upgrade (nexus-azcro): an immutable value of one check's result, kept in the install "
+                + "status for the boot_work entry; it holds no tenant's data");
+        }
+        notKeyed.put("LibraryRetirement.Live.runLabels", "the labels of the unfinished runs one retirement check found (nexus-azcro), "
+            + "an immutable value of that check's result, used for one engine log line and never put in the status; the "
+            + "status names the owning move or a fixed phrase");
+        notKeyed.put("BaselineBreaks.Break.changesets", "the changeset keys a vendored library re-pin dropped or edited "
+            + "(nexus-azcro), read from the bundled baseline-breaks file; a build-time constant, no tenant's data");
         notKeyed.put("ChashConstraintValidator.knownTenants", "a supplier of the known tenant names (TokenStore#"
             + "listKnownTenants), read on the failure path of a VALIDATE; it caches nothing");
         notKeyed.put("ChashConstraintValidator.TENANT_COUNT_BUDGET_PROPERTY", CONSTANT);
@@ -517,6 +531,7 @@ final class TenantKeyedStateTables {
             "ChunkKeyAllowlistActivity.CHECK_FAILED",
             "ChunkReaper.censusBackoffTotal",
             "ChunkReaper.censusTimedOutTotal",
+            "ChunkReaper.deadlockTotal",
             "ChunkReaper.failedPassesTotal",
             "ChunkReaper.gateBusyTotal",
             "ChunkReaper.lockTimeoutTotal",

@@ -114,7 +114,7 @@ import pytest
 from tests import _count_report as count
 from tests._lint_line_anchor import resolve_anchor, resolve_ledger
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 TOTAL_NAME = "nexus_config_dir_by_value_imports"
 EXEMPT_NAME = "nexus_config_dir_setattr_exemptions"

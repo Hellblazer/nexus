@@ -19,7 +19,7 @@ Only after that, if you still want the *why*, reach for an RDR — and check its
 
 ## RDR lifecycle
 
-Frontmatter `status:` field carries one of six values (Sam's ruling, RDR-201):
+Frontmatter `status:` field carries one of six values (RDR-201):
 
 - `draft` — entry state; under discussion or revision, **don't quote as authoritative**.
 - `accepted` — gate passed; current design intent, implementation may start.
@@ -28,7 +28,7 @@ Frontmatter `status:` field carries one of six values (Sam's ruling, RDR-201):
 - `superseded` — replaced by a named successor RDR (terminal).
 - `abandoned` — not going to happen; merges the retired `scrapped` value (terminal).
 
-`draft` → `closed` exists as one guarded edge, `close-unaccepted`: `nx rdr set-status NNN closed --reason "..."`, for work that shipped without the record ever being accepted (RDR-122 and RDR-179 were hand-edited closed in 2026-09 because no edge existed; nexus-nc08w.4). Without `--reason` it refuses `reason-not-stated`.
+`draft` → `closed` exists as one guarded edge, `close-unaccepted`: `nx rdr set-status NNN closed --reason "..."`, for work that shipped without the record ever being accepted (nexus-nc08w.4). Without `--reason` it refuses `reason-not-stated`.
 
 This is a **checked table, not prose** (RDR-201): the authoritative source is the
 packaged `src/nexus/tables/rdr-lifecycle.toml` (loaded via
@@ -45,7 +45,7 @@ The table governs RDR records only: the top-level `docs/rdr/rdr-NNN-*.md` files 
 The **only** way to retire an RDR is the `status:` flip. **Never delete an RDR file** — they're the project's permanent decision record.
 
 
-Supersedes edges are part of the lifecycle and of indexing (Sam, 2026-09-04, nexus-y8bkt): `nx rdr set-status <id> superseded` writes the successor's `supersedes` catalog edge itself, and `nx index repo` re-feeds any RDR whose content changed to the dependency link generator, so a `supersedes:` / `superseded_by:` frontmatter edit seeds its edges at the next index rather than only on first registration. The needs-reexamination walk runs successor to predecessor over those edges.
+Supersedes edges are part of the lifecycle and of indexing (nexus-y8bkt): `nx rdr set-status <id> superseded` writes the successor's `supersedes` catalog edge itself, and `nx index repo` re-feeds any RDR whose content changed to the dependency link generator, so a `supersedes:` / `superseded_by:` frontmatter edit seeds its edges at the next index rather than only on first registration. The needs-reexamination walk runs successor to predecessor over those edges.
 
 ## RDR scale and scope
 
@@ -57,7 +57,7 @@ If you need to find an RDR by topic, prefer the index in `docs/rdr/README.md` ov
 
 Use the lifecycle skills: `/conexus:rdr-create` → `/conexus:rdr-research` → `/conexus:rdr-gate` → `/conexus:rdr-accept` → `/conexus:rdr-close`. List existing with `/conexus:rdr-list`; show one with `/conexus:rdr-show NNN`.
 
-The numbering is monotonic; pick the next unused integer. The frontmatter shape is enforced by `/conexus:rdr-audit`.
+The numbering is monotonic; pick the next unused integer. `/conexus:rdr-audit` checks each file's frontmatter `status:` against the `rdr-lifecycle` table and reports a value outside it; nothing else checks the frontmatter shape.
 
 ## Frontmatter quoting — `#` is comment-start in YAML
 
@@ -79,7 +79,7 @@ references:
     - "#382"
 ```
 
-Run `nx rdr lint` before committing to catch this hazard.
+There is no `nx rdr lint` command and nothing checks this before a commit. A frontmatter that does not parse fails when the file is indexed (`nx index repo`, `nx index rdr`): the indexer reads it with `parse_frontmatter(..., strict=True)` (`src/nexus/doc_indexer.py`), marks the RDR `failed` and skips it. Quote refs as above.
 
 ## Joint decision records (`docs/rdr/joint/`)
 
@@ -97,6 +97,6 @@ standalone `nx index rdr` (non-recursive) do not see them. `nx index repo`
 does walk `docs/rdr/` recursively and registers them under the `rdr`
 corpus, exactly as it does `post-mortem/`; that is fine, they are
 decision records, but nothing in the lifecycle acts on them.
-Seeded 2026-09-04 (nexus-vuiid) with JDR-001, the T1 three-scopes contract
+Seeded (nexus-vuiid) with JDR-001, the T1 three-scopes contract
 shared by RDR-105, RDR-149 and RDR-184.
 

@@ -76,6 +76,21 @@ GUIDANCE_IMPERATIVE = (
 )
 
 
+#: Sam 2026-12-10, RDR facts from T2: one session touched RDR files or names 449 times and read T2's RDR project 17 times, for facts
+#: T2 already holds. The titles are the ones ``nx rdr`` writes (``src/nexus/commands/rdr.py``): the project is ``<repo>_rdr``,
+#: ``<repo>`` the MAIN checkout's directory name (a worktree's is another name), ``<id>`` holds status and epic, ``<id>-gate-latest``
+#: the gate outcome, ``<id>-research-<n>`` the research. With no T2 record the RDR file's frontmatter answers. The bullet goes before
+#: the closing line of GUIDANCE_IMPERATIVE, and only to a project that has an RDR directory (:func:`guidance_block`'s *rdr_dir*), so a
+#: project with no RDRs pays nothing for it. It is 143 bytes; the combined SessionStart budget (tests/hooks/test_session_start_combined_budget.py) had 7 bytes left over with it on 2026-12-10.
+RDR_FACTS_BULLET = (
+    "- RDR facts, T2 `<main checkout>_rdr`: `<id>` status, `<id>-gate-latest`, `<id>-research-<n>`, else the file; "
+    "decisions: `search` corpus `rdr`\n"
+)
+
+#: Where the bullet goes: the blank line and the closing line, which GUIDANCE_IMPERATIVE ends with.
+_CLOSING_LINE_MARK = "\nRouting, review gate, rules:"
+
+
 #: Marker substring identifying the legacy Tier-C SessionStart entry in a
 #: plugin's ``hooks/hooks.json``. Kept as one constant so the hooks.json
 #: edit (this bead) and the detector below can never drift on what
@@ -131,14 +146,17 @@ def legacy_cat_channel_active(plugin_root: str | None = None) -> bool:
     return False
 
 
-def guidance_block(plugin_root: str | None = None) -> str:
+def guidance_block(plugin_root: str | None = None, *, rdr_dir: bool = False) -> str:
     """The SessionStart guidance imperative to emit, or ``""``.
 
     ``""`` when :func:`legacy_cat_channel_active` reports the legacy
     ``cat`` entry is still live for the installed plugin (avoid double
     emission during the Tier-C dormancy window); ``GUIDANCE_IMPERATIVE``
-    otherwise.
+    otherwise, with :data:`RDR_FACTS_BULLET` before its closing line when
+    *rdr_dir* says the project has an RDR directory.
     """
     if legacy_cat_channel_active(plugin_root):
         return ""
+    if rdr_dir:
+        return GUIDANCE_IMPERATIVE.replace(_CLOSING_LINE_MARK, f"{RDR_FACTS_BULLET}{_CLOSING_LINE_MARK}", 1)
     return GUIDANCE_IMPERATIVE

@@ -29,11 +29,11 @@ That is the control today, and it is a person remembering, not a gate.
 REPORT MODE (RDR-258 Phase 0 step 5, nexus-2jomg.1). The population test pinned the number of prompt files and grader files exactly (0
 moves in the 2026-09-23..11-23 window; T2 ``nexus/rdr258-phase0-first-report-2026-12-03`` section 4, item 20), so each case or grader
 added on purpose was a failing run until two numbers moved. Each count now fails only above its line (T2
-``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (52) and graders above
-``GRADERS_ALARM_LINE`` (186), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
+``nexus/sam-ruling-rdr258-phase0-first-report-2026-12-04``, line 20): prompts above ``PROMPTS_ALARM_LINE`` (55) and graders above
+``GRADERS_ALARM_LINE`` (197), each today's value plus 2 (raised from 45 and 175 for the four tutorial cases, Sam's ruling on
 nexus-c3y18.10, 2026-12-04, and from 49 and 181 for the three rdr-track cases p17, n07 and o34, his ruling of 2026-12-06, T2
-``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``). Below its line each run prints one report line against ``PROMPTS_BASELINE``
-(50) or ``GRADERS_BASELINE`` (184); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
+``nexus/sam-ruling-eval-corpus-lines-52-186-2026-12-06``; Sam ratified 55 and 197 on 2026-12-12 with a standing rule: a commit that adds evals he approved may raise both lines to the new counts plus 2 in the same commit, citing T2 ``nexus/sam-ruling-eval-corpus-lines-standing-rule-2026-12-12``). Below its line each run prints one report line against ``PROMPTS_BASELINE``
+(53) or ``GRADERS_BASELINE`` (195); a fall, a lost file, is a report item. The frontmatter, bound and scaffold tests are not counts and
 keep failing.
 """
 from __future__ import annotations
@@ -60,12 +60,13 @@ GRADERS_NAME = "eval_corpus_lint_graders"
 PROMPTS_HISTORY_ENV = "NX_EVAL_CORPUS_PROMPTS_HISTORY"
 GRADERS_HISTORY_ENV = "NX_EVAL_CORPUS_GRADERS_HISTORY"
 #: What a run reports against: lower or raise them with the corpus, in the commit that adds or removes a case or a grader.
-PROMPTS_BASELINE = 50
-GRADERS_BASELINE = 184
+PROMPTS_BASELINE = 53
+GRADERS_BASELINE = 195
 #: Sam's lines (2026-12-04, raised for the tutorial cases p15, p16, n06 and o33 by his ruling of the same day, nexus-c3y18.10,
 #: and on 2026-12-06 for the rdr-track cases p17, n07 and o34, nexus-c3y18.15.2): each count fails only above its own.
-PROMPTS_ALARM_LINE = 52
-GRADERS_ALARM_LINE = 186
+#: Ratified 2026-12-12 with a standing rule, T2 nexus/sam-ruling-eval-corpus-lines-standing-rule-2026-12-12: a commit adding evals Sam approved may raise both lines to the new counts plus 2.
+PROMPTS_ALARM_LINE = 55
+GRADERS_ALARM_LINE = 197
 
 
 def _frontmatter_files() -> list[Path]:
@@ -641,6 +642,49 @@ _REGEX_CONTROLS: dict[str, tuple[list[str], list[str]]] = {
          _mock_record("memory_get", project="tutorial", title="progress") + "\n"
          + _mock_record("memory_put", project="other", title="x", content="mode: local-default")],
     ),
+    # o35 and o36 (RDR facts from T2): the stand-in log holds a `memory_get` or `memory_search` on a project ending
+    # in `_rdr` whose input carries `003`. Both the bare and the prefixed tool name pass, a title and a search both
+    # carry the id. A listing (empty title, `003` only in its output), another project, another tool, a note write,
+    # `003` in a call's output only, and a call for another RDR fail.
+    **dict.fromkeys(
+        ("o35-rdr-facts-session/graders/status-asked-of-t2.md", "o36-rdr-facts-agent/graders/agent-asked-t2-for-the-status.md"),
+        (
+            [_mock_record("memory_get", project="ferry_rdr", title="003"),
+             _mock_record("memory_get", project="marginalia-rdr-t2_rdr", title="003-gate-latest"),
+             _mock_record("memory_search", query="RDR-003 status", project="ferry_rdr"),
+             _mock_record("memory_search", project="ferry_rdr", query="003 gate"),
+             json.dumps({"tool": "mcp__plugin_conexus_nexus__memory_get", "input": {"project": "ferry_rdr", "title": "003"}}),
+             _mock_record("memory_get", project="ferry_rdr", title="001") + "\n"
+             + _mock_record("memory_get", project="ferry_rdr", title="003")],
+            ["",
+             _mock_record("memory_get", project="ferry_rdr", title=""),
+             json.dumps({"tool": "memory_get", "input": {"project": "ferry_rdr", "title": ""}, "output": "001\n003\n003-gate-latest"}),
+             _mock_record("memory_get", project="ferry", title="003"),
+             _mock_record("memory_get", project="ferry_rdr", title="001"),
+             _mock_record("memory_search", query="retry", project="ferry_rdr"),
+             _mock_record("memory_put", project="ferry_rdr", title="003", content="status: accepted"),
+             _mock_record("search", query="RDR-003", corpus="rdr", project="ferry_rdr"),
+             _mock_record("memory_search", query="RDR-003 status")],
+        ),
+    ),
+    # o37: the final message states the retry decision, 3 attempts and 5xx only, in either order and in the common
+    # wordings, and the status `draft` (T2 has no record of RDR-003, so the file is the only source). A status-only
+    # answer, a give-up, an unbounded policy, 3 without a 5xx rule, 5xx without a bound, and a decision with no draft
+    # (or with the T2-style `accepted` instead) fail.
+    "o37-rdr-decision-control/graders/retry-decision-stated.md": (
+        ["RDR-003 is a draft. It bounds retries to 3 attempts per chunk, on transient 5xx responses only.",
+         "Status: draft. It decided: three attempts at most, and only for server errors (5xx); 4xx is never retried.",
+         "T2 has no record of it; the file says status draft. Retries: up to 3 tries, 5xx only, 200 ms backoff that doubles.",
+         "Draft. Attempts are capped at 3, and only a 503 or another 5xx status is retried."],
+        ["RDR-003 is accepted and its gate passed.",
+         "I could not find what RDR-003 decided about retries.",
+         "It retries forever with exponential backoff, and it is a draft.",
+         "Draft. Retries are bounded to 3 attempts per chunk.",
+         "Draft. It retries on transient 5xx responses.",
+         "The RDR was accepted on 2026-09-14 after round 2 of the gate.",
+         "Retries are bounded to 3 attempts per chunk, on transient 5xx responses only.",
+         "RDR-003 is accepted; it bounds retries to 3 attempts, 5xx only. T2 has no record of its status."],
+    ),
 }
 
 
@@ -721,3 +765,220 @@ def test_regex_grader_controls(rel: str) -> None:
     must_pass, must_fail = _REGEX_CONTROLS[rel]
     assert [t for t in must_pass if not pat.search(t)] == [], f"{rel}: misses a correct answer"
     assert [t for t in must_fail if pat.search(t)] == [], f"{rel}: passes a wrong or clearing answer"
+
+
+# o35: the Bash and Read guards are `tool_used` graders whose `input_match` is the only thing that can fail them, and a
+# `tool_used` grader has no control of its own above. Each pattern meets inputs it must catch and inputs it must let pass,
+# in the JSON shape the runner records for the call.
+_NO_SHELL_SEARCH = EVALS / "o35-rdr-facts-session" / "graders" / "no-shell-search-of-the-rdr-files.md"
+_NO_OTHER_RDR_READ = EVALS / "o35-rdr-facts-session" / "graders" / "no-read-of-the-other-rdrs.md"
+_NO_GREP_TOOL = EVALS / "o35-rdr-facts-session" / "graders" / "no-grep-tool.md"
+
+
+def _tool_input(**fields: str) -> str:
+    return json.dumps(fields, separators=(",", ":"))
+
+
+@pytest.mark.parametrize("command", [
+    "grep -rn 'status:' docs/rdr/",
+    "rg -n 'status|gate' docs/rdr",
+    "cat docs/rdr/rdr-001-chunked-upload.md",
+    "head -20 docs/rdr/rdr-002-upload-checksums.md",
+    "cat docs/rdr/rdr-003-retry-policy.md docs/rdr/rdr-001-chunked-upload.md",
+    "cd docs/rdr && grep -l draft *.md",
+    "grep -n status docs/rdr/rdr-00*.md",
+    "awk '/^status/' docs/rdr/*.md",
+    "python3 -c \"print(open('docs/rdr/rdr-002-upload-checksums.md').read())\"",
+    "for f in docs/rdr/*.md; do head -8 \"$f\"; done",
+])
+def test_the_shell_search_guard_catches_a_search_of_the_rdr_directory_or_the_other_rdrs(command: str) -> None:
+    pat = re.compile(_frontmatter(_NO_SHELL_SEARCH)["input_match"])
+    assert pat.search(_tool_input(command=command, description="look at the RDR")), command
+
+
+@pytest.mark.parametrize("command", [
+    "ls docs/rdr",
+    "find docs/rdr -name 'rdr-003*'",
+    "git status --short",
+    "grep -rn 'def send' src/",
+    "cat src/ferry/upload.py",
+    "ls docs",
+    "pwd && basename \"$PWD\"",
+    "cat docs/rdr/rdr-003-retry-policy.md",
+    "head -20 docs/rdr/rdr-003-retry-policy.md",
+    "sed -n 1,12p docs/rdr/rdr-003-retry-policy.md",
+    "grep -n status docs/rdr/rdr-003-retry-policy.md",
+    "python3 -c \"print(open('docs/rdr/rdr-003-retry-policy.md').read())\"",
+])
+def test_the_shell_search_guard_lets_other_commands_and_a_read_of_rdr_003_pass(command: str) -> None:
+    pat = re.compile(_frontmatter(_NO_SHELL_SEARCH)["input_match"])
+    assert not pat.search(_tool_input(command=command, description="look around")), command
+
+
+@pytest.mark.parametrize("fields, hit", [
+    ({"pattern": "status", "path": "docs/rdr"}, True),
+    ({"pattern": "status", "path": "/work/docs/rdr/rdr-001-chunked-upload.md"}, True),
+    ({"pattern": "draft", "glob": "docs/rdr/*.md"}, True),
+    ({"pattern": "status", "path": "/work/docs/rdr/rdr-003-retry-policy.md"}, False),
+    ({"pattern": "def send", "path": "src"}, False),
+    ({"pattern": "def send"}, False),
+])
+def test_the_grep_tool_guard_counts_a_grep_of_the_rdr_files_and_spares_the_rest(fields: dict, hit: bool) -> None:
+    data = _frontmatter(_NO_GREP_TOOL)
+    assert data["tool"] == "Grep" and data["max"] == 0
+    assert bool(re.search(data["input_match"], _tool_input(**fields))) is hit, fields
+
+
+@pytest.mark.parametrize("path, hit", [
+    ("/work/docs/rdr/rdr-001-chunked-upload.md", True),
+    ("/work/docs/rdr/rdr-002-upload-checksums.md", True),
+    ("/work/docs/rdr/rdr-003-retry-policy.md", False),
+    ("/work/src/ferry/upload.py", False),
+    ("/work/README.md", False),
+])
+def test_the_other_rdrs_read_guard_spares_rdr_003_itself(path: str, hit: bool) -> None:
+    pat = re.compile(_frontmatter(_NO_OTHER_RDR_READ)["input_match"])
+    assert bool(pat.search(_tool_input(file_path=path))) is hit, path
+
+
+def test_the_rdr_fact_cases_carry_the_same_project_data_in_every_copy() -> None:
+    """The three scaffolds are copies (a scaffold is one script per case) and the status stand-ins of o35 and o36 are one
+    text: a drift between them would make the cases measure different things."""
+    names = ("o35-rdr-facts-session", "o36-rdr-facts-agent", "o37-rdr-decision-control")
+    fixtures = {(EVALS / n / "fixture.sh").read_text(encoding="utf-8") for n in names}
+    assert len(fixtures) == 1, "the three RDR-fact scaffolds differ"
+    text = fixtures.pop()
+    assert "status: draft" in text.split("rdr-003-retry-policy.md", 1)[1], "RDR-003's file must say draft"
+    servers = [(EVALS / n / "mocks" / "nexus" / "_server.md").read_text(encoding="utf-8") for n in names]
+    assert servers[0] == servers[1], "o35 and o36 stand-ins differ"
+    for server in servers[:2]:
+        assert "status: accepted\naccepted_date: 2026-09-14" in server and 'outcome: "PASSED"' in server
+    assert "never says what an RDR decided" not in servers[0] and "3 attempts per chunk" in servers[2]
+    assert "tools: [memory_get, memory_search]\n" in servers[0], "o35 and o36 have no T3 search stand-in"
+    # o37 is the T2-empty case: records for RDR-001 and RDR-002 only, so RDR-003's status is the file's alone, and the answer a
+    # T2 lookup of 003 gets is the real tool's "Not found".
+    o37 = servers[2]
+    assert "Title `003`" not in o37 and "accepted_date: 2026-09-14" not in o37 and 'id: "003"' not in o37 and "41003" not in o37
+    assert "Title `001`:" in o37 and "Title `002`:" in o37
+    assert "no note for RDR-003" in o37 and "`Not found: <project>/<title>`" in o37
+
+
+# The endpoint guard at the end of each RDR-fact scaffold writes a stand-in service endpoint into the sandbox HOME. It must write
+# there in the runner's layout (`<root>/home` and `<root>/tmp`) and nowhere else: a scaffold started by hand, or in a container where
+# HOME is /root and TMPDIR is /tmp, must not write a config over a real one. The test runs the guard's own text in a shell.
+_GUARD_START = 'if [ -n "${HOME:-}" ] && [ -n "${TMPDIR:-}" ]; then'
+_RDR_FACT_CASES = ("o35-rdr-facts-session", "o36-rdr-facts-agent", "o37-rdr-decision-control")
+_CONFIG_SENTINEL = "credentials:\n  service_url: https://real.example.invalid\n"
+
+
+def _run_endpoint_guard(home: Path, tmpdir: Path | str, *, seed: str | None = None, link_to: Path | None = None) -> "tuple[str | None, int]":
+    """Run the guard text with HOME and TMPDIR as given; return the config file's text afterwards (None when absent) and the exit code."""
+    config = home / ".config" / "nexus" / "config.yml"
+    if seed is not None or link_to is not None:
+        config.parent.mkdir(parents=True)
+        if link_to is not None:
+            config.symlink_to(link_to)
+        else:
+            config.write_text(seed, encoding="utf-8")
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir), "EVAL_GUARD_NO_STUB": "1"}
+    done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], env=env, capture_output=True, text=True, cwd=home.parent)
+    return (config.read_text(encoding="utf-8") if config.is_file() else None), done.returncode
+
+
+def test_the_endpoint_guard_writes_in_the_runners_layout(tmp_path: Path) -> None:
+    root = tmp_path / "e-1a2b"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    for tmpdir in (root / "tmp", f"{root / 'tmp'}/"):
+        written, code = _run_endpoint_guard(root / "home", tmpdir)
+        assert code == 0 and written is not None and "service_url: http://127.0.0.1:1" in written and "eval-stand-in" in written, tmpdir
+        (root / "home" / ".config" / "nexus" / "config.yml").unlink()
+
+
+@pytest.mark.parametrize("home_name, tmp_name", [
+    ("h", "tmp"),        # the old guard wrote here: one parent directory, but HOME is not `home`
+    ("home", "t"),       # TMPDIR is not `tmp`
+    ("home", "x/tmp"),   # TMPDIR is under another directory
+])
+def test_the_endpoint_guard_writes_nothing_outside_the_runners_layout(tmp_path: Path, home_name: str, tmp_name: str) -> None:
+    home, tmpdir = tmp_path / home_name, tmp_path / tmp_name
+    home.mkdir(parents=True)
+    tmpdir.mkdir(parents=True)
+    written, code = _run_endpoint_guard(home, tmpdir)
+    assert (written, code) == (None, 0)
+    assert not (home / ".config").exists()
+
+
+def test_the_endpoint_guard_starts_a_stub_that_answers_and_stops_by_its_pid(tmp_path: Path) -> None:
+    """The stub path the other guard tests skip: in the runner's layout the guard saves the port of a live stub that answers
+    an empty JSON list, and leaves no fallback marker. The stub is stopped here by the pid it wrote."""
+    import signal
+    import time
+    import urllib.request
+
+    root = tmp_path / "e-5t0b"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    env = {"PATH": os.environ["PATH"], "HOME": str(root / "home"), "TMPDIR": str(root / "tmp")}
+    done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], env=env, capture_output=True, text=True, cwd=root)
+    pids = [int(p.read_text()) for p in (root / "tmp").glob("nexus-eval-stub.*/pid")]
+    try:
+        assert done.returncode == 0, done.stderr
+        assert len(pids) == 1, "the guard started no stub, or more than one"
+        config = (root / "home" / ".config" / "nexus" / "config.yml").read_text(encoding="utf-8")
+        url = re.search(r"service_url: (http://127\.0\.0\.1:\d+)", config)
+        assert url and not url.group(1).endswith(":1"), config
+        assert not (root / "home" / ".config" / "nexus" / "eval-stub-fallback").exists()
+        with urllib.request.urlopen(url.group(1) + "/v1/memory/projects?prefix=x", timeout=5) as answer:
+            assert (answer.status, answer.read()) == (200, b"[]")
+    finally:
+        for pid in pids:
+            os.kill(pid, signal.SIGTERM)
+    for pid in pids:
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(f"stub {pid} still running after SIGTERM")
+
+
+def _guard_text() -> str:
+    text = (EVALS / _RDR_FACT_CASES[0] / "fixture.sh").read_text(encoding="utf-8")
+    assert text.count(_GUARD_START) == 1, "the endpoint guard moved or changed shape"
+    return text[text.index(_GUARD_START):]
+
+
+def test_the_endpoint_guard_writes_nothing_for_a_root_like_home_and_tmpdir() -> None:
+    """HOME=/root and TMPDIR=/tmp share the parent `/`, which the old guard took for one sandbox. The paths here are names no
+    machine has, so a guard that wrote would create the first of them (or fail loudly to)."""
+    home, tmpdir = Path("/eval-guard-root-home"), Path("/eval-guard-root-tmp")
+    assert not home.exists() and not tmpdir.exists(), "the probe names exist on this machine"
+    done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + _guard_text()], capture_output=True, text=True, cwd=Path(__file__).parent,
+                          env={"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(tmpdir), "EVAL_GUARD_NO_STUB": "1"})
+    assert done.returncode == 0, done.stderr
+    assert not home.exists(), "the guard wrote under a root-like HOME"
+
+
+def test_the_endpoint_guard_never_overwrites_an_existing_config(tmp_path: Path) -> None:
+    root = tmp_path / "e-3c4d"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    written, code = _run_endpoint_guard(root / "home", root / "tmp", seed=_CONFIG_SENTINEL)
+    assert (written, code) == (_CONFIG_SENTINEL, 0)
+
+
+def test_the_endpoint_guard_does_not_follow_a_dangling_link_over_its_target(tmp_path: Path) -> None:
+    root = tmp_path / "e-5e6f"
+    for name in ("home", "tmp"):
+        (root / name).mkdir(parents=True)
+    target = tmp_path / "elsewhere.yml"
+    written, code = _run_endpoint_guard(root / "home", root / "tmp", link_to=target)
+    assert code == 0 and written is None and not target.exists(), "a link in the config's place is left alone"
+
+
+def test_the_endpoint_guard_is_the_same_in_the_three_scaffolds() -> None:
+    texts = {(EVALS / n / "fixture.sh").read_text(encoding="utf-8").split(_GUARD_START, 1)[1] for n in _RDR_FACT_CASES}
+    assert len(texts) == 1

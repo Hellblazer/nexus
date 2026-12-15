@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 (nexus-p2m1x.35, review round 2): the positive control of the recompile probe on the store after step 5. One LANGUAGE sql function that reads
+    nexus.topics.collection, a column the real drop removed. The server refuses to create such a function while check_function_bodies is on, so the changeset turns it
+    off for its own transaction (SET LOCAL) and the definition is stored; the probe re-creates it with check_function_bodies = on and must record 42703. If it does not,
+    zero failures on the real functions say nothing. Run through PgContainerHelper#runSuperuserTestChangelog; runAlways, bookkeeping in its own table. The tests carry no SQL
+    text (nexus-zrcj7), so the definition lives here.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="sql-planted-reader" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+SET LOCAL check_function_bodies = off;
+CREATE OR REPLACE FUNCTION nexus.zz_planted_sql_reader() RETURNS text LANGUAGE sql AS $f$
+    SELECT t.collection FROM nexus.topics t LIMIT 1
+$f$
+        </sql>
+    </changeSet>
+</databaseChangeLog>

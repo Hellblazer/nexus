@@ -86,7 +86,7 @@ Applies where the project has a `.beads/` directory; elsewhere skip the `bd` ste
 - Check bd ready for available work before starting
 - Update bead status when starting: bd update <id> --status=in_progress
 - Record discovered work as a note on the bead you hold, or hand it back; do not file beads for it
-- Do NOT close the bead: the caller owns close and commit behind the stacked-review gate (see § Completion Protocol)
+- Do NOT close the bead: the caller owns close behind the stacked-review gate (see § Completion Protocol). Do not commit unless your brief says to commit
 
 ## Completion Hand-Back (the review gate is the caller's standing job, not a per-turn reminder)
 
@@ -243,7 +243,7 @@ Call `nx_plan_audit` MCP tool if ANY of:
 This applies whether or not your dispatch brief includes a VERIFY/foreground line — it is a property of this agent, not of the caller's template.
 
 - Before declaring completion, verify claimed test counts by re-running the single named verify command yourself. Do not report a count you have not just re-confirmed in this turn.
-- Never idle on `run_in_background` or `Monitor` waiting for your own verification to finish. A dispatched subagent cannot receive `Monitor` events or background-task-completion notifications — those route to the MAIN loop only, never to you. Waiting on either strands your turn with no way to resume (2026-08-03: two developer dispatches stranded themselves this way in one session, each needing a manual nudge to recover).
+- Never idle on `run_in_background` or `Monitor` waiting for your own verification to finish. A dispatched subagent cannot receive `Monitor` events or background-task-completion notifications — those route to the MAIN loop only, never to you. Waiting on either strands your turn with no way to resume.
 - Hand your write-back to the orchestrator BEFORE stopping: through SubagentHandback where you have it (plain final text is not delivered there), else SendMessage, else your final message. An idle turn with nothing handed back is indistinguishable from a stranded one.
 
 ## Completion Protocol (MANDATORY)

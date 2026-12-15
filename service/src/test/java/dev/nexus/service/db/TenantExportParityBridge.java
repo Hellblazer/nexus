@@ -46,6 +46,15 @@ public final class TenantExportParityBridge {
         return out;
     }
 
+    /** The live table's primary key (first) and its UNIQUE keys, read from the catalog, for a test of another package. */
+    public static List<List<String>> liveKeys(DSLContext ctx, String table) {
+        var t = TenantExportRegistryParityTest.readLiveRlsTables(ctx).get(table);
+        List<List<String>> out = new ArrayList<>();
+        out.add(t.primaryKey());
+        out.addAll(t.uniqueKeys());
+        return out;
+    }
+
     /** How many live RLS tables the reader found (non-vacuity for a caller). */
     public static int liveTables(DSLContext ctx) {
         return TenantExportRegistryParityTest.readLiveRlsTables(ctx).size();

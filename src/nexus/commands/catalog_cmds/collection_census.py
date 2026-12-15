@@ -82,7 +82,8 @@ def render_text(rep: dict) -> list[str]:
                                             if x["conformant_siblings"] else ""))
     uv = rep["unusable_model_versions"]
     lines.append(f"   live rows whose model_version is empty or not v<digits>: {uv['count']} ({uv['empty']} empty, "
-                 f"{uv['malformed']} malformed); P1.4's client falls back to the name for an empty value until this is zero")
+                 f"{uv['malformed']} malformed); the client refuses a row with an empty value and a conformant name; the engine's "
+                 "repair-catalog-collection-model-version move fills it from a conformant name")
     _shown(lines, uv["rows"], lambda x: f"{x['name']}: model_version={x['model_version'] or '(empty)'}")
     mn = rep["minted_form_names"]
     lines.append(f"4. live names matching ^c[0-9]+$: {mn['count']}")

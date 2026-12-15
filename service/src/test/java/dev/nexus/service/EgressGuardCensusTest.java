@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+// owner: engine
+// guards: nexus-qfy01, RDR-210; service/src/main/java, service/pom.xml
+// class: U
 package dev.nexus.service;
 
 import org.junit.jupiter.api.Test;

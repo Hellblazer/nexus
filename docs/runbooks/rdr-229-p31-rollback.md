@@ -9,7 +9,7 @@ engine revert is relay-mediated and conexus-owned (`docs/contributing.md`, "Engi
 **Pause the open stamp moves, then run the down-step, then flip the tag. Never the tag flip alone, and never the down-step
 without the pause.**
 
-RDR-229 P3.1's engine adds a CHECK to every table that names a collection, `NOT VALID`. A `NOT VALID` CHECK is enforced on
+RDR-229 P3.1's engine adds a CHECK to every table of the P3.1 list that names a collection, `NOT VALID` (20 constraints in `service/src/main/resources/db/rdr229/p31-checks.tsv`; the four HISTORY tables get a nullable id column and no CHECK). A `NOT VALID` CHECK is enforced on
 every new row version, so an engine from before P3.1 (it knows no id column) can no longer write: its chunk INSERT, its
 supersede UPDATE and its carrier INSERTs fail with SQLSTATE 23514 (what it looks like: "If the tag was flipped without the
 down-step", below). The previous engine's tag is therefore flipped back only after the CHECKs are dropped. The id columns and
@@ -79,8 +79,8 @@ collection the previous engine creates still gets an id, and a tombstone it writ
 possibly minutes on a small one whose smallest stamped table is nearly empty, so read the query, never the clock. It stays
 open while the moves cannot run:
 
-- On a bring-your-own PostgreSQL (or a bundle without `pg_background`) every move stays blocked until the DBA installs
-  `pg_background`.
+- On a bring-your-own PostgreSQL (or a bundle without `pg_background`) every move over a table with rows stays blocked until the DBA installs
+  `pg_background`; a move over an empty table in the engine's closed set (`DataMoveWorker.EMPTY_STORE_FINISHABLE`) finishes without it.
 - On the cloud, the window lasts until pg_background is installed on the cloud's PostgreSQL (nexus-f3yqd.2.23).
 
 ## Procedure
@@ -197,7 +197,7 @@ SELECT conrelid::regclass AS relation, conname FROM pg_catalog.pg_constraint
 5. **Flip the tag.** Relay the previous `engine-service-v*` identity for redeploy
    (`conexus-dev-engine-redeploy`: `docker stop -t 30 conexus-engine`, `docker rm -f`, `docker run -d` of the new tag on the one
    `Role=db-engine` host; stop-start, one replica, no overlap, reconfirmed by bob after conexus RDR-007's database move,
-   2026-11-21). Only now.
+   2026-11-21). Only now. On the current schema no engine below `engine-service-v0.1.209` is a valid target (`vectors-094` and `vectors-095` dropped columns every older engine still reads); past that point the way back is a restore from a pre-upgrade backup.
 6. **Confirm.** `nx service probe` (reads `/version` live), then a write: index one document, or watch the engine log for
    SQLSTATE 23514, which must not appear.
 7. **Re-add the CHECKs, after the next P3.1 deploy and before the pause is released.** The down-step dropped the CHECKs, but
@@ -680,7 +680,7 @@ the engine's next write. A later deploy of the P3.1 engine then needs step 7. No
 - vectors-069 redefined 24 function bodies (the writers of the guarded tables, so that each sets the id). The down-step
   leaves all 24 function bodies in place: it drops constraints, and no changeset rollback runs. Two of them behave differently
   for the previous engine. `canary_query_ring_upsert` now raises SQLSTATE `23503` for a collection name with no registry row,
-  where it used to skip that entry; `catalog_reconcile_commit` now refuses an unregistered `physical_collection`. The
+  where it used to skip that entry; `catalog_reconcile_commit` (vectors-074 redefines vectors-069's body) now refuses an unregistered `physical_collection`. The
   previous engine's canary ring writer (`PciQueryRing`, before P3.1) drops the whole batch when one entry raises and has no
   per-entry retry, so after the rollback a batch of ring entries is lost whenever one of them names an unregistered
   collection. Nothing in this procedure undoes that, and the re-add does not touch the functions.

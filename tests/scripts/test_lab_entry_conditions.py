@@ -261,7 +261,9 @@ def test_exclusions_carry_a_reason_name_their_ci_step_and_are_not_stale() -> Non
         # the reason names the step that runs the script: a reason written about the wrong job is how a gap hides
         run = _step_run(e["ci_workflow"], e["ci_job"], e["ci_step"])
         assert len(run) == 1, f"{e['script']}: CI has {len(run)} step(s) '{e['ci_step']}' in job {e['ci_job']}"
-        assert e["script"] in run[0], f"{e['script']}: step '{e['ci_step']}' of job {e['ci_job']} does not run it"
+        # a module run as ``python -m tests.mod`` is the path tests/mod.py (what ``_ci_script_refs`` makes of it)
+        runs_it = e["script"] in run[0] or e["script"].removesuffix(".py").replace("/", ".") in run[0]
+        assert runs_it, f"{e['script']}: step '{e['ci_step']}' of job {e['ci_job']} does not run it"
     for _k, c in _entries(reg):
         if c.get("script"):
             assert c["script"] in refs, f"{c['id']}: CI no longer runs {c['script']}"

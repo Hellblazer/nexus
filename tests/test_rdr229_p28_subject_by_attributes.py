@@ -24,7 +24,7 @@ import pytest
 import nexus.catalog.factory as factory
 import nexus.corpus as corpus
 import nexus.repo_identity as repo_identity
-from nexus.catalog.collection_name import CollectionAttributes
+from nexus.catalog.collection_name import BlankModelVersionError, CollectionAttributes
 from nexus.catalog.http_catalog_client import HttpCatalogClient
 from nexus.corpus import CollectionRegistryUnreadableError, _resolve_promoted_model_token, t3_collection_name
 from nexus.db.http_vector_client import HttpVectorClient, _process_default_tenant
@@ -368,3 +368,46 @@ def test_collection_for_repo_answers_a_blank_version_row_and_refuses_a_bump(monk
     assert (got.label, got.model_version) == ("notes-from-2024", None)
     with pytest.raises(ValueError, match="set the row's model_version"):
         cat.collection_for_repo(Path("/repo"), "code", bump=True)
+
+
+# -- a conformant row with a blank version (nexus-p2m1x.39, Sam 2026-12-13) --
+# The slug arm above is unchanged (T2 nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13). A row whose name
+# is conformant used to take its version from the name; it is refused now, naming the repair.
+
+_BLANK_CONFORMANT = _row("code__1-7__bge-base-en-v15-768__v3", "code", "1-7", version="")
+
+
+def test_find_collection_refuses_a_blank_version_row_with_a_conformant_name(monkeypatch) -> None:
+    cat = _client(monkeypatch, {("code", "1-7", _MODEL): _BLANK_CONFORMANT})
+    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+        cat.find_collection("code", "1-7", _MODEL)
+
+
+@pytest.mark.parametrize("bump", [False, True])
+def test_collection_for_and_collection_for_repo_refuse_it_too(monkeypatch, bump) -> None:
+    cat = _repo_client(monkeypatch, {("code", "1-7", _MODEL): _BLANK_CONFORMANT})
+    with pytest.raises(BlankModelVersionError, match="code__1-7__bge-base-en-v15-768__v3"):
+        cat.collection_for("code", "1.7", _MODEL, bump=bump)
+    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+        cat.collection_for_repo(Path("/repo"), "code", bump=bump)
+
+
+def test_a_read_of_a_knowledge_subject_with_a_blank_version_row_surfaces_the_error() -> None:
+    """The read path used to fall back to the rendered name with a warning, which can be another collection than
+    the subject's own (a row at v3 against a rendered v1). A blank row is named instead of guessed past."""
+    class _Blank(_T3):
+        def find_collection(self, *a):  # type: ignore[override]
+            raise BlankModelVersionError("knowledge__field-notes__bge-base-en-v15-768__v3")
+
+    with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+        t3_collection_name("field-notes", t3=_Blank({"knowledge__field-notes__bge-base-en-v15-768__v1"}))
+
+
+def test_a_write_of_a_knowledge_subject_with_a_blank_version_row_carries_the_repair() -> None:
+    class _Blank(_T3):
+        def find_collection(self, *a):  # type: ignore[override]
+            raise BlankModelVersionError("knowledge__field-notes__bge-base-en-v15-768__v3")
+
+    with pytest.raises(CollectionRegistryUnreadableError, match="repair-catalog-collection-model-version"):
+        t3_collection_name("field-notes", t3=_Blank({"knowledge__field-notes"}), for_write=True)
+

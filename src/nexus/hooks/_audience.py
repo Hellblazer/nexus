@@ -124,6 +124,7 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("subagent_rules", "line", None, True, False, "project only", None, 200),
         Setting("subagent_rules_agents", "lines", [], True, False, "project only", [], 80),
         Setting("telemetry", "bool", False, False, True, "user only", False),
+        Setting("session_state_post", "bool", False, False, True, "user only", False),
         Setting("t1_nudge", "bool", True, False, True, "user only", True),
     )
 }
@@ -228,33 +229,12 @@ def provenance_label(key: str, source: str, value: "str | None" = None, checkout
 
 
 def _windows_profile_dir() -> "str | None":
-    """The profile folder from the known-folder API (``FOLDERID_Profile``)."""
-    import ctypes  # noqa: PLC0415 -- Windows only; a POSIX hook never pays for it
-    from ctypes import wintypes  # noqa: PLC0415 -- same
-
-    class _GUID(ctypes.Structure):
-        _fields_ = [
-            ("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
-            ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8),
-        ]
-
-    folderid = _GUID(
-        0x5E6C858F, 0x0E22, 0x4760,
-        (ctypes.c_ubyte * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73),
-    )
-    path = ctypes.c_wchar_p()
-    shell32 = ctypes.WinDLL("shell32", use_last_error=True)  # type: ignore[attr-defined]
-    ole32 = ctypes.WinDLL("ole32")  # type: ignore[attr-defined]
-    shell32.SHGetKnownFolderPath.argtypes = [
-        ctypes.POINTER(_GUID), wintypes.DWORD, wintypes.HANDLE,
-        ctypes.POINTER(ctypes.c_wchar_p),
-    ]
-    if shell32.SHGetKnownFolderPath(ctypes.byref(folderid), 0, None, ctypes.byref(path)) != 0:
-        return None
+    """The profile folder from the known-folder API (``FOLDERID_Profile``), looked up in the sibling module on first use."""
     try:
-        return path.value
-    finally:
-        ole32.CoTaskMemFree(path)
+        from _audience_profile import windows_profile_dir  # noqa: PLC0415 -- the plugin's module, beside this file
+    except ImportError:
+        from nexus.hooks._audience_profile import windows_profile_dir  # noqa: PLC0415 -- the wheel's
+    return windows_profile_dir()
 
 
 def _posix_uid() -> "int | None":
@@ -888,7 +868,7 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     s.values["brief_questions"] = list(s.project_questions) + list(s.user_questions)
     if s.values["brief_questions"]:
         s.sources["brief_questions"] = "+".join(n for n, q in (("project", s.project_questions), ("user", s.user_questions)) if q)
-    for key in ("telemetry", "t1_nudge"):
+    for key in ("telemetry", "session_state_post", "t1_nudge"):
         if key in user.values:
             s.values[key], s.sources[key] = user.values[key], "user"
     s.user = {k: _default_of(sp) for k, sp in SETTINGS.items() if sp.user and k != "version"}
@@ -971,7 +951,8 @@ def user_settings() -> "dict[str, object]":
     try:
         return _user_values()
     except BaseException:  # noqa: BLE001
-        return {"subagent_git": STRICT, "advice_block": [], "brief_questions": [], "telemetry": False, "t1_nudge": True}
+        return {"subagent_git": STRICT, "advice_block": [], "brief_questions": [], "telemetry": False,
+                "session_state_post": False, "t1_nudge": True}
 
 
 def guard_mode(payload: object, head: bool = False) -> str:
@@ -1070,6 +1051,14 @@ def telemetry_enabled() -> bool:
     """The user's ``telemetry`` setting (default false). False on any error: it sends data, so it loosens."""
     try:
         return _user_values()["telemetry"] is True
+    except BaseException:  # noqa: BLE001
+        return False
+
+
+def session_state_post_enabled() -> bool:
+    """The user's ``session_state_post`` setting (default false). False on any error: it sends data, so it loosens."""
+    try:
+        return _user_values()["session_state_post"] is True
     except BaseException:  # noqa: BLE001
         return False
 

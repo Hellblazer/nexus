@@ -53,10 +53,7 @@ from __future__ import annotations
 
 import os
 import shutil
-import socket
 import subprocess
-import tempfile
-import time
 from pathlib import Path
 from typing import Generator
 
@@ -66,8 +63,9 @@ import pytest
 from nexus._install.layout_core import exe_name
 from nexus.db.pg_provision import bootstrap_superuser
 
-from tests._child_process import integration_pg_conf, java_available, java_executable, pg_data_tempdir, popen_in_group, stop_group
+from tests._child_process import integration_pg_conf, java_available, java_executable, pg_data_tempdir, stop_group
 from tests.db._service_fixture import SERVICE_ROLES_SQL, jar_argv, pg_bin_dir
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite paths ─────────────────────────────────────────────────────────
@@ -158,28 +156,6 @@ _ONNX_MODEL   = "bge-base-en-v15-768"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _wait_tcp(host: str, port: int, timeout: float = 180.0) -> None:
-    # nexus-o06g4: the JAR runs ~120 Liquibase changesets + loads the bge-768
-    # ONNX at startup; 30/45s was too short on slower hosts (darwin JVM) and
-    # produced false TimeoutError "errors" in the integration run. 180s matches
-    # the observed cold-start budget (init --service ~1-2 min).
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.3):
-                return
-        except OSError:
-            time.sleep(0.1)
-    raise TimeoutError(f"port {port} on {host} not reachable after {timeout}s")
-
-
 def _cosine_sim(a: list[float], b: list[float]) -> float:
     """Cosine similarity in float64."""
     va = np.array(a, dtype=np.float64)
@@ -221,7 +197,7 @@ def _provision_pg() -> tuple[dict, str]:
     the bootstrap.
     """
     pgdata  = pg_data_tempdir("nexus_parity_pg_")
-    pg_port = _free_port()
+    pg_port = free_port_below_ephemeral()
     pglog   = os.path.join(pgdata, "pg.log")
     pg_user = bootstrap_superuser()
 
@@ -271,10 +247,8 @@ def _teardown_pg(pgdata: str) -> None:
 def _start_service(pg: dict, token: str, voyage_key: str | None = None,
                    timeout: float = 180.0) -> tuple[subprocess.Popen, int]:
     """Launch JAR in parity-gate mode.  Returns (proc, port)."""
-    svc_port = _free_port()
     env = {
         **os.environ,
-        "NX_SERVICE_PORT":  str(svc_port),
         "NX_SERVICE_TOKEN": token,
         "NX_DB_URL": (
             f"jdbc:postgresql://127.0.0.1:{pg['port']}/{pg['dbname']}"
@@ -305,29 +279,16 @@ def _start_service(pg: dict, token: str, voyage_key: str | None = None,
         env.pop("NX_VOYAGE_API_KEY", None)
         env.pop("VOYAGE_API_KEY", None)  # ensure local mode
 
-    # nexus-o06g4: write the JAR's startup output to a FILE, not undrained
-    # PIPEs. The service logs ~120 Liquibase changesets + Helidon startup at
-    # boot; with stdout/stderr=PIPE and nobody draining them, the 64KB pipe
-    # buffer fills, the JVM BLOCKS on write, never finishes startup, and never
-    # binds the port — so _wait_tcp always timed out (the real cause of the
-    # integration-run "TimeoutError" errors, NOT a too-short timeout). The
-    # production launcher (storage_service_daemon) redirects to log files for
-    # exactly this reason.
-    log_path = os.path.join(tempfile.gettempdir(), f"nexus-svc-parity-{svc_port}.log")
-    # The child holds its own handle to the log, so the parent's closes here.
-    with open(log_path, "wb") as log_fh:
-        proc = popen_in_group(
-            jar_argv(_JAVA, _JAR),
-            env=env,
-            stdout=log_fh,
-            stderr=subprocess.STDOUT,
-        )
-    # Every exit from the port wait that does not hand proc to the caller stops its
-    # group: a timeout, a KeyboardInterrupt, anything. Without this a failed boot
-    # leaked the JVM (nexus-f9bgu residuals; pinned by
-    # tests/db/test_embed_parity_spawn_teardown.py).
+    # nexus-o06g4: the JAR's startup output goes to a FILE, not undrained PIPEs. The service logs ~120 Liquibase
+    # changesets + Helidon startup at boot; with stdout/stderr=PIPE and nobody draining them, the 64KB pipe buffer
+    # fills, the JVM BLOCKS on write and never binds the port. spawn_service_on_own_port does that, lets the engine pick
+    # its port (a probed-then-closed one can be taken first), and stops the process group when the wait for the port
+    # fails: a timeout, an early exit, an interrupt. The budget is 180 s: the JAR runs the migration and loads the
+    # bge-768 ONNX before it listens (nexus-o06g4: 30/45 s gave false TimeoutErrors on slower hosts).
+    proc, log_path, svc_port = spawn_service_on_own_port(jar_argv(_JAVA, _JAR), env, timeout=timeout)
+    # Any exit from the boot-floor wait that does not hand proc to the caller stops its group too
+    # (pinned by tests/db/test_embed_parity_spawn_teardown.py).
     try:
-        _wait_tcp("127.0.0.1", svc_port, timeout=timeout)
         # RDR-229 P4.0: the bind comes before the boot floor lifts; wait on /v1/status so the first request is not a 503.
         from tests._boot_floor_wait import wait_past_boot_floor  # noqa: PLC0415 — deferred: test-only helper
 
@@ -341,7 +302,7 @@ def _start_service(pg: dict, token: str, voyage_key: str | None = None,
         except OSError:
             tail = "(log unavailable)"
         raise TimeoutError(
-            f"service did not bind {svc_port} in {timeout}s; JAR log tail:\n{tail}"
+            f"service did not become ready on {svc_port} in {timeout}s; JAR log tail:\n{tail}"
         ) from exc
     return proc, svc_port
 

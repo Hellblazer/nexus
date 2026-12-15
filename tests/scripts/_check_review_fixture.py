@@ -22,6 +22,8 @@ UNTIL = date(2026, 11, 28)
 STEM = "test_foo_check"
 MODULE = f"tests/{STEM}.py"
 GUARDS = "nexus-1; src/foo/"
+NUMERIC_MODULE = "tests/_storage_touch_fan_in.py"
+VALUE = "storage_touch value=5400 baseline=5394 alarm_line=5544 verdict: report"
 ITEMS_BEFORE = ["pkg/a.py:10", "pkg/b.py:20"]
 ITEMS_AFTER = ["pkg/a.py:10"]
 
@@ -139,3 +141,20 @@ def record(cr, repo: Path, art: Path, since: date | None = None, priors=(), rev:
 def check(rec: dict, stem: str = STEM) -> dict:
     (one,) = [c for c in rec["checks"] if c["check"] == stem]
     return one
+
+
+def numeric_repo(tmp_path: Path, log_text: str = VALUE + "\n") -> tuple[Path, Path, str]:
+    """A numeric report-mode module demoted 70 days before ``UNTIL`` and a develop push at 10, 5 and 0 days, each with a gate log ``log_text``; the last sha."""
+    repo, art = tmp_path / "repo", tmp_path / "art"
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "develop")
+    head = "# owner: ci\n# guards: nexus-2; src/\n# class: A\n"
+    commit(repo, {NUMERIC_MODULE: head, "src/a.py": "a\n", "tests/quarantine.toml": ""}, 80, "born")
+    commit(repo, {NUMERIC_MODULE: head + "alarm_line_tests = 5544\n"}, 70, "demote")
+    for d in (10, 5, 0):
+        sha = commit(repo, {"docs/a.md": f"{d}\n"}, d, f"run {d}")
+        (art / sha).mkdir(parents=True)
+        (art / sha / "pytest-gate.log").write_text(log_text)
+    return repo, art, sha
+
+

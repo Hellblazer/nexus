@@ -330,7 +330,13 @@ migration_wal_bytes_per_worker = 13999204
 # engine-service-v0.1.208 bundle canary (release run 47926988136, 2026-12-07): the pinned v0.1.207 bundle and the new v0.1.208 bundle
 # both measure ddl: migration=3158, so the +5 comes from the recut's changesets (TAG_SHA 788f376065), not a bundle change.
 # Moved with Sam's answer in halcyon's session (2026-12-07, "Move it to 3158 (Recommended)").
-migration_ddl_per_worker = 3158
+# 3158 -> 3160 (2026-12-09, engine-service-v0.1.209 / conexus 8.7.1): the 0.1.209 bundle canary (release run 48266924034, job
+# 148184740414) measured ddl: migration=3160 for both the pinned v0.1.208 bundle and the new one, so the +2 comes from changesets
+# added after 788f376065, not from a bundle change. One is vectors-096-1 (ALTER TABLE nexus.reembed_jobs ADD COLUMN IF NOT EXISTS
+# source_label, counted from the changeset); the other is among the vectors-094/095 step-4/5 files (inferred, not traced per statement).
+# Measured: chas lab-s via lab-remote, 2026-12-09, scoped substrate run of tests/test_scenario_journeys.py::test_store_put_is_searchable_and_catalogued
+# on develop 2d33a7232c (gate jar rebuilt): ddl: migration=3160. Moved with Sam's word in baton's session (2026-12-09, "we should be raising the ddl").
+migration_ddl_per_worker = 3160
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above

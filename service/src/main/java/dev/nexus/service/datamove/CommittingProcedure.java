@@ -9,15 +9,18 @@ import org.jooq.impl.Internal;
 import org.jooq.impl.SQLDataType;
 
 /**
- * dml_utils' {@code run_migration_chunks_committing}, as a typed jOOQ routine, the way generated code models a stored
- * routine: each parameter is a {@link Parameter} with its data type and every value is a bind. All twelve parameters are
- * passed, in the procedure's own order, with the defaults pinned (alias {@code t}, chunking {@code primary_key}, poll
- * timeout 1 ms, no boundary key index, not partition-wise); the worker supplies the SQL text, the driving relation, the
- * run label, the chunk size, one thread and the throttle.
+ * The dml_utils entry point chosen by {@link EntryPoint} ({@code run_migration_chunks} from v1.26.0, the committing
+ * procedure before it), as a typed jOOQ routine, the way generated code models a stored routine: each parameter is a
+ * {@link Parameter} with its data type and every value is a bind. All the procedure's parameters are passed, in its own
+ * order, with the defaults pinned (alias {@code t}, chunking {@code primary_key}, poll timeout 1 ms, no boundary key
+ * index, not partition-wise); the worker supplies the SQL text, the driving relation, the run label, the chunk size, one
+ * thread and the throttle. The v1.26.0 procedure has two more, passed as {@code i_max_retries => 0} and
+ * {@code i_retry_backoff_ms => 0}: the library would otherwise retry a transient chunk failure itself (default 3 retries),
+ * where the engine's {@link MoveRetryPolicy} classifies and counts every failure.
  *
  * <p>jOOQ renders a PostgreSQL routine as {@code select * from f(...)}, which PostgreSQL refuses for a procedure. Executed
  * under the {@link org.jooq.SQLDialect#DEFAULT} dialect the same routine is a JDBC callable statement, {@code { call
- * dml_utils.run_migration_chunks_committing (?, ...) }}, and the driver, set to {@code escapeSyntaxCallMode=callIfNoReturn}
+ * dml_utils.run_migration_chunks (?, ...) }}, and the driver, set to {@code escapeSyntaxCallMode=callIfNoReturn}
  * on the call connection, sends it as {@code CALL}. That connection also sets {@code stringtype=unspecified}, so a text bind
  * reaches the procedure's domain and enum parameters ({@code non_null_text}, {@code chunking_strategy}) untyped and the
  * server resolves it. No SQL text is written here or in {@link CallConnection}.
@@ -50,10 +53,14 @@ final class CommittingProcedure extends AbstractRoutine<Void> {
         Internal.createParameter("i_boundary_key_index", SQLDataType.VARCHAR, false, false);
     private static final Parameter<Boolean> PARTITION_WISE =
         Internal.createParameter("i_partition_wise", SQLDataType.BOOLEAN, false, false);
+    private static final Parameter<Integer> MAX_RETRIES =
+        Internal.createParameter("i_max_retries", SQLDataType.INTEGER, false, false);
+    private static final Parameter<Integer> RETRY_BACKOFF_MS =
+        Internal.createParameter("i_retry_backoff_ms", SQLDataType.INTEGER, false, false);
 
-    CommittingProcedure(String sqlText, String drivingSchema, String drivingTable, String runLabel, int chunkSize,
-                        int sleepMs) {
-        super("run_migration_chunks_committing", DSL.schema(DSL.name("dml_utils")));
+    CommittingProcedure(EntryPoint entryPoint, String sqlText, String drivingSchema, String drivingTable, String runLabel,
+                        int chunkSize, int sleepMs) {
+        super(entryPoint.routine(), DSL.schema(DSL.name("dml_utils")));
         addInParameter(SQL_TEXT);
         addInParameter(SCHEMA);
         addInParameter(TABLE);
@@ -66,6 +73,12 @@ final class CommittingProcedure extends AbstractRoutine<Void> {
         addInParameter(SLEEP_MS);
         addInParameter(BOUNDARY_KEY_INDEX);
         addInParameter(PARTITION_WISE);
+        if (entryPoint.hasRetryParameters()) {
+            addInParameter(MAX_RETRIES);
+            addInParameter(RETRY_BACKOFF_MS);
+            setValue(MAX_RETRIES, 0);
+            setValue(RETRY_BACKOFF_MS, 0);
+        }
         setValue(SQL_TEXT, sqlText);
         setValue(SCHEMA, drivingSchema);
         setValue(TABLE, drivingTable);

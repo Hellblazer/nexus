@@ -757,11 +757,13 @@ routing 36, diagnostic 30, migration-source 14), 244 with the one-off P1.2
 collections-census parse (a diagnostic, deleted before Phase 4), and 265 at the
 P1.R fix round (mint 111, holdover 45, routing 36, diagnostic 40,
 migration-source 17): the helper set now takes roots across modules
-(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 198
-now (mint 129, diagnostic 43, migration-source 22, label-pattern 2,
+(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 197
+now (mint 129, diagnostic 43, migration-source 21, label-pattern 2,
 uri-classifier 2): 212 at P3.8, 207 when P4.3's non-mint subset removed the five
-file-path `fnmatch` calls, 197 when it removed the configured-glob ones, and 198
-when `entity_keys`' rendered-name match went back on the ledger. RDR-204's
+file-path `fnmatch` calls, 197 when it removed the configured-glob ones, 198
+when `entity_keys`' rendered-name match went back on the ledger, and 197 when
+P1.4's conformant-name fallback was deleted (two sites out, the one name test
+that keeps the slug arm in). RDR-204's
 four dispositions (a) to (d) map onto the first three; its class (b),
 write-model resolution, becomes a row read and leaves the list.
 
@@ -1253,10 +1255,10 @@ The key moves table by table in strangler order:
   `DataMoveWorkerDeferralForgetIntegrationTest.java`). Every other
   bounded chunk-family move keeps its termination, and the adoption move still
   ends the builders that block it, as above. This paragraph does not give
-  P4.1's own drop move the wait. The design note on bead nexus-p2m1x.35
-  (linda, 2026-11-24) says P4.1's designer should give its drop move the same
-  deferral, reusing row 23's mechanism, and that needs Sam's word when P4.1
-  is designed: his ruling covered P3.7's move only. T2 `229-research-336`.
+  P4.1's own drop move the wait. Sam gave it later (ask `rdr229-p41-row23-wait`,
+  option 1, 2026-12-05, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`):
+  `ChunkFamily.waitsForIndexBuilds` names `rdr229-p41-drop` beside the name-key
+  drop move, and `BuildWaitTest` covers it. T2 `229-research-336`.
 
   Every
   per-collection index is built with `WHERE collection_id = <id>` beside its name index, and a
@@ -1302,19 +1304,23 @@ The key moves table by table in strangler order:
   P3.7's one-row rename by the name-key drop move (Switch). Before any of
   the drops below, every name-holding primary key and UNIQUE has a valid
   id-keyed twin (P4.1; bead nexus-p2m1x.35, comment 17:42; T2
-  `229-research-72`). Views that read the name columns are redefined first
-  (comment 09:24); then the three name child keys go. Then the name
-  primary keys of the chunks and centroids swap for their id keys in one
-  transaction, with the method left open for P4.1's design (bead
-  nexus-p2m1x.35, comment 23:02; T2 `229-research-105`). The name columns
-  on referencing tables are then dropped with RESTRICT; then
-  `superseded_by` and the `(tenant_id, name, embedding_model)` UNIQUE, and
-  last the registry's primary key swap. The registry changeset runs only
-  once a check finds no foreign key on the name, and once the name-key
-  drop move has completed, so the drops cannot meet a key that still
-  depends on them (P4.1; T2 `229-research-61`). Dropping
-  `superseded_by` drops the label index whose predicate reads it, so P4.1
-  re-creates that index on `superseded_by_id` (item 7). Before any of
+  `229-research-72`). P4.1's drop move then redefines the surviving functions
+  and the views that read the name columns first (comment 09:24), drops the
+  three name child keys and the four chunk-family name columns, and leaves
+  the id keys as the keys: `chunk_orphaned_at` takes a primary key on its id
+  twin, and `nexus.chunks` keeps its id UNIQUE with no primary key (Sam, ask
+  `rdr229-p41-g7-method`, option 1). At the next boot eleven per-table
+  changesets drop the name columns of the other tables, three of them
+  promoting their id twin to the primary key and `taxonomy_centroids` taking
+  a primary key on its id columns. Last, the registry changeset drops
+  `superseded_by`, the `(tenant_id, name, embedding_model)` UNIQUE and the
+  functions left on the name path, and swaps the registry's primary key. It
+  runs only once a check finds no foreign key on the name, once the name-key
+  drop move and P4.1's drop move have completed, and once the eleven
+  changesets are recorded, so the drops cannot meet a key that still depends
+  on them (P4.1; T2 `229-research-61`). Dropping `superseded_by` drops the
+  label index whose predicate reads it, so P4.1 re-creates that index on
+  `superseded_by_id` (item 7). Before any of
   that, an engine release retires the Java name path (P4.0): the name
   readers, the rename's fourteen-table rewrite and the name-based arms of
   `COLLECTION_SCOPED_TABLES` (`CatalogRepository.java:11266`). Until
@@ -1418,7 +1424,10 @@ while the engine serves:
   registry and `nexus.chunks`), only when no orphan row remains (below). Its
   `statement_timeout_ms` bounds each verification run and the
   `on_complete`, and RDR-246 sets the `on_complete`'s `lock_timeout`
-  to "min(5 s, `statement_timeout_ms` / 2)". P3.2 sizes the timeout, with
+  to "min(5 s, `statement_timeout_ms` / 2)" (since 2026-12-13, a bounded
+  chunk-family move with an `on_complete` that is not a stamp or id-twin
+  validation move waits at most 900 ms, under `deadlock_timeout`;
+  `VerifyingFinisher.lockTimeoutMs`, nexus-p2m1x.35). P3.2 sizes the timeout, with
   `chunk_size` and `sleep_ms`: `nexus.chunks` 100 rows and a 20 s pause,
   `taxonomy_centroids` 100 rows and 2 s, every other table 1000 rows and 4
   s, and 60 s for the timeout on all of them. That 60 s is what
@@ -1734,9 +1743,9 @@ while the engine serves:
   that cascade. Inferred, not read: from P3.1 the name-path rename, which
   inserts a new registry row and so a new id, sets that id wherever it
   rewrites a name and in `chunk_orphaned_at`; from P3.3c the child id
-  keys' `ON UPDATE CASCADE` carries it too. Inferred, not read: from P3.3b
-  until P4.1's swap makes the id key a primary key (method open, see P4.1),
-  the id key is a UNIQUE, and a UNIQUE admits
+  keys' `ON UPDATE CASCADE` carries it too. From P3.3b the id key is a
+  UNIQUE, and it stays one on `nexus.chunks` after P4.1 (the centroids' becomes a
+  primary key, P4.1); a UNIQUE admits
   "duplicate rows that contain a null value", so P3.1 also adds `CHECK
   (collection_id IS NOT NULL)` `NOT VALID` on `nexus.chunks` and
   `nexus.taxonomy_centroids`, validated with the stamp.
@@ -1941,8 +1950,8 @@ while the engine serves:
        `NameKeyDropPass` registers P3.7's name-key drop move (Switch), the
        rename becomes one row (P3.7) once that move also has `completed_at`
        set, and an engine pass registers P4.1's drop move, as
-       `NameKeyDropPass` does P3.7's, once P4.1's release
-       is installed.
+       `NameKeyDropPass` does P3.7's, once P4.1's own conditions hold
+       (P4.1).
     Until the latch, the Java readers that switch at it take the name key
     from the one `Gate3` the engine builds (`Main.java:627-629`; the registry
     holds no gate, `CollectionRegistry.java:104`; T2 `229-research-327`),
@@ -2065,8 +2074,11 @@ while the engine serves:
     RDR-246 records; Sam, 2026-12-04, T2
     `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), so that its
     P3.5b changesets apply in its first boot: P3.5b's SQL readers on tables
-    outside the chunk family, and P4.1's CONTINUE changesets (the registry
-    and other-table drops). Until P3.5b's apply,
+    outside the chunk family. P4.1's CONTINUE changesets (the other-table
+    and registry drops) wait for P4.1's drop move, which an engine pass
+    registers after Liquibase has run, so a fresh install applies them in
+    its second boot (Sam, ask `rdr229-p41-fresh-install-boots`, option 1,
+    T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`). Until P3.5b's apply,
     those readers read the name columns, which a one-row rename no longer
     rewrites, so the one-row rename also waits for every P3.5b changeset
     to be recorded as applied: the fifteen CONTINUE changesets listed in
@@ -2221,13 +2233,18 @@ label is unique among a tenant's live collections**, enforced by a partial
 UNIQUE index on `(tenant_id, name)` over rows that are not superseded. Two
 collections of one tenant can no longer answer to the same label, so a
 label in a command names one collection without ambiguity. From P4.1, a
-superseded (tombstoned) row keeps its label for history and releases it, so
-the label can be reused. P3.6's index reads `superseded_by` (`TEXT NOT NULL
+superseded (tombstoned) row keeps its label for history and releases it
+once it holds no content, so the label can be reused by a new live
+collection; an upsert, a mint and a collection import refuse a label whose
+retired holder still has content (P4.1). P3.6's index reads
+`superseded_by` (`TEXT NOT NULL
 DEFAULT ''`, `catalog-001-baseline.xml:208`), and P4.1 drops that column.
 PostgreSQL drops "Indexes and table constraints involving the column"
 with it (T2 `229-research-45`). So P4.1 re-creates the partial UNIQUE over
-`superseded_by_id IS NULL` in the same changeset as the primary-key swap.
-Inferred, not read: a predicate column counts as involved. That predicate
+`superseded_by_id IS NULL` in the registry changeset that drops the column
+and swaps the primary key: the changeset drops the old index itself, creates
+the new one under the same name, and only then drops the column, so the
+registry never lacks a live-label arbiter. That predicate
 selects exactly the live rows, because `superseded_by_id` is NULL on a
 live row and set on a tombstone, under the CHECK `(superseded_by = '') =
 (superseded_by_id IS NULL)` that the stamp validates (item 6; T2
@@ -2457,7 +2474,31 @@ RDR-248's own rule binds the
 Phase 4 column drops: "a migration that drops or retypes an exported column
 goes red there and must say what it does to old backups" (lines 580-582).
 P4.1 therefore states what it does to a backup taken before P3.1, and
-RDR-248's committed fixture is part of its acceptance.
+RDR-248's committed fixture is part of its acceptance. The effect: a backup
+taken before P3.1 still restores after P4.1. Every column P4.1 drops, and
+`catalog_collections.superseded_by`, is a `TenantExport.RETIRED` entry from
+before the drop; the import consults an entry only for a file column the
+target lacks, skips and reports it, and writes every id from the names the
+file carries (`RestoreIdFill`), which is the only source of ids in a file
+older than P3.1. A tombstone is re-pointed from the file's own
+`superseded_by`, since the target has no such column to read. A backup taken
+after P4.1 carries ids only and restores by id, a tombstone that shares a
+live label included. The export keys the chunk family by
+what the target has (`TenantExport.keyedFor`): the id beside the tenant, or
+for `chunks` the id UNIQUE. The registry entry declares the key step 5 leaves,
+`(tenant_id, collection_id)`, and the export keys the registry on it on every
+store, one before step 5 included, where the primary key is still the name and
+`catalog_collections_tenant_collection_id_key` (vectors-068) backs the declared
+key. The import still computes `collection_id` (`RestoreIdFill`), so a file
+with none restores. The parity test's exemption for a serial column outside the
+key is gone: a serial column outside the live primary key must be in the entry's
+declared key. The parity check accepts a declared key that is not the live
+primary key where a live NOT NULL UNIQUE has its columns and types, for any
+table; pins name the tables that read that way (the registry on a store before
+step 5, `chunks` after the drop move) so a third fails until it has its reason.
+`TenantImportFixtureTest` restores the committed
+`rdr248-tenant-backup.nxtenant` (its SHA pinned, not regenerated) onto the
+schema P4.1 leaves, and `Rdr229P41BackupTest` covers the rest.
 
 A tenant restore relabels a minted-form label as the bundle import does
 above (P3.9). The registry draws its ids first and builds the map; the
@@ -2604,8 +2645,8 @@ has. The routing class is 24 sites plus the `taxonomy__` half of the 12
   label-pattern `fnmatch` (label-pattern 10 -> 11, fnmatch 14 -> 15), so the
   total is 212. P4.3's non-mint subset (nexus-p2m1x.37) then removed the 14 `fnmatch`
   calls that read no name, the five over file paths and nine over configured globs
-  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198,
-  the current `PARSE_SITE_PIN`.
+  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198 at P4.3,
+  and 197 since nexus-p2m1x.39 (the `PARSE_SITE_PIN`).
 - *The shipped default exclude pattern.* `config.py:1391`
   (`"local_exclude_collections": ["code__*"]`) excludes code collections
   from local-mode taxonomy by name. P2.9 replaces that default with a
@@ -2991,7 +3032,7 @@ quarantine-literal ceilings 0 (`CollectionParseGateTest`). After Phase 3, the sa
 renamed and searched: the rename touches one registry row, its chunks and
 per-collection index are unchanged, and `store_put` to a new subject
 registers a collection with a minted label that `nx search --corpus
-<subject>` finds.
+knowledge__<subject>` finds.
 
 ### Proposed beads
 
@@ -3045,16 +3086,17 @@ its acceptance is that test green plus the census pin it lowers.
   `version_from_for_tuple_row` (`catalog/collection_name.py:147`) raises when
   the row's `(content_type, owner_id, embedding_model)` differ from the tuple
   asked for (`:171-175`) or its `model_version` is malformed, and for an empty
-  `model_version` falls back to the returned conformant name with a
-  `collection_for_row_model_version_empty` warning (`:177-188`). The fallback is
-  temporary, removed once P1.2's census counts zero empty rows; no bead owns
-  the removal, and D2's cloud run (below) is its trigger. P1.4 shipped the tie
+  `model_version` first fell back to the returned conformant name with a
+  `collection_for_row_model_version_empty` warning. That fallback is deleted
+  (revision 2026-12-13, below): an empty `model_version` under a conformant name
+  raises `BlankModelVersionError`, which names the repair. P1.4 shipped the tie
   as `created_at` ascending then name (P3.8 has since put the lowest
   `collection_id` first, `CatalogRepository.java:11016`), gated on
   P1.2's census, which read `created_at_winner_differs` 0 on both tenants. P1.4
-  lowered no census pin: the name parse it removed
-  (`http_catalog_client.py:3875`) was never a counted site, and the fallback adds
-  the counted caller `collection_name.py:180`. Test: a row whose
+  lowered no census pin when it shipped: the name parse it removed
+  (`http_catalog_client.py:3875`) was never a counted site, and the fallback added
+  two counted callers. Deleting the fallback removes both and adds one name test
+  (below). Test: a row whose
   `model_version` differs from its name's suffix; and a repo with a legacy
   slug collection and a conformant collection on one tuple resolves the same
   collection before and after P1.4 where no legacy slug is older than its
@@ -3063,6 +3105,18 @@ its acceptance is that test green plus the census pin it lowers.
   `CatalogRepositoryTest.java:2434`, pins the flip when one is); and again after
   D5's filter drop, which the lead ruling of 2026-11-20 moved from P3.8 to the
   Phase 2 engine cut, 0.1.200 (item 11).
+  Revision 2026-12-13 (nexus-p2m1x.39; Sam, T2
+  `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13` and
+  `nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13`): the conformant-name
+  fallback is deleted, since D2's cloud run read zero empty rows at the engine
+  0.1.200 deploy. A registry row with an empty `model_version` and a conformant
+  name is refused with `BlankModelVersionError`, whose message names the repair:
+  the engine's `repair-catalog-collection-model-version` move, `nx upgrade`, the
+  Data moves rows of `nx doctor` and `nx catalog collections-census`. A row with a
+  legacy slug name keeps the P2.8 arm: it is answered as it is, with no version,
+  and only a bump is refused. The one name test that tells the two apart is a
+  migration-source site; the census pin goes 198 to 197 (the fallback's two sites
+  out, that test in), and the alarm line, the pin plus 5, goes 203 to 202.
 - P1.R Review gate for Phase 1 (code-review-expert and substantive-critic;
   "Ship when the three gates are green at pins that match a fresh census").
 
@@ -3865,7 +3919,8 @@ its acceptance is that test green plus the census pin it lowers.
   user label of the minted form (`c` followed by digits) is refused; on
   Windows, a label holding a space, `%`, `:` and a non-ASCII character is
   registered, listed, searched and renamed (Cross-Cutting, Windows).
-  Label reuse after supersession waits for P4.1. The "second live row
+  Label reuse after supersession waits for P4.1, and then only for a retired
+  label that holds no content (P4.1). The "second live row
   with one label is refused" test stays in the suite through P4.1.
 - P3.7 After P3.4 and P3.5: rename becomes a one-row registry update plus the
   note-URI rewrite; history tables and the referencing tables' dead name
@@ -4100,7 +4155,7 @@ its acceptance is that test green plus the census pin it lowers.
   for a closed allow-list, `DataMoveWorker.EMPTY_STORE_FINISHABLE`: the moves gate
   3 waits on (the registry stamp moves, the FK-twin and child validations, the two
   swaps, the quarantine-origin backfill: `CompletionCheck.ReadSet.boot()`) and the
-  name-key drop move, the chunks foreign-key adoption move the chunks swap waits on and
+  name-key drop move, P4.1's drop move, the chunks foreign-key adoption move the chunks swap waits on and
   that key's per-leaf validation moves (by label prefix), nothing else (`DataMoveWorkerNoLibrariesIntegrationTest`
   pins the members). Why that list is safe without a per-move proof: a run over a
   table with no row makes no chunk, so the run the libraries path would make is a
@@ -4117,6 +4172,7 @@ its acceptance is that test green plus the census pin it lowers.
   | `rdr229-fkvalidate-<child>-chunk-fk`, three children of chunks | the child table | re-stamps the child's id | no row to re-stamp; the validation is the finisher's |
   | `rdr229-quarantine-origin-id` | `nexus.chunks` | writes the origin id on quarantine chunks | no chunk, so none to write |
   | `rdr229-name-key-drop` | `nexus.catalog_collections` | a no-op | the key drops are `on_complete`, the finisher's |
+  | `rdr229-p41-drop` | `nexus.catalog_collections` | a no-op | the drops are `on_complete`, the finisher's, and it raises 55P03 until its prerequisites hold (P4.1) |
   | `rdr229-fkadopt-chunks` | `nexus.catalog_collections` | a registry re-stamp | an empty registry has none; adopting the leaf keys is `on_complete`, the finisher's |
   | `rdr229-fkvalidate-chunks-leaf-<leaf>`, by prefix | `nexus.catalog_collections` | a registry re-stamp | as the adoption move |
 
@@ -4253,16 +4309,86 @@ its acceptance is that test green plus the census pin it lowers.
   its own tests, written with its beads; the open acceptance has none until
   it is decided.
 - P4.1 After P3.11 and P4.0; its acceptance includes RDR-248's committed fixture
-  and a stated effect on backups taken before P3.1 (item 10). Before any
-  drop, every name-holding primary key and UNIQUE has an id-keyed twin
-  that exists and is VALID, and P4.1 refuses to drop while one is
-  missing (bead nexus-p2m1x.35, comment 2026-11-22 17:42; T2
-  `229-research-72`, `229-research-109`). Where those twins are built is not yet decided: in
-  P3.4's concurrent pass, or in P4.1 before its drops, depending on whether
-  P3.5c's upsert switch needs them as conflict targets (same comment).
+  and a stated effect on backups taken before P3.1 (item 10). It ships as changesets and Java that
+  drop nothing, a drop move for the chunk family, eleven per-table changesets, two step 5
+  changesets and a guard on label reuse, in the order below.
+  Before any drop, every name-holding primary key and UNIQUE has an id-keyed twin that
+  exists and is VALID, and P4.1 refuses to drop while one is missing (bead
+  nexus-p2m1x.35, comment 2026-11-22 17:42; T2 `229-research-72`, `229-research-109`).
+  P3.4's concurrent pass builds the twins (`ArbiterTwins`, `IdUniqueIndexPass`); P4.1
+  builds none. The registration pass reads every twin, and the drop move's `on_complete`
+  reads them again and raises 55P03 naming one that has gone since.
+  Changesets that drop nothing come first, and are safe on any schema before the drop.
+  `vectors-088` adds `CHECK (<id> IS NOT NULL)` to each table whose name column was NOT
+  NULL, `NOT VALID` and then validated once the table's stamp move has completed (by a
+  data move for the chunk family, which the CONTINUE lint refuses in a changeset). The
+  twins are plain UNIQUEs, a UNIQUE admits NULLs, and the CHECK that forced an id
+  wherever a name was set goes with the name column. The CHECK stays as the guard, and
+  no `SET NOT NULL` scan runs, with one exception below. `vectors-090` adds to each of
+  the 15 tables with a name column a BEFORE INSERT OR UPDATE trigger that sets the name
+  from the registry by id, so a Java writer writes the id alone and the name column,
+  while it exists, still holds the label; each trigger goes with its column, so a writer
+  that never names the column meets no 42703 on either side of the drop. Each
+  `vectors-090` changeset waits at most 5 s (`lock_timeout`) for its table's lock; the boot
+  ends the engine's own index builds before it migrates, and a timeout exits the boot, which
+  the next boot resumes (measured, T2 nexus `rdr229-p41-vectors090-cic-lock-measurement-2026-12-10`).
+  Operator note: do not hand-run `CREATE INDEX CONCURRENTLY` on a table with a name column
+  during an engine upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`, nexus-p2m1x.35.1). `vectors-089`
+  lets `partition_ensure_leaf` find an id key that is a PRIMARY KEY as well as a UNIQUE
+  (`contype IN ('u', 'p')`, as `LeafIndexCatalog` reads it), so a leaf made after the
+  centroids' key is promoted gets no second unique index. `vectors-092` makes
+  `rdr229_restamp` skip a name column its table no longer has, and `vectors-093` creates
+  `nexus.irreversible_move_arms`.
+  An engine pass, `P41DropPass`, registers the drop move, as `NameKeyDropPass` does
+  P3.7's, because the completion check runs read-only (linda 2026-11-24), so the move
+  never exists before the moves it depends on have completed, and its verification only
+  checks its own table (T2 `229-research-52`). It registers once gate 3 has latched,
+  `rdr229-name-key-drop`, every P3.5b changeset and `rdr229-reembed-source-model` (which reads columns the per-table changesets drop) are complete, every twin and id index is VALID, every id
+  CHECK and name-from-id trigger is in place, and no per-collection `pci_` index whose
+  predicate names the collection lacks an id twin (the column drop would take such an
+  index silently and leave that collection without its ANN index). It also reads two
+  build facts: that this engine's Java reads no name column (`NamePathRetired.PRESENT`,
+  P4.0's stage B) and that its completion check and boot floor read column-aware. Each
+  drop waits for this install's stamp, swap and validation moves and for P3.4 (gate 3 of
+  the completion check, item 6, "Readers during the stamp"). Where the deploy sets
+  `NX_IRREVERSIBLE_MOVE_ARM_REQUIRED` (production sets none today; the setting must be on in the cloud deploy, verified, before the hold below lifts), the pass also needs a
+  row for the move in `nexus.irreversible_move_arms`, which an operator writes by SQL
+  after taking the restore point (Sam, ask `rdr229-p41-arming`, option 2, 2026-12-05, T2
+  `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`: no new `nx` verb;
+  `docs/runbooks/rdr-229-p41-arm.md`). The setting defaults off, and off means the drop
+  registers by itself once its conditions hold. Sam accepted that an administrator of
+  the engine's database can still insert the move's row, or set the stage B setting by
+  hand, because that administrator can drop the columns directly (ask
+  `p41-gate-admin-paths`, 2026-12-06). From registration the down-step and the
+  `vectors-068` rollbacks refuse, and no engine older than stage B may start against the
+  store, the amd64 rollback host included: the way back is the restore point.
+  Engine 0.1.209 carries every P4.1 changeset. The preparatory ones apply at boot (the CHECKs, triggers, function bodies, the arming table and `source_label`), and no drop acts.
+  `NamePathRetired.PRESENT` is false, so the pass registers nothing, and
+  `scripts/release-holds.txt` keeps a tag from setting it true until Sam lifts the hold,
+  after the cloud deploy's setting is shown on in the running engine. The eleven per-table changesets (step 4) and the two registry-side ones (step 5) carry no hold of their own (Sam, 2026-12-08, "lift
+  all 11" and "lift both step-5 holds", T2
+  `nexus/sam-ruling-p41-step4-holds-0209-2026-12-08`,
+  `nexus/sam-ruling-p41-step5-holds-0209-2026-12-08`): each is a CONTINUE changeset that
+  records nothing while it skips and waits on the drop move, which cannot complete while
+  the constant is false.
+  On the chunk family (`nexus.chunks`, the manifest, `topic_assignments`,
+  `chunk_orphaned_at`) a drop is a move's `on_complete`: a destructive statement on a
+  table a move drives "must carry a precondition on that move's `completed_at` with
+  `onFail="CONTINUE"` ...; on a chunk-family table it is refused outright, by the
+  CONTINUE-precondition lint, and the step belongs in a move's `on_complete`" (RDR-246
+  lines 986-992). So the drop move, `rdr229-p41-drop`, drives the small registry as the
+  name-key drop move does, and `ChunkFamily` counts it chunk-family by its `on_complete`
+  text, so its completion waits for a running index build as P3.7's does (Sam, ask
+  `rdr229-p41-row23-wait`, option 1). The text is `db/rdr229/p41-drop-on-complete.sql`,
+  one transaction, ACCESS EXCLUSIVE on the chunks tree and the three children from the
+  first ALTER to commit. It opens with checks: it refuses unless the worker running it
+  set the stage B setting (a row the move's registrant did not build, such as an
+  administrator's or an older engine's, is refused there), it re-checks what the
+  registration read, and it probes for an operator's view or policy that depends on a
+  name column, so a refusal comes before any lock is taken.
   Before any drop, every SQL function that survives P4.1 and still reads
   or writes a name column is redefined to read and write by the id, once,
-  as the first work of P4.1's drop move's `on_complete`, in the same
+  as the first work of P4.1's drop move's `on_complete` once its checks have passed, in the same
   transaction as the drops that follow (linda 2026-11-24; T2
   `229-research-325`, `229-research-326`). P4.1 has no changeset of its
   own for them. A CONTINUE changeset could not hold most of them: one
@@ -4294,79 +4420,158 @@ its acceptance is that test green plus the census pin it lowers.
   final body: the removal of a both-shapes reader's name arm and the
   switch of the two `chunk_orphaned_at` stamp triggers to the id are part
   of that one redefinition, never a second pass over the function. The
-  lists are read from those two files, not written out by name. Because
+  lists are read from those two files, not written out by name; they come to 44 functions. Because
   the redefinition comes first, the survivors' ON CONFLICT targets leave
-  the name primary keys before the swap below removes them.
-  Drops come next, in this order, and every one is RESTRICT, never
-  CASCADE, so a missed dependent object fails the move. First, the form-B
-  views `live_chunks` and `collection_vector_stats` are redefined without
-  their name arm, with CREATE OR REPLACE, so all five census views (also
-  `collection_health_meta`, `collection_doc_counts` and
-  `topics_with_counts`) survive (comment 09:24; T2 `229-research-73`).
-  Then the three name child keys go (the manifest key, `chunk_orphaned_at_chunk_fk`
-  and `topic_assignments_chunk_fk`, which P3.7's drop move leaves in place;
-  `vectors-079`'s header names the three tables), and
-  `fk_catalog_chunks_chunk_id`, which is INITIALLY DEFERRED from P3.3c,
-  is renamed `fk_catalog_chunks_chunk` and made DEFERRABLE INITIALLY
-  IMMEDIATE in the same transaction. The two live sites that defer the
-  name key by name, `purge_trash` and `CatalogRepository#deferManifestChunkFk`,
-  then reach the id key under the old name, so neither changes (bead notes,
-  "linda's rulings on the P4.1 draft", item 3; comments 09:41, 09:51 and
-  17:42; T2 `229-research-71`). Then the name primary keys of the chunks
-  and centroids swap for their id keys, one primary key per table, in one
-  transaction. A table holds one primary key, and `ADD ... USING INDEX` is
-  not supported on a partitioned table, so the method (per leaf, or a plain
-  `ADD PRIMARY KEY` on the parent) is open for P4.1's design (bead
-  nexus-p2m1x.35, comment 23:02, which corrects the 17:42 ruling; T2
-  `229-research-105`). The leaf-creating helper `partition_ensure_leaf`
-  checks for the parent's id key with `contype = 'u'` and a definition equal
-  to `UNIQUE (cols)` (`vectors-073-leaf-id-unique-index.xml:98-100`); once
-  the key is a primary key both must also match it (`contype IN ('u', 'p')`
-  and `PRIMARY KEY (cols)`), or each new leaf gets a duplicate
-  `<leaf>_cid_uq` (bead nexus-p2m1x.35, linda's G7 correction; T2
-  `229-research-118`, `229-research-119`). P3.3b's pass reads the id key as
-  a UNIQUE the same way (`LeafIndexCatalog.java:106-107`), so it must match
-  the promoted key too, or the pass plans new builds after the swap; and the
-  three child id foreign keys depend on the id UNIQUE, so the swap moves or
-  recreates them in the same transaction (inferred, not read, until P4.1's
-  design reads it; bead nexus-p2m1x.35, comment 23:20; T2 `229-research-121`).
-  The `vectors-079` trigger
-  that sets a child row's name from its chunk goes with the name columns,
-  and the two `chunk_orphaned_at` stamp triggers switch to the id twin, in
-  the one redefinition of their functions above (comments 17:55 and 18:13;
-  T2 `229-research-110`, `229-research-325`). Then the name columns
-  on referencing tables are dropped (the name primary keys of the chunks and
-  centroids went in the swap above). Then,
-  in the registry changeset, `superseded_by` (replaced by
-  `superseded_by_id`) and the `(tenant_id, name, embedding_model)` UNIQUE.
-  The same changeset drops the functions left on the name path. They are
-  the 38 that P3.5b left there, which are the dispositions tsv's
-  `name-kept` rows (the search functions, `chunk_live_owners` and
-  `manifest_qualifying_hits`; each reads the `collection` name column, and
-  its `<object>_by_id` twin from `vectors-077` stays), and
-  `hybrid_search_<dim>`, which has no `_by_id` twin (comment 20:10; T2
-  `229-research-110`). Functions are schema, not data, so these drops go in
-  this changeset and not in a move's `on_complete`. They are dropped with
-  RESTRICT. RESTRICT is a
-  backstop: it catches only the dependents PostgreSQL records (views,
-  triggers), and the gate for the rest, plpgsql and EXECUTE-string callers,
-  is the body scan of the test below (linda 2026-11-24; T2
-  `229-research-323`, `229-research-325`).
-  Last in that changeset comes the primary key swap to `(tenant_id,
-  collection_id)` (T2 `229-research-53`). No name key to the registry is
-  P4.1's: P3.7's name-key drop move has dropped all eight, the queue's
-  where that table exists (item 6, Switch; T2 `229-research-58`,
-  `229-research-61`). PostgreSQL refuses to drop "a constraint that
-  something else depends on", such as "a unique or primary key constraint"
-  a foreign key references, without CASCADE (ddl-alter), so the registry
-  changeset carries `onFail="CONTINUE"` preconditions on the
-  `completed_at` of the `catalog_collections` stamp move (P3.1), which is
-  the move that drives that table and so the label RDR-246's rule 3
-  requires for its `DROP COLUMN`, of P3.7's name-key drop move and of
-  P4.1's drop move, and a check that no foreign key references
-  `catalog_collections` but the id keys (inferred, not read: read from
-  `pg_constraint`). It is skipped and retried at each boot until all
-  hold. Test, run after P4.1's last changeset: P4.1 creates one drop
+  the name keys before the drops below remove them.
+  Drops come next, in this order, and every one is RESTRICT, never CASCADE, so a missed
+  dependent object fails the move. First, the form-B views `live_chunks` and
+  `collection_vector_stats` are redefined without their name arm, with CREATE OR REPLACE
+  (`collection` becomes the registry's label by id and `collection_id` is appended,
+  which a replaced view may do), so all five census views (also
+  `collection_health_meta`, `collection_doc_counts` and `topics_with_counts`) survive
+  (comment 09:24; T2 `229-research-73`). Then the three name child keys go (the manifest
+  key, `chunk_orphaned_at_chunk_fk` and `topic_assignments_chunk_fk`, which P3.7's drop
+  move leaves in place; `vectors-079`'s header names the three tables), and
+  `fk_catalog_chunks_chunk_id`, which is INITIALLY DEFERRED from P3.3c, is renamed
+  `fk_catalog_chunks_chunk` and made DEFERRABLE INITIALLY IMMEDIATE in the same
+  transaction. The two live sites that defer the name key by name, `purge_trash` and
+  `CatalogRepository#deferManifestChunkFk`, then reach the id key under the old name, so
+  neither changes (bead notes, "linda's rulings on the P4.1 draft", item 3; comments
+  09:41, 09:51 and 17:42; T2 `229-research-71`). The `vectors-079` triggers that set a
+  child row's name from its chunk, and the triggers of `vectors-090` on the four tables,
+  go next with their functions, because left behind they would name a dropped column.
+  The two `chunk_orphaned_at` stamp triggers switched to the id twin in the one
+  redefinition of their functions above (comments 17:55 and 18:13; T2
+  `229-research-110`, `229-research-325`). Then the four chunk-family name columns are
+  dropped (`chunks.collection`, `catalog_document_chunks.collection`,
+  `chunk_orphaned_at.collection`, `topic_assignments.source_collection`), which takes
+  `chunks_pk`, the name UNIQUEs and the per-collection indexes whose predicate names the
+  collection, each of which the registration held to an id twin.
+  The keys come last. `chunk_orphaned_at` takes a primary key on its id twin under the
+  twin's own name (`PRIMARY KEY USING INDEX`: no build, and no NULL scan, because the
+  validated CHECK proves the id present), and `catalog_document_chunks.collection_id` is
+  set NOT NULL the same way, so no scan runs under the lock. `nexus.chunks` gets no
+  primary key: its id UNIQUE `chunks_cid_uq` with the validated
+  `chunks_collection_id_not_null` is its row key (Sam, ask `rdr229-p41-g7-method`,
+  option 1, 2026-12-05, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`, which
+  amends "one primary key per table" for this table). A table holds one primary key, and
+  `ADD ... USING INDEX` is not supported on a partitioned table (bead nexus-p2m1x.35,
+  comment 23:02; T2 `229-research-105`), so promoting the chunks' key would have built a
+  second unique index set on every leaf, paid on every chunk insert for the life of the
+  table, and the three child id foreign keys depend on the old UNIQUE. They keep
+  referencing `chunks_cid_uq`, so no foreign key moves, and `TenantExport` keys `chunks`
+  by that UNIQUE once the name column is gone (`TenantExport.keyedFor`). The
+  `on_complete` ends with its post-conditions, and raises if a name column remains, a
+  child id key is missing or not validated, the manifest key is not DEFERRABLE INITIALLY
+  IMMEDIATE, `chunks` has a primary key or lacks `chunks_cid_uq`, or `chunk_orphaned_at`
+  has no primary key.
+  When the drop move completes, the engine's `boot_work` asks for one restart (the
+  `rdr229-restart` entry, P3.7's), because steps 4 and 5 are changesets, and a changeset applies only at a boot. The entry lists them
+  (`db/rdr229/p41-restart-changesets.txt`) and clears when they are recorded; it is
+  asked only while the move completed after this engine started. A fresh install reaches
+  the final schema in its second boot (Sam, ask `rdr229-p41-fresh-install-boots`, option
+  1). Step 4 is eleven changesets in `vectors-094`, `rdr229-p41-step4-<table>`, one per
+  table the drop move does not own: `taxonomy_centroids`, `document_aspects`, `topics`,
+  `taxonomy_meta`, `document_highlights`, `canary_query_ring`,
+  `aspect_extraction_queue`, `catalog_documents`, `chash_remap`, `pdf_pipeline` and
+  `reembed_jobs`. Each is CONTINUE (`failOnError="false"`, `onFail` and `onError`
+  CONTINUE), so it is skipped without a record and retried at each boot until every
+  precondition holds: that table's stamp move `rdr229-stamp-<table>` (the label of a
+  move that drives the table, as RDR-246 rule 3 requires) and `rdr229-p41-drop` have
+  `completed_at` set, each replacement id index is VALID, and the table's id CHECK is
+  validated. `document_highlights` and `catalog_documents` have no id CHECK, their names being nullable, and wait on the name-and-id check instead (the name is empty exactly where the id is NULL, validated); `chash_remap` and `reembed_jobs` wait on the same check for their target column. The `catalog_documents`, `document_aspects` and `document_highlights`
+  changesets also wait for any incomplete `rdr229-p31-residue-` move,
+  `catalog_documents` for `vectors-078-13` (it rewrites a view that reads the name), and
+  `reembed_jobs` for `rdr229-reembed-source-model`. Each drops the table's name-from-id
+  trigger and its function, then the name columns with RESTRICT; `taxonomy_meta`,
+  `canary_query_ring` and `chash_remap` then promote their id twin to the primary key
+  under the twin's own name, and `taxonomy_centroids` drops its UNIQUE
+  `taxonomy_centroids_cid_uq` and adds the primary key `taxonomy_centroids_pk` on the
+  same columns in one ALTER, a plain `ADD PRIMARY KEY` over 1,339 rows on the
+  nexus tenant. `catalog_documents`, a rule 2 table, takes the column drop only.
+  `aspect_extraction_queue` was retired by `aspects-005`, and the table is kept only on a
+  store whose queue held rows, so its changeset passes at once where the table or its
+  column is absent and does nothing. It records its own id only; each of the eleven
+  records its own.
+  Step 5 is two changesets in `vectors-095`, applied at the same boot after step 4: the
+  name-lookup functions changeset (below) and the registry changeset,
+  `rdr229-p41-step5-catalog_collections`, CONTINUE like the others. The
+  registry changeset waits for the `catalog_collections` stamp move,
+  `rdr229-name-key-drop` and `rdr229-p41-drop` to have `completed_at` set, for no
+  foreign key to reference the registry's name column (read from `pg_constraint`;
+  PostgreSQL refuses to drop "a constraint that something else depends on", such as "a
+  unique or primary key constraint" a foreign key references, without CASCADE
+  (ddl-alter), which is why this check stands), for the registry CHECK to be validated,
+  for the name-lookup functions changeset below to be recorded, and for no live tuple to
+  be duplicated, so the id-only tuple index cannot fail to build. It also waits for all
+  eleven step 4 ids to be recorded and for none of their thirteen name columns to
+  remain: one step 4 changeset that skipped would otherwise leave a name key such as
+  `taxonomy_meta_pk` over `(tenant_id, collection)` while the registry began to accept a
+  reused label, and a tombstone's child rows would collide with the new live row's (the
+  chunk family's four columns are covered by the drop move, and the CONTINUE lint
+  forbids naming those tables here). In one transaction it then drops
+  `idx_catalog_collections_live_label` and `catalog_collections_live_tuple_uq` and
+  re-creates both under the same names over `superseded_by_id IS NULL`, the tuple index
+  also over `lifecycle_state <> 'quarantine'`, so the registry is never without a
+  live-label or live-tuple arbiter; drops `superseded_by` with RESTRICT, which takes the
+  CHECK `(superseded_by = '') = (superseded_by_id IS NULL)` with it; drops the
+  `(tenant_id, name, embedding_model)` UNIQUE; drops the functions left on the name
+  path; and, last, drops the registry's primary key and adds `(tenant_id,
+  collection_id)` in the same ALTER (`collection_id` is an identity column). The index
+  re-creation holds because that CHECK keeps `superseded_by_id` NULL exactly on live
+  rows (item 7). The functions are the 44 overloads of
+  `service/src/test/resources/rdr229/p41-step5-drop-list.tsv`: the 38 `name-kept` rows
+  of the dispositions tsv (the search functions, `chunk_live_owners` and
+  `manifest_qualifying_hits`; each reads the `collection` name column, and its
+  `<object>_by_id` twin from `vectors-077` stays), the three `hybrid_search_<dim>`
+  functions, which have no `_by_id` twin, and the three `taxonomy_ann_query_<dim>`
+  overloads that take the collection as text, which the by-id overloads of `vectors-084`
+  replace (linda's D8 ruling, 2026-12-06; the text call is the branch before gate 3, and
+  a latched gate 3 never returns to false). Functions are schema, not data, so these
+  drops go in this changeset and not in a move's `on_complete`. Each is dropped with
+  RESTRICT, which is a backstop: it catches only the dependents PostgreSQL records
+  (views, triggers), and the gate for the rest, plpgsql and EXECUTE-string callers, is
+  the body scan of the test below (linda 2026-11-24; T2 `229-research-323`,
+  `229-research-325`). The changeset's rollback re-adds `superseded_by` filled from
+  `superseded_by_id`, puts the name key and the name UNIQUE back, and refuses once any
+  label is held by more than one row; it does not restore the 44 functions, and after a
+  label is reused the way back is the restore point.
+  A tombstone and a live row can then share a tenant, label and model, so a function
+  that looks the registry up by label with no live predicate would take an arbitrary
+  row, or raise 21000 as a scalar subselect. The changeset
+  `rdr229-p41-step5-name-lookup-functions` (`vectors-095`, included before the registry
+  changeset, which requires it recorded) rewrites the 22 such functions that nothing
+  else owns to read the live row first, else the newest tombstone. It waits only for the
+  drop move, because the drop move's `on_complete` is what writes the bodies it
+  replaces, so nothing writes the old ones back. `catalog_collection_doc_owner` is the
+  one that changes behavior: it reads the live row's documents only, so a new row that
+  reuses a label only a tombstone holds no longer inherits an owner from the tombstone's
+  documents (marlowe's ruling, in the Phase F lane).
+  Label reuse is limited to emptied labels (Sam, ask `p41-label-reuse-scope`, option 3,
+  2026-12-06, T2 `nexus/sam-ruling-p41-label-reuse-scope-2026-12-06`). An upsert, a mint
+  and a collection import refuse, with a 409 `label_held_by_retired_content`, a label
+  that a retired holder still has content under: a chunk in any embedding model's
+  partition, a manifest row, a catalog document or a topic under its id, a queued aspect
+  task naming the label, or a quarantined row of it. A retired holder emptied of all of
+  it releases the label. An upsert that registers a tombstone, and an import row already
+  in the store, are not refused, and a rename keeps its own, wider refusal. The guard
+  exists because twelve client sites send a retired row's label back and would reach the
+  new live row; the collection ids and client fixes at those sites (option 2) are later
+  hardening that relaxes the guard. From gate 3, `superseded_by` on a registry row of the wire is derived from `superseded_by_id` (`CollectionIdReads.successor`; the wire-ledger entry `8777703c6c`): empty for a live row, the successor's
+  current label for a tombstone, and the fixed marker `retired_no_successor` for a
+  tombstone with no live successor (Sam, ask `rdr229-p41-no-successor-label`, option 2).
+  Label reuse is not additive on the wire: the list and stats routes can return two rows
+  with one name, so the client release that keys those rows by `collection_id` is the
+  floor for label reuse, and the engine does not enforce it.
+  A re-embed job records the label of its source when it starts
+  (`reembed_jobs.source_label`, `vectors-096-1`, nullable, filled by the engine in the
+  start's own transaction, nothing backfilled), because the cutover deletes the source's
+  registry row and `reembed_jobs.source_collection` is a name column the per-table changesets drop; the
+  status of a finished job reads it only where the registry has no row for the job's
+  source id. `GET /v1/status` carries a `p41` object under `rdr229_completion`, and `nx doctor` an `RDR-229 P4.1`
+  row that says how many changesets waiting on the drop move have not applied and
+  whether one restart can apply them.
+  Test, run after P4.1's last changeset: P4.1 creates one drop
   list, a list of table-qualified columns that its changesets, its drop
   move's `on_complete` and this test read. The test reads the body (`prosrc`) of every function in
   schema `nexus` from `pg_proc` and fails when a body references a column
@@ -4377,36 +4582,32 @@ its acceptance is that test green plus the census pin it lowers.
   records the label at the time of the event. `superseded_by` is on the
   list only once the registry changeset has run. The test also fails
   unless every function of the dispositions tsv outside its `name-kept`
-  and `no-caller` rows was examined (linda 2026-11-23 and 2026-11-24; T2
-  `229-research-322`, `229-research-323`, `229-research-325`). UNIQUE `(tenant_id,
+  and `no-caller` rows was examined, or is asserted absent when P4.1 drops
+  it (linda 2026-11-23 and 2026-11-24; T2 `229-research-322`,
+  `229-research-323`, `229-research-325`; the absent case per Sam,
+  2026-12-13, ask `rdr229-p41-examined-rule`, option 1). Of the 57 such
+  functions, 50 survive step 5 and are examined; the 7 dropped at step 2
+  (the three `*_name_from_chunk` and the four chunk-family
+  `*_name_from_id`) are asserted absent. The check is
+  `Rdr229P41PgProcBodyCheckIntegrationTest`, on a store where step 5 has
+  applied, over the scan in `Rdr229BodyScan`; it fails, with no report
+  mode. On the same store the recompile probe of every `LANGUAGE sql`
+  body must find no failure, and `plpgsql_check` must find no error
+  outside its allowance (`Rdr229P41PlpgsqlCheckPostStep5IntegrationTest`).
+  The step-4 scan `Rdr229P41Step4FullWalkIntegrationTest` stays in report
+  mode (Sam, 2026-12-10, ask `rdr229-pgproc-test-criterion`); it covers
+  the store before step 5.
+  UNIQUE `(tenant_id,
   collection_id, embedding_model)` stays: the RDR-225 composite depends on
   it, and PostgreSQL drops such a constraint only with CASCADE (item 6; T2
-  `229-research-44`). Each drop waits for this install's stamp, swap and
-  validation moves and for P3.4 (gate 3 of the completion check, item 6,
-  "Readers during the stamp"). On the
-  chunk family (`nexus.chunks`, the manifest, `topic_assignments`,
-  `chunk_orphaned_at`) a drop is a move's `on_complete`: a destructive
-  statement on a table a move drives "must carry a precondition on that
-  move's `completed_at` with `onFail="CONTINUE"` ...; on a chunk-family
-  table it is refused outright, by the CONTINUE-precondition lint, and the
-  step belongs in a move's `on_complete`" (RDR-246 lines 986-992). That
-  `on_complete` opens with the redefinition step above, which also removes
-  the name arm of P3.5b's both-shapes readers.
-  An engine pass registers that move once gate 3 has latched, as
-  `NameKeyDropPass` does P3.7's, because the completion check runs
-  read-only (linda 2026-11-24), so the move never exists before the moves it depends on have
-  completed, and its verification only checks its own table (T2
-  `229-research-52`). On every other table the dropping changeset carries
-  CONTINUE preconditions on that table's own stamp move's `completed_at`,
-  the label of a move that drives the table as rule 3 requires (RDR-246
-  lines 986-999), and on that drop move's, so it waits for the same gate
-  (T2 `229-research-61`). The registry changeset, after it drops
-  `superseded_by`, also re-creates the partial UNIQUE on live labels over
-  `superseded_by_id IS NULL` (item 7), which holds because the CHECK
-  `(superseded_by = '') = (superseded_by_id IS NULL)` keeps that column NULL
-  exactly on live rows. Test: a superseded
-  row's label can be reused by a new live collection, and P3.6's test that
-  refuses a second live row with one label still passes.
+  `229-research-44`).
+  On every table but the chunk family, the dropping changeset carries the CONTINUE
+  preconditions above and so waits for the same gate (T2 `229-research-61`). Test: a
+  retired row's label can be reused by a new live collection once the retired row is
+  empty, and is refused while it holds content
+  (`Rdr229P41Step5LabelReuseGuardIntegrationTest`); a tombstone and a new live row share
+  tenant, label and model; and P3.6's test that refuses a second live row with one label
+  still passes.
 - P4.2 Drop `legacy_grandfathered` and `idx_catalog_collections_legacy`. Shipped
   (nexus-p2m1x.36): changeset `catalog-054-1` drops both, waits for the
   `rdr229-stamp-catalog_collections` move on an install whose registry holds rows, and
@@ -4421,7 +4622,8 @@ its acceptance is that test green plus the census pin it lowers.
 - P4.3 Delete every parser that is neither in `legacy_names` nor in the mint class; both
   census gates fall to the migration-source and diagnostic floor plus the mint class, pinned
   at 129 (Sam, 2026-11-27 and 2026-12-04, ask `rdr229-p43-mint`, option 1), and the census
-  alarm line is 203, the pin of 198 plus 5. P4.3 closes on the non-mint cleanup plus its
+  alarm line is 202 since
+  nexus-p2m1x.39 (the pin of 197 plus 5; it was 203 at the pin of 198). P4.3 closes on the non-mint cleanup plus its
   engine items, which find the engine census at its floor. `COLLECTION_LITERAL_TOTAL_CEILING`
   stays 4 (`CollectionRegistration`'s version regex 1, `NoteUri`'s three file-routed prefixes
   of the fifth class). The `quarantine-` literal pin is 0 and its read pin stays 36: each read
@@ -4501,8 +4703,10 @@ install (P4.0). Every other gate takes effect in the running engine when
 the check is re-read (item 6). P4.1
 waits for P4.0 in bead order. On each install P4.1's registry changeset
 waits for the `catalog_collections` stamp move, P3.7's name-key drop move
-and P4.1's drop move to have `completed_at` set, and for no foreign key to
-reference the registry's name (P4.1).
+and P4.1's drop move to have `completed_at` set, for no foreign key to
+reference the registry's name, for the name-lookup functions changeset and
+all eleven per-table changesets to be recorded, and for none of their
+thirteen name columns to remain (P4.1).
 
 ### Day 2 Operations
 
@@ -5180,9 +5384,16 @@ large, and moved under a ratchet.
 - 2026-11-27: correction batch 2 (grant 3, nexus-p2m1x.48, .34, .28; fix check `229-fix-check-4a034623990a`): P4.0's bullet and the Versioning paragraph carry R7's remainder, its client-first pairing and the open acceptance (readable by no route; reads by id are refused already, a read by label is not), which goes to P4.0 undecided; the restart signal and the order sentence say `restart` is reached only when a listed changeset fails on its own, `vectors-078-4` under lock contention included; the `rdr229-restart` notice needs gate 1; the P3.7 lane tests are cited as corrected versions on the lane with develop's older versions named, and search is cited to its repository-level pins; `topic_assignments_collection_fk` is named where `that key` stood; the mint class's retirement is marked as inferred from P4.3; item 12's census arithmetic reaches 212, the current pin. No decision changed.
 - 2026-11-27: the test-location wording: the corrected fresh-install, refusal-window, restart-value and half-stamped tests are on develop, no longer on a separate lane (both lanes are stacked on one branch before the push; no decision changed).
 - 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
+- 2026-12-13: P1.4's conformant-name fallback for an empty `model_version` is deleted (nexus-p2m1x.39; Sam, T2 `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13` and `nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13`): a conformant-named row with no version raises `BlankModelVersionError` naming the repair, the slug arm of P2.8 stays, the census pin goes 198 to 197 and the alarm line 203 to 202.
 - 2026-12-05: P4.3's two engine name reads are decided (Sam, ask `rdr229-p43-engine-reads`, choice 2, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; grant 3, nexus-p2m1x.37): the engine no longer reads a model from a name at run time, and reads a version only as the fallback for a client that predates the request's new optional `model_version`, which retires at Phase 4's P4.4 step. `modelOfConformantName` is deleted, replaced by `reembed_jobs.source_embedding_model` (filled at job start, backfilled once by the post-serve data move `rdr229-reembed-source-model` from the registry row or, for a gone row, the name; an unstamped job whose row is gone is never filled, which Sam accepted on the same day, ask `rdr229-p43-orphan-jobs`, option 1). The "open ruling" wording of 2026-12-04 is the record of that date. The version regex literal pin stays at 4.
 - 2026-12-04: P4.0 option C, the fresh-install chain (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34; RDR-246 records the exception and its rule 2 carve-out): the stamp moves complete in the walk over empty tables (`vectors-087-2`, scope the stamp moves only), so a fresh install applies P3.5b, latches gate 3, completes the drop move and lifts P4.0's floor in boot 1, with no `rdr229-restart` notice; the re-own move is outside the scope, so `catalog_collections_live_tuple_uq` still lands at boot 2 and the doctor row says so; the half-stamped chain and its one restart are unchanged, and the restart notice stays P3.7's (Sam, 2026-11-24). Item 6's order text, P3.5's and P3.7's tests, P4.0's bullet and test, the Test Plan's fresh-install scenarios and the downgrade window say so. Supersedes the 2026-11-27 "Accept for now" for fresh installs. No other decision changed.
 - 2026-12-05: P4.0's floor with no worker library (Sam's ruling, ask `rdr229-p40-noworker`, option 1, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; bead nexus-p2m1x.34): on an empty store a move on a closed allow-list (`DataMoveWorker.EMPTY_STORE_FINISHABLE`, the per-member table in P4.0) whose driving table is empty finishes in the worker through its verifying finisher with no run, so the floor lifts in boot 1 where `pg_background` is absent; on a store with rows the floor holds and names `pg_background` (client and `nx doctor`: refresh the bundle with `nx upgrade`, no waiting); the paired Phase 4 release requires `pg_background`. The mechanism is the worker's, not `vectors-087`'s function (which never runs a move's text, and the swaps' and the drop move's `on_complete` are DDL only the finisher runs). The walk's step is unchanged for the two-role install and gains the storage proof in the next entry. No other decision changed.
 - 2026-12-05: the allow-list round (fix round r1, nexus-p2m1x.34): the worker's finish is no longer "every move whose driving table is empty" but the closed allow-list `EMPTY_STORE_FINISHABLE` plus the leaf-validation prefix, pinned by `DataMoveWorkerNoLibrariesIntegrationTest`; the cause the floor names is observed (rows seen) and never guessed; the lock-timeout message says to restart.
 - 2026-12-05: one role, empty store (Sam's ruling, ask `rdr229-p40-one-role`, option 2, T2 `nexus/sam-ruling-rdr229-p43-orphans-p40-one-role-2026-12-05`; nexus-p2m1x.34): an empty one-role install lifts the floor in boot 1 and a populated one holds, naming `data_move_libraries`. The proof is `StorageProof` (`pg_relation_size(rel, 'main')` summed over the `pg_inherits` tree), not the ruling's "policy or SECURITY DEFINER function": FORCE row security binds the owner, so a definer function owned by `nexus_svc` is filtered like its caller, the engine has no superuser or BYPASSRLS on a BYO database, and a policy for `nexus_svc` would end tenant isolation; the proof reads a size, creates nothing, and meets the ruling's goal. `vectors-087` is edited in place (not on develop) so the walk's function takes the same branch where `nexus.data_move_reads_every_row` is false. The cause rule is "rows seen, or a narrowed read whose heap has blocks", so a store emptied by deletes holds until a vacuum truncates it.
 - 2026-12-05: fix round r2 (nexus-p2m1x.34): the engine's admin variables are `NX_DB_ADMIN_URL`, `NX_DB_ADMIN_USER` and `NX_DB_ADMIN_PASS` (the earlier text said `NX_DB_ADMIN_PASSWORD`); `/v1/telemetry/import` and `/v1/telemetry/import_batch` are refused while the floor is closed (the writers audit named them under "telemetry routes that write collection rows" without their being in `REFUSED_PREFIXES`); the per-member table; `StorageProof` answers UNKNOWN for a view and for a tree deeper than it reads; the worker's emptiness probe runs under `lock_timeout` 5 s and `statement_timeout` 60 s, as the walk's step does (a lock held on the driving table had made it wait with no bound; the r2 probe-error test found it), and puts the session's own bounds back before the finisher runs. No decision changed.
+- 2026-12-10: P4.1's wording matches the shipped changesets (grant 3, nexus-p2m1x.35; reviewed code on develop 4b40cf3c78, released as engine-service-v0.1.209; T2 `nexus/rdr229-p41-wording-amendment-2026-12-10`). The P4.1 step now says what `vectors-088` to `vectors-096` do: the id CHECKs and name-from-id triggers that prepare the drop, the registration conditions and the arm row, the drop move's order (survivors, views, child keys, triggers, the four chunk-family columns, the keys), `nexus.chunks` keeping its id UNIQUE with no primary key (Sam, ask `rdr229-p41-g7-method`, option 1), the eleven per-table changesets and where the centroids' primary key lands, the registry changeset's order and 44 function drops, the name-lookup functions changeset, the label reuse guard (Sam, ask `p41-label-reuse-scope`, option 3), the `retired_no_successor` wire marker, `reembed_jobs.source_label`, and the one hold left, `NamePathRetired.PRESENT`. Row 23's wait now covers P4.1's drop move, a fresh install applies P4.1's changesets in its second boot, and item 10 states the effect on a backup taken before P3.1. One test line changed: the label-reuse Test now names the shared-tuple clause and its test class, narrowed under Sam's ruling `p41-label-reuse-scope` (option 3). The `pg_proc` body test and the drop list stay as written, ahead of Phase H.
+- 2026-12-10: the P4.1 pg_proc body test is stated as shipped, in report mode, with the failing check left to Phase H (Sam, option 1 on ask `rdr229-pgproc-test-criterion`; nexus-p2m1x.35).
+- 2026-12-10: `vectors-090`'s lock bound and an operator note against a hand-run `CREATE INDEX CONCURRENTLY` during an upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`; nexus-p2m1x.35.1).
+- 2026-12-13: the P4.1 pg_proc body check is stated as built, failing on a store where step 5 has applied (Phase H; grant 3, nexus-p2m1x.35), with the recompile and `plpgsql_check` arms on that store; the examined rule reads "examined, or asserted absent when P4.1 drops it" (Sam, option 1 on ask `rdr229-p41-examined-rule`).
+- 2026-12-13: the Minimum Viable Validation names `nx search --corpus knowledge__<subject>`, not the bare `<subject>`. A bare word is a label prefix by design (`resolve_corpus` stage 3b in `src/nexus/corpus.py`, kept by P2.7) and never resolved a subject; `knowledge__<subject>` is the form that resolves through the registry row (stage 3a). The wording matches the code and the P3.R gate (nexus-p2m1x.39).
+- 2026-12-13: wording to reviewed code (grant 3, nexus-p2m1x.35): the P3.2 paragraph's `on_complete` `lock_timeout` names the 900 ms cap on bounded chunk-family moves with an `on_complete`, stamp and id-twin validation moves excepted.

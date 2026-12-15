@@ -54,8 +54,9 @@ genuinely stops ``plan_run`` before the terminal suffix, assembles the
 envelope from the real prefix-only output, and — on a successful
 assembly — returns it to the caller with the structured envelope's
 ``continuation`` key populated (``null`` on every other call: continuation
-False/None, a non-handoff-eligible cut, or a fallback after a
-SQL-would-hit/oversized/failed assembly, per the file's
+False/None, a non-handoff-eligible cut, or an envelope that could not be
+produced after a SQL-would-hit/oversized/empty-evidence/failed assembly,
+where ``nx_answer`` does not re-run the plan, per the file's
 always-present-key convention, ``mcp/core.py``'s ``_result()``).
 """
 from __future__ import annotations
@@ -232,10 +233,8 @@ def _sql_fast_path_would_hit(verb: str, prepared: dict[str, Any]) -> bool:
     fast path applies (there is no dry-run mode on ``try_filter`` et al.
     to add one without touching that module too) — cheap by the RDR's own
     framing ("the SQL path... completes in milliseconds"), and idempotent
-    (a read-only SELECT), so a hit here followed by the real dispatch
-    re-running the identical query on headless fallback costs nothing
-    beyond one extra millisecond-scale query, never a second ``claude -p``
-    subprocess.
+    (a read-only SELECT), so the probe costs one millisecond-scale query
+    and never a ``claude -p`` subprocess.
 
     ``source``/``aspect_field`` default to the SAME values the real MCP
     tool signatures default to (``"auto"`` / ``""``) when the plan step's
@@ -246,7 +245,7 @@ def _sql_fast_path_would_hit(verb: str, prepared: dict[str, Any]) -> bool:
     ``claude -p`` subprocess) — handing the caller a synthesis task for a
     step that never actually paid for one would violate R1's byte-
     identity claim literally (go-live precondition 1, T2 [23947]). The
-    caller (:func:`_compose_shape_b`) falls back to headless for this
+    caller (:func:`_compose_shape_b`) hands off nothing for this
     call on a hit; this function only answers the yes/no question.
     """
     from nexus.operators.aspect_sql import (  # noqa: PLC0415 — rare/branch-local path; SQL fast-path import deferred to call time, matches core.py's own operator_filter/groupby/aggregate convention
@@ -280,9 +279,6 @@ def _compose_shape_b(
     steps: list[dict[str, Any]],
     bindings: dict[str, Any],
     step_outputs: list[dict[str, Any]],
-    *,
-    prefix_may_redispatch: bool = False,
-    prefix_redispatch_step_count: int = 0,
 ) -> tuple[str, dict[str, Any], str, dict[str, Any]] | None:
     """Reconstruct Shape B's ``(prompt, schema)`` — byte-for-byte mirror
     of ``plan_run``'s own isolated-step construction
@@ -298,15 +294,8 @@ def _compose_shape_b(
     fast path would actually have served this exact call
     (:func:`_sql_fast_path_would_hit`, go-live precondition 1) — the
     caller (:func:`assemble_continuation_envelope`) treats this exactly
-    like the oversized-prompt fallback: headless for this call, a
+    like the oversized-prompt decline: no envelope for this call, a
     structlog event naming the reason, never a partial/wrong envelope.
-
-    ``prefix_may_redispatch``/``prefix_redispatch_step_count``
-    (CR-Important-1 / critic-F1, T2 [23951]/[23952]): pass-through,
-    observability-only — whether the caller's ALREADY-executed prefix
-    contains a real, already-paid LLM/bundle step that a fallback
-    re-run would pay for a second time. Attached to the SQL-fast-path
-    fallback log event below; this function makes no decision from it.
     """
     (bi,) = cut.plan_indices
     step = steps[bi]
@@ -330,11 +319,9 @@ def _compose_shape_b(
 
     if verb in _SQL_FAST_PATH_VERBS and _sql_fast_path_would_hit(verb, prepared):
         _log.info(
-            "continuation_sql_fast_path_fallback_to_headless",
+            "continuation_sql_fast_path_declined",
             verb=verb,
             plan_index=bi,
-            fallback_may_redispatch=prefix_may_redispatch,
-            fallback_redispatch_step_count=prefix_redispatch_step_count,
         )
         return None
 
@@ -603,6 +590,19 @@ def _prefix_produced_zero_evidence(
     return None
 
 
+#: Why :func:`assemble_continuation_envelope` returned ``None`` (nexus-z1d0l.4.2): the kinds ``nx_answer`` tells apart.
+DECLINE_SQL_FAST_PATH = "sql_fast_path"
+DECLINE_SUFFIX_SHAPE = "suffix_shape"
+DECLINE_NO_EVIDENCE = "no_evidence"
+DECLINE_EMPTY_PAYLOAD = "empty_payload"
+DECLINE_OVERSIZED = "oversized"
+
+
+def _note_fallback(sink: "list[tuple[str, str]] | None", kind: str, reason: str) -> None:
+    if sink is not None:
+        sink.append((kind, reason))
+
+
 def assemble_continuation_envelope(
     *,
     cut: "ContinuationCut",
@@ -611,9 +611,8 @@ def assemble_continuation_envelope(
     step_outputs: list[dict[str, Any]],
     plan_id: int,
     run_id: int | None,
-    prefix_may_redispatch: bool = False,
-    prefix_redispatch_step_count: int = 0,
     coverage: dict[str, Any] | None = None,
+    fallback_reason_sink: "list[tuple[str, str]] | None" = None,
 ) -> dict[str, Any] | None:
     """Assemble the RDR-200 continuation envelope, or ``None`` when there
     is nothing to hand off.
@@ -637,24 +636,16 @@ def assemble_continuation_envelope(
         run_id: ``nx_answer_runs.id`` of the handoff row, once one
             exists (nexus-4e75w.5). ``None`` for the whole of Phase 1b —
             no handoff row is written yet.
-        prefix_may_redispatch: Observability-only (CR-Important-1 /
-            critic-F1, T2 [23951]/[23952]) — whether the caller's
-            ALREADY-executed prefix contains a real, already-paid LLM/
-            bundle ``StepRecord``. The caller (``nx_answer``) computes
-            this from ``PlanResult.step_records`` before calling here;
-            this function makes no decision from it, it only attaches
-            it to every fallback-decision structlog event below so a
-            fallback that will redispatch (and repay for) that step is
-            observable post-hoc. Defaults ``False`` — an omitting caller
-            sees the same inert default it always has.
-        prefix_redispatch_step_count: Companion count for the same
-            reason; defaults ``0``.
         coverage: RDR-232 Phase 3 (nexus-jypmj.3.2): the coverage boundary's wire form
             (``CoverageResult.to_wire``) from the prefix-only run, carried unchanged as the envelope's
             ``coverage`` key so the hand-off reports the same state a headless run would, never a revert
             to unassessed. ``None`` (no boundary ran) puts ``null`` there. The caller must re-enter the run's
             repair supplement (:func:`nexus.plans.repair_stream.supplement_scope`) around this call, so the
             prompt this function composes holds the evidence the boundary assessed.
+        fallback_reason_sink: nexus-z1d0l.4.2: when given, a ``None`` return appends one ``(kind, reason)`` pair to it
+            (a ``DECLINE_*`` constant and the reason in plain words), so the caller can tell its user why no envelope
+            came back. The caller does NOT rerun the plan on ``None``: the prefix already ran, and a rerun
+            would pay for it twice.
 
     Returns:
         The envelope dict, or ``None`` when the cut has nothing to hand
@@ -666,23 +657,22 @@ def assemble_continuation_envelope(
         (:func:`_prefix_produced_zero_evidence`, nexus-1lfk8), or the
         composed prompt breaches
         :data:`~nexus.plans.bundle.MAX_CONTINUATION_PROMPT_CHARS` (each
-        case logged with its own structlog event naming the reason; the
-        caller's headless fallback is unaffected either way — no
-        evidence is ever truncated or lost).
+        case logged with its own structlog event naming the reason; no
+        evidence is ever truncated or lost, and ``nx_answer`` does not
+        re-run the plan on ``None``).
     """
     cut_step_payloads: list[tuple[str, dict[str, Any]]]
     if cut.shape is CutShape.SHAPE_A:
         prompt, schema, bundle_steps = _compose_shape_a(cut, steps, bindings, step_outputs)
         cut_step_payloads = [(_bare(s.tool), s.args) for s in bundle_steps]
     elif cut.shape is CutShape.SHAPE_B:
-        composed = _compose_shape_b(
-            cut, steps, bindings, step_outputs,
-            prefix_may_redispatch=prefix_may_redispatch,
-            prefix_redispatch_step_count=prefix_redispatch_step_count,
-        )
+        composed = _compose_shape_b(cut, steps, bindings, step_outputs)
         if composed is None:
             # SQL fast path would have served this call for $0 — go-live
             # precondition 1. Already logged inside _compose_shape_b.
+            _note_fallback(
+                fallback_reason_sink, DECLINE_SQL_FAST_PATH, "the SQL fast path would have served the terminal step",
+            )
             return None
         prompt, schema, verb, prepared = composed
         cut_step_payloads = [(verb, prepared)]
@@ -691,6 +681,9 @@ def assemble_continuation_envelope(
         # (prompt, schema) pair — RDR-200 §The continuation cut's
         # single-bundle restriction. Not an error; there is simply
         # nothing to hand off for this plan shape.
+        _note_fallback(
+            fallback_reason_sink, DECLINE_SUFFIX_SHAPE, "the plan's terminal steps do not compose into one hand-off",
+        )
         return None
 
     empty_reason = _prefix_produced_zero_evidence(
@@ -698,33 +691,43 @@ def assemble_continuation_envelope(
     )
     if empty_reason is not None:
         # Never hand off a reduction task with nothing real behind it —
-        # same fallback pattern as the oversize/SQL-would-hit cases
-        # (structlog reason, headless for this call). ``reason``
+        # same decline pattern as the oversize/SQL-would-hit cases
+        # (structlog reason, no envelope for this call). ``reason``
         # separates the arity-zero case ("no_items") from the
         # payload-empty case ("items_present_all_empty", nexus-1lfk8)
         # in telemetry.
         _log.info(
-            "continuation_empty_evidence_fallback_to_headless",
+            "continuation_empty_evidence_declined",
             plan_id=plan_id,
             cut_at_step=cut.cut_at_step,
             shape=cut.shape.value,
             reason=empty_reason,
-            fallback_may_redispatch=prefix_may_redispatch,
-            fallback_redispatch_step_count=prefix_redispatch_step_count,
         )
+        if empty_reason == "no_items":
+            _note_fallback(
+                fallback_reason_sink, DECLINE_NO_EVIDENCE,
+                "the retrieval prefix produced no evidence for the terminal step",
+            )
+        else:
+            _note_fallback(
+                fallback_reason_sink, DECLINE_EMPTY_PAYLOAD,
+                "the evidence the terminal step would read is empty",
+            )
         return None
 
     prompt_chars = len(prompt)
     if prompt_chars > MAX_CONTINUATION_PROMPT_CHARS:
         _log.warning(
-            "continuation_oversized_fallback_to_headless",
+            "continuation_oversized_declined",
             prompt_chars=prompt_chars,
             max_chars=MAX_CONTINUATION_PROMPT_CHARS,
             plan_id=plan_id,
             cut_at_step=cut.cut_at_step,
             shape=cut.shape.value,
-            fallback_may_redispatch=prefix_may_redispatch,
-            fallback_redispatch_step_count=prefix_redispatch_step_count,
+        )
+        _note_fallback(
+            fallback_reason_sink, DECLINE_OVERSIZED,
+            f"the hand-off prompt is too large ({prompt_chars} chars, limit {MAX_CONTINUATION_PROMPT_CHARS})",
         )
         return None
 

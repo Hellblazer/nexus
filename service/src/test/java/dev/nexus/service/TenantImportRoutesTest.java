@@ -204,6 +204,38 @@ class TenantImportRoutesTest {
         openOk(token, file);   // no session was left behind
     }
 
+    /**
+     * A file without a whole exported table restores, and the open says so (nexus-p2m1x.35 residual, decided with linda 2026-12-10): a file
+     * from an older engine lacks every table added since, and nothing in the file tells which tables its engine exported (the export set is
+     * code, so schema_changeset_count does not settle it), so the missing table is named in the notes, not refused.
+     */
+    @Test
+    void aFileWithoutAnExportedTableRestoresAndTheOpenNamesTheTable() throws Exception {
+        String tenant = "t-imp-notable";
+        String token = env.newTenant(tenant);
+        ImportTestEnv.BackupFile f = file.copy();
+        var tables = f.header.withArray("tables");
+        for (int i = tables.size() - 1; i >= 0; i--) {
+            if (tables.get(i).get("name").asText().equals("memory")) tables.remove(i);
+        }
+        f.pages.remove("memory");
+        f.seal();
+        assertThat(env.count("memory", SRC)).as("non-vacuity: the source has memory rows the file now lacks").isPositive();
+
+        HttpResponse<String> opened = env.open(token, f);
+
+        assertThat(opened.statusCode()).as(opened.body()).isEqualTo(200);
+        List<String> missing = new ArrayList<>();
+        json(opened).get("notes").forEach(n -> { if (n.asText().startsWith("the file carries no table ")) missing.add(n.asText()); });
+        assertThat(missing).as("one note, for the one table the file lacks; none for a table it carries")
+            .containsExactly("the file carries no table memory; the restore writes none of its rows");
+        String id = json(opened).get("session_id").asText();
+        env.upload(token, id, f, json(opened), 100);
+        assertThat(commitAndAwait(token, id)).isEqualTo("committed");
+        assertThat(env.count("memory", tenant)).isZero();
+        assertThat(env.count("chunks", tenant)).isEqualTo(env.count("chunks", SRC));
+    }
+
     @Test
     void aChildRowWhoseParentRowIsNotInTheFileFailsTheLoadNamingTheColumnAndWritesNothing() throws Exception {
         String tenant = "t-imp-orphanrow";
@@ -309,6 +341,20 @@ class TenantImportRoutesTest {
         HttpResponse<String> r = env.open(token, file.withoutColumn("memory", "title").seal());
         assertThat(r.statusCode()).isEqualTo(422);
         assertThat(json(r).get("error").asText()).contains("memory.title").contains("NOT NULL");
+    }
+
+    @Test
+    void aFileWithNeitherTheNameNorTheIdOfACollectionPairTheTargetRequiresIsRefusedAtTheOpenNamingBoth() throws Exception {
+        // nexus-p2m1x.35.3: a file with neither chunks.collection nor chunks.collection_id. The load would fill a NULL id, which
+        // chunks_collection_id_not_null refuses half way; the open names the id column instead.
+        String tenant = "t-imp-neither";
+        String token = env.newTenant(tenant);
+        HttpResponse<String> r = env.open(token, file.withoutColumn("chunks", "collection").withoutColumn("chunks", "collection_id").seal());
+        assertThat(r.statusCode()).isEqualTo(422);
+        assertThat(json(r).get("reason").asText()).isEqualTo("file_not_loadable");
+        assertThat(json(r).get("problems").toString()).contains("chunks.collection_id").contains("collection required");
+        assertNothingWritten(tenant);
+        openOk(token, file);   // the refusal left no session behind
     }
 
     @Test

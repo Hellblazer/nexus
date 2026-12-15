@@ -37,7 +37,7 @@
 # inside the nexus checkout, where those paths, `conexus/registry.yaml` and
 # `scripts/...` all happen to open.
 #
-# What a default run is. The static pass is deterministic. The canary is five live
+# What a default run is. The static pass is deterministic. The canary is six live
 # model runs, judged on events and delivered text rather than on what the model says
 # (the one exception: each session also has to print its nonce); it can still go red
 # without a defect in the plugins, when an API error, a rate limit or an outage leaves
@@ -118,7 +118,7 @@
 #     INT/TERM handler that kills every run's tree.
 # Nothing here prints a token, an env dump or a config file.
 #
-# Cost: the canary is 5 short claude runs (plus at most 2 retries each); the
+# Cost: the canary is 6 short claude runs (plus at most 2 retries each); the
 # sweep is one run per agent (two model sessions each) and per loadable skill,
 # NX_GATE_JOBS (default 4) at a time.
 set -u -o pipefail

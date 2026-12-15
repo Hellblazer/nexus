@@ -54,24 +54,25 @@ def _probs(s) -> list[tuple[str, str]]:
 # ---------------------------------------------------------------------------
 
 
-def test_settings_is_the_one_table_of_fourteen_keys(audience):
+def test_settings_is_the_one_table_of_fifteen_keys(audience):
     assert list(audience.SETTINGS) == [
         "version", "subagent_git", "advice_block", "brief_questions", "preflight", "ci_wait", "commit_scope_audit",
         "release_tag_check", "credential_helper", "integration_branch", "subagent_rules", "subagent_rules_agents",
-        "telemetry", "t1_nudge",
+        "telemetry", "session_state_post", "t1_nudge",
     ]
     s = audience.SETTINGS
     assert [k for k, v in s.items() if v.project and not v.user] == [
         "preflight", "ci_wait", "commit_scope_audit", "release_tag_check", "credential_helper", "integration_branch",
         "subagent_rules", "subagent_rules_agents",
     ]
-    assert [k for k, v in s.items() if v.user and not v.project] == ["telemetry", "t1_nudge"]
+    assert [k for k, v in s.items() if v.user and not v.project] == ["telemetry", "session_state_post", "t1_nudge"]
     assert all(s[k].project and s[k].user for k in ("version", "subagent_git", "advice_block", "brief_questions"))
     assert {k: s[k].limit for k in ("preflight", "ci_wait", "commit_scope_audit", "credential_helper", "integration_branch")} == {
         "preflight": 160, "ci_wait": 200, "commit_scope_audit": 200, "credential_helper": 600, "integration_branch": 100,
     }
     assert s["brief_questions"].limit == 160 and audience.MAX_BRIEF_QUESTIONS == 3
     assert s["subagent_git"].failure == "strict" and s["telemetry"].failure is False and s["t1_nudge"].failure is True
+    assert s["session_state_post"].failure is False and s["session_state_post"].default is False
     assert s["subagent_git"].default == "seatbelt" and s["telemetry"].default is False and s["t1_nudge"].default is True
 
 
@@ -99,12 +100,13 @@ def test_a_plain_repo_reads_every_default_with_no_problem(audience, tmp_path):
     assert s.values == {
         "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "preflight": None, "ci_wait": None,
         "commit_scope_audit": None, "release_tag_check": False, "credential_helper": None, "integration_branch": None,
-        "subagent_rules": None, "subagent_rules_agents": [], "telemetry": False, "t1_nudge": True,
+        "subagent_rules": None, "subagent_rules_agents": [], "telemetry": False, "session_state_post": False, "t1_nudge": True,
     }
     assert s.problems == [] and s.sources["subagent_git"] == "default"
     assert audience.project_settings({"cwd": str(repo)}) == {}
     assert audience.user_settings() == {
-        "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "telemetry": False, "t1_nudge": True,
+        "subagent_git": "seatbelt", "advice_block": [], "brief_questions": [], "telemetry": False, "session_state_post": False,
+        "t1_nudge": True,
     }
 
 
@@ -455,3 +457,43 @@ def test_the_provenance_labels_are_the_rdrs_wording(audience):
         L("commit_scope_audit", "user", "x")  # a project text never carries the user label
     with pytest.raises(KeyError):
         L("preflight", "user", "x")  # a project text never carries the user label, and the reverse
+
+
+# ---------------------------------------------------------------------------
+# session_state_post (RDR-265): the opt-in of the detached session-state post helper
+# ---------------------------------------------------------------------------
+
+
+def test_session_state_post_is_on_only_when_the_users_file_says_true(audience):
+    assert audience.session_state_post_enabled() is False, "no file, no key: off"
+    _user(audience.HOME, {"version": 1, "session_state_post": True})
+    assert audience.session_state_post_enabled() is True
+    _user(audience.HOME, {"version": 1, "session_state_post": "yes"})
+    assert audience.session_state_post_enabled() is False, "a value that is not the boolean true is off"
+    _user(audience.HOME, {"version": 1, "telemetry": True})
+    assert audience.session_state_post_enabled() is False, "the key unset, with another key set: off"
+
+
+def test_a_project_file_cannot_turn_session_state_post_on(audience, tmp_path):
+    repo = _repo(tmp_path / "r", session_state_post=True)
+    s = audience.read_settings({"cwd": str(repo)})
+    assert s.values["session_state_post"] is False
+    assert _probs(s) == [(".nexus/project.json", "session_state_post")]
+    assert audience.session_state_post_enabled() is False
+
+
+@pytest.mark.parametrize("body", ["{not json", "[1]", "null"])
+def test_a_broken_user_file_reads_session_state_post_off(audience, body):
+    _user(audience.HOME, body)
+    assert audience.session_state_post_enabled() is False
+
+
+def test_a_read_error_reads_session_state_post_off(audience, monkeypatch):
+    _user(audience.HOME, {"session_state_post": True})
+
+    def boom(*a, **k):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(audience, "_user_values", boom)
+    assert audience.session_state_post_enabled() is False
+    assert audience.user_settings()["session_state_post"] is False, "the failure reading names the key off"

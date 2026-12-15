@@ -56,6 +56,145 @@ for cmd in ("git worktree add <scratch>/x", "git worktree add -B nb <scratch>/x"
             "git worktree add --orphan <scratch>/x", "git worktree add --detach <primary>", "git worktree add $P --detach",
             "git worktree remove <sibling>", "git worktree prune"):
     D("A", cmd, "primary", "A:worktree")
+# clone and init: what is written is the destination operand, not the directory git runs in
+_URL = "https://example.invalid/o/r.git"
+for cmd in (f"git clone {_URL} <scratch>/c1", f"git clone -q --depth 1 -b main --single-branch {_URL} <scratch>/c2",
+            "git clone --bare <other> <scratch>/c3", "git init <scratch>/i1", "git init -q -b main <scratch>/i2",
+            "git init --bare --initial-branch=main <scratch>/i3"):
+    A(cmd, "primary", "new-repo:scratch-from-primary")
+for cmd in (f"git clone {_URL}", f"git clone {_URL} sub", f"git clone {_URL} <primary>/sub", f"git clone {_URL} <nested>/sub",
+            f"git clone {_URL} <holder>/sub", f"git clone {_URL} $D", f"git clone {_URL} \"$(mktemp -d)\"", f"git clone {_URL} ~/c",
+            f"git clone {_URL} <scratch>/a <scratch>/b", "git clone ext::sh <scratch>/c", "git clone -- ext::sh <scratch>/c",
+            f"git clone --template=<scratch> {_URL} <scratch>/c", f"git clone -c core.fsmonitor=x {_URL} <scratch>/c",
+            f"git clone --config core.fsmonitor=x {_URL} <scratch>/c", f"git clone -u prog {_URL} <scratch>/c",
+            f"git clone --upload-pack=prog {_URL} <scratch>/c", f"git clone --separate-git-dir <scratch>/g {_URL} <scratch>/c",
+            f"git clone --recurse-submodules {_URL} <scratch>/c", f"git clone --reference <primary> {_URL} <scratch>/c",
+            "git init", "git init sub", "git init <primary>", "git init <primary>/sub", "git init <nested>", "git init $D",
+            "git init --template=<scratch> <scratch>/i", "git init --separate-git-dir <scratch>/g <scratch>/i",
+            "git init <scratch>/a <scratch>/b"):
+    D("A", cmd, "primary", "new-repo:from-primary")
+D("A", f"git clone {_URL} <link>/sub", "primary", "new-repo:from-primary", "symlink")
+D("A", "git init <link>", "primary", "new-repo:from-primary", "symlink")
+# run somewhere else, aimed at the primary: the destination, a git dir or a template the command names
+for cmd in (f"git -C <scratch> clone {_URL} <primary>/sub", f"cd <scratch> && git clone {_URL} <primary>/sub",
+            "git -C <scratch> init <primary>", "git -C <scratch> init --template=<scratch> <primary>",
+            "git -C <scratch> init <primary>/sub", "git -C <scratch> init --separate-git-dir=<primary>/g x",
+            "git -C <scratch> init --separate-git-dir <holder>/g x", f"git -C <scratch> clone --separate-git-dir=<common>/g {_URL} x",
+            "git -C <scratch> init $D", f"git -C <scratch> clone {_URL} \"$(pwd)\"", "git -C <other> init <primary>/sub"):
+    D("A", cmd, "primary", "new-repo:into-primary")
+for cmd in ("git init <primary>/sub", f"git clone {_URL} <primary>/sub", "git init <holder>/sub"):
+    D("A", cmd, "nested", "new-repo:into-primary")
+D("A", "git init <primary>", "scratch", "new-repo:into-primary")
+D("A", "git -C <scratch> init <link>", "primary", "new-repo:into-primary", "symlink")
+for cmd in (f"git -C <scratch> clone {_URL} repo", f"cd <scratch> && git clone --depth 1 {_URL} repo", "git -C <scratch> init x",
+            "git -C <scratch> init --template=<scratch>/t x", f"git -C <scratch> clone -c a.b=c {_URL}",
+            'D=<scratch>/v && git -C <scratch> init "$D"'):
+    A(cmd, "primary", "new-repo:elsewhere")
+for _verb, _spec_ in sorted(T._NEW_REPO.items()):
+    _tail = f"{_URL} <scratch>/f" if _verb == "clone" else "<scratch>/f"
+    for _flag in sorted(_spec_.long):
+        A(f"git {_verb} --{_flag}{'=1' if _flag in _spec_.valued else ''} {_tail}", "primary", f"new-repo:flag:{_verb}:{_flag}")
+# a repository that is not the session's is no place for a new one either; a linked worktree is not
+for cmd in (f"git clone {_URL} <other>/sub", "git init <other>/sub", "git init <other>", f"git clone {_URL} <sibling>/sub",
+            f"git clone {_URL} <common>/x", f"git clone {_URL} <scratch>/c*", f"ln -s <primary> <scratch>/l && git clone {_URL} <scratch>/l/sub",
+            f"git clone --shared <primary> <scratch>/c", f"git clone --dissociate {_URL} <scratch>/c"):
+    D("A", cmd, "primary", "new-repo:from-primary")
+# the clone source is read: naming the primary there, or a word the shell fills in, is not a write
+for cmd in ("git -C <scratch> clone <primary> x", "git -C <scratch> clone --mirror <primary> x", "git -C <scratch> clone --no-hardlinks <primary> x",
+            "URL=https://example.invalid/o/r.git && git -C <scratch> clone \"$URL\" x",
+            "git clone <primary> <scratch>/self"):
+    A(cmd, "primary", "new-repo:source-read")
+D("A", "git -C <scratch> clone --mirror <other> <primary>/sub", "primary", "new-repo:into-primary")
+D("A", f"git -C <scratch> clone {_URL} <primary>/sub --progress", "primary", "new-repo:into-primary")
+A("git init <scratch>/n1", "nested", "new-repo:elsewhere")
+# review round on 398f55c6ba: what sends the write somewhere the destination does not say
+for cmd in ("GIT_DIR=<common> git init <scratch>/x", "git --git-dir=<common> init <scratch>/x", "export GIT_DIR=<common>; git init <scratch>/x",
+            "env GIT_DIR=<common> git init <scratch>/x", f"GIT_INDEX_FILE=<common>/index git clone {_URL} <scratch>/x",
+            f"GIT_OBJECT_DIRECTORY=<common>/objects git clone {_URL} <scratch>/x", "GIT_COMMON_DIR=<common> git init <scratch>/x",
+            f"GIT_SSH_COMMAND=prog git clone {_URL} <scratch>/x", f"GIT_TEMPLATE_DIR=<scratch> git clone {_URL} <scratch>/x",
+            f"git clone {{{_URL},--upload-pack=prog}} <scratch>/c", f'git clone $(echo "--upload-pack=prog {_URL}") <scratch>/c',
+            f'X="{_URL} -u prog"; git clone $X <scratch>/c', f"git clone --depth 1 $U <scratch>/c", "git init-db <primary>/x"):
+    D("A", cmd, "primary", "new-repo:from-primary", "new-repo:redirected")
+for cmd in (f"git -C <scratch> clone {{{_URL},--separate-git-dir=<primary>/g}} <scratch>/c", 'git -C <scratch> clone --mirror "$URL" x',
+            f'X="{_URL} -u prog"; git -C <scratch> clone $X c', "git -C <scratch> init --shared $D",
+            'git -C <scratch> init --shared "$(echo x)"', "git -C <scratch> init-db <primary>/x",
+            "git -C <scratch> -c alias.ini=init ini <primary>/x", f"GIT_OBJECT_DIRECTORY=<common>/objects git -C <scratch> clone {_URL} x",
+            "GIT_COMMON_DIR=<common> git -C <scratch> init x", "git -C <nested> init", "git -C <nested> init --template=<scratch>",
+            "git -C <scratch> init <nested>", f"git -C <scratch> clone -c core.worktree=<primary> {_URL} y", "git -C <scratch> init --template=<scratch> <sibling>"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+for cmd in (f"git -C <scratch> clone --separate <primary>/g {_URL} <scratch>/c", f"git -C <scratch> clone --sep <primary>/g {_URL} <scratch>/c"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+# --sep=<path> (the = form) and an abbreviated init flag name the same path as the full flag
+for cmd in (f"git -C <scratch> clone --sep=<primary>/g {_URL} <scratch>/c", "git -C <scratch> init --sep=<primary>/g <scratch>/i",
+            "git -C <scratch> init --separate=<primary>/g <scratch>/i", "git -C <scratch> init --sep <primary>/g <scratch>/i",
+            "git -C <scratch> init --separate-git-dir=<primary>/g <scratch>/i"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+# --template is judged by its value, in every spelling, as its abbreviation is
+for cmd in (f"git -C <scratch> clone --template=<primary>/t {_URL} <scratch>/c", f"git -C <scratch> clone --template <primary>/t {_URL} <scratch>/c",
+            f"git -C <scratch> clone --templ=<primary>/t {_URL} <scratch>/c", f"git -C <scratch> clone --templ <primary>/t {_URL} <scratch>/c",
+            "git -C <scratch> init --template=<primary>/t <scratch>/i", "git -C <scratch> init --template <primary>/t <scratch>/i",
+            "git -C <scratch> init --templ=<primary>/t <scratch>/i"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+# a boolean clone or init flag the table does not allow in the primary is still a known flag outside it: it hides no path, and the
+# source of a clone is only read. Its value, when it has one, is a pathspec or a permission, not a path git writes.
+for flag in ("--recurse-submodules", "--recurse-submodules=<primary>", "--recursive", "--shared", "-s", "--dissociate", "--tags", "--no-tags",
+             "--shallow-submodules", "--no-shallow-submodules", "--remote-submodules", "--no-remote-submodules", "--also-filter-submodules",
+             "--checkout", "--hardlinks", "--reject-shallow", "--no-reject-shallow", "--no-quiet", "--ipv4", "--ipv6",
+             "--no-template", "--object-format=sha1", "--object-format sha1", "--no-object-format"):
+    A(f"git -C <scratch> clone {flag} <primary> <scratch>/x", "primary", "new-repo:source-read")
+A("git -C <scratch> init --shared <scratch>/i", "primary", "new-repo:elsewhere")
+A("git -C <scratch> init --shared=group <scratch>/i", "primary", "new-repo:elsewhere")
+# the value of init's --shared is a permission: a word that happens to name the primary is not a path git writes
+A("git -C <scratch> init --shared=<primary> <scratch>/i", "primary", "new-repo:elsewhere")
+A("git -C <scratch> init --no-template <scratch>/i", "primary", "new-repo:elsewhere")
+D("A", f"git -C <scratch> clone --shared {_URL} <primary>/c", "primary", "new-repo:into-primary")
+D("A", f"git -C <scratch> clone --recurse-submodules {_URL} <primary>/c", "primary", "new-repo:into-primary")
+D("A", "git -C <scratch> init --shared <primary>/i", "primary", "new-repo:into-primary")
+# an alias for another verb, defined beside it, changes no verdict outside the primary
+A("git -C <scratch> -c alias.st=status st <primary>", "primary", "new-repo:elsewhere")
+A("git -C <scratch> -c alias.x=log log -- <primary>/README.md", "primary", "new-repo:elsewhere")
+A("git -C <scratch> -c alias.a=b -c alias.b=status a <primary>", "primary", "new-repo:elsewhere")
+A("git -C <scratch> -c 'alias.s=\"status\"' s <primary>", "primary", "new-repo:elsewhere")
+A("git -C <scratch> -c 'alias.s=status -s' s <primary>", "primary", "new-repo:elsewhere")
+# an alias that leads to clone or init is read to the end: through other aliases the command defines, through quotes, and a body that
+# cannot be read denies. Each disjunct of the body test has a case that only it denies.
+for cmd in ("git -C <scratch> -c alias.a=b -c alias.b=init a <primary>/x",  # a chain
+            f"git -C <scratch> -c alias.a=b -c alias.b=c -c alias.c=clone a {_URL} <primary>/x",  # a longer chain
+            "git -C <scratch> -c alias.b=init -c alias.a=b a <primary>/x",  # defined in the other order
+            "git -C <scratch> -c alias.A=init a <primary>/x",  # git folds the case of an alias name
+            "git -C <scratch> -c 'alias.i=\"init\"' i <primary>/x",  # a double-quoted body
+            "git -C <scratch> -c \"alias.i='init'\" i <primary>/x",  # a single-quoted body
+            "git -C <scratch> -c 'alias.i=\"init\" <scratch>/y' i <primary>/x",  # a quoted word, then more
+            "git -C <scratch> -c 'alias.i=in\"it\"' i <primary>/x",  # quotes inside the word
+            "git -C <scratch> -c alias.a=b -c alias.b=init -c alias.b=status a <primary>/x",  # git keeps the last, the check reads them all
+            "git -C <scratch> -c alias.i= i <primary>/x",  # an empty body
+            "git -C <scratch> -c 'alias.i=$X' i <primary>/x",  # a body the shell fills in
+            "git -C <scratch> -c 'alias.i={init,x}' i <primary>/x",  # a brace in the body
+            "git -C <scratch> -c 'alias.i=!git init' i <primary>/x",  # a shell alias
+            "git -C <scratch> -c 'alias.i=--no-pager init' i <primary>/x",  # a body that leads with an option
+            "git -C <scratch> -c 'alias.i=\\status' i <primary>/x",  # a backslash: not read, and not worth reading
+            "git -C <scratch> -c alias.a=b -c alias.b=a -c alias.b=init a <primary>/x",  # a loop, and another way out of it
+            "git -C <scratch> -c alias.a=b -c alias.b=c -c alias.c=d -c alias.d=e -c alias.e=f -c alias.f=g -c alias.g=h -c alias.h=i "
+            "-c alias.i=j -c alias.j=k -c alias.k=status a <primary>/x"):  # deeper than the check follows: denied, read no further
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+# a body with an unclosed quote is not one git can run; the check cannot read it and the rule's failure path denies
+D("FAIL", "git -C <scratch> -c 'alias.i=\"init' i <primary>/x", "primary", "new-repo:redirected")
+# a loop of aliases reaches no verb: git refuses it, the check ends, and the command is allowed
+A("git -C <scratch> -c alias.a=b -c alias.b=a a <primary>/x", "primary", "new-repo:elsewhere")
+# git folds the case of the alias key (section and variable) and of the name a command or a body runs: each fold is a spelling that denies
+for cmd in ("git -C <scratch> -c ALIAS.i=init i <primary>/x", "git -C <scratch> -c alias.I=init i <primary>/x",
+            "git -C <scratch> -c alias.i=init I <primary>/x", "git -C <scratch> -c alias.a=B -c alias.b=init a <primary>/x"):
+    D("A", cmd, "primary", "new-repo:into-primary", "new-repo:redirected")
+# the depth boundary: a chain of 8 aliases is read to its end, a chain of 9 is read as leading to clone or init
+_CHAIN = " ".join(f"-c alias.{n}={m}" for n, m in zip("abcdefgh", "bcdefgh")) + " -c alias.h=status"
+A(f"git -C <scratch> {_CHAIN} a <primary>/x", "primary", "new-repo:elsewhere")
+D("A", f"git -C <scratch> {_CHAIN.replace('alias.h=status', 'alias.h=i -c alias.i=status')} a <primary>/x", "primary", "new-repo:into-primary", "new-repo:redirected")
+# a brace in the path of worktree add stays as it was: allowed (the shell makes it two words, and git reads the second as a commit-ish)
+A("git worktree add <scratch>/w{1,2} -b b", "primary", "A:worktree-brace")
+D("A", "git init", "nested", "new-repo:into-primary", "new-repo:redirected")
+D("A", "git init sub", "nested", "new-repo:into-primary", "new-repo:redirected")
+for cmd in (f"git -C <link>/.. clone {_URL} <primary-name>/x", "git -C <link>/.. init <primary-name>"):
+    D("A", cmd, "scratch", "new-repo:into-primary", "symlink")
 # exec-bearing flags, globals and prefixes on an allowlisted verb
 for cmd, tag in (
     ("git -c core.fsmonitor='touch x' status", "-c"), ("git log --output=f", "--output"), ("git grep -O x", "-O"),

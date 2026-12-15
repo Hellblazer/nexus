@@ -17,12 +17,11 @@ three outcomes. They are the three the write paths tell apart today:
   unchanged-content skip does not judge a stored stamp against that guess
   (``doc_indexer._target_model``, nexus-s8r5o).
 
-A row whose ``model_version`` is blank (53 live rows until D2, ``nexus-f3yqd.2.23``,
-completes) takes the conformant-name fallback ``collection_for`` uses
-(:func:`nexus.catalog.rows.legacy_names.version_of_blank_row_label`) with the same
-warning; under a non-conformant name it is :class:`Unreadable` for the model. A reader
-that takes no version from the row passes ``need_version=False`` and is not refused over
-a version it never reads.
+A row whose ``model_version`` is blank is :class:`Unreadable` for the model, with a
+:class:`~nexus.collection_errors.BlankModelVersionError` as its cause (the repair is in
+its message): the name is never read for a version (nexus-p2m1x.39). A reader that takes no
+version from the row passes ``need_version=False`` and is not refused over a version it
+never reads.
 
 :func:`find_collection` is the by-attributes read: the row for
 ``(content_type, owner_id, embedding_model)`` through ``GET /collections/for_tuple``.
@@ -36,8 +35,8 @@ from typing import Any, Literal
 
 import structlog
 
-from nexus.catalog.collection_name import KNOWN_EMBEDDING_MODELS, CollectionAttributes, row_version_number
-from nexus.catalog.rows.legacy_names import version_of_blank_row_label
+from nexus.catalog.collection_name import CollectionAttributes, row_version_number
+from nexus.collection_errors import BlankModelVersionError
 
 _log = structlog.get_logger(__name__)
 
@@ -89,12 +88,7 @@ def _attributes(ref: str | int, row: dict, *, need_version: bool, need_model: bo
         raw = row["model_version"]
         if raw == "":
             if need_version:
-                try:
-                    version = version_of_blank_row_label(label, models=KNOWN_EMBEDDING_MODELS)
-                except ValueError as exc:
-                    return Unreadable(ref, "model_version", exc)
-                if version is None:
-                    return Unreadable(ref, "model_version")
+                return Unreadable(ref, "model_version", BlankModelVersionError(label))
         else:
             version = row_version_number(raw)
             if version is None and need_version:

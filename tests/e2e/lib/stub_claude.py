@@ -146,10 +146,12 @@ def canary(session, plugin, mode, n):
               f"{announce(sdir)}Read the file [nonce](./nonce.txt)\n"}]}})
         read(os.path.join(os.getcwd() if os.environ.get("STUB_REL_ELSEWHERE") else sdir, "nonce.txt"))
         result("NONCE " + first_line(os.path.join(sdir, "nonce.txt")))
-    else:
-        read(target("nonces/cmd.txt"), is_error=(mode == "literal"))
+    elif session == "command-ub":
         p = target("nonces/cmdub.txt", braced=False)
         read(p, is_error=_literal(p))
+        result("NONE" if _literal(p) else "NONCE " + first_line(os.path.join(plugin, "nonces/cmdub.txt")))
+    else:
+        read(target("nonces/cmd.txt"), is_error=(mode == "literal"))
         result("NONCE " + first_line(os.path.join(plugin, "nonces/cmd.txt")))
 
 
@@ -242,7 +244,8 @@ def main():
     if "gate-canary" in prompt:
         session = ("agent-ub" if "canary-agent-ub" in prompt else "agent" if "canary-agent" in prompt
                    else "skill-var" if "canary-skill-var" in prompt
-                   else "skill-rel" if "canary-skill-rel" in prompt else "command")
+                   else "skill-rel" if "canary-skill-rel" in prompt
+                   else "command-ub" if "canary-cmd-ub" in prompt else "command")
         canary(session, plugin, mode, n)
     else:
         sweep(prompt, plugin)

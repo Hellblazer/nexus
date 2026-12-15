@@ -159,6 +159,10 @@ OWNERLESS_WRITE_MODE_ENV = "NX_OWNERLESS_WRITE_MODE"
 #: shape as the ownerless-write mode: unset or blank is log-only on the engine, ``enforce`` refuses
 #: a chunk write that names a key outside the CHUNK set with the typed 422 ``chunk_metadata_key_refused``.
 CHUNK_KEY_CHECK_MODE_ENV = "NX_CHUNK_KEY_CHECK_MODE"
+#: The engine setting that overrides every registered data move's ``sleep_ms``, the pause between a move's
+#: chunks (``DataMoveWorker.SLEEP_ENV``; 0 to 60000, read at engine boot, unset or blank means each move keeps
+#: its own). The local launch sets 0 (nexus-880-upgrade-floor-wait, Sam 2026-12-14 "Fast moves on local").
+DATA_MOVE_SLEEP_ENV = "NX_DATA_MOVE_SLEEP_MS"
 
 
 class HealthProbe(Enum):
@@ -1668,6 +1672,15 @@ class StorageServiceSupervisor:
         # value passes through. A blank value is "unset", not a choice. The enforce default flips later.
         if not env.get(CHUNK_KEY_CHECK_MODE_ENV, "").strip():
             env[CHUNK_KEY_CHECK_MODE_ENV] = "log-only"
+        # nexus-880-upgrade-floor-wait (Sam 2026-12-14, "Fast moves on local"): the RDR-229 stamp moves are
+        # registered at production pacing (the chunks move pauses 20 s per 100 rows, about 4.8 h on 86k rows),
+        # which is right for the shared cloud engine and far too slow for a one-user local store, where it holds
+        # the boot floor and every search behind it for hours. A local launch runs the moves without the pause;
+        # the cost is a burst of WAL while they run (about 2 GB on a store that size). Only THIS supervisor
+        # starts a local engine, so the managed engine keeps each move's own pacing. An operator's own value wins
+        # (a throttled run sets one); a blank value is "unset", as for the two settings above.
+        if not env.get(DATA_MOVE_SLEEP_ENV, "").strip():
+            env[DATA_MOVE_SLEEP_ENV] = "0"
 
         # nexus-ogccs: pass the provisioner's resolved onnx_models root
         # explicitly so supervisor and engine agree by construction. The

@@ -81,7 +81,9 @@ Each check of `scripts/push_check_gate.py` takes the class of the CI check it ru
 | --- | --- | --- | --- |
 | file-size | `scripts/file_size_ratchet.py` | A | hygiene ratchet |
 | changelog | `scripts/changelog_fold.py` | A | release bookkeeping; a ledger (Phase 4) |
+| changelog-coverage | `scripts/changelog_coverage.py` | A | release bookkeeping: a commit that changes shipped code with no changelog fragment |
 | context-budget | `scripts/context_budgets.py` | A | hygiene ceiling |
+| ruff | (external: `uvx ruff`, pin in `.github/workflows/ci.yml`) | A | lint hygiene; a user never receives a style finding (the selected rules are `T20`, `BLE001` and `PLC0415`) |
 | wire-ledger | `scripts/check_wire_contract_pairing.py` | U | RDR-258 table; Phase 2 |
 | cloud-leg | `tests/scripts/test_cloud_leg.py` | A | the cloud-leg route ledger (Phase 4) |
 | pg-cluster | `tests/test_integration_pg_cluster.py` | A | pins the test clusters' conf; a user never sees it |
@@ -94,6 +96,13 @@ The docs-readers check takes the class of the CI job it proves, and that job run
 doctor checks, install interpreter, MCP docs, plugin structure, repo-only references, tuple error table and bare install
 checks). The class-A tests inside it are demoted by removing them from the selection (Phase 1 step 2 does this for
 `docs_reference_rot`), never by demoting the job.
+
+A Windows-set test is never in a demotion batch: the Windows leg runs with the default addopts, which deselect `lint`, so
+re-marking a check to `class_a` silently stops it running there (RDR-258 Phase 1 step 7). `check_review.py batch`
+reads the set from the "Windows test set" step of `windows-pg-bundle-rehearsal.yml` (its paths, less its `--ignore`
+entries) and lists any class-A check with a module in it as excluded, "Windows set".
+A class-A Java gate has no pytest mark to change, so `batch` lists it under Excluded as "Java gate: no report mode yet" and
+tallies its runs as `java_gate`.
 
 The vacuity floor of the write-seam gate, `scripts/assert_write_seam_ran.py`, is class A like every other vacuity floor
 (RDR-258 table: apparatus). A vacuity floor whose floored gate is class U is kept out of the Phase 1 step 7 demotion
@@ -110,7 +119,17 @@ batches: in report mode the floor would let the U gate skip-pass.
 - **Vacuity floors (`assert_*_ran`, `check_junit_floor`, `ci_junit_verdict`): A, apparatus**, per the RDR table. The
   tests they floor are product tests and are not check modules.
 - **Mixed modules** (`z0o2p12_note_write`, `t2_prefix_scan`, `rdr237_extraction_method_vocabulary`) are A: the marked check
-  is a scan of code shape, and the rest are product tests outside the class system.
+  is a scan of code shape, and the rest are product tests outside the class system. The exception is
+  `test_bc7ps_routing_uses_live_listing`, a mixed module Sam ruled class U on 2026-12-12 (keep it blocking).
+  The same holds for an unmarked test that asserts code shape, repository text or a size count: it makes its module a
+  check module through a header and an entry in `scripts/check-modules.txt` (inventory rule 2), and the module is classed
+  by that test. Six carry this today, found through the red-run baseline, which names the failing tests of each:
+  `test_http_catalog_client` (the factory seam audit), `test_rdr_dependency_edges` (the real-tree edge pin),
+  `test_bc7ps_routing_uses_live_listing`, `test_z0o2p_note_writer_landing`, `test_hooks` (the SessionStart byte
+  budgets) and `test_llm_backend` (the call-site scans). A module whose tests assert behaviour (`test_doctor_cmd`,
+  `test_mcp_server`) is a product test and takes no header; `scripts/check_review.py batch` lists such a check as "product test: no header by rule".
+- **vw594 fence coverage gate: A, the whole module in report mode** (Sam 2026-12-12, "demote all six"). The module's kill-control
+  and mutation self-tests are in report mode with the scan; none of it stays blocking.
 - **Windows rules: U**, because the incident behind each was a crash or a wrong ACL on a Windows user's machine.
 - **Plugin text and docs a user reads: U** when the check keeps what they say true of the shipped product (a command exists,
   a tool is listed, a path opens). Counts in prose, citations, wording lexicons and repository-internal text are A. The RDR
@@ -122,9 +141,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## Not inventoried
 
-- The 65 Java tests that walk source trees (`scripts/meta_tests.py` lists them as `java_meta_tests`). A header comment in
-  `service/` moves the gate jar's mtime check and starts engine CI, so they wait for a change that already touches
-  `service/`.
+- Most of the 65 Java tests that walk source trees (`scripts/meta_tests.py` lists them as `java_meta_tests`). A header
+  comment in `service/` moves the gate jar's mtime check and starts engine CI, so a Java test is headed only by a change that
+  already touches `service/`. The twelve that the red-run baseline names are headed now (rows under `service/src/test/java`
+  in the table), listed in `scripts/check-modules.txt` and mapped by class name in `scripts/_check_review_java_gates.py`;
+  the rest wait.
 - The product-level e2e gates and the release battery (`tests/e2e/*-gate.sh`, `cloud-leg.sh`, `release-battery.sh`,
   `fresh-install-mvv.sh`): they drive the installed product, so they are product tests. `constraints-resolve-gate.sh` and
   `release-preflight.sh` are listed because the RDR names their legs.
@@ -162,7 +183,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 
 ## The table
 
-373 modules: 124 class U, 249 class A.
+394 modules: 137 class U, 257 class A.
 
 | Module | Class | Owner | Why |
 | --- | --- | --- | --- |
@@ -210,15 +231,30 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
 | `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
+| `service/src/test/java/dev/nexus/service/DbStartClassificationGateTest.java` | A | test-harness | the suite's own cost: every test class that boots its own Postgres must say why; a user never sees it |
+| `service/src/test/java/dev/nexus/service/EgressGuardCensusTest.java` | U | engine | RDR-210: every outbound network construct in the engine is on the allowlist and the Voyage host is pinned; a stray egress reaches a local-mode user's data |
+| `service/src/test/java/dev/nexus/service/ExtensionBootstrapSiteConformanceTest.java` | U | engine | migration lint: CREATE EXTENSION outside the bootstrap changeset fails a migration role that is not a superuser |
+| `service/src/test/java/dev/nexus/service/ReferenceOnlyWriterAbsentScanTest.java` | U | engine | RDR-223: the removed reference-only writer stays absent from main; U on Sam's ruling 2026-12-12 ("U, keep it blocking") |
+| `service/src/test/java/dev/nexus/service/TestRoleUniquenessScanTest.java` | A | test-harness | fixed test role names on the per-fork shared cluster; a user never sees it |
+| `service/src/test/java/dev/nexus/service/db/ChunksWriterLastWrittenAtScanTest.java` | U | engine | every writer of `nexus.chunks` refreshes `last_written_at` or is named exempt; an under-refresh lets the reaper delete a chunk a client just wrote |
+| `service/src/test/java/dev/nexus/service/db/NoteUriRouteGateTest.java` | U | engine | RDR-231: every route that takes a note `source_uri` stores and matches it in the `nx-note://` spelling; a miss loses or duplicates a user's note |
+| `service/src/test/java/dev/nexus/service/db/RawSqlGateTest.java` | U | engine | house rule: no raw string SQL in the engine's main tree (jOOQ DSL only), plus the test tree's reduce-only counts; U on Sam's ruling 2026-12-12 ("U, keep it blocking") |
+| `service/src/test/java/dev/nexus/service/db/SqlStringLiteralGateTest.java` | A | test-harness | SQL statements written as string literals in the test tree, counted per file; code shape |
+| `service/src/test/java/dev/nexus/service/db/TenantKeyedStateGateTest.java` | A | test-harness | every tenant-keyed cache has an evictor for the test-only tenant reset route; the route exists for tests |
+| `service/src/test/java/dev/nexus/service/nativeimage/JooqRecordReflectionFeatureTest.java` | U | engine | the native image registers every generated jOOQ record for reflection; a miss is an HTTP 500 in the shipped binary (no JVM test reproduces it) |
+| `service/src/test/java/dev/nexus/service/vectors/ManifestLessCensusSqlIdentityTest.java` | A | engine | the manifest-less census SQL in the route equals the operator's script `scripts/sql/manifest_less_census.sql`; a copy-drift pin, and the script does not ship; A (Sam 2026-12-12: an operator tool) |
 | `tests/_cc_validation_scenario_count.py` | A | test-harness | the cc-validation plugin-install check's scenario count verdict and report line (report mode, alarm line 36; Sam 2026-12-04) |
-| `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 217; Sam 2026-12-04) |
+| `tests/_collection_name_census_report.py` | A | client | the parse census's verdict, report line and non-vacuity guard (report mode, alarm line 202; Sam 2026-12-04, moved with the pin at nexus-p2m1x.39) |
 | `tests/_pipefail_or_true_report.py` | A | test-harness | the pipefail lint's or-true site count verdict and report line (report mode, alarm line 6; Sam 2026-12-04) |
 | `tests/_shard_collection.py` | A | ci | RDR-258 table: A, apparatus (shard partition) |
 | `tests/_storage_touch_fan_in.py` | A | ci | RDR-258 table: A, cost (storage-touch ratchet) |
 | `tests/_storage_touch_guard.py` | A | ci | the storage-touch ratchet's guard: CI tenant cost (RDR-258 table: A, cost) |
 | `tests/_taxonomy_write_site_report.py` | A | client | the storage-boundary lint's direct taxonomy-write count verdict and report line (report mode, alarm line 4; Sam 2026-12-04) |
 | `tests/catalog/test_blank_filter_guard_census.py` | U | client | every scoped catalog route must refuse a blank value, because the engine reads blank as absent and would act on every row |
+| `tests/catalog/test_collection_scoped_tables_schema_parity.py` | U | engine | the constant that drives a collection rename's re-home and its emptiness check must equal the live schema; a table it misses is left behind by a rename and a retired name revives into a silent merge of two collections (nexus-v6za0) |
 | `tests/catalog/test_fake_catalog_handler_route_census.py` | A | test-harness | the test fake of the catalog handler matches the real routes: test fidelity |
+| `tests/catalog/test_http_catalog_client.py` | A | client | mixed module: the check is the seam audit that no source file builds `HttpCatalogClient` outside the factory (a code-shape rule); the other tests are product tests of the client, outside the class system |
+| `tests/catalog/test_rdr_dependency_edges.py` | A | client | mixed module: the check runs the edge generator over the real `docs/rdr` tree and pins the supersedes pairs and a relates floor, which is repository text, and that one test is class_a report mode (batch 3, Sam 2026-12-12); the other tests are product tests of the generator |
 | `tests/daemon/test_java_floor_matches_pom.py` | U | client | the JVM-fallback error tells a user which JDK to install; it must match the pom |
 | `tests/daemon/test_lifecycle_gate.py` | A | client | a lifecycle fix lands in the shared primitive, never one tier's copy: a code-shape rule |
 | `tests/daemon/test_rdr161_native_only_gate.py` | A | client | the expunged JVM dual-mode install path stays gone: deleted code stays deleted |
@@ -265,12 +301,14 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_audience_predicate_lint.py` | U | plugin | a hook that reads a setting must answer in the safe direction on error, or a user's session misbehaves |
 | `tests/test_backup_omitted_notice_lint.py` | U | client | what nx backup says it omits must match the engine, or a user loses data they thought saved |
 | `tests/test_bare_install_has_no_torch_backend_flag.py` | U | docs | a page tells a user a command that breaks the install |
+| `tests/test_bc7ps_routing_uses_live_listing.py` | U | client | mixed module: the check is the lint that no routing module calls the bare collection listing (a code-shape rule); the other tests are product tests of the live filter; U, keep it blocking (Sam 2026-12-12, RDR-258 batch 3) |
 | `tests/test_beads_prime_md_lint.py` | A | docs | a repo-local beads priming file that only contributors load; the byte budget keeps its 1024 as the alarm line and reports a move below it (Sam 2026-12-04) |
 | `tests/test_beads_prime_md_lint_report_mode.py` | A | docs | tests of the PRIME.md byte budget's report mode and its 1024 alarm line |
 | `tests/test_bivz3_15_note_writer_sweep.py` | U | client | every note writer takes the engine-floor check, so a user's write cannot hit a too-old engine |
 | `tests/test_bounded_subprocess_lint.py` | A | client | code-shape ratchet routing subprocess calls through one helper |
 | `tests/test_builtin_plan_operator_arg_census_lint.py` | U | plugin | a builtin plan with a wrong operator arg name fails for a user |
 | `tests/test_catalog_link_safety_single_source_lint.py` | U | client | one place composes a markdown link from catalog text: injection safety of shipped output |
+| `tests/test_catalog_ttl_check_no_trigger.py` | U | engine | the catalog TTL CHECK routes have no automatic trigger: a hook, rung, doctor row or daemon that reached them would refuse a pre-cut client's note write or validate on a user's database |
 | `tests/test_cc_validation_plugin_install.py` | A | test-harness | cc-validation harness rule; the scenario count is report mode, fails only above 36 (Sam 2026-12-04); each scenario's classification still fails |
 | `tests/test_cc_validation_plugin_install_report_mode.py` | A | test-harness | tests of the cc-validation scenario count's report mode and its 36 alarm line |
 | `tests/test_cc_validation_review_fixes.py` | A | test-harness | cc-validation harness verdict logic |
@@ -304,8 +342,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_cli_runner_output_invariant.py` | A | test-harness | forbids a test anti-pattern (json.loads on CliRunner output); guards the tests, not a user |
 | `tests/test_collection_name_census_cross_roots.py` | A | client | code-shape census of raw collection-name parsing |
 | `tests/test_collection_name_census_shapes.py` | A | client | fixture tests of the collection-name census |
-| `tests/test_collection_name_parse_census.py` | A | client | code-shape census of raw collection-name parsing; report mode, fails only above 217 classed sites (Sam 2026-12-04) |
-| `tests/test_collection_name_parse_census_report_mode.py` | A | client | tests of the parse census's report mode and its 217 alarm line |
+| `tests/test_collection_name_parse_census.py` | A | client | code-shape census of raw collection-name parsing; report mode, fails only above 202 classed sites (Sam 2026-12-04); class_a report mode (batch 3, Sam 2026-12-12) |
+| `tests/test_collection_name_parse_census_report_mode.py` | A | client | tests of the parse census's report mode and its 202 alarm line |
 | `tests/test_collection_upsert_harness_bodies.py` | A | test-harness | repo harnesses send model_version |
 | `tests/test_conexus_readme_counts.py` | A | plugin | README counts derived from what ships: repo hygiene |
 | `tests/test_conexus_serena_tool_names_lint.py` | U | plugin | plugin text names a Serena tool the user's session does not have |
@@ -342,8 +380,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_engine_ready_log_line_lint.py` | A | test-harness | the substrate waits for a log line that must still exist |
 | `tests/test_engine_test_http_timeout_lint.py` | A | test-harness | engine test tree uses timeouts so a run cannot hang; the bare-client count fails only above 44 and the timeout-less requests above 119 (Sam 2026-12-04) |
 | `tests/test_engine_test_http_timeout_lint_report_mode.py` | A | test-harness | tests of the engine HTTP timeout lint's report mode and its 44 and 119 alarm lines |
-| `tests/test_eval_corpus_lint.py` | A | plugin | eval corpus files parse; the prompt and grader counts are report mode, failing only above 49 and 181 (Sam 2026-12-04, raised from 45 and 175 for the tutorial cases) |
-| `tests/test_eval_corpus_lint_report_mode.py` | A | plugin | tests of the eval corpus lint's report mode and its 49 and 181 alarm lines |
+| `tests/test_eval_corpus_lint.py` | A | plugin | eval corpus files parse; the prompt and grader counts are report mode, failing only above 52 and 186 (raised from 49 and 181 for three rdr-track cases, Sam 2026-12-06; before that from 45 and 175 for the tutorial cases, Sam 2026-12-04) |
+| `tests/test_eval_corpus_lint_report_mode.py` | A | plugin | tests of the eval corpus lint's report mode and its 52 and 186 alarm lines |
 | `tests/test_external_engine_marker_allowlist.py` | A | test-harness | which tests may run against an external engine |
 | `tests/test_f34_mineru_weights_fetch_tripwire.py` | A | test-harness | the suite fixture that keeps tests from downloading real MinerU weights is live |
 | `tests/test_fence_key_is_a_file_hash_lint.py` | U | client | the fence key written with a document must be the file hash, or indexing records wrong state |
@@ -355,10 +393,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_hook_budgets_pinned_to_hooks_json.py` | U | plugin | a hook that outruns its timeout prints nothing to the user |
 | `tests/test_hook_drift_guard.py` | A | client | batch hooks are referenced only at their registration site: code-shape rule; the fire_document site count is report mode, fails only above 10 (Sam 2026-12-04) |
 | `tests/test_hook_drift_guard_report_mode.py` | A | client | tests of the hook drift guard's report mode and its 10 alarm line |
+| `tests/test_hooks.py` | A | plugin | mixed module: the check is the two byte budgets on what SessionStart injects (a size count, as `test_session_start_combined_budget`); the other tests are product tests of the hooks |
 | `tests/test_hooks_bare_exec_lint.py` | U | plugin | a bare-name spawn in a shipped hook runs a planted binary on Windows |
 | `tests/test_hooks_json_shape_lint.py` | U | plugin | every shipped hooks.json entry has a valid shape |
 | `tests/test_hooks_json_verb_release_floor.py` | U | plugin | hooks.json verbs must exist in the released wheel (the 7.58.0 release blocker) |
-| `tests/test_host_harness_scratch_scope_lint.py` | A | test-harness | host harnesses that store into a service are on a reviewed list; the count is report mode, fails only above 140 sites (Sam 2026-12-04), a site in an unlisted file included; an unfilled placeholder reason still fails |
+| `tests/test_host_harness_scratch_scope_lint.py` | A | test-harness | host harnesses that store into a service are on a reviewed list; the count is report mode, fails only above 140 sites (Sam 2026-12-04), a site in an unlisted file included; an unfilled placeholder reason still fails; class_a report mode (batch 3, Sam 2026-12-12) |
 | `tests/test_host_harness_scratch_scope_lint_report_mode.py` | A | test-harness | tests of the host-harness lint's report mode and its 140 alarm line |
 | `tests/test_http_token_store_single_owner.py` | A | client | lifecycle rule for one client class: code-shape |
 | `tests/test_http_vector_client_factory_lint.py` | U | client | a vector client built outside the factory skips the engine-version floor |
@@ -376,9 +415,11 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_kmo9h_catalog_gate_census.py` | A | client | per-file census of a local catalog gate class (it also pins behaviour); class confirmed by Sam 2026-12-04 |
 | `tests/test_label_quoted_in_hints_lint.py` | U | client | a remedy hint a user pastes must quote a collection label |
 | `tests/test_lint_line_anchor.py` | A | test-harness | controls for a lint helper |
+| `tests/test_llm_backend.py` | A | client | mixed module: the checks are the call-site scans (every `_claude_available` site stays routed through `llm_backend_available`; the doctor and index imports); the other tests are product tests of backend selection; A, two scans in report mode (batch 3, Sam 2026-12-13) |
 | `tests/test_llm_surface_registry_lint.py` | U | client | every place text leaves the machine is registered: a privacy property |
 | `tests/test_local_agent_copies.py` | A | plugin | the repository's own read-only reviewer copies match what the generator writes: dev tooling, a user never runs them |
 | `tests/test_log_call_message_kwarg_lint.py` | U | client | a log call with message= raises KeyError once structlog is configured |
+| `tests/test_manifest_check_no_trigger.py` | U | engine | the manifest CHECK routes have no automatic trigger: a boot-time or scheduled VALIDATE crash-loops an install whose rows differ from the measured one |
 | `tests/test_marker_selection_coverage.py` | A | test-harness | every declared marker is wired to a run |
 | `tests/test_maven_cache_coverage_lint.py` | A | ci | Maven jobs restore their cache: CI cost |
 | `tests/test_mcp_servers_doc_coverage.py` | U | docs | every MCP tool appears in the docs a user reads |
@@ -387,10 +428,10 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_mcp_tool_description_lint.py` | U | client | MCP tool description shape the model receives |
 | `tests/test_mcp_tool_failure_is_error.py` | U | client | a failing tool must answer isError with its text unchanged |
 | `tests/test_mcp_wire_shapes.py` | U | client | wire shape of every MCP tool as a client receives it |
+| `tests/test_mcp_wire_snapshot.py` | U | client | the registered MCP tools' parameter schemas match a committed snapshot; a parameter renamed or retyped under an unchanged tool name breaks a user's MCP client |
 | `tests/test_migration_rehearsal_package_upgrade_env_allowlist_lint.py` | A | release | rehearsal harness forwards a timeout variable |
 | `tests/test_mineru_child_probe_isolation_lint.py` | A | test-harness | tests do not spawn the real MinerU probe |
-| `tests/test_mode_declarations_are_explicit.py` | A | test-harness | tests that name cloud embedders opt into the cloud fixture (RDR-258 table: A, apparatus) |
-| `tests/test_mode_string_site_census.py` | A | client | census of client sites that branch on the engine's mode string: a code-shape rule; the count is report mode, fails only above 49 sites (Sam 2026-12-04) |
+| `tests/test_mode_string_site_census.py` | A | client | census of client sites that branch on the engine's mode string: a code-shape rule; the count is report mode, fails only above 49 sites (Sam 2026-12-04); class_a report mode (batch 3, Sam 2026-12-12) |
 | `tests/test_mode_string_site_census_report_mode.py` | A | client | tests of the mode-string census's report mode and its 49 alarm line |
 | `tests/test_module_seam.py` | A | test-harness | a test's fake stays inside the module under test (RDR-258 table: A, apparatus) |
 | `tests/test_native_boot_shapes_smoke_lint.py` | A | ci | pins on the native boot-shapes smoke script |
@@ -398,7 +439,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_native_libs_mac_abi_floor_pin.py` | U | engine | the mac native build must carry its ABI floor, or the binary fails on an older macOS user machine |
 | `tests/test_native_smoke_scratch_dir_lint.py` | A | ci | the native smoke script writes no fixed /tmp path, so shared CI boxes do not collide |
 | `tests/test_native_truststore.py` | U | engine | the native engine's trust store omits roots we do not trust |
-| `tests/test_nexus_config_dir_setattr_lint.py` | A | test-harness | tests do not patch nexus_config_dir; the by-value import total fails only above 88 and the setattr exemptions above 5 (Sam 2026-12-04); a module-level import or an unexempted site still fails |
+| `tests/test_nexus_config_dir_setattr_lint.py` | A | test-harness | tests do not patch nexus_config_dir; the by-value import total fails only above 88 and the setattr exemptions above 5 (Sam 2026-12-04); a module-level import or an unexempted site still fails; class_a report mode (batch 3, Sam 2026-12-12) |
 | `tests/test_nexus_config_dir_setattr_lint_report_mode.py` | A | test-harness | tests of the nexus_config_dir lint's report mode and its 88 and 5 alarm lines |
 | `tests/test_no_chash_truncation.py` | U | client | a truncated chunk id collides rows a user reads back |
 | `tests/test_no_duplicate_toplevel_defs_lint.py` | A | client | code-shape rule: one top-level binding per name |
@@ -486,7 +527,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_sensitivity_scope.py` | U | client | behaviour of the sensitivity scope that hides sensitive chunks from a model |
 | `tests/test_service_ci_bytes_lint.py` | A | ci | two cuts that keep Service CI disk writes down |
 | `tests/test_service_identity_lint.py` | U | windows | os.getuid does not exist on Windows; a call outside the helper crashes there |
-| `tests/test_service_jooq_codegen_skip_behaviour.py` | A | ci | build-time codegen skip logic |
+| `tests/test_service_jooq_codegen_skip_behaviour.py` | U | ci | build-time codegen skip logic; U, keep it blocking (Sam 2026-12-12, RDR-258 batch 3) |
 | `tests/test_service_jooq_codegen_skip_lint.py` | A | ci | build-time codegen skip wiring |
 | `tests/test_service_start_uncontained.py` | U | windows | a detached start must not be job-contained or Windows kills it with the caller |
 | `tests/test_session_start_cold_start_allowance.py` | U | plugin | a SessionStart hook cancelled by a cold uv start prints nothing to a user |
@@ -523,7 +564,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_user_facing_text_names_no_person.py` | A | client | CLI text names no person of the project: a wording lexicon, the same class as `test_user_wording_lexicon` |
 | `tests/test_user_surface_verb_rot.py` | U | docs | every nx command a user is told to run exists (RDR-258 table: U) |
 | `tests/test_user_wording_lexicon.py` | A | plugin | a lexicon scan of wording, the same shape as the scrub gate; no failure a user receives |
-| `tests/test_vw594_fence_coverage_gate.py` | A | test-harness | test-isolation fence coverage |
+| `tests/test_vw594_fence_coverage_gate.py` | A | test-harness | test-isolation fence coverage; report mode (batch 3, Sam 2026-12-12) |
 | `tests/test_walk_site_ratchet.py` | A | client | count of all_documents walk sites: a cost ratchet; fails only above 20 calls, every disagreement with the table is a report item (Sam 2026-12-04) |
 | `tests/test_walk_site_ratchet_report_mode.py` | A | client | tests of the walk-site ratchet's report mode and its 20 alarm line |
 | `tests/test_web_install_size_rows.py` | A | docs | numbers in published prose: counts are class A by this doc |
@@ -539,3 +580,4 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/test_workflow_run_pipefail_lint.py` | A | ci | workflow run blocks set pipefail |
 | `tests/test_z0o2p12_note_write.py` | A | client | the marked check scans for one copy of the metadata map (code shape); the other tests are product tests of the note writer, outside the class system |
 | `tests/test_z0o2p24_client_version_header.py` | A | client | clients name their version in a header: engine logging |
+| `tests/test_z0o2p_note_writer_landing.py` | A | client | mixed module: the check is the AST scan that no source function but the listed producers calls `put_note` (a code-shape rule); the other tests are product tests of the note writer |

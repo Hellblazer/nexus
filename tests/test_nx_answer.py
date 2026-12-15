@@ -5068,13 +5068,13 @@ class TestContinuationGoLive:
         assert result["step_count"] == 1
 
     @pytest.mark.asyncio
-    async def test_sql_would_hit_falls_back_to_a_normal_headless_answer(self):
+    async def test_sql_would_hit_discloses_the_failure_and_does_not_rerun(self):
         """When the terminal operator's real dispatch would have taken
-        the SQL fast path, envelope assembly returns None -- the caller
-        must get the SAME normal answer headless always would, via the
-        fallback re-run (search dispatches twice; the operator's own
-        real SQL path never pays for a claude -p subprocess either
-        time)."""
+        the SQL fast path, envelope assembly returns None. nexus-z1d0l.4.2:
+        the plan is NOT run again (search dispatches once, in the prefix
+        run); the caller gets the failure named instead of a rerun answer.
+        The full matrix of triggers lives in
+        test_nx_answer_continuation_no_rerun.py."""
         from nexus.mcp import core as mcp_core
         from nexus.mcp.core import nx_answer
         from nexus.plans.match import Match
@@ -5134,36 +5134,32 @@ class TestContinuationGoLive:
             result = await nx_answer(question="q", continuation=True, structured=True)
 
         assert search_calls, "the prefix retrieval step must have run"
-        assert len(search_calls) == 2, (
-            "search re-runs once for the prefix probe and once for the "
-            "fallback full run -- the accepted cost of a rare fallback"
+        assert len(search_calls) == 1, (
+            "search dispatches once, in the prefix run; nothing reruns the plan"
         )
         assert claude_dispatch_calls == [], (
-            "the SQL-would-hit path never dispatches an LLM subprocess, "
-            "in the prefix probe OR the fallback"
+            "the SQL-would-hit path never dispatches an LLM subprocess"
         )
-        assert result["continuation"] is None, (
-            "a fallback is a normal headless answer -- no envelope"
-        )
+        assert result["continuation"] is None, "no envelope"
+        assert result["final_text"].startswith("[non-answer: error]")
+        assert "continuation envelope could not be assembled" in result["final_text"]
+        assert "SQL fast path" in result["final_text"]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("coverage_on", "redispatched_steps"), [(False, 1), (True, 2)])
-    async def test_interleaved_prefix_llm_step_redispatches_on_fallback(self, monkeypatch, coverage_on, redispatched_steps):
+    @pytest.mark.parametrize(("coverage_on", "paid_prefix_steps"), [(False, 1), (True, 2)])
+    async def test_interleaved_prefix_llm_step_is_not_redispatched_on_empty_evidence(self, monkeypatch, coverage_on, paid_prefix_steps):
         """CR-Important-1 / critic-F1 (T2 [23951]/[23952], both
         reproduced live): an INTERLEAVED prefix (search->extract->search
         ->summarize, the RDR's own worked example) whose `extract` step
-        is a REAL, already-paid LLM dispatch. Forcing the fallback path
-        (via zero-evidence retrieval) must re-dispatch that SAME extract
-        step a second time -- measured directly by counting the tool's
-        own dispatches, not assumed -- and the empty-evidence fallback
-        log event must report fallback_may_redispatch=True with the
-        correct step count, so the contamination is observable post-hoc
-        even though it is not prevented (resume-from-prefix is Phase
-        2). `extract`/`summarize` are stubbed directly (rather than at
-        the subprocess seam) so extract's own dispatch count is never
-        conflated with summarize's -- the terminal step only ever
-        dispatches on the fallback's full run, a THIRD, unrelated
-        dispatch this test must not miscount as a repeated `extract`."""
+        is a REAL, already-paid LLM dispatch. nexus-z1d0l.4.2: forcing the
+        no-envelope path (via zero-evidence retrieval) must NOT dispatch
+        that extract step a second time -- measured directly by counting
+        the tool's own dispatches -- and must not dispatch the terminal
+        step at all. The caller gets the no-match answer a headless run
+        gives (no_evidence shape), and the unavailable event reports the
+        paid prefix steps the run leaves on the books.
+        `extract`/`summarize` are stubbed directly (rather than at the
+        subprocess seam) so their dispatch counts are never conflated."""
         if coverage_on:
             monkeypatch.setenv("NX_ANSWER_COVERAGE", "1")
         import logging
@@ -5209,9 +5205,8 @@ class TestContinuationGoLive:
             # the runner scopes around this dispatch -- exactly what the
             # real claude_dispatch call this stub replaces would do, so
             # the resulting StepRecord carries a genuine non-None
-            # cost_usd/source="llm" (the signal
-            # _prefix_may_redispatch/_prefix_redispatch_step_count key
-            # on) rather than the "no usage captured" default an
+            # cost_usd/source="llm" (the record the paid-step count
+            # keys on) rather than the "no usage captured" default an
             # ordinary mock would leave.
             sink = _ambient_usage_sink.get()
             if sink is not None:
@@ -5248,33 +5243,31 @@ class TestContinuationGoLive:
             with capture_logs() as cap:
                 result = await nx_answer(question="q", continuation=True, structured=True)
 
-        assert extract_dispatch_count["n"] == 2, (
+        assert extract_dispatch_count["n"] == 1, (
             "extract is a real, already-paid LLM step in the prefix -- "
-            "the fallback re-run pays for it a SECOND time; this IS the "
-            "double-cost the fold documents, not fixed here"
+            "it runs once and is never paid for a second time"
         )
-        assert summarize_dispatch_count["n"] == 1, (
-            "the terminal step only ever dispatches on the fallback's "
-            "full run -- never on the prefix-only attempt (stop-before-"
-            "cut) and never twice"
+        assert summarize_dispatch_count["n"] == 0, (
+            "the terminal step never dispatches: the prefix stopped before "
+            "the cut and nothing reruns the plan"
         )
-        assert result["continuation"] is None, "the fallback is a normal answer"
+        assert result["continuation"] is None, "no envelope"
+        assert result["answer_shape"] == "no_evidence"
+        assert result["final_text"].startswith("[non-answer: no_evidence] No matching evidence found")
 
         events = [
             e for e in cap
-            if e.get("event") == "continuation_empty_evidence_fallback_to_headless"
+            if e.get("event") == "nx_answer_continuation_unavailable"
         ]
         assert len(events) == 1
-        assert events[0]["fallback_may_redispatch"] is True, (
-            "the prefix's real extract StepRecord must be visible to "
-            "the fallback-decision event"
-        )
+        assert events[0]["rerun"] is False
+        assert events[0]["kind"] == "no_evidence"
         # RDR-232 Phase 3 (nexus-jypmj.3.3): with the coverage check on (NX_ANSWER_COVERAGE=1; the suite pins it off)
         # nx_answer hands the runner a coverage boundary, which assesses the terminal step's input before the cut. The
         # summarize step's literal `content` is evidence it can read, so the prefix-only run made one assessment call
-        # (the unit-test guard refuses the live model, so it failed) and that call is a second billable record the
-        # fallback re-run pays for again. With the default (off) there is the extract step alone.
-        assert events[0]["fallback_redispatch_step_count"] == redispatched_steps, (
+        # (the unit-test guard refuses the live model, so it failed) and that call is a second billable record in the
+        # prefix. With the default (off) there is the extract step alone.
+        assert events[0]["prefix_paid_step_count"] == paid_prefix_steps, (
             "the extract step" + (" plus the coverage assessment call" if coverage_on else "")
         )
 
@@ -5465,7 +5458,7 @@ class TestContinuationGoLiveMidPrefixFailure:
     async def test_prefix_step_raising_never_hands_off(self):
         """A genuine (non-OperatorError) exception from a prefix step
         must surface as the normal plan-execution error -- never a
-        handoff, never a fallback re-run (the exception propagates out
+        handoff, never a rerun (the exception propagates out
         of the ONE plan_run call nx_answer made; there is no result to
         assemble an envelope from)."""
         from nexus.mcp import core as mcp_core

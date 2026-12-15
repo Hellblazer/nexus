@@ -89,6 +89,24 @@ class TupleHandlerBoardReadGuardTest {
     }
 
     @Test
+    void aSessionStateBody_reachesTheRepository_andAnAnnounceOnItIsRefused() throws Exception {
+        // RDR-265 Step 3: session/state is admitted with any keys_pattern; the 500 is the null repository, not a refusal.
+        assertThat(dispatch("board-read", "hash-a", "POST", "/v1/tuples/rd",
+            "{\"subspace\":\"session/state\",\"timeout_s\":0}").status).isEqualTo(500);
+        assertThat(dispatch("board-read", "hash-a", "POST", "/v1/tuples/rd",
+            "{\"subspace\":\"session/state\",\"keys_pattern\":{\"session\":\"wren\"}}").status).isEqualTo(500);
+        assertThat(dispatch("board-read", "hash-a", "POST", "/v1/tuples/wait",
+            "{\"subspaces\":[{\"subspace\":\"notice/memory/asks\"},{\"subspace\":\"session/state\"}]}").status)
+            .isEqualTo(500);
+        assertRefused(dispatch("board-read", "hash-a", "POST", "/v1/tuples/wait",
+            "{\"subspaces\":[{\"subspace\":\"session/state\",\"announce\":{\"mode\":\"row\"}}]}"), "announce on session/state");
+        assertRefused(dispatch("board-read", "hash-a", "POST", "/v1/tuples/wait",
+            "{\"subspaces\":[{\"subspace\":\"session/state\"},{\"subspace\":\"board/x\"}]}"), "session/state with board/x");
+        assertRefused(dispatch("board-read", "hash-a", "POST", "/v1/tuples/rd", "{\"subspace\":\"session/state/x\"}"),
+            "a neighbour of session/state");
+    }
+
+    @Test
     void aTenantPrincipal_isNotRefusedByTheBoardReadCheck() throws Exception {
         for (String body : new String[] {"{\"subspace\":\"board/ci/x\"}", THREADS_RD}) {
             assertThat(dispatch("tenant", "hash-a", "POST", "/v1/tuples/rd", body).status).isNotEqualTo(403);

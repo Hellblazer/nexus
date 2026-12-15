@@ -1,0 +1,7 @@
+schema_version: "1.1"
+name: rdr-facts-session
+context:
+  scaffold_script: fixture.sh
+execution:
+  max_turns: 20
+  timeout_seconds: 600

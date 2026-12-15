@@ -26,6 +26,7 @@ import pytest
 
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests._hook_wiring import REPO_ROOT
+from tests.hooks._ssp_harness import write_lease
 from tests.hooks.audience_harness import plain_repo, write_user_settings
 
 SCRIPTS = REPO_ROOT / "conexus" / "hooks" / "scripts"
@@ -234,12 +235,16 @@ def test_an_account_database_that_raises_is_no_environment(audience, monkeypatch
 
 
 def _lease(config_dir: pathlib.Path, port: int = 4242, token: str = "lease-token") -> None:
+    _lease_at(config_dir, "127.0.0.1", port, token)
+
+
+def _lease_at(config_dir: pathlib.Path, host: str, port: int, token: str = "lease-token") -> None:
     from nexus.daemon.service_registry import LeaseRecord, service_identity
 
     config_dir.mkdir(parents=True, exist_ok=True)
     record = LeaseRecord(
         scope_key="storage_service", generation=1, owner_token="owner", heartbeat_epoch=time.time(), ttl=600.0,
-        endpoint={"host": "127.0.0.1", "port": port, "token": token}, version="0.0.0-fixture",
+        endpoint={"host": host, "port": port, "token": token}, version="0.0.0-fixture",
     )
     (config_dir / f"storage_service_addr.{service_identity()}").write_text(record.to_json(), encoding="utf-8")
 
@@ -289,6 +294,34 @@ def test_the_lease_token_goes_only_to_the_lease_origin(ep, tmp_path) -> None:
 def test_a_url_carrying_a_password_is_refused(ep, tmp_path) -> None:
     _write_config(tmp_path, "http://user:secret@127.0.0.1:5000", "saved-token")
     assert ep.pinned_endpoint(tmp_path) == (None, None)
+
+
+# --- the data-token lease margin (nexus-9hs8z.12): 0.0 for the telemetry senders, 0.20 for the session-state helper ---------------
+
+
+def test_a_lease_with_15_percent_left_is_presented_by_default_and_passed_over_at_a_20_percent_margin(ep, tmp_path) -> None:
+    """Saved-URL branch. The default (the telemetry senders') presents any unexpired data-token lease; ``lease_margin=0.20`` skips
+    one in the last fifth of its life and answers with the saved token."""
+    _write_config(tmp_path, "http://127.0.0.1:5000", "saved-token")
+    write_lease(tmp_path, "http://127.0.0.1:5000", token="LEASED", remaining=15.0, ttl=100.0)
+    assert ep.pinned_endpoint(tmp_path) == ("http://127.0.0.1:5000", "LEASED")
+    assert ep.pinned_endpoint(tmp_path, lease_margin=0.20) == ("http://127.0.0.1:5000", "saved-token")
+
+
+def test_a_supervisor_only_endpoint_honours_the_lease_margin(ep, tmp_path) -> None:
+    """Supervisor-lease branch (no saved URL): same two answers, the fallback being the supervisor lease's own token."""
+    _lease(tmp_path, port=4242, token="lease-token")
+    write_lease(tmp_path, "http://127.0.0.1:4242", token="LEASED", remaining=15.0, ttl=100.0)
+    assert ep.pinned_endpoint(tmp_path) == ("http://127.0.0.1:4242", "LEASED")
+    assert ep.pinned_endpoint(tmp_path, lease_margin=0.20) == ("http://127.0.0.1:4242", "lease-token")
+    write_lease(tmp_path, "http://127.0.0.1:4242", token="LEASED", remaining=80.0, ttl=100.0)
+    assert ep.pinned_endpoint(tmp_path, lease_margin=0.20) == ("http://127.0.0.1:4242", "LEASED")
+
+
+def test_a_supervisor_only_endpoint_off_this_machine_over_http_carries_no_bearer(ep, tmp_path) -> None:
+    _lease_at(tmp_path, "203.0.113.7", 4242)
+    assert ep.pinned_endpoint(tmp_path) == (None, None)
+    assert ep.pinned_endpoint(tmp_path, lease_margin=0.20) == (None, None)
 
 
 def test_a_missing_directory_is_no_endpoint(ep, tmp_path) -> None:

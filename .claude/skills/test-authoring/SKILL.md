@@ -52,8 +52,7 @@ fixed commands for it come from preflight (`nx run preflight`).
 6. **O(repo) census tests** are `pytest.mark.lint`. Expensive shared scans get
    `functools.cache`. A census that reads `session.items` is the exception
    (tests/AGENTS.md, Test-authoring directives).
-7. **Consolidation proposals need assertion-level evidence.** Measured lesson
-   (5 independent implementers, 2026-08-05 arc): no-coverage-loss
+7. **Consolidation proposals need assertion-level evidence.** No-coverage-loss
    consolidation yields ~1–2% collected-count reduction — structural
    similarity is not redundancy. An honest "left alone" beats a forced merge.
    Speed comes from parallelism, lint reclassification, and fixture fixes.
@@ -71,9 +70,8 @@ tags. Anything in it that walks `v*` tags needs an override there
 
 ## Timing pins
 
-Three develop reds in one day were timing pins that read "no wait" or "reclaimed
-at once" as a small wall-clock bound; each behaviour was right and a loaded shard
-stretched a step by seconds (2026-10-30).
+Timing pins that read "no wait" or "reclaimed at once" as a small wall-clock bound
+fail on a loaded shard: the behaviour is right and a step stretches by seconds.
 
 - Prove "no wait" against a visibly large wait (100 polls of 1 s) and bound the
   result at a tenth of it. A bound of one or two seconds on a whole-second clock
@@ -90,16 +88,14 @@ A change that alters what a virgin box's doctor sees (a default flip, a retired
 path, a ratio with no minimum count) needs `tests/e2e/fresh-install-mvv.sh`.
 
 - Run it for such a change: only that leg starts from nothing, and a green full
-  run and a green lint bucket do not reach it. One change left `nx doctor` red on
-  a fresh box with one live and one dead record, and only this leg saw it
-  (nexus-lnwn1).
+  run and a green lint bucket do not reach it (nexus-lnwn1).
 
 ## Module marks and the tenant ceiling
 
 - Read the `pytestmark` of an existing file before you add a test to it: the test
   inherits the module's marks. A module `pytestmark = pytest.mark.t2_tenant` makes
   every test in it mint a tenant, and one new test moved the ceiling by one and
-  turned develop's pytest-gate red (nexus-egv6q).
+  failed pytest-gate (nexus-egv6q).
 - Put a tenant-free pin in a tenant-free module.
 - Describe a verb in a tenant-ceiling comment without spelling its name: a comment
   that names a verb trips that verb's own repo-wide name scan.

@@ -36,6 +36,15 @@ THE RULE. Exit 0 and print nothing (allow the stop) when any of these holds:
   channel (a plugin off the allowlist, an organisation policy, an unconfirmed development-channel
   dialog). The record names topics, not shas, so any ``board/ci/*--done`` topic counts.
 
+A FINISHED TASK. ``background_tasks`` lists tasks in flight, so a background command that exits during the turn is
+gone from it at the Stop while its ``<task-notification>`` waits in the queue (colophon 2026-12-12: the command failed
+7 s after it started, and the guard said nothing was armed). When the text would block and the transcript shows a task
+notification this turn queued and nothing consumed yet (:func:`queued_task_notifications`), the guard still continues
+the turn once, but the block says a task has finished and asks for its result to be read, instead of saying nothing
+is armed. It does not allow the stop, because a queued notification is not shown to wake a session that stopped:
+replays of this project's transcripts found notifications that sat unconsumed for tens of seconds after a turn
+ended, so an allow would trade a wrong sentence for a possible sleep. The block is the conservative choice.
+
 Otherwise only the TAIL of the text is read (the last ``_TAIL_CHARS`` characters, from a sentence
 boundary): the end of a turn is where a promise lives, and a status line near the top must not
 block a message that ends on a question to Sam. It is split into sentences and clauses (each
@@ -656,6 +665,7 @@ class Decision(NamedTuple):
     reason: str  # allow reason, or the block class
     clause: str
     detail: str  # extra log fields
+    queued: int = 0  # task notifications this turn queued and nothing consumed yet (a block only)
 
 
 # ---------------------------------------------------------------------------
@@ -739,6 +749,64 @@ def ci_wake_state(session_id: object, env: dict[str, str], *, now: float | None 
     return CI_WAKE_ARMED
 
 
+#: How much of the transcript's end the queued-notification check reads. A notification that counts was enqueued in the
+#: turn that is ending, seconds before the Stop, so it sits in the last records; 256 KiB held all 28 such notifications
+#: in one replay of this project's transcripts (2026-12-13) with room to spare.
+QUEUE_TAIL_BYTES: int = 256 * 1024
+_TASK_NOTIFICATION = "<task-notification>"
+
+
+def queued_task_notifications(transcript_path: object) -> int:
+    """How many task notifications the ending turn queued that nothing has consumed yet; 0 on any doubt.
+
+    ``background_tasks`` lists tasks in flight, so a background command that exits during the turn is gone from it by
+    the Stop, while its ``<task-notification>`` waits in the queue (the 2026-12-12 false alarm:
+    enqueued 94 ms before the Stop, delivered 1.7 s after). The transcript records the queue: ``queue-operation``
+    records with ``operation`` enqueue, dequeue (a queued item starts a turn; no content) or remove (absorbed into the
+    running turn; with content). Only the records after the last ``turn_duration`` count, so an item an earlier turn
+    left (a restart can drop one without a record) never does. The count is a lower bound: the largest excess of
+    task-notification enqueues over consumes in any suffix of that window, every dequeue counted as a consume."""
+    if not isinstance(transcript_path, str) or not transcript_path:
+        return 0
+    try:
+        with open(transcript_path, "rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            start = max(0, size - QUEUE_TAIL_BYTES)
+            handle.seek(start)
+            tail = handle.read(QUEUE_TAIL_BYTES)
+    except (OSError, ValueError):
+        return 0
+    lines = tail.split(b"\n")
+    if start:
+        lines = lines[1:]  # the window's first line is cut
+    steps: list[int] = []
+    for raw in lines:
+        if b'"queue-operation"' not in raw and b'"turn_duration"' not in raw:
+            continue
+        try:
+            record = json.loads(raw)
+        except ValueError:  # a torn line (still being written) or not JSON
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") == "system" and record.get("subtype") == "turn_duration":
+            steps.clear()
+            continue
+        if record.get("type") != "queue-operation":
+            continue
+        operation, content = record.get("operation"), record.get("content")
+        is_task = isinstance(content, str) and content.startswith(_TASK_NOTIFICATION)
+        if operation == "enqueue" and is_task:
+            steps.append(1)
+        elif (operation == "remove" and is_task) or operation == "dequeue":
+            steps.append(-1)
+    best = net = 0
+    for step in reversed(steps):
+        net += step
+        best = max(best, net)
+    return best
+
+
 def decide(payload: object, env: dict[str, str], *, now: float | None = None) -> Decision:
     if env.get(KILL_SWITCH_ENV, "").strip() == "0":
         return Decision(False, "kill-switch", "", "")
@@ -766,15 +834,19 @@ def decide(payload: object, env: dict[str, str], *, now: float | None = None) ->
                 return Decision(False, "ci-wake-armed", "", detail)
             verdict = covered
     if verdict.block:
-        return Decision(True, verdict.cls, verdict.clause, detail)
+        # Read only on the way to a block: the transcript is the one signal for a task that ended this turn. A queued
+        # notification changes what the block says, not whether it fires (module docstring, A FINISHED TASK).
+        queued = queued_task_notifications(payload.get("transcript_path"))
+        return Decision(True, verdict.cls, verdict.clause, f"{detail} queued={queued}", queued)
     if verdict.final_user:
         return Decision(False, "final-to-user", "", f"{detail} would_block_class={verdict.cls}")
     return Decision(False, "no-match", "", detail)
 
 
-def block_reason(cls: str, clause: str, ci_wait: "str | None" = None) -> str:
+def block_reason(cls: str, clause: str, ci_wait: "str | None" = None, queued: int = 0) -> str:
     """The text the block carries. *ci_wait* is the project's ``ci_wait`` setting for the payload: the command the block names
-    for waiting on a push's CI. Without it the wording is neutral."""
+    for waiting on a push's CI. Without it the wording is neutral. *queued* is :attr:`Decision.queued`: when a task
+    notification is queued, the block says a task has finished, never that nothing is armed."""
     quoted = " ".join(clause.split())
     if len(quoted) > _REASON_CLAUSE_CAP:
         quoted = quoted[: _REASON_CLAUSE_CAP - 3] + "..."
@@ -789,10 +861,21 @@ def block_reason(cls: str, clause: str, ci_wait: "str | None" = None) -> str:
     # that carries a gate word outside the CI-wait class: those wait on something, and the model should say who.
     gated = is_user_gated(quoted) or (cls != CLASS_CI_WAIT and bool(_REMINDER_GATE.search(quoted)))
     do_now = "" if gated else "If the step can be done right now, do it. "
+    if queued:
+        state = (
+            f'Stop-hook wake guard: your last message closes on {what} ("{quoted}"), and a background task has '
+            "already finished: a task notification is queued, and nothing is running. Read that task's result (its "
+            "output file, or the notification when it arrives) and act on it; do not report it as still running. If "
+            "the step waits on something else, arm a wake for that, then end the turn: "
+        )
+    else:
+        state = (
+            f'Stop-hook wake guard: your last message closes on {what} ("{quoted}"), and nothing is armed to wake this '
+            "session: no background task, Monitor or scheduled wakeup is running. Arm the wake now, then end the turn: "
+        )
     return (
-        f'Stop-hook wake guard: your last message closes on {what} ("{quoted}"), and nothing is armed to wake this '
-        "session: no background task, Monitor or scheduled wakeup is running. Arm the wake now, then end the turn: "
-        "a Monitor or a background Bash until-loop for a run or CI, "
+        state
+        + "a Monitor or a background Bash until-loop for a run or CI, "
         "ScheduleWakeup or CronCreate for a timed step. "
         + (f"{label} " if label else "")
         + f"{do_now}Never start work the user held back or asked you to wait on, work that needs the user's approval, "
@@ -852,7 +935,8 @@ def main() -> int:
         if decision.block:
             clause = " ".join(decision.clause.split())[:_LOG_CLAUSE_CAP]
             _log("INFO", f'block class={decision.reason} {fields} clause="{clause}"')
-            reason = block_reason(decision.reason, decision.clause, ci_wait=_project_text(payload, "ci_wait"))
+            reason = block_reason(decision.reason, decision.clause, ci_wait=_project_text(payload, "ci_wait"),
+                                  queued=decision.queued)
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext": reason}}))
             sys.stdout.flush()
         else:

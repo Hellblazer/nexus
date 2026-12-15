@@ -31,7 +31,8 @@ import java.util.regex.Pattern;
  * <li>a target column the file lacks takes its default; one that is NOT NULL with no default (and is not
  *     {@code tenant_id}, which the load always supplies, nor an id column {@link RestoreIdFill#fillsFrom} fills before the insert)
  *     is a MISMATCH, and so is a key or reference column the file
- *     lacks, because the load cannot rebuild a row's identity without it;</li>
+ *     lacks, because the load cannot rebuild a row's identity without it; so is an id column the target guards with a CHECK ({@link
+ *     RestoreIdFill#requiresId}) when the file carries neither that pair's name nor its id (nothing fills it);</li>
  * <li>a MISMATCH on a {@code data} table REFUSES the open, naming the table and column; on a {@code derived} table
  *     it SKIPS the table (rebuildable data never refuses a restore), together with every table that refers to it.</li>
  * </ul>
@@ -222,9 +223,18 @@ public final class TenantImportPlan {
                 if (fileNames.contains(t.name()) || "tenant_id".equals(t.name())) continue;
                 if (mustHave.contains(t.name())) {
                     problems.add("column " + e.name() + "." + t.name() + " is a key or reference column the file lacks");
-                } else if (!t.mayBeOmitted() && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
-                    problems.add("column " + e.name() + "." + t.name() + " is NOT NULL with no default in the target and"
-                        + " the file lacks it");
+                } else if ((!t.mayBeOmitted() || RestoreIdFill.requiresId(e.name(), t.name()))
+                        && !RestoreIdFill.fillsFrom(e.name(), t.name(), fileNames)) {
+                    if (RestoreIdFill.isCollectionId(e.name(), t.name())) {
+                        // The id of a collection name the file also lacks: nothing fills it, and the target refuses a NULL (the column is NOT NULL
+                        // itself from P4.1 step 2 or 4, or a nullable one under CHECK (id IS NOT NULL), the id twins of step 0), so the insert
+                        // would fail half way with 23502 or 23514. One wording for both, the rule of A3b (nexus-p2m1x.35.3).
+                        problems.add("column " + e.name() + "." + t.name() + " is required by the target (a NULL collection id is refused) and"
+                            + " the file carries neither the collection name nor the id of this table: collection required");
+                    } else {
+                        problems.add("column " + e.name() + "." + t.name() + " is NOT NULL with no default in the target and"
+                            + " the file lacks it");
+                    }
                 } else {
                     defaulted.add(t.name());
                 }
@@ -289,7 +299,11 @@ public final class TenantImportPlan {
     /** Columns whose absence from the file means the load cannot rebuild a row's identity or its references. */
     private static Set<String> identityColumns(ExportTable e) {
         Set<String> names = new LinkedHashSet<>();
-        for (Column c : e.primaryKey()) names.add(c.name());
+        // A key column the import computes (RDR-229 Q5: the registry's declared key is (tenant_id, collection_id), and RestoreIdFill draws the id) is not
+        // required of the file, which a backup from before P3.1 has none of. The label it is drawn for is: the fill reads it from the file's name column.
+        List<String> keyComputed = RestoreIdFill.computedColumns(e.name());
+        for (Column c : e.primaryKey()) if (!keyComputed.contains(c.name())) names.add(c.name());
+        if (REGISTRY_TABLE.equals(e.name())) names.add("name");
         if (e.reassignedId() != null) names.add(e.reassignedId());
         for (Reference r : e.references()) {
             // An id twin under its id foreign key (RDR-229 P3.3a, P3.3c) is a reference the import computes itself

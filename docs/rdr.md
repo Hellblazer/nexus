@@ -256,7 +256,7 @@ Timestamps (`created`, `gated`, `accepted_date`, `closed`) let you reconstruct w
 
 ## T3: semantic search
 
-RDRs are indexed into `rdr__<repo>` collections with the corpus's embedder (`voyage-context-3` in cloud mode, bge-768 in local mode by default). This happens two ways:
+RDRs are indexed into the repo's `rdr` collection (labelled in the conformant `rdr__<owner>__<model>__v<n>` shape, see [Storage Tiers](storage-tiers.md)) with the corpus's embedder (`voyage-context-3` in cloud mode, bge-768 in local mode by default). This happens two ways:
 
 - **`nx index repo`** auto-discovers `docs/rdr/*.md` and indexes them during normal repo indexing. Draft RDRs are findable immediately; no need to wait for `/conexus:rdr-close`.
 - **`/conexus:rdr-close`** indexes the RDR explicitly at close time as part of permanent archival.

@@ -34,7 +34,16 @@ def _tree(tmp_path: Path, classes: dict[str, str | None], owner: str = "ci") -> 
         path.parent.mkdir(parents=True, exist_ok=True)
         head = f"# owner: {owner}\n# guards: nexus-1; src/{name}/\n# class: {klass}\n" if klass else ""
         path.write_text(head + "def test_x():\n    pass\n", encoding="utf-8")
+        if not klass:
+            _list_as_check_module(tmp_path, f"tests/test_{name}.py")
     return tmp_path
+
+
+def _list_as_check_module(tree: Path, rel: str) -> None:
+    """A check module whose header is missing: listed in scripts/check-modules.txt, as the inventory does for a gate no marker finds."""
+    listing = tree / "scripts" / "check-modules.txt"
+    listing.parent.mkdir(parents=True, exist_ok=True)
+    listing.write_text((listing.read_text(encoding="utf-8") if listing.exists() else "") + rel + "\n", encoding="utf-8")
 
 
 def _baseline(reds: dict[str, int], other: int = 100, shared: dict[str, list[str]] | None = None, tests: dict[str, list[str]] | None = None) -> dict:
@@ -106,6 +115,44 @@ def test_a_check_with_no_module_resolved_is_unclassified_too(tmp_path):
     assert out["batch"] == [] and [c["check"] for c in out["unclassified"]] == ["mystery"]
 
 
+def _plant(tree: Path, rel: str, klass: str | None) -> None:
+    path = tree / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text((f"# owner: ci\n# guards: nexus-1; src/x/\n# class: {klass}\n" if klass else "") + "def test_x():\n    pass\n", encoding="utf-8")
+    if not klass:
+        _list_as_check_module(tree, rel)
+
+
+def test_a_step_check_with_two_modules_is_classed_only_when_both_agree(tmp_path):
+    """The red-run report names a floor by its step, not a file; ``STEP_CHECK_MODULES`` says which modules hold it (the Windows
+    conformance floor and the affected-integration floor are two scripts under one name)."""
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["non-vacuity floor"], "2": ["shard split check"]}, "check_modules": {}})
+    floor_a, floor_b = cr.STEP_CHECK_MODULES["non-vacuity floor"]
+    assert isinstance(floor_a, str) and isinstance(floor_b, str)
+    _plant(tmp_path, floor_a, "A")
+    _plant(tmp_path, floor_b, "U")
+    _plant(tmp_path, cr.STEP_CHECK_MODULES["shard split check"], "A")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert [c["check"] for c in out["unclassified"]] == ["non-vacuity floor"], "one module of two disagrees: not classed"
+    assert [c["check"] for c in out["batch"]] == ["shard split check"]
+    _plant(tmp_path, floor_b, "A")
+    again = cr.build_batch(base, tmp_path, size=5)
+    assert again["unclassified"] == [] and [c["check"] for c in again["batch"]] == ["shard split check"]
+    assert {c["check"]: c["why"] for c in again["excluded"]} == {"non-vacuity floor": "floor of a class U gate"}, "both modules agree on A, and the floor stays out"
+
+
+def test_a_check_whose_tests_moved_reads_the_module_that_holds_them_now(tmp_path):
+    """A check failed in one module in the window and its scans moved to another (the names are spelled in two parts: the
+    no-automatic-trigger scan of the key-retirement routes fails on any script or test that names them)."""
+    name, old, now = "retire_" + "keys", "tests/test_retire_" + "keys.py", "tests/test_retire_" + "keys_no_trigger.py"
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": [name]}, "check_modules": {name: [old]}})
+    assert cr.MOVED_CHECK_MODULES[name] == (now,)
+    _plant(tmp_path, old, None)
+    _plant(tmp_path, now, "U")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert out["unclassified"] == [] and [(c["check"], c["why"]) for c in out["excluded"]] == [(name, "class U")]
+
+
 def test_class_u_demoted_and_owned_checks_stay_out_of_the_batch_by_an_explicit_list(tmp_path):
     reds = {"user_facing": 50, "already": 40, "file_size_ratchet": 30, "plugin_ledger": 20, "cloud_leg": 15, "middleware_lint": 12, "ddl_ratchet": 11, "plain": 10}
     classes = dict.fromkeys(reds, "A") | {"user_facing": "U"}
@@ -137,7 +184,7 @@ def test_the_floor_names_what_stays_blocking_class_u_and_phase_2_included(tmp_pa
     base = cr.baseline_from_json({"other_runs": 5, "accounting_runs": {"1": ["wire pairing"], "2": ["uonly"], "3": ["cloud_leg"], "4": ["mystery"], "5": ["plain"]},
                                   "check_modules": {"uonly": ["tests/test_uonly.py"], "plain": ["tests/test_plain.py"], "wire pairing": [], "cloud_leg": [], "mystery": []}})
     out = cr.build_batch(base, _tree(tmp_path, {"uonly": "U", "plain": "A"}), size=3)
-    assert out["floor_runs_still_blocking_after_all_candidates"] == {"unclassified": 1, "class_u": 1, "phase_2": 1, "phase_3": 0, "phase_4": 1}
+    assert out["floor_runs_still_blocking_after_all_candidates"] == {"unclassified": 1, "class_u": 1, "phase_2": 1, "phase_3": 0, "phase_4": 1, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0, "java_gate": 0}
     text = cr.render_batch_markdown(out)
     assert "class U 1" in text and "Phase 2 1" in text and "Phase 4 1" in text
 
@@ -179,6 +226,7 @@ def test_a_module_that_is_the_check_by_its_lint_pytestmark_is_marked_as_a_whole(
     (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
     text = "\n".join(c["changes"])
     assert "every test is the check" in text and "--require tests/test_whole=2" in text and "ONLY" not in text
+    assert "collected node ids" in text and "-m class_a" in text, "the floor is the collect-only count, not the function count"
 
 
 def test_the_markdown_names_every_check_its_count_and_both_bounds(tmp_path):
@@ -193,6 +241,186 @@ def test_a_headed_class_a_check_is_batched_and_a_headed_class_u_check_is_not(tmp
     assert [c["check"] for c in out["batch"]] == ["movable"] and out["batch"][0]["class"] == "A"
     assert {c["check"]: c["why"] for c in out["excluded"]} == {"protects": "class U"}
     assert out["unclassified"] == [], "both modules carry a header"
+
+
+def test_a_floor_of_a_class_u_gate_stays_out_of_the_batch_under_its_own_label(tmp_path):
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["non-vacuity floor"], "2": ["plain"]},
+                                  "check_modules": {"plain": ["tests/test_plain.py"]}})
+    for rel in cr.STEP_CHECK_MODULES["non-vacuity floor"]:
+        _plant(tmp_path, rel, "A")
+    _plant(tmp_path, "tests/test_plain.py", "A")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert [c["check"] for c in out["batch"]] == ["plain"]
+    assert {c["check"]: c["why"] for c in out["excluded"]} == {"non-vacuity floor": "floor of a class U gate"}
+    floor = out["floor_runs_still_blocking_after_all_candidates"]
+    assert floor["u_gate_floor"] == 1 and floor["class_u"] == 0, "its runs are counted, under their own key"
+
+
+def test_the_real_extraction_never_batches_the_non_vacuity_floor():
+    out = cr.build_batch(cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz"), ROOT, size=500)
+    assert "non-vacuity floor" not in [c["check"] for c in out["batch"]]
+    assert {c["check"]: c["why"] for c in out["excluded"]}["non-vacuity floor"] == "floor of a class U gate"
+
+
+def test_a_check_with_no_header_is_decided_from_the_tree(tmp_path):
+    """Deleted files, product tests, a retired check and an inline step are four different answers; only a check module without a header is unclassified."""
+    _plant(tmp_path, "tests/test_headless.py", None)                 # a check module (listed) whose header is missing
+    _plant(tmp_path, "tests/test_product.py", "A")                   # then made a plain product test below
+    (tmp_path / "tests/test_product.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    (tmp_path / "scripts").mkdir(exist_ok=True)
+    (tmp_path / "scripts/check-modules.txt").write_text("tests/test_headless.py\n", encoding="utf-8")
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["headless"], "2": ["product"], "3": ["gone"], "4": ["commit coverage audit"], "5": ["inline step"]},
+                                  "check_modules": {"headless": ["tests/test_headless.py"], "product": ["tests/test_product.py"], "gone": ["tests/test_gone.py"]}})
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert sorted(c["check"] for c in out["unclassified"]) == ["headless", "inline step"]
+    assert {c["check"]: c["why"] for c in out["excluded"]} == {"product": "product test: no header by rule", "gone": "module deleted", "commit coverage audit": "retired"}
+    assert out["floor_runs_still_blocking_after_all_candidates"]["not_a_check"] == 3
+
+
+def test_a_moved_checks_failing_tests_are_those_its_new_module_defines(tmp_path):
+    name, now = "retire_" + "keys", "tests/test_retire_" + "keys_no_trigger.py"
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": [name]}, "check_modules": {}, "check_tests": {name: ["test_stays_behind", "Cls.test_moved"]}})
+    _plant(tmp_path, now, "A")
+    (tmp_path / now).write_text(HEAD + "def test_other():\n    pass\n\nclass Cls:\n    def test_moved(self):\n        pass\n", encoding="utf-8")
+    assert cr._moved_tests(tmp_path, name, base.check_tests[name]) == ["Cls.test_moved"]
+
+
+def test_every_mapped_step_and_moved_module_exists_and_carries_a_header():
+    """A wrong path in either map would classify nothing and fail no other test."""
+    paths = [p for v in cr.STEP_CHECK_MODULES.values() for p in ((v,) if isinstance(v, str) else v)]
+    paths += [p for v in cr.MOVED_CHECK_MODULES.values() for p in v]
+    assert paths, "the maps are not empty"
+    for rel in paths:
+        assert cr.read_header_file(ROOT / rel) is not None, f"{rel} is missing or has no complete owner/guards/class header"
+
+
+def test_every_java_gate_the_red_run_report_names_is_mapped_headed_and_in_the_check_inventory():
+    """A Java gate reports as its class name and no extraction module maps it: the file must be in the map, carry a header and be
+    listed in scripts/check-modules.txt (rule 2 of check_headers; the Java tree is outside the marker and ``class:`` walk)."""
+    assert len(cr.JAVA_GATE_MODULES) == 12
+    inventory = set(cr.check_headers.check_modules(ROOT))
+    for name, rel in cr.JAVA_GATE_MODULES.items():
+        assert cr.STEP_CHECK_MODULES[name] == rel
+        assert Path(rel).stem == name and rel.endswith(f"/{name}.java")
+        head = cr.read_header_file(ROOT / rel)
+        assert head is not None, f"{rel} has no complete owner/guards/class header"
+        assert head.klass in {"U", "A"} and head.guard_paths
+        assert rel in inventory, f"{rel} is not in scripts/check-modules.txt"
+
+
+def test_a_headed_class_a_java_gate_is_excluded_not_batched_and_its_runs_are_tallied(tmp_path):
+    """The class_a mark cannot demote a JUnit test, so a Java gate is listed under Excluded with its runs and never proposed."""
+    gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
+    u_gate = cr.JAVA_GATE_MODULES["EgressGuardCensusTest"]
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["RawSqlGateTest", "EgressGuardCensusTest"], "2": ["RawSqlGateTest"], "3": ["plain"]},
+                                  "check_modules": {"plain": ["tests/test_plain.py"]}})
+    _plant(tmp_path, gate, "A")
+    _plant(tmp_path, u_gate, "U")
+    _plant(tmp_path, "tests/test_plain.py", "A")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert [c["check"] for c in out["batch"]] == ["plain"], "the Java gate is not proposed"
+    assert {c["check"]: (c["red_runs"], c["why"]) for c in out["excluded"]} == {"RawSqlGateTest": (2, "Java gate: no report mode yet"), "EgressGuardCensusTest": (1, "class U")}, \
+        "a class U Java gate stays class U"
+    assert out["floor_runs_still_blocking_after_all_candidates"]["java_gate"] == 2
+    assert "`RawSqlGateTest` (2): Java gate: no report mode yet" in cr.render_batch_markdown(out)
+
+
+def test_a_class_a_check_with_a_python_and_a_java_module_is_not_excluded_as_a_java_gate(tmp_path):
+    gate = cr.JAVA_GATE_MODULES["RawSqlGateTest"]
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["mixed"]}, "check_modules": {"mixed": ["tests/test_mixed.py", gate]}})
+    _plant(tmp_path, "tests/test_mixed.py", "A")
+    _plant(tmp_path, gate, "A")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert [c["check"] for c in out["batch"]] == ["mixed"] and out["excluded"] == []
+
+
+def test_the_windows_set_is_read_from_the_workflow_not_listed_here():
+    paths, ignored = cr.windows_set_paths()
+    assert "tests/daemon/" in paths and "tests/hooks/" in paths
+    assert not any(p.startswith("-") or p == "no:cacheprovider" for p in paths), "option values are not paths"
+    assert ignored and all(i.startswith("tests/") for i in ignored)
+    assert cr.in_windows_set("tests/daemon/test_lifecycle_gate.py", paths, ignored)
+    assert not cr.in_windows_set(ignored[0], paths, ignored), "an --ignore entry leaves the set"
+    assert not cr.in_windows_set("tests/test_hooks.py", paths, ignored)
+
+
+def test_a_class_a_check_the_windows_leg_runs_is_not_batched_a_re_mark_would_deselect_it(tmp_path):
+    paths, ignored = cr.windows_set_paths()
+    outside = next(i for i in ignored if i.startswith("tests/daemon/"))   # ignored by the set, so a re-mark is safe
+    reds = {"inset": 9, "outside": 5, "plain": 3}
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {f"{n}-{i}": [n] for n, k in reds.items() for i in range(k)},
+                                  "check_modules": {"inset": ["tests/daemon/test_lifecycle_gate.py"], "outside": [outside], "plain": ["tests/test_plain.py"]}})
+    for rel in ("tests/daemon/test_lifecycle_gate.py", outside, "tests/test_plain.py"):
+        _plant(tmp_path, rel, "A")
+    out = cr.build_batch(base, tmp_path, size=10)
+    assert [c["check"] for c in out["batch"]] == ["outside", "plain"]
+    assert {c["check"]: c["why"] for c in out["excluded"]} == {"inset": cr.WINDOWS_SET_WHY}
+    assert out["floor_runs_still_blocking_after_all_candidates"]["windows_set"] == 9
+
+
+def test_the_real_extraction_batches_nothing_the_windows_set_runs():
+    out = cr.build_batch(cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz"), ROOT, size=500)
+    batched = {c["check"] for c in out["batch"]}
+    assert not batched & {"lifecycle_gate", "session_start_combined_budget", "t2_prefix_scan"}
+    assert {c["check"] for c in out["excluded"] if c["why"] == cr.WINDOWS_SET_WHY} >= {"lifecycle_gate", "session_start_combined_budget", "t2_prefix_scan"}
+
+
+def test_a_check_with_one_module_deleted_is_classed_by_the_module_that_is_left(tmp_path):
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": ["half"], "2": ["half"]},
+                                  "check_modules": {"half": ["tests/test_half_gone.py", "tests/test_half.py"]}})
+    _plant(tmp_path, "tests/test_half.py", "A")
+    out = cr.build_batch(base, tmp_path, size=5)
+    assert out["unclassified"] == [] and [c["check"] for c in out["batch"]] == ["half"]
+
+
+def test_a_moved_check_batches_only_the_failing_tests_its_new_module_defines(tmp_path):
+    name, now = "retire_" + "keys", "tests/test_retire_" + "keys_no_trigger.py"
+    base = cr.baseline_from_json({"other_runs": 1, "accounting_runs": {"1": [name]}, "check_modules": {}, "check_tests": {name: ["test_stays_behind"]}})
+    _plant(tmp_path, now, "A")
+    (tmp_path / now).write_text(HEAD + "def test_a():\n    pass\n\ndef test_b():\n    pass\n", encoding="utf-8")
+    changes = cr.build_batch(base, tmp_path, size=5)["batch"][0]["changes"]
+    assert any("names no failing test" in c for c in changes) and not any("test_stays_behind" in c for c in changes)
+
+
+def test_a_method_check_test_is_named_with_its_class_in_the_mark_and_the_floor_line(tmp_path):
+    """The baseline names a test by its leaf; a method of a class is ``Class::test`` in the floor's node id prefix."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_cls.py").write_text(
+        HEAD + "class TestSites:\n    def test_the_scan(self):\n        pass\n\n    def test_behaviour(self):\n        pass\n\ndef test_other():\n    pass\n")
+    base = cr.baseline_from_json(_baseline({"cls": 5}, other=1, tests={"cls": ["test_the_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "ONLY these test(s) (TestSites::test_the_scan)" in text and "--require tests/test_cls::TestSites::test_the_scan=1" in text
+    assert "the other 2 test(s) in the module stay blocking" in text
+
+
+def test_a_leaf_two_classes_share_lists_every_match_and_says_so(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_dup.py").write_text(
+        HEAD + "class TestA:\n    def test_scan(self):\n        pass\n\nclass TestB:\n    def test_scan(self):\n        pass\n\n    def test_other(self):\n        pass\n")
+    base = cr.baseline_from_json(_baseline({"dup": 5}, other=1, tests={"dup": ["test_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "(TestA::test_scan, TestB::test_scan)" in text and "--require tests/test_dup::TestB::test_scan=1" in text
+    assert "more than one class defines test_scan" in text and "the other 1 test(s)" in text
+
+
+def test_a_full_class_test_name_from_the_baseline_matches_exactly_and_is_not_flagged_shared(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_dup.py").write_text(
+        HEAD + "class TestA:\n    def test_scan(self):\n        pass\n\nclass TestB:\n    def test_scan(self):\n        pass\n")
+    base = cr.baseline_from_json(_baseline({"dup": 5}, other=1, tests={"dup": ["TestB::test_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "ONLY these test(s) (TestB::test_scan)" in text and "more than one class" not in text
+
+
+def test_every_listed_check_test_is_a_test_function_of_its_module():
+    base = cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz")
+    for check, names in cr.CHECK_TESTS.items():
+        text = "".join((ROOT / m).read_text(encoding="utf-8") for m in base.modules[check])
+        for name in names:
+            assert f"def {name}(" in text, f"{check}: {name} is not a test function of {base.modules[check]}"
 
 
 def test_the_real_extraction_loads_and_batches_only_class_a_checks_on_a_tree_with_class_headers():

@@ -75,8 +75,9 @@ final class MovePreflight {
                 return Optional.of(Miss.named(leaked.get()));
             }
             grant(session, move);
-            if (!committingEntryPointInstalled(ctx)) {
-                return Optional.of(Miss.named("dml_utils.run_migration_chunks_committing is not installed"));
+            String noEntryPoint = missingEntryPointReason(EntryPoint.installed(ctx, "dml_utils"));
+            if (noEntryPoint != null) {
+                return Optional.of(Miss.named(noEntryPoint));
             }
             if (rowSecurity(ctx, move).narrowsAdmin()) {
                 try {
@@ -240,13 +241,12 @@ final class MovePreflight {
         return new RowSecurity(enabled, enabled && (forced || !owned));
     }
 
-    static boolean committingEntryPointInstalled(DSLContext ctx) {
-        var p = DSL.table(DSL.name("pg_catalog", "pg_proc")).as("p");
-        var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
-        return ctx.fetchExists(DSL.selectOne().from(p)
-            .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("p", "pronamespace"))))
-            .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("dml_utils"))
-            .and(DSL.field(DSL.name("p", "proname"), String.class).eq("run_migration_chunks_committing")));
+    /**
+     * The miss when the library has no routine a run can be CALLed through, null when {@code installed} holds one. The
+     * name is the entry point of the current library (it is the one an install is expected to carry).
+     */
+    static String missingEntryPointReason(Optional<EntryPoint> installed) {
+        return installed.isPresent() ? null : "dml_utils." + EntryPoint.RUN_MIGRATION_CHUNKS.routine() + " is not installed";
     }
 
     /** {@code max_worker_processes} less the background workers running now. */

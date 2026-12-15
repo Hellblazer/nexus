@@ -76,7 +76,9 @@
 
     Rollback unregisters the move: it deletes the registry row. A repair that already ran is not undone, which is harmless:
     the value written is the one the collection's name already says. The dml_utils run records of a rolled-back move stay in
-    dml_utils_data, and a later registration of the same label would find the run complete, run nothing, and verify.
+    dml_utils_data, and a later registration of the same label would find the run complete, run nothing, and verify (unless the
+    library was upgraded from the pre-v1.26.0 install in between: that renames the old run records aside, so the label then starts
+    from its first chunk; the template writes only rows whose model_version is still '', so that repeats the scan and changes no row).
 
     DATA EFFECT: this changeset writes one row to the global registry nexus.data_moves and changes no existing row. The move it
     registers (after the engine serves, in the background) sets model_version on the nexus.catalog_collections rows whose

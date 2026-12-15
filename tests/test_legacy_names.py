@@ -11,7 +11,6 @@ from __future__ import annotations
 import inspect
 
 import pytest
-from structlog.testing import capture_logs
 
 import nexus.catalog.collection_name as collection_name_mod
 import nexus.corpus as corpus_mod
@@ -20,7 +19,6 @@ from nexus.catalog.rows import legacy_names
 pytestmark = pytest.mark.usefixtures("cloud_mode")
 
 _CONFORMANT = "code__1-1__bge-base-en-v15-768__v4"
-_MODELS = collection_name_mod.KNOWN_EMBEDDING_MODELS
 
 #: Every name parser that used to be defined in ``nexus.corpus``.
 _MOVED_FROM_CORPUS = (
@@ -47,10 +45,9 @@ def test_a_moved_parser_is_defined_in_legacy_names_and_left_no_alias_in_corpus(n
 
 
 def test_collection_name_parses_through_legacy_names_and_holds_no_regex() -> None:
-    """``CollectionName.parse`` is the value object's strict constructor, and the empty-version fallback was
-    collection_name's other parse helper: both read the name through ``legacy_names``, neither owns a regex."""
+    """``CollectionName.parse`` is the value object's strict constructor: it reads the name through
+    ``legacy_names`` and owns no regex."""
     assert "candidate_attributes(" in inspect.getsource(collection_name_mod.CollectionName.parse)
-    assert "version_of_blank_row_label(" in inspect.getsource(collection_name_mod.version_from_for_tuple_row)
     assert "re.compile" not in inspect.getsource(collection_name_mod)
 
 
@@ -131,48 +128,18 @@ def test_the_parsers_behave_as_they_did_in_corpus() -> None:
     assert legacy_names.candidate_knowledge_subject("delos") == "delos"
 
 
-# -- the empty-version fallback (migration source; removed once D2's cloud run completes) ----
+# -- the empty-version fallback is gone (nexus-p2m1x.39): the behaviour tests are test_p2m1x4_for_tuple_version.py -----
 
 
-def test_the_empty_version_fallback_reads_a_conformant_names_version_and_warns() -> None:
-    with capture_logs() as logs:
-        assert legacy_names.version_of_blank_row_label(_CONFORMANT, models=_MODELS) == 4
-    warned = [e for e in logs if e["event"] == "collection_for_row_model_version_empty"]
-    assert len(warned) == 1 and warned[0]["collection"] == _CONFORMANT
-    assert warned[0]["log_level"] == "warning"
-
-
-def test_the_empty_version_fallback_of_a_label_with_no_version_is_none() -> None:
-    """A legacy slug or a non-conformant label carries none: the caller decides what that means."""
-    with capture_logs() as logs:
-        assert legacy_names.version_of_blank_row_label("notes-from-2024", models=_MODELS) is None
-    assert [e for e in logs if e["event"] == "collection_for_row_model_version_unreadable"]
-
-
-def test_the_empty_version_fallback_refuses_a_v0_name() -> None:
-    with pytest.raises(ValueError, match="empty model_version"):
-        legacy_names.version_of_blank_row_label("code__1-1__bge-base-en-v15-768__v0", models=_MODELS)
-
-
-def test_the_empty_version_fallback_refuses_a_non_canonical_model_token_as_parse_did() -> None:
-    """``CollectionName.parse`` refused a model token outside the closed set, so a blank-version row under such a
-    label had no readable version; the move into legacy_names keeps that (P2.2 changes no behaviour)."""
-    label = "code__1-1__stub-code-1024__v3"
-    assert legacy_names.is_conformant_collection_name(label)  # the regex alone would accept it
-    with capture_logs() as logs:
-        assert legacy_names.version_of_blank_row_label(label, models=_MODELS) is None
-    assert [e for e in logs if e["event"] == "collection_for_row_model_version_unreadable"]
-
-
-def test_a_for_tuple_row_with_a_blank_version_under_a_non_canonical_model_has_no_version() -> None:
+def test_a_for_tuple_row_with_a_blank_version_under_a_non_canonical_model_is_refused() -> None:
     row = {
         "name": "code__1-1__stub-code-1024__v3", "content_type": "code", "owner_id": "1-1",
         "embedding_model": "stub-code-1024", "model_version": "", "lifecycle_state": "live",
     }
-    got = collection_name_mod.version_from_for_tuple_row(
-        row, content_type="code", owner_id="1-1", embedding_model="stub-code-1024",
-    )
-    assert got is None
+    with pytest.raises(collection_name_mod.BlankModelVersionError):
+        collection_name_mod.version_from_for_tuple_row(
+            row, content_type="code", owner_id="1-1", embedding_model="stub-code-1024",
+        )
 
 
 # -- P2.9's sites read through legacy_names ---------------------------------------------------------------------

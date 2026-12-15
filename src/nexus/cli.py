@@ -103,7 +103,7 @@ class _StorageBackendGuardGroup(click.Group):
         import httpx  # noqa: PLC0415 — deferred: keep CLI import surface light
 
         from nexus._log_safe_url import ServiceUrlUserinfoError  # noqa: PLC0415 — deferred: keep CLI import surface light
-        from nexus.collection_errors import ChunkMetadataKeyRefusedError, EngineBootFloorError, LabelReservedError, RetiredNoSuccessorError, SupersededCollectionWriteError, boot_floor_error_from_exception  # noqa: PLC0415 — deferred: keep CLI import surface light
+        from nexus.collection_errors import BlankModelVersionError, ChunkMetadataKeyRefusedError, EngineBootFloorError, LabelReservedError, RetiredNoSuccessorError, SupersededCollectionWriteError, boot_floor_error_from_exception  # noqa: PLC0415 — deferred: keep CLI import surface light
         from nexus.config import PdfConfigError  # noqa: PLC0415 — deferred: keep CLI import surface light
         from nexus.db.http_vector_client import VectorServiceError  # noqa: PLC0415 — deferred: keep CLI import surface light
         from nexus.entity_keys import EntityConfigError  # noqa: PLC0415 — deferred: keep CLI import surface light
@@ -123,6 +123,12 @@ class _StorageBackendGuardGroup(click.Group):
         except (SupersededCollectionWriteError, LabelReservedError, RetiredNoSuccessorError) as exc:
             # nexus-wwuzp: a write named a retired collection. The message
             # names the successor; a traceback buried it.
+            raise click.ClickException(str(exc)) from exc
+        except BlankModelVersionError as exc:
+            # nexus-p2m1x.39 (RDR-229 P1.4): a catalog row with a blank model_version and a conformant name is refused. The message
+            # names the engine's repair move, `nx upgrade` and the census; a traceback buried them. Raised by `nx catalog
+            # collection-name` and `nx index rdr`, and by `nx index repo` only where it resolves a collection from the catalog:
+            # the rdr slot, a code or docs slot the registry holds empty or non-conformant, and the `--corpus knowledge` synthesis.
             raise click.ClickException(str(exc)) from exc
         except ChunkMetadataKeyRefusedError as exc:
             # nexus-6pfgb.66 (RDR-236 Phase 4): the engine refused chunk metadata keys. The message names

@@ -31,6 +31,7 @@ from tests._module_seam import setattr_in
 from tests import _quarantine_registry as reg
 
 cr = load()
+gh_module = sys.modules["_check_review_gh"]   # run_gh lives there (the line cap on check_review.py); load() put scripts/ on the path
 
 
 def _rec(repo, art, **kw):
@@ -536,7 +537,7 @@ def _log_gh(jobs: list[dict], logs: dict[int, str | None], calls: list[str]):
             return {"jobs": jobs}
         text = logs[int(endpoint.split("/jobs/")[1].split("/")[0])]
         if text is None:
-            raise cr.ReviewError(f"gh api {endpoint}: HTTP 404: BlobNotFound")
+            raise cr.ReviewError(f"gh api {endpoint}: gh: Not Found (HTTP 404)")
         return text.encode()
     return gh
 
@@ -567,21 +568,35 @@ def test_a_404_on_one_job_log_is_recorded_and_the_review_goes_on(tmp_path, capsy
 
 
 def test_run_gh_only_ever_issues_a_get(monkeypatch):
+    """Every call is ``gh api --method GET``; the one other call is the single ``gh api --help`` probe, and a job log gets the escape flag."""
     seen: list[list[str]] = []
 
     class Done:
-        returncode, stdout, stderr = 0, b"{}", b""
-    setattr_in(monkeypatch, cr, "subprocess.run", lambda argv, **kw: seen.append(argv) or Done())  # check_review's view only
-    cr.run_gh("repos/o/r/actions/runs?per_page=100")
-    cr.run_gh("repos/o/r/actions/artifacts/1/zip", binary=True)
-    assert seen and all(argv[:4] == ["gh", "api", "--method", "GET"] for argv in seen)
+        returncode, stderr = 0, b""
+
+        def __init__(self, stdout: bytes) -> None:
+            self.stdout = stdout
+
+    def fake_run(argv, **kw):
+        seen.append(argv)
+        return Done(b"      --allow-escape-sequences   Allow printing terminal escape sequences\n" if argv[2:] == ["--help"] else b"{}")
+    gh_module.supports_escape_flag.cache_clear()
+    setattr_in(monkeypatch, gh_module, "subprocess.run", fake_run)  # that module's view only
+    gh_module.run_gh("repos/o/r/actions/runs?per_page=100")
+    gh_module.run_gh("repos/o/r/actions/artifacts/1/zip", binary=True)
+    gh_module.run_gh("repos/o/r/actions/jobs/9/logs", binary=True)
+    gh_module.run_gh("repos/o/r/actions/jobs/10/logs", binary=True)
+    gh_module.supports_escape_flag.cache_clear()
+    assert [a for a in seen if a[2:] == ["--help"]] == [["gh", "api", "--help"]], "the probe runs once, and only for a log"
+    calls = [a for a in seen if a[2:] != ["--help"]]
+    assert len(calls) == 4 and all(a[:4] == ["gh", "api", "--method", "GET"] for a in calls)
+    assert [("--allow-escape-sequences" in a) for a in calls] == [False, False, True, True]
     assert not any(flag in argv for argv in seen for flag in ("-X", "--input", "-f", "-F", "--field", "--raw-field", "POST", "PATCH", "DELETE"))
 
 
 # -- the header reader ------------------------------------------------------------------------------------------------------
 
-#: (text, (owner, guard ids, guard paths, class) or None). This reader and scripts/check_headers.py (feature/rdr258-check-headers)
-#: read these the same way; once check_headers.py is on this tree the second test runs the table over it too.
+#: (text, (owner, guard ids, guard paths, class) or None), read through scripts/check_headers.py.
 GRAMMAR_SAMPLES = [
     ("# owner: ci\n# guards: nexus-9, nexus-10; src/a/, tests/b.py\n# class: A\nimport os\n", ("ci", ("nexus-9", "nexus-10"), ("src/a/", "tests/b.py"), "A")),
     ("#!/usr/bin/env python3\n# SPDX-License-Identifier: X\n# owner: engine\n# guards: nexus-3; service/src/main/\n# class: U\n\nx = 1\n",
@@ -599,17 +614,3 @@ def test_the_header_grammar_samples():
         header, findings = cr.parse_header(text)
         got = (header.owner, header.guard_ids, header.guard_paths, header.klass) if header else None
         assert got == want and bool(findings) == (want is None), (text, got, findings)
-
-
-def test_the_header_grammar_agrees_with_check_headers_once_that_module_is_on_this_tree():
-    path = Path(__file__).resolve().parents[2] / "scripts" / "check_headers.py"
-    if not path.is_file():   # feature/rdr258-check-headers has not landed on this base; the table above is the standing check
-        return
-    spec = importlib.util.spec_from_file_location("check_headers", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["check_headers"] = module
-    spec.loader.exec_module(module)
-    for text, want in GRAMMAR_SAMPLES:
-        result = module.parse_header("sample.py", text)
-        got = (result.header.owner, result.header.guard_ids, result.header.guard_paths, result.header.klass) if result.header else None
-        assert got == want, text

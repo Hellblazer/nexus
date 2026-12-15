@@ -340,11 +340,126 @@ def worktree_add_ok(args: list[str], exists) -> tuple[bool, str]:
     if not pos or len(pos) > 2:
         return False, "worktree add path"
     path = pos[0]
-    if any(c in path for c in "$`*?[") or "NXSUBST" in path or path.startswith("~"):
+    if not _literal_path(path):
         return False, "worktree add path is not a literal"
     if exists(path):
         return False, "worktree add path exists"
     return True, ""
+
+
+#: ``clone`` and ``init`` run in the primary write only their destination. These are the flags that keep it so: none runs a
+#: program (``--upload-pack``, ``-c``), copies hooks (``--template``), places the git dir elsewhere (``--separate-git-dir``) or
+#: reads a second repository's objects in place (``--reference``, ``--recurse-submodules``).
+_NEW_REPO = {
+    "clone": _spec(long="""quiet verbose progress bare mirror no-checkout sparse single-branch no-single-branch no-tags local
+                   no-local no-hardlinks""", valued="depth branch origin filter", short="qvnl", shortv="bo"),
+    "init": _spec(long="quiet bare", valued="initial-branch", short="q", shortv="b"),
+}
+#: Per verb, the long and short flags of ``clone`` and ``init`` that take a value, and those whose value is a path git writes
+#: to or copies from. Read for a command that runs outside the primary, where the flags are otherwise not this rule's business.
+NEW_REPO_VALUED = {
+    "clone": (frozenset("""template origin branch upload-pack reference reference-if-able separate-git-dir depth shallow-since
+              shallow-exclude jobs config server-option filter bundle-uri revision ref-format object-format""".split()), "obucj"),
+    "init": (frozenset("template separate-git-dir object-format ref-format initial-branch".split()), "b"),
+}
+#: The long flags of ``clone`` and ``init`` that take no path: switches, and the ones whose optional ``=`` value is a pathspec or a
+#: permission (``--recurse-submodules=<pathspec>``, ``--shared=<perm>``). A ``no-`` form of one is known too. This is wider than
+#: what the primary allows (``_NEW_REPO``): outside it, a flag that only changes what a clone does with its source still hides
+#: no path, and must not turn the source into an unknown word.
+NEW_REPO_BOOL = {
+    "clone": frozenset("""quiet verbose progress bare mirror checkout sparse single-branch tags local hardlinks shared dissociate
+                       recurse-submodules recursive shallow-submodules remote-submodules also-filter-submodules reject-shallow
+                       ipv4 ipv6""".split()),
+    "init": frozenset("quiet bare shared".split()),
+}
+#: ``--separate-git-dir`` is the one flag whose value must resolve. ``--template`` is read too, as a value that need not.
+NEW_REPO_PATH_FLAGS = frozenset(("separate-git-dir",))
+#: What a refused ``clone`` or ``init`` in the primary is told it may be.
+NEW_REPO_SHAPE = {
+    "clone": "git clone [-q -n -b <branch> --depth <n> --filter=<spec> --single-branch --no-tags --bare --mirror] <source> <path>",
+    "init": "git init [-q -b <branch> --bare] <path>",
+}
+
+
+def _literal_path(path: str) -> bool:
+    return not (any(c in path for c in "$`*?[") or "NXSUBST" in path or path.startswith("~"))
+
+
+def new_repo_verb(verb: "str | None") -> "str | None":
+    """``clone`` or ``init`` (``init-db`` is init), else None."""
+    return "init" if verb == "init-db" else verb if verb in _NEW_REPO else None
+
+
+def unsplit_literal(word: str) -> bool:
+    """A word the shell passes on as exactly the one word written: no expansion, substitution, brace or glob in it. A
+    word that is anything else can turn into a flag, or several words, at run time."""
+    return not (any(c in word for c in "$`*?[{") or "NXSUBST" in word)
+
+
+def new_repo_ok(verb: str, args: list[str]) -> tuple[bool, str, str]:
+    """``clone <source> <literal path>`` or ``init <literal path>`` with flags that write nowhere else: ``(ok, why, path)``."""
+    ok, why, pos = _walk(_NEW_REPO[verb], args)
+    if not ok:
+        return False, why, ""
+    want = 2 if verb == "clone" else 1
+    if len(pos) != want:
+        return False, verb + " without one named destination", ""
+    if not all(unsplit_literal(a) for a in args):
+        return False, "a word the shell fills in", ""
+    if verb == "clone" and "::" in pos[0]:
+        return False, "a remote helper (" + pos[0].split("::", 1)[0] + "::)", ""
+    if not _literal_path(pos[-1]):
+        return False, verb + " destination is not a literal", ""
+    return True, "", pos[-1]
+
+
+def new_repo_paths(verb: str, args: list[str]) -> list[tuple[str, bool]]:
+    """Every word of a ``clone`` or ``init`` that may name a place git writes: ``(word, must resolve)``. The first
+    positional of a clone is its source, which is read and not listed, unless a long flag this table does not know by
+    its full name came first: git accepts an abbreviation (``--separate <dir>``), whose value is then the first
+    positional, so every positional is listed. ``--separate-git-dir`` must resolve; any other flag's
+    value is listed and need not."""
+    valued, shortv = NEW_REPO_VALUED[verb]
+    pos: list[str] = []
+    out: list[tuple[str, bool]] = []
+    unknown = False
+    known = _NEW_REPO[verb].long | valued | NEW_REPO_PATH_FLAGS
+    bools = NEW_REPO_BOOL[verb]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            pos.extend(args[i:])
+            break
+        if not a.startswith("-") or a == "-":
+            pos.append(a)
+            continue
+        if a.startswith("--"):
+            name, eq, val = a[2:].partition("=")
+            base = name[3:] if name.startswith("no-") else name
+            negated = base != name and base in valued | NEW_REPO_PATH_FLAGS  # --no-template: the flag reset, which takes no value
+            unknown = unknown or not (name in known or base in bools or negated)
+            if name in bools or base in bools or negated:
+                pass  # no path: an optional value is a pathspec or a permission
+            elif eq:
+                out.append((val, name in NEW_REPO_PATH_FLAGS))
+            elif name in valued and i < len(args):
+                out.append((args[i], name in NEW_REPO_PATH_FLAGS))
+                i += 1
+            continue
+        cluster = a[1:]
+        for j, ch in enumerate(cluster):
+            if ch in shortv:
+                rest = cluster[j + 1:]
+                if rest:
+                    out.append((rest, False))
+                elif i < len(args):
+                    out.append((args[i], False))
+                    i += 1
+                break
+    out.extend((p, True) for p in pos[1 if verb == "clone" and not unknown else 0:])
+    return out
 
 
 def read_worktree_list(args: list[str]) -> bool:

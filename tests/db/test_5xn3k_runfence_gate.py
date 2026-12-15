@@ -127,7 +127,6 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
 import threading
@@ -145,9 +144,9 @@ from tests._child_process import integration_pg_conf, java_available, java_execu
 from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisite detection (mirrors test_indexer_seam_b_integration.py) ─────
@@ -201,13 +200,6 @@ GRANT USAGE ON SCHEMA public TO svc_runfence_gate;
 """
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _stop_service(proc: subprocess.Popen) -> None:
     stop_group(proc, grace_s=5)
 
@@ -219,7 +211,7 @@ def _stop_service(proc: subprocess.Popen) -> None:
 def pg_instance() -> Generator[dict, None, None]:
     """Hermetic Postgres 16 instance, owned by this module."""
     pgdata = pg_data_tempdir("nexus_runfence_gate_pg_")
-    pg_port = _free_port()
+    pg_port = free_port_below_ephemeral()
     pglog = os.path.join(pgdata, "pg.log")
     pg_user = bootstrap_superuser()
 
@@ -271,7 +263,6 @@ def local_service(pg_instance: dict) -> Generator[tuple[str, str], None, None]:
     Yields ``(base_url, token)``.
     """
     token = "runfence-gate-test-token"
-    svc_port = _free_port()
     pg_user = pg_instance["user"]
 
     # Ephemeral Chroma data dir — see test_indexer_seam_b_integration.py's
@@ -286,7 +277,6 @@ def local_service(pg_instance: dict) -> Generator[tuple[str, str], None, None]:
     )
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(svc_port),
         "NX_SERVICE_TOKEN": token,
         "NX_DB_URL": pg_jdbc,
         "NX_DB_USER": "nexus_svc",
@@ -302,7 +292,7 @@ def local_service(pg_instance: dict) -> Generator[tuple[str, str], None, None]:
     env.pop("VOYAGE_API_KEY", None)
     env.pop("NX_STORAGE_BACKEND", None)
 
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=60.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=_svc_log, timeout=60.0)
         yield f"http://127.0.0.1:{svc_port}", token

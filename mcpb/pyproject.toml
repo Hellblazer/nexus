@@ -1,6 +1,6 @@
 [project]
 name = "conexus-mcpb"
-version = "8.7.1"
+version = "8.8.0"
 description = "Conexus packaged as Claude Desktop .mcpb (Desktop Extension)"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -12,7 +12,7 @@ dependencies = [
     # the extension's plan cache picked a different embedder than the plugin's
     # and downloaded its own bge copy. Pinned by
     # tests/test_plugin_structure.py::test_mcpb_pins_bare_conexus.
-    "conexus>=8.7.1",
+    "conexus>=8.8.0",
 ]
 
 [tool.uv]
@@ -30,6 +30,12 @@ override-dependencies = [
     # requires (see root pyproject.toml for detail).
     "opencv-python; sys_platform == 'never'",
 ]
+
+# nexus-880: same scikit-build bound as the root pyproject.toml (see there). The
+# bundle persists its uv.lock, and a relock against a lock that holds
+# opencv-python as an sdist only builds that sdist, which needs scikit-build <1.
+# Pinned to parity by tests/test_uv_build_constraint.py.
+build-constraint-dependencies = ["scikit-build<1"]
 
 # nexus-92gxf: the bundle is its own workspace root. Without this table uv walks
 # up from the bundle for a pyproject.toml whose [tool.uv.workspace] members match

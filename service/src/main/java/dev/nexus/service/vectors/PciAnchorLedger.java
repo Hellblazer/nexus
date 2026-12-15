@@ -47,7 +47,7 @@ import java.util.function.Predicate;
  * once the transaction has committed, so a rolled-back or timed-out one cannot move a baseline past deletes it never
  * counted. Logs under {@link PciReconciler}'s logger name, so one filter sees the whole story.
  */
-final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
+final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPhase.RedMarker {
 
     private static final Logger log = LoggerFactory.getLogger(PciReconciler.class);
 
@@ -191,25 +191,45 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
      * @return whether the field was written
      */
     boolean markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, java.util.List<String> queries) {
-        return markRedUnfixed(pass, leaf, index, at, queries, null);
+        return markRedUnfixed(pass, leaf, index, at, queries, null, null);
+    }
+
+    /** The {@link PciReindexPhase.RedMarker} of the REINDEX phase: no remedy ran, so no reason, with the recall below when given. */
+    @Override
+    public boolean mark(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, java.util.List<String> queries) {
+        return markRedUnfixed(pass, leaf, index, at, queries, null, null);
+    }
+
+    @Override
+    public boolean mark(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, java.util.List<String> queries,
+                        Double recall) {
+        return markRedUnfixed(pass, leaf, index, at, queries, null, recall);
     }
 
     /** As above for the index itself (of either family), with the {@code reason} no remedy cured it (nexus-enew7), or null. */
     @Override
     public boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, java.util.List<String> queries,
                            String reason) {
-        return markRedUnfixed(pass, leaf, index, at, queries, reason);
+        return markRedUnfixed(pass, leaf, index, at, queries, reason, null);
+    }
+
+    @Override
+    public boolean unfixed(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at, java.util.List<String> queries,
+                           String reason, Double recall) {
+        return markRedUnfixed(pass, leaf, index, at, queries, reason, recall);
     }
 
     private boolean markRedUnfixed(PciBuilderSession.Pass pass, Leaf leaf, Index index, Instant at,
-                                   java.util.List<String> queries, String reason) {
+                                   java.util.List<String> queries, String reason, Double recall) {
         String indexName = index.name();
         String id = PciReconciler.leafId(leaf);
         IndexReading r = readings.get(new Key(id, indexName));
         if (r == null || r.anchor().relfilenode() == null) {
             return false;   // its fresh anchor is not written (owed): the retry writes it, and the next red marks it
         }
-        var red = new PciCatalog.RedUnfixed(at, r.anchor().relfilenode(), r.anchor().rows(), queries, reason);
+        // The remedy that ran: none when no reason (the REINDEX alone), else the one in force, which is the one the reason came from.
+        String remedy = reason == null ? PciCatalog.RedUnfixed.REMEDY_NONE : remedyWord(PciRedRemedyPolicy.current().remedy());
+        var red = new PciCatalog.RedUnfixed(at, r.anchor().relfilenode(), r.anchor().rows(), queries, reason, recall, remedy);
         var written = pass.write(leaf, index, r.anchor().withRedUnfixed(red), r.anchor().relfilenode());
         if (written.outcome() != DdlOutcome.DONE) {
             log.info("event=pci_red_unfixed_not_written index={} leaf={} outcome={}", indexName, id, written.outcome());
@@ -220,6 +240,14 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks {
             + "no red-canary REINDEX while the index, the red queries and the collection's size are unchanged\"{}",
             indexName, id, red.relfilenode(), reason == null ? "" : " reason=\"" + reason + "\"");
         return true;
+    }
+
+    private static String remedyWord(PciRedRemedyPolicy.Remedy remedy) {
+        return switch (remedy) {
+            case NONE -> PciCatalog.RedUnfixed.REMEDY_NONE;
+            case REBUILD -> PciCatalog.RedUnfixed.REMEDY_REBUILD;
+            case EXACT_ROUTE -> PciCatalog.RedUnfixed.REMEDY_EXACT_ROUTE;
+        };
     }
 
     /** The anchor the engine holds for the index: the one its last write or look read, or null. */

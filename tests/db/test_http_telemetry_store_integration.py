@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
 import time
@@ -53,8 +52,8 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     create_tenant_token,
     pg_bin_dir,
-    spawn_service,
 )
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 from tests.db._service_registry_ops import register_collections, rename_in_registry
 from tests._pg_ctl import pg_ctl_start
 
@@ -118,18 +117,12 @@ def _psql_query(pgport: int, dbname: str, pg_user: str, sql: str) -> list[list[s
     return [line.split("\t") for line in proc.stdout.strip().splitlines() if line]
 
 
-def _find_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
 @pytest.fixture(scope="module")
 def pg_service():
     """Spin up an ephemeral Postgres 16 instance, bootstrap telemetry schema, yield port."""
-    pgport  = _find_free_port()
+    pgport  = free_port_below_ephemeral()
     tmpdir  = pg_data_tempdir("nx_tel_inttest_")
     pgdata  = tmpdir  # the dir itself: the sweep finds postmaster.pid at its top level (nexus-942h9)
     pg_user = bootstrap_superuser()
@@ -185,7 +178,6 @@ def pg_service():
 def java_service(pg_service):
     """Start the nexus-service JAR against the ephemeral PG, yield (base_url, token)."""
     pgport, tmpdir, dbname, pg_user = pg_service
-    svc_port  = _find_free_port()
     svc_token = "inttest-telemetry-token-xyz"
 
     jdbc_url = f"jdbc:postgresql://127.0.0.1:{pgport}/{dbname}"
@@ -193,7 +185,6 @@ def java_service(pg_service):
 
     env = dict(os.environ)
     env.update({
-        "NX_SERVICE_PORT":  str(svc_port),
         "NX_SERVICE_TOKEN": svc_token,
         # net63 two-role: app pool = nexus_svc (NOSUPERUSER NOBYPASSRLS) so FORCE RLS
         # applies; migration pool = OS superuser (trust auth) for the Liquibase DDL run.
@@ -214,7 +205,7 @@ def java_service(pg_service):
     # the only one of the 22 with ANY drain at all — but its communicate()
     # runs only AFTER the process has already exited, so a service that wedged
     # on a full 64KB pipe (nexus-j0nec) was never drained and never diagnosed.
-    svc_proc, _svc_log = spawn_service([java_bin, "-jar", str(_JAR)], env)
+    svc_proc, _svc_log, svc_port = spawn_service_on_own_port([java_bin, "-jar", str(_JAR)], env, timeout=60.0)
 
     # Wait for service to be up
     base_url = f"http://127.0.0.1:{svc_port}"

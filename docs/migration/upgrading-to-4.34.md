@@ -12,6 +12,13 @@
 > `service_url` config key cleared and `NX_LOCAL=1` exported, never a managed endpoint), then upgrade back to the current version. See the
 > [Installs that predate Postgres](../runbooks/installs-that-predate-postgres.md)
 > for the full procedure.
+>
+> **Retired as a whole (2026-12-10).** The commands and variables in the body
+> below (`nx daemon t2` and `nx daemon t3` with `install`, `ensure-running`,
+> `stop`, `start` and `uninstall`, `NX_T2_ADDR`, `NX_T3_ADDR`, the `t2_addr`
+> discovery files) no longer exist: `nx daemon` has `service`, `aspect-worker`
+> and `restart-stale` only. The rollback section is not a rollback path on the
+> current schema; see "Engine-deploy revert" in [Contributing](../contributing.md).
 
 **TL;DR — one new command after upgrading:**
 

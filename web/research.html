@@ -3,203 +3,254 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Research with Nexus: what you say to Claude at each step of a piece of research, from adding a paper to the store to the checked report, and what you see back.">
+<meta name="description" content="Follow an idea from a research paper through a code review, an experiment and a short decision report. Check the saved trials or investigate your own project.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="assets/dome.svg">
 <title>Research with Nexus</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
 <style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
-@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
-h2{font-size:27px}
-h3{font-size:18px;margin-top:26px}
-p{margin:12px 0;max-width:68ch}
-.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-.hidden{display:none!important}
-
-/* rail */
-.rail{position:sticky;top:24px}
-.rail .eyebrow{margin-bottom:8px}
-.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
-.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
-.rail a:hover{background:var(--paper)}
-.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
-
-/* lessons */
-.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
-.lesson:first-of-type{border-top:0;padding-top:8px}
-.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
-.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
-.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative;margin:12px 0}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
-pre.out b{color:var(--ink);font-weight:500}
-.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
-.callout p{margin:4px 0}
-.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
-
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-
-
-/* figures */
-figure.fig{margin:18px 0;max-width:68ch}
-figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
-figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
-figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
-figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
-figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
-figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
-figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
-figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
-figure.fig .you-edge{stroke:var(--brass)}
-figure.fig .dash{stroke-dasharray:4 3}
-
-/* investigate further */
-.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
-.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
-.further li{margin:4px 0}
-
-/* tier diagram */
-.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
-@media (max-width:560px){.tiers{grid-template-columns:1fr}}
-.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
-.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
-.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
-.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
-.tier code{font-size:.85em}
-.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
-
-/* entry table */
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto}
-.gloss-wrap{margin:22px 0 8px;max-width:68ch}
-details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
-details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
-details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details.gloss[open] summary::after{content:"–"}
-details.gloss table{margin:0;font-size:14px}
-details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
-details.gloss tr:last-child td{border-bottom:0}
-ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
-ol.plain li,ul.plain li{margin:3px 0}
-.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
-.finish h2{font-size:24px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-@media (prefers-reduced-motion:reduce){.copy{transition:none}}
-</style>
-<style>
+main{max-width:72ch}
+.lhead{flex-wrap:nowrap}
+.lesson{margin-top:20px;padding-top:28px}
+details.gloss>.pad{padding:0 14px 10px}
+details.gloss summary{gap:12px}
 details.gloss td:first-child{width:11em;white-space:normal}
-details.gloss.out{max-width:68ch;margin:10px 0}
-details.gloss.out pre.out{margin:0;border:0;border-top:1px solid var(--line);border-radius:0 0 var(--radius) var(--radius)}
-.further .ttl{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-details.gloss>.pad{padding:0 14px 12px}
+details.gloss.out pre.out{margin:0;border:0;border-top:1px solid var(--line);border-radius:0 0 var(--radius) var(--radius);padding:14px}
+.report{padding:clamp(14px,3vw,26px);background:var(--paper);border:1px solid var(--line);border-top:3px solid var(--blue);border-radius:var(--radius);margin:18px 0}
+.report h3{font-size:23px;margin:0 0 14px}
+.report p:last-child{margin-bottom:0}
+table caption{text-align:left;color:var(--ink-2);font-size:14px;padding-bottom:6px}
+.tbl th[scope=row]{letter-spacing:normal;text-transform:none;font-size:15px;color:var(--ink);font-weight:500}
+.results td{font-variant-numeric:tabular-nums}
+@media(max-width:540px){th,td{padding:8px 5px}.tbl table,.tbl th[scope=row]{font-size:14px}.lhead{gap:10px}}
 figure.fig .doc{fill:var(--paper);stroke:currentColor;stroke-width:1}
 figure.fig .paper{fill:var(--blue-soft);stroke:var(--blue);stroke-width:1.2}
 figure.fig .op{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11.5px;fill:var(--blue)}
 figure.fig .op.you{fill:var(--brass)}
 figure.fig .you-edge{stroke:var(--brass)}
 </style>
+
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="index.html"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="index.html#install">Install</a>
+    <a href="index.html#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
 <div class="wrap">
 
 <nav class="rail" aria-label="Lessons">
-  <div class="eyebrow">Research with Nexus</div>
+  <button class="contents" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
   <ol id="toc">
-    <li><a href="#l1">Add a paper to the store</a></li>
-    <li><a href="#l2">Read a paper with two agents</a></li>
-    <li><a href="#l3">Link a paper to your code</a></li>
-    <li><a href="#l4">Ask a question across papers</a></li>
-    <li><a href="#l5">Map a paper and write proposals</a></li>
-    <li><a href="#l6">Check the proposals with the critic</a></li>
-    <li><a href="#l7">Measure a proposal</a></li>
+    <li><a href="#l1">Choose a paper and a question</a></li>
+    <li><a href="#l2">Read for the conditions of the result</a></li>
+    <li><a href="#l3">Compare the idea with the code</a></li>
+    <li><a href="#l4">Follow a question into the literature</a></li>
+    <li><a href="#l5">Decide how much to investigate</a></li>
+    <li><a href="#l6">Check the assumptions</a></li>
+    <li><a href="#l7">Inspect the answers</a></li>
     <li><a href="#l8">Write the report</a></li>
-    <li><a href="#appendix">Appendix: how the store is built</a></li>
+    <li><a href="#appendix">Reference and further reading</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="tutorial.html">← Tutorial</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research-in-nexus.html">Research in Nexus →</a><br><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><br><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><br><a href="tuple-space.html">The tuple space →</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
 </nav>
 
 <main>
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · research</span><a href="rdr.html">← Working with RDRs</a></div>
-<h1>Research with Nexus</h1>
-<p class="lede">Nexus keeps your papers, your code, and the design records in one store, linked together. This page shows what you say at each step of a piece of research and what Claude shows back.</p>
-<p class="note">Your own words work in place of the <span class="ph">&lt;ORANGE CAPITALS&gt;</span> placeholders. Read <a href="getting-started.html">Getting started</a> first. Output blocks are real tool output, trimmed, and <a href="research-in-nexus.html">Research in Nexus</a> covers the thinking behind the method.</p>
-<div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><table>
-<tr><th>Term</th><th>Meaning</th></tr>
-<tr><td>link</td><td>A typed connection between two catalog documents: cites, implements, supersedes, relates, comments, quotes.</td></tr>
-<tr><td>critic agent</td><td>The agent that checks a plan or a result against the code, the schema, and the design records.</td></tr>
-<tr><td>mapping</td><td>A document that says, claim by claim, where a paper touches your system.</td></tr>
-<tr><td>proposal</td><td>One change your system could make, with its cost and its falsifier.</td></tr>
-<tr><td>falsifier</td><td>The result that would show a proposal is wrong. Without one, a proposal is an opinion.</td></tr>
-<tr><td>pre-registration</td><td>One paragraph written before an experiment runs: arms, the one variable, confounds, metrics, statistic, budget, falsifier.</td></tr>
-</table></details></div>
+<h1 id="main" tabindex="-1">Research with Nexus</h1>
+<p class="lede">When you come across a paper that suggests a better way of doing something in your project, it helps to have the code handy. It helps even more to have the discussion that led to the present design. The reasons for that choice may still apply, or the authors may have found a way around a difficulty that stopped you the first time.</p>
+<p>We’ll work through a question that came up in the development of Nexus. When you ask a question about a collection of papers, Nexus finds passages for a language model to read. It also keeps short accounts of what each paper is about. <strong>Could we give the model those shorter accounts and still get answers we’d be willing to use?</strong></p>
+<p>We’ll follow that question from the paper that prompted it to a <a href="#report">short report</a> for the people who look after the index. We’ve included the checks we’d make today, including a few we wish we’d made the first time around. You can work through the <a href="#l7">saved answers</a> without running a new experiment.</p>
+<p class="ttl">Following along</p>
+<p>To try the prompts with Claude Code, start in a repository you’ve <a href="getting-started.html#l1">indexed</a> and choose a paper that might influence a decision you’re making. For this example you can use a checkout of <a href="https://github.com/Hellblazer/nexus">Nexus</a> and <a href="https://arxiv.org/pdf/2608.20845">the paper we read</a>. Replace the <span class="ph">&lt;PLACEHOLDERS&gt;</span> with your own details as you go. The prompts assume you’re continuing the same conversation.</p>
+<p class="note">If you’re new to the plugin, <a href="getting-started.html">Getting started</a> covers the first search. The companion essay, <a href="research-in-nexus.html">How New Research Shapes Nexus</a>, describes how we came to keep a record of these investigations.</p>
 
+<section class="lesson" id="l1">
+<div class="lhead"><span class="lnum">1</span><h2>Choose a paper and a question</h2></div>
+<p>We started with <a href="https://arxiv.org/abs/2608.20845"><em>RAG Deserves an Index</em></a>, by Kyle Wild, Yusuke Takahashi and Asako Uraki. They propose doing some of the work of answering questions when a document first enters the index. If people keep asking about the same document, the cost of that initial reading might be repaid many times over.</p>
+<p>Before asking Claude to read the paper, write down which part of your design you’re willing to reconsider. We wanted to know how much of the original text we could leave out of the material we gave the model. We thought we could hold the search itself constant while we tried different ways of presenting the results to the model.</p>
+<p>Choose a collection by subject. A paper on retrieval might be useful on several projects, so a subject such as <code>information-retrieval</code> will make sense long after this investigation is over.</p>
+<div class="cmd"><pre>Index <span class="ph">&lt;PDF PATH&gt;</span> in the <span class="ph">&lt;SUBJECT&gt;</span> collection in Nexus with bibliographic enrichment. Show me the catalog entry and check that the full text is readable. Save this question in project memory with a reference to the paper: <span class="ph">&lt;WHAT WE ARE CONSIDERING CHANGING&gt;</span>.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Open the catalog entry and compare the title and authors with the PDF. Then ask for a passage from the section that interests you. It’s possible to have a perfectly good bibliographic entry for a paper whose tables or equations didn’t come through.</p>
+<details class="gloss"><summary>If the paper is already in Nexus</summary><div class="pad"><p>Ask Claude to find it in the catalog by title and show you the entry. Use that entry when you save the question. If you’ve indexed several versions, check which one your notes refer to.</p></div></details>
+<details class="gloss"><summary>Indexing a PDF and checking the result</summary><div class="pad"><p>Claude can run <code>nx index pdf</code> with <code>--enrich</code> to look up bibliographic information in Semantic Scholar. The DOI and OpenAlex ID in our example came from a separate <code>nx enrich bib</code> run. Check the log for skipped steps if information is missing.</p>
+<details class="gloss out"><summary>Example catalog entry</summary><pre class="out">catalog show  <b>1.12.119</b>
+  title:      RAG Deserves an Index: Why Ingest-Time Compilation Beats Query-Time Interpretation
+  author:     Kyle Wild, Yusuke Takahashi, Asako Uraki
+  collection: knowledge__dt-papers__voyage-context-3__v1
+  bib_doi:    10.48550/arxiv.2608.20845    bib_openalex_id: W7204148305
+  bib_venue:  arXiv (Cornell University)   index_state: complete
+  …</pre></details>
+<p>The first PDF may require a model download. If MinerU has trouble with a paper, it retries without formulas and can fall back to the PDF’s text layer. On macOS, <code>nx dt capture</code> can store a PDF in DEVONthink and index it in one operation. See <code>nx index pdf --help</code> for folder and extractor options.</p></div></details>
+</section>
+
+<section class="lesson" id="l2">
+<div class="lhead"><span class="lnum">2</span><h2>Read for the conditions of the result</h2></div>
+<p>Read the part of the paper that made you interested in the first place. Then ask Claude to help you find the qualifications, including any that appear a few pages away. We usually have another agent check the references and look for work by other groups while the first reads the paper.</p>
+<div class="cmd"><pre>Have one agent read the full paper and describe the comparison that matters for our question. Include what the authors gave the model, what they compared it with and where they describe the limitations. Have a second agent check the cited work and look for independent evaluations. Keep their notes separate in project memory. Give me the source for each finding and say what you couldn't verify.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>In our example the authors report a gain in accuracy while giving the model considerably less text to read. They worked with broadcast interview transcripts. They extracted individual claims and checked that each supporting quotation could be found in the source.</p>
+<p>On <a href="https://arxiv.org/pdf/2608.20845#page=4">page 4</a> the authors point out that when an agent could use tools to retrieve material, the advantage didn’t necessarily carry over. We use agents with tools. A comparison in which we hand the model the text ourselves can tell us whether the text contains enough information to answer a question. How well an agent can find that information is a separate question.</p>
+<p class="why">Before you go on, try describing the result to a colleague in one sentence that includes the conditions under which it held. If the two readings disagree, go back to the passage they disagree about. It’s fine to leave a question open in the notes.</p>
+</section>
+
+<section class="lesson" id="l3">
+<div class="lhead"><span class="lnum">3</span><h2>Compare the idea with the code</h2></div>
+<p>Most projects have an uneven record of how they got to the present implementation. Give Claude a starting point, perhaps a module you know well, an issue or a design record. Ask it to trace one idea from the paper through that material.</p>
+<div class="cmd"><pre>Compare the paper's proposal with <span class="ph">&lt;MODULE OR DESIGN RECORD&gt;</span>. Find the code that writes the data and the code that reads it. Show me what we already do, what differs and which parts you couldn't establish. Cite the files and the passages from the paper. Save the comparison in Nexus and link it to the paper.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>For Nexus we started with <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-089-structured-aspect-extraction-at-ingest.md">the design for extracting aspects</a>. An <em>aspect</em> is a field describing one part of a paper, such as its method or the datasets used in an experiment. Here’s the comparison we needed.</p>
+<div class="tbl"><table>
+<caption>What would be available to answer a question?</caption>
+<thead><tr><th scope="col">Source</th><th scope="col">What the reader gets</th></tr></thead>
+<tbody>
+<tr><th scope="row">Our usual search</th><td>Passages from the original documents, selected for this question.</td></tr>
+<tr><th scope="row">Our stored aspects</th><td>A few fields for each document, written before we knew what anyone would ask.</td></tr>
+<tr><th scope="row">The paper’s proposal</th><td>Individual claims with the exact wording that supports each claim.</td></tr>
+</tbody></table></div>
+<p>It’s easy to miss the distinction between the last two rows. A paraphrase of the main result might be a very good answer to one question and leave out the one detail you need for another. We decided we could learn something by comparing the first two rows. The third would require more work.</p>
+<details class="gloss"><summary>Which catalog links belong here?</summary><div class="pad"><p>We call the written comparison a <em>mapping</em>. A mapping can cite the paper and relate it to the relevant design record. Use <code>implements</code> for code you’ve checked against the design it implements. The existence of related code is a good reason to use <code>relates</code> while you investigate.</p>
+<div class="cmd"><pre>Show me the links to and from the paper. Link our comparison to the paper with cites and to <span class="ph">&lt;DESIGN RECORD&gt;</span> with relates. Show me the links afterwards so I can check the direction.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>The catalog records who added a link. Follow the links back from the design record as well, especially if you expect someone else to find this work later. See the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/catalog.md#link-types">catalog link types</a>.</p></div></details>
+</section>
+
+<section class="lesson" id="l4">
+<div class="lhead"><span class="lnum">4</span><h2>Follow a question into the literature</h2></div>
+<p>If the <a href="#l3">comparison with the code</a> has settled your question, go ahead and <a href="#l8">write up the decision</a>. It’s worth reading further when you can say what you hope to find out. We wanted to know why Nexus kept these particular fields in the first place.</p>
+<p>Our earlier design pointed back to <a href="https://arxiv.org/abs/2603.13774"><em>AgenticScholar</em></a>. The authors were interested in organizing and analyzing a collection of papers. Once you’ve added a second paper, you can ask the same question of both.</p>
+<div class="cmd"><pre>Use Nexus to compare <span class="ph">&lt;FIRST PAPER&gt;</span> and <span class="ph">&lt;SECOND PAPER&gt;</span>. What does each extract from a document, and what does the system subsequently use it for? Show a supporting passage for each answer. Tell me which paper and section each passage comes from.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>We’d extracted the names of datasets so that we could find papers that used a given dataset. Answering a question about the particulars of an experiment makes a different demand on the same fields. That distinction gave us a way to choose questions for a test.</p>
+<p>You may find the <a href="#l2">earlier reading notes</a> more useful than an additional search. If you do get an answer that says the evidence is missing, check which papers were actually searched before you conclude that nobody has looked into the matter.</p>
+<details class="gloss"><summary>Checking a search across several papers</summary><div class="pad"><p>Claude can use <code>nx_answer</code> to break a comparison into searches and assemble an answer with references. Ask to see the retrieval plan, including the collection in the first search. You can also look up previously saved plans with <code>answer_plan_search</code>.</p>
+<div class="cmd"><pre>Which documents did the plan consult? Check whether both papers were included and show me any passages that qualify the answer. List any saved plans for this project that asked a similar question.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>For a larger collection you might want a table of methods, datasets and reported results. Ask Claude to identify missing fields explicitly and follow up on the papers that matter most. The <a href="#appendix">reference</a> explains how to check a source.</p></div></details>
+</section>
+
+<section class="lesson" id="l5">
+<div class="lhead"><span class="lnum">5</span><h2>Decide how much to investigate</h2></div>
+<p>At this point you may have enough to recommend a change. You may also have a good reason to leave the code alone. Write down what you’re still uncertain about before asking Claude for a list of things you could build.</p>
+<p>For our purposes the most economical next step was to try answering questions with the aspects we already had. If they consistently lost details that our readers needed, we’d have a reason to keep supplying passages. We could make that decision without building a new index of claims.</p>
+<div class="cmd"><pre>Given our comparison, suggest the least expensive way to settle <span class="ph">&lt;OPEN QUESTION&gt;</span>. Include the option of keeping the current design. For each proposal, identify the assumption it depends on, what it would cost to test and a result that would make us drop it. Save the proposals with a link to the comparison.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>We sometimes call that last result a <em>falsifier</em>. It’s particularly useful when several people favor different proposals. They can often agree on a test before they agree on a design.</p>
+</section>
+
+<section class="lesson" id="l6">
+<div class="lhead"><span class="lnum">6</span><h2>Check the assumptions</h2></div>
+<p>One of our proposals depended on how often people returned to the same document. The research agent suggested getting the read counts from our telemetry. If that information was already there we could estimate how many readings it would take to pay for the extra work at indexing time.</p>
+<p>We asked a <a href="https://github.com/Hellblazer/nexus/blob/main/conexus/agents/substantive-critic.md">second agent</a> to review the proposal. Give the reviewer the actual files that could settle the matter. An agent with the same notes as the first one may simply repeat the same assumption.</p>
+<div class="cmd"><pre>Have the critic check each proposal against <span class="ph">&lt;FILES OR SCHEMA&gt;</span> and the earlier design records. For every objection, point me to the evidence. Which proposals can go ahead as written, which would need changes, and which can we set aside? Let me review the findings before recording a decision.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>The table had no column identifying the document. We could start collecting that information, but we couldn’t recover last month’s read counts by querying the existing table.</p>
+<p>That was as far as we needed to go with the read counts. For the comparison of answers, we still had an assumption to check. Had we actually extracted the aspects we intended to use?</p>
+<h3>Check the collection before you run a comparison</h3>
+<p>Our list of papers with missing aspects was empty. When we counted the records directly, only four papers out of fifty-eight had them. We’d supplied an unrecognized collection name and the command had quietly checked an empty collection. We <a href="https://github.com/Hellblazer/nexus/commit/db86de5d5070b62ff9991f5ca07515c504eb6df2">fixed that bug</a> and went back to extract the missing fields.</p>
+<p>If you’re relying on an empty list, pick one document you know ought to have been checked. Try to find it in the underlying records. For our investigation we’d ask Claude to do the following.</p>
+<div class="cmd"><pre>In the Nexus catalog, look up <span class="ph">&lt;COLLECTION&gt;</span> and confirm its identity and document count. Check the stored aspects for <span class="ph">&lt;PAPER TITLE&gt;</span>. Show me one field with its value, any fields that are empty, and how you checked. If you can't inspect them, say what you couldn't check.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Compare the value with the relevant paragraph in the paper. Even a populated field can leave out a qualification you care about.</p>
+</section>
+
+<section class="lesson" id="l7">
+<div class="lhead"><span class="lnum">7</span><h2>Inspect the answers</h2></div>
+<p>It’s worth trying a question or two by hand before setting up a larger comparison. Choose one question you expect the material to answer and one about a detail you suspect will be hard to recover. Write out an answer you’d accept for each and mark the passage that supports it.</p>
+<p>For example, two of our questions were about a paper called <em>Reservoir Transformers</em>. The first asked what happens when you leave some of the layers of a transformer untrained. The second asked how many layers the encoder had in one translation experiment and how many were frozen.</p>
+<p>The model could explain the general result with either source of information. For the second question, the reader given the aspects reported that it couldn’t find the numbers. The reader given passages found them in the caption of Figure 13. The encoder had eight layers, two frozen in the versions that used frozen layers.</p>
+<p>Here are the two replies we got when we supplied the original passages, allowing the model more text on the second attempt. The question covers several versions of the model, including a version with no frozen layers. Would you give the two replies the same score?</p>
+<div class="callout">
+<p><strong>First reply</strong></p>
+<p>The encoder has 8 layers with 2 frozen. This is stated directly in Figure 13 caption: &quot;IWSLT comparison of the regular, reservoir and backskipped transformer architectures (encoder has 8 layers with 2 frozen, if any).&quot;</p>
+<p><strong>Second reply</strong></p>
+<p>The encoder has 8 layers with 2 frozen. This configuration is explicitly stated in Figure 13&#x27;s caption describing the IWSLT comparison of regular, reservoir, and backskipped transformer architectures.</p>
+</div>
+<details class="gloss"><summary>See how the grader scored them</summary><div class="pad">
+<p>The grader accepted the first and rejected the second. The quotation in the first answer preserved the qualification “if any.” The second answer had the numbers right but gave no indication that some models had no frozen layers.</p>
+<p>You might reasonably disagree with the grader. If your decision depends on a difference of one or two answers, it’s worth settling how you’ll handle cases like this before trusting the totals.</p>
+</div></details>
+<h3>Check the recorded trials</h3>
+<p>Open the <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/out/isc_payload_ab_2026-09-07/questions.json">questions</a> and <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/out/isc_payload_ab_2026-09-07/results.jsonl">individual trials</a> and search for <code>1.12.110-1</code>. You’ll find four trials for that question. We used two sources of text and tried each at two different limits on how much text the reader could receive. The limits were estimates in tokens, the units in which a model processes text.</p>
+<p>If you have a checkout of Nexus, start Claude Code in that repository to work directly from those files. This prompt only analyzes saved results.</p>
+<div class="cmd"><pre>In scripts/experiments/out/isc_payload_ab_2026-09-07, match questions.json to results.jsonl by qid. Show the four answers for 1.12.110-1 with the supporting quote and grading reasons. Then count the answers the grader accepted for each source of text and each token budget. For each budget, count questions only passages got right and questions only aspects got right. Use the saved files without rerunning the experiment.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="tbl results"><table>
+<caption>Answers the grader accepted for the same 40 questions</caption>
+<thead><tr><th scope="col">Text allowance</th><th scope="col">Passages</th><th scope="col">Aspects</th></tr></thead>
+<tbody><tr><th scope="row">2,000 tokens</th><td>30 of 40</td><td>11 of 40</td></tr>
+<tr><th scope="row">8,000 tokens</th><td>34 of 40</td><td>13 of 40</td></tr></tbody></table></div>
+<p>It’s tempting to subtract 11 from 30 and conclude that switching to aspects would have cost us 19 answers. Take a look at the individual questions, though. At 2,000 tokens there were 21 questions the reader got right only when it had the passages. On two other questions it got the answer right only with the aspects. At 8,000 tokens the corresponding counts were 22 and one. The <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/out/isc_payload_ab_2026-09-07/summary.md">saved summary</a> includes the cases where both succeeded and where both failed.</p>
+<p>There were 80 attempts with aspects across the two allowances. The grader rejected 56. The first account of the experiment suggested that the reader usually gave a wrong answer. When a <a href="research-in-nexus.html#recompute-from-the-data">reviewer read the replies</a>, 45 of those 56 turned out to be instances where the model said it couldn’t answer. We’d asked it to say so when the evidence was missing.</p>
+<p>This is worth checking for yourself. In the trial records the <code>correct</code> field tells you how the grader scored the response. Read the <code>answer</code> field to see what the reader actually said. You may find a reply that supplies part of the answer and explicitly declines to guess the rest. Decide how you’d describe it in your report.</p>
+<details class="gloss"><summary>Did the kind of question matter?</summary><div class="pad">
+<p>Our question generator labeled 14 questions as requests for a detail and the other 26 as questions about the method or result. At the smaller allowance the grader accepted 11 of the 14 detail answers with passages and just one with aspects. At the larger allowance it accepted 11 and two respectively.</p>
+<p>The generator assigned those labels itself. Read through the questions before relying on the distinction. If the distinction matters for your own decision, have a person check the labels before you run the comparison.</p>
+<div class="cmd"><pre>Join the saved questions to the trials by qid. Group them by kind, arm and budget. Count accepted answers and show the total in each group. Show me a question from each group where the classification is debatable.</pre><button class="copy" type="button" hidden>Copy</button></div>
+</div></details>
+<h3>If you need to run your own comparison</h3>
+<p>We had enough evidence to keep using passages. If you’re investigating your own project, the two questions you tried by hand may already have exposed a missing field or a mistaken assumption. If you’d act differently depending on how <em>often</em> that happens, it may be worth measuring.</p>
+<details class="gloss"><summary>Design a test and agree on the cost</summary><div class="pad">
+<p>Write down your expectations before seeing the scores. This is the part of pre-registration we’ve found most useful. We skipped it in the original run and missed a complication. To get the aspects we grouped matching passages by document, and some documents lacked aspects. We’d changed which material reached the reader as well as how it was represented.</p>
+<p>For a follow-up, you might hold the documents fixed and vary just the evidence taken from them. Decide what to do if evidence for one version is missing, and include the cost of extracting it in your estimate.</p>
+<div class="cmd"><pre>Draft a one-paragraph plan for <span class="ph">&lt;DECISION&gt;</span>. Name the two versions, the one thing we'll vary, what stays fixed and what else might explain a difference. Specify the questions, how we'll score them and which result would change our decision. Estimate the cost, including grading. Wait for me to review it before running anything.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Read the plan with someone who disagrees with your preferred outcome. If they can explain how a result could favor your idea even when it doesn’t work, you’ve found something to check before you spend money.</p>
+</div></details>
+<details class="gloss"><summary>Keep enough evidence for a second reading</summary><div class="pad">
+<p>The <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/isc_payload_ab.py">original program</a> retained document identifiers. That left us unable to reconstruct exactly what the reader saw after the contents of the store changed. For your own run, keep a copy of the input to each trial, subject to the restrictions on the documents you’re using.</p>
+<div class="cmd"><pre>Prepare a test harness for the agreed comparison. Save each question, reference answer, source passage, exact reader input, response, whether it answered, grading reason and cost. Record the actual model versions, prompts and random seed. Include the cost of grading as well as answering. Show me one sample record and the proposed budget before running the full set.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Check a sample of the questions against the original text. Score some answers yourself and compare your judgments with the grader’s. Agree on how to handle qualifications like the one in Figure 13.</p>
+<div class="cmd"><pre>Have a second agent reconstruct the results from the saved trials. Pair responses by question within each condition. Separate a wrong answer from a missing answer or a failed call. Flag differences in what the two versions received. Show examples I can check myself.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>If you need to estimate how well the result will generalize, plan the analysis before the run. Several questions about the same paper share a source, and asking them again at a second allowance gives you another observation of the same question. Keep those relationships intact when estimating uncertainty.</p>
+</div></details>
+</section>
+
+<section class="lesson" id="l8">
+<div class="lhead"><span class="lnum">8</span><h2>Write the report</h2></div>
+<p>Imagine someone returning to the problem in six months with a new paper in hand. What would they have to know to decide whether it’s worth reopening the discussion? Start with your decision, and give them the evidence that would let them disagree with it.</p>
+<article class="report" id="report" aria-labelledby="report-title">
+<div class="see">Example report · September 7, 2026</div>
+<h3 id="report-title">What should we give the reader?</h3>
+<p><strong>Recommendation.</strong> Keep supplying passages from the original documents when Nexus answers questions. Continue using the aspects to help identify papers of interest.</p>
+<p><strong>Reason for looking.</strong> Wild, Takahashi and Uraki describe answering questions from individual claims backed by exact quotations. We wanted to know how far we could get with the shorter descriptions already in our index.</p>
+<p><strong>Evidence.</strong> We tested 40 questions about 20 papers. When we allowed the reader about 2,000 tokens, the grader accepted 30 answers with passages and 11 with aspects. At 8,000 tokens it accepted 34 and 13 respectively. The aspects could convey the main finding of a paper while leaving the reader unable to recover a detail from a figure caption.</p>
+<p><strong>Limits.</strong> We used the passages returned by search to choose which papers would supply the aspects. In six trials the reader received no documents at all. We tested one model on one collection and used the same model to grade its answers. We haven’t tested individual claims paired with quotations, or how an agent using tools would retrieve them.</p>
+<p><strong>Cost.</strong> We tried our existing aspect extractor on three papers with Haiku. The calls cost 13, 16 and 31 cents. We still don’t know what it would cost to build and maintain an index of individual claims. Our telemetry also lacks the document identifiers we’d need to count repeat readings.</p>
+<p><strong>Next investigation.</strong> Start with the questions about details that the aspects missed. Keep the source documents fixed and check whether a claim with its supporting quotation preserves the missing information. We’ll use that result to decide whether a larger trial is worth the cost.</p>
+
+<p class="note">This is an abbreviated reconstruction from the <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/out/isc_payload_ab_2026-09-07/summary.md">September results</a> and the <a href="research-in-nexus.html#how-the-suite-leverages-it">account of the experiment</a>.</p>
+</article>
+<details class="gloss"><summary>What did the comparison itself cost?</summary><div class="pad">
+<p>For the <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/out/isc_payload_ab_2026-09-07/compile_cost.json">three extraction measurements</a> we gave Haiku 4.5 the <a href="https://github.com/Hellblazer/nexus/blob/3bce826235181c62d20cf868220d9437c08e0858/src/nexus/aspect_extractor.py#L183-L212">prompt Nexus used to extract aspects from scholarly papers</a>. Much of the input was already in the model’s prompt cache. If you’re budgeting for a new collection, try a few papers of your own first.</p>
+<p>To check what it cost to answer the questions, add up <code>reader_cost_usd</code> in the trial records. It comes to $3.74 for 160 calls. The program also asked a model to grade the replies and discarded the cost of those calls. We can give you the reader’s bill. We can’t reconstruct the full cost of the experiment from these files.</p>
+</div></details>
+<p>Ask Claude to draft your report from the records you’ve kept, then read it against your own notes. In particular, check that the conclusion applies to the version you tried. An earlier proposal may have described something quite different.</p>
+<div class="cmd"><pre>Draft a report for <span class="ph">&lt;WHO WILL DECIDE&gt;</span>. State our recommendation, what we checked, what we adapted and what remains open. Link each finding to its source. Keep earlier proposals intact. Show me the draft before saving it.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>When you’re satisfied, give the report its own entry in the catalog. An earlier document may be worth keeping precisely because it shows what you believed before you ran the test.</p>
+<div class="cmd"><pre>Save the reviewed report as a new document in Nexus. Link it to the paper it cites and to the comparison and results. Start from the paper's catalog entry and show me how to find the report again.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Try that last step again in a fresh conversation. In our case the important test is whether someone starting from the paper can recover <em>both</em> the first account of the experiment and the review that corrected it.</p>
+<div class="cmd"><pre>Start with <span class="ph">&lt;PAPER TITLE&gt;</span> in the Nexus catalog. Follow its links to our investigation. Which proposal did we actually test? Did a later review change our interpretation? Give me the source for each answer and tell me which questions we left open.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>If you decide to build, carry the evidence into a <a href="rdr.html">Research, Design and Review record</a>. If you decide to leave things alone, your report may be the only place anyone can find out why.</p>
+</section>
+
+<section class="lesson" id="appendix">
+<div class="lhead"><h2>Reference and further reading</h2></div>
+<p>These are the tools behind the prompts. You can also use them to check what Claude saved, especially if you’re picking up an investigation in a new session.</p>
+<details class="gloss"><summary>How the investigation fits together in the catalog</summary><div class="pad">
+<p>A short reading note can stay in project memory. Give a proposal or experiment its own document when you’ll want to refer to it later. For a small investigation the paper and the report may be all you need.</p>
 <figure class="fig">
 <svg viewBox="0 0 760 330" role="img" aria-label="A paper in the middle of the store, with what research produces around it: a reading kept in memory, and the mapping, proposals, verdict, experiment and report as documents in the store, each linked to the paper. Your code and design records sit at the right, linked from the mapping.">
   <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
   <marker id="arb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--brass)"/></marker></defs>
-  <text x="380" y="22" text-anchor="middle" class="sm">one store, one catalog, every document addressed and linked</text>
+  <text x="380" y="22" text-anchor="middle" class="sm">An investigation with several proposals</text>
   <rect class="paper" x="290" y="130" width="180" height="50" rx="4"/><text x="380" y="150" text-anchor="middle">the paper</text><text x="380" y="167" text-anchor="middle" class="lbl">indexed, enriched, linked</text>
   <rect class="doc" x="40" y="50" width="120" height="40" rx="4"/><text x="100" y="67" text-anchor="middle">reading</text><text x="100" y="82" text-anchor="middle" class="lbl">two agents, to memory</text>
   <rect class="doc" x="40" y="145" width="120" height="40" rx="4"/><text x="100" y="162" text-anchor="middle">mapping</text><text x="100" y="177" text-anchor="middle" class="lbl">claim by claim</text>
   <rect class="doc" x="40" y="240" width="120" height="40" rx="4"/><text x="100" y="257" text-anchor="middle">proposals</text><text x="100" y="272" text-anchor="middle" class="lbl">each with a falsifier</text>
   <rect class="doc" x="600" y="50" width="120" height="40" rx="4"/><text x="660" y="67" text-anchor="middle">verdict</text><text x="660" y="82" text-anchor="middle" class="lbl">critic, with the code</text>
-  <rect class="doc" x="600" y="145" width="120" height="40" rx="4"/><text x="660" y="162" text-anchor="middle">experiment</text><text x="660" y="177" text-anchor="middle" class="lbl">pre-registered</text>
+  <rect class="doc" x="600" y="145" width="120" height="40" rx="4"/><text x="660" y="162" text-anchor="middle">experiment</text><text x="660" y="177" text-anchor="middle" class="lbl">trial records</text>
   <rect class="doc" x="600" y="240" width="120" height="40" rx="4"/><text x="660" y="257" text-anchor="middle">report</text><text x="660" y="272" text-anchor="middle" class="lbl">rendered from all of it</text>
   <line x1="160" y1="70" x2="290" y2="136" marker-end="url(#ar)"/><text x="196" y="80" class="op">comments</text>
   <line x1="160" y1="165" x2="290" y2="155" marker-end="url(#ar)"/><text x="204" y="148" class="op">cites</text>
   <line x1="160" y1="260" x2="290" y2="174" marker-end="url(#ar)"/><text x="196" y="274" class="op">cites</text>
-  <line x1="600" y1="70" x2="470" y2="136" marker-end="url(#ar)"/><text x="522" y="94" text-anchor="end" class="op">supersedes proposals</text>
+  <line x1="600" y1="70" x2="470" y2="136" marker-end="url(#ar)"/><text x="522" y="94" text-anchor="end" class="op">cites</text>
   <line x1="600" y1="165" x2="470" y2="155" marker-end="url(#ar)"/><text x="556" y="152" text-anchor="end" class="op">cites</text>
   <line x1="600" y1="260" x2="470" y2="174" marker-end="url(#ar)"/><text x="546" y="236" text-anchor="end" class="op">relates</text>
   <line x1="100" y1="90" x2="100" y2="145" class="dash" marker-end="url(#ar)"/>
@@ -207,254 +258,17 @@ figure.fig .you-edge{stroke:var(--brass)}
   <line x1="660" y1="90" x2="660" y2="145" class="dash" marker-end="url(#ar)"/>
   <line x1="660" y1="185" x2="660" y2="240" class="dash" marker-end="url(#ar)"/>
   <rect class="doc" x="270" y="250" width="220" height="40" rx="4"/><text x="380" y="267" text-anchor="middle">your code and design records</text><text x="380" y="282" text-anchor="middle" class="lbl">what the mapping points at</text>
-  <line x1="160" y1="178" x2="270" y2="252" class="you-edge" marker-end="url(#arb)"/><text x="300" y="244" class="op you">implements, relates</text>
-  <text x="380" y="318" text-anchor="middle" class="sm">brass: the links you add by hand, from a paper to what it concerns in your system</text>
+  <line x1="160" y1="178" x2="270" y2="252" class="you-edge" marker-end="url(#arb)"/><text x="300" y="244" class="op you">relates</text>
+  <text x="380" y="318" text-anchor="middle" class="sm">Follow the mapping to the code and design records</text>
 </svg>
-<figcaption>A paper and the six documents a piece of research produces from it.</figcaption>
+<figcaption>Start at the paper to find the comparison, proposals and report. A verdict can supersede a proposal without erasing it.</figcaption>
 </figure>
-
-<!-- ============ 1 ============ -->
-<section class="lesson" id="l1">
-<div class="lhead"><span class="lnum">1</span><h2>Add a paper to the store</h2></div>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Index <span class="ph">&lt;PATH-TO-THE-PDF&gt;</span> into the <span class="ph">&lt;SUBJECT&gt;</span> collection, with bibliographic enrichment, and show me the catalog entry.</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>Claude runs <code>nx index pdf</code> with <code>--enrich</code>, which looks the paper up in Semantic Scholar and adds the year, authors, venue, and citation count. A second command, <code>nx enrich bib</code>, adds the DOI and OpenAlex id below.</p>
-<details class="gloss out"><summary>What you see</summary><pre class="out">catalog show  <b>1.12.119</b>
-  title:      RAG Deserves an Index: Why Ingest-Time Compilation Beats Query-Time Interpretation
-  author:     Kyle Wild, Yusuke Takahashi, Asako Uraki
-  collection: knowledge__dt-papers__voyage-context-3__v1
-  bib_doi:    10.48550/arxiv.2608.20845    bib_openalex_id: W7204148305
-  bib_venue:  arXiv (Cornell University)   index_state: complete
-  …</pre></details>
-<details class="gloss"><summary>If the PDF is hard to read, or you installed with --slim</summary><div class="pad"><p>By default a PDF goes through MinerU, which reads layout, tables, and formulas. It falls back to the text layer for a page it cannot read. If you installed with <code>--slim</code>, the first PDF installs PDF support first.</p></div></details>
-<p class="note">On macOS with DEVONthink, <code>nx dt capture</code> takes a URL, a DOI, or a file, stores it in DEVONthink, and indexes it in one step.</p>
-<details class="gloss"><summary>If you use DEVONthink</summary><div class="pad"><p>A DOI, or a URL captured with <code>--type pdf</code>, stores the PDF. A bare URL is stored as a web archive. With <code>--link-semantic</code>, <code>nx dt capture</code> and <code>nx dt index</code> also add <code>relates</code> links to the most similar documents in the store. <code>nx index pdf</code> adds none.</p></div></details>
-<h3>Collections are subjects</h3>
-<p>Name the collection for the paper's subject, such as <code>distributed-systems</code>, never a project or a date. Later questions can then stay within that subject.</p>
-<h3>Watch the indexing</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Read the index log while it runs. Tell me if any stage did not complete, if no aspects were extracted, or if the citation lookup returned nothing.</pre><button class="copy" type="button">Copy</button></div>
-<p>A paper with no aspects usually means a broken stage, not a thin paper, unless the queue has not drained yet.</p>
-<div class="further"><p class="ttl">Investigate further</p><ul>
-<li><code>nx index pdf --help</code>: the extractor choice, <code>--enrich</code>, and <code>--dir</code> for a folder of papers.</li>
-</ul></div>
-</section>
-
-<!-- ============ 2 ============ -->
-<section class="lesson" id="l2">
-<div class="lhead"><span class="lnum">2</span><h2>Read a paper with two agents</h2></div>
-<p class="why">A search over chunks is not a reading. Two agents, one inside the paper and one outside it, give you a reading you can build on, and the reconstruction comes from the full text, not the chunks.</p>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Two agents on <span class="ph">&lt;THE PAPER&gt;</span>, at the same time. One reads the full text and reconstructs the paper: claims, method, numbers, and what the paper does not say. The other researches everything outside the paper: the authors, independent evaluations, earlier work, and the opinion of the field. The second agent marks every claim with a source or with "could not verify". Both write to memory.</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>Claude starts two agents and shows you where their notes disagree.</p>
-<details class="gloss out"><summary>What you see, from the first reading</summary><pre class="out">memory_get  nexus / paper-rag-deserves-an-index-2608.20845-nexus-mapping
-Thesis: ingest-time semantic compilation. Compile a corpus's meaning once at write time into
-a substrate with two coupled layers, incrementally maintained embeddings plus atomic claims
-with byte-exact quote provenance validated at compile time …
-Numbers: compiled claims as retrieval payload won all 32 budget-by-model cells on 500 MediaSum
-transcripts (85.2% correct at ~2.2k reader tokens vs 72.5% at ~16.3k for best chunking) …
-Limitations the paper states: synthetic maintenance pilot; grader and extractor share a model;
-the compiled-payload advantage did not survive a tool-using agent layer, which is exactly this
-system's consumer shape. That last point is the one to test before deepening aspects …
-Companion: arXiv:2608.16621 (maintenance study), Takahashi, Wild, Uraki.</pre></details>
-<p>The paper's own limitation names the experiment to run first. A sentence like "the protocol is in a second paper" changes what you can test, and no search result contains it.</p>
-<div class="further"><p class="ttl">Investigate further</p><ul>
-<li>Ask Claude, after the two readings: <em>"Where do the two readings disagree, and which one has the source?"</em></li>
-</ul></div>
-</section>
-
-<!-- ============ 3 ============ -->
-<section class="lesson" id="l3">
-<div class="lhead"><span class="lnum">3</span><h2>Link a paper to your code</h2></div>
-<p class="why">Indexing makes most links. The ones that matter most, from a paper to the module or design record it concerns, you add by hand.</p>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Link <span class="ph">&lt;THE PAPER&gt;</span> to <span class="ph">&lt;THE MODULE THAT IMPLEMENTS ITS IDEA&gt;</span> with an "implements" link, and to <span class="ph">&lt;THE DESIGN RECORD IT CONCERNS&gt;</span> with "relates".</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>Claude makes one <code>link</code> call for each link.</p>
-<h3>See what a paper is connected to</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>What links to <span class="ph">&lt;THE PAPER&gt;</span>, and what does it link to?</pre><button class="copy" type="button">Copy</button></div>
-<details class="gloss out"><summary>What you see</summary><pre class="out">$ nx catalog links "RAG Deserves an Index: Why Ingest-Time Compilation Beats Query-Time Interpretation"
-1.12.119 → 1.14.23    (relates)   by dt_similar
-1.12.119 → 1.12.53    (relates)   by dt_similar
-1.12.119 → 1.1.3642   (relates)   by <b>user</b>
-1.12.119 → 1.1.838    (relates)   by <b>user</b>
-1.11.529 → 1.12.119   (comments)  by user
-1.11.530 → 1.12.119   (cites)     by auto-linker
-1.11.532 → 1.12.119   (cites)     by auto-linker
-1.11.533 → 1.12.119   (cites)     by auto-linker</pre></details>
-<p>Every link records its creator, so ask "Only links made by hand" to see just yours.</p>
-<h3>Follow the links</h3>
-<p>Ask <em>"Start from <span class="ph">&lt;THE PAPER&gt;</span>, follow cites links for two steps, and list what you reach."</em> The <code>query</code> tool also ranks a document higher when it has outgoing links: <code>implements</code> counts most, and <code>relates</code> and <code>cites</code> count half as much. Plain <code>search</code> ignores links. Older links that a path heuristic guessed are marked <code>implements-heuristic</code>, and nothing creates new ones.</p>
-<div class="further"><p class="ttl">Investigate further</p><ul>
-<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/catalog.md#link-types">Link types</a>: what each means and who creates it.</li>
-</ul></div>
-</section>
-
-<!-- ============ 4 ============ -->
-<section class="lesson" id="l4">
-<div class="lhead"><span class="lnum">4</span><h2>Ask a question across papers</h2></div>
-<p class="why">A question across papers needs several searches, an extraction, and a comparison. Claude runs them as a plan, and a plan that worked is saved for the next question of the same shape.</p>
-<div class="see">What you type</div>
-<div class="cmd"><pre>What do the <span class="ph">&lt;SUBJECT&gt;</span> papers say about <span class="ph">&lt;THE POINT&gt;</span>?</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>Claude calls <code>nx_answer</code> with the question and the collection.</p>
-<details class="gloss out"><summary>What you see</summary><pre class="out">nx_answer  question: What do the semantic operator papers say about batching to reduce model calls?
-           scope: knowledge__semantic-operators…
-  steps: search, store_get_many, search, store_get_many, extract+generate
-
-## Bottom line
-The provided passages do not document batching multiple records into a single prompt. …
-What the passages do cover is a neighbouring set of call-reduction levers: model cascades,
-per-operator model and backend selection, plan-level cost/quality optimization, and semantic caching.
-
-## Call-reduction techniques the passages do name
-"Bridge the Last Mile Gap to Semantic Analytics" gives the clearest inventory:
-- Palimpzest [12] pioneered the paradigm and explores cost/quality tradeoffs across execution plans.
-- LOTUS [14] provides formal accuracy guarantees through model cascades. …
-
-## What would be needed to answer the question as posed
-… the LOTUS and Palimpzest papers themselves, the DocETL and Helium papers …</pre></details>
-<p>"Not in these passages" is still an answer, because it names the papers to add next. Leave the collection out of the question and the search covers every subject, so name one.</p>
-<h3>See the saved plans</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>List the saved retrieval plans for this project that match "batching".</pre><button class="copy" type="button">Copy</button></div>
-<details class="gloss out"><summary>What you see</summary><pre class="out">answer_plan_search  query: batching semantic operators   project: nexus
-[365] What do the semantic operator papers say about batching and …
-  outcome=success  tags=ad-hoc,grown
-  plan: {"steps": [{"args": {"limit": 12, "query": "semantic operators over documents LLM call batching …</pre></details>
-<p>If an answer surprises you, ask which plan it used. A plan that searched the wrong collection shows it in its first step.</p>
-<div class="further"><p class="ttl">Investigate further</p><ul>
-<li>For one kind of fact across many papers, ask for the table directly: <em>"From every paper in <span class="ph">&lt;COLLECTION&gt;</span>, extract the dataset, the baseline, and the reported metric."</em> The <a href="#appendix">appendix</a> covers when this reads structured fields.</li>
-</ul></div>
-</section>
-
-<!-- ============ 5 ============ -->
-<section class="lesson" id="l5">
-<div class="lhead"><span class="lnum">5</span><h2>Map a paper and write proposals</h2></div>
-<p class="why">A mapping says, claim by claim, where a paper touches your system. A claim is already handled, already rejected by a design record, or open. Only open claims lead to a proposal, and each proposal says what would show it is wrong.</p>
-<h3>The mapping</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Map <span class="ph">&lt;THE PAPER&gt;</span> onto our system. For each claim: does it apply to us, which module or design record does it touch, and does it agree with what we decided. Link the paper to those modules and records in the catalog.</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>Claude takes the reconstruction from <a href="#l2">lesson 2</a>, checks each claim against the code and design records, and writes the mapping with the links from <a href="#l3">lesson 3</a>.</p>
-<details class="gloss out"><summary>What you see</summary><pre class="out">Mapping onto the system (links created in the catalog):
-- RDR-089 aspects at ingest (1.1.3896, implements-heuristic): the document_aspects table is the
-  paper's claims layer, but per document, not atomic, and without the byte-exact provenance gate.
-  The gap is claim granularity and provenance validation, not the architecture.
-- RDR-181 server-side embed-skip (1.1.2822, implements-heuristic): the "cost scales with change"
-  half; unchanged chunks are skipped, but there is no low-rank incremental update, because
-  pgvector stores raw vectors and needs none.
-- RDR-199, RDR-108, RDR-096, RDR-055 (relates): the paper's tombstoning and redo log correspond
-  to the catalog manifest, the tombstones, and the aspect queue.</pre></details>
-<h3>The proposals</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Write proposals from the mapping of <span class="ph">&lt;THE PAPER&gt;</span>. Give the agent the mapping, the linked design records, the code paths, and a web check. Every proposal states what it changes, the result that would show it is wrong, and a cost. Include a do-nothing option.</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>The research agent returns each proposal with its falsifier and cost, plus the do-nothing case. The document goes to the store with a <code>cites</code> link to the paper.</p>
-</section>
-
-<!-- ============ 6 ============ -->
-<section class="lesson" id="l6">
-<div class="lhead"><span class="lnum">6</span><h2>Check the proposals with the critic</h2></div>
-<p class="why">A synthesis can be plausible and still rest on false premises. A second reader with access to your code finds them before anything is built.</p>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Have the critic read the proposals on <span class="ph">&lt;THE PAPER&gt;</span> with access to the code, the schema changelogs, and the design records. For each proposal: survives, survives with amendment, or dies, with the artifact that decides it.</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>The critic reads the paths you name and returns each issue with its evidence and an outcome. Claude writes the verdict and links it to the proposals and the critique.</p>
-<details class="gloss out"><summary>What you see, from the critic</summary><pre class="out">## Critical Issues
-### Issue: Proposal 3's central premise is false — the run table has no document-read signal
-- Evidence: service/…/telemetry-001-baseline.xml (changeset telemetry-001-7); telemetry-007-nx-answer-steps.xml
-### Issue: Proposal 4 cites RDR-108 as a template already built, but RDR-108 rejected exactly that pattern
-- Evidence: docs/rdr/rdr-108-graph-identity-normalization.md ("Alternatives Considered" / Alternative A)
-### Issue: Proposal 2 conflates quote provenance with the paraphrase-only aspect schema
-- Evidence: src/nexus/aspect_extractor.py field specs
-
-## Verdict
-
-- **outcome**: <b>not-justified</b>
-- **confidence**: high
-…</pre></details>
-<details class="gloss out"><summary>What you see, in the verdict document</summary><pre class="out">## The ideas, and which survived
-1. Replicate the agent-layer experiment before building anything.   <b>Survives.</b>
-2. The redo-log idea maps onto a known gap.                          <b>Survives</b>, and the synthesis had missed it.
-3. Compile-time provenance validation gate.                          <b>Dies</b> as specified. Amendment: a narrow gate over extractable sub-facts.
-4. Break-even instrumentation.                                       <b>Dies</b> as "free". A small schema change survives.
-5. Atomic claims layer.                                              <b>Blocked</b> on item 1, and the synthesis cited the wrong precedent.
-6. Incremental embedding maintenance.                                <b>Rejected</b> on the merits.
-## Recommendation
-Run item 1. Fold item 2 into the existing beads. Do not build item 5 on faith.</pre></details>
-<p>Problems like these sit in a changelog, the alternatives section of a design record, or a schema field, not in the paper. Name those files for the critic.</p>
-<div class="further"><p class="ttl">Investigate further</p><ul>
-<li><a href="https://github.com/Hellblazer/nexus/blob/main/conexus/agents/substantive-critic.md">The critic agent</a>: its output format and what it is told to check.</li>
-</ul></div>
-</section>
-
-<!-- ============ 7 ============ -->
-<section class="lesson" id="l7">
-<div class="lhead"><span class="lnum">7</span><h2>Measure a proposal</h2></div>
-<p class="why">A surviving proposal with a falsifier you can measure becomes an experiment. Pre-register it, build a harness you can audit, and have a second reader recompute the result from the raw data.</p>
-<h3>Pre-register the measurement</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Write the pre-registration paragraph for <span class="ph">&lt;THE EXPERIMENT&gt;</span>: the arms, the one variable that differs between them, the confounds you know of, the metrics, the statistic, the budget, and the result that would show the hypothesis is wrong. Do not run anything until I have read it.</pre><button class="copy" type="button">Copy</button></div>
-<h3>Build the harness so it can be audited</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Build the harness for <span class="ph">&lt;THE EXPERIMENT&gt;</span>. Fix the random seed and the model identifiers. Retrieve once per question and cache the result. Save, for each trial, the exact text each arm received, the structured flags, and the cost of every model call. Report McNemar, Wilson intervals, and a cluster-robust paired difference.</pre><button class="copy" type="button">Copy</button></div>
-<h3>Recompute the result</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Methodology critique of <span class="ph">&lt;THE EXPERIMENT&gt;</span>. Give the critic the raw trial data, not the report. Recompute every number. Classify every outcome as correct, wrong, or no answer. Check that the generated data follows its own generation rules. Validate the grader on a sample labelled by a person.</pre><button class="copy" type="button">Copy</button></div>
-<details class="gloss out"><summary>What you see, from the recompute</summary><pre class="out">Verdict: <b>NOT-JUSTIFIED</b>, confidence high. Do not proceed to an engine change on this evidence.
-
-ARITHMETIC IS CLEAN. Every number in report.md reproduces exactly from retrievals.jsonl by independent
-recomputation … The instrument, not the arithmetic, is the problem.
-
-SHIP-BLOCKER 1 — THE HEADLINE IS FORCED BY CONSTRUCTION. … A control that knows nothing about the
-treatment reproduces more than half of the gap between the arms.
-
-SHIP-BLOCKER 2 — THE LEG THAT PASSED DOES NOT TEST THE SIGNAL. …
-
-WHAT A FAIR RERUN NEEDS. …</pre></details>
-<p>Here the recompute found a clean-looking report sitting on a broken instrument.</p>
-<div class="further"><p class="ttl">Investigate further</p><ul>
-<li>Ask Claude, before any run: <em>"Count the questions on which the treatment can act at all. If that is fewer than the discordance floor, stop."</em></li>
-</ul></div>
-</section>
-
-<!-- ============ 8 ============ -->
-<section class="lesson" id="l8">
-<div class="lhead"><span class="lnum">8</span><h2>Write the report</h2></div>
-<p class="why">A rendering is one document written from the current content of the store, for a named reader. Ask again later and you get a current version.</p>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Render everything we did with <span class="ph">&lt;THE PAPER&gt;</span> as one document: what the paper claimed, what applied to us, what we proposed, what the critic removed and why, what the experiment showed, and what is still open.</pre><button class="copy" type="button">Copy</button></div>
-<div class="see">What Claude does</div>
-<p>Claude starts at the paper's entry, follows its links, and writes the report from their current content. The report is stored and linked to all of them.</p>
-<details class="gloss out"><summary>What you see, when you ask what the paper is now linked to</summary><pre class="out">links to 1.12.119 (the paper):
-  1.11.529  first-pass mapping                       comments
-  1.11.530  research synthesis, five proposals        cites
-  1.11.531  critique pattern, recorded for reuse      cites
-  1.11.532  verdict after critique                    cites   supersedes 1.11.529, 1.11.530
-  1.11.533  the experiment and its result             cites   relates 1.11.532
-  1.11.534  findings on the method                    cites   comments 1.11.533</pre></details>
-<p>The verdict supersedes the drafts it reduced.</p>
-<h3>Check that the record was kept</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>What did you write to the stores today, and what does it link to?</pre><button class="copy" type="button">Copy</button></div>
-<p>If the answer is "nothing", the work exists only in this conversation, so ask after each piece of work.</p>
-<h3>When there is an idea and no paper</h3>
-<div class="see">What you type</div>
-<div class="cmd"><pre>Brainstorm the design space around <span class="ph">&lt;THE IDEA&gt;</span>: related designs, what we could merge into existing parts, what would be new. Then write where it sits among systems that do similar things. Store both as exploration, each with a decision line: adopted, parked, or scrapped.</pre><button class="copy" type="button">Copy</button></div>
-<p>An exploration without a decision line stays open, so ask "Which explorations have no decision line?" to list them.</p>
-<div class="further"><p class="ttl">Investigate further</p><ul>
-<li><a href="rdr.html">Working with RDRs</a>: how a design record's research section is written, ending in a decision to build.</li>
-</ul></div>
-</section>
-
-<!-- ============ appendix ============ -->
-<section class="lesson" id="appendix">
-<div class="lhead"><h2>Appendix: how the store is built</h2></div>
-<p class="why">You do not need this to follow the lessons.</p>
+</div></details>
+<details class="gloss"><summary>Find a passage that supports a claim</summary><div class="pad">
+<p>In a terminal, use <code>nx doc cite</code> to look for a passage supporting a sentence. Replace the collection with the name on your catalog entry.</p>
+<div class="cmd"><pre>nx doc cite "<span class="ph">&lt;CLAIM&gt;</span>" --against <span class="ph">&lt;COLLECTION&gt;</span></pre><button class="copy" type="button" hidden>Copy</button></div>
+<p>Open the passage it returns. Check whether the author makes that claim about the same dataset, comparison and conditions you’re describing. If there’s no match, try a narrower claim and check the collection before drawing a conclusion.</p>
+</div></details>
 <details class="gloss"><summary>Tools and commands</summary><div class="pad">
 <div class="tbl"><table>
 <tr><th>Surface</th><th>What it is</th></tr>
@@ -463,43 +277,23 @@ WHAT A FAIR RERUN NEEDS. …</pre></details>
 <tr><td>Store tools</td><td><code>store_put</code> for a document, <code>memory_put</code> for a note, <code>answer_plan_search</code> for saved plans.</td></tr>
 <tr><td><code>nx</code> commands</td><td><code>nx index pdf</code>, <code>nx dt capture</code>, <code>nx enrich</code>, <code>nx catalog show</code> and <code>links</code>, <code>nx doc cite</code>, <code>nx taxonomy</code>, <code>nx search --where</code>.</td></tr>
 </table></div>
-<div class="cmd"><pre>nx doc cite "<span class="ph">&lt;A CLAIM&gt;</span>" --against <span class="ph">&lt;COLLECTION&gt;</span></pre><button class="copy" type="button">Copy</button></div>
-<p><code>nx doc cite</code> finds the chunk that grounds a sentence, or says that nothing in the collection does.</p>
-<details class="gloss out"><summary>What you see</summary><pre class="out">$ nx doc cite "compiled claims as the retrieval payload won all 32 cells on MediaSum at 85.2 percent correct" --against knowledge__dt-papers
-[to floating-point precision. And on a held-out sample of 500](chash:e97331ff10ab59c8c97537bc440fbd6c4e85cd167579af89fa133b550418bf5d)
-
-$ nx doc cite "compiled claims as the retrieval payload beat chunking" --against knowledge__dt-papers
-top candidate distance … above threshold … — no cite emitted. Try a narrower claim or broaden the collection.</pre></details>
-<p>The second call shows a refusal: a claim too vague to ground gets no link.</p>
 </div></details>
 <details class="gloss"><summary>Grounding</summary><div class="pad">
-<p>Retrieval runs before generation, so a paper that is not in the store gets "not found," not an invented summary. Every source is addressable: a chunk by its content hash, a document by its catalog entry, a memory entry by project and title. Grounding does not make a source true. It shows where a claim came from, so you can judge it.</p>
+<p>To check a claim, open the passage Claude cited. You can look up a chunk by its content hash, a document by its catalog entry or a memory entry by project and title. You still have to judge whether the source is right.</p>
 </div></details>
 <details class="gloss"><summary>Aspects</summary><div class="pad">
-<p>For scientific papers the store extracts fixed fields: the problem, the method, the datasets, the baselines, and the main result. <code>search_aspect_scoped</code> applies a condition on those fields inside the vector search.</p>
-<details class="gloss out"><summary>What you see</summary><pre class="out">search_aspect_scoped  query: retrieval payload compiled claims versus chunks
+<p>For scientific papers Nexus can extract the problem, method, datasets, baselines and main result into separate fields. <code>search_aspect_scoped</code> applies a condition on those fields inside the vector search.</p>
+<details class="gloss out"><summary>Example of a search by dataset</summary><pre class="out">search_aspect_scoped  query: retrieval payload compiled claims versus chunks
                       field: experimental_datasets   pattern: %MediaSum%
 [knowledge__dt-papers__voyage-context-3__v1] <b>1.12.119</b> …
   … What is new here is compiling the payload the reader consumes, and validating it against
   the span it came from. Proposition-level indexing [3] decomposes passages into standalone
   propositions and indexes those …</pre></details>
 </div></details>
+<p>For an example of research that led to a change we shipped, see <a href="research-in-nexus.html#indexing-a-document">how we decided to extract aspects in the first place</a>.</p>
 </section>
-<p class="footer">Source: <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a> docs and the agent and skill definitions of the plugin. The thinking behind the method is in <a href="research-in-nexus.html">Research in Nexus</a>.</p>
+<p class="footer">Source: <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a> docs and the agent and skill definitions of the plugin. For the story behind these lessons, see <a href="research-in-nexus.html">How New Research Shapes Nexus</a>.</p>
 </main>
 </div>
-<script>
-(function(){
-  document.querySelectorAll(".copy").forEach(function(btn){
-    btn.addEventListener("click",function(){
-      var pre=btn.parentElement.querySelector("pre");
-      var text=pre.textContent.split("\n").map(function(l){return l.replace(/\s+#.*$/,"");}).filter(function(l){return l.trim();}).join("\n");
-      function ok(){btn.textContent="Copied";setTimeout(function(){btn.textContent="Copy";},1400);}
-      function fail(){btn.textContent="Select and copy";setTimeout(function(){btn.textContent="Copy";},2200);}
-      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(ok,fail);}else{fail();}
-    });
-  });
-})();
-</script>
 </body>
 </html>

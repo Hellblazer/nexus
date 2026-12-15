@@ -42,6 +42,8 @@ APPLICABLE = [c for c in APPLICABLE if c.windows in ("both", "windows" if WINDOW
 _T = C.T
 REQUIRED: set[str] = {f"row:{r}" for r in ("A", "S", "FAIL")}
 REQUIRED |= {"allow:" + v for v in _T.READ_VERBS}
+REQUIRED |= {"new-repo:" + t for t in ("scratch-from-primary", "from-primary", "into-primary", "elsewhere", "source-read", "redirected")}
+REQUIRED |= {f"new-repo:flag:{v}:{f}" for v, s in _T._NEW_REPO.items() for f in s.long}
 REQUIRED |= {"S:" + t for t in (
     "push-force", "branch-D", "reflog", "gc-prune", "prune", "update-ref-d", "filter-branch", "stash-drop", "stash-clear",
     "worktree-remove-force", "config-hooksPath", "config-fsmonitor", "config-sshCommand", "config-include", "config-includeIf",
@@ -93,6 +95,7 @@ class World:
             "<other>": sp(layout.other), "<scratch>": sp(layout.scratch), "<link>": sp(layout.link), "<common>": sp(layout.common),
             "<linknested>": sp(layout.link_nested), "<bare>": sp(layout.bare),
             "<primary-win>": str(p), "<primary-fwd>": p.as_posix(),
+            "<primary-name>": p.name,
             "<primary-msys>": ("/" + p.drive[0].lower() + p.as_posix()[2:]) if p.drive else str(p),
         }
         self.cwds = {"primary": p, "nested": layout.nested, "sibling": layout.sibling, "holder": layout.holder, "other": layout.other,

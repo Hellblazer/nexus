@@ -480,7 +480,11 @@ def test_serving_the_stand_in_leaves_no_bytecode_in_the_plugin(tmp_path: Path) -
 
 def test_the_install_page_is_the_site_s_install_guide() -> None:
     assert _standin().INSTALL_PAGE == _INSTALL_PAGE
-    assert "<title>Installing Nexus</title>" in (_ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    # The stand-in sends users to the site's front page for install commands
+    # and troubleshooting, so that page must keep the install guide.
+    page = (_ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    assert "<h2>Install Nexus" in page
+    assert 'id="problems"' in page
 
 
 def test_the_descriptions_name_the_command_that_ships_with_the_tools() -> None:

@@ -16,6 +16,7 @@ overrides = [
     { name = "opencv-python", marker = "sys_platform == 'never'" },
     { name = "pdftext", specifier = ">=0.6.3,<0.7" },
 ]
+build-constraints = [{ name = "scikit-build", specifier = "<1" }]
 
 [[package]]
 name = "aiofiles"
@@ -420,7 +421,7 @@ wheels = [
 
 [[package]]
 name = "conexus"
-version = "8.7.1"
+version = "8.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

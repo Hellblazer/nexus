@@ -70,8 +70,8 @@ class CutShape(str, Enum):
 
     #: The trailing operator suffix resolves to TWO OR MORE dispatch
     #: units. The envelope carries exactly one (prompt, schema) pair, so
-    #: this shape falls back to headless for that call — never a partial
-    #: envelope. See :func:`classify_continuation_cut`'s docstring for
+    #: this shape hands off nothing for that call (no envelope; ``nx_answer`` discloses the failure and
+    #: does not re-run the plan) — never a partial envelope. See :func:`classify_continuation_cut`'s docstring for
     #: when this is actually reachable (it is NOT reachable via
     #: ``segment_steps``'s own structural splitting when bundling is
     #: engaged — only when the ``use_bundle_path`` gate is closed).
@@ -151,7 +151,7 @@ def classify_continuation_cut(
     UNREACHABLE for a pure trailing run of non-witness operators — proved
     above, not asserted. It is genuinely reachable through two paths this
     function covers. First, a witness followed by an operator (above; real
-    traffic can hit it, and it falls back to the headless path like every
+    traffic can hit it, and it hands off nothing like every
     MULTI_UNIT). Second, ``resolve_dispatch_segments`` with the
     bundling gate CLOSED (``bundle_operators=False``, or a dispatcher
     that does not advertise ``supports_bundling``) flattens a >=2-operator

@@ -92,7 +92,7 @@ def tuple_group() -> None:
     "--nonce", default=None,
     help=(
         "Caller-minted nonce. REQUIRED for a keys+nonce template (mailbox, "
-        "board, board/ci, queue, aspects; notice/memory is engine-only, a "
+        "board, board/ci, queue, aspects, session/state; notice/memory is engine-only, a "
         "client write is refused) -- refused as "
         "SchemaViolation without one; omit for a keys-only template (lock/<resource>). "
         "An id ingredient only, never "

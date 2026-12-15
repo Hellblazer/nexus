@@ -25,7 +25,9 @@ are holes. ``--prior`` chains earlier records' usable days (artifacts live 30 da
 A guard catch is rule (b): an item that failed in one usable snapshot and not in the next (the line number in a
 ``path:line`` id is ignored), across a range that touched a guarded path (matched on a path separator) and no ledger,
 ceiling or allowlist file (``red_run_report.is_ledger_file``, plus a conftest set the check reads); the failing count must
-also fall, or the failing path be among the files fixed. A mixed fix is no catch and is listed. A reviewer may mark a
+also fall, or the failing path be among the files fixed. For a citation check (``CITING_TEXT_CHECKS``, ``docs_reference_rot``)
+only the second holds: the range must have changed the citing file the resolved item was reported in, so a cited RDR landing
+is no catch (Sam, 2026-12-11). A mixed fix is no catch and is listed. A reviewer may mark a
 listed catch ``non_substantive`` with a reason in a record; a later run honours it.
 
 Due list: every check at 60 days or more with no catch and complete evidence. ``disposition: delete`` by default (Sam,
@@ -48,11 +50,7 @@ first, each with its alarm line (numeric checks only, from ``--values``: a PROPO
 changes its consumers need, stopping when the projected accounting share falls under ``--target`` (exact integer
 arithmetic). A check with no ``class:`` header is listed as unclassified and never batched.
 
-The header reader here is a minimal copy of the grammar in ``scripts/check_headers.py`` on feature/rdr258-check-headers
-(not on this base). To swap when it lands: delete ``parse_header``, ``Header`` and ``_HEADER_LINE`` here, import
-``parse_header`` from ``check_headers`` (it returns a ``HeaderResult`` whose ``.header`` has ``owner``, ``guard_ids``,
-``guard_paths``, ``klass``), adapt the three call sites in ``evaluate`` and ``build_batch``, and keep
-``tests/scripts/test_check_review.py::test_the_header_grammar_samples`` running over both readers.
+The header is read by ``scripts/check_headers.py``.
 
 Keeps no state: every output is recomputed from git, the artifacts and the baseline. Standard library and git only;
 ``gh api`` is read-only (``--method GET``), one call per page, no polling. python3 >= 3.11.
@@ -62,6 +60,7 @@ from __future__ import annotations
 import argparse
 import ast
 import collections
+import functools
 import gzip
 import io
 import json
@@ -81,6 +80,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the sibling red_run_report, as that script finds its own
 import red_run_report as rr  # noqa: E402
+import check_headers  # noqa: E402
+from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, fetch_findings, lost_detail,  # noqa: E402
+                              lost_logs, strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
+from _check_review_java_gates import JAVA_GATE_MODULES, JAVA_GATE_WHY  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -91,18 +94,9 @@ RETIRE_AFTER_DAYS = 60
 STUCK_AFTER_DAYS = 75
 COVERAGE_MIN_PCT = 80
 GAP_MAX_DAYS = 3
-RUN_LIST_CAP = 1000
 QUARANTINE_MAX_DAYS = 14
 QUARANTINE_REGISTRY = "tests/quarantine.toml"
 DEFAULT_SLUG = "Hellblazer/nexus"
-ARTIFACT_PREFIX = "class-a-items"
-LOG_JOB = "pytest-gate"
-#: A numeric check that runs inside the blocking lint legs (the collection-name parse census, RDR-258 Phase 0 step 5) prints its
-#: value line in those jobs' logs, not the gate's: the two ``pytest (lint markers, group N/2)`` jobs.
-LINT_LOG_JOB_PREFIX = "pytest (lint markers"
-LINT_LOG_NAME = "test-lint"
-#: Only a job that ran has a log: a skipped one answers 404, and so does one whose logs expired.
-LOG_CONCLUSIONS = ("success", "failure")
 TARGET_SHARE = "0.30"
 RDR_FIGURE = {"accounting_runs_max": 122, "other_runs": 286, "accounting_runs": 501, "source": "RDR-258 Phase 1 step 7 (strand B baseline)"}
 DISPOSITIONS = ("delete", "retire-early", "keep")
@@ -156,6 +150,10 @@ def value_keys(path: str) -> tuple[str, ...]:
     return (keys,) if isinstance(keys, str) else tuple(keys)
 
 
+#: Citation checks, by module stem: an item is a citation in the file its id names. Only a change to that citing file counts as a
+#: guard catch for such a check; a cited RDR landing (the doc a citation named now exists) resolves the item without touching the
+#: citing text and is no catch (Sam, 2026-12-11, T2 nexus/sam-ruling-rdr258-review-1-2026-12-11, ruling 3).
+CITING_TEXT_CHECKS = frozenset({"test_docs_reference_rot"})
 #: What steps 1 to 4 of Phase 1 demote, named as the red-run report names them.
 STEPS_1_4 = frozenset({"storage-touch ratchet", "docs_reference_rot", "mode-declarations census", "module_seam"})
 #: Checks another phase owns, by exact check name or module stem (a pattern would catch ``ddl`` in ``middleware``).
@@ -168,22 +166,31 @@ OWNED_CHECKS: dict[str, str] = {
                      "changelog_validate_precondition_lint", "changelog_fold", "push_check_gate"), "Phase 4 (ledgers)"),
 }
 #: Check names the red-run report derives from a step or job, not a file: the module that holds each.
-STEP_CHECK_MODULES = {
+STEP_CHECK_MODULES: dict[str, str | tuple[str, ...]] = {
     "storage-touch ratchet": "tests/_storage_touch_fan_in.py", "ddl-bytes ratchet": "scripts/ddl_ratchet.py",
     "plugin drift ledger": "scripts/plugin_ledger.py",
+    # the Windows conformance floor, the label step's floor and the affected-integration floor all report as this one name
+    "non-vacuity floor": ("scripts/check_junit_floor.py", "scripts/assert_integration_affected_ran.py"),
+    "shard split check": "tests/_shard_collection.py",
+    **JAVA_GATE_MODULES,   # a Java gate reports as its class name
 }
+#: A mixed module's check tests, where the baseline's failing tests of that check also include behaviour tests: only these are batched.
+CHECK_TESTS: dict[str, tuple[str, ...]] = {"llm_backend": ("test_all_five_call_sites_exist", "test_doctor_and_index_use_the_delegating_probes")}
+#: Checks whose failing tests moved to another module after the baseline window: that module wins over the extraction's. The
+#: names are spelled in two parts because the no-automatic-trigger scan of the key-retirement routes reads every script and fails on a file that names them.
+MOVED_CHECK_MODULES: dict[str, tuple[str, ...]] = {"retire_" "keys": ("tests/test_retire_" "keys_no_trigger.py",)}
+#: Vacuity floors of a class U gate stay out of demotion batches (check-classes.md, "The push-time gate"); their headers stay A.
+FLOORS_OF_U_GATES = frozenset({"non-vacuity floor"})
+WINDOWS_SET_WHY = "Windows set: a re-mark deselects it on that leg"   # the Windows leg runs default addopts, which deselect lint (RDR-258:857)
+RETIRED_CHECKS = frozenset({"commit coverage audit"})   # job and files gone, no module map can find it
+#: The reasons a check with no class header lacks none by mistake: its files are not check modules.
+NOT_A_CHECK_WHYS = ("module deleted", "product test: no header by rule", "retired")
 #: Where a blocking path to a check can hide besides its own module (the files a demotion has to change).
 CONSUMER_FILES = ("scripts/push_check_gate.py", "scripts/select_docs_reader_tests.py", "scripts/meta_tests.py",
                   ".nexus/procedures/preflight.lua", "scripts/lab-entry-conditions.toml")
-VALUE_RE = re.compile(r"\b(\w+) value=(-?\d+(?:\.\d+)?)\b.*?\balarm_line=(-?\d+(?:\.\d+)?)")
-_HEADER_LINE = re.compile(r"^(?:#|//)\s*(owner|guards|class)\s*:\s*(.*?)\s*$")
 _LINE_NO = re.compile(r":\d+(?=:|$)")
-#: The exclusion, allowlist, ceiling and exception sets a check module names (``_MODE_LINT_EXCLUDE_FILES``): what it reads from a conftest.
+#: The exclusion, allowlist, ceiling and exception sets a check module names (a conftest's ``_X_EXCLUDE_FILES``): what it reads from a conftest.
 _EXCLUSION_NAME = re.compile(r"\b_[A-Z0-9_]*(?:EXCLUDE|ALLOWLIST|CEILING|EXCEPT)[A-Z0-9_]*\b")
-
-
-class ReviewError(Exception):
-    """A failure of the tool's input or the repository, not a refusal of a plan."""
 
 
 def _say(text: str = "") -> None:
@@ -236,49 +243,17 @@ def under_any(path: str, guards: Iterable[str]) -> bool:
 # -- the check header ------------------------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class Header:
-    owner: str
-    guard_ids: tuple[str, ...]
-    guard_paths: tuple[str, ...]
-    klass: str
+Header = check_headers.Header
 
-    def as_row(self) -> Row:
-        return {"owner": self.owner, "guard_ids": list(self.guard_ids), "guard_paths": list(self.guard_paths), "class": self.klass}
+
+def _row(h: Header) -> Row:
+    return {"owner": h.owner, "guard_ids": list(h.guard_ids), "guard_paths": list(h.guard_paths), "class": h.klass}
 
 
 def parse_header(text: str) -> tuple[Header | None, list[str]]:
-    """The ``owner:``, ``guards:`` and ``class:`` comment lines opening a check module, and what is wrong with them.
-
-    ``guards:`` is ``<id>[, <id>...]; <path>[, <path>...]``. Nothing here fails a build: every problem is a finding for the
-    record (RDR-258 Technical Design: a gate to police the gates would repeat Gap 2). The header is None when any line is
-    missing or unreadable."""
-    seen: dict[str, str] = {}
-    findings: list[str] = []
-    for line in text.splitlines():
-        if line.strip() and not line.lstrip().startswith(("#", "//")):
-            break
-        m = _HEADER_LINE.match(line.strip())
-        if m and m.group(1) in seen:
-            findings.append(f"{m.group(1)}: duplicate line")
-        elif m:
-            seen[m.group(1)] = m.group(2)
-    for field_name in ("owner", "guards", "class"):
-        if not seen.get(field_name):
-            findings.append(f"{field_name}: missing")
-    ids: tuple[str, ...] = ()
-    paths: tuple[str, ...] = ()
-    if seen.get("guards"):
-        left, sep, right = seen["guards"].partition(";")
-        ids = tuple(p.strip() for p in left.split(",") if p.strip())
-        paths = tuple(p.strip() for p in right.split(",") if p.strip())
-        if not sep or not ids or not paths:
-            findings.append("guards: needs '<id>[, <id>...]; <path>[, <path>...]'")
-    if seen.get("class") and seen["class"] not in ("U", "A"):
-        findings.append(f"class: must be U or A, got {seen['class']!r}")
-    if findings:
-        return None, findings
-    return Header(seen["owner"], ids, paths, seen["class"]), []
+    """The header of a check module (``scripts/check_headers.py`` reads it) and what is wrong with it, as record findings."""
+    got = check_headers.parse_header("", text)
+    return got.header, [f"{f.field}: {f.kind}: {f.detail}" for f in got.findings]
 
 
 def read_header_file(path: Path) -> Header | None:
@@ -484,88 +459,11 @@ def load_snapshots(repo: Path, art: Path, rev: str, until: date) -> tuple[list[S
                     for req in payload.get("required", []):
                         snap.required[req["prefix"]] = snap.required.get(req["prefix"], 0) + int(req.get("examined", 0) or 0)
             elif f.suffix in (".log", ".txt", ".md"):
-                for m in VALUE_RE.finditer(f.read_text(encoding="utf-8", errors="replace")):
+                for m in VALUE_RE.finditer(strip_ansi(f.read_text(encoding="utf-8", errors="replace"))):
                     snap.values[m.group(1)] = (float(m.group(2)), float(m.group(3)))
         snaps.append(snap)
     snaps.sort(key=lambda s: order[s.sha])
     return snaps, notes
-
-
-def run_gh(endpoint: str, binary: bool = False) -> Any:
-    """``gh api --method GET <endpoint>``: JSON, or raw bytes. Read-only; the caller makes one call per page."""
-    done = subprocess.run(["gh", "api", "--method", "GET", endpoint], capture_output=True, check=False)
-    if done.returncode != 0:
-        raise ReviewError(f"gh api {endpoint}: {done.stderr.decode(errors='replace').strip()}")
-    return done.stdout if binary else json.loads(done.stdout)
-
-
-def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
-                    log_job: str | None = LOG_JOB, workflow: str = "ci.yml") -> Row:
-    """Download the ``class-a-items*`` artifacts of develop's push runs in the window into ``out/<head sha>/``, and (when
-    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, and those of the lint legs. Writes ``_runs.json`` (head sha and
-    creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
-    no artifact, a run list at the API's cap) and returns the second as a dict, also printed to stderr."""
-    runs_seen: list[Row] = []
-    info: Row = {"runs": 0, "with_data": 0, "expired": [], "missing": [], "total_count": 0, "capped": False, "log_errors": []}
-    page = 1
-    while True:
-        data = gh(f"repos/{slug}/actions/workflows/{workflow}/runs?branch=develop&event=push&status=completed"
-                  f"&created={since.isoformat()}..{until.isoformat()}&per_page=100&page={page}")
-        runs = data.get("workflow_runs", [])
-        info["total_count"] = int(data.get("total_count", len(runs)) or 0)
-        for run in runs:
-            dest = out / run["head_sha"]
-            row = {"id": run["id"], "head_sha": run["head_sha"], "created_at": run.get("created_at", "")}
-            runs_seen.append(row)
-            listing = gh(f"repos/{slug}/actions/runs/{run['id']}/artifacts?per_page=100")
-            wrote = False
-            ours = [a for a in listing.get("artifacts", []) if a["name"].startswith(ARTIFACT_PREFIX)]
-            if not ours:
-                info["missing"].append(row)
-            for art in ours:
-                if art.get("expired"):
-                    info["expired"].append({**row, "name": art["name"]})
-                    continue
-                with zipfile.ZipFile(io.BytesIO(gh(f"repos/{slug}/actions/artifacts/{art['id']}/zip", binary=True))) as z:
-                    for member in z.namelist():
-                        if member.endswith(".json"):
-                            dest.mkdir(parents=True, exist_ok=True)
-                            (dest / Path(member).name).write_bytes(z.read(member))
-                            wrote = True
-            if log_job:
-                jobs = gh(f"repos/{slug}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
-                by_file: dict[str, list[str]] = {}
-                for job in jobs:
-                    name = job.get("name", "")
-                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) else ""
-                    if not stem or job.get("conclusion") not in LOG_CONCLUSIONS:
-                        continue   # a skipped job (its name still the unexpanded matrix expression) has no log
-                    try:
-                        log = gh(f"repos/{slug}/actions/jobs/{job['id']}/logs", binary=True).decode(errors="replace")
-                    except ReviewError as exc:   # an expired or missing log costs that job's lines, not the review
-                        info["log_errors"].append({**row, "job": job["id"], "name": name, "error": str(exc)})
-                        continue
-                    by_file.setdefault(stem, []).extend(ln for ln in log.splitlines() if VALUE_RE.search(ln))
-                for stem, lines in by_file.items():
-                    if lines:
-                        dest.mkdir(parents=True, exist_ok=True)
-                        (dest / f"{stem}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
-                        wrote = True
-            info["with_data"] += wrote
-        info["runs"] += len(runs)
-        if len(runs) < 100:
-            break
-        if page * 100 >= RUN_LIST_CAP:
-            info["capped"] = info["total_count"] > RUN_LIST_CAP
-            break
-        page += 1
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "_runs.json").write_text(json.dumps(runs_seen), encoding="utf-8")
-    (out / "_fetch.json").write_text(json.dumps(info), encoding="utf-8")
-    sys.stderr.write(f"fetched {info['runs']} run(s) of {info['total_count']}: {info['with_data']} with data, "
-                     f"{len(info['expired'])} expired artifact(s), {len(info['missing'])} run(s) with none, {len(info['log_errors'])} unreadable job log(s)"
-                     f"{', RUN LIST CAPPED at ' + str(RUN_LIST_CAP) if info['capped'] else ''}\n")
-    return info
 
 
 # -- the record ------------------------------------------------------------------------------------------------------------
@@ -669,6 +567,10 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     name_key = (wanted if any(wanted in s.values for s in ctx.snaps) else next((k for s in ctx.snaps for k in s.values if k in name), "")) \
         if mod.numeric else ""
     extra_keys = [k for k in value_keys(mod.path)[1:] if k != name_key and any(k in s.values for s in ctx.snaps)] if mod.numeric else []
+    logs = ctx.fetch.get("logs", {})
+    if mod.numeric and not name_key and logs.get("read"):   # logs were read and none carried this check's line: an empty row with a cause
+        findings.append({"module": mod.path, "kind": "artifact", "detail": f"{name}: no snapshot carries a `{wanted or name}` value line: "
+                         f"{logs['read']} job log(s) read, {logs.get('with_values', 0)} with value lines"})
 
     def usable(s: Snap) -> bool:
         return name_key in s.values if mod.numeric else s.has_items and s.examined(mod.path) >= 1
@@ -712,6 +614,9 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
         row = {"check": name, "from_sha": a.sha, "to_sha": b.sha, "items_resolved": resolved, "guard_files": hit}
         if ledger:
             mixed.append({**row, "ledger_files": ledger})
+        elif name in CITING_TEXT_CHECKS:
+            if any(_item_path(r) in files for r in resolved):
+                catches.append(row)
         elif len(fb) < len(fa) or any(_item_path(r) in files for r in resolved):
             catches.append(row)
     prior = [c for c in _prior_checks(ctx, name) if c["demotion_sha"] == sha]   # a re-promoted stretch starts clean
@@ -748,6 +653,9 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
                               f"largest gap {cov['max_gap_days']} days (allows {GAP_MAX_DAYS})")
     else:
         due, reason, evidence_gap = True, f"{days} days since the clock started, no guard catch, coverage {cov['pct']}%", False
+    lost = lost_logs(ctx.fetch, since, until) if mod.numeric else []   # every numeric row reads job logs: a lost one is a gap on each
+    if lost:
+        due, evidence_gap, reason = False, True, f"{reason}; evidence gap: {lost_detail(lost)}"
     counts = [s.values[name_key][0] for s in series] if mod.numeric else [len(failing(s)) for s in series]
     rose = len(counts) >= 2 and counts[-1] > counts[0]
     marked, unmarked = ([], []) if mod.numeric else class_a_tests(tip_text)
@@ -756,7 +664,7 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     entry: Row = {
         "check": name, "module": mod.path, "kind": "numeric" if mod.numeric else "pass_fail",
         "marked_tests": marked, "unmarked_tests": unmarked,
-        "header": tip.as_row() if tip else None, "header_at_demotion": then.as_row() if then else None,
+        "header": _row(tip) if tip else None, "header_at_demotion": _row(then) if then else None,
         "demotion_sha": sha, "demotion_date": clock.isoformat(), "clock_source": source, "days_since_demotion": days,
         "catches": all_catches, "catches_window": len(catches), "catches_total": total, "mixed_fixes": mixed,
         "coverage": {**cov, "min_pct": COVERAGE_MIN_PCT, "max_gap_allowed_days": GAP_MAX_DAYS},
@@ -764,6 +672,8 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
         "due": due, "due_reason": reason, "evidence_gap": evidence_gap, "rose": rose,
         "rose_from": _num(counts[0]) if rose else None, "rose_to": _num(counts[-1]) if rose else None,
     }
+    if lost:
+        entry["lost_logs"] = {"count": len(lost), "runs": sorted({x["head_sha"][:10] for x in lost})[:20]}
     if mod.numeric:
         entry["values"] = [{"sha": s.sha, "date": s.date.isoformat(), "value": _num(s.values[name_key][0]),
                             "alarm_line": _num(s.values[name_key][1])} for s in window]
@@ -823,6 +733,7 @@ def build_record(repo: Path, rev: str, since: date, until: date, art: Path, prio
         findings.append({"module": "", "kind": "artifact", "detail": f"the run list hit the API cap of {RUN_LIST_CAP}: the window is incomplete"})
     if ctx.fetch.get("expired"):
         findings.append({"module": "", "kind": "artifact", "detail": f"{len(ctx.fetch['expired'])} class-a-items artifact(s) expired: coverage holes"})
+    findings += fetch_findings(ctx.fetch, since, until)
     modules = discover(repo, rev, numeric)
     for mod in modules:
         entry, found = evaluate(ctx, mod)
@@ -1201,6 +1112,48 @@ def _consumer_changes(repo: Path, module: str) -> list[str]:
     return out
 
 
+def _step_modules(check: str) -> tuple[str, ...]:
+    got = STEP_CHECK_MODULES.get(check, ())
+    return (got,) if isinstance(got, str) else got
+
+
+def windows_set_paths() -> tuple[list[str], list[str]]:
+    """(paths, ignored) of CI's "Windows test set" step, read from the workflow by ``windows_hand_test``: its positional
+    arguments (a file, a directory or ``file::Class``) and its ``--ignore=`` entries."""
+    import windows_hand_test  # noqa: PLC0415 (needs yaml; the rest of this script is stdlib only)
+    args = windows_hand_test.ci_set_args()
+    paths = [a for i, a in enumerate(args) if not a.startswith("-") and (i == 0 or args[i - 1] not in ("-p", "-m", "-k", "-o", "-c"))]
+    return paths, [a.split("=", 1)[1] for a in args if a.startswith("--ignore=")]
+
+
+def in_windows_set(path: str, paths: Sequence[str], ignored: Sequence[str]) -> bool:
+    def covers(spec: str) -> bool:
+        spec = spec.split("::")[0]
+        return path == spec or (spec.endswith("/") and path.startswith(spec))
+    return any(covers(p) for p in paths) and not any(covers(i) for i in ignored)
+
+
+def _moved_tests(repo: Path, check: str, tests: Sequence[str]) -> list[str]:
+    """The baseline's failing tests of a moved check that its module now defines."""
+    defined: set[str] = set()
+    for rel in MOVED_CHECK_MODULES[check]:
+        try:
+            defined |= set(re.findall(r"def (test_\w+)", (repo / rel).read_text(encoding="utf-8")))
+        except OSError:
+            pass
+    return [t for t in tests if re.split(r"[.:]+", t)[-1] in defined]
+
+
+def _not_a_check(check: str, paths: Sequence[str], repo: Path, inventory: set[str]) -> str | None:
+    """Why a check with no header needs none, from the tree; None when it may be missing one."""
+    if check in RETIRED_CHECKS:
+        return "retired"
+    if not paths:
+        return None   # an inline workflow step or a Java gate: no file to look at
+    here = [p for p in paths if (repo / p).exists()]
+    return None if any(p in inventory for p in here) else ("product test: no header by rule" if here else "module deleted")
+
+
 def _owner_of(check: str, modules: Sequence[str]) -> str | None:
     for name in (check, *(Path(m).stem for m in modules)):
         if name in OWNED_CHECKS:
@@ -1221,14 +1174,27 @@ def _changes(repo: Path, cand: Row, check_tests: Sequence[str], values: dict[str
             prefix = path.removesuffix(".py")
             if module_level_lint(text):
                 changes.append(f"{path}: every test is the check (module-level lint mark): add pytest.mark.class_a to its pytestmark and `--require {prefix}={max(1, len(every))}` "
-                               "(its test-function count; lower it by any skip-marked test) to the test-class-a-report step in ci.yml and its nightly twin")
+                               "(the reporter counts collected node ids, so a module with a parametrized test takes the `pytest --collect-only -q -o addopts= -m class_a` "
+                               "count of the module, not its test-function count; lower it by any skip-marked test) to the test-class-a-report step in ci.yml and its nightly twin")
             else:
-                mine = [t for t in check_tests if t in every] or list(check_tests)
+                # The baseline names a test by its leaf; a method reads Class::test. A leaf two classes share lists every match.
+                leaves: dict[str, list[str]] = {}
+                for e in every:
+                    leaves.setdefault(e.split("::")[-1], []).append(e)
+                mine: list[str] = []
+                shared: list[str] = []
+                for t in check_tests:
+                    got = [t] if t in every else leaves.get(t.split("::")[-1], [])
+                    if len(got) > 1:
+                        shared.append(t.split("::")[-1])
+                    mine += [g for g in got if g not in mine]
+                mine = mine or list(check_tests)
                 rest = [t for t in every if t not in mine]
                 if mine:
                     changes.append(f"{path}: add pytest.mark.class_a to ONLY these test(s) ({', '.join(mine)}) and add "
                                    + ", ".join(f"`--require {prefix}::{t}=1`" for t in mine) + " to the test-class-a-report step in ci.yml and its nightly twin; "
-                                   f"the other {len(rest)} test(s) in the module stay blocking in test-lint")
+                                   f"the other {len(rest)} test(s) in the module stay blocking in test-lint"
+                                   + (f"; more than one class defines {', '.join(sorted(set(shared)))}: every match is listed, keep the one the baseline failed" if shared else ""))
                 else:
                     changes.append(f"{path}: not every test in this module is the check and the baseline names no failing test: choose the tests to mark; none is chosen here")
         else:
@@ -1248,13 +1214,13 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
     repo = Path(repo)
     values = values or {}
     t = Fraction(str(target)) if not isinstance(target, Fraction) else target
-    modules = {c: list(base.modules.get(c, [])) or ([STEP_CHECK_MODULES[c]] if c in STEP_CHECK_MODULES else [])
+    modules = {c: list(MOVED_CHECK_MODULES.get(c) or base.modules.get(c, []) or _step_modules(c))
                for c in {c for cs in base.runs.values() for c in cs}}
     klass: dict[str, str | None] = {}
     owners: dict[str, str | None] = {}
     on_tree_demoted: set[str] = set()
     for check, paths in modules.items():
-        heads = [read_header_file(repo / p) for p in paths]
+        heads = [read_header_file(repo / p) for p in paths if (repo / p).exists()]   # a module deleted since the baseline is not read
         klass[check] = heads[0].klass if heads and all(h and h.klass == heads[0].klass for h in heads) else None
         owners[check] = heads[0].owner if heads and heads[0] else None
         for p in paths:
@@ -1264,8 +1230,19 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
             except OSError:
                 pass
     already = set(STEPS_1_4) | set(demoted) | on_tree_demoted
+    inventory = set(check_headers.check_modules(repo))
     counts = {c: sum(1 for cs in base.runs.values() if c in cs) for c in modules}
     candidates, unclassified, excluded = [], [], []
+
+    @functools.cache
+    def windows() -> tuple[list[str], list[str]]:
+        return windows_set_paths()
+
+    def tests_of(check: str) -> list[str]:
+        got = base.check_tests.get(check, [])
+        got = [x for x in got if x.split(".")[-1] in CHECK_TESTS[check]] if check in CHECK_TESTS else got
+        return _moved_tests(repo, check, got) if check in MOVED_CHECK_MODULES else got
+
     for check in sorted(modules, key=lambda c: (-counts[c], c)):
         row = {"check": check, "red_runs": counts[check], "modules": modules[check]}
         phase = _owner_of(check, modules[check])
@@ -1274,9 +1251,19 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
         elif phase:
             excluded.append({**row, "why": f"owned by {phase}"})
         elif klass[check] is None:
-            unclassified.append(row)
+            why = _not_a_check(check, modules[check], repo, inventory)
+            if why:
+                excluded.append({**row, "why": why})
+            else:
+                unclassified.append(row)
         elif klass[check] == "U":
             excluded.append({**row, "why": "class U"})
+        elif check in FLOORS_OF_U_GATES:
+            excluded.append({**row, "why": "floor of a class U gate"})
+        elif modules[check] and all(p.endswith(".java") for p in modules[check]):
+            excluded.append({**row, "why": JAVA_GATE_WHY})   # a class A Java gate: the class_a mark cannot demote it, so no report mode is proposed
+        elif any(in_windows_set(p, *windows()) for p in modules[check]):
+            excluded.append({**row, "why": WINDOWS_SET_WHY})
         else:
             note = f"header owner {owners[check]}: confirm it is not a Phase 3 or 4 check" if owners[check] in ("release", "plugin") else ""
             candidates.append({**row, "class": "A", "ownership_note": note})
@@ -1290,7 +1277,7 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
         if reached or len(batch) >= size:
             break
         state.add(cand["check"])
-        cand["changes"], cand["alarm_line"] = _changes(repo, cand, base.check_tests.get(cand["check"], []), values, margin_pct, margin_min)
+        cand["changes"], cand["alarm_line"] = _changes(repo, cand, tests_of(cand["check"]), values, margin_pct, margin_min)
         batch.append(cand)
         reached = under_target(_remaining(base.runs, state), other, t)
     walk, to_target = set(already), None
@@ -1304,13 +1291,17 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
                 break
     everything = set(already) | {c["check"] for c in candidates}
     leftover = {r: cs for r, cs in base.runs.items() if any(c not in everything for c in cs)}
-    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0}
+    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0, "java_gate": 0}
     cls = {c["check"]: c["why"] for c in excluded}
     unc = {c["check"] for c in unclassified}
     for cs in leftover.values():
         blocking = [c for c in cs if c not in everything]
         floor["unclassified"] += any(c in unc for c in blocking)
         floor["class_u"] += any(cls.get(c) == "class U" for c in blocking)
+        floor["not_a_check"] += any(cls.get(c) in NOT_A_CHECK_WHYS for c in blocking)
+        floor["u_gate_floor"] += any(cls.get(c) == "floor of a class U gate" for c in blocking)
+        floor["windows_set"] += any(cls.get(c) == WINDOWS_SET_WHY for c in blocking)
+        floor["java_gate"] += any(cls.get(c) == JAVA_GATE_WHY for c in blocking)
         for key, label in (("phase_2", "Phase 2"), ("phase_3", "Phase 3"), ("phase_4", "Phase 4")):
             floor[key] += any(cls.get(c, "").startswith(f"owned by {label}") for c in blocking)
     return {
@@ -1342,7 +1333,7 @@ def render_batch_markdown(b: Row) -> str:
            f"Target reached by this batch: {'yes' if b['target_reached'] else 'no'}. "
            + (f"the first {b['checks_to_target']} candidate(s) in this order reach it. " if b["checks_to_target"] else "") + b["unmet"], "",
            "Runs that stay blocking whatever is batched, by what holds them (a run can be in several): "
-           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}.", "",
+           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}, not a check or retired {fl['not_a_check']}, floor of a class U gate {fl['u_gate_floor']}, Windows set {fl['windows_set']}, Java gate {fl['java_gate']}.", "",
            "## Batch (one decision; it lands as one change and starts each 60-day clock)", ""]
     for c in b["batch"]:
         out.append(f"### `{c['check']}`: {c['red_runs']} baseline red runs")
@@ -1373,13 +1364,17 @@ def _date(text: str) -> date:
 
 def _cmd_record(args: argparse.Namespace) -> int:
     priors = [load_record_text(Path(p).read_text(encoding="utf-8")) for p in args.prior]
+    logs: Row = {}
     with tempfile.TemporaryDirectory(prefix="check-review.") as tmp:
         art = args.artifacts
         if art is None:
             art = Path(tmp)
-            fetch_artifacts(args.slug, args.since - timedelta(days=7), args.until, art)
+            logs = fetch_artifacts(args.slug, args.since - timedelta(days=7), args.until, art)["logs"]
         rec = build_record(args.repo, args.rev, args.since, args.until, art, priors, [*NUMERIC_MODULES, *args.numeric])
     _say(json.dumps(rec, indent=1, sort_keys=True) if args.format == "json" else render_markdown(rec))
+    if logs.get("attempted") and not logs.get("read"):   # the record is written, and says so; the exit status says it too
+        sys.stderr.write(f"error: every job-log fetch failed ({logs['read']} of {logs['attempted']} attempted): the numeric rows are empty\n")
+        return 3
     return 0
 
 

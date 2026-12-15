@@ -234,6 +234,114 @@ class Rdr229RestoreIdFillTest {
         assertThat(env.count("chunks", tenant)).isZero();
     }
 
+    /**
+     * RDR-229 P4.1 A3b's rule ("collection required") applied to a restore (nexus-p2m1x.35.3): a row with no collection id and an empty or NULL
+     * name is filled with a NULL id, which the NOT NULL column or the CHECK (id IS NOT NULL) of vectors-088 refuses mid-load. The refusal
+     * names the table and the name column, and nothing is written.
+     */
+    private static final String BLANK = "restore_blank_collection_name";
+
+    /** The id columns the target requires: the NOT_NULL rows of the two lists, as (table, name column, id column) sites of {@code exportedSites}. */
+    private static List<Site> requiredSites() throws IOException {
+        Set<String> required = new LinkedHashSet<>();
+        for (String list : List.of("p31-checks.tsv", "p41-idnn-checks.tsv")) {
+            for (String line : Files.readAllLines(LIST.resolveSibling(list))) {
+                if (line.isBlank() || line.startsWith("#") || line.startsWith("table\t")) continue;
+                String[] f = line.split("\t");
+                if (f[4].equals("NOT_NULL")) required.add(f[0] + "." + f[2]);
+            }
+        }
+        return exportedSites().stream().filter(s -> required.contains(s.table() + "." + s.idColumn())).toList();
+    }
+
+    private static ImportTestEnv.BackupFile withFirstNameBlank(ImportTestEnv.BackupFile file, Site site, byte[] blank) {
+        int nameAt = file.columnIndex(site.table(), site.nameColumn());
+        int[] edited = {0};
+        return editRows(file, site.table(), rows -> rows.stream()
+            .map(r -> edited[0]++ == 0 ? withField(r, nameAt, blank) : r).toList());
+    }
+
+    private void assertBlankRefusedNothingWritten(Site site, String tenant, JsonNode end) {
+        assertThat(status(end)).as(site + ": " + end).startsWith("failed: " + BLANK)
+            .contains(site.table() + "." + site.nameColumn() + ": 1 row has no collection name").contains("collection required");
+        assertThat(env.count("catalog_collections", tenant)).as(site + ": the refusal writes nothing").isZero();
+        assertThat(env.count(site.table(), tenant)).isZero();
+        assertThat(env.count("chunks", tenant)).isZero();
+    }
+
+    @Test
+    void aBlankNameOnATableWhoseIdTheTargetRequiresIsRefusedNamingTheTableAndColumnBeforeAnyWrite() throws Exception {
+        ImportTestEnv.BackupFile file = fixture();
+        List<Site> sites = requiredSites();
+        List<Site> tried = new ArrayList<>();
+        for (Site site : sites) {
+            if (file.rows(site.table()) == 0) continue;
+            tried.add(site);
+            String tenant = "t-p35-3-blank-" + tried.size();
+            JsonNode end = env.restore(env.newTenant(tenant), withFirstNameBlank(file, site, utf8("")));
+            assertBlankRefusedNothingWritten(site, tenant, end);
+        }
+        assertThat(tried).as("non-vacuity: the fixture holds rows in the required-id tables it was tried on").hasSizeGreaterThanOrEqualTo(3);
+        assertThat(tried.stream().map(Site::table)).contains("chunks");
+    }
+
+    @Test
+    void aNullNameOnTheChunksTableIsRefusedLikeABlankOne() throws Exception {
+        Site chunks = new Site("chunks", "collection", "collection_id");
+        String tenant = "t-p35-3-null";
+        JsonNode end = env.restore(env.newTenant(tenant), withFirstNameBlank(fixture(), chunks, null));
+        assertBlankRefusedNothingWritten(chunks, tenant, end);
+    }
+
+    /** The file with a registry id on every registry row (distinct, the file's own), and a NULL collection_id column on chunks. */
+    private static ImportTestEnv.BackupFile withRegistryIdsAndNullChunkIds() throws IOException {
+        ImportTestEnv.BackupFile f = fixture().withColumn("catalog_collections", "collection_id", "bigint", null);
+        int idAt = f.columnIndex("catalog_collections", "collection_id");
+        long[] next = {1000};
+        return editRows(f, "catalog_collections", rows -> rows.stream().map(r -> withField(r, idAt, bigint(next[0]++))).toList())
+            .withColumn("chunks", "collection_id", "bigint", null).seal();
+    }
+
+    @Test
+    void aBlankNameWithAValidRegistryCollectionIdRestoresAndOneWithANullIdIsRefused() throws Exception {
+        ImportTestEnv.BackupFile file = withRegistryIdsAndNullChunkIds();
+        int nameAt = file.columnIndex("chunks", "collection");
+        int idAt = file.columnIndex("chunks", "collection_id");
+        BinaryCopyTestSupport.Row first = allRows(file, "chunks").get(0);
+        String name = fieldText(first, nameAt);
+        int registryNameAt = file.columnIndex("catalog_collections", "name");
+        int registryIdAt = file.columnIndex("catalog_collections", "collection_id");
+        byte[] registryId = allRows(file, "catalog_collections").stream()
+            .filter(r -> name.equals(fieldText(r, registryNameAt))).map(r -> r.fields().get(registryIdAt)).findFirst().orElseThrow();
+        Site chunks = new Site("chunks", "collection", "collection_id");
+
+        int[] edited = {0};
+        ImportTestEnv.BackupFile withId = editRows(file, "chunks", rows -> rows.stream()
+            .map(r -> edited[0]++ == 0 ? withField(withField(r, nameAt, utf8("")), idAt, registryId) : r).toList());
+        String restored = "t-p35-3-id-arm-ok";
+        JsonNode end = env.restore(env.newTenant(restored), withId);
+        assertThat(status(end)).as("a blank name with a collection id the registry holds is mapped by id: " + end).isEqualTo("committed");
+        assertThat(num(ctx -> examined(ctx, restored, chunks))).as("the blank-named row took its collection's name")
+            .isEqualTo(file.rows("chunks")).isPositive();
+        assertThat(num(ctx -> wrongIds(ctx, restored, chunks))).isZero();
+
+        int[] again = {0};
+        ImportTestEnv.BackupFile noId = editRows(file, "chunks", rows -> rows.stream()
+            .map(r -> again[0]++ == 0 ? withField(r, nameAt, utf8("")) : r).toList());
+        String refused = "t-p35-3-id-arm-null";
+        assertBlankRefusedNothingWritten(chunks, refused, env.restore(env.newTenant(refused), noId));
+    }
+
+    @Test
+    void aBlankNameOnATableWhoseIdMayBeNullStillRestores() throws Exception {
+        // catalog_documents.physical_collection_id is nullable (anEmptyNameKeepsANullId): the refusal must not widen to it
+        Site documents = new Site("catalog_documents", "physical_collection", "physical_collection_id");
+        assertThat(requiredSites()).as("the list does not name it").doesNotContain(documents);
+        String tenant = "t-p35-3-nullable";
+        JsonNode end = env.restore(env.newTenant(tenant), withFirstNameBlank(fixture(), documents, utf8("")));
+        assertThat(status(end)).as(end.toString()).isEqualTo("committed");
+    }
+
     // ── a file's ids are never trusted ──────────────────────────────────────────────────────────
 
     /**

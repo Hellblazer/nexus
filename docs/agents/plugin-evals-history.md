@@ -9,6 +9,10 @@ not the old file verbatim: it is the README as it stood after that day's edits t
 and running sections, before the trim. Its status section is superseded by the 2026-11-28
 sample run recorded in the author guide; its run table and later sections are the record.
 
+> **Dated 2026-12-10.** The layout and case counts below ("25 cases") are the README of
+> 2026-11-28 and are not current: `conexus/evals/` holds 50 case directories on 2026-12-10.
+> Read the corpus itself for the count.
+
 # Skill-triggering eval suite (nexus-7zup9)
 
 `claude plugin eval` corpus for the conexus plugin's skill-triggering
@@ -405,6 +409,8 @@ In CI, this suite gates PRs that touch [`conexus/skills/*/SKILL.md`](https://git
 `experimental.evals` — the surfaces that can silently move which skill a
 given prompt triggers. It does not need to run on every PR; skill
 descriptions change rarely relative to code.
+
+[Annotation 2026-12-10: CI does not run this suite; the path-filtered job was proposed in nexus-dkotg and declined 2026-08-23; see tests/test_eval_corpus_lint.py.]
 
 ## Maintenance rule (future lint hook)
 

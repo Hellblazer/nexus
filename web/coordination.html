@@ -3,139 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="How you ask a Claude Code session in another repository to do a job, correct a background agent while it works, and see what waits, all through the Nexus tuple space.">
+<meta name="description" content="Send work to another Claude Code session, follow up with a correction and check your mailbox for replies.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="assets/dome.svg">
 <title>Coordination Between Sessions and Agents</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
-@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
-h2{font-size:27px}
-h3{font-size:18px;margin-top:26px}
-p{margin:12px 0;max-width:68ch}
-.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-.hidden{display:none!important}
-
-/* rail */
-.rail{position:sticky;top:24px}
-.rail .eyebrow{margin-bottom:8px}
-.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
-.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
-.rail a:hover{background:var(--paper)}
-.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
-
-/* lessons */
-.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
-.lesson:first-of-type{border-top:0;padding-top:8px}
-.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
-.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
-.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative;margin:12px 0}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
-pre.out b{color:var(--ink);font-weight:500}
-.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
-.callout p{margin:4px 0}
-.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
-
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-
-
-/* figures */
-figure.fig{margin:18px 0;max-width:68ch}
-figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
-figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
-figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
-figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
-figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
-figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
-figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
-figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
-figure.fig .you-edge{stroke:var(--brass)}
-figure.fig .dash{stroke-dasharray:4 3}
-
-/* investigate further */
-.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
-.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
-.further li{margin:4px 0}
-
-/* tier diagram */
-.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
-@media (max-width:560px){.tiers{grid-template-columns:1fr}}
-.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
-.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
-.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
-.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
-.tier code{font-size:.85em}
-.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
-
-/* entry table */
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto}
-.gloss-wrap{margin:22px 0 8px;max-width:68ch}
-details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
-details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
-details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details.gloss[open] summary::after{content:"–"}
-details.gloss table{margin:0;font-size:14px}
-details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
-details.gloss tr:last-child td{border-bottom:0}
-ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
-ol.plain li,ul.plain li{margin:3px 0}
-.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
-.finish h2{font-size:24px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-@media (prefers-reduced-motion:reduce){.copy{transition:none}}
-</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
 <style>
 details.gloss td:first-child{width:11em;white-space:normal}
 details.gloss.out{max-width:68ch;margin:10px 0}
@@ -147,27 +20,37 @@ figure.fig .busy.other{stroke:var(--ink-3)}
 figure.fig circle.ev{fill:currentColor;stroke:none}
 </style>
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="index.html"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="index.html#install">Install</a>
+    <a href="index.html#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
 <div class="wrap">
 
 <nav class="rail" aria-label="Lessons">
-  <div class="eyebrow">Coordination</div>
+  <button class="contents" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
   <ol id="toc">
-    <li><a href="#l1">Ask a peer, and keep working</a></li>
+    <li><a href="#l1">Ask another session for help</a></li>
     <li><a href="#l2">Correct an agent while it works</a></li>
-    <li><a href="#l3">See where a name goes and what waits</a></li>
-    <li><a href="#l4">Appendix: how it works</a></li>
+    <li><a href="#l3">Look up a name and check your mailbox</a></li>
+    <li><a href="#l4">How messages arrive</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="tutorial.html">← Tutorial</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research.html">← Research with Nexus</a><br><a href="research-in-nexus.html">← Research in Nexus</a><br><a href="journey-from-7-6-1.html">← From 7.6.1 to 8.1.2</a><br><a href="journey-from-8-1-2.html">← From 8.1.2 to 8.5.15</a><br><a href="tuple-space.html">← The tuple space</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
 </nav>
 
 <main>
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · coordination</span><a href="tuple-space.html">← The tuple space</a></div>
-<h1>Coordination Between Sessions and Agents</h1>
-<p class="lede">You can ask a session in another repository to do a job, or correct a background agent while it works. Claude writes each request as a record in <a href="tuple-space.html">the Nexus tuple space</a>, and your session keeps working.</p>
-<p class="note">Words like <span class="ph">&lt;PEER NAME&gt;</span> are placeholders, and the prompts are examples.</p>
-
+<h1 id="main" tabindex="-1">Coordination Between Sessions and Agents</h1>
+<p class="lede">There are times when it’s convenient to keep two Claude Code sessions open on the same project. You might be working on a change in one session while the other runs the test suite on a test machine.</p>
+<p>You could copy the request into the second session and bring the results back yourself. With Nexus you can give each session a name and let them exchange messages through their mailboxes. If you’ve gone home by the time the tests finish, the reply can wait in your mailbox until you pick it up or the message expires.</p>
+<p>The mailboxes live in the <a href="tuple-space.html">Nexus tuple space</a>. To try this across machines, connect both sessions to the same Nexus engine and tenant.</p>
+<p class="note">In the examples below, replace <span class="ph">&lt;PEER NAME&gt;</span> with the name of the session you want to reach.</p>
 <div class="gloss-wrap"><details class="gloss"><summary>Terms used on this page</summary><table class="terms">
 <tr><th>Term</th><th>Meaning</th></tr>
 <tr><td>tuple</td><td>One record in the tuple space. A message is one tuple.</td></tr>
@@ -182,14 +65,14 @@ figure.fig circle.ev{fill:currentColor;stroke:none}
 
 <!-- ============ 1 ============ -->
 <section class="lesson" id="l1">
-<div class="lhead"><span class="lnum">1</span><h2>Ask a peer, and keep working</h2><span class="ltime">4 min</span></div>
-<p class="why">SendMessage works while the reader is live. A request in the tuple space outlives both conversations, so the peer doesn't need to be running when you send.</p>
+<div class="lhead"><span class="lnum">1</span><h2>Ask another session for help</h2><span class="ltime">4 min</span></div>
+<p class="why">If you know the other session is running, you can reach it directly with <code>SendMessage</code>. For work you want the other session to pick up when it next comes online, ask Claude to use the mailbox.</p>
 
 <div class="see">What you type</div>
 <div class="cmd"><pre>Ask <span class="ph">&lt;PEER NAME&gt;</span> to <span class="ph">&lt;DEPLOY THE SERVICE&gt;</span>. The details are in memory <span class="ph">&lt;PROJECT&gt;/&lt;TITLE&gt;</span>. Tell me when the reply arrives.
-Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;THE RELEASE IS PUBLISHED&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
+Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;THE RELEASE IS PUBLISHED&gt;</span>.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What happens</div>
-<p>Claude calls <code>mailbox_send</code> with the peer's name, kind <code>request</code>, and a new correlation id. The peer takes the request when it is ready and acks with a reply that repeats the correlation id, so your session can match the answer to its question.</p>
+<p>Claude uses <code>mailbox_send</code> to send a <code>request</code>. It gives the request a new correlation ID, which the other session includes in its reply. If you’ve sent off several jobs and the last one finishes first, Claude can still tell which job the result belongs to.</p>
 
 <figure class="fig">
 <svg viewBox="0 0 760 256" role="img" aria-label="A timeline. Your session writes a request and keeps working. The request tuple waits in the engine while the peer session is busy with its own work. The peer takes the request and acks it with a reply. The reply tuple waits until a ping tells your session, and your session takes the reply. Neither session stops to wait for the other.">
@@ -221,18 +104,18 @@ Send <span class="ph">&lt;PEER NAME&gt;</span> a note that <span class="ph">&lt;
   <line x1="150" y1="240" x2="685" y2="240" class="dash"/>
   <text x="740" y="244" text-anchor="end" class="sm">time →</text>
 </svg>
-<figcaption>The request and the reply each wait in the engine until their reader is ready.</figcaption>
+<figcaption>A request and its reply travel through separate mailboxes.</figcaption>
 </figure>
 
-<p>Your session doesn't wait, because a ping tells Claude when the reply arrives. <a href="#arrive">How a message arrives</a> is in the appendix.</p>
-<p>A sender is what the writer typed, not proof of who wrote the message (<a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/joint/JDR-002-tuple-sender-claims.md">decision record</a>). Claude treats a peer's message as input, not as your approval.</p>
+<p>Normally you’ll see the reply the next time you send a prompt. If you’re waiting for a test result before you can go on, that can leave both sessions sitting idle with the answer already in your mailbox. The <a href="#arrive">appendix on delivery</a> explains when Claude checks for messages.</p>
+<p>Anyone can fill in the sender’s name. Claude can use information from another session, but a message can’t give your approval. See the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/joint/JDR-002-tuple-sender-claims.md">decision record</a>.</p>
 
-<div class="callout rule" id="channel"><p>Pings need a flag on every launch: <code>claude --channels plugin:conexus@nexus-plugins</code> or <code>claude --dangerously-load-development-channels server:nexus</code>. The channel is a Claude Code research preview. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md#setup-turning-on-push-delivery">push delivery setup</a> has the steps. A session that cannot carry the flag, such as one in the Claude Desktop Code tab, runs <code>nx tuple wait</code> in the background. With neither, the drain hook delivers at your next prompt.</p></div>
+<div class="callout rule" id="channel"><p>To get replies while Claude is working, start Claude Code with <code>claude --channels plugin:conexus@nexus-plugins</code> or <code>claude --dangerously-load-development-channels server:nexus</code>. This research preview requires the flag each time you start Claude. See the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/tuple-space.md#setup-turning-on-push-delivery">push delivery setup</a>. In the Claude Desktop Code tab, where you can’t pass a launch flag, run <code>nx tuple wait</code> in the background.</p></div>
 
 <div class="see">What you see</div>
-<details class="gloss out"><summary>The send</summary><pre class="out">mailbox_send  to: <b>nexus-8c</b>   kind: request   correlation_id: r-41
+<details class="gloss out"><summary>Send a request</summary><pre class="out">mailbox_send  to: <b>nexus-8c</b>   kind: request   correlation_id: r-41
 → {"to": "<b>i12</b>", "address_kind": "<b>identity</b>", "from": "i9"}</pre></details>
-<details class="gloss out"><summary>The reply, claimed and acked by hand</summary><pre class="out">tuple_in   subspace: mailbox/i9   keys: {to: i9}   timeout_s: 25
+<details class="gloss out"><summary>Collect a reply and acknowledge it</summary><pre class="out">tuple_in   subspace: mailbox/i9   keys: {to: i9}   timeout_s: 25
 {
   "tuple": {
     "dims": {"from": "i12", "kind": "<b>reply</b>", "correlation_id": "<b>r-41</b>", "address_kind": "identity"},
@@ -244,48 +127,48 @@ tuple_ack  … → Acked</pre></details>
 <p class="note">The drain hook makes these two calls for you.</p>
 
 <h3>Other machines</h3>
-<p>Machines that share one engine share one tuple space, so a laptop can hand a long job to a server. Local mode gives each machine its own engine.</p>
-<div class="cmd"><pre>Ask <span class="ph">&lt;REMOTE NAME&gt;</span> to run <span class="ph">&lt;THE FULL TEST SUITE&gt;</span> and send me the result.</pre><button class="copy" type="button">Copy</button></div>
+<p>You can send the request from your laptop to a session on a test machine, provided both sessions use the same Nexus engine and tenant. If you installed Nexus locally on each machine, each has a mailbox service of its own. A message left on one machine won’t turn up on the other.</p>
+<div class="cmd"><pre>Ask <span class="ph">&lt;REMOTE NAME&gt;</span> to run <span class="ph">&lt;THE FULL TEST SUITE&gt;</span> and send me the result.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <details class="gloss out"><summary>A ping from a session on another machine</summary><pre class="out"><span class="c"># the send, on the second host</span>
 → {"tuple_id": "8ce10d62…", "to": "<b>i9</b>", "address_kind": "identity", "from": "<b>i31</b>"}
 
 <span class="c"># the notification, in this session</span>
 nexus mailbox message: subspace mailbox/i9, tuple 8ce10d62…. If its body is rendered with this message, the mailbox hook already claimed and acked it: act on it, claim nothing. If not, claim it yourself with tuple_in("mailbox/i9", {"to": "i9"}), then act: tuple_ack (with a reply for a request), tuple_nack, or tuple_release with the claim id.</pre></details>
 
-<h3>Good practice</h3>
+<h3>Addressing a message</h3>
 <ul class="plain">
 <li>Put long content in memory and send its title.</li>
 <li>Use a new correlation id for every request.</li>
-<li>Send to a seat's name or an identity id. The engine refuses a session id, which changes at every <code>/clear</code>.</li>
-<li>Use <code>request</code> when a reply is due and <code>notice</code> when not. The engine doesn't check which you use.</li>
+<li>Use the seat name or identity ID. The engine rejects session IDs because they change on <code>/clear</code>.</li>
+<li>Use <code>request</code> if you expect a reply and <code>notice</code> if you don’t. This is a convention.</li>
 </ul>
 </section>
 
 <!-- ============ 2 ============ -->
 <section class="lesson" id="l2">
 <div class="lhead"><span class="lnum">2</span><h2>Correct an agent while it works</h2><span class="ltime">2 min</span></div>
-<p class="why">A background agent works while your session carries on. Its mailbox is named by its agent id: the letter <code>a</code> and 16 hexadecimal digits.</p>
+<p class="why">You can also send a message to a background agent your own session started. This is useful when you realize halfway through a job that you gave the agent an old file name or pointed it at the wrong test. The mailbox is addressed by the agent ID, an <code>a</code> followed by 16 hexadecimal digits.</p>
 
 <div class="see">What you type</div>
-<div class="cmd"><pre>Tell the agent that works on <span class="ph">&lt;THE TASK&gt;</span> that <span class="ph">&lt;THE CHANGE&gt;</span>.</pre><button class="copy" type="button">Copy</button></div>
+<div class="cmd"><pre>Tell the agent that works on <span class="ph">&lt;THE TASK&gt;</span> that <span class="ph">&lt;THE CHANGE&gt;</span>.</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What happens</div>
-<p>Claude sends the correction with <code>mailbox_send</code> and carries on. It waits in the agent's mailbox until the agent reads it. The agent's start hook tells it to check its inbox before it reports back, though no hook enforces that.</p>
+<p>Claude sends the correction with <code>mailbox_send</code>. The agent’s startup instructions ask it to check for messages before reporting back. It can still miss a correction, particularly if it’s just finishing up, so check the result against the new instructions when it comes back.</p>
 <div class="see">What you see</div>
 <details class="gloss out"><summary>What the agent sees when it starts</summary><pre class="out">Claimant id: <b>a4873be6337bcac8c</b> — mailbox: <b>mailbox/a4873be6337bcac8c</b></pre></details>
 </section>
 
 <!-- ============ 3 ============ -->
 <section class="lesson" id="l3">
-<div class="lhead"><span class="lnum">3</span><h2>See where a name goes and what waits</h2><span class="ltime">3 min</span></div>
-<p class="why">Claude answers from the engine's rows, not from memory of the conversation. Reading takes no message.</p>
+<div class="lhead"><span class="lnum">3</span><h2>Look up a name and check your mailbox</h2><span class="ltime">3 min</span></div>
+<p class="why">If you expected a reply by now, first check where you sent the request and whether the reply is already waiting. You can look in a mailbox as often as you like. Reading the messages this way leaves them available for delivery.</p>
 
 <div class="see">What you type</div>
 <div class="cmd"><pre>Which identity does the name <span class="ph">&lt;NAME&gt;</span> reach?
 What is waiting in your mailbox?
-Is my channel push working?</pre><button class="copy" type="button">Copy</button></div>
+Is my channel push working?</pre><button class="copy" type="button" hidden>Copy</button></div>
 <div class="see">What happens</div>
-<p>For a name, Claude runs <code>nx identity show</code>, which shows the seat's identity and whether a session holds it. For the mailbox, Claude reads with <code>tuple_rd</code> and takes nothing.</p>
-<p>For the push, Claude reads the channel row of <code>nx doctor</code>: whether the push is alive and when it last woke.</p>
+<p>Claude runs <code>nx identity show</code> to look up the seat and its current session. It uses <code>tuple_rd</code> to read the mailbox.</p>
+<p>For delivery problems, Claude checks the channel row in <code>nx doctor</code> to see whether the channel is running and when it last woke up.</p>
 <div class="see">What you see</div>
 <details class="gloss out"><summary>The channel row</summary><pre class="out">✓ tuples.channel_delivery: waiter alive; last wake 7s ago; announced=0, pending=0</pre></details>
 
@@ -294,12 +177,12 @@ Is my channel push working?</pre><button class="copy" type="button">Copy</button
 nx tuple stats mailbox/<span class="ph">&lt;IDENTITY&gt;</span>  <span class="c"># one mailbox</span>
 nx tuple rd mailbox/<span class="ph">&lt;IDENTITY&gt;</span> -n 20  <span class="c"># read without taking</span>
 nx identity show <span class="ph">&lt;SEAT NAME&gt;</span>  <span class="c"># which identity a name reaches</span>
-nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="copy" type="button">Copy</button></div>
-<details class="gloss out"><summary>What Claude sees: three mailboxes from one tuple_list call</summary><pre class="out">tuple_list
+nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="copy" type="button" hidden>Copy</button></div>
+<details class="gloss out"><summary>Three mailboxes in a single listing</summary><pre class="out">tuple_list
 {"subspace": "mailbox/i9",   "available": 0, "claimed": 0, "lapsed": 0, "dead": 0, "consumed": <b>24</b>}
 {"subspace": "mailbox/i14",  "available": <b>2</b>, "claimed": 0, "lapsed": 0, "dead": 0, "consumed": 0, "oldest_created_at": "…"}
 {"subspace": "mailbox/…",    "available": 0, "claimed": 0, "lapsed": 0, "dead": <b>1</b>, "consumed": 4}</pre></details>
-<p class="note">The first mailbox delivered all 24 of its messages. The second holds two that nobody has taken. The third holds one dead letter.</p>
+<p class="note">All 24 messages in the first mailbox have been delivered. Two are waiting in the second, and the third has one dead letter.</p>
 <details class="gloss"><summary>What the counts mean</summary><table class="terms">
 <tr><th>Count</th><th>Meaning</th></tr>
 <tr><td>available</td><td>Waiting, and nobody has taken it.</td></tr>
@@ -309,17 +192,17 @@ nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="
 <tr><td>consumed</td><td>Delivered and acked. The body is gone, and only the count remains.</td></tr>
 <tr><td>expired_unpurged</td><td>Past its time limit, so the next cleanup removes it.</td></tr>
 </table></details>
-<p><code>nx doctor</code> has a row for each thing that can go wrong in the space. A healthy space shows small numbers and no warnings.</p>
+
 </section>
 
 <!-- ============ 4 ============ -->
 <section class="lesson" id="l4">
-<div class="lhead"><span class="lnum">4</span><h2>Appendix: how it works</h2><span class="ltime">reference</span></div>
-<p class="why">You need none of this to use the tuple space.</p>
+<div class="lhead"><span class="lnum">4</span><h2>How messages arrive</h2><span class="ltime">reference</span></div>
+<p class="why">There’s a distinction between telling a session that mail has arrived and delivering the mail. The distinction matters if you’ve seen a notification and are wondering why Claude hasn’t acted on the message yet.</p>
 
-<details class="gloss" id="arrive"><summary>How a message arrives</summary><div style="padding:0 14px 12px">
-<p>A message arrives while Claude works on something else. With the channel flag, the session's MCP server pings Claude with the subspace and tuple id, never the body, and never takes the message itself.</p>
-<p>The ping also wakes the drain hook, which usually claims, acks and shows Claude the body, so Claude claims nothing. The drain hook also delivers an owner's answer to an ask, as an unverified claim.</p>
+<details class="gloss" id="arrive"><summary>With the channel enabled</summary><div style="padding:0 14px 12px">
+<p>The channel tells Claude which mailbox and tuple ID to check. The message body stays in the engine until a reader claims it.</p>
+<p>Usually the plugin’s drain hook claims the message, acknowledges it and shows Claude the contents. When the hook delivers an answer to a question for the owner, Claude still has to verify it.</p>
 <figure class="fig">
 <svg viewBox="0 0 760 262" role="img" aria-label="The session's own nexus MCP server never takes the message. It announces a reference to it, naming only the subspace and the tuple id. That reference wakes the same prompt's drain hook, which usually claims, acks and renders the body before Claude's turn. Claude acts on the body and claims nothing. If nothing claims the row in time, the drain hook still claims, acks and shows it at the next prompt instead.">
   <rect class="bag" x="290" y="18" width="180" height="46" rx="4"/><text x="380" y="38" text-anchor="middle">mailbox</text><text x="380" y="55" text-anchor="middle" class="lbl">in the engine</text>
@@ -335,20 +218,20 @@ nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="
   <text x="226" y="212" text-anchor="end" class="lbl">notification: subspace + tuple id</text>
   <text x="540" y="214" class="lbl">shows the body</text>
 </svg>
-<figcaption>The channel announces a reference to the message: where it is, never the body.</figcaption>
+<figcaption>The notification identifies the message. The hook retrieves it.</figcaption>
 </figure>
-<p>A session without the plugin's hooks calls <code>tuple_in</code>, then <code>tuple_ack</code>, with a reply if one is due. <code>tuple_nack</code> counts a failed attempt. <code>tuple_release</code> counts nothing, so nacking by mistake risks a dead letter.</p>
-<p>Without the channel, the drain hook takes up to ten waiting messages at each prompt, so a message reaches Claude at the next prompt instead.</p>
+<p>Without the plugin hooks, a session calls <code>tuple_in</code> to claim a message and <code>tuple_ack</code> to acknowledge it and send any reply. To return it unread, use <code>tuple_release</code>. Using <code>tuple_nack</code> counts a failed attempt and can turn the message into a dead letter.</p>
+<p>Without a channel, the hook collects up to ten messages each time you send a prompt.</p>
 <p>A session that cannot carry the channel flag runs <code>nx tuple wait</code> in the background, which exits when a message arrives. If your permission mode asks before each Bash command, allow <code>Bash(nx tuple wait:*)</code>, or an unanswered prompt ends the push.</p>
 </div></details>
 
 <details class="gloss" id="names"><summary>Names, identities, and /clear</summary><div style="padding:0 14px 12px">
 <p>Peers reach a session by its identity or its seat's name. The engine resolves the name to the identity.</p>
-<p>A rename keeps working for seven days. A session id is not an address, since it changes at every <code>/clear</code>, and the engine refuses it. Mail for a seat that no session holds waits in the identity's mailbox.</p>
+<p>The old name still works for seven days after a rename. While the seat is vacant, mail waits in its mailbox until it expires.</p>
 <details class="gloss out"><summary>What Claude sees at session start</summary><pre class="out">Nexus ready (session: <b>5b354c36-d317-4a00-aa15-f567e65a7209</b>).
 …
 <b>MAILBOX DELIVERY: mail to this session goes to its identity's mailbox, addressed by identity id ("i" and digits) or seat name, never by session id or ListAgents name; nothing to subscribe</b>; it is delivered over the channel regardless. …</pre></details>
-<p><code>/clear</code> keeps the identity, so mail still waits, but the new session has no board subscriptions and needs a new subscribe.</p>
+<p>After <code>/clear</code> the session keeps its identity and waiting mail. It needs to subscribe to its boards again.</p>
 </div></details>
 
 <details class="gloss" id="fork"><summary>Forking a session</summary><div style="padding:0 14px 12px">
@@ -382,24 +265,5 @@ nx doctor  <span class="c"># includes the tuple rows</span></pre><button class="
 </main>
 </div>
 
-<script>
-(function(){
-  document.querySelectorAll(".copy").forEach(function(btn){
-    btn.addEventListener("click",function(){
-      var pre=btn.parentElement.querySelector("pre");
-      var text=pre.textContent.split("\n").map(function(l){return l.replace(/\s+#.*$/,"");}).filter(function(l){return l.trim();}).join("\n");
-      function ok(){btn.textContent="Copied";setTimeout(function(){btn.textContent="Copy";},1400);}
-      function fail(){btn.textContent="Select and copy";setTimeout(function(){btn.textContent="Copy";},2200);}
-      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(ok,fail);}else{fail();}
-    });
-  });
-  function openHash(){
-    var t=location.hash&&document.getElementById(location.hash.slice(1));
-    if(t&&t.tagName==="DETAILS"){t.open=true;}
-  }
-  window.addEventListener("hashchange",openHash);
-  openHash();
-})();
-</script>
 </body>
 </html>

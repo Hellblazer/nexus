@@ -65,7 +65,7 @@ Example complete chat response:
 
     Paste this in the next session after /clear:
 
-    cat /tmp/nexus-continuation-luciferase-main-2026-05-23.md
+    cat /tmp/<project>-continuation-<topic>-<date>.md
 
 The user selects the third line (mouse drag or triple-click), copies (`cmd-C` or terminal-specific binding), `/clear`s, pastes, hits return. The next session sees `cat <path>` as its first user message, reads the handoff, resumes.
 

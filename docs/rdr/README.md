@@ -269,16 +269,20 @@ An RDR (Research-Design-Review) is a short document that records a technical dec
 | [RDR-250](rdr-250-multi-hop-answers-past-the-six-chunk-budget.md) | Multi-hop answers read past the six-chunk generator budget | Feature | Closed | 2026-11-15 |
 | [RDR-251](rdr-251-taxonomy-compute-on-the-engine.md) | Taxonomy Compute on the Engine: Discover, Labels and Cross-Links Without Downloading the Collection (RDR-193 Part B) | Architecture | Deferred | 2026-11-16 |
 | [RDR-252](rdr-252-aura-relevance-and-one-responder.md) | Groups, Relevance and One Responder: Raid-Style Coordination for Sessions, with Auras That Load by Membership and Act by Assignment | Architecture | Closed | 2026-11-16 |
-| [RDR-253](rdr-253-session-identity.md) | Session Identity: Named Seats That Outlive Sessions, a Binding Log, One Resolver, and Fenced Identity State | Architecture | Accepted | 2026-11-16 |
+| [RDR-253](rdr-253-session-identity.md) | Session Identity: Named Seats That Outlive Sessions, a Binding Log, One Resolver, and Fenced Identity State | Architecture | Closed | 2026-11-16 |
 | [RDR-254](rdr-254-identity-when-a-path-moves.md) | Identity When a Path Moves: Repo Owners and Curator Documents Keep Their Identity Across a Move | Architecture | Closed | 2026-11-19 |
 | [RDR-256](rdr-256-index-agent-sessions-as-a-searchable-corpus.md) | Index agent sessions as a searchable, expandable corpus | Feature | Accepted | 2026-11-21 |
 | [RDR-258](rdr-258-test-apparatus-costs-more-than-it-protects.md) | The test apparatus costs more than it protects: repo-accounting checks report instead of fail, gates retire on evidence, tests check behaviour | Architecture | Accepted | 2026-11-23 |
 | [RDR-259](rdr-259-conexus-project-and-user-settings.md) | conexus project and user settings: replacing the person-keyed audience model | Architecture | Closed | 2026-11-25 |
 | [RDR-260](rdr-260-subagent-guard-by-resolved-target.md) | The subagent git guard decides by resolved target: protect the primary checkout and shared state, allow the rest | Architecture | Accepted | 2026-11-28 |
-| [RDR-261](rdr-261-trimming-subagent-start-up-context.md) | Trimming subagent start-up context: omitClaudeMd on read-only agents, a project-named rules file, and agent bodies cut to their role | Technical Debt | Accepted | 2026-11-29 |
+| [RDR-261](rdr-261-trimming-subagent-start-up-context.md) | Trimming subagent start-up context: omitClaudeMd on read-only agents, a project-named rules file, and agent bodies cut to their role | Technical Debt | Closed | 2026-11-29 |
 | [RDR-262](rdr-262-a-tutorial-that-teaches-nexus-by-doing.md) | A tutorial that teaches nexus by doing: a paste prompt and /conexus:tutorial | Feature | Accepted | 2026-12-02 |
 | [RDR-263](rdr-263-an-rdr-tutorial-track.md) | An RDR tutorial track: learning the RDR loop by doing it | Feature | Accepted | 2026-12-05 |
 | [RDR-264](rdr-264-board-write-notices-in-the-tuple-space.md) | Board write notices in the tuple space: the engine announces each write to the threads and asks projects | Feature | Accepted | 2026-12-06 |
+| [RDR-265](rdr-265-session-states-in-the-tuple-space.md) | Session states in the tuple space: the tmux state hook posts each session's state and the board panel reads it | Feature | Closed | 2026-12-06 |
+| [RDR-267](rdr-267-wake-on-write-in-the-tuple-park-loop.md) | Wake on write in the tuple park loop: a parked wait queries only the subspaces that signalled | Architecture | Accepted | 2026-12-13 |
+| [RDR-268](rdr-268-native-conexus-integration-for-codex.md) | Native Conexus Integration for Codex | Architecture | Accepted | 2026-12-13 |
+| [RDR-269](rdr-269-research-plugin-results-ledger.md) | A research plugin: a results ledger, a checker that fails the build, and a grader that did not do the work | Architecture | Accepted | 2026-12-13 |
 
 > RDR-216 is unused on `develop`: drafted, gated BLOCKED, then abandoned 2026-09-19 without landing. Its measurements survive in T2 as `nexus_rdr/216-research-1` through `-19` and in `nexus/manticore-auto-chunking-analysis-2026-09-19`; the record itself never merged.
 

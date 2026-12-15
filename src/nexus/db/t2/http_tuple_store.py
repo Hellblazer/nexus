@@ -556,6 +556,10 @@ def _check_read_cursor(created_at: str, cursor_id: str) -> None:
 # ── HttpTupleStore ──────────────────────────────────────────────────────────
 
 
+#: The /rd payload keys the one-spec /wait can carry (it has no ``order``). A payload with any other key stays on /rd.
+_WAIT_SPEC_FIELDS = frozenset({"subspace", "n", "keys_pattern", "since", "timeout_s"})
+
+
 def _add_order(payload: dict[str, Any], order: str) -> None:
     """Validate *order* and put it on the wire when it is not the default.
 
@@ -921,7 +925,8 @@ class HttpTupleStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
         yields its real tail; ``"asc"`` (default) is the oldest *n*, oldest
         first, and sends no ``order`` field at all. Raises
         :class:`DescendingReadUnsupportedError` when the engine did not echo a
-        descending read.
+        descending read. A blocking ascending read is sent as a one-spec
+        ``/v1/tuples/wait`` (the edge's long-poll class); every other read is ``/rd``.
         """
         rows, _ = self._rd_request(subspace, keys_pattern, n, since, timeout_s, order)
         return rows
@@ -1026,6 +1031,24 @@ class HttpTupleStore(RawHandleGuardMixin, RefreshableHttpStoreMixin):
             payload["timeout_s"] = timeout_s
         _add_order(payload, order)
         req_timeout = timeout_s + _PARK_TIMEOUT_MARGIN_S if timeout_s > 0 else None
+        if timeout_s > 0 and order == "asc" and payload.keys() <= _WAIT_SPEC_FIELDS:
+            # A blocking ascending read is a /wait of one spec with no announce: the engine runs the same query, cursor and
+            # park slot, and the edge admits only that path to its long-poll class (a blocking /rd takes the main pool).
+            # /wait has no order field, so a descending read stays on /rd, as does a payload with a key the spec lacks or a request /wait's wrapper pushes past the cap.
+            spec: dict[str, Any] = {"subspace": subspace, "n": n}
+            if keys_pattern:
+                spec["keys_pattern"] = keys_pattern
+            if since_body is not None:
+                spec["since"] = since_body
+            wait_body: dict[str, Any] = {"subspaces": [spec], "timeout_s": timeout_s}
+            try:
+                _check_request_size(wait_body)
+            except RequestTooLargeError:
+                pass
+            else:
+                r = self._post("/wait", wait_body, mutates=False, timeout=req_timeout)
+                first = next(iter((r or {}).get("results") or []), {})
+                return [_body_to_tuple_row(t) for t in first.get("tuples", [])], None
         r = self._post("/rd", payload, mutates=False, timeout=req_timeout)
         limit = _require_order_echo(r, order)
         return [_body_to_tuple_row(t) for t in (r or {}).get("tuples", [])], limit

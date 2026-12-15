@@ -16,17 +16,70 @@ BUILDER=lp2qo-lin-build
 # Linux; gtimeout from Homebrew coreutils on a Mac; neither on a vanilla Mac, where the call runs
 # unbounded as before, with a warning.
 # --foreground keeps the command in the shell's process group, so a terminal's Ctrl-C reaches it (nexus-rc4pz).
-# The INT trap below then stops the script: uutils timeout (coreutils 0.8.0 on chas) exits 2 on SIGINT
-# where GNU re-raises it, and bash goes on unless its child died by the signal. The trap re-raises, so
-# the script dies by SIGINT and a bash caller stops too; it is set at top level because bash resets
-# traps inside $(...).
+# The command runs in the background and the shell waits for it: bash holds a trap until a foreground
+# command returns, so a SIGINT that reached the shell alone (just before the command forked, or sent to
+# the shell only) waited out the command, up to 600 s. `wait` returns at once on a trapped signal.
+# A background command of a non-interactive bash starts with SIGINT and SIGQUIT ignored, and bash 3.2
+# (a Mac's /bin/bash) cannot undo that with trap, so perl restores them before the exec; without perl
+# the command runs in the foreground, as before. The INT trap stops the command (the timeout forwards
+# the signal), then re-raises on the script: uutils timeout (coreutils 0.8.0 on chas) exits 2 on SIGINT
+# where GNU re-raises it, and bash goes on unless its child died by the signal, so the script dies by
+# SIGINT and a bash caller stops too. It is set at top level because bash resets traps inside $(...).
+# Until perl has reset it (a few ms, more on a loaded host) the child ignores SIGINT, so for a call under
+# 2 s old, _bounded_stop repeats INT every 50 ms while the child lives (an older call gets the one INT, as a
+# terminal sends it). Two seconds on it sends TERM, which the child never ignores, and two more KILL, to the
+# child and every process under it: timeout does not pass KILL on, so killing it alone would leave a command
+# that ignores INT and TERM running. Then it waits. A SIGINT between the fork and the pid being stored is
+# held in _BOUNDED_INT and acted on once it is.
+# Still deferred, as before: a Ctrl-C while a call runs inside $(...) (no trap is set there) is held until
+# the substitution ends.
+_bounded_tree() {
+  ps -A -o pid= -o ppid= | awk -v r="$1" '{ a[NR] = $1; p[$1] = $2 } END { s[r] = 1; do { c = 0; for (i = 1; i <= NR; i++) if (!(a[i] in s) && (p[a[i]] in s)) { s[a[i]] = 1; c = 1 } } while (c); for (k in s) print k }'
+}
+_bounded_stop() {
+  local i=0 young=""
+  [ $((SECONDS - ${_BOUNDED_T0:-0})) -lt 2 ] && young=1
+  kill -INT "$1" 2>/dev/null
+  while [ "$i" -lt 40 ]; do
+    sleep 0.05
+    kill -0 "$1" 2>/dev/null || break
+    [ -z "$young" ] || kill -INT "$1" 2>/dev/null
+    i=$((i + 1))
+  done
+  if kill -0 "$1" 2>/dev/null; then
+    kill -TERM "$1" 2>/dev/null
+    i=0
+    while [ "$i" -lt 40 ] && kill -0 "$1" 2>/dev/null; do sleep 0.05; i=$((i + 1)); done
+  fi
+  # shellcheck disable=SC2046
+  if kill -0 "$1" 2>/dev/null; then kill -KILL "$1" $(_bounded_tree "$1") 2>/dev/null; fi
+  wait "$1" 2>/dev/null
+  return 0
+}
+_bounded_int() {
+  if [ -n "${_BOUNDED_LAUNCH:-}" ]; then _BOUNDED_INT=1; return 0; fi
+  trap - INT
+  [ -z "${_BOUNDED_PID:-}" ] || _bounded_stop "$_BOUNDED_PID"
+  kill -INT $$
+}
 _bounded() {
   local secs="$1"; shift
-  if command -v timeout >/dev/null 2>&1; then timeout --foreground "$secs" "$@"
-  elif command -v gtimeout >/dev/null 2>&1; then gtimeout --foreground "$secs" "$@"
-  else "$@"; fi
+  if command -v timeout >/dev/null 2>&1; then set -- timeout --foreground "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then set -- gtimeout --foreground "$secs" "$@"; fi
+  command -v perl >/dev/null 2>&1 || { "$@"; return; }
+  _BOUNDED_INT=""
+  _BOUNDED_T0=$SECONDS
+  _BOUNDED_LAUNCH=1
+  PERL_BADLANG=0 perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec {$ARGV[0]} @ARGV; print STDERR "$ARGV[0]: $!\n"; exit 127' -- "$@" <&0 &
+  _BOUNDED_PID=$!
+  _BOUNDED_LAUNCH=""
+  [ -z "$_BOUNDED_INT" ] || _bounded_int
+  wait "$_BOUNDED_PID"
+  local rc=$?
+  _BOUNDED_PID=""
+  return "$rc"
 }
-trap 'trap - INT; kill -INT $$' INT
+trap '_bounded_int' INT
 command -v timeout >/dev/null 2>&1 || command -v gtimeout >/dev/null 2>&1 \
   || echo "WARN: neither timeout nor gtimeout (brew install coreutils); every Docker call runs unbounded" >&2
 

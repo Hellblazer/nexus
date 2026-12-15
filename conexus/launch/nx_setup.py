@@ -948,6 +948,11 @@ PAGE_MAX_CONNECTIONS = 16
 #: A connection must have sent its whole request (headers and body) this long after it was accepted, or it is shut
 #: down. The 10 second per-recv timeout restarts on every byte and cannot bound a connection that drips.
 PAGE_CONNECTION_SECONDS = 5.0
+#: After it has answered a request whose body it did not read (a refusal), the page ends its side of the stream and keeps
+#: reading, for at most this long and this many bytes, so that it closes with nothing unread. A close with unread bytes
+#: sends a reset, and on Windows the reset can discard the answer before the peer reads it (WinError 10053).
+PAGE_LINGER_SECONDS = 1.0
+PAGE_LINGER_BYTES = 256 * 1024
 #: A second submit waits this long for a check that is running, then is told so.
 PAGE_BUSY_WAIT_SECONDS = 1.0
 
@@ -1458,8 +1463,9 @@ class CredentialsPage:
                 # Over the cap, the OLDEST connection whose request is not yet read is shut down and the new one is
                 # admitted: a real request is read in milliseconds, so what is still unread is a stall or a dripper,
                 # and a dripper that reconnects the moment it is closed gets no more than the slot it just lost. A
-                # connection past its read (a check in progress) is never evicted; if every slot is one, the new
-                # connection is closed at the door.
+                # connection that has been answered and is only being read out after a refusal (_linger) counts as
+                # unread again, since it holds nothing a real request needs. A connection past its read (a check in
+                # progress) is never evicted; if every slot is one, the new connection is closed at the door.
                 victim = None
                 with self._conns_lock:
                     if len(self._conns) >= PAGE_MAX_CONNECTIONS:
@@ -1494,6 +1500,11 @@ class CredentialsPage:
                     if request in self._conns:
                         self._conns[request] = True
 
+            def _mark_unread(self, request: Any) -> None:
+                with self._conns_lock:
+                    if request in self._conns:
+                        self._conns[request] = False
+
             def process_request_thread(self, request: Any, client_address: Any) -> None:
                 try:
                     super().process_request_thread(request, client_address)
@@ -1508,6 +1519,7 @@ class CredentialsPage:
             sys_version = ""
             timeout = 10.0  # per recv; it restarts on every byte, so PAGE_CONNECTION_SECONDS is the bound that holds
             _expiry: threading.Timer | None = None
+            _body_taken = False  # a POST's body was read to its declared length
 
             def setup(self) -> None:
                 super().setup()
@@ -1530,7 +1542,33 @@ class CredentialsPage:
 
             def finish(self) -> None:
                 self._request_read()
+                self._linger()
                 super().finish()
+
+            def _linger(self) -> None:
+                """The answer is sent. If the peer declared a body the page did not read (every refusal is sent before
+                the body), end this side of the stream and read what the peer is still sending, up to
+                ``PAGE_LINGER_SECONDS`` and ``PAGE_LINGER_BYTES``, so the close sends a FIN and no reset. What is read is
+                discarded: a refused body is never parsed. A peer that keeps sending is cut off at the bound."""
+                headers = getattr(self, "headers", None)
+                if self._body_taken or headers is None:
+                    return
+                if headers.get("Transfer-Encoding") is None and headers.get("Content-Length", "0").strip() in ("", "0"):
+                    return
+                deadline = time.monotonic() + PAGE_LINGER_SECONDS
+                left = PAGE_LINGER_BYTES
+                # Evictable again: sixteen peers that send a refused POST and no body must not hold every slot. An
+                # eviction shuts this socket down, which ends the read below.
+                self.server._mark_unread(self.request)  # type: ignore[attr-defined]
+                with contextlib.suppress(OSError):
+                    self.wfile.flush()
+                    self.connection.shutdown(socket.SHUT_WR)
+                    while left > 0 and (remaining := deadline - time.monotonic()) > 0:
+                        self.connection.settimeout(remaining)
+                        data = self.connection.recv(min(65536, left))
+                        if not data:
+                            break
+                        left -= len(data)
 
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 -- the request line holds the path
                 pass
@@ -1602,6 +1640,7 @@ class CredentialsPage:
                 import urllib.parse  # noqa: PLC0415 -- lazy, see start()
 
                 raw = self.rfile.read(length)
+                self._body_taken = len(raw) == length
                 self._request_read()
                 if len(raw) != length:  # the connection deadline (or the peer) ended the body early: nothing to submit
                     return self._empty(400)

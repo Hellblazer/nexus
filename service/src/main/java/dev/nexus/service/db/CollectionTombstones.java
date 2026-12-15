@@ -370,7 +370,7 @@ public final class CollectionTombstones {
      * (before the stamp, while the CHECK is NOT VALID) or dangling (its own id, "retired, no successor", included) takes that row's id. One whose id
      * still names a live collection already has a true successor; a label that passes to a new collection never steals the tombstones of the one
      * it left (linda 2026-11-23), so {@code invariantViolations} counts it. Stays name-keyed, not {@link #repointTombstones} (nexus-ba2xx, until
-     * P4.1 drops {@code superseded_by}): the callers (CollectionRename:108, CollectionOneRowRename:177, CatalogRepository:10269, :14020, :14109)
+     * P4.1 drops {@code superseded_by}): the four callers (CatalogRepository:10314, :13971 and :14151, CollectionOneRowRename:181)
      * can obtain the target id, but there is no one FROM id: NULL cannot be matched, a self id differs per tombstone, and a by-id call from it also
      * drags every tombstone that names that tombstone (pinned:
      * Rdr229P35cSharedLabelAndHistoryTest#aSelfPointingTombstoneIsRepointedByLabelAloneAndByIdWouldDragItsChainAlong).

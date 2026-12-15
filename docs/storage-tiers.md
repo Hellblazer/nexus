@@ -251,9 +251,9 @@ start` to bring the stack up and `nx daemon service status` to verify health
 > (cloud). RDR-155 P4b (shipped 2026-07-25) deleted that path outright: the
 > `chromadb` dependency is dropped (absent from `uv.lock`), and `nx daemon t3`
 > no longer exists as a command (`nx daemon --help` lists `service`,
-> `aspect-worker` and `restart-stale`). `db/t3.py` survives as a module, but repurposed — it now
-> backs the in-process `InMemoryVectorClient` test double used by the unit
-> suite, not a Chroma-backed serving path. A pre-PG install upgrading straight
+> `aspect-worker` and `restart-stale`). `db/t3.py` survives as `T3Database`, a facade over an
+> injected client that only tests use, not a Chroma-backed serving path; the in-process
+> `InMemoryVectorClient` test double is in `db/inmemory_vector_store.py`. A pre-PG install upgrading straight
 > to a current release is detected and refused with a two-hop redirect rather
 > than migrated automatically — see [Getting Started § Upgrading an existing
 > install](getting-started.md#upgrading-an-existing-install-skip-this-if-this-is-your-first-install).
@@ -341,13 +341,14 @@ nx store import myrepo-backup.nxexp --collection code__newname
 
 ## Tuple Space (RDR-205)
 
-The tuple space is the ninth T2 store (`db.tuples`, `HttpTupleStore`), for cross-agent and cross-instance coordination metadata (a mailbox, a work queue, a lock), not for notes or search hits. Seven templates ship today:
+The tuple space is the ninth T2 store (`db.tuples`, `HttpTupleStore`), for cross-agent and cross-instance coordination metadata (a mailbox, a work queue, a lock), not for notes or search hits. Eight templates ship today:
 
 - **`mailbox/<address>`**: messages to an agent id or an identity id (RDR-253 Phase 2: never a session id), 7-day retention.
 - **`board/<topic>`**, **`queue/<name>`** and **`lock/<resource>`** (RDR-211): a broadcast board (7 days), a shared work queue (2 days) and a mutual-exclusion lock (7 days when idle).
 - **`board/ci/<topic>`** (RDR-220): CI status posts, 3-day retention; a topic ending `--owner` (owner, clear, ack and disclaim rows, RDR-252) keeps them 35 days.
 - **`aspects`** (RDR-235, a one-segment literal name): the one aspect-extraction queue per tenant, the collection in the task body, 90-day retention.
 - **`notice/memory/<project>`** (bead nexus-mm7xj): the engine's write notices for the threads and asks memory projects, 10-minute retention; the engine alone writes it, a client write is refused.
+- **`session/state`** (RDR-265, bead nexus-9hs8z.1, a two-segment literal name): one row per Claude session, replaced in place as the session's state changes, 2-day retention measured from the last change (bead nexus-9hs8z.2: a replace of a live row restarts `created_at` and `expires_at`).
 
 See [Tuple space](tuple-space.md) for the full template table.
 

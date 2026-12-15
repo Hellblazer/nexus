@@ -1,42 +1,74 @@
 # From 8.1.2 to 8.5.15
 
-Nexus shipped twenty-five releases in the twenty-two days after 8.1.2 (10 November). The Windows install no longer depends on directory junctions, which a security setting could block. Every document collection now has an id. `nx backup` backs up a cloud tenant, and that backup can restore into one. A Claude session keeps its identity across `/clear`. Two settings files decide the plugin's optional behaviour. Large data rewrites during an upgrade now run as background jobs you can watch, not as work the engine does while it starts.
+By the time we released Nexus 8.1.2 on November 10, we’d moved the project’s notes, documents and search indexes into Postgres. In [From 7.6.1 to 8.1.2](journey-from-7-6-1.md) I described some of the trouble we’d had upgrading large stores and how we’d finally got the engine to tell us what it was doing while we waited.
 
-This page continues [From 7.6.1 to 8.1.2](journey-from-7-6-1.md). It describes the changes by what you notice day to day, not by release. The last section lists what an upgrade from 8.1.x does by itself and what you do yourself.
+Over the next 22 days we shipped 25 releases. One of those releases took us back into the business of upgrading large stores, this time because of the way we’d been naming collections.
+
+A collection is a group of documents you keep together in Nexus. A name that suited the first dozen papers on a subject may be a poor description of the library you’ve assembled a year later. As far as I’m concerned, changing that name ought to involve updating one row in a table, however many papers you’ve added in the meantime.
+
+We’d used the name to identify the collection throughout the database. To give it a permanent identity of its own, we had to put the new collection ID on every passage we’d indexed. On a store the size of ours that took about 38 hours. I can live with a migration that takes a day and a half if I can go on using the store while it runs. Whether you can do that depends on which version of the engine you have.
+
+The same series of releases changed how we install Nexus on Windows, how you back up and restore a tenant on the managed service, and how Claude sessions find one another after a `/clear`. If you’re upgrading from 8.1.x, the checklist at the end brings the steps together.
 
 ## Install and upgrade
 
-The two-step upgrade is the same: `nx self install` builds the new client, and `nx upgrade` moves the engine and the data to match. Each client release names the engine it needs. 8.1.2 pinned engine 0.1.187, 8.5.15 pins 0.1.207, and `nx upgrade` downloads the pinned one.
+Run `nx self install` to build the client, then `nx upgrade` to bring the engine and the data up to date. The client picks the engine version. We went from 0.1.187 in 8.1.2 to 0.1.207 in 8.5.15.
 
-Since 8.1.3, both commands are verbose when something goes wrong. `nx self install` ends with the one command your machine needs next. That is `nx upgrade` on a machine that is set up, and `nx init` on one that is not. A failed `nx init` or `/conexus:setup` says what to fix and where the log is.
+If you’re unsure what to run next, look at the last line from `nx self install`. Since 8.1.3 it says `nx upgrade` on a machine you’ve set up and `nx init` on a new one. Both upgrade commands give more detail on failure. If `nx init` or `/conexus:setup` fails, it tells you what to fix and where to find the log.
 
-Cleanup of old builds is safer. A long Claude session can keep running from an older generation of the install, and a cleanup that removed that generation would delete files the session still reads. Since 8.5.6, each new generation carries a lease that every Python started from it holds while it runs. Cleanup never removes a generation whose lease is held. Each cleanup appends to `install-gc.log` in the logs folder of your config directory, so a generation that disappears leaves a trace. Generations built before 8.5.6 have no lease. The process check alone protects them until their processes restart.
+One consequence of installing successive releases side by side is that we have to decide when it’s safe to remove the older ones. A Claude session you started this morning may still need files from a release you replaced at lunchtime.
 
-PDF indexing gets its models from a new place. Since 8.5.6, the first PDF command downloads the 20 MinerU model files, about 1.26 GB, from a release of the Nexus repository instead of Hugging Face. It shows the download as a step before the first page. Each file is checked by size and SHA-256. If a Hugging Face cache already holds the same files, Nexus links or copies them. `NX_MINERU_WEIGHTS_BASE_URL` points the download at a mirror, for a machine where GitHub is blocked.
+Starting with 8.5.6, every Python process running from a particular build holds a lease on it. Cleanup leaves that build alone until the last process exits. You can see what we removed in `install-gc.log` in the logs folder of your configuration directory. For builds older than 8.5.6 we still rely on checking for running processes until they restart.
+
+Since 8.5.6 the first PDF command shows a download before it starts on page one. Those are the 20 MinerU model files, about 1.26 GB. We now distribute them with a Nexus release on GitHub and check the size and SHA-256 of each file. If you already have them in a Hugging Face cache, Nexus links or copies them. If you can’t reach GitHub, set `NX_MINERU_WEIGHTS_BASE_URL` to a mirror.
 
 ## Windows
 
-Since 8.5.10, an upgrade on Windows 11 no longer breaks the launchers when the RedirectionGuard mitigation is enforced. Before, `nx self install` pointed `tools\current` and `tools\previous` at a generation through directory junctions. With the mitigation enforced, Windows refuses to follow a junction that a process without administrator rights made, so `nx`, `nx-hook` and `nx-mcp` stopped resolving. Now `current` and `previous` are plain files that name a generation. Your user PATH names `tools\bin`, a folder of small launchers that read `current` and start that generation's own program. A flip replaces one file, so it works while the MCP server or a hook is running.
+We used to switch Windows installs by changing two directory junctions, `tools\current` and `tools\previous`. On Windows 11 with RedirectionGuard enforced, Windows refuses to follow a junction created by a process without administrator rights. You could finish an upgrade and find that none of `nx`, `nx-hook` or `nx-mcp` would start.
 
-The cost is time at the prompt. Each `nx` you type starts Python twice, which added 110 to 140 ms on the machine measured. The plugin's hooks and the MCP server read the pointer themselves and do not pay it.
+In 8.5.10 we made `current` and `previous` ordinary files. Each contains the name of a build. Your PATH points to the small launchers in `tools\bin`, which read `current` and start the right program. We can replace that file while a hook or the MCP server is running.
 
-An install from before 8.5.10 converts the next time you run `nx self install` from 8.5.10 or later. An upgrade that an older `nx` drives still flips with junctions and changes nothing else. After the conversion, open a new terminal and restart Claude Code and any MCP host. The ones that are open still have the old PATH entry. A rollback to a generation from the junction era works, but that generation's own `nx` cannot upgrade, and it says so. Run `nx self install` from a newer release to leave it. The next flip replaces a damaged pointer file. If `nx` cannot find a generation at all, it prints the repair command, `uv tool run --from conexus nx self install --bootstrap`.
+There’s a price for that fix if you spend a lot of time at the command prompt. Each `nx` command starts Python twice, which added 110 to 140 ms on the machine we measured. The hooks and the MCP server read the file themselves and avoid that delay.
 
-Two smaller Windows fixes. Log files no longer lose lines when several processes write at once (8.5.11). A `/clear` handoff is no longer dropped when a virus scanner briefly holds its marker file (8.5.12).
+The version of `nx` that runs the upgrade matters. If it predates 8.5.10, it still writes junctions. Run `nx self install` again from the new release to convert them. Then open a new terminal and restart Claude Code and any MCP host to pick up the new PATH.
 
-## Collections have ids
+You can roll back to an older build, but its copy of `nx` can’t upgrade from that layout. Run `nx self install` from a newer release. Switching builds replaces a damaged pointer file. If `nx` can’t find any build, it prints the repair command, `uv tool run --from conexus nx self install --bootstrap`.
 
-Since 8.5.6, every collection has an id, a number the engine assigns and never reuses. `nx collection list` shows it in a new `ID` column. A row with no id yet shows `-`. The name you type is now a label on that row. When you write to a new knowledge subject such as `distributed-systems`, Nexus registers the collection by its attributes. The engine mints a label made of `c` and the id, for example `c4812`. Your subject appears in the `OWNER` column, so look there before you create a second collection for it. A subject that already has a collection keeps writing into it.
+We also fixed missing log lines when several processes wrote at once (8.5.11) and lost `/clear` handoffs when a virus scanner briefly held the marker file (8.5.12).
 
-Commands still take the label. `c4812` is a label, and a bare `4812` is never read as an id. The one exception is `nx collection delete --id 4812`, since 8.5.9. A label names one live collection, and a delete by label refuses a retired label whose successor is live. Most code paths now read a collection's content type and embedding model from its row and no longer parse the name.
+## Why a collection needs an ID
 
-After the stamp has finished and the engine has restarted once, `nx collection rename` rewrites one row, and the collection keeps its id. For a while after that restart the engine refuses a rename and says what it waits for: a few seconds on a small store, longer behind an index build. Until then a rename works the old way and gives the collection a new id. The stamping is background work, described next.
+We’d managed to make the name of a collection do several jobs. Apart from distinguishing one collection from another, it gave us information about what the collection contained and how to search it. That’s a nuisance when all you want to do is give the collection a more descriptive name.
 
-## Background data work
+You can see the change most readily when you save a note on a new subject. Say you use `distributed-systems` and then run `nx collection list`. You may be surprised to find a collection called `c4812`. Look across that row to the `OWNER` column and you’ll find `distributed-systems`. If you already had a collection for the subject, Nexus continues to use it.
 
-Since 8.4.0, the engine keeps a registry of data moves and works them in the background, in small batches that each commit. A restart resumes where the last batch stopped. A move that fails for a passing reason retries by itself, with a wait that grows to 15 minutes. Since 8.5.6, a move that keeps failing becomes a red `nx doctor` row that names the move, the step and the bound it missed. That means 20 passing failures in a row, or three lock or statement timeouts in a row when the move completes. `nx upgrade`, `nx doctor` and `nx daemon service status` also print what the engine is working on and what stopping it would cost (8.1.3).
+Since 8.5.6 the engine registers new collections by their attributes and gives each one a number it never reuses. You’ll see that number in the `ID` column, or `-` if the engine hasn’t assigned it yet. The engine uses the number to make the initial label.
 
-The first large job is the id stamp. After you reach 8.5.6, the engine fills the new id column of up to sixteen tables, one move per table. On an engine before 0.1.208, search, store and indexing keep working. From engine 0.1.208 they do not. While the stamp is open, the engine answers `503 boot_floor` on every route that reads or writes a collection: search, store, the catalog and the MCP collection tools. The floor holds until the stamp has finished and the engine has restarted once. Memory, plans and tuples keep working. The chunks move is the long one. Each batch of 100 chunks is followed by a 20-second pause. On the project's production-size store, that came to about 38 hours. Your time grows with your chunk count: about 12 hours for 215,000 chunks, about 57 hours for a million. `nx daemon service status` shows how far each move is, and it answers while the floor is closed. Leave `NX_DATA_MOVE_SLEEP_MS` unset, because it replaces every move's pause. Once every stamp move has finished, `nx doctor` and `nx daemon service status` say `The engine needs one restart`. On a local install, `nx daemon service stop` and then `nx daemon service start` does it, and nothing is lost by waiting.
+So in this example `4812` is the permanent ID and `c4812` is the label you’re free to change. There’s a small trap here if you write scripts. A perfectly legitimate label might consist entirely of digits. Pass `4812` by itself and the command will interpret it as a label. To delete by ID, you have to say so explicitly with `nx collection delete --id 4812` (8.5.9).
+
+Deletion by label refuses an old label when its successor is still in use. Most commands can now look up the content type and embedding model on the collection itself.
+
+Once the engine has filled in the IDs and restarted, `nx collection rename` changes a single row and the ID stays put. Until that restart a rename still gives the collection a new ID. Just after the restart the engine may ask you to wait a few seconds, or longer if it’s building an index. It tells you what’s holding up the rename.
+
+## How long the upgrade takes
+
+Giving each collection a number was the easy part. Every table that refers to a collection has to carry that number as well, and we’d like to be able to interrupt that work without paying for it all over again.
+
+In 8.4.0 we started keeping a record of each data migration. The engine commits a small batch at a time and picks up after the last commit if it restarts. When a failure looks temporary it retries, waiting up to 15 minutes between attempts.
+
+We don’t want it quietly retrying forever. Since 8.5.6, `nx doctor` shows a red row after 20 consecutive transient failures, or three consecutive lock or statement timeouts at completion. The row tells you which step hit which limit. Since 8.1.3 you can also see what’s running and the cost of interrupting it in `nx upgrade`, `nx doctor` and `nx daemon service status`.
+
+The collection IDs were the first substantial test of this arrangement. Starting in 8.5.6 the engine fills in a column in as many as sixteen tables. There’s one migration per table, and the one you’ll spend most of your time waiting for is the table of chunks.
+
+We update 100 chunks at a time and pause for 20 seconds between batches. That pause accounts for most of the 38 hours I mentioned earlier. Your chunk count will give you a better estimate for your own store. Allow about 12 hours for 215,000 chunks or 57 hours for a million. Leave `NX_DATA_MOVE_SLEEP_MS` unset, as it overrides the pause for every migration.
+
+Update, 2026-12-14: starting with 8.8.0 a local install no longer pauses. The supervisor starts the local engine with `NX_DATA_MOVE_SLEEP_MS=0` unless you have set that variable yourself, and `nx upgrade` waits for the moves and the one restart. The 20 seconds and the 38 hours above describe the pace on the cloud engine and on earlier versions.
+
+What you can do with the store in the meantime depends on the version of the engine. On 0.1.207, the one we shipped with 8.5.15, and earlier engines, you can keep searching, storing and indexing.
+
+Starting with 0.1.208, collection reads and writes return `503 boot_floor` until the IDs are in place and the engine has restarted. That includes search, store, the catalog and the MCP collection tools. Memory, plans and tuples still work.
+
+You can always check progress with `nx daemon service status`. When all the tables are ready, it and `nx doctor` report `The engine needs one restart`. On a local install run `nx daemon service stop` and then `nx daemon service start`. If you need to wait, you won’t lose the work.
 
 The moves need the `pg_background` extension. The bundled PostgreSQL carries it on all four platforms since 8.2.1. A local `nx upgrade` replaces an older bundle that lacks it (8.5.4).
 
@@ -46,11 +78,13 @@ In 8.1.2, `nx backup` dumped a local database. Since 8.2.3, it also backs up a c
 
 Since 8.3.0, `nx backup restore FILE` loads a file into your own empty tenant. It verifies the whole file first and sends nothing from a damaged one. The engine stages the file in parts of at most 8 MiB and loads it in one transaction, so the load lands completely or not at all. Restored rows get fresh ids. Do not use the tenant until the command reports the outcome, because a write during the upload makes the engine refuse the load. On a local install, the restore asks the engine for a short-lived token for the `default` tenant, which must be empty. A file whose collections use a Voyage embedding model restores only into an engine that holds a Voyage key. Otherwise the engine refuses it before anything is sent.
 
-Nothing runs a backup for you. Run one before the upgrade.
+Whichever service you use, make a backup before you start the upgrade. It’s easy to assume that an upgrade which is about to rewrite that much of your data would take a backup for you. Ours doesn’t.
 
-## Doctor and disk
+## What a clean doctor report means
 
-`nx doctor` reads less and says more. Since 8.1.3, a default run no longer reads the whole catalog. Later releases moved its other checks onto engine routes that answer a bounded question (8.2.0, 8.4.0, 8.5.1). When the engine's list of sensitive documents is capped or unavailable, the three sensitive-document rows read `not checked` and give the cause. A `not checked` row never fails the run. So a leak that the old full read reported with exit 1 can now give exit 0 (8.4.0).
+There’s a tradeoff in making `nx doctor` faster that’s easy to miss. An exit code of zero can mean we couldn’t check your sensitive documents. Read those three rows. If the engine caps the list or can’t supply it, they say `not checked` and explain why. A leak that used to produce exit 1 on a full scan can now go undetected with exit 0 (8.4.0).
+
+We stopped reading the whole catalog on a default run in 8.1.3. We moved more checks to engine requests that limit how much they read in 8.2.0, 8.4.0 and 8.5.1.
 
 `nx doctor --fix` runs the dead-tuple VACUUM (8.2.0) and starts the engine's job that validates the chash width checks (8.2.1), which the engine no longer does at boot. Since 8.4.0, `nx doctor` warns when the recall canary reads red.
 
@@ -58,23 +92,29 @@ Since 8.5.12, the engine reports its own disk headroom. `nx doctor` shows `Stora
 
 ## Search and answers
 
-Searches take the batched path again by default. The per-collection route measured about twice as slow on the managed service's many small collections. Since 8.2.0, `NX_SEARCH_PER_COLLECTION=1` opts back in. The MCP `search` tool shows an identical chunk once and names the other collections that hold it on an `also in:` line (8.2.0). Since 8.2.3, a text hit carries a short chunk id that `store_get_many` accepts. A hit whose documents are all superseded says `superseded by <title>` and ranks lower.
+We tried searching each collection separately. On the managed service, with its many small collections, that took about twice as long as batching the searches. That convinced us to go back to batching by default. To try separate searches, set `NX_SEARCH_PER_COLLECTION=1` (8.2.0).
+
+When several collections contain the same chunk, the MCP `search` tool shows it once and lists the others under `also in:` (8.2.0). In 8.2.3 we added a short chunk ID to text hits for use with `store_get_many`. If every document behind a hit has been superseded, the hit ranks lower and says `superseded by <title>`.
 
 A search across code and prose collections at a loose distance threshold no longer drops the prose rows before ranking, because the comparison now uses calibrated distances (8.5.2). `--corpus` resolves a short form of a collection name by the collection's catalog row before it tries the name prefix (8.5.4).
 
-Since 8.3.0, the engine reindexes a per-collection vector index when it has degraded, not on a timer. It looks at the bytes per row, the share of deleted rows, a drop in the row count and the recall canary. `NX_SEARCH_PCI_REINDEX=0` stops the reindex and the VACUUM that follows a delete, and nothing else.
+We used to rebuild a collection’s vector index on a schedule. Since 8.3.0 the engine looks for evidence that it’s deteriorating. It checks bytes per row, the fraction of deleted rows, any drop in row count and how often the index misses a match. `NX_SEARCH_PCI_REINDEX=0` disables only this rebuild and the VACUUM after a delete.
 
-Answers to lookup questions read 20 retrieved chunks instead of 6 (8.3.0). On the project's multi-hop test questions, F1 rose from 0.500 to 0.764 in three of four paid runs. The fourth run scored 0.614. `nx upgrade` reconciles the builtin plan library against the release, which is how an install picks up the new default.
+For questions that take several lookups to answer, a passage that looks uninteresting on its own may supply the connection between two other passages. In 8.3.0 we increased the amount of text we give the model for a lookup from 6 chunks to 20. On our multi-hop questions F1 rose from 0.500 to 0.764 in three of four paid runs. The fourth scored 0.614. You get that change when `nx upgrade` updates the built-in plan library.
 
-## Moved files keep their identity
+## Moving a file without losing its links
 
-A moved file or a renamed repository used to look like new documents, with none of the old links and aspects. `nx catalog owners --execute move` keeps the old identity (8.5.3). With `--document` and `--new-path`, it re-points the old document at the file's new path. With `--owner` and `--new-root`, it re-roots a repository. It is a dry run until you add `--no-dry-run --confirm`. Since 8.5.4, `nx index pdf`, `nx index md` and `nx index repo` print the dry-run form of the command when they notice a move.
+We used to treat a file at a new path as a new document. That left the links and extracted fields attached to the old one. In 8.5.3 we added `nx catalog owners --execute move` to change the path on the existing record. Use `--document` and `--new-path` for a file, or `--owner` and `--new-root` for a repository.
 
-## Sessions keep their identity
+Despite the word `execute`, you get a dry run until you add `--no-dry-run --confirm`. Since 8.5.4, `nx index pdf`, `nx index md` and `nx index repo` print the dry-run command when they detect a move.
 
-A Claude session used to be known by its session id, which changes on `/clear`. Since 8.5.0, the conexus plugin binds each session to an identity at start, and `nx identity show` names it. A session launched with `NX_SEAT`, or with a `-n` name that matches a seat, takes that seat, which is a long-lived identity. Any other session gets an ephemeral identity named after its `-n`. `/clear` and a fork keep the identity and change only the session id. `resume` rebinds the identity of the resumed session, and compaction changes nothing.
+## Who gets the next message after /clear?
 
-Things now follow the identity. `nx scratch --scope identity` keeps session notes across `/clear` and a restart. `nx memory put --mine` writes to a project named for the identity. `nx identity claim SEAT --take-over` moves a seat to the session you are in. `create`, `release`, `rename`, `promote` and `purge` manage seats. Cloud installs keep seats too (8.5.1).
+Suppose you’ve asked another session to run a test suite, and while the tests are running you type `/clear` to make room for the next piece of work. It would be a little odd to have to tell the other session you’d changed your address. From Claude’s point of view, though, you have. Claude changes the session ID on `/clear`, and we’d been using that ID to deliver the mail.
+
+In 8.5.0 the conexus plugin started assigning a separate identity at startup. Run `nx identity show` to see it. A session launched with `NX_SEAT`, or a `-n` name matching a seat, takes that long-lived identity. Other sessions get a temporary identity named after their `-n`. A fork or `/clear` changes the session ID and keeps the identity. `resume` restores the identity of the session you resumed. Compaction leaves both alone.
+
+Use `nx scratch --scope identity` for notes you want to keep across `/clear` and a restart. `nx memory put --mine` writes to a project named for the identity. To move a seat to your current session, run `nx identity claim SEAT --take-over`. The other seat commands are `create`, `release`, `rename`, `promote` and `purge`. Cloud installs gained seats in 8.5.1.
 
 After `/clear`, SessionStart prints one line that says where the session left off (8.5.3). On a resume, a clear or a fork, SessionStart also prints about half as much as before. It carries the rules and this session's state. The reference context loads on demand with `nx brief [TOPIC]`, whose topics are `memory`, `beads`, `caps`, `map`, `rdr` and `me`.
 
@@ -82,7 +122,9 @@ After `/clear`, SessionStart prints one line that says where the session left of
 
 conexus no longer sends the text that made the API safety classifier stop some subagents (8.2.2 and 8.3.1). A subagent may commit, add, push, rebase and merge in your repositories. A short deny list covers the forms that cannot be undone (8.5.7). Agents run `bd` only where a `.beads/` directory exists, and they skip their nexus-tool steps when those tools are absent.
 
-The plugin's optional behaviour now comes from two settings files (8.5.9). A project's tracked `.nexus/project.json` can tighten a rule or add text, and it can never loosen a rule. Your own `~/.config/nexus/conexus.json` holds your choices, for example `subagent_git`, `t1_nudge` and `telemetry`. `nx settings show` prints what applies and where each value came from. `nx settings check` prints only the problems. The first prompt of a session tells you when a file has one.
+If a setting surprises you, run `nx settings show`. It tells you which value won and which file it came from. Use `nx settings check` to see just the errors. The first prompt of a session also flags a problem.
+
+Since 8.5.9 your choices for `subagent_git`, `t1_nudge`, `telemetry` and other options live in `~/.config/nexus/conexus.json`. A project’s tracked `.nexus/project.json` can add instructions or tighten a rule. It can’t relax one.
 
 The plan library has new names. The MCP tools are `answer_plan_save`, `answer_plan_search` and `answer_plan_delete`, and the CLI group is `nx answer-plan`. The old names still work for now and print a deprecation line. conexus no longer overrides a permission rule of yours that asks before a conexus tool, so that tool prompts again. Conexus tools with no rule are still approved automatically (8.5.8).
 
@@ -96,21 +138,21 @@ Sessions keep a status entry on a threads board and can raise asks for a person.
 
 ## If you are upgrading from 8.1.x
 
-Run `nx self install` and then `nx upgrade`. `nx self install` builds 8.5.15 as a new generation beside the one you run, and keeps your extras. On an install made with `uv tool install`, it moves you onto the generation layout at the newest release. Live sessions keep their old tree and move at their next spawn. Do not use `uv tool upgrade conexus` on a generation install. uv then rebuilds its own copy and replaces the `nx` command that Nexus manages.
+Run `nx self install` and then `nx upgrade`. The first command builds the new release beside the one in use and keeps your extras. On an install made with `uv tool install`, it moves you to that layout at the latest release. Running sessions continue using the old files until they start a new process. Don’t run `uv tool upgrade conexus` on a side-by-side install. It puts uv’s own copy of `nx` back on your PATH in place of the one Nexus manages.
 
-`nx upgrade` moves the engine to 0.1.207, restarts the service, updates the plugin and the generated agents, and walks the data ladder. Each step is safe to repeat. `nx upgrade --dry-run` reports what is pending without changing anything. A few things may need you:
+In 8.5.15, `nx upgrade` installs engine 0.1.207, restarts the service, updates the plugin and generated agents, and runs the data migrations. You can repeat each step. Use `nx upgrade --dry-run` to see what’s pending. The items below cover what you may need to do before, during and after that run.
 
 - **Windows.** Run `nx self install` a second time from the new release, so that it converts the pointers and the PATH. Then open a new terminal and restart Claude Code and any MCP host.
-- **The id stamp.** On a large store the engine fills the new collection ids for hours. `nx doctor` shows a `Collection ids` warning while rows still lack an id. The `Data moves` and `RDR-229 completion` rows count the work, and they need nothing from you. `nx daemon service status` shows how far each move is. A red `Data move` row means a move failed 20 times in a row and needs a person, so read what it names. When `nx doctor` or `nx upgrade` says `The engine needs one restart`, run `nx daemon service stop` and then `nx daemon service start`.
+- **Collection IDs.** The engine can spend hours filling in the IDs on a large store. `nx doctor` shows a `Collection ids` warning while rows still lack an ID. The `Data moves` and `RDR-229 completion` rows count the work, and they need nothing from you. `nx daemon service status` shows how far each move is. A red `Data move` row means a move failed 20 times in a row and needs a person, so read what it names. When `nx doctor` or `nx upgrade` says `The engine needs one restart`, run `nx daemon service stop` and then `nx daemon service start`.
 - **The retired-key sweep.** `nx upgrade` has a new step that removes the chunk metadata keys the catalog replaced. On a local install, the unattended `nx upgrade --auto` at session start runs it too. It is a real write, and it keeps no copy of a removed key. The step never accepts a leftover for you. When rows stand in the way (old section labels, notes with no key, documents with no home, NULL spans), it defers, writes nothing, names each count, and says what accepting it would destroy. To accept one, run `nx t3 retire-keys --tenant <TENANT> --apply --accept NAME=N`, once for each leftover you accept. `nx upgrade` has no `--accept`. `nx doctor` shows the `Retired chunk keys` row. On a managed service the unattended run never sweeps. An interactive `nx upgrade` defers it when your credential is a minted or data token, which is the usual one. The operator runs `nx t3 retire-keys`.
-- **Two aspect rows for one document.** Engine 0.1.207 builds a unique index that refuses a second one, once the id stamp has finished and the engine has restarted. A store that holds duplicates keeps working, and the index waits, with one warning in the engine log. Run `nx enrich aspects-duplicates` to see them, and add `--apply` to delete the extra rows. Nothing runs it for you.
+- **Two aspect rows for one document.** Engine 0.1.207 builds a unique index that refuses a second one, once the engine has filled in the collection IDs and the engine has restarted. A store that holds duplicates keeps working, and the index waits, with one warning in the engine log. Run `nx enrich aspects-duplicates` to see them, and add `--apply` to delete the extra rows. Nothing runs it for you.
 - **A proxy or a private CA.** If you reach the service through one and set `HTTPS_PROXY` or `SSL_CERT_FILE` for it, move them with `nx config set network.https_proxy` and `nx config set network.ca_bundle`.
 - **Scripts that edit the catalog.** `nx catalog unlink` needs `--type`. A catalog filter that is empty or only spaces is refused with exit 2, where it used to act on every row. `nx catalog list --sensitive` refuses a `--type` or `--meta` listing above 10,000 sensitive documents, and names `--owner` to narrow it.
 - **A service address from the environment.** If you set `NX_SERVICE_URL`, `NX_SERVICE_HOST` or `NX_SERVICE_PORT` to reach an engine that your saved token was not issued for, export `NX_SERVICE_TOKEN` for it, or save the address with `nx config set service_url`. Plain `http` to a host that is not this machine is refused when a token would be sent, so use `https` or a loopback address.
-- **Saved plans.** `nx_answer` no longer reuses a grown plan, a plan that it saved from an earlier answer, because of the label its request carried. Such a plan serves nothing until a reviewed decision trusts its route.
+- **Saved plans.** A plan that `nx_answer` saved while answering an earlier question is called a grown plan. A matching request label used to be enough to reuse one of these plans. The route now needs to be reviewed and explicitly trusted before the plan can serve another request.
 - **The first PDF index.** It downloads the model files, about 1.26 GB, unless a Hugging Face cache already has them.
 
-Then run `nx doctor`. Warnings are worth reading, because most name what to do. The migration runbook has the detail for each step.
+Finish with `nx doctor`. Most warnings tell you how to fix the problem. The migration runbook covers each step in detail.
 
 ## Further reading
 

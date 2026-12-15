@@ -120,7 +120,7 @@ class ReducerInputRecorder:
         self._consumed = True
 
     def reset_run(self) -> None:
-        """A whole-plan re-run (the continuation fallback) starts from a clean state."""
+        """Each plan_run starts from a clean state."""
         self.items, self.step, self.current_step, self._consumed = None, None, None, False
         self.target_steps = frozenset()
 

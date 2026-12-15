@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._cloud_leg_egress import check_egress, guard_env
 from tests._cloud_leg_ledger import check_routes
 from tests._cloud_leg_window import marker as _marker
 from tests._ledger_terminal import ledger_terminal  # noqa: F401  (a fixture, used by name)
@@ -587,7 +588,8 @@ def _stub_op(bindir: Path, fields: dict[str, str] | None, *, fail: bool = False,
 
 def _leg(tmp_path: Path, *args: str, op: dict[str, str] | None = None, op_fail: bool = False, window: bool = True,
          ambient: dict[str, str] | None = None, wheel: bool = False, title: str = REAL_TITLE, bash: str = BASH,
-         extra_path: Path | None = None) -> subprocess.CompletedProcess[str]:
+         extra_path: Path | None = None, refused_hosts: tuple[str, ...] = (),
+         expect_answered: int = 0) -> subprocess.CompletedProcess[str]:
     bindir = tmp_path / "bin"
     _stub_op(bindir, op, fail=op_fail, title=title)
     wdir = tmp_path / "windows"
@@ -596,18 +598,24 @@ def _leg(tmp_path: Path, *args: str, op: dict[str, str] | None = None, op_fail: 
         _marker(wdir, "w1")
     home = tmp_path / "home"
     (home / ".config/nexus").mkdir(parents=True, exist_ok=True)
-    path = f"{bindir}:{os.environ['PATH']}"
+    guard, shims = guard_env(tmp_path)
+    path = f"{bindir}:{shims}:{os.environ['PATH']}"
     if extra_path is not None:
         path = f"{extra_path}:{path}"
+    # A unit test never leaves loopback. The leg's host-side Python runs under tests/_cloud_leg_egress_guard (refuses and
+    # logs any non-loopback host; answers the one GET /version of the pinned edge locally), and uv, curl, wget and nc are
+    # logging shims on PATH unless extra_path supplies a fake. The sandbox runner (env -i) is outside both.
     env = {"PATH": path, "HOME": str(home), "NX_CLOUD_WINDOW_DIR": str(wdir),
-           "NEXUS_CONFIG_DIR": str(home / ".config/nexus"), **(ambient or {})}
+           "NEXUS_CONFIG_DIR": str(home / ".config/nexus"), **guard, **(ambient or {})}
     env = child_env_with_tmpdir(env, tmp_path)
     extra = []
     if wheel:
         w = tmp_path / "x.whl"
         w.write_text("not a wheel")
         extra = ["--wheel", str(w)]
-    return subprocess.run([bash, str(LEG_SH), *extra, *args], env=env, capture_output=True, text=True, timeout=120, cwd=REPO_ROOT)
+    cp = subprocess.run([bash, str(LEG_SH), *extra, *args], env=env, capture_output=True, text=True, timeout=120, cwd=REPO_ROOT)
+    check_egress(tmp_path, cp, refused_hosts=refused_hosts, expect_answered=expect_answered)
+    return cp
 
 
 GOOD = {"service_url": "https://api.conexus-nexus.com", "token": SECRET, "mint_tenant": "release-test"}
@@ -848,7 +856,7 @@ def _keep_run(tmp_path: Path) -> tuple[subprocess.CompletedProcess[str], Path, P
         p.chmod(0o755)
     work = tmp_path / "kept"
     cp = _leg(tmp_path, "--window", "w1", "--keep", "--core-only", "--work-dir", str(work), "--run-id", "r0123456abc",
-              op=GOOD, wheel=True, extra_path=fake)
+              op=GOOD, wheel=True, extra_path=fake, expect_answered=1)
     return cp, work, leaklog
 
 

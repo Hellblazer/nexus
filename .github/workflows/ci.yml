@@ -1197,6 +1197,12 @@ jobs:
       # 3.12 only: the 3.13 legs (PRs to main) are a second copy of the same suite, and the
       # fan-in expects exactly one report per shard. A shard whose report is missing fails
       # the upload (if-no-files-found), never reads as a clean one.
+      # The upload runs on a red shard too (`!cancelled()`, nexus-2jomg.2): a shard whose tests failed still wrote its
+      # report (the guard writes it in pytest_terminal_summary, whatever the outcome; the test
+      # tests/test_storage_touch_fan_in_red_run.py pins that), and the red-run step in pytest-gate reads it to report the
+      # run's storage-touch value. A red shard that died before it wrote one only warns, so the upload adds no second
+      # error beside the first cause; a green shard still fails on a missing report. The gate itself reads reports only
+      # after the verdict step passed, so a red shard's report never reaches it.
       # The gate is armed (`[python_unit] measured_on` is set in tests/ddl_ceiling.toml, 2026-10-20), so
       # neither step is `continue-on-error` (tests/scripts/test_ddl_ratchet_wiring.py): a missing
       # script or report fails here, and the fan-in fails on a missing report (exit 12).
@@ -1205,7 +1211,7 @@ jobs:
         run: python3 scripts/ddl_ratchet.py check --suite python_unit --report "$RUNNER_TEMP/ddl-report/nx-ddl-report.json" --advisory
 
       - name: Upload this shard's DDL report (read by the fan-in in pytest-gate)
-        if: success() && matrix.python-version == '3.12'
+        if: ${{ !cancelled() && matrix.python-version == '3.12' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: ddl-report-shard-${{ matrix.shard }}
@@ -1215,7 +1221,7 @@ jobs:
             ${{ runner.temp }}/ddl-report/nx-shard-collection-*.json
             ${{ runner.temp }}/ddl-report/nx-shard-durations.json
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'warn' }}
           # A re-run of all jobs keeps the first attempt's artifacts under the same names.
           overwrite: true
 
@@ -1312,7 +1318,8 @@ jobs:
       # jar exists -- exactly this job's shape). Real CI run, PR #1459: the
       # entire ~830-test lint corpus skipped and the job reported SUCCESS
       # (`938 skipped, 13459 deselected`, 0 executed). Same shape, same fix
-      # as the `test-mode-census` job below (nexus-vdti6, 2026-08-06): lint
+      # as the mode-declarations census job's (nexus-vdti6, 2026-08-06; the job is
+      # retired, RDR-258 Phase 1 review 1, nexus-2jomg.2): lint
       # tests are pure-Python AST/regex/manifest scanners with no T2
       # dependency whatsoever, so `NX_TEST_T2_SUBSTRATE=none` is correct,
       # not a workaround -- see `_pin_t2_substrate`'s own `=none` branch in
@@ -1561,13 +1568,14 @@ jobs:
       - name: Run the docs-reading tests
         # The selector exits 1 below its own floor, which fails this step
         # under pipefail. -o addopts="" so lint-marked docs scans run too;
-        # integration and slow stay out, as in every other leg.
+        # integration and slow stay out, as in every other leg. class_a tests
+        # of a selected file run in test-class-a-report, not here.
         run: |
           set -euo pipefail
           files="$(python3 scripts/select_docs_reader_tests.py --repo .)"
           echo "selected: $files"
           # shellcheck disable=SC2086  # one path per word, by design
-          uv run pytest -q -o addopts="" -m "not integration and not slow" $files | tee docs-output.txt
+          uv run pytest -q -o addopts="" -m "not integration and not slow and not class_a" $files | tee docs-output.txt
 
       - name: Executed-count floor (a docs lane that skipped its corpus must not report green)
         # 1061 passed on 2026-10-05; 600 catches a mass-skip, not normal drift.
@@ -1583,9 +1591,8 @@ jobs:
     # Technical Design, "Report mode for class A"). pytest-gate reads whole jobs (its `needs:` list), not single tests, so
     # such a test cannot stay in the blocking `test-lint` job: it carries the `class_a` marker (always together with `lint`),
     # `test-lint` selects `lint and not class_a`, and this job selects `class_a`. LAYOUT, chosen once for every pass/fail
-    # check of Phase 1: an advisory job is either a job that runs only class-A tests, like this one, or the check's own
-    # existing job when it needs a different shape (the mode-declarations census needs the whole unsharded corpus and
-    # its own env, so `test-mode-census` stays and runs through the same reporter). Neither is in pytest-gate's `needs:`.
+    # check of Phase 1: an advisory job is a job that runs only class-A tests, like this one, or the check's own existing
+    # job when it needs a different shape. Neither is in pytest-gate's `needs:`.
     # The reporter (scripts/class_a_report.py) lists every failing item, as a ::warning:: and in this job's summary, and
     # exits 0; it exits 1 only when it examined too little (pytest crashed, no junit, fewer tests than the floor), so a
     # report over nothing cannot read as green.
@@ -1644,11 +1651,23 @@ jobs:
             --name "class-A lint checks" \
             --require tests/test_module_seam=2 \
             --min-tests 1 \
-            --require "tests/test_mode_declarations_are_explicit::test_the_mode_census_runs_in_a_lint_run_over_the_full_collection=1" \
             --require "tests/scripts/test_select_affected_tests::TestCensusTests::test_every_census_script_names_only_paths_the_map_covers=1" \
             --require "tests/test_cli_runner_output_invariant::test_no_json_loads_on_result_output=1" \
             --require "tests/test_tmp_root::TestChildEnvWithTmpdir::test_every_tmpdir_override_in_the_tests_goes_through_the_helper_or_is_exempt_with_a_reason=1" \
             --require "tests/test_z0o2p24_client_version_header::test_every_http_call_site_is_a_sender_or_a_named_non_sender=1" \
+            --require "tests/test_release_artifact_verb_rot::test_no_release_artifact_names_a_dead_verb=1" \
+            --require "tests/test_docling_residual_lint::test_docling_is_named_only_where_the_allow_list_says=1" \
+            --require "tests/test_rdr223_ownerless_route_literals_lint::test_every_reference_to_an_ownerless_route_is_allowlisted_with_a_reason=1" \
+            --require "tests/test_workflow_run_pipefail_lint::test_every_piping_run_block_sets_pipefail=1" \
+            --require "tests/test_rdr_close_tripwire::test_closed_rdrs_have_post_mortems=1" \
+            --require tests/test_collection_name_parse_census=19 \
+            --require tests/test_host_harness_scratch_scope_lint=11 \
+            --require tests/test_mode_string_site_census=2 \
+            --require tests/test_nexus_config_dir_setattr_lint=24 \
+            --require tests/test_vw594_fence_coverage_gate=58 \
+            --require "tests/catalog/test_rdr_dependency_edges::TestRealRepoNonVacuityFloor::test_real_tree_produces_the_exact_known_supersedes_edges_and_a_relates_floor=1" \
+            --require "tests/test_llm_backend::TestProbeSites::test_all_five_call_sites_exist=1" \
+            --require "tests/test_llm_backend::TestProbeSites::test_doctor_and_index_use_the_delegating_probes=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_the_engine_holds_no_constraint_a_fake_ledger_does_not_name=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_the_scan_read_the_changelogs_and_every_ledger_table_has_constraints=1" \
             --require "tests/db/test_fake_engine_constraint_parity::test_no_statement_on_a_ledger_table_is_in_a_shape_the_scan_cannot_read=1" \
@@ -1661,150 +1680,6 @@ jobs:
         with:
           name: class-a-items
           path: class-a-items.json
-          retention-days: 30
-          if-no-files-found: warn
-
-  test-mode-census:
-    # nexus-vdti6 (candidate 1, chosen over: candidate 2 — an out-of-band
-    # merge across the shard processes, more plumbing for no benefit over
-    # this precedent; candidate 3 — reverting to a filesystem/AST-only
-    # census, explicitly scoped OUT by this census's own design because it
-    # needs pytest's fixture-resolution machinery (item.fixturenames) to
-    # catch class/module-scoped `pytestmark = pytest.mark.usefixtures
-    # ("cloud_mode")`, which an AST re-implementation would have to
-    # reimplement with real edge-case risk — see
-    # test_mode_declarations_are_explicit.py's module docstring).
-    #
-    # WHY THIS JOB EXISTS: test_mode_declarations_are_explicit.py's census
-    # reads request.session.items — the collected-and-selected test list —
-    # to scan the WHOLE default-loop corpus for undeclared voyage-mode
-    # references. CI's real PR-gating `test` job above runs
-    # `pytest tests/ --splits 6 --group N` (pytest-split);
-    # pytest_split/plugin.py:168 does `items[:] = group.selected` inside
-    # its own pytest_collection_modifyitems — the IDENTICAL session.items-
-    # mutation mechanism `-m`/`-k` deselection uses (the same mechanism
-    # nexus-8x4le's `-m lint` blind spot exploited). Under that real
-    # invocation the census only ever saw its own shard (1/N of the corpus,
-    # about 17% at 6 shards): enforcement was shard-placement luck, not real
-    # coverage.
-    # tests/conftest.py's partial_session_view_reason guard now makes the
-    # census SKIP (never silently scan a partial view) whenever
-    # --splits/--group is active — which is unconditionally true in the
-    # sharded `test` matrix above. THIS job is where the census actually
-    # runs for real: no --splits/--group, so its own guard sees a
-    # trustworthy view.
-    #
-    # HOW IT STAYS CHEAP WITHOUT THE ENGINE SUBSTRATE: this job still needs
-    # request.session.items to be the REAL full corpus (about 27.7k
-    # default-selected items, summed from the shard outputs 2026-09-30; it was
-    # ~13.1k raw / ~11.7k default-loop on 2026-08-06), which means COLLECTING
-    # the whole tests/ tree — but collecting is not the same as EXECUTING.
-    # NX_CENSUS_ONLY_JOB=1 (tests/conftest.py's pytest_collection_
-    # modifyitems) SKIP-MARKS every item outside
-    # _CENSUS_ONLY_ALLOWED_MODULES instead of deselecting it — deselection
-    # would shrink session.items through the exact mechanism this whole
-    # guard exists to catch. A skip decision fires in `_pytest/skipping.py`'s
-    # `pytest_runtest_setup` (`@hookimpl(tryfirst=True)`), which raises
-    # BEFORE `_pytest/runner.py`'s own `pytest_runtest_setup` — the one that
-    # calls `item.setup()` and instantiates fixtures — ever runs, so the
-    # skip-marked tests (all but the census modules) never touch the engine
-    # substrate, PG, or the service jar. Measured locally 2026-08-06:
-    # collection alone was ~8s (11733/13101 items, a corpus less than half
-    # today's); this job pays that plus per-item skip overhead for the
-    # rest, not fixture/engine cost — no service-jar / PG-bundle
-    # provisioning steps below, unlike the `test` matrix.
-    name: pytest (mode-declarations census)
-    runs-on: ubuntu-latest
-    needs: [changes]
-    if: success() && needs.changes.outputs.code == 'true'
-    timeout-minutes: 10
-    env:
-      # NX_CENSUS_ONLY_JOB skip-marks (not deselects) every `scenario`-marked
-      # test along with everything else outside
-      # _CENSUS_ONLY_ALLOWED_MODULES, which trips tests/conftest.py's OWN
-      # scenario non-vacuity guard (`_check_scenario_non_vacuity`) — it reads
-      # a mass scenario-skip as a silently degraded engine substrate, which
-      # is exactly right for the `test` matrix but a false positive here:
-      # this job deliberately runs no scenario journeys by design (reproduced
-      # locally 2026-08-06 — the guard's own documented override exists for
-      # precisely this "deliberately substrate-less" shape).
-      NX_SCENARIO_SKIP_BUDGET: "999"
-      # NX_TEST_T2_SUBSTRATE=none (nexus-vdti6, caught in review 2026-08-06,
-      # BEFORE ever going red — this job has never actually run on CI yet):
-      # this job provisions NO service jar (unlike the `test` matrix, on
-      # purpose — the whole point is avoiding that cost) and sets no
-      # NX_T2_SUBSTRATE_EXPECTED. Without this var, the autouse
-      # `_pin_t2_substrate` fixture would still run for the ONE test that
-      # actually executes here (the census itself is NOT skip-marked —
-      # it's the allowed module) and hit `t2_service_env`'s own PRE-EXISTING
-      # graceful skip ("engine substrate: service JAR not provisioned on
-      # CI"), which fires whenever GITHUB_ACTIONS=='true' (always true on a
-      # runner) AND NX_T2_SUBSTRATE_EXPECTED is unset AND no jar exists —
-      # exactly this job's shape. That would make the census SILENTLY SKIP
-      # on every real CI run of this job, reporting green while never
-      # executing its scan at all: the identical vacuous-pass class
-      # nexus-vdti6 exists to eliminate, just relocated from "shard-blind"
-      # to "substrate-skipped". The census reads request.session.items and
-      # inspect.getsource() only — it needs no T2 store whatsoever, so
-      # `=none` is the correct fix, not a workaround (see
-      # `_pin_t2_substrate`'s own `NX_TEST_T2_SUBSTRATE=none` branch in
-      # tests/conftest.py, which returns before ever calling
-      # `t2_service_env`, bypassing the jar check entirely rather than
-      # requiring a jar to exist). Verified locally: NX_TEST_T2_SUBSTRATE=
-      # none makes the substrate-skip path unreachable regardless of
-      # GITHUB_ACTIONS or jar state (see
-      # test_mode_declarations_census_executes_for_real_under_ci_env_shape
-      # in tests/test_mode_declarations_are_explicit.py).
-      NX_TEST_T2_SUBSTRATE: "none"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
-
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
-        with:
-          python-version: "3.12"
-          # See the `test` matrix's identical comment: the bundled cache
-          # restores only ~1 MB of metadata, not the wheel cache itself.
-          enable-cache: false
-
-      - name: Cache uv wheel cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
-        with:
-          path: ${{ runner.temp }}/setup-uv-cache
-          key: uv-${{ runner.os }}-3.12-${{ hashFiles('uv.lock') }}
-          restore-keys: |
-            uv-${{ runner.os }}-3.12-
-
-      - name: Install project + dev deps
-        run: uv sync --group dev
-
-      - name: Run the mode-declarations census against the FULL unsharded corpus
-        # No --splits/--group, no -m/-k: partial_session_view_reason's
-        # Signal 1 (pytest-split active) does not fire here, and Signal 2's
-        # ratio stays at the normal ~90% default-loop reduction — so the
-        # census actually scans request.session.items instead of skipping.
-        #
-        # RDR-258 Phase 1 step 3 (nexus-2jomg.2, Sam 2026-11-27): REPORT MODE. This job is not in pytest-gate's `needs:`; the
-        # reporter lists every offending test (the census names them in its failure message) as a ::warning:: and in this
-        # job's summary, and exits 0. It exits 1 only when it examined too little: --min-tests 15 is under the 20 tests that
-        # passed here (the census and its siblings, with 63508 skipped by NX_CENSUS_ONLY_JOB) when this was set, and the
-        # census test itself has its own floor (--require: a siblings-only pass proves nothing about the census), so a corpus
-        # that went all-skipped is a failed report, not a quiet one. EVERY offender is a `CLASS_A_ITEM` line and a row of
-        # the items file (the census message lists them all, the human text stays capped), uploaded below for 30 days.
-        run: |
-          set -euo pipefail
-          NX_CENSUS_ONLY_JOB=1 uv run python scripts/class_a_report.py \
-            --name "mode-declarations census" \
-            --min-tests 15 \
-            --require "tests/test_mode_declarations_are_explicit::test_mode_declarations_are_explicit=1" \
-            --items-out class-a-items-census.json \
-            -- uv run pytest tests/ -q
-
-      - name: Upload the failing items (kept 30 days)
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: class-a-items-census
-          path: class-a-items-census.json
           retention-days: 30
           if-no-files-found: warn
 
@@ -2186,6 +2061,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Verify the pytest suite or its legitimate skip
+        id: verdict
         run: |
           set -euo pipefail
           changes_result="${{ needs.changes.result }}"
@@ -2227,9 +2103,6 @@ jobs:
                 echo "::error::code changed but the lint-marker leg (test-lint) reported '$test_lint_result' instead of success"
                 exit 1
               fi
-              # The mode-declarations census (test-mode-census) is NOT read here: RDR-258 Phase 1 step 3 (nexus-2jomg.2, Sam
-              # 2026-11-27) made it a class-A check in report mode, an advisory job that lists the offending tests and never
-              # fails the gate. Its own job still runs, through scripts/class_a_report.py.
               # The shard matrix already covers every docs reader on a code push.
               case "$test_docs_readers_result" in
                 success|skipped) ;;
@@ -2409,7 +2282,7 @@ jobs:
       # worker that died before reporting, or a measured 0 is exit 12, a failure, never a pass.
       # The per-test ceilings are reduce-only (lower one in the commit that lowers the number); the migration's two metrics are report mode: each fails only above its alarm line, which is Sam's to move.
       - name: Check out the ratchet and its ceilings
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         with:
           persist-credentials: false
@@ -2425,7 +2298,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Fetch every shard's DDL report
-        if: needs.changes.outputs.code == 'true'
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: ddl-report-shard-*
@@ -2453,8 +2326,9 @@ jobs:
       # fails once naming every check that failed. tests/scripts/test_ci_gate_fan_in.py pins what it runs and
       # that each verdict is the check's own; the two wiring tests keep this line honest.
       # Scope: the step still runs only after the verdict step above passed. A red sibling job (a 3.13 leg, lint)
-      # therefore skips it, and that skip is deliberate and pinned by the wiring tests: a red
-      # 3.12 shard uploads no report anyway. "Every ceiling" means every ceiling of a run whose verdict passed.
+      # therefore skips it, and that skip is deliberate and pinned by the wiring tests: it must not judge a matrix
+      # that did not pass. "Every ceiling" means every ceiling of a run whose verdict passed. The checkout and the
+      # download above run on a red run too (`!cancelled()`), for the red-run step below.
       #
       # 1. nexus-ekp7w: the DDL/bytes ratchet (scripts/ddl_ratchet.py fan-in), described above. `--advisory`
       #    and `--bytes-advisory` go to it alone.
@@ -2472,6 +2346,17 @@ jobs:
       - name: Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)
         if: needs.changes.outputs.code == 'true'
         run: python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports --suite python_unit --shards 6 ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '--bytes-advisory' || '' }} --storage-touch-history storage-touch-history/history.json --storage-touch-summary "$GITHUB_STEP_SUMMARY" --ddl-history storage-touch-history/ddl-history.json --ddl-summary "$GITHUB_STEP_SUMMARY"
+
+      # nexus-2jomg.2: a red run never reaches the gate step, so its storage-touch value was unreported (29 of 29 red
+      # pytest-gate runs 2026-11-28 to 12-10). This step runs only when the verdict step failed, prints the value from
+      # whatever shard reports the red run left (`storage_touch_red value=` when every shard reported, `storage_touch_partial
+      # value=` as a lower bound when one did not; never `storage_touch value=`, which scripts/check_review.py reads from failed
+      # pytest-gate logs as the run's value), adds to no history, and cannot fail the job: it is continue-on-error
+      # and the job is red already. It judges nothing; the ratchet still fails only past alarm line 5544, in the gate step.
+      - name: Report the storage-touch value of a red run
+        if: ${{ failure() && steps.verdict.outcome == 'failure' && needs.changes.outputs.code == 'true' }}
+        continue-on-error: true
+        run: python3 -m tests._storage_touch_fan_in ddl-reports --suite python_unit --shards 6 --red-run --summary "$GITHUB_STEP_SUMMARY"
 
       # Only a push to develop adds to the trend (a pull request's count is its branch's, not the trunk's), and the save runs
       # after a failed gate too, so the run that crossed the alarm line is in the trend the next report reads.

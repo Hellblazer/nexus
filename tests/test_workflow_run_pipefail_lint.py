@@ -46,10 +46,9 @@ import re
 import pytest
 import yaml
 
-# A repo-structure census in the default loop: scripts/meta_tests.py runs it before a push
-# when the diff reaches what it scans.
-pytestmark = pytest.mark.census
-
+# The census marks keep the two self-tests (sweep non-vacuity, detector control) in the default loop, where
+# scripts/meta_tests.py runs them before a push. The sweep itself is a class-A check in report mode (RDR-258
+# Phase 1 step 7, batch 2, nexus-2jomg.2): lint plus class_a on that test only.
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
 
@@ -107,6 +106,7 @@ def _iter_steps():
                     yield path, job_name, step, (wf_shell or job_shell or "shell" in step)
 
 
+@pytest.mark.census
 def test_the_sweep_is_not_vacuous() -> None:
     """Guards the parser itself: a sweep that inspects nothing passes
     everything."""
@@ -122,6 +122,8 @@ def test_the_sweep_is_not_vacuous() -> None:
     )
 
 
+@pytest.mark.lint
+@pytest.mark.class_a
 def test_every_piping_run_block_sets_pipefail() -> None:
     offenders: list[str] = []
     for path, job_name, step, shell_declared in _iter_steps():
@@ -143,6 +145,7 @@ def test_every_piping_run_block_sets_pipefail() -> None:
     )
 
 
+@pytest.mark.census
 def test_detector_flags_a_bare_pipe_and_clears_a_guarded_one() -> None:
     """Falsification control for the detector itself."""
     assert _pipes_in("pytest -q | tee out.txt") is not None

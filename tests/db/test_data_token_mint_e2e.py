@@ -38,9 +38,9 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     jar_freshness_skip_reason,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 from tests._pg_ctl import pg_ctl_start
 
 # ── Prerequisites (mirrors test_health_service_integration) ──────────────────
@@ -82,13 +82,6 @@ pytestmark = [
 _ROOT_TOKEN = "inttest-data-token-mint-root"
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def _wait_tcp(host: str, port: int, timeout: float = 30.0) -> None:
     import time
     deadline = time.monotonic() + timeout
@@ -105,7 +98,7 @@ def _wait_tcp(host: str, port: int, timeout: float = 30.0) -> None:
 def pg_instance():
     """Hermetic Postgres 16 cluster (trust auth)."""
     pgdata = pg_data_tempdir("nexus_dtmint_pg_")
-    pg_port = _free_port()
+    pg_port = free_port_below_ephemeral()
     pglog = os.path.join(pgdata, "pg.log")
     pg_user = bootstrap_superuser()
     try:
@@ -140,10 +133,8 @@ def pg_instance():
 @pytest.fixture(scope="module")
 def service(pg_instance):
     """Real jar with Liquibase applied; NX_SERVICE_TOKEN seeds the root credential."""
-    svc_port = _free_port()
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(svc_port),
         "NX_SERVICE_TOKEN": _ROOT_TOKEN,
         "NX_DB_URL": f"jdbc:postgresql://127.0.0.1:{pg_instance['port']}/{pg_instance['dbname']}",
         "NX_DB_USER": "nexus_svc",
@@ -159,7 +150,7 @@ def service(pg_instance):
     # nexus-lom9g: FILE-backed output via the shared primitive; the old
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec).
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=60.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=_svc_log, timeout=60.0)
         yield {"port": svc_port, "token": _ROOT_TOKEN}

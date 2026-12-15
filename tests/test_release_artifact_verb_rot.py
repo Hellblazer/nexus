@@ -652,6 +652,8 @@ def test_allowlist_reasons_are_still_TRUE_not_merely_present() -> None:
 # ── The guard itself ─────────────────────────────────────────────────────────
 
 
+@pytest.mark.lint
+@pytest.mark.class_a
 def test_no_release_artifact_names_a_dead_verb() -> None:
     """A release-only artifact (skill fenced command, e2e rehearsal script,
     workflow run: step) must never name an `nx` verb the live Click CLI does

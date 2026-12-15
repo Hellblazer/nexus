@@ -12,6 +12,7 @@ import dev.nexus.service.vectors.OrtInitGate;
 import dev.nexus.service.vectors.OrtNativeDir;
 import dev.nexus.service.vectors.OrtTempSweep;
 import dev.nexus.service.vectors.PgVectorRepository;
+import java.io.IOException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,7 +21,9 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Configuration (v1 bootstrap — all from environment):
  * <ul>
- *   <li>{@code NX_SERVICE_PORT} — listen port (default 8080)</li>
+ *   <li>{@code NX_SERVICE_PORT} — listen port (default 8080). {@code 0} lets the OS pick one; read it from
+ *       {@code NX_SERVICE_PORT_FILE}</li>
+ *   <li>{@code NX_SERVICE_PORT_FILE} — optional path the engine writes its bound port to. The engine deletes any file already at that path right after the engine singleton lock check and before the migration, so a file that exists belongs to this boot and an engine refused the lock leaves a live engine's file alone. It writes the file after the listener is bound and serving, before the boot floor lifts: routes can still answer 503 boot_floor, so a caller still waits for readiness. The file holds the decimal port and a newline, written atomically. A clear or a write that fails exits 1.</li>
  *   <li>{@code NX_SERVICE_TOKEN} — bearer token for authentication</li>
  *   <li>{@code NX_DB_URL} — JDBC URL (e.g. {@code jdbc:postgresql://localhost/nexus})</li>
  *   <li>{@code NX_DB_USER} — database user (application / DML role)</li>
@@ -263,6 +266,16 @@ public final class Main {
         // shutting down, then refuses: the ERROR names the holder's pid and client address. The pool above is already
         // open, so a refusal closes it first, as every other boot refusal here does.
         final EngineSingletonLock singletonLock = bootSingletonLock(ds, dbUrl, dbUser, dbPass, applicationName);
+        // NX_SERVICE_PORT_FILE: an earlier engine's file goes now, once the lock check has passed and before the migration, so a
+        // file that exists later is this boot's. An engine the lock refused exited above and never reaches this line, so it cannot
+        // delete the file of the engine that holds the lock.
+        try {
+            PortFile.clearIfConfigured(System.getenv(PortFile.ENV));
+        } catch (IOException | RuntimeException e) {
+            ds.close();
+            log.error("event=port_file_clear_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.toString());
+            System.exit(1);
+        }
 
         // ── Schema migration (RDR-152 bead nexus-net63) ───────────────────────
         // Run Liquibase BEFORE the HTTP server binds so the service never serves
@@ -669,6 +682,14 @@ public final class Main {
         final var bootFloorBeforeCheck = dev.nexus.service.datamove.BootFloor.beforeCheck(bootLatch, bootReadiness);
         service.bootFloor(dev.nexus.service.datamove.BootFloor.over(completionRef::get, bootFloorBeforeCheck));
         service.start();
+        // NX_SERVICE_PORT_FILE: the bound port, for a caller that asked for port 0. A caller that set the variable waits
+        // on the file, so a write that fails is a failed boot, never a silent skip.
+        try {
+            PortFile.writeIfConfigured(System.getenv(PortFile.ENV), service.getPort());
+        } catch (IOException | RuntimeException e) {
+            log.error("event=port_file_write_failed path=\"{}\" error=\"{}\"", System.getenv(PortFile.ENV), e.toString());
+            System.exit(1);
+        }
         bootFloorBeforeCheck.announce();
         // The read half runs in every engine, whatever NX_SEARCH_PCI says: one read now, then one per
         // NX_SEARCH_PCI_SWEEP_SECONDS. Started after the service so the pool is serving; stopped in the
@@ -742,6 +763,9 @@ public final class Main {
         // nexus-f3yqd.2.17: each open or failed move is an entry of /v1/status boot_work, sampled on its own thread
         // because the worker's is in a CALL for hours; nx doctor turns a blocked: or failed: one into a red row.
         var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);
+        // nexus-azcro: a deferred library upgrade and any retired library schemas are standing boot_work entries, so nx doctor can say so (the schema read runs off the boot thread).
+        dev.nexus.service.datamove.LibraryUpgradeBootWork.report(bootWork, dmlUtilsInstaller.status(), adminConnection,
+            dev.nexus.service.datamove.LibraryUpgradeBootWork.ownThread());
         // 8.7.1: /v1/status says when the re-own move completed (read on the admin connection, which alone reads nexus.data_moves), so nx doctor can tell a first boot from a restart.
         bootWork.reownMoveCompletedAt(dev.nexus.service.db.ReownMoveCompletion.statusSupplier(adminConnection));
         // nexus-p2m1x.17 (RDR-229 P3.1): the boot-time completion check, after the schema walk and on the admin connection.

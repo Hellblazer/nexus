@@ -39,9 +39,9 @@ from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
     create_tenant_token,
     pg_bin_dir,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import free_port_below_ephemeral, spawn_service_on_own_port
 
 import pytest
 
@@ -85,13 +85,6 @@ pytestmark = [
 
 
 # ── Port helpers ───────────────────────────────────────────────────────────────
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
 
 def _wait_tcp(host: str, port: int, timeout: float = 40.0) -> None:
     deadline = time.monotonic() + timeout
@@ -138,7 +131,7 @@ def pg_instance():
     NX_DB_ADMIN_*).  No schema pre-application is needed here.
     """
     pgdata = pg_data_tempdir("nexus_cat_inttest_pg_")
-    pg_port = _free_port()
+    pg_port = free_port_below_ephemeral()
     pglog = os.path.join(pgdata, "pg.log")
     pg_user = bootstrap_superuser()
 
@@ -183,7 +176,6 @@ def service(pg_instance):
                     this role so FORCE ROW LEVEL SECURITY actually applies.
                     nexus_svc is granted DML rights by grants-nexus-svc.xml (runAlways).
     """
-    svc_port = _free_port()
     token    = "cat-inttest-bearer-secret-xyz"
     # Use a fresh temp dir for Chroma so the JAR does not open the dev Chroma
     # database at ~/.config/nexus/chroma (which may have incompatible SQLite state).
@@ -196,7 +188,6 @@ def service(pg_instance):
     )
     env = {
         **os.environ,
-        "NX_SERVICE_PORT":  str(svc_port),
         "NX_SERVICE_TOKEN": token,
         # App pool: nexus_svc (NOSUPERUSER NOBYPASSRLS) — FORCE RLS applies.
         "NX_DB_URL":  pg_jdbc,
@@ -216,7 +207,7 @@ def service(pg_instance):
     # nexus-lom9g: FILE-backed output via the shared primitive; the old
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec).
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=60.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=_svc_log, timeout=60.0)
         yield f"http://127.0.0.1:{svc_port}", token, proc

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """RDR-258 Phase 1 step 3 (nexus-2jomg.2): a raw write of the mode state does not reach the next test.
 
-The mode-declarations census (``test_mode_declarations_are_explicit``) guards one thing: a test that names a cloud
-embedder and declares no mode must not pass only because an earlier test left cloud mode behind. The cause is the
-carry, and ``tests/_env_restore.py``'s ``_restore_mode_state`` ends it for the keys in ``MODE_ENV_KEYS`` and the
+The mode-declarations census (``test_mode_declarations_are_explicit``, retired by RDR-258 Phase 1 review 1, Sam
+2026-12-11) guarded one thing: a test that names a cloud embedder and declares no mode must not pass only because an
+earlier test left cloud mode behind. This file is its replacement. The cause is the carry, and ``tests/_env_restore.py``'s ``_restore_mode_state`` ends it for the keys in ``MODE_ENV_KEYS`` and the
 ``nexus.config.is_local_mode`` binding. These tests plant the leak: test A leaks by a raw write, test B declares
 nothing and reads what that write changed, both in one process in order. Each plant is run twice, WITHOUT the fixture
 (B must fail, which proves the leak is real and that this test can fail) and WITH it (B must pass); one plant also

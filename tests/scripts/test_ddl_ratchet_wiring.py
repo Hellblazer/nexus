@@ -91,8 +91,10 @@ def python_wiring_problems(ci_text: str, ceilings_text: str) -> list[str]:
         up = uploads[0]
         if up["with"]["name"] != "ddl-report-shard-${{ matrix.shard }}":
             problems.append("test: the report artifact is not named per shard (one name would collide across shards)")
-        if up["with"].get("if-no-files-found") != "error":
-            problems.append("test: a shard with no report must fail its upload (if-no-files-found: error)")
+        # error while the job is green (a missing report fails the shard), warn once it is red: the upload then adds no
+        # second error beside the first cause (nexus-2jomg.2)
+        if up["with"].get("if-no-files-found") != _NO_FILES:
+            problems.append("test: a shard with no report must fail its upload (if-no-files-found: error while the job is green)")
         if "3.12" not in str(up.get("if", "")):
             problems.append("test: the upload is not limited to the 3.12 leg, so a 3.13 leg would add a seventh report")
     # Until the gate is armed, nothing in the per-shard path may fail the leg: a missing python3 or script,
@@ -148,6 +150,8 @@ def python_wiring_problems(ci_text: str, ceilings_text: str) -> list[str]:
         # The three checks live in the gate script alone: a standalone step would run one of them a second
         # time, and the script's all-checks-evaluated guarantee is moot where a step can still be skipped.
         for other in _steps(doc, "pytest-gate"):
+            if "--red-run" in str(other.get("run", "")):
+                continue  # the red-run report: tests/scripts/test_storage_touch_fan_in_wiring.py pins what it may do
             if other is not step and any(re.search(m_, str(other.get("run", ""))) for m_ in _WHOLE_RUN_CHECKS):
                 problems.append(f"pytest-gate: {other.get('name', '?')!r} runs a whole-run check outside the gate script, "
                                 "so a failure before it would hide that check's verdict again")
@@ -162,8 +166,14 @@ def python_wiring_problems(ci_text: str, ceilings_text: str) -> list[str]:
             where = s_.get("name", "?")
             if "code == 'true'" not in cond:
                 problems.append(f"pytest-gate: {where!r} is not limited to runs whose shards ran (code == 'true')")
-            if re.search(r"\b(always|failure|cancelled)\(\)", cond):
+            # The gate step judges a matrix, so it keeps the implicit success(). Its two inputs (the checkout and the
+            # download) judge nothing and run on a red run too (`!cancelled()`, nexus-2jomg.2) so the red-run report
+            # step can read the reports a red run left; always() and failure() stay out of them.
+            allowed = r"\b(always|failure)\(\)" if s_ is not step else r"\b(always|failure|cancelled)\(\)"
+            if re.search(allowed, cond):
                 problems.append(f"pytest-gate: {where!r} can run after a failed verdict ({cond!r}); it must keep the implicit success()")
+            if s_ is not step and "!cancelled()" not in cond:
+                problems.append(f"pytest-gate: {where!r} skips a red run ({cond!r}), so the red-run report has no shard reports to read")
             if armed and s_.get("continue-on-error"):
                 problems.append(f"pytest-gate: {where!r} is continue-on-error but the gate is armed: its failure would pass")
             if not armed and not s_.get("continue-on-error"):
@@ -240,10 +250,12 @@ def _mutate(text: str, old: str, new: str) -> str:
 _CHECK_HEAD = ("- name: DDL/bytes ratchet, this shard (advisory; the gate is the fan-in in pytest-gate)\n"
                "        if: success() && matrix.python-version == '3.12'")
 _UPLOAD_IF = ("- name: Upload this shard's DDL report (read by the fan-in in pytest-gate)\n"
-              "        if: success() && matrix.python-version == '3.12'")
+              "        if: ${{ !cancelled() && matrix.python-version == '3.12' }}")
 _GATE_NAME = "Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)"
 _FAN_IN_IF = f"- name: {_GATE_NAME}\n        if: needs.changes.outputs.code == 'true'"
-_DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: needs.changes.outputs.code == 'true'"
+_NO_FILES = "${{ job.status == 'success' && 'error' || 'warn' }}"
+_CHECKOUT_IF = "- name: Check out the ratchet and its ceilings\n        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}"
+_DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}"
 
 
 @pytest.mark.parametrize(
@@ -254,7 +266,8 @@ _DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: needs.change
         ('--report "$RUNNER_TEMP/ddl-report/nx-ddl-report.json" --advisory', '--report "$RUNNER_TEMP/ddl-report/nx-ddl-report.json"', "is not --advisory"),
         ('export NX_DDL_REPORT_DIR="$RUNNER_TEMP/ddl-report"', 'echo no-report-dir', "does not export NX_DDL_REPORT_DIR"),
         ("name: ddl-report-shard-${{ matrix.shard }}", "name: ddl-report", "expected one ddl-report-shard-* upload"),
-        ("          if-no-files-found: error\n          # A re-run", "          if-no-files-found: warn\n          # A re-run", "must fail its upload"),
+        ("          if-no-files-found: " + _NO_FILES + "\n          # A re-run", "          if-no-files-found: warn\n          # A re-run",
+         "must fail its upload"),
         ("pattern: ddl-report-shard-*", "pattern: something-else", "does not download ddl-report-shard-*"),
         (_CHECK_HEAD, "- name: DDL/bytes ratchet, this shard (advisory; the gate is the fan-in in pytest-gate)\n        if: success()",
          "per-shard check is not limited to the 3.12 leg"),
@@ -264,6 +277,8 @@ _DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: needs.change
         (_DOWNLOAD_IF, "- name: Fetch every shard's DDL report\n        if: success()", "is not limited to runs whose shards ran"),
         (_FAN_IN_IF, f"- name: {_GATE_NAME}\n        if: always() && needs.changes.outputs.code == 'true'",
          "can run after a failed verdict"),
+        (_DOWNLOAD_IF, "- name: Fetch every shard's DDL report\n        if: needs.changes.outputs.code == 'true'",
+         "skips a red run"),
         (_FAN_IN_IF, _FAN_IN_IF + "\n        continue-on-error: true", "is continue-on-error but the gate is armed"),
         (_DOWNLOAD_IF, _DOWNLOAD_IF + "\n        continue-on-error: true", "is continue-on-error but the gate is armed"),
         (_CHECK_HEAD, _CHECK_HEAD + "\n        continue-on-error: true", "is continue-on-error but the gate is armed"),
@@ -285,7 +300,7 @@ _DOWNLOAD_IF = "- name: Fetch every shard's DDL report\n        if: needs.change
     ],
     ids=["fan-in gone", "shards drift", "shard check enforced", "no report dir", "artifact not a shard report",
          "missing report passes", "download pattern", "shard check on the 3.13 leg", "upload on the 3.13 leg",
-         "fan-in runs on a skipped matrix", "download runs on a skipped matrix", "fan-in runs after a red verdict",
+         "fan-in runs on a skipped matrix", "download runs on a skipped matrix", "fan-in runs after a red verdict", "download skips a red run",
          "armed fan-in swallows a red", "armed download swallows a red",
          "armed shard check swallows a red", "armed report upload swallows a red", "armed fan-in back to advisory",
          "fan-in reads another directory", "download writes to another directory", "standalone shard-collection step",
@@ -339,9 +354,8 @@ def test_the_python_fan_in_is_advisory_exactly_while_the_ceilings_are_unmeasured
     advisory_ok = _mutate(text, "--shards 6 ${{", "--shards 6 --advisory ${{")
     for head in (_CHECK_HEAD, _UPLOAD_IF):
         advisory_ok = _mutate(advisory_ok, head, head + "\n        continue-on-error: true")
-    for step in ("- name: Check out the ratchet and its ceilings", _DOWNLOAD_IF.split("\n")[0], _FAN_IN_IF.split("\n")[0]):
-        advisory_ok = _mutate(advisory_ok, step + "\n        if: needs.changes.outputs.code == 'true'\n",
-                              step + "\n        if: needs.changes.outputs.code == 'true'\n        continue-on-error: true\n")
+    for anchor in (_CHECKOUT_IF, _DOWNLOAD_IF, _FAN_IN_IF):
+        advisory_ok = _mutate(advisory_ok, anchor + "\n", anchor + "\n        continue-on-error: true\n")
     assert python_wiring_problems(advisory_ok, unarmed) == []
 
 

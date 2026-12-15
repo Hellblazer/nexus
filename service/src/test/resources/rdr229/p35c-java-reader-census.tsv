@@ -29,47 +29,47 @@ service/src/main/java/dev/nexus/service/db/CatalogMoves.java	317	catalog_collect
 service/src/main/java/dev/nexus/service/db/CatalogMoves.java	318	catalog_collections	name	result	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogMoves.java	516	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogMoves.java	520	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4471	catalog_collections	name	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4473	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4474	catalog_collections	name	distinct_on	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4477	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	7662	catalog_collections	name	select	alias	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10071	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10220	catalog_collections	name	on_conflict	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10333	catalog_collections	name	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10346	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10476	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10481	catalog_collections	name	order_by	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10658	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10839	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10872	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10883	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10918	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10938	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10951	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11100	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11140	catalog_collections	name	order_by	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11163	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12470	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12809	collection_health_meta	collection	where	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13053	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13071	collection_doc_counts	physical_collection	select	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13937	catalog_collections	name	on_conflict	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13940	catalog_collections	name	returning	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13942	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4480	catalog_collections	name	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4482	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4483	catalog_collections	name	distinct_on	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	4486	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	7671	catalog_collections	name	select	alias	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10080	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10227	catalog_collections	name	on_conflict	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10340	catalog_collections	name	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10353	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10483	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10488	catalog_collections	name	order_by	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10665	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10846	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10879	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10890	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10925	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10945	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	10958	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11107	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11147	catalog_collections	name	order_by	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	11170	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12477	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	12816	collection_health_meta	collection	where	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13060	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13078	collection_doc_counts	physical_collection	select	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13944	catalog_collections	name	on_conflict	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13947	catalog_collections	name	returning	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13949	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14015	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14018	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14019	catalog_collections	name	group_by	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14039	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14041	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14042	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14130	catalog_collections	name	on_conflict	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14133	catalog_collections	name	returning	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14135	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	15166	gc_audit	collection	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	15167	gc_audit	collection	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/CatalogRepository.java	15169	gc_audit	collection	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	13956	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14022	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14025	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14026	catalog_collections	name	group_by	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14046	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14048	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14049	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14137	catalog_collections	name	on_conflict	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14140	catalog_collections	name	returning	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	14142	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	15173	gc_audit	collection	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	15174	gc_audit	collection	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CatalogRepository.java	15176	gc_audit	collection	select	jooq	-
 service/src/main/java/dev/nexus/service/db/CatalogSensitiveLocatorReads.java	67	catalog_documents	physical_collection	expr	alias	-
 service/src/main/java/dev/nexus/service/db/CatalogSensitiveReads.java	74	catalog_documents	physical_collection	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/ChashRepository.java	108	catalog_collections	name	select	jooq	-
@@ -175,8 +175,8 @@ service/src/main/java/dev/nexus/service/db/IndexRunCensusReads.java	440	catalog_
 service/src/main/java/dev/nexus/service/db/IndexRunCensusReads.java	442	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/IndexRunCensusReads.java	483	chunks	collection	where	jooq	-
 service/src/main/java/dev/nexus/service/db/LabelReserved.java	148	catalog_collections	name	where	alias	-
-service/src/main/java/dev/nexus/service/db/LabelReuseGuard.java	88	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/LabelReuseGuard.java	133	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/LabelReuseGuard.java	97	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/LabelReuseGuard.java	143	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/LedgerLabels.java	31	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/db/ManifestFill.java	283	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/db/ManifestFill.java	285	catalog_collections	name	result	jooq	-
@@ -209,17 +209,17 @@ service/src/main/java/dev/nexus/service/db/RemapRepository.java	354	catalog_coll
 service/src/main/java/dev/nexus/service/db/RenameGuard.java	223	catalog_collections	name	select	jooq	-
 service/src/main/java/dev/nexus/service/db/RenameGuard.java	226	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/RenameGuard.java	228	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	420	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	421	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	425	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	454	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	455	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	459	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	502	catalog_collections	name	select	alias	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	523	?	superseded_by	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	610	?	superseded_by	select	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	615	catalog_collections	name	where	alias	-
-service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	659	catalog_collections	name	where	alias	-
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	496	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	497	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	501	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	530	?	metadata.origin_collection	accessor_def	metadata_key	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	531	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	535	?	metadata.origin_collection	where	bound	the jsonb column is not bound to a table in this file
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	578	catalog_collections	name	select	alias	-
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	599	?	superseded_by	expr	literal	0 candidate tables in the statement
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	686	?	superseded_by	select	literal	0 candidate tables in the statement
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	691	catalog_collections	name	where	alias	-
+service/src/main/java/dev/nexus/service/db/RestoreIdFill.java	735	catalog_collections	name	where	alias	-
 service/src/main/java/dev/nexus/service/db/TaxonomyCollectionLock.java	88	catalog_collections	name	where	jooq	-
 service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	56	catalog_collections	name	where	alias	-
 service/src/main/java/dev/nexus/service/db/TaxonomyIdKey.java	73	catalog_collections	name	distinct_on	alias	-

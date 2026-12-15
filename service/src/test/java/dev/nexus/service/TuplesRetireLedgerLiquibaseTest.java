@@ -163,7 +163,7 @@ class TuplesRetireLedgerLiquibaseTest {
         assertThat(registry.templates().stream().map(t -> t.name()).toList())
             .as("the bundled registry")
             .doesNotContain("ledger/<session_id>")
-            .hasSize(7); // 7 since RDR-264 added notice/memory/<project>
+            .hasSize(8); // 7 since RDR-264 added notice/memory/<project>; 8 since nexus-9hs8z.1 added session/state (RDR-265)
         assertThat(registry.resolve("ledger/x")).as("ledger/x resolves to no template").isNull();
 
         PostgreSQLContainer<?> pg = PgContainerHelper.start();

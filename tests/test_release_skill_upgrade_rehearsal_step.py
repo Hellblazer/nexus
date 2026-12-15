@@ -83,7 +83,7 @@ def test_the_step_names_the_gate_line_and_the_exit_codes() -> None:
 
 def test_the_step_states_the_pre_pci_ceiling_and_what_it_rests_on() -> None:
     step = _step()
-    assert "`nx upgrade` from 7.76.0: 600 s" in step
+    assert "`nx upgrade` from 7.76.0: 1200 s" in step
     assert "209 to 211 s" in step and "460 to 662 s" in step
     assert "nexus-mjmjl" in step and "conexus 8.1.1" in step
     assert "twice the measurement" in step and "still fails" in step
@@ -103,6 +103,29 @@ def test_the_step_is_honest_about_the_limits_and_the_basis() -> None:
     # the silence margin and the calibration host
     assert "silence limit leaves a margin of about 2" in step and "4.0 to 5.1 s" in step
     assert "420 s, calibrated on chas lab-m" in step
+
+
+def test_the_step_states_the_pre_pci_rung_line_as_sams_and_report_only() -> None:
+    """nexus-518aj: the rung line in the driver and the one the step names are the same number, and the step
+    says what it is: Sam's line, set 2026-12-10, report only."""
+    ur = _driver()
+    step = _step()
+    line = f"{ur.PRE_PCI_RUNG_CEILING_S:g} s"
+    assert f"against the line of {line} that Sam set on 2026-12-10" in step
+    assert f"The {line} is twice the 209 to 211 s whole-upgrade measurement" in step
+    assert "provisional" not in step.lower()
+    assert ur.PRE_PCI_RUNG_STEP in step
+    assert "`within`, `over` or `unreadable`" in step
+    assert "adds no finding and fails no start" in step
+    assert "stays report only: Sam's line is revisited after two releases of readings" in step
+    assert "before any move out of report mode" in step
+    assert "An engine data-move wait inside the ladder step shows up on the rung" in step
+    assert "pre-PCI rung (report only): N s" in step
+    # the measurements it rests on, both on the same fixture
+    assert "103 s inside a 128 s `nx upgrade`" in step and "513 s inside" in step
+    assert "nexus-mjmjl" in step and "halcyon" in step
+    # every mention of the line is one of the three known ones: the two above and the old pre-pci ceiling
+    assert step.count(line) == 3, [m for m in step.split("\n") if line in m]
 
 
 def test_the_step_scopes_sams_decision_to_the_seven_limits_he_accepted() -> None:
@@ -158,12 +181,12 @@ def test_every_driver_limit_is_in_the_step_text_and_sams_values_are_pinned() -> 
     for name, (value, phrase) in limits.items():
         assert value is not None, name
         assert phrase.format(f"{value:g}") in step, (name, value, phrase)
-    # Sam's accepted values, 2026-11-10 (relayed by halcyon); nx upgrade ceilings 600 s, Sam 2026-12-07 (engine 0.1.208)
+    # Sam's accepted values, 2026-11-10 (relayed by halcyon); nx upgrade ceilings 1200 s, Sam 2026-12-14 (T2 nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14)
     assert {name: value for name, (value, _) in limits.items()} == {
         "silence": 10.0,
-        "newest-below": 600.0,
-        "last-7x": 600.0,
-        "pre-pci": 600.0,
+        "newest-below": 1200.0,
+        "last-7x": 1200.0,
+        "pre-pci": 1200.0,
         "doctor": 60.0,
         "search": 30.0,
         "package": 120.0,

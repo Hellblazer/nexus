@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: engine
+# guards: nexus-6pfgb.42, RDR-236; service/src/main/java/dev/nexus/service/db/ManifestCheckAdmin.java,service/src/main/java/dev/nexus/service/http/ManifestCheckHandler.java
+# class: U
 """Nothing calls the manifest CHECK routes on its own (nexus-6pfgb.42, RDR-236).
 
 The census, add-NOT-VALID and VALIDATE of the two manifest CHECKs on ``nexus.catalog_document_chunks``
@@ -43,6 +46,9 @@ NAMING_ALLOWED = {
     "service/src/test/java/dev/nexus/service/db/TenantKeyedStateTables.java",
     "service/src/test/java/dev/nexus/service/db/ManifestWriteRetryGateTest.java",
     "tests/test_manifest_check_no_trigger.py",
+    # the RDR-229 route table (Stage B and the P4.1 post5 route census, nexus-p2m1x.35) classifies every dispatched route, these among them,
+    # as listed and not called; it is test data and calls nothing
+    "service/src/test/resources/rdr229/p40b-routes.tsv",
     # the per-leaf FK census (nexus-p2m1x.21) lists every engine file that holds an ADD or VALIDATE CONSTRAINT with its exact counts, these classes
     # among them (the boot-time admin validators, kept at their 30 minute bound); it is a test of the engine classes and runs nothing
     "service/src/test/java/dev/nexus/service/datamove/Rdr229ValidationBoundsCensusIntegrationTest.java",

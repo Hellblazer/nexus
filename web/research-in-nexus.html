@@ -3,139 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Research in Nexus: the thinking behind the research method, what was borrowed from experimental science, what was left out, and what it changes for you.">
+<meta name="description" content="How two papers changed our thinking about the Nexus index, what we shipped and why we keep a record of experiments that leave the code alone.">
 <meta name="color-scheme" content="light dark">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%94%AD%3C/text%3E%3C/svg%3E">
-<title>Research in Nexus</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<style>
-:root{
-  --bg:#EEF1F4; --paper:#FFFFFF; --ink:#1B2430; --ink-2:#4A5666; --ink-3:#7A8697;
-  --line:#D5DBE3; --brass:#A87A22; --brass-soft:#F3EAD3; --blue:#24466B; --blue-soft:#E1E9F3;
-  --ok:#2E7D4F; --ok-soft:#E3F1E8; --warn:#9A6A12; --code-bg:#1B2430; --code-fg:#E9EDF2; --code-cmt:#8A97A8;
-  --t1:#B96E2B; --t2:#24466B; --t3:#2E7D4F;
-  --radius:6px;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-    --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-    --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-    --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-  }
-}
-:root[data-theme="dark"]{
-  --bg:#131920; --paper:#1B232D; --ink:#E6EAF0; --ink-2:#B3BDCA; --ink-3:#7F8B9A;
-  --line:#2C3743; --brass:#D9A441; --brass-soft:#2B2618; --blue:#8FB4DD; --blue-soft:#1E2C3C;
-  --ok:#6CC58F; --ok-soft:#1B2E22; --warn:#E0B24C; --code-bg:#0E1319; --code-fg:#E6EAF0; --code-cmt:#7F8B9A;
-  --t1:#E0955A; --t2:#8FB4DD; --t3:#6CC58F;
-}
-*{box-sizing:border-box}
-/* Code blocks scroll sideways inside their column. A grid or flex child defaults to min-width:auto, which lets a long <pre> line widen the track and the page; min-width:0 on every wrapper between the track and the <pre> stops that. */
-.wrap,.wrap>*,main,.step,.cmd,.tbl,.further,.callout,.lesson{min-width:0}
-pre{max-width:100%}
-
-html{margin:0}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans",system-ui,-apple-system,Segoe UI,sans-serif;font-size:16px;line-height:1.55;padding-inline:clamp(16px,4vw,40px);padding-block:40px 80px;}
-.wrap{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:220px minmax(0,1fr);gap:48px;align-items:start}
-@media (max-width:820px){.wrap{grid-template-columns:1fr;gap:24px}.rail{position:static!important}}
-h1,h2,h3{font-family:"Source Serif 4",Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;text-wrap:balance;margin:0}
-h1{font-size:clamp(34px,5vw,46px);letter-spacing:-.01em}
-h2{font-size:27px}
-h3{font-size:18px;margin-top:26px}
-p{margin:12px 0;max-width:68ch}
-.lede{font-size:18px;color:var(--ink-2);max-width:62ch}
-.topnav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:12px}
-.topnav a{font-size:14px;font-weight:500;text-decoration:none}
-.topnav a:hover{text-decoration:underline}
-.eyebrow{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:12px}
-a{color:var(--blue)}
-code{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--blue-soft);padding:1px 5px;border-radius:4px}
-.hidden{display:none!important}
-
-/* rail */
-.rail{position:sticky;top:24px}
-.rail .eyebrow{margin-bottom:8px}
-.rail ol{list-style:none;padding:0;margin:0;display:grid;gap:2px}
-.rail a{display:block;padding:7px 8px;border-radius:4px;color:var(--ink-2);text-decoration:none;font-size:14px;line-height:1.35}
-.rail a:hover{background:var(--paper)}
-.rail .meta{font-size:12px;color:var(--ink-3);margin-top:14px;line-height:1.5}
-
-/* lessons */
-.lesson{padding:36px 0 8px;border-top:1px solid var(--line);scroll-margin-top:16px}
-.lesson:first-of-type{border-top:0;padding-top:8px}
-.lhead{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
-.lnum{font-family:"Source Serif 4",Georgia,serif;font-size:30px;font-weight:600;color:var(--brass);line-height:1}
-.ltime{font-size:13px;color:var(--ink-3);margin-left:auto}
-.why{border-left:3px solid var(--brass);padding:2px 0 2px 14px;color:var(--ink-2);margin:16px 0 10px;max-width:66ch}
-pre{margin:0;background:var(--code-bg);color:var(--code-fg);border-radius:var(--radius);padding:14px 16px;font-family:"IBM Plex Mono",ui-monospace,Menlo,monospace;font-size:14px;line-height:1.6;overflow-x:auto}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:76px}
-pre .c{color:var(--code-cmt)}
-.cmd{position:relative;margin:12px 0}
-.copy{position:absolute;top:8px;right:8px;font:inherit;font-size:12px;font-weight:500;padding:4px 9px;border-radius:4px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:var(--code-fg);cursor:pointer}
-.copy:hover{background:rgba(255,255,255,.14)}
-.copy:focus-visible{outline:2px solid var(--brass)}
-.see{margin:10px 0 4px;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-pre.out{background:var(--paper);color:var(--ink-2);border:1px dashed var(--line);font-size:13px}
-pre.out b{color:var(--ink);font-weight:500}
-.note{font-size:14px;color:var(--ink-2);margin:8px 0;max-width:68ch}
-.callout{border-left:3px solid var(--brass);background:var(--brass-soft);padding:12px 16px;border-radius:0 var(--radius) var(--radius) 0;margin:18px 0;font-size:15px;max-width:68ch}
-.callout p{margin:4px 0}
-.callout.rule{border-color:var(--blue);background:var(--blue-soft)}
-
-.ph{color:var(--brass);font-style:italic}
-pre .ph{color:#E0B24C}
-
-
-/* figures */
-figure.fig{margin:18px 0;max-width:68ch}
-figure.fig svg{width:100%;height:auto;display:block;color:var(--ink)}
-figure.fig figcaption{font-size:13px;color:var(--ink-3);margin-top:6px}
-figure.fig text{font-family:"IBM Plex Sans",system-ui,sans-serif;font-size:12.5px;fill:currentColor}
-figure.fig .sm{font-size:10.5px;fill:var(--ink-3);letter-spacing:.05em;text-transform:uppercase}
-figure.fig .lbl{font-size:11px;fill:var(--ink-2)}
-figure.fig rect.box{fill:var(--paper);stroke:currentColor;stroke-width:1}
-figure.fig rect.you{fill:var(--brass-soft);stroke:var(--brass);stroke-width:1.2}
-figure.fig line,figure.fig path{stroke:currentColor;stroke-width:1.2;fill:none}
-figure.fig .you-edge{stroke:var(--brass)}
-figure.fig .dash{stroke-dasharray:4 3}
-
-/* investigate further */
-.further{margin:22px 0 6px;border:1px solid var(--line);border-left:3px solid var(--blue);border-radius:0 var(--radius) var(--radius) 0;background:var(--paper);padding:12px 16px;max-width:68ch}
-.further h4{margin:0 0 6px;font-family:"Source Serif 4",Georgia,serif;font-size:16px;font-weight:600;color:var(--blue)}
-.further ul{margin:0;padding-left:20px;font-size:15px;color:var(--ink-2)}
-.further li{margin:4px 0}
-
-/* tier diagram */
-.tiers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:18px 0;max-width:68ch}
-@media (max-width:560px){.tiers{grid-template-columns:1fr}}
-.tier{background:var(--paper);border:1px solid var(--line);border-top:4px solid var(--tc);border-radius:var(--radius);padding:12px 14px}
-.tier b{font-family:"Source Serif 4",Georgia,serif;font-size:20px;font-weight:600;color:var(--tc);display:block}
-.tier small{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin-bottom:6px}
-.tier p{font-size:14px;margin:4px 0;color:var(--ink-2)}
-.tier code{font-size:.85em}
-.arrowrow{font-size:13px;color:var(--ink-3);margin:-6px 0 14px;max-width:68ch}
-
-/* entry table */
-table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0;max-width:68ch}
-th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);font-weight:600}
-.tbl{overflow-x:auto}
-.gloss-wrap{margin:22px 0 8px;max-width:68ch}
-details.gloss{border:1px solid var(--line);border-radius:var(--radius);background:var(--paper);margin:6px 0}
-details.gloss summary{cursor:pointer;padding:10px 14px;font-weight:500;list-style:none;display:flex;justify-content:space-between}
-details.gloss summary::after{content:"+";color:var(--brass);font-family:"IBM Plex Mono",monospace}
-details.gloss[open] summary::after{content:"–"}
-details.gloss table{margin:0;font-size:14px}
-details.gloss td:first-child{font-weight:500;white-space:nowrap;width:9em}
-details.gloss tr:last-child td{border-bottom:0}
-ol.plain,ul.plain{margin:6px 0 10px;padding-left:22px;max-width:66ch}
-ol.plain li,ul.plain li{margin:3px 0}
-.finish{border:1px solid var(--line);background:var(--paper);border-radius:var(--radius);padding:18px 20px;margin-top:40px;max-width:68ch}
-.finish h2{font-size:24px}
-.footer{margin-top:60px;font-size:13px;color:var(--ink-3)}
-@media (prefers-reduced-motion:reduce){.copy{transition:none}}
-</style>
+<link rel="icon" href="assets/dome.svg">
+<title>How New Research Shapes Nexus</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="assets/site.css">
 <style>
 main{max-width:68ch}
 main h2{margin-top:36px}
@@ -147,77 +20,103 @@ main ol li{margin:8px 0}
 main code{font-size:.9em}
 </style>
 <script data-goatcounter="https://hellblazer-nexus.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+<script defer src="assets/site.js"></script>
 </head>
 <body>
+<a class="skip" href="#research-in-nexus">Skip to content</a>
+<header class="mast">
+  <a class="brand" href="index.html"><img src="assets/dome.svg" width="38" height="32" alt="">Nexus</a>
+  <nav aria-label="Site">
+    <a href="index.html#install">Install</a>
+    <a href="index.html#guides">Guides</a>
+    <a href="tutorial.html">Tutorial</a>
+    <a class="repo" href="https://github.com/Hellblazer/nexus">GitHub ↗</a>
+  </nav>
+</header>
 <div class="wrap">
 
 <nav class="rail" aria-label="Sections">
-  <div class="eyebrow">Research in Nexus</div>
+  <button class="contents" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
   <ol id="toc">
-    <li><a href="#the-problem-an-agent-reads-fluently-and-wrongly">The problem: an agent reads fluently and wrongly</a></li>
-    <li><a href="#how-the-suite-leverages-it">How the suite leverages it</a></li>
-    <li><a href="#what-we-borrowed">What we borrowed</a></li>
-    <li><a href="#what-we-left-out">What we left out</a></li>
-    <li><a href="#what-it-changes-for-you">What it changes for you</a></li>
-    <li><a href="#further-reading">Further reading</a></li>
+    <li><a href="#indexing-a-document">What we wanted to remember about a paper</a></li>
+    <li><a href="#the-problem-an-agent-reads-fluently-and-wrongly">How a second paper reopened the question</a></li>
+    <li><a href="#what-we-left-out">Reading a paper with the code open</a></li>
+    <li><a href="#how-the-suite-leverages-it">What we learned from the experiment</a></li>
+    <li><a href="#what-we-borrowed">Keeping a laboratory notebook</a></li>
+    <li><a href="#revisiting-a-decision">Coming back to an old decision</a></li>
+    <li><a href="#further-reading">Papers and project records</a></li>
   </ol>
-  <div class="meta"><a href="./">← Install guide</a><br><a href="getting-started.html">← Getting started</a><br><a href="tutorial.html">← Tutorial</a><br><a href="rdr.html">← Working with RDRs</a><br><a href="research.html">← Research with Nexus</a><br><a href="journey-from-7-6-1.html">From 7.6.1 to 8.1.2 →</a><br><a href="journey-from-8-1-2.html">From 8.1.2 to 8.5.15 →</a><br><a href="tuple-space.html">The tuple space →</a><br><a href="coordination.html">Coordination →</a><br><a href="how-agents-ship.html">How agents ship →</a></div>
 </nav>
 
 <main>
-<div class="topnav"><span class="eyebrow" style="margin:0">Nexus · exploration</span><a href="research.html">← Research with Nexus</a></div>
-<h1 id="research-in-nexus">Research in Nexus</h1>
-<p>Nexus borrows three tools from experimental science: the laboratory notebook, pre-registration, and adversarial review. We use them for research done with language-model agents over a curated store. The notebook is the catalog and the memory together. Each mapping, proposal, verdict, and result is a catalog document linked to the paper it came from, and each reading is a memory entry. Pre-registration is one paragraph written before an experiment runs. It names the arms (the versions being compared), the single variable, the confounds (other differences that could explain the result), the statistic, and the result that would show the hypothesis wrong. Adversarial review is a second agent, briefed with the code and the design records, that reads a plan or a result and says which of its claims are false on inspection.</p>
-<p>This is a method for reading papers and deciding what to build from them. It is not a research automation system. We needed three things. A reading had to outlive the session that did it. A proposal had to carry the result that would show it wrong, so the next experiment was obvious and not one option among five. A claim about our own system, made by an agent that had read a paper and not the schema, had to be checked before anyone acted on it. The sciences had all three in a form that was old, well understood, and cheap. Most people with a model and a store ask, read the answer, and decide. We chose the method because the plain approach kept failing in the same three ways, and each kind of failure had a known remedy.</p>
-<p>This document covers the problem, how the suite applies the method, what we took from the sciences, what we left out, and what it changes for you. The worked case is one day of research on one paper. It is stored as a chain of linked documents and memory entries. The findings document at the end of the chain is where the method was written down. The public page, <a href="research.html">Research with Nexus</a>, shows what you say at each step and what you see.</p>
-<h2 id="the-problem-an-agent-reads-fluently-and-wrongly">The problem: an agent reads fluently and wrongly</h2>
-<p>Claude with a curated store already does the plain thing well. It retrieves before it answers and names the chunk each claim came from. A question about a paper that is not in the store gets "not found", not an invented summary. Memory carries decisions between sessions, and the catalog links a design record to the code that implements it. The failures start where that stops.</p>
-<p>Three failures sit at that edge. They share one source: retrieval snippets feel like reading.</p>
-<p>First, a synthesis built from a paper's chunks produces a plausible plan with false premises. In the worked case, an agent proposed reusing a telemetry table as a read-count signal. The table had no document identity in any column. The agent also proposed a design that one of our records had already built, and that record had rejected it by name. It proposed a validation gate over a field that held paraphrases, so there was nothing to validate. None of this is in any paper, and semantic search over prose cannot reach it.</p>
-<p>Second, an experiment produces a correct number with a wrong explanation. The first write-up said the treated arm, the version that received the new payload, mostly answered wrongly. The raw log showed that forty-five of its fifty-six failures were no answer at all. That is a different finding, and nobody had read the answers.</p>
-<p>Third, the source gets read through its derivatives. The reading was built from the paper's aspects (the structured fields the store extracts from each document), its chunks, and an extracted protocol. That the paper was a six-page position paper, with its protocol in an unpublished companion, came up only in the second round of critique.</p>
-<p>Each of these has a remedy the sciences developed long ago. A plan is reviewed by someone who can inspect the system it describes. A result is recomputed from the data. A source is read in full. The method is those remedies, made mechanical enough that an agent does them by default.</p>
-<h2 id="how-the-suite-leverages-it">How the suite leverages it</h2>
-<p>The worked case ran on 2026-09-07 against a paper on ingest-time compilation for retrieval systems. It is recorded as six catalog documents linked to the paper, plus memory entries at each step. Seven gates ran, in this order.</p>
-<ol type="1">
-<li><strong>Index with every enrichment on, and read the log while it runs.</strong> Three and a half minutes. Reading the log line by line found three lifecycle defects in the indexing pipeline that the summary line did not show.</li>
-<li><strong>A first-pass mapping</strong> of the paper onto the system, claim by claim. Two agents worked on the paper first: one read the full text, the other researched outside it. The mapping went to memory and to the store, with catalog links to the design records it touched.</li>
-<li><strong>A research synthesis</strong> by an agent briefed with the mapping, the linked records, the code paths, and a web check. It had to attach a falsifier and a cost to every proposal and include a do-nothing option. Five proposals came back.</li>
-<li><strong>An adversarial critique</strong> of the proposals by a second agent with access to the code, the schema changelogs, and the design records. It rejected three of the five as factually wrong about the system, not as premature. It also found one thing the synthesis had missed.</li>
-<li><strong>A verdict document</strong> that reduces the synthesis and the critique to what survived, and states the corrections to the mapping. It supersedes the mapping and the synthesis in the catalog.</li>
-<li><strong>One experiment</strong>, the one every surviving proposal depended on. It was designed and run the same day: aspects against chunks as the payload a reader receives, forty questions, paired counts.</li>
-<li><strong>A methodology critique</strong> of the experiment. The critic got the raw trial data and was told to recompute rather than read the summary. It found four defects in the write-up and one in the harness.</li>
-</ol>
-<p>Gates four and seven did the most work. Gate three alone would have produced a plan with two false premises. Gate six alone would have produced a correct number with a wrong explanation attached. The same shape ran the next day on a second paper, with a pre-registration paragraph written first. The gate-seven critic returned not justified, with three defects. Each one was enough to stop anyone building on the result. The headline came from the way the questions were built. The leg that passed did not test the signal it claimed to test. Half the validity windows were wrong, though the ground truth was in the file being parsed.</p>
-<p>The critic is the standing agent the suite runs on plans, designs, and code. What changed is the brief. It now gets paths to open and is told which claims to check against which artifact. It answers in a fixed format: the issues it found, the artifact that decides each, and an outcome of justified, partial, or not justified. Claude writes the verdict per proposal afterwards, as survives, survives with amendment, or rejected, reducing the critique and the synthesis to one document. The research agent is also a standing agent. Its brief changed too: it now asks for a falsifier and a cost on every proposal.</p>
-<h2 id="what-we-borrowed">What we borrowed</h2>
-<h3 id="the-notebook">The notebook</h3>
-<p>A laboratory notebook is written as the work happens and never rewritten, so a later reader can see what was known when. The catalog gives us a weaker version of that. Every document a step produces gets a permanent address, and the address is never reused. An update keeps the address and replaces the entry's fields, so earlier drafts survive only as documents of their own. A verdict that reduces two earlier documents <code>supersedes</code> them, and they stay where they were. Each document links to the paper with a <code>cites</code> or <code>comments</code> link, and the experiment links to the verdict before it with <code>relates</code>. A reader who opens the paper a year later can follow the supersedes link from the verdict back to the drafts. The methodology critic in the worked case rebuilt the whole chain from the links without being told it existed. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/xanadu-in-nexus.md">catalog</a> is the substrate under this. The permanent address is why the record outlives the session that made it.</p>
-<h3 id="pre-registration">Pre-registration</h3>
-<p>Clinical trials, and much of psychology since the 2010s, register the design before the data exist: the hypothesis, the arms, the primary metric, the analysis, and what counts as a null result. A design chosen after seeing the data can be made to pass. So we ask for one paragraph before the experiment spends any budget, and every later check runs against it. The worked case had none. The critic later showed that one arm had changed two variables at once, which the design could not separate. The second experiment had one. The critic's most useful finding there was that the pre-registration disclosed a confound and got the fact wrong. A written design makes that kind of error visible. An unwritten one hides it.</p>
-<h3 id="the-falsifier">The falsifier</h3>
-<p>Popper's criterion is that a claim is scientific only if some observation could refute it. In our research brief, every proposal names the result that would show it is wrong. A proposal that cannot be wrong is recorded as an opinion. The brief asks for this, but nothing checks it yet. The request is why the experiment in the worked case was the obvious next step. It was the falsifier of the most expensive proposal, and the paper's own stated limitation named it.</p>
-<h3 id="adversarial-review-that-reads-the-system">Adversarial review that reads the system</h3>
-<p>Journal peer review reads the manuscript. The review that catches the failures above reads the system: the schema, the changelog, and the alternatives section of the design record that rejected the idea. The critic gets paths, not the paper. The paper-side claims were all correct in the worked case. The system-side claims were the false ones. The critic's outcome field takes one of three values, so a reader can count what failed without reading the argument. The verdict document uses the same approach for each proposal.</p>
-<h3 id="recompute-from-the-data">Recompute from the data</h3>
-<p>Recomputing a reported number from the recorded data found the largest defects. For that, the harness has to keep what a recompute needs: the exact text each arm received, the reader's structured flags, the cost of every model call, the seed, and the model identifiers. The first harness kept a summary table and document ids. Every later question about why a trial failed meant re-reading a live store that had moved. The requirement is now standing. A harness that produces only a summary table cannot be audited, so it is not finished.</p>
-<h2 id="what-we-left-out">What we left out</h2>
-<p><strong>No automatic ingestion.</strong> The store is curated. A person chooses, describes, indexes, and links each paper, or does it on a person's instruction. No crawler or feed adds papers. "Not in the store" is a result the method relies on, and it counts as one only because the contents were chosen.</p>
-<p><strong>No agent chooses the direction.</strong> The research agent reads and collects, the critic checks, and the person decides what to look at next and when to stop. Every gate returns to the person before the next one runs. The method automates the checks, not the judgment.</p>
-<p><strong>No claim-level store.</strong> The paper in the worked case argues for atomic claims with quote-exact provenance as the unit of retrieval. Our aspects are per document and paraphrased. The experiment showed that per-document paraphrase aspects are not a retrieval payload at all, by a margin no harness defect could reverse. It did not test claims. The claims layer is an open question, and its compile cost is now measured. It is not a plan.</p>
-<p><strong>No automated grader validation.</strong> A generated grader has to be checked against a human-labeled sample, and generated data has to be checked against its own generation contract. Both checks are cheap, and both are done by hand. A harness library that does them by default is designed, not built.</p>
-<p><strong>No skill yet.</strong> The seven gates, the two agent briefs, and the harness requirements are written down as a design of record, in the findings document and in memory. A <code>research-experiment</code> skill would carry them, and a harness library under <code>scripts/experiments/lib/</code> would replace the worked case's script. Both are proposed and waiting on a decision. For now the method is followed from the record, by hand. The public page shows the prompts that do it.</p>
-<p><strong>No ranking of sources.</strong> The outside research in the second gate checks the authors, the venue, and independent evaluations, and marks what it could not verify. It does not weigh a source by citation count or venue rank. A paper in the store can be wrong. Grounding says where a claim came from, so a person can judge the source.</p>
-<h2 id="what-it-changes-for-you">What it changes for you</h2>
-<p>Most of the time you say what you want and Claude does the step: index this, read this two ways, map it, propose, have the critic read it with the code, pre-register, run, recompute, render. What changes is what you can rely on afterwards. A reading is a memory entry you can open, with its claims marked sourced or unverified. A proposal comes with the result that would show it wrong, because the brief asks for one, so the next experiment is a decision, not a search. A claim about your system has been checked against the schema before you act on it. A number in a report reproduces from data the harness kept. A reader who was not present can follow the links from the paper through everything done with it. A session next year starts from that chain, not from the paper.</p>
-<h2 id="further-reading">Further reading</h2>
+<h1 id="research-in-nexus" tabindex="-1">How New Research Shapes Nexus</h1>
+<p>In the course of developing Nexus we’ve accumulated a library of papers on information retrieval and the use of language models. We keep the papers in Nexus itself, along with the source code and the records of the design decisions we’ve made along the way.</p>
+<p>When I’m reading a new paper, I often find myself going back to the alternatives we discussed in an old design record. We generally have a pretty good account of why we chose the approach we did. What I want to know, though, is why we gave up on the one I’ve just been reading about. Occasionally somebody has found a way around the very difficulty that persuaded us to drop it.</p>
+<p>Sometimes we can use the result almost directly. More often we find that we can try a variation on the idea with the code and data we already have. It’s worth writing down where we departed from the authors’ approach. Six months later, when the subject comes up again, I’d like to be able to tell how much of the authors’ idea we actually tried.</p>
+<p>In April 2026 a paper on managing collections of scholarly literature led us to change what Nexus remembers about each paper it indexes. In September a second paper suggested a use for that information we hadn’t anticipated. We still use the April design. We have a much better idea now of its limitations.</p>
+<h2 id="indexing-a-document">What we wanted to remember about a paper</h2>
+<p>Suppose you’ve collected a few hundred papers on information retrieval and you’re interested in how several groups evaluated their work. You’d like to compare the results of experiments that used the same dataset. To begin with, you have to find out which papers used it.</p>
+<p>A search for the name of the dataset will turn up a good many papers whose authors were acquainted with it. Some will mention it in a survey of related work. Some will explain why they didn’t use it. You can ask a language model to read the papers and sort that out for you. We could do that in Nexus, and we’d go through much the same exercise the next time somebody wanted to make a slightly different comparison.</p>
+<p>In <a href="https://arxiv.org/abs/2603.13774">AgenticScholar</a>, Hai Lan and colleagues describe organizing a collection of scholarly papers in part by extracting information about the problems the authors were working on and the methods they used. What appealed to me was the prospect of doing some of that reading once, when a paper entered the collection.</p>
+<p>In April we settled on five things we wanted to know about an experimental paper. What problem did the authors tackle and how did they go about it? What datasets did they use, what did they compare their method with, and what results did they report? We call the answers <em>aspects</em> of the paper. Once we have them we can look for a dataset in the field where we recorded its use in an experiment. We can still go back to the paper to check the extraction.</p>
+<p>We expected the extraction to take a few seconds, so in the original design you waited for it to finish when you added a paper. Then we <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/spikes/spike_rdr089_summary.json">tried it on ten papers</a>, three times apiece. Four of the papers gave us an embedded null byte error on every attempt. Even if we set those aside and look only at the eighteen successful runs, the median time was twenty-six and a half seconds.</p>
+<p>I’m happy to wait half a minute for an analysis of a paper. Having to wait half a minute between papers when I’ve got a directory full of them to index is another matter. We put the work on a queue and let a background process pick it up. You can see the original assumption and the measurements that changed the design in <a href="https://github.com/Hellblazer/nexus/blob/main/docs/rdr/rdr-089-structured-aspect-extraction-at-ingest.md">RDR-089</a>. We shipped the change in <a href="https://github.com/Hellblazer/nexus/blob/main/CHANGELOG.md#4142---2026-04-26">Nexus 4.14.2</a>.</p>
+<h2 id="the-problem-an-agent-reads-fluently-and-wrongly">How a second paper reopened the question</h2>
+<p>In September we read <a href="https://arxiv.org/abs/2608.20845">RAG Deserves an Index</a>, by Kyle Wild, Yusuke Takahashi and Asako Uraki. By then we’d had several months to get used to having the aspects available.</p>
+<p>The authors were interested in how often a language model ends up reading the same material in the course of answering different questions. They proposed extracting individual claims when you index a document and keeping an exact quotation from the source with each claim. When a question comes along, the model can read the pertinent claims and quotations. Quite a lot of the original text may never have to go through the model again.</p>
+<p>In April I wanted to find the papers that used a particular dataset. In September I wanted to know whether, having found a paper, we could answer a reader’s question from what we’d already extracted about it.</p>
+<p>I could imagine that working very well for some questions. Ask which method the authors used and you’re asking for something we took the trouble to record. Ask which of the runs plotted in a figure excluded a particular set of observations and you’re depending on the person or model doing the extraction having thought that detail worth retaining.</p>
+<p>Building an index of individual claims would take some work. Trying the same questions with the aspects we already had looked like something we could do that afternoon. I’m glad we tried it, although we spent a good part of the day finding out just what we had.</p>
+<h2 id="what-we-left-out">Reading a paper with the code open</h2>
+<p>We choose the papers that go into the collection ourselves. A question that comes up in a design review may send us back through the references in a paper we’ve already read, and from there to a body of work we know very little about. When a search of our own library turns up nothing, that tells me something about our reading habits. I’d be reluctant to infer much about the state of the art.</p>
+<p>We use the same agents to help us with this work that we use to build Nexus. These days I like to give one of them the full paper to read while another looks for related work and independent evaluations. I’m interested in where their accounts differ, particularly when it comes to what the authors actually demonstrated.</p>
+<p>The way we got there is a little embarrassing. We’d been reading passages from the September paper, the aspects we’d extracted from it and an account of the experimental procedure. It took a second round of review to sort out which parts of that procedure were described in the six-page position paper in front of us and which belonged to a companion study.</p>
+<p>There’s a qualification in the paper itself that mattered a great deal to us. On <a href="https://arxiv.org/pdf/2608.20845#page=4">page four</a> the authors caution that the advantage of using claims didn’t always carry over when they let an agent use tools to retrieve material. Our agents use tools. Even a successful trial with a model reading text we handed it would have left us with another experiment to do.</p>
+<h3 id="adversarial-review-that-reads-the-system">Checking what we think we know about Nexus</h3>
+<p>Our research agent came back with five proposals. One was to use the telemetry we already collected to estimate how often each document got read. It was an attractive suggestion. The more often a paper gets read, the easier it is to justify spending money on it up front.</p>
+<p>The reviewer opened the schema. There wasn’t a column in the table that identified the document.</p>
+<p>What bothers me about this oversight is how easy it was to check. We’d been quite particular about asking the agent to substantiate what it said about the authors’ work. We’d taken its word for what was in our own database.</p>
+<p>There was still a perfectly reasonable proposal to consider. We could change the schema and start collecting read counts. That would have a cost, and it would tell us something about future use. It couldn’t tell us how often anybody had read a paper last month. I want that much of the discussion to survive in the record, because the next person to suggest collecting read counts may have an excellent reason to do it.</p>
+<h2 id="how-the-suite-leverages-it">What we learned from the experiment</h2>
+<p>Before we could compare anything we had to make sure we had aspects for the papers in the collection. We asked Nexus for a list of the papers that were missing them. The list came back empty.</p>
+<p>We could have taken that to mean we were ready to go. When we counted the entries in the database, we found that only four of the fifty-eight papers had any aspects. We’d given the command a collection name it didn’t recognize, so it had checked none of them. We <a href="https://github.com/Hellblazer/nexus/commit/db86de5d5070b62ff9991f5ca07515c504eb6df2">fixed the command</a> and ran the extraction over the outstanding papers.</p>
+<p>We had a model generate two questions apiece from the text of twenty papers, along with an answer and a supporting quotation for each. A second model answered the questions, once with passages selected by the search and once with the aspects of the papers those passages came from. We repeated the comparison with more room for the reader to work. We used the same model for reading and grading, in separate calls.</p>
+<p>With room for about 2,000 tokens, the grader accepted 30 answers out of 40 with passages and 11 with aspects. At 8,000 tokens the corresponding figures were 34 and 13. I was prepared to leave well enough alone on the strength of that difference. I was also curious about what the reader had missed.</p>
+<h3 id="recompute-from-the-data">Going back to the answers</h3>
+<p>The <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/out/isc_payload_ab_2026-09-07/results.jsonl">individual trials</a> include a pair of questions about the paper <em>Reservoir Transformers</em>. One asked about the effect of leaving some layers of a transformer untrained. The other asked how many layers the encoder had in a particular translation experiment and how many of them were frozen.</p>
+<p>With the aspects, the model did a creditable job of explaining the result. On the second question it said the material it had been given didn’t supply the numbers. With the original passages it found them in the caption of Figure 13.</p>
+<p>We’d asked the model to say so if it couldn’t find the answer in the material we gave it. The grader counted that as a miss. For the purpose of deciding which material to give the reader, that seemed reasonable enough. For the purpose of explaining what had happened it made a considerable difference.</p>
+<p>Our first account, written from the summary table, said that the model generally ventured an answer and got it wrong. A reviewer went back and read the replies. There were eighty attempts with aspects, forty at each allowance. Of the fifty-six the grader rejected, the reviewer counted forty-five in which the model said it couldn’t answer.</p>
+<p>I’d be inclined to take a rather dim view of a reader that invented the dimensions of a transformer. If the reader tells me it can’t find them, I’d like to see what we gave it to read. We’d saved the identifiers of the papers and the text of the answers. We hadn’t saved the text we sent the reader. By the time we wanted it the collection had changed.</p>
+<h3 id="what-it-changes-for-you">The experiment we still owe ourselves</h3>
+<p>There’s a further complication. We used a search for passages to select the documents whose aspects we’d give the reader. A paper with a particularly good answer in one of its fields had no chance of contributing it unless a passage from that paper turned up in the search. In six of the eighty attempts with aspects, we ended up giving the reader no documents at all. Even allowing for those six, the difference between the two sets of results was substantial.</p>
+<p>We did learn enough to make a decision about Nexus. We kept the aspects for filtering and grouping papers and continued to give the reader the original passages. Our experiment left open how well you could search the aspects themselves. And we still hadn’t tried what Wild and his colleagues proposed, extracting individual claims and preserving the exact wording that supported them.</p>
+<p>If I were to take that up again, I’d start with the questions about details in the original papers. I’d like to know how many of those details survived extraction as claims, before spending much time on a new index. The <a href="research.html">practical guide</a> includes a pair of answers you can judge for yourself and the records you need to check the comparison.</p>
+<h2 id="what-we-borrowed">Keeping a laboratory notebook</h2>
+<p>The design record is a natural place to look for the results of the work we did in April. We can point to the release, open the code and find out why there’s a queue. A Research, Design and Review record (RDR) ties that implementation to the evidence that persuaded us to build it.</p>
+<p>In September the most interesting decision we made about the index left no trace in the code. Where would you look for the reasons?</p>
+<h3 id="the-notebook">Starting from the paper</h3>
+<p>I’d start with the paper. We keep our reading notes in project memory and give the longer accounts of the work their own entries in the <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/xanadu-in-nexus.md">catalog</a>. From the September paper you can follow links to our comparison with Nexus, the proposals, the critique and the decisions we made. You can also get to the original account of the experiment and the subsequent review that took issue with our interpretation of the numbers.</p>
+<p>I want both accounts. The first one shows how easily we convinced ourselves that the model had ventured an answer. The second explains why we now ask the reviewer to read the replies. If we’d simply corrected the first account, that much of what we learned would have disappeared.</p>
+<p>There’s a trap here for anyone accustomed to keeping a laboratory notebook. An entry in the catalog has a permanent address, but you can replace the contents at that address. When a later decision replaces an earlier proposal we save the decision as a separate document and link it to the proposal with <code>supersedes</code>. That way somebody coming along later can find out what we knew when we made up our minds.</p>
+<h3 id="pre-registration">Deciding in advance what would persuade us</h3>
+<p>There’s a good reason experimentalists write down their expectations before they see the data. Once I’ve read the answers to the questions about <em>Reservoir Transformers</em>, I can give you an excellent account of why one question was so much easier than the other. I’d be interested in knowing how well I could have predicted that difference the day before.</p>
+<p>We’ve borrowed a little of the discipline of pre-registration. Before a run we write a paragraph describing what we’ll vary, what else might account for a difference and how we’ll judge the result. We skipped that paragraph on September 7. The following day, on a different paper, we wrote it. We even anticipated a possible complication and got a fact about it wrong. This time the reviewer could point straight to the sentence.</p>
+<h3 id="the-falsifier">Knowing when to stop</h3>
+<p>We borrow a question from Popper and ask the person or agent proposing a change what observation would persuade them to drop it. I find this useful well before we get to an experiment, when we’re still deciding which of half a dozen plausible ideas to spend time on. The proposal to make use of existing read counts came with a check we could do almost immediately.</p>
+<p>Sometimes a few minutes with the schema settle the question. Sometimes the cheapest experiment we can devise is good enough to rule out a change we were seriously considering. I see very little point in running a more elaborate experiment until we know which decision depends on it.</p>
+<h2 id="revisiting-a-decision">Coming back to an old decision</h2>
+<p>Suppose another paper turns up tomorrow describing a particularly inexpensive way to extract claims with their supporting quotations. I can imagine remembering that we’d tried something of the sort and it had done rather badly. I doubt I’d remember the qualification about what we gave the reader.</p>
+<p>That’s the value to me of keeping the investigation within reach of the paper. I can go straight back to the question we left open. If the new work has made that experiment cheap enough to run, we have a good reason to take it up again.</p>
+<h2 id="further-reading">Papers and project records</h2>
 <ul>
-<li><a href="research.html">Research with Nexus</a>, the public page: what you say at each step and what you see</li>
-<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/xanadu-in-nexus.md">Xanadu in Nexus</a>, the catalog's linking substrate that the notebook is built on</li>
-<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/querying-guide.md">Querying guide</a> and <a href="https://github.com/Hellblazer/nexus/blob/main/docs/plan-centric-retrieval.md">plan-centric retrieval</a>, how a question across papers is planned and answered</li>
-<li><a href="rdr.html">Working with RDRs</a>, the design record that a decision to build ends in</li>
-<li>Nosek, B. A., Ebersole, C. R., DeHaven, A. C., Mellor, D. T. "The preregistration revolution." Proceedings of the National Academy of Sciences 115(11), 2018.</li>
-<li>Popper, K. <em>The Logic of Scientific Discovery.</em> 1959.</li>
+<li>Hai Lan and colleagues, <a href="https://arxiv.org/abs/2603.13774">AgenticScholar: Agentic Data Management with Pipeline Orchestration for Scholarly Corpora</a>, 2026.</li>
+<li>Kyle Wild, Yusuke Takahashi and Asako Uraki, <a href="https://arxiv.org/abs/2608.20845">RAG Deserves an Index: Why Ingest-Time Compilation Beats Query-Time Interpretation</a>, 2026.</li>
+<li>Brian A. Nosek and colleagues, <em>The preregistration revolution</em>, Proceedings of the National Academy of Sciences 115(11), 2018.</li>
+<li>Karl Popper, <em>The Logic of Scientific Discovery</em>, 1959.</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/out/isc_payload_ab_2026-09-07/summary.md">The September comparison</a> and <a href="https://github.com/Hellblazer/nexus/blob/main/scripts/experiments/isc_payload_ab.py">the program that ran it</a>.</li>
+<li><a href="research.html">Research with Nexus</a> walks through the investigation. <a href="rdr.html">Working with RDRs</a> covers the design work that follows a decision to build.</li>
+<li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/xanadu-in-nexus.md">Xanadu in Nexus</a> explains the catalog. The <a href="https://github.com/Hellblazer/nexus/blob/main/docs/querying-guide.md">querying guide</a> and <a href="https://github.com/Hellblazer/nexus/blob/main/docs/plan-centric-retrieval.md">plan-centric retrieval</a> cover how Nexus answers questions.</li>
 </ul>
 <p class="footer">Source: <a href="https://github.com/Hellblazer/nexus/blob/main/docs/exploration/research-in-nexus.md">docs/exploration/research-in-nexus.md</a> in <a href="https://github.com/Hellblazer/nexus">Hellblazer/nexus</a>.</p>
 </main>

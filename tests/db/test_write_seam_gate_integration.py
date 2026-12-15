@@ -72,9 +72,9 @@ import pytest
 from tests._child_process import java_available, java_executable, stop_group
 from tests.db._service_fixture import (
     SERVICE_ROLES_SQL,
-    spawn_service,
     wait_for_service,
 )
+from tests.db._service_port import docker_published_port, spawn_service_on_own_port
 
 # ── Prerequisite detection ────────────────────────────────────────────────────
 
@@ -108,13 +108,6 @@ pytestmark = [
 ]
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _wait_tcp(host: str, port: int, timeout: float = 60.0) -> None:
@@ -157,7 +150,6 @@ def pg_instance():
     Uses docker run in detached mode, waits for pg_isready, then yields
     connection params.  The container is force-removed on teardown.
     """
-    pg_port = _free_port()
     pg_user = "nexus_test"
     pg_pass = "nexus_test_pass"
     pg_db = "nexus_seam_gate"
@@ -173,7 +165,8 @@ def pg_instance():
             "-e", f"POSTGRES_DB={pg_db}",
             "-e", f"POSTGRES_USER={pg_user}",
             "-e", f"POSTGRES_PASSWORD={pg_pass}",
-            "-p", f"{pg_port}:5432",
+            # Docker picks the host port; it is read back below. A probed-then-closed port can be taken first.
+            "-p", "127.0.0.1::5432",
             # nexus-szyun: PGDATA on a capped tmpfs, as the Java suites do (PgContainerHelper.PGDATA), so a
             # throwaway cluster never writes WAL to the docker data-root of whatever host runs this.
             "--tmpfs", "/var/lib/postgresql/data:rw,size=2g",
@@ -181,6 +174,7 @@ def pg_instance():
         ],
         check=True, capture_output=True,
     )
+    pg_port = docker_published_port(_CONTAINER_NAME)
 
     # Wait for PG to accept connections
     deadline = time.monotonic() + 60.0
@@ -330,7 +324,6 @@ def local_service(pg_instance: dict):
     Yields ``(base_url, token)`` after the HTTP port is reachable.
     """
     token = "write-seam-gate-token"
-    svc_port = _free_port()
 
     pg = pg_instance
     pg_jdbc = (
@@ -341,7 +334,6 @@ def local_service(pg_instance: dict):
     # Migration pool: container superuser (pg['user']) — has DDL rights.
     env = {
         **os.environ,
-        "NX_SERVICE_PORT": str(svc_port),
         "NX_SERVICE_TOKEN": token,
         "NX_DB_URL": pg_jdbc,
         "NX_DB_USER": "nexus_svc",
@@ -361,7 +353,7 @@ def local_service(pg_instance: dict):
     # nexus-lom9g: FILE-backed output via the shared primitive; the old
     # stdout=PIPE/stderr=PIPE form wedged the service once 64KB of Logback
     # output accumulated before the port bound (nexus-j0nec).
-    proc, _svc_log = spawn_service([str(_JAVA), "-jar", str(_JAR)], env)
+    proc, _svc_log, svc_port = spawn_service_on_own_port([str(_JAVA), "-jar", str(_JAR)], env, timeout=90.0)
     try:
         wait_for_service("127.0.0.1", svc_port, proc=proc, log_path=_svc_log, timeout=90.0)
         yield f"http://127.0.0.1:{svc_port}", token

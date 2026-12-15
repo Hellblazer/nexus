@@ -43,6 +43,13 @@ import java.util.Optional;
  * exception is a connection that cannot leave {@code dml_utils_owner}: the nexus walk would then create its objects
  * under the wrong owner, so that is a {@link SchemaMigrator.MigrationException}.
  *
+ * <p><b>An old baseline.</b> Before each library's walk, {@link LibraryRetirement} checks whether the install is of a
+ * baseline the pinned tree cannot walk forward from ({@code db/vendor/baseline-breaks.properties}, nexus-azcro). If it is,
+ * and no data move is live, the library's schemas and tracking tables are renamed aside ({@code _retired_<old pin>}) and
+ * the walk installs the pinned library fresh. If a move is live, the library is left as it is and not walked:
+ * {@link State#DEFERRED}, which {@link Status#applied()} counts as in place, so moves keep running through the old
+ * library until the next boot after they end.
+ *
  * <p><b>Index builders.</b> The library changesets are walked by Liquibase objects of their own, so they are never
  * in the {@code unrun} list {@link SchemaMigrator} counts schema work from, and a boot whose only pending work is a
  * library install keeps a running index build. That is safe because the library changelogs create objects in their
@@ -70,16 +77,20 @@ public final class DmlUtilsInstaller {
     /** Where both libraries keep their tracking tables. */
     static final String LIBRARY_SCHEMA = "liquibase";
 
-    /** One vendored library: its master changelog and its two tracking tables in {@link #LIBRARY_SCHEMA}. */
-    record Library(String name, String master, String historyTable, String lockTable) {
-        static Library of(String name) {
+    /**
+     * One vendored library: its master changelog, its two tracking tables in {@link #LIBRARY_SCHEMA}, and the schemas it
+     * creates (what {@link LibraryRetirement} renames aside when it retires an old baseline).
+     */
+    record Library(String name, String master, String historyTable, String lockTable, List<String> schemas) {
+        static Library of(String name, String... schemas) {
             return new Library(name, "db/vendor/" + name + "/db.changelog-master.xml",
-                name + "_databasechangelog", name + "_databasechangeloglock");
+                name + "_databasechangelog", name + "_databasechangeloglock", List.of(schemas));
         }
     }
 
     /** Apply order of the spike (T2 nexus_rdr/246-research-7) and RDR-246: ddl_utils first, dml_utils second. */
-    static final List<Library> LIBRARIES = List.of(Library.of("ddl_utils"), Library.of("dml_utils"));
+    static final List<Library> LIBRARIES = List.of(Library.of("ddl_utils", "ddl_utils", "ddl_utils_lib"),
+        Library.of("dml_utils", "dml_utils", "dml_utils_lib", "dml_utils_data"));
 
     private static final int REASON_LIMIT = 500;
 
@@ -99,19 +110,58 @@ public final class DmlUtilsInstaller {
     @FunctionalInterface
     public interface LibraryWalkHook {
         void beforeWalk(Connection conn, String library);
+
+        /**
+         * Test seam (nexus-azcro): runs after the first look at what is live and before the retirement's transaction, on the
+         * migration connection, for a library that is about to be retired. A test starts a move here.
+         */
+        default void betweenCheckAndRetirement(Connection conn, String library) { }
+
+        /**
+         * Test seam (nexus-azcro): runs inside the retirement's transaction, after it took the run table's lock and before
+         * its second look at what is live, on the migration connection. A test starts a second session here and shows it
+         * waits behind the lock until the transaction ends.
+         */
+        default void afterRunTableLock(Connection conn, String library) { }
+
+        /**
+         * Test seam (nexus-azcro): the text of a {@code baseline-breaks.properties} to use in place of the bundled one, or null
+         * for the bundled. A test shows that a break recorded before a later clean re-pin still names an old install.
+         */
+        default String baselineBreaks() {
+            return null;
+        }
     }
 
-    /** The install states. {@link #NOT_RUN} until a walk reaches the installer. */
-    public enum State { NOT_RUN, APPLIED, SKIPPED, FAILED }
+    /** What a deferral's status says of an unfinished run that no move owns: a fixed phrase, never anything from the run's label. */
+    public static final String UNOWNED_RUN = "an unowned run";
+
+    /** A deferral's holder as a phrase: {@code move <label>}, or {@link #UNOWNED_RUN} as it stands. */
+    public static String holderName(String holder) {
+        return UNOWNED_RUN.equals(holder) ? holder : "move " + holder;
+    }
+
+    /**
+     * The install states. {@link #NOT_RUN} until a walk reaches the installer. {@link #DEFERRED}: the install holds a
+     * library baseline the vendored tree cannot walk forward from, and a data move is live on it, so the upgrade waits
+     * and the old library keeps serving moves (nexus-azcro).
+     */
+    public enum State { NOT_RUN, APPLIED, SKIPPED, FAILED, DEFERRED }
 
     /**
      * What the last install pass did, for the move worker. {@code reason} is null when {@link State#APPLIED}, and
      * one line otherwise. {@code sessionRoleAfter} is {@code current_user} read right after the role reset, null
-     * when the pass never set the role.
+     * when the pass never set the role. {@code holds} is, for {@link State#DEFERRED}, the labels of the moves whose runs hold
+     * the upgrade (at most {@value LibraryRetirement#HOLDERS_NAMED}); empty otherwise.
      */
-    public record Status(State state, String reason, String sessionRoleAfter) {
+    public record Status(State state, String reason, String sessionRoleAfter, List<String> holds) {
+        public Status(State state, String reason, String sessionRoleAfter) {
+            this(state, reason, sessionRoleAfter, List.of());
+        }
+
+        /** Whether a library is in place that moves can run through: freshly applied, or the old baseline kept while a move is live. */
         public boolean applied() {
-            return state == State.APPLIED;
+            return state == State.APPLIED || state == State.DEFERRED;
         }
 
         /** The text a move reports after {@code blocked:}, or empty when the libraries are in place. */
@@ -192,13 +242,27 @@ public final class DmlUtilsInstaller {
         String failure = null;
         String roleAfter = null;
         String priorLockTimeout = null;
+        List<String> deferred = new ArrayList<>();
+        List<String> holds = new ArrayList<>();
         try {
             try {
                 setRole(conn, OWNER_ROLE);
                 priorLockTimeout = setting(ctx, "lock_timeout");
                 setSetting(conn, "lock_timeout", LIBRARY_LOCK_TIMEOUT);
                 createLibrarySchema(ctx, conn);
+                String breaksText = hook.baselineBreaks();
+                List<BaselineBreaks.Break> breaks = breaksText == null ? BaselineBreaks.bundled() : BaselineBreaks.parse(breaksText);
                 for (Library library : LIBRARIES) {
+                    LibraryRetirement.Result retirement = LibraryRetirement.retireIfBroken(conn, library,
+                        breaks, () -> hook.betweenCheckAndRetirement(conn, library.name()),
+                        () -> hook.afterRunTableLock(conn, library.name()));
+                    if (retirement.kind() == LibraryRetirement.Kind.DEFERRED) {
+                        // a move is live on an old baseline the pinned tree cannot walk from: leave it, serve through it
+                        log.warn("event=data_move_library_upgrade_deferred library={} reason=\"{}\"", library.name(), retirement.detail());
+                        deferred.add(library.name() + " upgrade waits for a live move: " + retirement.detail());
+                        holds.addAll(retirement.holds());
+                        continue;
+                    }
                     hook.beforeWalk(conn, library.name());
                     walk(conn, library);
                 }
@@ -219,8 +283,9 @@ public final class DmlUtilsInstaller {
                 roleAfter = resetRole(conn, ctx);
             }
         }
-        status = failure == null ? new Status(State.APPLIED, null, roleAfter)
-            : new Status(State.FAILED, "a library changelog failed: " + failure, roleAfter);
+        status = failure != null ? new Status(State.FAILED, "a library changelog failed: " + failure, roleAfter)
+            : deferred.isEmpty() ? new Status(State.APPLIED, null, roleAfter)
+            : new Status(State.DEFERRED, String.join("; ", deferred), roleAfter, List.copyOf(holds));
     }
 
     /** Logs a library failure, abandons the open transaction, and returns the one-line reason. */
@@ -309,7 +374,7 @@ public final class DmlUtilsInstaller {
      * {@code public.databasechangeloglock}. Identity equality keeps each walk's services its own. {@link #close()}
      * does nothing: the connection is the caller's, and Liquibase closes it with the {@code Database}.
      */
-    private static final class LibraryJdbcConnection extends JdbcConnection {
+    static final class LibraryJdbcConnection extends JdbcConnection {
         LibraryJdbcConnection(Connection conn) {
             super(conn);
         }
@@ -334,7 +399,7 @@ public final class DmlUtilsInstaller {
      * {@code SET ROLE <role>}, as {@code set_config('role', ..., false)} (the same GUC, session scoped), committed:
      * a rolled-back transaction would otherwise undo it.
      */
-    private static void setRole(Connection conn, String role) throws SQLException {
+    static void setRole(Connection conn, String role) throws SQLException {
         setSetting(conn, "role", role);
     }
 
@@ -405,13 +470,13 @@ public final class DmlUtilsInstaller {
     }
 
     /** Ends the open transaction; a connection in autocommit has none. */
-    private static void commit(Connection conn) throws SQLException {
+    static void commit(Connection conn) throws SQLException {
         if (!conn.getAutoCommit()) {
             conn.commit();
         }
     }
 
-    private static void rollbackQuietly(Connection conn) {
+    static void rollbackQuietly(Connection conn) {
         try {
             conn.rollback();
         } catch (SQLException e) {

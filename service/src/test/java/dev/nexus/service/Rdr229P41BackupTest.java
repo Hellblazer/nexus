@@ -29,7 +29,7 @@ import java.util.function.UnaryOperator;
  * written after P4.1, which carries ids only, with a tombstone that shares its label with a live row.
  *
  * <p>The post5 and post2 shapes are Phase 0's {@code Rdr229PostDropSchemaFixture} ({@link ImportTestEnv#startPostDrop}). An export can now be taken from
- * them (restore-ids, nexus-p2m1x.35: {@code TenantExport#keyedFor} keys the chunk family and the registry on the id, and
+ * them (restore-ids, nexus-p2m1x.35: {@code TenantExport#keyedFor} keys the chunk family on the id, the registry declares its id key, and
  * {@code Rdr229P41Step4RestoreIdsTest} and {@code Rdr229P41Step4SharedLabelRestoreTest} round-trip such files), but the post-P4.1 file here is still made from a real
  * export of the pre-drop engine by removing the columns P4.1 drops, which is what such an engine writes; that keeps these tests on the file's shape rather than on
  * the export route.

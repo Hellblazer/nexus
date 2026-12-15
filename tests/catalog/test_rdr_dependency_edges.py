@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-j9z30.21, RDR-201; src/nexus/catalog/link_generator.py
+# class: A
 """Tests for the RDR-to-RDR dependency-edge generator (RDR-201 Phase 3.2,
 bead nexus-j9z30.21).
 
@@ -641,6 +644,8 @@ class TestRealRepoNonVacuityFloor:
             )
         return _FakeCat(entries, repo_root=repo_root), entries
 
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_real_tree_produces_the_exact_known_supersedes_edges_and_a_relates_floor(
         self,
     ) -> None:

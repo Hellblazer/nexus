@@ -1096,6 +1096,13 @@ _TMPDIR_OVERRIDE_EXEMPT: dict[str, str] = {
     "tests/test_tmp_root.py::TestFailureEvidence._finished_plugin": _IN_PROCESS,
     "tests/test_tmp_root.py::_clean_env": "drops every NX_TEST_TMP* key (the marker included) before it sets TMPDIR",
     "tests/test_windows_gate_driver.py::Harness._env": _FROM_SCRATCH,
+    # The eval fixture's endpoint guard checks the sandbox's HOME and TMPDIR layout, so these tests must hand bash a TMPDIR of their
+    # own (under tmp_path); the env is a literal of PATH, HOME, TMPDIR and the stub switch; the children are bash and python3.
+    "tests/test_eval_corpus_lint.py::_run_endpoint_guard": _FROM_SCRATCH + " (PATH, HOME, TMPDIR; the guard under test reads TMPDIR)",
+    "tests/test_eval_corpus_lint.py::test_the_endpoint_guard_starts_a_stub_that_answers_and_stops_by_its_pid":
+        _FROM_SCRATCH + " (PATH, HOME, TMPDIR; the guard under test reads TMPDIR and starts the stub under it)",
+    "tests/test_eval_corpus_lint.py::test_the_endpoint_guard_writes_nothing_for_a_root_like_home_and_tmpdir":
+        _FROM_SCRATCH + " (PATH, HOME, TMPDIR; the guard under test reads TMPDIR)",
 }
 
 

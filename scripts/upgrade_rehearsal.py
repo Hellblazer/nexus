@@ -75,7 +75,12 @@ took before the fix still fails. The silence limit is 10 s against a longest sil
 measured (about twice; doctor showed 5.7 s on an older build). doctor (60 s, 7.5 s measured), search (30 s,
 2.8 s) and both nx upgrade ceilings from the newer starts sit at about 8 to 11 times the slowest measured;
 only the package upgrade (120 s against 0.4 s) is a pure floor against a hang, not a margin. All of them bound
-THIS fixture; a much larger store needs its own measurement. Sam accepted the seven limits (the 10 s silence
+THIS fixture; a much larger store needs its own measurement. The 7.76.0 start also reads its pre-PCI rung (``nx upgrade``'s "Run the upgrade ladder's data steps", from the
+summary ``nx upgrade`` prints) and records it in ``verdict.json`` and the table, REPORT ONLY: it adds no finding
+and fails nothing. Its 420 s line was set by Sam on 2026-12-10 (twice the whole-upgrade 209-211 s) and stays report only,
+revisited after two releases of readings before any move out of report mode; the rung alone measured 103 s with the fix (conexus 8.7.1 / engine 0.1.209) and 513 s before
+it (conexus 8.1.0 / engine 0.1.186), chas lab-m, one run each, 2026-12-10 (nexus-518aj, owner halcyon;
+nexus-mjmjl is the incident). Sam accepted the seven limits (the 10 s silence
 limit, the three ``nx upgrade`` ceilings, doctor, search and the package upgrade) on 2026-11-10 (relayed by
 halcyon). The 1800 s hang guard, the 900 s PCI end wait, the 50,000-row floor and the ten probe errors are
 the gate's own. The PCI keep check passes on an engine 0.1.187 or later and fails on 0.1.186 (aspects-005-2),
@@ -174,13 +179,35 @@ DEFAULT_SILENCE_LIMIT_S: float = (
 #: 2026-12-07, conexus 8.7.0 / engine 0.1.208: the first `nx upgrade` waits behind the boot floor while the
 #: P4.1 data moves run (ladder Step 3 retries a boot_floor 503 every 5 s). Measured at a 3600 s ceiling on
 #: qwent lab-m: 8.6.0 362 s, 7.99.0 441 s, 8.2.0 442 s, 7.76.0 448 s (140k rows). Sam (T2
-#: nexus/sam-ruling-870-step6e-2026-12-07): every start's ceiling is 600 s.
+#: nexus/sam-ruling-870-step6e-2026-12-07): every start's ceiling is 600 s. Since 8.8.0 nx upgrade waits for the
+#: RDR-229 moves (local pause 0) and the engine's one restart: qwent lab-m 7.99.0 395.5 s, 8.2.0 374.9 s, 7.76.0 over
+#: 600 s (killed while finishing gate 3). Sam (T2 nexus/sam-ruling-880-776-ceiling-2026-12-14): 7.76.0 gets 1200 s.
+#: Then 8.2.0 took 590 s against 375 s a run before (host load on the chunks stamp), and a lost on_complete lock race
+#: adds the engine's retry backoff. Sam (T2 nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14): every start 1200 s.
 #: A None entry makes that start PENDING: never a PASS, only the hang guard bounding it.
 UPGRADE_CEILINGS_S: dict[str, float | None] = {
-    "newest-below": 600.0,
-    "last-7x": 600.0,
-    "pre-pci": 600.0,
+    "newest-below": 1200.0,
+    "last-7x": 1200.0,
+    "pre-pci": 1200.0,
 }
+#: The pre-PCI rung: how long the 7.76.0 start's ``nx upgrade`` spends in its own step "Run the upgrade
+#: ladder's data steps" (the title ``nx upgrade`` announces, ``commands/upgrade.py``; read back from the step
+#: durations ``nx upgrade`` prints in its summary), recorded beside ``UPGRADE_CEILINGS_S["pre-pci"]``. Sam's
+#: 600 s for the whole upgrade (2026-12-07, engine 0.1.208's boot-floor wait) sits above the 460-662 s the whole
+#: upgrade took before the rung-scan fix (nexus-mjmjl, conexus 8.1.1), so the whole-upgrade number stopped
+#: catching that regression; this reading is meant to show it.
+#: REPORT MODE (RDR-258 rule (h)): the reading goes to verdict.json (``pre_pci_rung``) and the table and never
+#: adds a finding or fails a start. Owner: halcyon (release conductor), bead nexus-518aj.
+#: PRE_PCI_RUNG_CEILING_S is not a measured limit: Sam set the 420 s line on 2026-12-10 (board ask rung-ceiling),
+#: still report only, and it is revisited after two releases of readings before any move out of report mode.
+#: 420 s is twice the 209-211 s the whole upgrade took with the fix, a whole-upgrade figure. The rung itself,
+#: same fixture (140,042 rows in five collections), chas lab-m, one run each, 2026-12-10: 103 s with the fix
+#: (conexus 8.7.1, engine 0.1.209) and 513 s before it (conexus 8.1.0, engine 0.1.186; the whole upgrade 528 s).
+#: Alarm value: none beyond that pair; the line sits between 103 s and 513 s. An engine data-move wait
+#: inside the ladder step lands on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s,
+#: by estimate), so a rung over the line is a reading to look at before it is called the regression.
+PRE_PCI_RUNG_STEP: str = "Run the upgrade ladder's data steps"
+PRE_PCI_RUNG_CEILING_S: float = 420.0
 UPGRADE_CEILING_PENDING_NOTE: str = (
     "upgrade ceiling PENDING (the start's UPGRADE_CEILINGS_S entry is None: set it from a measurement "
     "on the candidate's engine before this start can pass)"
@@ -1142,6 +1169,57 @@ def upgrade_ceiling_for(
     return (UPGRADE_CEILINGS_S if table is None else table)[start_kind(version)]
 
 
+_SUMMARY_DURATION_RE = re.compile(r"^\s*(?:(\d+) h (\d+) m|(\d+) m (\d+) s|(\d+(?:\.\d+)?) s)\s*(?:\(failed\))?\s*$")
+
+
+def rung_seconds(upgrade_text: str) -> float | None:
+    """The seconds ``nx upgrade`` spent in the rung step, read from its summary row (``  3. <what>  3 m 15 s``;
+    ``step_report.format_duration``: ``12.0 s``, ``1 m 05 s``, ``1 h 02 m``). ``None`` when no row names it."""
+    for line in strip_ansi(upgrade_text).splitlines():
+        m = re.match(r"^\s*\d+\.\s+" + re.escape(PRE_PCI_RUNG_STEP) + r"(?=\s)(.*)$", line)
+        if m is None:
+            continue
+        d = _SUMMARY_DURATION_RE.match(m.group(1))
+        if d is None:
+            continue
+        hours, minutes, m2, s2, plain = d.groups()
+        if hours is not None:
+            return int(hours) * 3600.0 + int(minutes) * 60.0
+        if m2 is not None:
+            return int(m2) * 60.0 + int(s2)
+        return float(plain)
+    return None
+
+
+def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: bool) -> dict | None:
+    """The pre-PCI rung's reading for the verdict, in report mode: ``{step, seconds, ceiling_s, state}`` with
+    ``state`` ``within`` or ``over`` the ceiling, or ``unreadable`` (``seconds`` is then ``None``).
+    ``None`` for any other start and for a failed ``nx upgrade`` (a failure already). Never a finding."""
+    if start_kind(from_version) != "pre-pci" or not upgrade_ok:
+        return None
+    seconds = rung_seconds(upgrade_text)
+    state = (
+        "unreadable"
+        if seconds is None
+        else ("over" if seconds > PRE_PCI_RUNG_CEILING_S else "within")
+    )
+    return {
+        "step": PRE_PCI_RUNG_STEP,
+        "seconds": seconds,
+        "ceiling_s": PRE_PCI_RUNG_CEILING_S,
+        "state": state,
+    }
+
+
+def format_pre_pci_rung(rung: dict) -> str:
+    """The table line for the rung reading (report only: it judges nothing)."""
+    c = f"{rung['ceiling_s']:g} s"
+    if rung["state"] == "unreadable":
+        return "pre-PCI rung (report only): not readable from nx upgrade's summary, so its time is unproven"
+    word = "OVER" if rung["state"] == "over" else "within"
+    return f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the {c} ceiling"
+
+
 def pci_check_enabled(flag: bool | None, version: str, *, standin: bool) -> bool:
     """On by default for a pre-PCI start (not with the stand-in prepare, whose store is too small to
     build any pci_ index); an explicit flag decides otherwise."""
@@ -1285,6 +1363,8 @@ class RestartOutcome:
 
     error: str | None
     steps: list[dict] = dataclasses.field(default_factory=list)
+    #: The watcher clock when the stop step finished (before the start began); ``None`` when it was not recorded.
+    stopped_s: float | None = None
 
 
 @dataclasses.dataclass
@@ -1461,6 +1541,7 @@ def judge_pci(
     log_files: Sequence[str],
     adopted: AbstractSet[str] = frozenset(),
     restart_t: float = 0.0,
+    stopped_t: float | None = None,
     probe_errors: int = 0,
 ) -> list[str]:
     """The pass rule. By pid: a build is identified by (index, backend pid); a new pid for the same
@@ -1468,8 +1549,20 @@ def judge_pci(
     build kept: it leaves pg_stat_progress_create_index when it finishes AND when the next boot
     terminates it (0.1-3.4 s in), so a kept build also needs the same (index, pid) seen after the
     restart, the engine log's adoption line naming the index, and the index valid at the end.
-    ``restart_t`` is when the restart FINISHED (the watcher clock), so "after the restart" is the
-    sightings from then on, not the ones made while ``nx daemon service stop/start`` was still running."""
+    "Seen after the restart" is anchored at ``stopped_t``, when the STOP step finished (the watcher clock): a pid still
+    in the progress view after the stop survived it, which is what the stop could have killed. Anchored at ``restart_t``,
+    when the whole restart finished (the stop, then the 9 s ``nx daemon service start``), a build that completes during
+    the start can never be seen "after" and a kept build fails (qwent run B9R6FV: in flight at 53.6 s, last seen 61.4 s,
+    stop finished 55.0 s, restart finished 64.1 s, adopted, valid, one pid). ``scripts/upgrade_boot_writes.py``
+    ``resume_analysis`` counts a pid alive after the stop as kept for the same reason. Without ``stopped_t`` the anchor
+    falls back to ``restart_t`` (a restart that recorded no stop time). The single-pid, adoption-line and valid-at-end
+    rules are unchanged.
+
+    What the sighting proves: a pid still in the progress view after the stop finished survived the stop (a build the
+    stop killed leaves the view at once). It does not prove the build kept running to the end. A kill that a later
+    sighting could hide, or a rebuild, is caught by the other rules: the adoption line, a second pid for the index, the
+    failure events and the index being valid at the end."""
+    anchor = restart_t if stopped_t is None else stopped_t
     why: list[str] = []
     pids: dict[str, list[int]] = {}
     for o in history:
@@ -1486,7 +1579,7 @@ def judge_pci(
             )
     for o in in_flight:
         if not any(
-            h.index == o.index and h.pid == o.pid and h.t > restart_t for h in history
+            h.index == o.index and h.pid == o.pid and h.t > anchor for h in history
         ):
             why.append(
                 f"{o.index} (pid {o.pid}) was not seen building again after the restart: it left the "
@@ -1649,6 +1742,7 @@ def run_pci_check(
         log_files=files,
         adopted=adopted_indexes(lines),
         restart_t=record.restarted_s if record.restarted_s is not None else record.t_s,
+        stopped_t=record.outcome.stopped_s if record.outcome is not None else None,
         probe_errors=watcher.errors,
     )
     return done(why)
@@ -1772,6 +1866,7 @@ def build_verdict(
     store_rows: dict | None = None,
     engine: str | None = None,
     setup: dict | None = None,
+    pre_pci_rung: dict | None = None,
 ) -> dict:
     """One start's verdict. ``state`` is FAILED (a breach, a failed step, any finding, or no steps),
     else PENDING (a step whose ceiling is not set yet: never a pass), else PASSED; ``passed`` is true
@@ -1802,6 +1897,7 @@ def build_verdict(
         "steps": [dataclasses.asdict(s) for s in steps],
         "write_rate": write_rate,
         "pci_check": pci_check,
+        "pre_pci_rung": pre_pci_rung,
     }
     if setup is not None:
         # How the store came to be (restored or seeded): never a judged step, never in ``steps``.
@@ -1901,6 +1997,9 @@ def format_table(verdict: dict) -> str:
         lines.append(f"PENDING: {UPGRADE_CEILING_PENDING_NOTE}")
     elif verdict.get("upgrade_ceiling_s") is not None:
         lines.append(f"upgrade ceiling: {verdict['upgrade_ceiling_s']:g} s")
+    rung = verdict.get("pre_pci_rung")
+    if rung:
+        lines.append(format_pre_pci_rung(rung))
     sr = verdict.get("store_rows")
     if sr:
         lines.append(
@@ -2458,6 +2557,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
     def restart_engine() -> RestartOutcome:
         """A second shell: nx daemon service stop, then start (no --with-pg), same HOME and env."""
         done: list[dict] = []
+        stopped_s: float | None = None
         for sub in ("stop", "start"):
             if sub == "start" and cfg.restart_gap_s > 0:
                 # diagnosis only: a user who waits before starting the engine again, long enough
@@ -2494,9 +2594,11 @@ def rehearse(from_version: str, cfg: Config) -> dict:
             )
             if not rr.ok:
                 return RestartOutcome(
-                    f"nx daemon service {sub} {rr.status}: {rr.reason}", done
+                    f"nx daemon service {sub} {rr.status}: {rr.reason}", done, stopped_s
                 )
-        return RestartOutcome(None, done)
+            if sub == "stop" and watcher is not None:
+                stopped_s = watcher.now()   # the anchor of "seen after the restart" (judge_pci)
+        return RestartOutcome(None, done, stopped_s)
 
     try:
         r = go(
@@ -2952,7 +3054,8 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 required_steps=JUDGED_STEPS + ((PCI_STEP,) if pci_on else ()),
             )
         )
-    if bundle_judged and any(s.name == "upgrade" and s.ok for s in steps):
+    upgrade_ok = any(s.name == "upgrade" and s.ok for s in steps)
+    if bundle_judged and upgrade_ok:
         findings.extend(
             bundle_refresh_findings(
                 before=bundle_before, after=bundle_after, extension=extension_present,
@@ -2981,6 +3084,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         store_rows=store_rows,
         engine=serving_engine_from_doctor(texts.get("doctor", "")),
         setup={"prepare": setup_prepare} if setup_prepare is not None else None,
+        pre_pci_rung=pre_pci_rung_report(from_version, texts.get("upgrade", ""), upgrade_ok=upgrade_ok),
     )
     write_verdict(verdict, run_dir / "verdict.json")
     say(format_table(verdict))

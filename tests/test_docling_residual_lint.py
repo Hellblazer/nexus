@@ -54,6 +54,7 @@ ALLOWED: dict[str, str] = {
     # The tests that pin the above.
     "tests/test_docling_residual_lint.py": "this file",
     "docs/agents/check-classes.md": "the check class table names tests/test_docling_residual_lint.py in its row for this file",
+    "tests/scripts/test_class_a_batch2.py": "pins that floor and this sweep's report-mode marks",
     "tests/test_extractor_aliases.py": "the alias table and the title chain, which name the old values",
     "tests/test_docling_model_cache_doctor_row.py": "the leftover-cache doctor row",
     "tests/test_mineru_importable_doctor_row.py": "asserts the removed extractor is not a pipeline module",
@@ -66,23 +67,47 @@ ALLOWED: dict[str, str] = {
     "tests/integration/test_rdr237_catalog_hook_record.py": "legacy extraction_method values stay readable in the catalog",
 }
 
+#: Path -> the token a line must carry to be ignored in that file. Only the line is allowed, so the sweep still sees any other
+#: docling mention in these workflows: the advisory class-A job's ``--require`` floor, and its nightly twin's, name this sweep
+#: by test id (``tests/test_docling_residual_lint::test_docling_is_named_only_where_the_allow_list_says=1``).
+ALLOWED_LINES: dict[str, str] = {
+    ".github/workflows/ci.yml": "tests/test_docling_residual_lint::",
+    ".github/workflows/local-service-gate-nightly.yml": "tests/test_docling_residual_lint::",
+}
+
 #: Files that must never be listed: the extractor module is the place Docling code lived.
 NEVER_ALLOWED = ("src/nexus/pdf_extractor.py",)
 
 
-def _files_naming_docling() -> list[str]:
+def _files_naming_docling(repo: Path = REPO) -> list[str]:
+    """Tracked and untracked, non-ignored files that name docling, less the lines :data:`ALLOWED_LINES` lets through.
+
+    ``--exclude-standard`` keeps gitignored files (build logs, status files) out; an untracked file that is not ignored
+    is still a finding."""
     result = subprocess.run(
-        ["git", "grep", "-ilI", "--untracked", "docling"],
-        cwd=REPO, capture_output=True, text=True, timeout=120,
+        ["git", "grep", "-inI", "--untracked", "--exclude-standard", "docling"],
+        cwd=repo, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode in (0, 1), result.stderr
-    return sorted(line for line in result.stdout.splitlines() if line)
+    return _paths_naming_docling(result.stdout)
+
+
+def _paths_naming_docling(grep_output: str) -> list[str]:
+    """The paths of ``git grep -in`` output (``path:line:text``) that keep a line the allow-list does not let through."""
+    found: set[str] = set()
+    for line in grep_output.splitlines():
+        path, _, rest = line.partition(":")
+        _number, _, text = rest.partition(":")
+        if path and not (path in ALLOWED_LINES and ALLOWED_LINES[path] in text):
+            found.add(path)
+    return sorted(found)
 
 
 def _is_allowed(path: str) -> bool:
     return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for entry in ALLOWED)
 
 
+@pytest.mark.class_a
 def test_docling_is_named_only_where_the_allow_list_says() -> None:
     hits = _files_naming_docling()
     stray = [path for path in hits if not _is_allowed(path)]
@@ -118,3 +143,26 @@ def test_the_durations_file_keeps_no_id_of_a_removed_ci_action() -> None:
     """A parametrisation over the removed ``prime-docling`` action left a stale id in the durations file."""
     text = (REPO / ".test_durations.json").read_text(encoding="utf-8")
     assert "prime-docling" not in text
+
+
+def test_a_workflow_is_allowed_only_on_the_line_that_names_this_sweep() -> None:
+    ci = ".github/workflows/ci.yml"
+    floor = f'{ci}:1653:            --require "tests/test_docling_residual_lint::test_docling_is_named_only_where_the_allow_list_says=1" \\'
+    stray = f"{ci}:2000:          pip install docling"
+    assert _paths_naming_docling(floor) == []
+    assert _paths_naming_docling(f"{floor}\n{stray}") == [ci], "a second docling line in the workflow is a finding again"
+    assert _paths_naming_docling(stray.replace(ci, "scripts/other.sh")) == ["scripts/other.sh"]
+    assert ci not in ALLOWED and not _is_allowed(ci), "the workflow is not allowed whole"
+
+
+def test_an_ignored_file_naming_docling_is_no_finding_and_an_untracked_one_is(tmp_path: Path) -> None:
+    def run(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, timeout=60)
+
+    run("init", "-q")
+    (tmp_path / ".gitignore").write_text("build.log\n", encoding="utf-8")
+    (tmp_path / "build.log").write_text("installing docling\n", encoding="utf-8")
+    run("add", ".gitignore")
+    assert _files_naming_docling(tmp_path) == [], "a gitignored file is not read"
+    (tmp_path / "scratch.txt").write_text("docling\n", encoding="utf-8")
+    assert _files_naming_docling(tmp_path) == ["scratch.txt"], "an untracked, non-ignored file is still a finding"
