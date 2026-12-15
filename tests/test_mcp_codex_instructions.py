@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from nexus import codex_doctor
 from nexus.mcp import _first_run, codex_profile, setup_tools
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -206,9 +207,7 @@ def test_the_status_answer_is_unchanged_when_nothing_is_stranded(monkeypatch) ->
 
 
 def test_the_status_answer_under_codex_adds_the_codex_rows_and_elsewhere_adds_none(monkeypatch, tmp_path) -> None:
-    """RDR-268 Step 4: Codex's version, the conexus hooks' trust and context7's login ride on setup_status under a Codex host."""
-    from nexus import codex_doctor
-
+    """RDR-268 Step 4: Codex's version and the conexus hooks' trust ride on setup_status under a Codex host."""
     monkeypatch.setattr("nexus.config.detect_stranded_install_default", lambda: None)
     monkeypatch.setattr(codex_doctor, "find_codex", lambda: tmp_path / "codex")
     monkeypatch.setattr(codex_doctor, "check", lambda **_: [codex_doctor.Row("ok", "Codex 0.177.4 (floor 0.177.4)"),
