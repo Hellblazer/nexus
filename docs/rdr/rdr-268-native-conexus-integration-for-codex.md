@@ -66,7 +66,7 @@ through the `nx-mcp-codex` console script (`nexus.codex_mcp:main`,
 the plugin's `mcp.json` starts it directly: no uv launcher, no PyPI fetch and
 no version floor. It starts from Codex's own PATH. Where the Desktop app's PATH
 lacks `~/.local/bin` (a possibility, not measured), `nx codex install-servers`
-writes absolute paths (53764b553e; `docs/mcp-hosts.md`).
+writes absolute paths (nexus-hxa24; `docs/mcp-hosts.md`).
 
 ## Context
 
@@ -149,8 +149,9 @@ Terms used below:
   old sender code. These checks established the transport and the importance
   of testing after reconnect. They did not exercise a Codex prompt hook.
   [Packaging test](../../tests/test_codex_distribution.py) · the Codex
-  launcher, since removed: `git show 53764b553e^:scripts/codex/codex_session.py`
-  (a history reference; re-pin it after the merge)
+  launcher, since removed (find the deleting commit with
+  `git log --diff-filter=D -- scripts/codex/codex_session.py`, then
+  `git show <that commit>^:scripts/codex/codex_session.py`)
 - **Documented.** Local Codex discovers plugin hooks and requires trust for
   non-managed definitions. Its hook payloads provide session and event fields.
   Custom agent profiles are loaded from project or user configuration.
@@ -169,7 +170,7 @@ to follow its links to the identity, worktree and role-context decisions.
 ### Key Discoveries
 
 These entries record what each run found, on the launcher that shipped when it
-ran (since removed, 53764b553e; `nx-mcp-codex` replaced it). Where the Proposed
+ran (since removed under nexus-hxa24; `nx-mcp-codex` replaced it). Where the Proposed
 Solution differs from an entry, the Proposed Solution is current.
 
 - **Documented by source search (268-research-1).** General tuple reads use
@@ -304,7 +305,7 @@ Solution differs from an entry, the Proposed Solution is current.
   [Profile evidence](evidence/rdr-268/reviewer-profiles.md)
 - **Verified under cold start and engine faults (268-research-21).** Cold
   starts delivered within the three-second hook budget. The launcher
-  that shipped then (since removed, 53764b553e) refused this branch's own
+  that shipped then (since removed under nexus-hxa24) refused this branch's own
   runtime at its version floor. A copy
   with only that comparison changed, and with the research helper standing
   in for `nx-mcp`, left about one second to spare; the real server's
@@ -351,7 +352,7 @@ derives a session id from each id with `uuid5` (a UUID computed from a fixed
 namespace and a name, here `'codex:' + id`) and scopes identity, mailbox and
 subscription set by `threadId`, and T1 scratch by `sessionId`, else `threadId`
 (`thread_identity.py`, `thread_session_id` and `tree_of`). This is verified on
-0.177.4 by source and by live run 01a2799f for `tools/call`, and by source for
+0.177.4 by source and by the live Codex run of round 5 (2026-12-15) for `tools/call`, and by source for
 hook-initiated calls. Desktop-thread behaviour was not run (Open Question 2).
 
 Bundle a native `UserPromptSubmit` MCP hook and declare its path in the
@@ -746,7 +747,7 @@ Measure the cold start of `nx-mcp-codex`, the server the plugin starts
 directly, on a loaded machine and against a remote engine. The research used a
 copy of the earlier launcher with its version check changed and a stand-in for
 `nx-mcp` (268-research-21). That launcher and its version floor are gone
-(53764b553e). nexus-ehyt4 keeps only the check that the first tag's client
+(nexus-hxa24). nexus-ehyt4 keeps only the check that the first tag's client
 carries `nx-mcp-codex`. The result feeds Open Questions 5 and 8.
 
 #### Step 3: Owner-only engine read
@@ -1121,8 +1122,8 @@ reviewer verdicts. Status: open.
 | Argument-free `mailbox_peek` tool on the Nexus MCP server | Nexus MCP server | Spike (268-research-9). Not in the source yet. In the Codex profile it joins the plugin-counted specs (8,000 bytes each, 64,000 shared) unless the user-level block is installed, and needs a `readOnlyHint` entry in `CODEX_ANNOTATIONS` (`codex_profile.py`) or Codex prompts for it |
 | Dedicated owner-only engine read | Nexus engine (disposable build) | Spike (268-research-7, 268-research-8) |
 | `SessionStart`, including source `compact` | Codex 0.177.4 hooks | Unverified. The fixture registered no `SessionStart` handler (`evidence/rdr-268/continuity.md:86`). The `compact` source value is (inferred, not read). Step 7 |
-| `_meta.threadId` on an MCP `tools/call` (the calling thread) | Codex 0.177.4 | Verified by source and live run 01a2799f (`mcp_tool_call.rs:1544-1546,1725-1740`). Not run on a desktop thread. `CODEX_THREAD_ID` is not in an MCP child's environment (268-research-3). Open Question 2 |
-| `_meta.sessionId` on a `tools/call` (the root thread's id, shared by every descendant) | Codex 0.177.4 | Verified by source at rust-v0.177.4 and live run 01a2799f (`session.rs:729,1107`) |
+| `_meta.threadId` on an MCP `tools/call` (the calling thread) | Codex 0.177.4 | Verified by source and the live Codex run of round 5 (`mcp_tool_call.rs:1544-1546,1725-1740`). Not run on a desktop thread. `CODEX_THREAD_ID` is not in an MCP child's environment (268-research-3). Open Question 2 |
+| `_meta.sessionId` on a `tools/call` (the root thread's id, shared by every descendant) | Codex 0.177.4 | Verified by source at rust-v0.177.4 and the live Codex run of round 5 (`session.rs:729,1107`) |
 | `_meta.sessionId` on a hook-initiated call | Codex 0.177.4 | Absent, by source (`hook_mcp_executor.rs:41-44`); only `threadId` is sent |
 | `sessionId` of a thread that Codex starts as a new root (a user-level fork) | Codex 0.177.4 | Unverified |
 | Continuation hook for a missing required review | Codex 0.177.4 hooks | Unverified. No research record. Step 7 |
@@ -1173,8 +1174,9 @@ New Dependencies.
 ## References
 
 - [Packaging test](../../tests/test_codex_distribution.py) and the Codex
-  launcher, since removed: `git show 53764b553e^:scripts/codex/codex_session.py`
-  (a history reference; re-pin it after the merge)
+  launcher, since removed (find the deleting commit with
+  `git log --diff-filter=D -- scripts/codex/codex_session.py`, then
+  `git show <that commit>^:scripts/codex/codex_session.py`)
 - [Plugin packaging](https://developers.openai.com/plugins/build/plugins),
   [Hooks](https://learn.chatgpt.com/docs/hooks),
   [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents),
