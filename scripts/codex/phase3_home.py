@@ -159,6 +159,8 @@ class Capabilities:
     tools: set[str] = field(default_factory=set)
     auth: bool = False
     nx_mcp: str | None = None
+    nx_mcp_version: str | None = None
+    nx_mcp_origin: str | None = None
     notes: list[str] = field(default_factory=list)
 
     def has_hook(self, event: str) -> bool:
@@ -176,7 +178,8 @@ class Capabilities:
                 "hooks": {e: len(h) for e, h in sorted(self.hooks.items())},
                 "hook_events_missing": [e for e in HOOK_EVENTS if not self.has_hook(e)],
                 "mailbox_peek_tool": "mailbox_peek" in self.tools, "tool_count": len(self.tools), "auth": self.auth,
-                "nx_mcp_codex": self.nx_mcp, "notes": self.notes}
+                "nx_mcp_codex": self.nx_mcp, "nx_mcp_codex_version": self.nx_mcp_version, "nx_mcp_codex_origin": self.nx_mcp_origin,
+                "notes": self.notes}
 
 
 def skip_reason_for_hook(caps: Capabilities, event: str) -> str | None:
@@ -240,6 +243,9 @@ class Sandbox:
     work: Path
     codex: Path | None
     bin_dirs: list[Path] = field(default_factory=list)
+    #: The part of ``bin_dirs`` that comes with the build itself (the marketplace's sibling ``bin``, a wheel's tool directory),
+    #: as opposed to a directory the caller named with ``--bin-dir``.
+    build_bins: list[Path] = field(default_factory=list)
     run: Run = field(default=subprocess.run, repr=False)
     market: Path | None = None
     market_name: str = ""
@@ -330,12 +336,14 @@ class Sandbox:
         sibling = source.path.parent / "bin"
         if (sibling / "nx-mcp-codex").exists() and sibling not in self.bin_dirs:
             self.bin_dirs.append(sibling)
+            self.build_bins.append(sibling)
 
     def _install_wheel(self, wheel: Path) -> Path:
         env = {**os.environ, "UV_TOOL_DIR": str(self.tools), "UV_TOOL_BIN_DIR": str(self.tools / "bin")}
         self.run(["uv", "tool", "install", "--force", "--no-config", str(wheel)], env=env, capture_output=True,
                  text=True, check=True, timeout=900)
         self.bin_dirs.append(self.tools / "bin")
+        self.build_bins.append(self.tools / "bin")
         market = self.work / "marketplace"
         self.run([sys.executable, str(ROOT / "scripts/build_codex_plugins.py"), "--local", "--output", str(market)],
                  env=os.environ, cwd=ROOT, capture_output=True, text=True, check=True, timeout=300)
@@ -344,8 +352,8 @@ class Sandbox:
     def variant(self, name: str, *, empty: bool = False) -> Sandbox:
         """A second throwaway home under this run's work directory: a copy of this one (or an empty one), so a check
         that edits the config or the installed plugins cannot disturb the next check."""
-        box = Sandbox(work=self.work / "variants" / name, codex=self.codex, bin_dirs=list(self.bin_dirs), run=self.run,
-                      ledger=self.ledger)
+        box = Sandbox(work=self.work / "variants" / name, codex=self.codex, bin_dirs=list(self.bin_dirs), build_bins=list(self.build_bins),
+                      run=self.run, ledger=self.ledger)
         if not empty:
             shutil.copytree(self.codex_home, box.codex_home, dirs_exist_ok=True, ignore=shutil.ignore_patterns("auth.json"))
             box.market, box.market_name = self.market, self.market_name
@@ -358,7 +366,23 @@ class Sandbox:
         return box
 
     def which(self, name: str) -> str | None:
+        """``name`` from the build's own directories or one named with ``--bin-dir``, and nowhere else: a copy that only the
+        ambient PATH (the user's uv bin directory) has is some other build, and a check run against it says nothing about this one."""
+        return shutil.which(name, path=os.pathsep.join(str(d) for d in self.bin_dirs)) if self.bin_dirs else None
+
+    def ambient(self, name: str) -> str | None:
+        """``name`` on the ambient PATH this harness gives Codex (uv's bin directory, /usr/bin): found, but not the build's."""
         return shutil.which(name, path=self.path())
+
+    def origin_of(self, exe: str) -> str:
+        """Where a server binary came from: ``build`` (the marketplace's sibling bin or an installed wheel) or ``--bin-dir``."""
+        return "build" if Path(exe).parent in self.build_bins else "--bin-dir"
+
+    def missing_reason(self, name: str) -> str:
+        found = self.ambient(name)
+        return (f"{name} is not in a --bin-dir, the build's sibling bin or an installed wheel"
+                + (f" (the ambient PATH has {found}, which is not this build's server: pass --bin-dir to use it on purpose)" if found
+                   else " (pass --bin-dir)"))
 
     def write_config(self, text: str) -> None:
         """Add TOML to the throwaway config (refused if the result does not parse). Top-level keys in ``text`` (the lines before

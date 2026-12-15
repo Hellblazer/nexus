@@ -7,6 +7,7 @@ lapsed-lease, hung-engine and mail-pending checks. Ports are always 0; nothing h
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import socket
@@ -14,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -21,32 +23,62 @@ from phase3_lapse import IDENTITY_TOKEN_HEADER, EngineRequest, Issued
 
 #: The engine's answer when a request is held (hang mode): there is no HTTP status, the connection just stays open.
 HELD = 0
-#: PROVISIONAL. The owner-only mailbox read of RDR-268 Step 3 is not in this tree, so its route is a guess. A request the
-#: stand-in does not route is listed in ``unrouted``, and a check that needed a read that went there reports the path and
-#: skips as not implemented: it never passes on a read the stand-in could not have served.
-READ_ROUTE = re.compile(r"/(mailbox|peek|owner)(/|$|\?)")
-RECIPIENT_KEYS = ("to", "subspace", "space", "address")
+#: Held for ``slow_s`` and then answered 502 (slow502 mode): the shape of a gateway that gives up after the client's deadline.
+SLOW_BAD_GATEWAY = -1
+#: The owner-only mailbox read of RDR-268 Step 4 (``src/nexus/mcp/mail_peek.py``, engine v0.1.213): exactly this POST route.
+PEEK_ROUTE = "/v1/tuples/mailbox_peek"
+READ_ROUTE = re.compile(r"/v1/tuples/mailbox_peek$")
+#: One window of the answer (``mail_peek.MAX_REFERENCES``).
+MAX_REFERENCES = 8
+#: The consuming tuple routes the explicit workflow uses: a claim takes a message off the pending list, an ack consumes it.
+CLAIM_ROUTES = ("/v1/tuples/in", "/v1/tuples/inp")
+READ_ONLY_ROUTES = ("/v1/tuples/rd", "/v1/tuples/rdp")
+ACK_ROUTE = "/v1/tuples/ack"
+_EPOCH = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 
 
 @dataclass
 class Mail:
-    """One message a peer sent through ``tuples/out``: who to, who from, and whether anything consumed it."""
+    """One message a peer sent through ``tuples/out``: who to, who from, and whether a claim or an ack took it.
+
+    ``id`` is 64 hex, as every real tuple id is, and ``created_at`` rises with each message, so the peek cursor
+    ``(created_at, id)`` orders them. ``state`` is ``pending``, ``claimed`` (a ``tuple_in``) or ``acked``.
+    """
 
     id: str
     to: str
     sender: str | None
     body: Any
     at_s: float
-    consumed: bool = False
+    created_at: str = ""
+    state: str = "pending"
+    claim_id: str | None = None
+
+    @property
+    def consumed(self) -> bool:
+        return self.state != "pending"
 
 
 def recipient_of(body: Mapping[str, Any] | None) -> str:
-    """The identity a ``tuples/out`` body is addressed to (``mailbox/i102`` or ``i102``), whatever key carries it."""
-    for key in RECIPIENT_KEYS:
-        value = (body or {}).get(key)
-        if isinstance(value, str) and value:
-            return value.rsplit("/", 1)[-1]
+    """The identity a ``tuples/out`` body is addressed to: ``keys.to`` of a ``mailbox_send`` (``{"subspace": "mailbox/<addr>",
+    "keys": {"to": <addr>}}``), else the tail of the subspace."""
+    keys = (body or {}).get("keys")
+    to = keys.get("to") if isinstance(keys, Mapping) else None
+    if isinstance(to, str) and to:
+        return to
+    subspace = (body or {}).get("subspace")
+    if isinstance(subspace, str) and subspace:
+        return subspace.rsplit("/", 1)[-1]
     return ""
+
+
+def tuple_id(n: int, to: str) -> str:
+    """The 64-hex id of the n-th message: a hash, so no check can mistake it for a counter."""
+    return hashlib.sha256(f"phase3-mail-{n}-{to}".encode()).hexdigest()
+
+
+def created_at(n: int) -> str:
+    return (_EPOCH + timedelta(seconds=n)).isoformat(timespec="microseconds")
 
 
 class StubIdentityEngine:
@@ -56,20 +88,28 @@ class StubIdentityEngine:
     from the engine's answer (``identity_token_expires_in_seconds``), so a stand-in that answers a few seconds makes the real
     ``nx-mcp-codex`` lapse its lease in real time. It answers the session lookup (404), the mint of an ephemeral identity (the
     first is ``identity``, later ones ``i102`` ...), ``bind`` (a fresh token for that identity), ``renew``, ``tuples/out`` and
-    a provisional mailbox read (:data:`READ_ROUTE`); anything else is a 404 and is listed in :attr:`unrouted`. Like the engine
+    the mailbox read (:data:`READ_ROUTE`); anything else is a 404 and is listed in :attr:`unrouted`. Like the engine
     it refuses (401) a request that carries an expired or unknown identity token.
 
-    ``mode`` is ``ok``, ``down`` (identity and tuple routes answer 503) or ``hang`` (the request is recorded, held open and
-    never answered; leaving hang mode releases the held requests). Every request is recorded (:attr:`requests`), every token
-    issued (:attr:`issued`) and every message sent (:attr:`mail`). The clock is injected so a test steps it.
+    ``mode`` is ``ok``, ``down`` (identity, tuple and version routes answer 503), ``hang`` (the request is recorded, held open
+    and never answered; leaving hang mode releases the held requests) or ``slow502`` (held ``slow_s`` seconds, then 502).
+    Every request is recorded (:attr:`requests`), every token issued (:attr:`issued`) and every message sent (:attr:`mail`).
+    The clock is injected so a test steps it.
+
+    The mailbox read is ``POST /v1/tuples/mailbox_peek`` as ``mail_peek.py`` calls it: it answers exactly
+    ``{"messages": [...]}``, at most eight, oldest first, each with exactly ``id``, ``created_at``, ``from`` and
+    ``sender_session``, after the ``since`` cursor when the body has one, and only the messages of the token's identity that no
+    claim or ack has taken. ``GET /version`` answers ``mailbox_peek_supported`` as :attr:`peek_supported` says.
     """
 
     def __init__(self, *, life_s: float, clock: Callable[[], float] = time.monotonic, identity: str = "i101",
-                 hold_s: float = 30.0) -> None:
+                 hold_s: float = 30.0, slow_s: float = 2.5) -> None:
         self.life_s = life_s
         self.clock = clock
         self.identity = identity
         self.hold_s = hold_s
+        self.slow_s = slow_s
+        self.peek_supported = True
         self.requests: list[EngineRequest] = []
         self.issued: list[Issued] = []
         self.mail: list[Mail] = []
@@ -85,9 +125,9 @@ class StubIdentityEngine:
 
     @mode.setter
     def mode(self, value: str) -> None:
-        assert value in ("ok", "down", "hang"), value
+        assert value in ("ok", "down", "hang", "slow502"), value
         self._mode = value
-        if value == "hang":
+        if value in ("hang", "slow502"):
             self._release.clear()
         else:
             self._release.set()
@@ -111,8 +151,12 @@ class StubIdentityEngine:
                                                dict(body) if isinstance(body, Mapping) else None))
             if self._mode == "hang":
                 return HELD, {}
-            if self._mode == "down" and route.startswith(("/v1/identity", "/v1/tuples")):
+            if self._mode == "slow502":
+                return SLOW_BAD_GATEWAY, {}
+            if self._mode == "down" and route.startswith(("/v1/identity", "/v1/tuples", "/version")):
                 return 503, {"error": "engine_down"}
+            if method == "GET" and route == "/version":
+                return 200, {"version": "phase3-stand-in", "mailbox_peek_supported": self.peek_supported}
             owner: str | None = None
             if token is not None:
                 known = next((i for i in self.issued if i.token == token), None)
@@ -129,13 +173,55 @@ class StubIdentityEngine:
             if method == "POST" and route.endswith("/renew"):
                 return 200, {"ok": True}
             if method == "POST" and route == "/v1/tuples/out":
-                tuple_id = f"t-{len(self.mail) + 1}"
-                self.mail.append(Mail(tuple_id, recipient_of(body), owner, body, now))
-                return 200, {"id": tuple_id, "tuple_id": tuple_id}
-            if READ_ROUTE.search(route):
-                return 200, {"items": [{"id": m.id, "from": m.sender} for m in self.mail if m.to == owner and not m.consumed]}
+                return 200, self._store(now, owner, body)
+            if method == "POST" and READ_ROUTE.fullmatch(route):
+                return 200, {"messages": self._window(owner, body)}
+            if method == "POST" and route in READ_ONLY_ROUTES + CLAIM_ROUTES + (ACK_ROUTE,):
+                return self._tuple_verb(route, owner, body or {})
             self.unrouted.append(f"{method} {route}")
             return 404, {"error": "unrouted"}
+
+    def _store(self, now: float, owner: str | None, body: Mapping[str, Any] | None) -> dict[str, Any]:
+        to = recipient_of(body)
+        ident = tuple_id(len(self.mail) + 1, to)
+        self.mail.append(Mail(ident, to, owner, body, now, created_at(len(self.mail) + 1)))
+        return {"id": ident, "tuple_id": ident}
+
+    def _window(self, owner: str | None, body: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+        """The pending messages of ``owner`` after the ``since`` cursor, oldest first, at most one window."""
+        since = (body or {}).get("since")
+        cursor = (since.get("created_at"), since.get("id")) if isinstance(since, Mapping) else None
+        rows = [m for m in self.mail if m.to == owner and not m.consumed and (cursor is None or (m.created_at, m.id) > cursor)]
+        return [{"id": m.id, "created_at": m.created_at, "from": m.sender, "sender_session": None} for m in rows[:MAX_REFERENCES]]
+
+    def _row(self, m: Mail) -> dict[str, Any]:
+        sent = m.body if isinstance(m.body, Mapping) else {}
+        return {"id": m.id, "subspace": f"mailbox/{m.to}", "keys": {"to": m.to}, "created_at": m.created_at, "body": sent.get("body"),
+                "dims": {"from": m.sender}}
+
+    def _mine(self, owner: str | None, body: Mapping[str, Any]) -> list[Mail]:
+        """The owner's pending messages that the request's subspace and key pattern select (only its own mailbox is served)."""
+        subspace = str(body.get("subspace", ""))
+        pattern = body.get("keys_pattern") or {}
+        want = pattern.get("to") if isinstance(pattern, Mapping) else None
+        return [m for m in self.mail if m.to == owner and subspace == f"mailbox/{owner}" and not m.consumed
+                and (want is None or want == m.to)]
+
+    def _tuple_verb(self, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        if route in READ_ONLY_ROUTES:
+            rows = self._mine(owner, body)[: max(1, int(body.get("n") or 1))]
+            return 200, {"rows": [self._row(m) for m in rows], "row": self._row(rows[0]) if rows else None}
+        if route in CLAIM_ROUTES:
+            rows = self._mine(owner, body)
+            if not rows:
+                return 200, {"row": None, "claim_id": None}
+            rows[0].state, rows[0].claim_id = "claimed", f"claim-{rows[0].id[:12]}"
+            return 200, {"row": self._row(rows[0]), "claim_id": rows[0].claim_id}
+        claimed = next((m for m in self.mail if m.claim_id and m.claim_id == body.get("claim_id") and m.to == owner), None)
+        if claimed is None:
+            return 404, {"error": "unknown_claim"}
+        claimed.state = "acked"
+        return 200, {"ok": True}
 
     def _view(self, now: float, identity: str) -> dict[str, Any]:
         token = f"tok-{len(self.issued) + 1}"
@@ -150,6 +236,25 @@ class StubIdentityEngine:
     def pending(self, to: str) -> list[Mail]:
         with self._lock:
             return [m for m in self.mail if m.to == to and not m.consumed]
+
+    def unrouted_since(self, count: int) -> list[str]:
+        """The routes the stand-in did not serve after the first ``count`` (take ``len(engine.unrouted)`` before a window)."""
+        with self._lock:
+            return list(self.unrouted[count:])
+
+    def deliver(self, to: str, sender: str, body: str) -> str:
+        """A message from ``sender`` put straight into ``to``'s mailbox, with no tool (the harness's own seed); returns its id."""
+        with self._lock:
+            return self._store(self.clock(), sender, {"subspace": f"mailbox/{to}", "keys": {"to": to}, "body": body})["id"]
+
+    def token_identity(self, token: str | None) -> str | None:
+        with self._lock:
+            return next((i.identity for i in self.issued if i.token == token), None)
+
+    def peeks_since(self, since_s: float) -> list[EngineRequest]:
+        """The mailbox reads that arrived at or after ``since_s``."""
+        with self._lock:
+            return [r for r in self.requests if r.at_s >= since_s and r.method == "POST" and r.path.split("?")[0] == PEEK_ROUTE]
 
     def attempts_since(self, since_s: float, until_s: float | None = None) -> list[EngineRequest]:
         """The requests that arrived at or after ``since_s`` (and before ``until_s``): connections the engine was asked on."""
@@ -176,6 +281,9 @@ class StubIdentityEngine:
                     engine._release.wait(engine.hold_s)
                     self.close_connection = True
                     return
+                if code == SLOW_BAD_GATEWAY:
+                    engine._release.wait(engine.slow_s)
+                    code, out = 502, {"error": "bad_gateway"}
                 data = json.dumps(out).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")

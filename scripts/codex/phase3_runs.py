@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, codex_identity, expect_delivery, new_thread,
-                        nexus_server_config, ok, plugin_hooks, trust_block, verdict)
+from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, codex_identity, expect_delivery, fmt_s, new_thread,
+                        nexus_server_config, ok, only_identity, plugin_hooks, trust_block, verdict)
 from phase3_fixture import FixtureModel
 from phase3_engine import SilentListener, StubIdentityEngine
 from phase3_home import BuildSource, Sandbox, declared_hooks, skip_reason_for_hook
@@ -24,13 +24,25 @@ from phase3_model import NOTICE_RE, READ_MARGIN_S, NotImplementedPart, Skip, Sta
 UUID = re.compile(r"session '([0-9a-f]{8}-[0-9a-f-]{27})'")
 
 
+def server_origin(ctx: Ctx) -> str:
+    """Where this run's ``nexus`` server came from, for a result's text."""
+    if ctx.server_cmd:
+        return "the harness's fixture server"
+    exe = ctx.sb.which("nx-mcp-codex")
+    return ctx.sb.origin_of(exe) if exe else "nowhere"
+
+
 def marketplace_of(path: Path | None) -> BuildSource:
     assert path is not None
     return BuildSource("marketplace", path)
 
 
+#: What the command line of a ``nexus`` server process holds: the build's console script or the fixture server's script.
+SERVER_MARKERS = ("nx-mcp", "phase3_stub_server")
+
+
 def nx_pids(app: Any) -> set[int]:
-    return {pid for pid, cmd in app.children().items() if "nx-mcp" in cmd}
+    return {pid for pid, cmd in app.children().items() if any(mark in cmd for mark in SERVER_MARKERS)}
 
 
 def tool_call(app: Any, thread: str, tool: str, arguments: dict[str, Any] | None = None, seconds: float = 60) -> dict[str, Any]:
@@ -50,6 +62,26 @@ def wait_for(ctx: Ctx, fn: Any, seconds: float, step: float = 0.4) -> Any:
         ctx.sleep(step)
         value = fn()
     return value
+
+
+def explicit_read(app: Any, thread: str, engine: StubIdentityEngine, who: str) -> str:
+    """The read half of the explicit MCP workflow: a message put in this thread's mailbox is read with ``tuple_rd``, claimed with
+    ``tuple_in`` and acknowledged with ``tuple_ack``, each a tool call. The harness makes the calls; no model decides to, so the
+    model-driven path is not exercised. ``who`` is the identity of ``thread`` (the sender of its own ``mailbox_send``). A route
+    the stand-in does not serve makes this ``NotImplementedPart``."""
+    mark = len(engine.unrouted)
+    seeded = engine.deliver(who, "i900", "phase3 explicit read")
+    box, pattern = f"mailbox/{who}", {"to": who}
+    seen = tool_text(tool_call(app, thread, "tuple_rd", {"subspace": box, "keys_pattern": pattern, "n": 5}))
+    claim = tool_text(tool_call(app, thread, "tuple_in", {"subspace": box, "keys_pattern": pattern, "claimant": who, "lease_s": 30}))
+    found = re.search(r'"claim_id":\s*"([^"]+)"', claim)
+    acked = tool_text(tool_call(app, thread, "tuple_ack", {"claim_id": found[1], "claimant": who})) if found else ""
+    mail = next(m for m in engine.mail if m.id == seeded)
+    if seeded in seen and found and mail.state == "acked":
+        return f"tuple_rd read the message, tuple_in claimed it and tuple_ack consumed it ({mail.state})"
+    if stray := engine.unrouted_since(mark):
+        raise NotImplementedPart(f"the explicit read went to {sorted(set(stray))}, which the stand-in does not serve")
+    raise AssertionError(f"the explicit read failed: tuple_rd saw it {seeded in seen}, claim {claim[:80]!r}, ack {acked[:40]!r}, state {mail.state}")
 
 
 def startup_status(app: Any, name: str, want: tuple[str, ...]) -> dict[str, Any] | None:
@@ -106,8 +138,8 @@ def check_base(ctx: Ctx) -> None:
             info = mcp.initialize()
             tools = mcp.list_tools()
         took = ctx.clock() - started
-        return verdict(bool(tools), f"nx-mcp-codex {info['serverInfo'].get('version')} answered initialize and listed "
-                       f"{len(tools)} tools in {took:.2f} s with no engine", "tools/list returned no tool")
+        return verdict(bool(tools), f"{ctx.server_command()[0]} (version {info['serverInfo'].get('version')}, from {server_origin(ctx)}) "
+                       f"answered initialize and listed {len(tools)} tools in {took:.2f} s with no engine", "tools/list returned no tool")
 
     ctx.part("base.config-load", PHASE, Tier.SETUP, config_load)
     ctx.part("base.declaration-parse", PHASE, Tier.SETUP, declaration_parse)
@@ -126,13 +158,11 @@ def check_mcp_reload(ctx: Ctx) -> None:
         the reload is accepted, the same server processes are still there, and an explicit send still succeeds as the same
         identity (268-research-22: the reload does not restart the process)."""
         box, _ = ctx.fresh_home("reload")
-        exe = box.which("nx-mcp-codex")
-        if not exe:
-            raise Skip("nx-mcp-codex not found on PATH (pass --bin-dir)")
+        cmd = ctx.server_command(box)
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine:
-            box.write_config(nexus_server_config(exe, ctx.engine_server_env(engine)))
+            box.write_config(nexus_server_config(cmd, ctx.engine_server_env(engine)))
             with ctx.app(box) as app:
-                thread = app.rpc("thread/start", {"cwd": str(box.project), "sandbox": "read-only", "approvalPolicy": "never"})["thread"]["id"]
+                thread = new_thread(app, box, ctx.sandbox_for(bead), ctx.approval_policy)
                 wait_for(ctx, lambda: {s["name"]: len(s.get("tools") or {}) for s in app.rpc("mcpServerStatus/list", {})["data"]}.get("nexus"), 20)
                 before = call_ok(first := tool_call(app, thread, "mailbox_send", {"to": "i999", "body": "reload probe 1"}))
                 pids_before = nx_pids(app)
@@ -150,22 +180,27 @@ def check_mcp_reload(ctx: Ctx) -> None:
 
     def delivery() -> tuple[Status, str]:
         ctx.turn_gate()
-        with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("reload-turn", engine=engine) as s:
+        with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, \
+                ctx.turn_session("reload-turn", engine=engine, sandbox=ctx.sandbox_for(bead)) as s:
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
                 first = peer.send(who, "phase3 marker A")
-                expect_delivery(engine, s.prompt("check mail before the reload"), first, "before the reload (control)")
+                mark = len(engine.unrouted)
+                expect_delivery(engine, s.prompt("check mail before the reload"), first, "before the reload (control)", unrouted_before=mark)
                 pids = nx_pids(s.app)
                 s.app.rpc("config/mcpServer/reload", {})
                 s.app.drain(2)
+                window = ctx.clock()
                 second = peer.send(who, "phase3 marker B")
-                expect_delivery(engine, s.prompt("check mail after the reload"), second, "after the reload")
+                mark = len(engine.unrouted)
+                expect_delivery(engine, s.prompt("check mail after the reload"), second, "after the reload", unrouted_before=mark)
+                reads = only_identity(engine, who, window, "after the reload")
                 kept = len(pids & nx_pids(s.app))
-            same = len({i.identity for i in engine.issued}) == 1
-        return verdict(same and kept == len(pids) > 0,
-                       f"after an unchanged-config reload {kept}/{len(pids)} servers were kept and the next prompt still showed a "
-                       f"peer's message ({second}) as {who}", f"identities {[i.identity for i in engine.issued]}; kept {kept}/{len(pids)}")
+        return verdict(kept == len(pids) > 0,
+                       f"after an unchanged-config reload {kept}/{len(pids)} servers were kept, {reads} mailbox read(s) carried the Codex "
+                       f"thread's own identity {who}, and the next prompt still showed a peer's message ({second[:12]}) "
+                       f"(sandbox {ctx.sandbox_for(bead)})", f"kept {kept}/{len(pids)}")
 
     ctx.part("mcp-reload", bead, Tier.PARTIAL, reload)
     ctx.part("mcp-reload:turn", bead, Tier.BEAD, delivery)
@@ -216,14 +251,18 @@ def check_resume(ctx: Ctx) -> None:
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
-                expect_delivery(engine, s.prompt("check mail before"), peer.send(who, "phase3 marker before"), "before compaction")
+                before = peer.send(who, "phase3 marker before")  # sent first: an argument is evaluated before the call that uses it
+                mark = len(engine.unrouted)
+                expect_delivery(engine, s.prompt("check mail before"), before, "before compaction", unrouted_before=mark)
                 s.app.rpc("thread/compact/start", {"threadId": s.thread})
                 s.app.until(lambda m: m.get("method") == "turn/completed" and m.get("params", {}).get("threadId") == s.thread, 60)
+                window = ctx.clock()
                 after = peer.send(who, "phase3 marker after")
-                expect_delivery(engine, s.prompt("check mail after compaction"), after, "after compaction")
-            same = {i.identity for i in engine.issued} == {who}
-        return verdict(same, f"after a manual compaction the prompt read still delivered a new message ({after}) as the same identity {who}",
-                       f"identities after compaction: {[i.identity for i in engine.issued]}")
+                mark = len(engine.unrouted)
+                expect_delivery(engine, s.prompt("check mail after compaction"), after, "after compaction", unrouted_before=mark)
+                reads = only_identity(engine, who, window, "after compaction")
+        return ok(f"after a manual compaction the prompt read still delivered a new message ({after[:12]}), and {reads} mailbox read(s) "
+                  f"carried the Codex thread's own identity {who}")
 
     def todo(what: str) -> tuple[Status, str]:
         raise NotImplementedPart(what)
@@ -292,26 +331,39 @@ def check_nexus_unavailable(ctx: Ctx) -> None:
 
     def turn() -> tuple[Status, str]:
         """In a thread: a down engine (503) and a hung engine each give the fixed notice inside the read deadline, the turn
-        completes, and the mail the peer sent is still pending and is delivered by the next healthy prompt."""
+        completes, the peer's message is neither shown nor consumed, and the first healthy prompt after the outage delivers it."""
         ctx.turn_gate()
         notes: list[str] = []
+        limit = ctx.read_deadline_s + READ_MARGIN_S
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("unavailable-turn", engine=engine) as s:
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
+                waiting: list[str] = []
                 for mode in ("down", "hang"):
-                    mail = peer.send(who, f"phase3 pending during {mode}")
+                    waiting.append(mail := peer.send(who, f"phase3 pending during {mode}"))
                     engine.mode = mode
                     p = s.prompt(f"prompt with the engine {mode}")
                     engine.mode = "ok"
-                    limit = ctx.read_deadline_s + READ_MARGIN_S
-                    if p.hook_status != "completed" or (p.latency_s is None) or p.latency_s > limit or not NOTICE_RE.search(p.model_input):
-                        return Status.FAIL, (f"{mode}: hook {p.hook_status} in {p.latency_s} s (limit {limit:.2f} s), notice seen "
-                                             f"{bool(NOTICE_RE.search(p.model_input))}")
-                    if mail not in {m.id for m in engine.pending(who)}:
-                        return Status.FAIL, f"{mode}: the peer's message {mail} is no longer pending on the engine"
-                    notes.append(f"{mode}: notice in {p.latency_s:.2f} s, {mail} pending")
-        return ok("; ".join(notes) + " (delivery on a later healthy prompt is the breaker check)")
+                    if not p.hook_ran or p.latency_s is None or p.latency_s > limit or p.notices < 1:
+                        return Status.FAIL, (f"{mode}: hook {p.hook_status} in {fmt_s(p.latency_s)} (limit {limit:.2f} s), "
+                                             f"{p.notices} new notice(s) reached the model")
+                    if mail in p.model_input:
+                        return Status.FAIL, f"{mode}: the reference of {mail[:12]} reached the model although the read failed"
+                    if not set(waiting) <= {m.id for m in engine.pending(who)}:
+                        return Status.FAIL, f"{mode}: a peer's message was consumed during the outage"
+                    notes.append(f"{mode}: {p.notices} notice(s) in {p.latency_s:.2f} s")
+                mark = len(engine.unrouted)
+                healthy = s.prompt("healthy prompt after the outage")
+                if missing := [m[:12] for m in waiting if m not in healthy.model_input]:
+                    if engine.unrouted_since(mark):
+                        raise NotImplementedPart(f"the recovery read went to {sorted(set(engine.unrouted_since(mark)))}, which the stand-in does not serve")
+                    return Status.FAIL, f"after the outage the healthy prompt did not deliver {missing} (hook {healthy.hook_status})"
+                if healthy.notices:
+                    return Status.FAIL, f"the healthy prompt after the outage still showed {healthy.notices} notice(s)"
+                if not set(waiting) <= {m.id for m in engine.pending(who)}:
+                    return Status.FAIL, "a peek consumed a message (the model reads and acknowledges it through tuple_in and tuple_ack)"
+        return ok("; ".join(notes) + f"; the {len(waiting)} messages stayed pending through the outage and the first healthy prompt delivered both")
 
     ctx.part("nexus-unavailable", bead, Tier.PARTIAL, lambda: states("tuple_subscriptions", bounded=False))
     ctx.part("nexus-unavailable:peek", bead, Tier.PARTIAL, peek)
@@ -348,10 +400,10 @@ def check_cold_start(ctx: Ctx) -> None:
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("cold-turn", engine=engine) as s:
             p = s.prompt("first prompt of a fresh thread")
-        good = p.hook_status == "completed" and p.latency_s is not None and p.latency_s <= ctx.hook_timeout_s
-        return verdict(good, f"the first prompt's hook {p.hook_status} in {p.latency_s:.2f} s against a cold server (timeout "
+        good = p.hook_ran and p.latency_s is not None and p.latency_s <= ctx.hook_timeout_s
+        return verdict(good, f"the first prompt's hook {p.hook_status} in {fmt_s(p.latency_s)} against a cold server (timeout "
                        f"{ctx.hook_timeout_s} s; measured here because the Step 2 figures do not exist yet)",
-                       f"first-prompt hook {p.hook_status}, duration {p.latency_s}: it did not complete inside {ctx.hook_timeout_s} s")
+                       f"first-prompt hook {p.hook_status}, duration {fmt_s(p.latency_s)}: it did not complete inside {ctx.hook_timeout_s} s")
 
     ctx.part("cold-start", bead, Tier.PARTIAL, cold)
     ctx.part("cold-start:turn", bead, Tier.BEAD, turn)
@@ -383,7 +435,7 @@ def check_never_ready(ctx: Ctx) -> None:
 
     def turn() -> tuple[Status, str]:
         """With the nexus server never ready, the hook cannot read: the prompt must still complete and its hook end inside the
-        hook timeout, and the mail sitting on the engine is untouched."""
+        hook timeout."""
         ctx.turn_gate()
         cfg = NEVER_READY.format(py=json.dumps(sys.executable), t=startup_s)
         with ctx.turn_session("never-ready-turn", server_config=cfg) as s:
@@ -391,8 +443,7 @@ def check_never_ready(ctx: Ctx) -> None:
         limit = ctx.hook_timeout_s + 0.5
         good = p.latency_s is not None and p.latency_s <= limit and p.hook_status != "missing"
         return verdict(good, f"the prompt completed with the nexus server never ready; its hook ended {p.hook_status} in "
-                       f"{p.latency_s} s (limit {limit:.1f} s); there is no server to consume mail, so it stays pending",
-                       f"hook {p.hook_status}, duration {p.latency_s} (limit {limit:.1f} s)")
+                       f"{fmt_s(p.latency_s)} (limit {limit:.1f} s)", f"hook {p.hook_status}, duration {fmt_s(p.latency_s)} (limit {limit:.1f} s)")
 
     ctx.part("never-ready", bead, Tier.PARTIAL, never_ready)
     ctx.part("never-ready:turn", bead, Tier.BEAD, turn)
@@ -438,9 +489,20 @@ def trust_lifecycle(ctx: Ctx, sb: Sandbox, plugin_root: Path, edit: Any) -> str:
     return what
 
 
+def hook_script(root: Path) -> Path | None:
+    """The script a declared command hook runs: the ``.sh`` file its command names, when it is inside the plugin."""
+    for hooks in declared_hooks(root).values():
+        for hook in hooks:
+            for word in str(hook.get("command", "")).replace('"', " ").split():
+                name = word.replace("${PLUGIN_ROOT}", "").replace("${CLAUDE_PLUGIN_ROOT}", "").lstrip("/")
+                if name.endswith(".sh") and (root / name).is_file():
+                    return root / name
+    return None
+
+
 def edit_script(root: Path) -> str:
-    script = next(root.rglob("*.sh"), None)
-    assert script is not None, "the plugin has no hook script to edit"
+    script = hook_script(root)
+    assert script is not None, "no declared command hook runs a script inside the plugin"
     script.write_text(script.read_text(encoding="utf-8") + "# edited by phase3 checks\n", encoding="utf-8")
     return f"editing {script.name}"
 
@@ -458,7 +520,8 @@ def edit_definition(root: Path) -> str:
 
 
 def edit_either(root: Path) -> str:
-    return edit_script(root) if any(root.rglob("*.sh")) else edit_definition(root)
+    """Edit the hook's own script when a declared command hook runs one, else the hook's definition (an MCP tool hook has no script)."""
+    return edit_script(root) if hook_script(root) else edit_definition(root)
 
 
 def check_modified_hook(ctx: Ctx) -> None:
@@ -480,22 +543,42 @@ def check_modified_hook(ctx: Ctx) -> None:
         return ok(f"the build's hook goes untrusted -> trusted -> modified after {what}")
 
     def turn() -> tuple[Status, str]:
-        """After the installed hook is edited (its trust lapses) a prompt must still complete, the hook must not run, and
-        nothing it would have injected reaches the model."""
+        """After the installed hook is edited (its trust lapses) a prompt must still complete, the hook must not run (Codex 0.178
+        reports it ``failed`` with a zero duration and "hook approval required", or nothing at all; ``completed`` is a run), the
+        engine must see no mailbox read, and neither a notice nor a message reference the hook would have shown reaches the model."""
         ctx.turn_gate()
         with FixtureModel() as model, StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine:
             box, roots = ctx.prepared_home("modified-turn", model, engine=engine)
             with ctx.app(box) as app:
-                warm = TurnSession(ctx, box, app, model, new_thread(app, box), roots).prompt("warm: the hook runs while it is trusted")
-            if warm.hook is None:
+                warm = TurnSession(ctx, box, app, model, new_thread(app, box, ctx.thread_sandbox, ctx.approval_policy), roots,
+                                   "modified-warm").prompt("warm: the hook runs while it is trusted")
+            if not warm.hook_ran:
                 return Status.FAIL, "the trusted hook did not run on the warm prompt, so a later silence would prove nothing"
+            who = codex_identity(engine)
+            with MailPeer(ctx, engine) as peer:
+                mail = peer.send(who, "phase3 marker for a hook that will not run")
             what = edit_either(next(r for r in roots.values() if declared_hooks(r)))
+            edited_at = ctx.clock()
             with ctx.app(box) as app:
-                after = TurnSession(ctx, box, app, model, new_thread(app, box), roots).prompt("prompt after the hook was edited")
+                after = TurnSession(ctx, box, app, model, new_thread(app, box, ctx.thread_sandbox, ctx.approval_policy), roots,
+                                    "modified-after").prompt("prompt after the hook was edited")
                 states = {h["trustStatus"] for h in plugin_hooks(app, box)}
-        good = after.hook is None and states == {"modified"} and not NOTICE_RE.search(after.model_input)
-        return verdict(good, f"after {what} the hook is modified, did not run, injected nothing, and the prompt completed",
-                       f"after the edit: trust {sorted(states)}, hook {after.hook_status}, notice seen {bool(NOTICE_RE.search(after.model_input))}")
+            reads = engine.peeks_since(edited_at)
+            entries = "; ".join(str(e.get("text", e)) for e in (after.hook or {}).get("entries", []))[:100]
+        bad = []
+        if states != {"modified"}:
+            bad.append(f"trust is {sorted(states)}, not modified")
+        if after.hook_ran:
+            bad.append("Codex reports the hook completed: it ran")
+        if reads:
+            bad.append(f"the engine saw {len(reads)} mailbox read(s) after the edit")
+        if mail in after.model_input:
+            bad.append("the pending message's reference reached the model")
+        if after.notices:
+            bad.append(f"{after.notices} notice(s) reached the model")
+        return verdict(not bad, f"after {what} the hook is modified and did not run (Codex: {after.hook_status}, {fmt_s(after.latency_s)}"
+                       f"{', ' + repr(entries) if entries else ''}); the engine saw no read, nothing reached the model, and the prompt completed",
+                       f"after {what}: " + "; ".join(bad))
 
     ctx.part("modified-hook:codex-control", bead, Tier.CONTROL, control)
     ctx.part("modified-hook", bead, Tier.BEAD, build)

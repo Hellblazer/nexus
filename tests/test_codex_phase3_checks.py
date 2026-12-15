@@ -20,6 +20,9 @@ from pathlib import Path
 
 import pytest
 
+if os.name == "nt":  # the harness drives POSIX Codex homes (pwd, process groups, ps)
+    pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import phase3_catalog as catalog  # noqa: E402
@@ -226,12 +229,20 @@ class TestAuth:
         assert not sb.has_auth and not (sb.codex_home / "auth.json").exists()
         assert sb.ledger.report()["used"] is False and sb.ledger.report()["refreshed"] is False
 
-    def test_the_named_auth_file_is_copied_private_from_the_first_byte_and_unparsed(self, tmp_path: Path) -> None:
+    def test_the_named_auth_file_is_copied_private_from_the_first_byte_and_unparsed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         source = tmp_path / "somewhere" / "auth.json"
         source.parent.mkdir()
         source.write_bytes(b"\xff not json at all")  # a reader that parsed it would raise
         sb = home.Sandbox(work=tmp_path / "work", codex=None)
-        old = os.umask(0o000)  # a permissive umask: the mode must come from the open, not from a chmod afterwards
+        opened: list[tuple[str, int, int]] = []
+        real_open = os.open
+
+        def spy(path: object, flags: int, mode: int = 0o777, **kw: object) -> int:
+            opened.append((str(path), flags, mode))
+            return real_open(path, flags, mode, **kw)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(home.os, "open", spy)
+        old = os.umask(0o000)  # a permissive umask: a copy-then-chmod would leave a window at 0666
         try:
             sb.copy_auth(source)
         finally:
@@ -239,6 +250,9 @@ class TestAuth:
         copied = sb.codex_home / "auth.json"
         assert copied.read_bytes() == source.read_bytes() and sb.has_auth and not copied.is_symlink()
         assert stat.S_IMODE(copied.stat().st_mode) == 0o600
+        ours = [o for o in opened if o[0] == str(copied)]
+        assert len(ours) == 1 and ours[0][2] == 0o600, f"the copy was created with {ours}: private mode must be given at open"
+        assert ours[0][1] & os.O_EXCL and ours[0][1] & os.O_CREAT
 
     def test_a_missing_auth_file_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(home.HomeError):

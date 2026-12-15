@@ -30,17 +30,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import structlog  # noqa: E402
 from phase3_catalog import ALL_CHECKS, BEADS, CATALOG, PART_TABLE  # noqa: E402
-from phase3_ctx import LEASE_LIFE_S, Ctx  # noqa: E402
+from phase3_ctx import LEASE_LIFE_S, SANDBOX_OF, Ctx, latency_table  # noqa: E402
 from phase3_engine import READ_ROUTE  # noqa: E402
 from phase3_home import (HOOK_EVENTS, ROOT, BuildSource, Capabilities, HomeError, Sandbox, declared_hooks,  # noqa: E402
                          detect_source, locate_codex)
 from phase3_mcp import McpError  # noqa: E402
 from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, DESIGN_BUDGET_S, HOOK_TIMEOUT_S, NOTICE_PATTERN, READ_DEADLINE_S,  # noqa: E402
-                          Result, Status, Tier, exit_code, report, summarize)
+                          Result, Skip, Status, Tier, exit_code, report, summarize)
 from phase3_runs import STEP15  # noqa: E402
 
 log = structlog.get_logger(__name__)
 NO_CODEX = "codex binary not found"
+#: The Codex the RDR-268 evidence was gathered on. A run on another version is reported with a warning, never refused.
+PINNED_CODEX = "0.177.4"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -64,7 +66,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--breaker-failures", type=int, default=BREAKER_FAILURES)
     p.add_argument("--breaker-skip-s", type=float, default=BREAKER_SKIP_S)
     p.add_argument("--keep", action="store_true", help="keep the throwaway directory; the copied auth.json stays on disk in it (mode 0600) until you delete it")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.auth_file and not args.real_model:
+        p.error("--auth-file is copied only for --real-model: a fixture-model run needs no credential, and Codex may refresh (burn) "
+                "the copy's single-use token")
+    return args
 
 
 def probe(sb: Sandbox, roots: dict[str, Path], ctx_factory: Callable[[], Ctx]) -> Capabilities:
@@ -76,19 +82,21 @@ def probe(sb: Sandbox, roots: dict[str, Path], ctx_factory: Callable[[], Ctx]) -
     for root in roots.values():
         for event, hooks in declared_hooks(root).items():
             caps.hooks.setdefault(event, []).extend(hooks)
-    exe = sb.which("nx-mcp-codex")
-    caps.nx_mcp = exe
-    if exe:
-        ctx = ctx_factory()
-        ctx.caps = caps
-        try:
-            with ctx.start_mcp(ctx.server_env()) as mcp:
-                mcp.initialize()
-                caps.tools = {t["name"] for t in mcp.list_tools()}
-        except (McpError, OSError) as exc:
-            caps.notes.append(f"nx-mcp-codex did not start for the probe: {exc}")
-    else:
-        caps.notes.append("nx-mcp-codex not found on PATH (pass --bin-dir)")
+    ctx = ctx_factory()
+    ctx.caps = caps
+    try:
+        cmd = ctx.server_command()
+    except Skip as exc:
+        caps.notes.append(str(exc))
+        return caps
+    caps.nx_mcp = cmd[0]
+    caps.nx_mcp_origin = "fixture" if ctx.server_cmd else sb.origin_of(cmd[0])
+    try:
+        with ctx.start_mcp(ctx.server_env()) as mcp:
+            caps.nx_mcp_version = str(mcp.initialize().get("serverInfo", {}).get("version"))
+            caps.tools = {t["name"] for t in mcp.list_tools()}
+    except (McpError, OSError) as exc:
+        caps.notes.append(f"nx-mcp-codex did not start for the probe: {exc}")
     return caps
 
 
@@ -109,7 +117,8 @@ def parameters(args: argparse.Namespace) -> dict[str, Any]:
             "breaker_failures": args.breaker_failures, "breaker_skip_s": args.breaker_skip_s, "lease_life_s": args.lease_life,
             "notice_pattern": NOTICE_PATTERN, "decided_by": "nexus-c6t9v.1.2 (Sam 2026-12-15; declared 3 s approved the same day)",
             "model": "real (copied auth)" if args.real_model else "local fixture (no credential)", "dry_run": args.dry_run,
-            "provisional_mailbox_read_route": READ_ROUTE.pattern}
+            "mailbox_read_route": READ_ROUTE.pattern, "codex_pinned": PINNED_CODEX,
+            "thread_sandbox": {"default": "read-only", **SANDBOX_OF}, "approval_policy": "never"}
 
 
 def auth_fields(sb: Sandbox) -> dict[str, Any]:
@@ -124,7 +133,21 @@ def auth_fields(sb: Sandbox) -> dict[str, Any]:
     return {"auth": auth, "auth_refreshed": auth["refreshed"], "warnings": warnings}
 
 
+def run_warnings(caps: Capabilities) -> list[str]:
+    """What a reader of the report must know before trusting it: another Codex than the evidence's, a server that is not the build's."""
+    found: list[str] = []
+    if caps.codex_version and PINNED_CODEX not in caps.codex_version:
+        found.append(f"codex is {caps.codex_version!r}, not the {PINNED_CODEX} the RDR-268 evidence was gathered on: hook and App Server "
+                     "behaviour (hook status words, trust messages) may differ")
+    if caps.nx_mcp_origin == "--bin-dir":
+        found.append(f"nx-mcp-codex {caps.nx_mcp_version} comes from --bin-dir ({caps.nx_mcp}), so this run is the server a person named, "
+                     "not one the build carried: say which build it is before citing a result")
+    return found
+
+
 def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic) -> tuple[dict[str, Any], int]:
+    if args.auth_file and not args.real_model:
+        raise HomeError("--auth-file is copied only with --real-model: a fixture-model run needs no credential")
     codex = locate_codex(args.codex_bin)
     if codex is None:
         out = report(skipped_all(NO_CODEX), build=build_identity(None, None, None), catalog=CATALOG, dry_run=args.dry_run,
@@ -136,8 +159,7 @@ def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic
         if args.auth_file:
             sb.copy_auth(args.auth_file)
         roots = sb.install(source, plugins=(args.plugins.split(",") if args.plugins else ["conexus"]))
-        primary = args.primary_parent or Path.cwd() / "output"
-        primary.mkdir(parents=True, exist_ok=True)
+        primary = args.primary_parent or Path.cwd() / "output"  # created by the one check that needs it, behind the home guard
 
         def make_ctx() -> Ctx:
             return Ctx(sb=sb, caps=Capabilities(), roots=roots, source=source, dry_run=args.dry_run, real_model=args.real_model,
@@ -150,11 +172,15 @@ def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic
         ctx.caps = caps
         for check in ALL_CHECKS:
             check(ctx)
+        auth = auth_fields(sb)
         extra = {"parameters": parameters(args), "hook_events_probed": list(HOOK_EVENTS), "notes": [STEP15.strip()], **ctx.extras,
-                 **auth_fields(sb)}
+                 "hook_latency": latency_table(ctx.latencies), **auth, "warnings": [*auth["warnings"], *run_warnings(caps)]}
         out = report(ctx.results, build=build_identity(source, caps, codex), catalog=CATALOG, dry_run=args.dry_run, beads=BEADS,
                      extra=extra)
         return out, exit_code(out["summary"])
+    except Exception as exc:
+        exc.phase3_auth = auth_fields(sb)  # type: ignore[attr-defined]  # the ledger is read before the finally clause removes the copies
+        raise
     finally:
         if not args.keep:
             sb.cleanup()
@@ -171,8 +197,14 @@ def emit(out: dict[str, Any], json_path: Path | None) -> None:
 
 def error_report(exc: BaseException, args: argparse.Namespace) -> dict[str, Any]:
     """The JSON of a run that died before it could report: a fail, with the cause. Never a silent exit."""
-    return {"dry_run": args.dry_run, "build": {}, "catalog": [], "checks": [], "parameters": parameters(args), "auth_refreshed": False,
-            "warnings": [], "error": {"type": type(exc).__name__, "message": str(exc)[:400], "trace": traceback.format_exc()[-1200:]},
+    auth = getattr(exc, "phase3_auth", None)  # read from the ledger before the throwaway directory was removed
+    if auth is None:
+        unknown = bool(args.auth_file)  # a credential was named but the run died before anyone looked at its digest
+        auth = {"auth": {"used": unknown, "refreshed": None if unknown else False}, "auth_refreshed": None if unknown else False,
+                "warnings": ["the run died before the credential ledger was read: whether Codex refreshed the copied token is unknown"]
+                if unknown else []}
+    return {"dry_run": args.dry_run, "build": {}, "catalog": [], "checks": [], "parameters": parameters(args), **auth,
+            "error": {"type": type(exc).__name__, "message": str(exc)[:400], "trace": traceback.format_exc()[-1200:]},
             "summary": {"overall": "fail", "why": f"the harness stopped: {type(exc).__name__}: {str(exc)[:160]}", "total": 0}}
 
 

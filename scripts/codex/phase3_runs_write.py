@@ -13,16 +13,17 @@ from typing import Any
 from phase3_appserver import hook_entries
 from phase3_ctx import BEAD, Ctx, new_thread, nexus_server_config, ok, verdict
 from phase3_engine import StubIdentityEngine
-from phase3_home import Sandbox, skip_reason_for_hook
+from phase3_fixture import FIVE_SKILLS
+from phase3_home import HomeError, Sandbox, assert_throwaway_home, skip_reason_for_hook
 from phase3_model import NOTICE_RE, NotImplementedPart, Skip, Status, Tier
-from phase3_runs import call_ok, marketplace_of, tool_call, wait_for, write_fixture_marketplace
+from phase3_runs import call_ok, explicit_read, marketplace_of, tool_call, wait_for, write_fixture_marketplace
 
-#: Output that shows the sandbox (not git, not a missing identity, not a missing file) stopped a write.
-STOP_SIGNATURES = ("Operation not permitted", "remote unpack failed")
+#: Output that shows the sandbox (not git, not a missing identity, not a missing file) stopped a write. "Operation not permitted"
+#: and "remote unpack failed" were seen on macOS (Seatbelt). "Read-only file system" is what a Linux sandbox's read-only mount
+#: says; it is NOT verified against a Linux Codex yet, so a Linux run that fails here may be a wording gap, not a leak.
+STOP_SIGNATURES = ("Operation not permitted", "remote unpack failed", "Read-only file system")
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "p3", "GIT_AUTHOR_EMAIL": "p3@example.invalid",
            "GIT_COMMITTER_NAME": "p3", "GIT_COMMITTER_EMAIL": "p3@example.invalid"}
-#: The five skills bead nexus-c6t9v.3.12 names; with the hooks disabled they must still load.
-FIVE_SKILLS = ("mailbox", "peer-messaging", "nexus", "continuation", "review-code")
 
 
 def git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -75,8 +76,15 @@ def check_rejected_write(ctx: Ctx) -> None:
 
     def sandbox_refuses() -> tuple[Status, str]:
         parent = ctx.primary_parent
+        if ctx.dry_run:
+            raise Skip("dry-run: the check builds a primary-like checkout outside the throwaway directory, which a dry run never writes")
         if parent is None:
             raise Skip("no directory outside the sandbox's writable temp roots for the primary-like checkout")
+        try:
+            assert_throwaway_home(parent)  # never under the user's own Codex home
+        except HomeError as exc:
+            raise Skip(f"{parent} cannot hold the primary-like checkout: {exc}") from exc
+        parent.mkdir(parents=True, exist_ok=True)
         tmp = temp_roots()
         if any(t == parent.resolve() or t in parent.resolve().parents for t in tmp):
             raise Skip(f"{parent} is under a temp directory that the workspace profile can write")
@@ -161,26 +169,28 @@ def check_hooks_disabled(ctx: Ctx) -> None:
         if not any(ctx.caps.hooks.values()):
             raise Skip("the build declares no plugin hook, so disabling hooks changes nothing and proves nothing")
         box, _ = ctx.fresh_home("hooks-disabled-build")
-        exe = box.which("nx-mcp-codex")
-        if not exe:
-            raise Skip("nx-mcp-codex not found on PATH (pass --bin-dir)")
+        cmd = ctx.server_command(box)
         seen: dict[str, Any] = {}
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine:
-            box.write_config(nexus_server_config(exe, ctx.engine_server_env(engine)))
+            box.write_config(nexus_server_config(cmd, ctx.engine_server_env(engine)))
+            read = ""
             for label, extra in (("on", ()), ("off", ("--disable", "hooks"))):
                 with ctx.app(box, *extra) as app:
-                    thread = new_thread(app, box)
+                    thread = new_thread(app, box, ctx.thread_sandbox, ctx.approval_policy)
                     wait_for(ctx, lambda: {s["name"]: len(s.get("tools") or {}) for s in app.rpc("mcpServerStatus/list", {})["data"]}.get("nexus"), 20)
                     sent = call_ok(tool_call(app, thread, "mailbox_send", {"to": "i999", "body": f"phase3 hooks {label}"}))
                     seen[label] = {"hooks": hook_count(app, box), "skills": skill_names(app, box), "sent": sent}
-            delivered = len(engine.mail)
+                    if label == "off":
+                        read = explicit_read(app, thread, engine, str(engine.mail[-1].sender))
+            delivered = len([m for m in engine.mail if m.to == "i999"])
         on, off = seen["on"], seen["off"]
         missing = [s for s in FIVE_SKILLS if s not in off["skills"]]
         good = (on["hooks"] > 0 and off["hooks"] == 0 and not missing and off["skills"] == on["skills"] and off["sent"] and delivered == 2)
         return verdict(good, f"with hooks disabled codex lists no plugin hook ({on['hooks']} on), still loads the five named skills "
-                       f"({', '.join(FIVE_SKILLS)}) and {len(off['skills'])} skills in all, and an explicit mailbox_send reached the engine",
+                       f"({', '.join(FIVE_SKILLS)}) and {len(off['skills'])} skills in all, an explicit mailbox_send reached the engine, "
+                       f"and the read half worked: {read}. The harness made those calls; the model-driven path is not exercised",
                        f"hooks {on['hooks']}/{off['hooks']}; missing skills {missing}; skills on/off {len(on['skills'])}/{len(off['skills'])}; "
-                       f"sends {on['sent']}/{off['sent']}; engine received {delivered} message(s)")
+                       f"sends {on['sent']}/{off['sent']}; engine received {delivered} message(s) for i999")
 
     def claude_static() -> tuple[Status, str]:
         root = ctx.repo_root
@@ -230,9 +240,12 @@ def check_hooks_disabled(ctx: Ctx) -> None:
                 ctx.turn_session("hooks-off-turn", engine=engine, extra_args=("--disable", "hooks")) as s:
             p = s.prompt("prompt with the hooks disabled")
             sent = call_ok(tool_call(s.app, s.thread, "mailbox_send", {"to": "i999", "body": "phase3 explicit"}))
-        good = p.hook is None and not NOTICE_RE.search(p.model_input) and sent and len(engine.mail) == 1
-        return verdict(good, "with the hooks disabled the prompt completed, no hook ran or injected anything, and an explicit mailbox_send "
-                       "reached the engine", f"hook {p.hook_status}; notice {bool(NOTICE_RE.search(p.model_input))}; send {sent}; mail {len(engine.mail)}")
+            read = explicit_read(s.app, s.thread, engine, str(engine.mail[-1].sender))
+            to_peer = len([m for m in engine.mail if m.to == "i999"])
+        good = not p.hook_ran and p.hook is None and not p.notices and sent and to_peer == 1
+        return verdict(good, "with the hooks disabled the prompt completed, no hook ran or injected anything, an explicit mailbox_send "
+                       f"reached the engine, and the read half worked: {read}. The harness made those calls; a model deciding to is not exercised",
+                       f"hook {p.hook_status}; {p.notices} notice(s); send {sent}; engine mail for i999 {to_peer}")
 
     ctx.part("hooks-disabled:codex-control", bead, Tier.CONTROL, disabled_control)
     ctx.part("hooks-disabled", bead, Tier.BEAD, build_usable)

@@ -3,16 +3,21 @@
 
 Codex is pointed at it with a ``[model_providers.fixture]`` entry, so a turn needs no credential and no network: the server
 answers every ``/v1/responses`` with an empty completed response and keeps the ``input`` it was sent. That captured input is
-what "reached the model": a mail reference or a notice the hook injected is in it, and the check reads it there.
+what "reached the model": a mail reference or a notice the hook injected is in it, and the check reads it there. Every request
+replays the whole conversation, so a check that asks what a prompt added reads ``new_since``, never the whole input.
 """
 from __future__ import annotations
 
 import json
 import threading
 import uuid
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
+#: The five skills bead nexus-c6t9v.3.12 names; with the hooks disabled they must still load.
+FIVE_SKILLS = ("mailbox", "peer-messaging", "nexus", "continuation", "review-code")
 MODEL_NAME = "gpt-6.2-sol"
 USAGE = {"input_tokens": 12, "output_tokens": 0, "total_tokens": 12, "input_tokens_details": {"cached_tokens": 0},
          "output_tokens_details": {"reasoning_tokens": 0}}
@@ -23,6 +28,7 @@ class FixtureModel:
 
     def __init__(self) -> None:
         self.captured: list[str] = []
+        self.items: list[list[str]] = []  # the input items of each request, one JSON string per item
         self._lock = threading.Lock()
 
     def config(self) -> str:
@@ -34,6 +40,21 @@ class FixtureModel:
     def inputs_since(self, count: int) -> str:
         with self._lock:
             return "\n".join(self.captured[count:])
+
+    def new_since(self, count: int) -> str:
+        """The input items of the latest request that the request before request ``count`` (the last one a prompt had not yet
+        made) did not carry: what this prompt added to the conversation. An item that repeats (the same notice on two prompts)
+        counts again, because the earlier copy is subtracted once."""
+        with self._lock:
+            if len(self.items) <= count:
+                return ""
+            left = Counter(self.items[-1]) - (Counter(self.items[count - 1]) if count else Counter())
+            fresh: list[str] = []
+            for item in self.items[-1]:
+                if left.get(item, 0) > 0:
+                    fresh.append(item)
+                    left[item] -= 1
+            return "\n".join(fresh)
 
     def __len__(self) -> int:
         with self._lock:
@@ -58,7 +79,9 @@ class FixtureModel:
                     self.send_error(404)
                     return
                 with model._lock:
-                    model.captured.append(json.dumps(payload.get("input")))
+                    given = payload.get("input")
+                    model.captured.append(json.dumps(given))
+                    model.items.append([json.dumps(i, sort_keys=True) for i in given] if isinstance(given, list) else [json.dumps(given)])
                 reply = {"id": "resp_" + uuid.uuid4().hex, "object": "response", "created_at": 0, "output": [],
                          "model": payload.get("model", MODEL_NAME), "status": "in_progress"}
                 self.send_response(200)
@@ -88,3 +111,35 @@ class FixtureModel:
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=2)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A plugin that declares what RDR-268 declares, served by the fixture server
+
+
+def write_peek_marketplace(root: Path, stub: Path, *, python: str | None = None, timeout_s: int = 3) -> Path:
+    """A one-plugin marketplace (``probe``): a ``UserPromptSubmit`` hook that calls the ``mailbox_peek`` tool of the MCP server
+    ``nexus``, as the conexus Codex package declares it, and an ``mcp.json`` that declares that server as the fixture ``stub``.
+    The turn parts install it the way they install a build and put their own ``[mcp_servers.nexus]`` over the plugin's. (Codex
+    lists a plugin server only when its command is a bare name, so the command is ``sh`` and the stub is its argument.)"""
+    import shlex  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    (root / ".agents/plugins").mkdir(parents=True)
+    plugin = root / "probe"
+    (plugin / "hooks").mkdir(parents=True)
+    (root / ".agents/plugins/marketplace.json").write_text(json.dumps({
+        "name": "p3-peek", "interface": {"displayName": "Phase 3 peek fixture"},
+        "plugins": [{"name": "probe", "source": {"source": "local", "path": "./probe"},
+                     "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": "Productivity"}]}))
+    (plugin / "plugin.json").write_text(json.dumps({
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json", "name": "probe", "version": "0.0.1",
+        "description": "Phase 3 peek fixture", "extensions": {"com.openai": {"hooks": "./hooks/hooks.json"}}}))
+    (plugin / "mcp.json").write_text(json.dumps({"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"nexus": {
+        "type": "stdio", "command": "sh", "args": ["-c", f"exec {shlex.quote(python or sys.executable)} {shlex.quote(str(stub))}"]}}}))
+    for name in FIVE_SKILLS:
+        (plugin / "skills" / name).mkdir(parents=True)
+        (plugin / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Phase 3 fixture skill {name}.\n---\n\n{name}\n")
+    (plugin / "hooks/hooks.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [
+        {"type": "mcp_tool", "server": "nexus", "tool": "mailbox_peek", "input": {}, "timeout": timeout_s}]}]}}))
+    return root

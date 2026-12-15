@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A fixture ``nexus`` MCP server for the Phase 3 turn parts (RDR-268, nexus-c6t9v). Standard library only; run as a script.
+
+The build's own ``nx-mcp-codex`` has no ``mailbox_peek`` yet (RDR-268 Step 4 is on another branch), so no prompt-time check
+can run against it. This server speaks the same contract so the turn parts can be exercised end to end against real Codex:
+
+* a thread (``_meta.threadId``) is bound to an identity on its first call (the stand-in engine mints it);
+* ``mailbox_peek`` follows ``src/nexus/mcp/mail_peek.py``: ``GET /version`` must say ``mailbox_peek_supported``, then
+  ``POST /v1/tuples/mailbox_peek`` with a ``since`` cursor under a hard read deadline; any failure returns the one fixed notice,
+  and ``failures`` in a row open a breaker that skips the read for ``skip_s``; the answer is the ``UserPromptSubmit`` hook
+  response carrying one ``Nexus mailbox reference <64 hex>`` line per pending message;
+* ``mailbox_send``, ``tuple_rd``, ``tuple_in`` and ``tuple_ack`` call the stand-in engine as the thread's identity.
+
+The environment sets it up: ``NX_SERVICE_HOST``/``NX_SERVICE_PORT`` (the stand-in engine), ``STUB_READ_DEADLINE``,
+``STUB_BREAKER_FAILURES``, ``STUB_SKIP_S`` and ``STUB_LOG`` (a JSON line per call). Three variables switch on a DELIBERATE
+defect, so a test can show that a check fails on a broken server: ``STUB_BREAKER=never`` (the breaker never opens),
+``STUB_STRAGGLER=1`` (a failed read is retried after the read deadline), ``STUB_REMINT=1`` (every peek mints a new identity) and
+``STUB_REMINT_AFTER=N`` (the server loses its identity after N peeks, as a server that restarted would).
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import sys
+import threading
+import time
+from typing import Any
+
+TOKEN_HEADER = "X-Nexus-Identity-Token"
+NOTICE_UNCHECKED = "Nexus: mail could not be checked."
+NOTICE_ENGINE_OLD = "Nexus: this engine cannot list mailbox references, so mail could not be checked."
+HEADER = "Nexus mailbox: {n} message reference{s} pending. Message bodies are not shown here: read and acknowledge them with tuple_in and tuple_ack."
+REF_KEYS = {"id", "created_at", "from", "sender_session"}
+HEX64 = re.compile(r"[a-f0-9]{64}")
+TOOLS = {
+    "mailbox_peek": {"type": "object", "properties": {}},
+    "mailbox_send": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "body"]},
+    "tuple_rd": {"type": "object", "properties": {"subspace": {"type": "string"}, "keys_pattern": {"type": "object"}, "n": {"type": "integer"}},
+                 "required": ["subspace"]},
+    "tuple_in": {"type": "object", "properties": {"subspace": {"type": "string"}, "keys_pattern": {"type": "object"}, "claimant": {"type": "string"},
+                                                  "lease_s": {"type": "integer"}}, "required": ["subspace", "keys_pattern", "claimant", "lease_s"]},
+    "tuple_ack": {"type": "object", "properties": {"claim_id": {"type": "string"}, "claimant": {"type": "string"}}, "required": ["claim_id", "claimant"]},
+}
+
+
+class Server:
+    def __init__(self, env: dict[str, str]) -> None:
+        self.host = env.get("NX_SERVICE_HOST", "127.0.0.1")
+        self.port = int(env.get("NX_SERVICE_PORT", "0") or 0)
+        self.deadline = float(env.get("STUB_READ_DEADLINE", "1.5"))
+        self.failures_to_open = int(env.get("STUB_BREAKER_FAILURES", "3"))
+        self.skip_s = float(env.get("STUB_SKIP_S", "60"))
+        self.never_opens = env.get("STUB_BREAKER") == "never"
+        self.straggler = env.get("STUB_STRAGGLER") == "1"
+        self.remint = env.get("STUB_REMINT") == "1"
+        self.remint_after = int(env.get("STUB_REMINT_AFTER", "0") or 0)
+        self.peeks = 0
+        self.log_path = env.get("STUB_LOG")
+        self.threads: dict[str, tuple[str, str]] = {}  # thread id -> (identity, token)
+        self.cursors: dict[str, tuple[str, str]] = {}
+        self.failures = 0
+        self.open_until = 0.0
+        self.capability: bool | None = None
+        self.old_said = False
+        self.lock = threading.Lock()
+
+    # -- the engine -----------------------------------------------------------------------------------------------------
+
+    def call(self, method: str, path: str, payload: dict[str, Any] | None, token: str | None, timeout: float) -> Any:
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=max(0.05, timeout))
+        try:
+            headers = {"Content-Type": "application/json", **({TOKEN_HEADER: token} if token else {})}
+            conn.request(method, path, json.dumps(payload) if payload is not None else None, headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status}")
+            return json.loads(data or b"{}")
+        finally:
+            conn.close()
+
+    def bind(self, thread: str, timeout: float) -> tuple[str, str]:
+        """The identity and token of ``thread``: minted on its first call (a new one every time with ``STUB_REMINT``)."""
+        with self.lock:
+            known = self.threads.get(thread)
+        if known and not (self.remint or (self.remint_after and self.peeks > self.remint_after)):
+            return known
+        view = self.call("POST", "/v1/identity", {"thread": thread, "event": "start"}, None, timeout)
+        bound = (str(view["id"]), str(view["identity_token"]))
+        with self.lock:
+            self.threads[thread] = bound
+        return bound
+
+    # -- mailbox_peek ----------------------------------------------------------------------------------------------------
+
+    def peek(self, thread: str | None) -> str:
+        started = time.monotonic()
+        self.peeks += 1
+        if self.open_until > started:
+            return response(NOTICE_UNCHECKED)
+        if not thread:
+            return response(NOTICE_UNCHECKED)
+        try:
+            identity, token = self.bind(thread, self.deadline)
+            supported = self.capability
+            if supported is None:
+                supported = bool(self.call("GET", "/version", None, None, self.deadline - (time.monotonic() - started)).get("mailbox_peek_supported") is True)
+                self.capability = supported
+            if not supported:
+                first, self.old_said = not self.old_said, True
+                return response(NOTICE_ENGINE_OLD if first else "")
+            payload: dict[str, Any] = {}
+            if thread in self.cursors:
+                payload["since"] = {"created_at": self.cursors[thread][0], "id": self.cursors[thread][1]}
+            answer = self.call("POST", "/v1/tuples/mailbox_peek", payload, token, self.deadline - (time.monotonic() - started))
+            refs = valid(answer)
+        except Exception as exc:  # noqa: BLE001 -- the prompt stays usable, whatever went wrong here
+            self.failed(exc)
+            return response(NOTICE_UNCHECKED)
+        self.failures, self.open_until = 0, 0.0
+        if refs:
+            self.cursors[thread] = (refs[-1]["created_at"], refs[-1]["id"])
+        return response(render(refs, identity))
+
+    def failed(self, exc: Exception) -> None:
+        self.failures += 1
+        if self.failures >= self.failures_to_open and not self.never_opens:
+            self.open_until = time.monotonic() + self.skip_s
+        self.note({"event": "peek_failed", "why": type(exc).__name__, "failures": self.failures})
+        if self.straggler:  # the deliberate defect: a retry that starts after the read deadline
+            threading.Timer(self.deadline + 0.6, self.straggle).start()
+
+    def straggle(self) -> None:
+        try:
+            self.call("POST", "/v1/tuples/mailbox_peek", {}, None, 1.0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # -- the other tools --------------------------------------------------------------------------------------------------
+
+    def tool(self, name: str, args: dict[str, Any], thread: str | None) -> tuple[str, bool]:
+        if name == "mailbox_peek":
+            return self.peek(thread), False
+        if not thread:
+            return json.dumps({"error": "No active MCP session identity. Check tuple_subscriptions"}), True
+        try:
+            identity, token = self.bind(thread, 10)
+            if name == "mailbox_send":
+                to = str(args["to"])
+                out = self.call("POST", "/v1/tuples/out", {"subspace": f"mailbox/{to}", "keys": {"to": to}, "dims": {"from": identity},
+                                                          "body": args.get("body")}, token, 10)
+                return json.dumps({"tuple_id": out.get("tuple_id"), "to": to, "from": identity}), False
+            if name == "tuple_rd":
+                out = self.call("POST", "/v1/tuples/rd", {k: args[k] for k in ("subspace", "keys_pattern", "n") if k in args}, token, 10)
+                return json.dumps(out.get("rows", [])), False
+            if name == "tuple_in":
+                out = self.call("POST", "/v1/tuples/in", {k: args[k] for k in ("subspace", "keys_pattern", "claimant", "lease_s") if k in args}, token, 10)
+                return json.dumps({"tuple": out.get("row"), "claim_id": out.get("claim_id")} if out.get("row") else None), False
+            if name == "tuple_ack":
+                self.call("POST", "/v1/tuples/ack", {"claim_id": args["claim_id"], "claimant": args["claimant"]}, token, 10)
+                return "acked", False
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"error": f"{type(exc).__name__}: {exc}"}), True
+        return json.dumps({"error": f"unknown tool {name}"}), True
+
+    def note(self, record: dict[str, Any]) -> None:
+        if self.log_path:
+            with open(self.log_path, "a", encoding="utf-8") as out:
+                out.write(json.dumps({"at": time.monotonic(), **record}) + "\n")
+
+
+def valid(raw: Any) -> list[dict[str, Any]]:
+    """The references of an engine answer, or ValueError: only ``messages``, at most eight, each with exactly the four keys."""
+    if not isinstance(raw, dict) or set(raw) != {"messages"} or not isinstance(raw["messages"], list) or len(raw["messages"]) > 8:
+        raise ValueError("unexpected answer shape")
+    for ref in raw["messages"]:
+        if not isinstance(ref, dict) or set(ref) != REF_KEYS or not HEX64.fullmatch(str(ref["id"])):
+            raise ValueError("unexpected reference shape")
+    return raw["messages"]
+
+
+def render(refs: list[dict[str, Any]], identity: str) -> str:
+    if not refs:
+        return ""
+    lines = [HEADER.format(n=len(refs), s="" if len(refs) == 1 else "s")]
+    lines += [f"Nexus mailbox reference {r['id']} from {r['from'] or 'an unnamed sender'}, to {identity}" for r in refs]
+    return "\n".join(lines)
+
+
+def response(text: str) -> str:
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}) if text else ""
+
+
+def serve(server: Server) -> None:
+    """Newline-delimited JSON-RPC on stdin and stdout; a tool call runs on its own thread so ``tools/list`` is answered meanwhile."""
+    out_lock = threading.Lock()
+
+    def reply(ident: Any, result: dict[str, Any]) -> None:
+        with out_lock:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": ident, "result": result}) + "\n")
+            sys.stdout.flush()
+
+    def run_call(ident: Any, params: dict[str, Any]) -> None:
+        name = str(params.get("name"))
+        thread = (params.get("_meta") or {}).get("threadId")
+        text, error = server.tool(name, params.get("arguments") or {}, thread)
+        server.note({"event": "call", "tool": name, "thread": thread, "error": error})
+        reply(ident, {"content": [{"type": "text", "text": text}], "isError": error})
+
+    for line in sys.stdin:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if "id" not in message or "method" not in message:
+            continue
+        method, ident = message["method"], message["id"]
+        if method == "initialize":
+            reply(ident, {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "phase3-fixture-nexus", "version": "0.0.1"}})
+        elif method == "tools/list":
+            reply(ident, {"tools": [{"name": n, "description": n, "inputSchema": s} for n, s in TOOLS.items()]})
+        elif method == "tools/call":
+            threading.Thread(target=run_call, args=(ident, message.get("params") or {}), daemon=True).start()
+        else:
+            reply(ident, {})
+
+
+if __name__ == "__main__":
+    serve(Server(dict(os.environ)))

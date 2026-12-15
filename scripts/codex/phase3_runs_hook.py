@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 from phase3_ctx import BEAD, PROBE_THREAD, Ctx, MailPeer, Prompt, codex_identity, verdict
@@ -12,8 +13,9 @@ from phase3_mcp import McpStdio, tool_text
 from phase3_model import (NOTICE_RE, READ_MARGIN_S, NotImplementedPart, PromptObservation, Skip, Status, Tier,
                           verify_breaker_trace)
 
-#: The window ends at the later of the breaker's own open time and the prompt's start, so wait this long past the prompt.
-WINDOW_SLACK_S = 2.0
+#: Past the end of the third failing prompt's hook (when the breaker opened), plus the skip window, wait this long before the
+#: prompt that must find the window over: Codex's scheduling and the harness clock are not exact.
+WINDOW_SLACK_S = 3.0
 
 
 def observe(ctx: Ctx, engine: StubIdentityEngine, session: Any, text: str, origin: float, *, pending: str | None = None) -> tuple[PromptObservation, Prompt]:
@@ -22,13 +24,23 @@ def observe(ctx: Ctx, engine: StubIdentityEngine, session: Any, text: str, origi
     mode = engine.mode
     prompt = session.prompt(text)
     start, end = prompt.window
-    attempts = [r for r in engine.attempts_since(start - 0.05, end + 0.05) if not r.path.split("?")[0].endswith("/renew")]
+    attempts = [r for r in engine.attempts_since(start - 0.05, end + 0.05) if not is_renewal(r)]
     late = [r for r in attempts if r.at_s > start + ctx.read_deadline_s + READ_MARGIN_S]
     return PromptObservation(
         at_s=prompt.at_s - origin, latency_s=prompt.latency_s, hook_status=prompt.hook_status, engine=mode,
         ran=prompt.hook is not None, attempts=len(attempts), late_attempts=len(late),
-        notice=bool(NOTICE_RE.search(prompt.model_input)), mail_pending=pending is not None,
+        notice=prompt.notices >= 1, mail_pending=pending is not None,
         delivered=pending is not None and pending in prompt.model_input), prompt
+
+
+def is_renewal(request: Any) -> bool:
+    """A lease renewal is the server's own upkeep, never a mailbox read."""
+    return request.path.split("?")[0].endswith("/renew")
+
+
+def stray_after(engine: StubIdentityEngine, since_s: float, until_s: float) -> int:
+    """The engine requests that arrived between a hung prompt's end and the next prompt: nothing may read after the deadline."""
+    return len([r for r in engine.attempts_since(since_s, until_s) if not is_renewal(r)])
 
 
 def check_hook_timeout(ctx: Ctx) -> None:
@@ -47,43 +59,60 @@ def check_hook_timeout(ctx: Ctx) -> None:
     def breaker() -> tuple[Status, str]:
         """The decided rule against a hung engine the hook's server really talks to. The harness starts the stand-in engine,
         points the thread's ``nexus`` server at it, and walks one thread through: a healthy warm prompt, three hung prompts
-        (each must end at the read deadline with the notice and no attempt after it), skipped prompts with the engine hung and
-        then healthy (mail stays pending), a prompt after the window with the engine hung, a probe for what the window's end
-        does to the count, and a healthy prompt that delivers the mail (one success resets)."""
+        (each must end at the read deadline with the notice, and the engine must see no request from the end of its window to
+        the next prompt; after the last hung prompt of each series the check stays silent ``ctx.straggler_wait_s`` to catch a
+        retry that starts after the deadline), skipped prompts with the engine hung and then healthy (mail stays pending), a
+        prompt after the window with the engine hung, a probe for what the window's end does to the count, and a healthy prompt
+        that delivers the mail (one success resets). The wait for the window's end is anchored to the end of the failing hook."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock, hold_s=ctx.read_deadline_s * 40) as engine, \
                 ctx.turn_session("breaker", engine=engine) as s:
             origin = ctx.clock()
             trace: list[PromptObservation] = []
+            ends: list[float] = []  # when each prompt's hook ended, on the run's clock
+
+            def settle() -> None:
+                """After a hung prompt, an engine request that came once its window was over and before the next prompt is a retry
+                that began after the read deadline (a straggler): it counts against that prompt."""
+                if trace and trace[-1].engine == "hang":
+                    stray = stray_after(engine, ends[-1] + 0.05, ctx.clock())
+                    if stray:
+                        trace[-1] = replace(trace[-1], late_attempts=trace[-1].late_attempts + stray)
 
             def step(text: str, mode: str, pending: str | None = None) -> Prompt:
+                settle()
                 engine.mode = mode
                 obs, prompt = observe(ctx, engine, s, text, origin, pending=pending)
                 trace.append(obs)
+                ends.append(prompt.window[1])
                 return prompt
+
+            def window_over_at(prompt_index: int) -> float:
+                """When the breaker that opened at the end of that prompt's hook has closed again, with the slack."""
+                return ends[prompt_index] - origin + ctx.breaker_skip_s + WINDOW_SLACK_S
 
             step("warm: bind the thread and start the server", "ok")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
                 mail = peer.send(who, "phase3 breaker marker")
-            opened_at = 0.0
             for i in range(ctx.breaker_failures):
                 step(f"hung read {i + 1}", "hang")
-                opened_at = trace[-1].at_s
+            ctx.sleep(ctx.straggler_wait_s)  # the engine stays hung: a retry that starts after the deadline lands here
+            opened = len(trace) - 1
             step("inside the window, engine still hung", "hang", pending=mail)
             if mail not in {m.id for m in engine.pending(who)}:
                 return Status.FAIL, f"the peer's message {mail} was consumed while the engine was hung"
             step("inside the window, engine back", "ok", pending=mail)
-            ctx.sleep(max(0.0, opened_at + ctx.breaker_skip_s + WINDOW_SLACK_S - (ctx.clock() - origin)))
+            ctx.sleep(max(0.0, window_over_at(opened) - (ctx.clock() - origin)))
             step("first prompt after the window, engine hung", "hang")
             step("second prompt after the window, engine hung", "hang")
             skipped = trace[-1].attempts == 0
+            ctx.sleep(ctx.straggler_wait_s)
             if skipped:  # a failure after the window reopened it: wait out the second window before the healthy read
-                ctx.sleep(max(0.0, trace[-2].at_s + ctx.breaker_skip_s + WINDOW_SLACK_S - (ctx.clock() - origin)))
+                ctx.sleep(max(0.0, window_over_at(len(trace) - 2) - (ctx.clock() - origin)))
             final = step("healthy prompt after the window", "ok", pending=mail)
             if mail not in final.model_input and engine.unrouted:
-                raise NotImplementedPart(f"the hook's read went to {sorted(set(engine.unrouted))}, which the stand-in does not serve "
-                                         "(its mailbox read route is provisional, phase3_engine.READ_ROUTE)")
+                raise NotImplementedPart(f"the hook's read went to {sorted(set(engine.unrouted))}, which the stand-in does not serve")
             if mail not in {m.id for m in engine.pending(who)}:
                 return Status.FAIL, f"the peer's message {mail} is not pending on the engine after delivery (a peek must not consume)"
         good, why = verify_breaker_trace(trace, read_deadline_s=ctx.read_deadline_s, failures=ctx.breaker_failures,
@@ -114,8 +143,10 @@ def lapse_run(ctx: Ctx, *, engine_down: bool) -> tuple[bool, str]:
     token it holds has expired (real time, no clock stepped), optionally take the engine down, send again, and judge the
     trace (:func:`verify_lapse_trace`). Fails, never skips, when the server cannot be started: a lapse check that examined
     no lease must not read as a pass."""
-    if not ctx.sb.which("nx-mcp-codex"):
-        raise RuntimeError("nx-mcp-codex not found on PATH (pass --bin-dir): the lapsed-lease check examined nothing")
+    try:
+        ctx.server_command()
+    except Skip as exc:
+        raise RuntimeError(f"{exc}: the lapsed-lease check examined nothing") from exc
     with StubIdentityEngine(life_s=ctx.lease_life_s, clock=ctx.clock) as engine:
         with ctx.start_mcp(ctx.engine_server_env(engine)) as mcp:
             mcp.initialize()

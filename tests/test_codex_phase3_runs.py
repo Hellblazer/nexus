@@ -21,6 +21,9 @@ from pathlib import Path
 
 import pytest
 
+if os.name == "nt":  # the harness drives POSIX Codex homes (pwd, process groups, ps)
+    pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import phase3_ctx as ctxm  # noqa: E402
@@ -262,17 +265,19 @@ class TestEngineModes:
         again = engine.handle("POST", "/v1/identity/i102/bind", None, {"event": "start"})[1]
         assert (first["id"], second["id"], again["id"]) == ("i101", "i102", "i102")
 
-    def test_mail_a_peer_sends_is_held_for_its_recipient_and_a_read_does_not_consume_it(self) -> None:
+    def test_mail_a_peer_sends_is_held_for_its_recipient_and_a_peek_does_not_consume_it(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
         a = engine.handle("POST", "/v1/identity", None, {})[1]
         b = engine.handle("POST", "/v1/identity", None, {})[1]
-        _, sent = engine.handle("POST", "/v1/tuples/out", b["identity_token"], {"to": "i101", "body": "hi"})
+        body = {"subspace": "mailbox/i101", "keys": {"to": "i101"}, "body": "hi"}
+        _, sent = engine.handle("POST", "/v1/tuples/out", b["identity_token"], body)
         assert [m.id for m in engine.pending("i101")] == [sent["id"]] and engine.mail[0].sender == "i102"
-        _, read = engine.handle("GET", "/v1/mailbox/peek", a["identity_token"])
-        assert [i["id"] for i in read["items"]] == [sent["id"]] and engine.pending("i101")  # still pending
+        _, read = engine.handle("POST", engine_mod.PEEK_ROUTE, a["identity_token"], {})
+        assert [i["id"] for i in read["messages"]] == [sent["id"]] and engine.pending("i101")  # still pending
 
-    def test_the_recipient_is_read_from_whichever_known_key_carries_it(self) -> None:
-        assert engine_mod.recipient_of({"subspace": "mailbox/i102"}) == "i102" and engine_mod.recipient_of({"to": "i7"}) == "i7"
+    def test_the_recipient_is_keys_to_then_the_subspace_tail(self) -> None:
+        assert engine_mod.recipient_of({"subspace": "mailbox/i9", "keys": {"to": "i102"}}) == "i102"
+        assert engine_mod.recipient_of({"subspace": "mailbox/i102"}) == "i102"
         assert engine_mod.recipient_of({"unknown": "x"}) == "" and engine_mod.recipient_of(None) == ""
 
     def test_a_route_the_stand_in_does_not_serve_is_listed_not_guessed(self) -> None:
@@ -615,7 +620,7 @@ class TestSandboxRefusal:
             return _done(1, err="Operation not permitted" if "push" not in cmd else "remote unpack failed")
         result = self._run(tmp_path, monkeypatch, behave)
         assert result.status == Status.PASS, result.reason
-        assert write_runs.STOP_SIGNATURES == ("Operation not permitted", "remote unpack failed")
+        assert {"Operation not permitted", "remote unpack failed"} <= set(write_runs.STOP_SIGNATURES)
 
     def test_the_cells_with_their_stderr_are_recorded_for_the_report(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ctx = _ctx(tmp_path, primary_parent=tmp_path / "primaries")
