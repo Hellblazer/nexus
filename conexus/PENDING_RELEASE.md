@@ -73,7 +73,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/brainstorming-gate/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/catalog/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/cli-controller/SKILL.md`: nexus-hxa24
-- `codex/conexus/skills/code-review-expert/SKILL.md`: nexus-hxa24
+- `codex/conexus/skills/code-review-expert/SKILL.md`: nexus-hxa24; Codex copy of the code-review-expert change (gh1706)
 - `codex/conexus/skills/codebase-analysis/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/codebase-deep-analyzer/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/composition-probe/SKILL.md`: nexus-hxa24
@@ -86,7 +86,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/deep-analyst/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/deep-research-synthesizer/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/design-to-code-trace/SKILL.md`: nexus-hxa24
-- `codex/conexus/skills/developer/SKILL.md`: nexus-hxa24
+- `codex/conexus/skills/developer/SKILL.md`: nexus-hxa24; Codex copy of the developer change (gh1706)
 - `codex/conexus/skills/devonthink-index/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/document/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/enrich-plan/SKILL.md`: nexus-hxa24
@@ -98,7 +98,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/nexus/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/nexus/reference.md`: nexus-hxa24
 - `codex/conexus/skills/nx-preflight/SKILL.md`: nexus-hxa24
-- `codex/conexus/skills/orchestration/SKILL.md`: nexus-hxa24
+- `codex/conexus/skills/orchestration/SKILL.md`: nexus-hxa24; Codex copy of the orchestration SKILL change (gh1706)
+- `codex/conexus/skills/orchestration/reference.md`: Codex copy of the orchestration reference change (gh1706)
 - `codex/conexus/skills/pdf-process/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/peer-messaging/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/phase-review-gate/SKILL.md`: nexus-hxa24
@@ -126,7 +127,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/setup/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/strategic-planner/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/strategic-planning/SKILL.md`: nexus-hxa24
-- `codex/conexus/skills/substantive-critic/SKILL.md`: nexus-hxa24
+- `codex/conexus/skills/substantive-critic/SKILL.md`: nexus-hxa24; Codex copy of the substantive-critic change (gh1706)
 - `codex/conexus/skills/substantive-critique/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/test-validate/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/test-validator/SKILL.md`: nexus-hxa24
@@ -135,6 +136,11 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/upgrade/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/why-was-this-written/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/writing-nx-skills/SKILL.md`: nexus-hxa24
+- `conexus/agents/code-review-expert.md`: gate_record call passes role (gh1706)
+- `conexus/agents/developer.md`: gate_record call lists role (gh1706)
+- `conexus/agents/substantive-critic.md`: gate_record call passes role (gh1706)
 - `conexus/skills/nexus/reference.md`: the tool count line says 50 agent tools plus 3 hook tools (nexus-c6t9v)
+- `conexus/skills/orchestration/SKILL.md`: round-2 confirmations are separate records per role (gh1706)
+- `conexus/skills/orchestration/reference.md`: a confirm record passes role (gh1706)
 
 ## Deferred to the next client release
