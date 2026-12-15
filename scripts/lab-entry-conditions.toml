@@ -329,6 +329,14 @@ hand_path = "uv run python scripts/check_engine_release_floor.py --ledger-only"
 reason = "Runs in CI only for a pull request into main. It is tree-static with no network, and checklist 14c already names the wire ledger and pairing check as a lane's entry condition."
 
 [[excluded]]
+script = "tests/e2e/release-preflight.sh"
+ci_workflow = "ci.yml"
+ci_job = "release-preflight-unique"
+ci_step = "Run the two unique preflight legs (report mode)"
+hand_path = "tests/e2e/release-preflight.sh --only wire-ledger-shipped,mineru-weights-published"
+reason = "Runs in CI only for a pull request into main, as a report job outside pytest-gate (nexus-zzbtl.14). Its two legs read the release tree's wire ledger and the published MinerU weights tag: a verdict on the release PR, no lane work."
+
+[[excluded]]
 script = "scripts/native_trip_wire_svc.py"
 ci_workflow = "ci.yml"
 ci_job = "changes"
