@@ -193,8 +193,9 @@ approval mode for the server in your `config.toml`, or run interactively. The
 `enabled`, `enabled_tools`, `disabled_tools` and approval modes.
 
 **Context7 tools fail or are missing.** Context7 is a remote HTTP server
-(`https://mcp.context7.com/mcp`). Check its state in `codex mcp list`; if it
-needs a login, run `codex mcp login context7` and start a new session.
+(`https://mcp.context7.com/mcp`) and works without a login. Run
+`codex mcp list` and look at its line. Only if it shows that context7 needs
+authentication, run `codex mcp login context7`, then start a new session.
 
 **`nx_answer` stops after 300 seconds.** The `nexus` server is still the
 plugin's, with Codex's default timeout. Run `nx codex install-servers`, which
