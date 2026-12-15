@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-hxa24; scripts/build_codex_plugins.py RULES
+# guards: nexus-hxa24; scripts/build_codex_plugins.py
 # class: U
 """Every rule of the Claude-to-Codex translation table has a sample, and every rule fires on the real sources.
 
