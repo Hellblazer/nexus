@@ -5,6 +5,7 @@ package dev.nexus.service.db;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -14,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * RDR-229 P3.5c (nexus-p2m1x.25): a disposition row covers every census line of its (file, table, op) group, so one switched site
@@ -25,8 +27,10 @@ import java.util.Set;
  *
  * <p>The committed census line is a hint, never the site (nexus-zzbtl.2): an edit above a site moves it, and the census {@code --check} reports that as
  * stale and passes. The site is found again by its source text, kept beside the census in {@code p35c-java-reader-census-anchors.tsv} and compared in the
- * source after the same normalisation as the script's ({@link #normalise}); of the lines that carry the text, the one nearest the hint is the site. A site
- * whose text has gone fails here, with the instruction to regenerate the census, instead of being judged on whatever now sits at its old line.
+ * source after the same normalisation as the script's ({@link #normalise}). Rows are paired with the source by ordinal, never by distance: the rows of one
+ * file that share a text, their distinct committed lines taken in order, are paired in order with the lines of the fresh source that carry that text. A
+ * group whose count of occurrences differs from its count of committed lines (a twin added, removed or edited) is unlocated, and an unlocated id-group
+ * site fails here with the instruction to regenerate the census, instead of being judged on whatever now sits at its old line.
  */
 class Rdr229P35cDispositionSitesTest {
 
@@ -42,16 +46,13 @@ class Rdr229P35cDispositionSitesTest {
         return line.replaceAll("\\s+", " ").strip();
     }
 
-    /**
-     * The 1-based line of the site whose source text is {@code anchor}: of the lines that carry it, the one nearest {@code hint} (the committed census
-     * line, stale after an edit above the site); -1 when no line carries it.
-     */
-    static int locate(List<String> lines, int hint, String anchor) {
-        int best = -1;
+    /** The 1-based lines, in order, of the source whose text is {@code anchor}. */
+    static List<Integer> occurrences(List<String> lines, String anchor) {
+        List<Integer> out = new ArrayList<>();
         for (int i = 1; i <= lines.size(); i++) {
-            if (normalise(lines.get(i - 1)).equals(anchor) && (best < 0 || Math.abs(i - hint) < Math.abs(best - hint))) best = i;
+            if (normalise(lines.get(i - 1)).equals(anchor)) out.add(i);
         }
-        return best;
+        return out;
     }
 
     private static boolean readsThroughTheGate(List<String> lines, int line) {
@@ -62,15 +63,29 @@ class Rdr229P35cDispositionSitesTest {
         return false;
     }
 
-    @Test
-    void everyCensusLineOfAnIdGroupWithNoReasonReadsThroughTheGate() throws IOException {
+    /**
+     * What one sweep of a census found: the rows of the named files it visited, the id-group sites that do not read through the gate (as
+     * {@code file:line table column op}), the id-group sites it could not find in the source (as {@code file:anchor table column op}), and the retired sites
+     * it saw against the ones listed.
+     */
+    record Sweep(int visited, List<String> unswitched, List<String> unlocated, Set<String> retiredSeen, Set<String> retiredSites) { }
+
+    private static String key5(String[] c) {
+        return String.join("\t", c[0], c[1], c[2], c[3], c[4]);
+    }
+
+    /**
+     * The sweep over the census files in {@code res} (the census, its anchors, the dispositions, the id groups checked, the retired sites) and the sources
+     * under {@code src}/db, for the rows whose file (without {@code .java}) is in {@code files}.
+     */
+    static Sweep sweep(Path res, Path src, Set<String> files) throws IOException {
         Set<String> named = new java.util.HashSet<>();
-        for (String l : Files.readAllLines(RES.resolve("p35c-id-groups-gate-checked.tsv"))) {
+        for (String l : Files.readAllLines(res.resolve("p35c-id-groups-gate-checked.tsv"))) {
             if (l.startsWith("#") || l.startsWith("object\t") || l.isBlank()) continue;
             named.add(l);
         }
         Map<String, String[]> disposition = new HashMap<>();
-        for (String l : Files.readAllLines(RES.resolve("p35c-java-reader-dispositions.tsv"))) {
+        for (String l : Files.readAllLines(res.resolve("p35c-java-reader-dispositions.tsv"))) {
             if (l.startsWith("java\t")) {
                 String[] p = (l + "\t\t\t\t\t").split("\t", -1);
                 disposition.put(p[1] + "\t" + p[2], p);
@@ -78,7 +93,7 @@ class Rdr229P35cDispositionSitesTest {
         }
         // file, source text of the site's line, table, name_column, op of each retired site (not its line, which moves); a row must have a reason
         Set<String> retiredSites = new java.util.HashSet<>();
-        for (String l : Files.readAllLines(RES.resolve("p40-stageB-gate-retired-sites.tsv"))) {
+        for (String l : Files.readAllLines(res.resolve("p40-stageB-gate-retired-sites.tsv"))) {
             if (l.startsWith("#") || l.startsWith("file\t") || l.isBlank()) continue;
             String[] r = l.split("\t", -1);
             assertThat(r).as("six columns: " + l).hasSize(6);
@@ -87,38 +102,56 @@ class Rdr229P35cDispositionSitesTest {
         }
         // the census rows' source text, by the census key (file, line, table, name_column, op), written with them by the same --write
         Map<String, String> anchors = new HashMap<>();
-        for (String l : Files.readAllLines(RES.resolve("p35c-java-reader-census-anchors.tsv"))) {
+        for (String l : Files.readAllLines(res.resolve("p35c-java-reader-census-anchors.tsv"))) {
             if (!l.startsWith("service/")) continue;
             String[] a = l.split("\t", -1);
             assertThat(a).as("six columns: " + l).hasSize(6);
-            anchors.put(String.join("\t", a[0], a[1], a[2], a[3], a[4]), a[5]);
+            anchors.put(key5(a), a[5]);
         }
-        Set<String> retiredSeen = new java.util.HashSet<>();
+        // the rows of the named files, and their distinct committed lines by (file, anchor): the group whose occurrences are paired with them in order
+        List<String[]> rows = new ArrayList<>();
+        Map<String, TreeSet<Integer>> committed = new HashMap<>();
+        for (String l : Files.readAllLines(res.resolve("p35c-java-reader-census.tsv"))) {
+            if (!l.startsWith("service/")) continue;
+            String[] c = l.split("\t");
+            if (!files.contains(c[0].substring(c[0].lastIndexOf('/') + 1, c[0].length() - 5))) continue;
+            String anchor = anchors.get(key5(c));
+            assertThat(anchor).as("an anchor for the census row (regenerate with scripts/rdr229_p35c_java_reader_census.py . --write): " + l).isNotNull();
+            rows.add(c);
+            committed.computeIfAbsent(c[0] + "\t" + anchor, k -> new TreeSet<>()).add(Integer.parseInt(c[1]));
+        }
         Map<String, List<String>> sources = new HashMap<>();
+        Map<String, Map<Integer, Integer>> paired = new HashMap<>();
+        Set<String> retiredSeen = new java.util.HashSet<>();
         List<String> unswitched = new ArrayList<>();
         List<String> unlocated = new ArrayList<>();
         int visited = 0;
-        for (String l : Files.readAllLines(RES.resolve("p35c-java-reader-census.tsv"))) {
-            if (!l.startsWith("service/")) continue;
-            String[] c = l.split("\t");
+        for (String[] c : rows) {
             String file = c[0].substring(c[0].lastIndexOf('/') + 1, c[0].length() - 5);
-            if (!FILES.contains(file)) continue;
             visited++;
             String[] d = disposition.get("db/" + file + ".java " + c[2] + " " + c[4] + "\t" + c[3]);
-            assertThat(d).as("a disposition for " + l).isNotNull();
+            assertThat(d).as("a disposition for " + String.join("\t", c)).isNotNull();
             if (!d[3].equals("id") || !named.contains("db/" + file + ".java " + c[2] + " " + c[4] + "\t" + c[3])) continue;
             List<String> lines = sources.computeIfAbsent(file, f -> {
                 try {
-                    return Files.readAllLines(SRC.resolve("db").resolve(f + ".java"));
+                    return Files.readAllLines(src.resolve("db").resolve(f + ".java"));
                 } catch (IOException e) {
                     throw new IllegalStateException(e);
                 }
             });
-            String anchor = anchors.get(String.join("\t", c[0], c[1], c[2], c[3], c[4]));
-            assertThat(anchor).as("an anchor for the census row (regenerate with scripts/rdr229_p35c_java_reader_census.py . --write): " + l).isNotNull();
-            int at = locate(lines, Integer.parseInt(c[1]), anchor);
+            String anchor = anchors.get(key5(c));
+            String group = c[0] + "\t" + anchor;
+            Map<Integer, Integer> byCommitted = paired.computeIfAbsent(group, g -> {
+                List<Integer> fresh = occurrences(lines, anchor);
+                Map<Integer, Integer> out = new HashMap<>();
+                if (fresh.size() != committed.get(g).size()) return out;   // a twin added, removed or edited: nothing in this group can be paired
+                int i = 0;
+                for (int line : committed.get(g)) out.put(line, fresh.get(i++));
+                return out;
+            });
+            Integer at = byCommitted.get(Integer.parseInt(c[1]));
             String site = file + ":" + anchor + " " + c[2] + " " + c[3] + " " + c[4];
-            if (at < 0) {
+            if (at == null) {
                 unlocated.add(site);
                 continue;
             }
@@ -128,12 +161,18 @@ class Rdr229P35cDispositionSitesTest {
             }
             if (!readsThroughTheGate(lines, at)) unswitched.add(file + ":" + at + " " + c[2] + " " + c[3] + " " + c[4]);
         }
-        assertThat(retiredSeen).as("every retired site names an id-group census line of these files").isEqualTo(retiredSites);
+        return new Sweep(visited, unswitched, unlocated, retiredSeen, retiredSites);
+    }
+
+    @Test
+    void everyCensusLineOfAnIdGroupWithNoReasonReadsThroughTheGate() throws IOException {
+        Sweep sweep = sweep(RES, SRC, FILES);
+        assertThat(sweep.retiredSeen()).as("every retired site names an id-group census line of these files").isEqualTo(sweep.retiredSites());
         // Non-vacuity of the whole sweep (review 0d32958a77 S1, critic S4): the census lines of these files, each asserted above to have a disposition. 75 measured at the
         // combined tree, 80 on the integrated Phase F tree (nexus-p2m1x.35, develop c5c7eeeede plus Phase F and the label reuse guard: floor 79, just under it), 71 on the Phase F tree after the shared-label writers read by id (nexus-p2m1x.35: CollectionTombstones' deleteRegistryRows, the sweep's UPDATEs and
         // retiredPredecessorsOf left the name-keyed census), the floor just under it (Sam's ruling stageb-shrink-floors, applied by the same rule); a changed path or prefix that skips every line fails here instead of passing over nothing.
         // This is the number of lines visited, not the id-group clause the ruling removed (no id-group line is left).
-        assertThat(visited).as("census lines of these files visited (each must have a disposition)").isGreaterThanOrEqualTo(79);
+        assertThat(sweep.visited()).as("census lines of these files visited (each must have a disposition)").isGreaterThanOrEqualTo(79);
         // the retired sites: 29 (11 and 18) of the id-group lines at the base, 3 on 0dc6a1ea4e (DepartedWriterSpans' string aliases of its derived tables), none on the
         // stage B merge tree, where the A3b chunk branch renamed those aliases; the file keeps its mechanism and its header, and the equality above holds it to its rows
         // (ruling stageb-shrink-floors, Sam 2026-12-06)
@@ -141,13 +180,41 @@ class Rdr229P35cDispositionSitesTest {
         // a required clause with no occurrence left goes). Before 1, measured 0, after: no clause. The one line it counted was TaxonomyRepository's
         // topic_assignments.source_collection count, which now reads through TaxonomyIdKey and is no census row. What the test still examines: a disposition for
         // each of the 75 census lines of these files (asserted in the loop above), the retired-site set equal to its rows, and no unswitched id-group line.
-        assertThat(unlocated).as("id-group census sites whose source text is no longer in the file (the census is stale: regenerate it with"
-            + " scripts/rdr229_p35c_java_reader_census.py . --write and read the diff)").isEmpty();
-        assertThat(unswitched).as("census lines of an id group that do not read through the gate").isEmpty();
+        // On today's tree 0 of the 80 visited rows reach the locating step: no id-group row is left (the sweep's loop skips every row whose group is not
+        // named in p35c-id-groups-gate-checked.tsv and still disposed id), so the unlocated and unswitched assertions below pass over nothing here. The
+        // locating, the retired-site match and the failures are driven by planted files in the tests that follow.
+        assertThat(sweep.unlocated()).as("id-group census sites whose source text is no longer in the file, or whose twins' count changed (the census is stale:"
+            + " regenerate it with scripts/rdr229_p35c_java_reader_census.py . --write and read the diff)").isEmpty();
+        assertThat(sweep.unswitched()).as("census lines of an id group that do not read through the gate").isEmpty();
     }
 
-    private static final String GATED = "        return ctx.select(CHUNKS.COLLECTION).from(CHUNKS).where(gate3.byId(id)).fetch();";
+    // ---- the sweep on planted files (nexus-zzbtl.2) ---------------------------------------------------------------------------------
+
     private static final String BARE = "        return ctx.select(CHUNKS.COLLECTION).from(CHUNKS).where(CHUNKS.COLLECTION.eq(name)).fetch();";
+    private static final String GATED = "        return ctx.select(CHUNKS.COLLECTION).from(CHUNKS).where(gate3.byId(id)).fetch();";
+    private static final String ROW = "service/src/main/java/dev/nexus/service/db/Planted.java";
+
+    /** A planted res and src tree: Planted.java with the given lines, one census row per committed line of {@code anchor}, all in an id group. */
+    private static Sweep plantedSweep(Path dir, List<String> source, String anchor, int[] committedLines, List<String> retired) throws IOException {
+        Path res = Files.createDirectories(dir.resolve("res"));
+        Path db = Files.createDirectories(dir.resolve("src").resolve("db"));
+        Files.write(db.resolve("Planted.java"), source);
+        List<String> census = new ArrayList<>(List.of("file	line	table	name_column	op	via	note"));
+        List<String> anchors = new ArrayList<>(List.of("file	line	table	name_column	op	anchor"));
+        for (int line : committedLines) {
+            census.add(ROW + "	" + line + "	chunks	collection	where	jooq constant	-");
+            anchors.add(ROW + "	" + line + "	chunks	collection	where	" + anchor);
+        }
+        Files.write(res.resolve("p35c-java-reader-census.tsv"), census);
+        Files.write(res.resolve("p35c-java-reader-census-anchors.tsv"), anchors);
+        Files.write(res.resolve("p35c-java-reader-dispositions.tsv"), List.of("kind	object	name_column	disposition	reason",
+            "java	db/Planted.java chunks where	collection	id	"));
+        Files.write(res.resolve("p35c-id-groups-gate-checked.tsv"), List.of("object	name_column", "db/Planted.java chunks where	collection"));
+        List<String> retiredFile = new ArrayList<>(List.of("file	anchor	table	name_column	op	reason"));
+        retiredFile.addAll(retired);
+        Files.write(res.resolve("p40-stageB-gate-retired-sites.tsv"), retiredFile);
+        return sweep(res, dir.resolve("src"), Set.of("Planted"));
+    }
 
     private static List<String> padded(int blanks, String... body) {
         List<String> out = new ArrayList<>(java.util.Collections.nCopies(blanks, ""));
@@ -156,36 +223,74 @@ class Rdr229P35cDispositionSitesTest {
     }
 
     @Test
-    void aSiteIsFoundAgainByItsTextAfterItsLineMovesAndItsGateTokenIsRead() {
-        // the census says line 3; an edit above moved the site to line 8 and its gate token with it
+    void aSiteIsFoundAgainByItsTextAfterItsLineMovesAndItsGateTokenIsRead(@TempDir Path dir) throws IOException {
+        // the census says line 3; an edit above moved the site to line 9 and its gate token with it
         List<String> source = padded(5, "class A {", "    void m() {", "        // x", GATED, "    }");
-        String anchor = normalise(GATED);
-        int at = locate(source, 3, anchor);
-        assertThat(at).isEqualTo(5 + 4);
-        assertThat(readsThroughTheGate(source, at)).isTrue();
+        Sweep s = plantedSweep(dir, source, normalise(GATED), new int[] {3}, List.of());
+        assertThat(s.visited()).isEqualTo(1);
+        assertThat(s.unlocated()).isEmpty();
+        assertThat(s.unswitched()).isEmpty();
     }
 
     @Test
-    void aMovedSiteWithNoGateTokenIsNotPassedBecauseOfWhatNowSitsAtItsOldLine() {
-        // the old line 3 now sits beside a gated read of another statement; the unswitched site moved to line 12. Judged at its old line it would pass.
+    void aMovedSiteWithNoGateTokenIsNotPassedBecauseOfWhatNowSitsAtItsOldLine(@TempDir Path dir) throws IOException {
+        // the old line 3 now sits beside a gated read of another statement; the unswitched site moved to line 11. Judged at its old line it would pass.
         List<String> source = padded(0, "class A {", "    void m() {", "        // x", GATED, "    }", "", "    void n() {", "        int x = 1;", "        int y = 2;",
             "        int z = 3;", BARE, "    }");
-        int at = locate(source, 3, normalise(BARE));
-        assertThat(at).isEqualTo(11);
-        assertThat(readsThroughTheGate(source, 3)).as("the old line is beside a gate token").isTrue();
-        assertThat(readsThroughTheGate(source, at)).as("the site itself is not").isFalse();
+        Sweep s = plantedSweep(dir, source, normalise(BARE), new int[] {3}, List.of());
+        assertThat(s.unlocated()).isEmpty();
+        assertThat(s.unswitched()).containsExactly("Planted:11 chunks collection where");
     }
 
     @Test
-    void aSiteWhoseTextIsGoneIsNotFoundAndTheNearestOfTwinsIsChosen() {
-        assertThat(locate(padded(0, "class A {", GATED), 2, normalise(BARE))).isEqualTo(-1);
-        List<String> twins = padded(0, BARE, "", "", "", "", BARE, "", "", "", "", BARE);
-        assertThat(locate(twins, 7, normalise(BARE))).isEqualTo(6);
-        assertThat(locate(twins, 10, normalise(BARE))).isEqualTo(11);
+    void twinsSpacedFarApartAreTakenInOrderEvenWhenTheShiftIsMoreThanHalfTheGap(@TempDir Path dir) throws IOException {
+        // two identical statements committed at lines 10 and 33 (23 apart); an edit above moved them to 22 and 45 (12 down). The first has a gate token
+        // beside it, the second has none. Nearest-line matching sends the committed 33 to line 22 (11 away, against 12 to line 45): the unswitched
+        // site is blessed by its twin's gate token. Ordinal matching pairs 10 to 22 and 33 to 45 and names line 45.
+        List<String> source = new ArrayList<>(java.util.Collections.nCopies(50, ""));
+        source.set(20, "        // gate3.byId(id) is the gated twin");
+        source.set(21, BARE);
+        source.set(44, BARE);
+        Sweep s = plantedSweep(dir, source, normalise(BARE), new int[] {10, 33}, List.of());
+        assertThat(s.unlocated()).isEmpty();
+        assertThat(s.unswitched()).containsExactly("Planted:45 chunks collection where");
+    }
+
+    @Test
+    void anEditedSiteThatLeavesFewerOccurrencesThanRowsIsUnlocatedAndFailsLoud(@TempDir Path dir) throws IOException {
+        // two rows (committed 10 and 33), one occurrence left: the group cannot be paired, so neither row is judged on a guess
+        List<String> source = new ArrayList<>(java.util.Collections.nCopies(50, ""));
+        source.set(21, BARE);
+        source.set(44, "        return ctx.select(CHUNKS.COLLECTION).from(CHUNKS).where(CHUNKS.COLLECTION.eq(other)).fetch();");
+        Sweep s = plantedSweep(dir, source, normalise(BARE), new int[] {10, 33}, List.of());
+        assertThat(s.unlocated()).hasSize(2);
+        assertThat(s.unswitched()).isEmpty();
+        // and more occurrences than rows is the same: a twin added is not guessed away
+        List<String> more = new ArrayList<>(java.util.Collections.nCopies(60, ""));
+        more.set(21, BARE);
+        more.set(44, BARE);
+        more.set(55, BARE);
+        Sweep t = plantedSweep(dir.resolve("more"), more, normalise(BARE), new int[] {10, 33}, List.of());
+        assertThat(t.unlocated()).hasSize(2);
+    }
+
+    @Test
+    void aRetiredSiteIsMatchedByItsTextAndSkippedNotJudged(@TempDir Path dir) throws IOException {
+        List<String> source = padded(7, "class A {", BARE, "}");
+        String retired = "Planted	" + normalise(BARE) + "	chunks	collection	where	id-only whatever the gate";
+        Sweep s = plantedSweep(dir, source, normalise(BARE), new int[] {2}, List.of(retired));
+        assertThat(s.unlocated()).isEmpty();
+        assertThat(s.unswitched()).isEmpty();
+        assertThat(s.retiredSeen()).isEqualTo(s.retiredSites()).hasSize(1);
+        // a retired row that matches no census site is seen as a difference, which the live assertion turns into a failure
+        Sweep none = plantedSweep(dir.resolve("none"), source, normalise(BARE), new int[] {2},
+            List.of("Planted	" + normalise(GATED) + "	chunks	collection	where	stale row"));
+        assertThat(none.retiredSeen()).isNotEqualTo(none.retiredSites());
+        assertThat(none.unswitched()).containsExactly("Planted:9 chunks collection where");
     }
 
     @Test
     void theCensusAnchorsAreNormalisedAsTheScriptDoes() {
-        assertThat(normalise("\t\t  foo(  a,\t b )  ;  ")).isEqualTo("foo( a, b ) ;");
+        assertThat(normalise("		  foo(  a,	 b )  ;  ")).isEqualTo("foo( a, b ) ;");
     }
 }
