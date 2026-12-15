@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -189,6 +191,68 @@ def test_a_server_that_exits_before_answering_is_an_error_with_its_stderr(tmp_pa
             server.list_tools()
     finally:
         server.close()
+
+
+def test_stderr_written_after_stdout_closes_still_reaches_the_error(tmp_path) -> None:
+    # The server closes stdout first and writes its reason to stderr a moment later,
+    # so request() sees end of stdout before the stderr reader has the text.
+    script = tmp_path / "late.py"
+    script.write_text(
+        "import os, sys, time\n"
+        "os.close(1)\n"
+        "time.sleep(0.3)\n"
+        "sys.stderr.write('boom: written late')\n"
+        "sys.stderr.flush()\n"
+    )
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        with pytest.raises(gate.GateAbort, match="boom: written late"):
+            server.list_tools()
+    finally:
+        server.close()
+
+
+def test_a_server_gone_before_the_first_write_is_an_error_with_its_stderr(tmp_path) -> None:
+    # The server has exited before the client writes initialize, so the write meets a
+    # closed pipe; that is the same failure as an exit before the answer.
+    script = tmp_path / "gone.py"
+    script.write_text("import sys\nsys.stderr.write('boom: gone first')\n")
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    try:
+        server.proc.wait(timeout=30)
+        with pytest.raises(gate.GateAbort, match="exited before it answered initialize; stderr: boom: gone first"):
+            server.list_tools()
+    finally:
+        server.close()
+
+
+def test_a_grandchild_holding_stderr_open_does_not_hang_the_error(tmp_path) -> None:
+    # The server starts a child that inherits its stderr, writes its reason and exits.
+    # The pipe stays open while the grandchild lives, so the drain wait must be bounded.
+    pid_file = tmp_path / "grandchild.pid"
+    script = tmp_path / "orphan.py"
+    script.write_text(
+        "import subprocess, sys\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "sys.stderr.write('boom: parent gone\\n')\n"
+        "sys.stderr.flush()\n"
+    )
+    server = gate.StdioServer([sys.executable, str(script)], {"PATH": os.environ["PATH"]}, str(tmp_path), timeout=30)
+    started = time.monotonic()
+    try:
+        with pytest.raises(gate.GateAbort, match="exited before it answered initialize; stderr: boom: parent gone"):
+            server.list_tools()
+        server.close()
+        assert time.monotonic() - started < 2 * gate.STDERR_DRAIN_S + 10
+    finally:
+        server.close()
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 _ERROR_SERVER = textwrap.dedent("""
