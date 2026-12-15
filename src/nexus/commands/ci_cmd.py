@@ -488,12 +488,30 @@ def _base_options(fn: Any) -> Any:
     return fn
 
 
+def _report_release_pr_ci() -> None:
+    """Print the release-PR CI report lines of ``nx ci check-hold --release-pr-ci``; a read that fails warns and goes on."""
+    from nexus import ci_release_pr  # noqa: PLC0415 -- deferred: CLI startup cost
+
+    try:
+        running = ci_release_pr.probe()
+    except Exception as exc:  # noqa: BLE001 -- report mode: a probe that fails never holds or breaks a push
+        seen = (f"{type(exc).__name__}: {exc}".splitlines() or [""])[0][:300]
+        click.echo(f"PUSH_GATE_UNCHECKED release-pr-ci could not be read ({seen}); the release-PR CI report was not made", err=True)
+        return
+    for line in ci_release_pr.report_lines(running):
+        click.echo(line)
+
+
 @ci_group.command(name="check-hold")
 @_base_options
 @click.option("--tip", "tips", multiple=True, help="A commit of the push, or the sha the push ends at (repeatable); named in the refusal.")
 @click.option("--red-fix", default=None, help="Push past the hold, on the record: the reason. An override is printed as one "
               "PUSH_RED_FIX_APPLIED line, a flag nothing needed as PUSH_RED_FIX_UNNEEDED.")
-def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: tuple[str, ...], red_fix: str | None) -> None:
+@click.option("--release-pr-ci", is_flag=True, default=False, help="Also report an open PR into main from a release/* branch whose "
+              "CI is queued or running: one PUSH_HOLD_REPORT release-pr-ci line per run (report mode, the push goes on). Read "
+              "through gh in the current repository; a read that fails is one PUSH_GATE_UNCHECKED line on standard error.")
+def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: tuple[str, ...], red_fix: str | None,
+                      release_pr_ci: bool) -> None:
     """Whether this session may push now (the push script's hold-your-pushes check).
 
     While a red is open on board/ci/<BASE>--owner, only its owner and the pusher of one of its suspects may push (a suspect's
@@ -503,10 +521,15 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
     <reason>` pushes past it: one PUSH_RED_FIX_APPLIED line carries the reason, which the push script then writes into the push
     record; a flag nothing needed prints PUSH_RED_FIX_UNNEEDED. A failed read of the red or of the records, or an identity that
     could not be read, warns (PUSH_GATE_UNCHECKED on standard error) and exits 0.
+
+    `--release-pr-ci` also prints a PUSH_HOLD_REPORT release-pr-ci line for each queued or running CI run of an open release/*
+    PR into main, whose runners this push would take (nexus-zzbtl.10). Report mode, owner release: it never refuses.
     """
     from nexus import ci_push_gate, ci_push_record  # noqa: PLC0415 -- deferred: CLI startup cost
 
     base = _push_base(base, remote, branch)
+    if release_pr_ci:
+        _report_release_pr_ci()
     # A reason that is blank once cleaned (empty, whitespace, control characters) is no reason: the flag then counts as not
     # given, so the push is held and told to give one, never overridden with nothing on the record.
     reason = ci_push_record.clean_reason(red_fix)

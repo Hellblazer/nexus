@@ -916,7 +916,15 @@ if [[ "$branch" == "develop" ]]; then
       _record_tmp="$_gate_file"
       _gate_args=(ci check-hold --base "nexus-$branch" --tip "$tip")
       [[ -z "${NX_PUSH_RED_FIX:-}" ]] || _gate_args+=(--red-fix "$NX_PUSH_RED_FIX")
-      _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
+      # --release-pr-ci (nexus-zzbtl.10): also report a release PR's CI that is queued or running, whose runners this push
+      # takes, as PUSH_HOLD_REPORT release-pr-ci lines in the summary. Report mode, owner release: the push goes on. An
+      # installed nx older than the flag exits 2 "No such option"; the check is then run again without it, so the red hold
+      # is still checked.
+      _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" --release-pr-ci || _gate_code=$?
+      if (( _gate_code == 2 )) && grep -q -- "No such option: --release-pr-ci" "$_gate_file"; then
+        _gate_code=0
+        _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
+      fi
       if (( _gate_code == 0 || _gate_code == 13 )); then
         # The command's own lines: PUSH_GATE_UNCHECKED is a warning (stderr), everything else is the push summary.
         while IFS= read -r _gate_line; do
