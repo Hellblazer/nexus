@@ -174,8 +174,8 @@ def test_no_unused_carry_rerun_output():
 
 def test_the_carry_step_reads_before_and_head_and_the_event_shape():
     run = _carry_step()["run"]
-    for needle in ("github.event.before", "github.event.pull_request.head.sha", "github.event.pull_request.base.sha",
-                   "github.event.action", "github.base_ref", "--event", "--action", "--base-ref", "--base-sha", "--head",
+    for needle in ("github.event.before", "github.event.pull_request.head.sha", "steps.tested.outputs.base",
+                   "github.event.action", "github.base_ref", "--event", "--action", "--base-ref", "--tested-base", "--head",
                    "--before", "--output"):
         assert needle in run, needle
     assert _carry_step()["env"]["GH_TOKEN"] == "${{ github.token }}"
@@ -293,6 +293,72 @@ def test_the_lint_family_is_not_carried_so_its_job_has_no_lookup_and_no_guard():
     assert all(s.get("id") != "carry" and "steps.carry" not in str(s.get("if", "")) for s in JOBS["test-lint"]["steps"])
 
 
+# --- the base each pull-request run tested ------------------------------------------------------------------
+
+def _step(job: str, name_prefix: str) -> dict:
+    return next(s for s in JOBS[job]["steps"] if str(s.get("name", "")).startswith(name_prefix))
+
+
+def test_every_pull_request_run_into_main_records_its_tested_base_before_the_carry_decision():
+    steps = JOBS["changes"]["steps"]
+    tested, upload = _step("changes", "Record the base this run tests"), _step("changes", "Upload the tested base")
+    assert tested["id"] == "tested" and tested["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
+    assert steps.index(tested) < steps.index(upload) < steps.index(_carry_step())
+    assert upload["if"] == "steps.tested.outputs.base != ''"
+    assert upload["with"]["name"] == "carry-base-${{ steps.tested.outputs.base }}" and upload["with"]["overwrite"] is True
+    assert "actions/upload-artifact@" in upload["uses"]
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _run_tested_step(repo: Path) -> tuple[int, str, str]:
+    out = repo / "gh_out"
+    out.write_text("")
+    r = subprocess.run(["bash", "-c", _step("changes", "Record the base this run tests")["run"]], cwd=repo,
+                       env=dict(os.environ, GITHUB_OUTPUT=str(out)), capture_output=True, text=True)
+    return r.returncode, out.read_text(), r.stdout + r.stderr
+
+
+def test_the_tested_base_is_the_first_parent_of_the_checked_out_merge_commit(tmp_path: Path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a").write_text("a")
+    _git(repo, "add", "a")
+    _git(repo, "commit", "-q", "-m", "base")
+    old_base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "pr")
+    (repo / "b").write_text("b")
+    _git(repo, "add", "b")
+    _git(repo, "commit", "-q", "-m", "pr")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "c").write_text("c")
+    _git(repo, "add", "c")
+    _git(repo, "commit", "-q", "-m", "main moved")
+    moved_base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge ref", "pr")  # what refs/pull/N/merge is: parent 1 = the base tip merged onto
+    assert _git(repo, "rev-parse", "HEAD^1") == moved_base != old_base
+    rc, out, log = _run_tested_step(repo)
+    assert rc == 0, log
+    assert out.strip() == f"base={moved_base}"
+    assert (repo / "carry-base.txt").read_text().strip() == moved_base
+
+
+def test_a_checkout_that_is_not_a_merge_commit_records_no_base(tmp_path: Path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a").write_text("a")
+    _git(repo, "add", "a")
+    _git(repo, "commit", "-q", "-m", "one")
+    rc, out, log = _run_tested_step(repo)
+    assert rc == 0, log
+    assert out.strip() == "" and not (repo / "carry-base.txt").exists()
+
+
 # --- the changelog-readers job ------------------------------------------------------------------------------
 
 SETUP_FIRST, SETUP_LAST, SETUP_SKIPPED = "Host binaries present (labrun-owz)", "Install project + dev deps", "Bytecode to /dev/shm"
@@ -361,6 +427,8 @@ def test_the_readers_run_step_passes_the_files_as_an_array_and_never_as_an_unquo
     stray = [m for m in re.finditer(r"\$NX_CARRY_FILES|\$\{NX_CARRY_FILES", run) if run[max(0, m.start() - 1):m.start()] != '"']
     assert not stray, "$NX_CARRY_FILES unquoted"
     assert run_step["env"]["NX_CARRY_FILES"] == "${{ needs.changes.outputs.test_changed_files }}"
+    assert re.search(r"^\s*workers=4$", run, re.M), "-n 4 on every runner: the ~1563 s census does not fit 35 minutes serially on hosted"
+    assert JOBS["test-carry-changed"]["timeout-minutes"] == 35
 
 
 # --- pytest-gate's non-vacuity on a carry -------------------------------------------------------------------
@@ -479,11 +547,25 @@ def test_the_gate_fails_a_carry_whose_readers_job_was_not_a_success(tmp_path: Pa
 
 @pytest.mark.parametrize("result,rc_expected", [("success", 0), ("skipped", 0), ("failure", 1), ("cancelled", 1)])
 def test_the_gate_with_no_carry_takes_a_readers_job_that_succeeded_or_skipped_only(tmp_path: Path, result: str, rc_expected: int):
-    rc, out = _run_gate(tmp_path, **{"needs__changes__outputs__carry": "false", "needs__test-carry-changed__result": result})
+    rc, out = _run_gate(tmp_path, NX_CARRY_UNITS="[]", **{"needs__changes__outputs__carry": "false", "needs__test-carry-changed__result": result})
     assert rc == rc_expected, out
 
 
 def test_the_gate_still_demands_success_when_nothing_is_carried(tmp_path: Path):
-    rc, out = _run_gate(tmp_path, **{"needs__changes__outputs__carry": "false", "needs__test-carry-changed__result": "skipped",
-                                     "needs__test__result": "skipped"})
+    rc, out = _run_gate(tmp_path, NX_CARRY_UNITS="[]", **{"needs__changes__outputs__carry": "false",
+                                                           "needs__test-carry-changed__result": "skipped", "needs__test__result": "skipped"})
     assert rc == 1
+
+
+@pytest.mark.parametrize("carry_out", ["false", ""])
+def test_the_gate_fails_named_carry_units_without_a_carry(tmp_path: Path, carry_out: str):
+    """A half-written carry decision (units named, carry not true) is an error, not a non-carry run."""
+    rc, out = _run_gate(tmp_path, **{"needs__changes__outputs__carry": carry_out, "needs__test-carry-changed__result": "skipped"})
+    assert rc == 1 and "carry units are named" in out
+
+
+def test_the_gate_takes_empty_or_missing_carry_units_as_no_carry(tmp_path: Path):
+    for units in ("[]", ""):
+        rc, out = _run_gate(tmp_path, NX_CARRY_UNITS=units, **{"needs__changes__outputs__carry": "false",
+                                                                "needs__test-carry-changed__result": "skipped"})
+        assert rc == 0, out

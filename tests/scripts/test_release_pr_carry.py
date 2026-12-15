@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -36,11 +37,21 @@ CL = ["changelog/unreleased/nexus-1.md", "CHANGELOG.md"]
 _ids = iter(range(1, 10**6))
 
 
-def row(name: str, conclusion: str | None = "success", status: str = "completed", base: str | None = BASE, ref: str = "main",
-        rid: int | None = None) -> dict:
-    prs = [] if base is None else [{"number": 7, "base": {"ref": ref, "sha": base}, "head": {"ref": "release", "sha": B0}}]
+def row(name: str, conclusion: str | None = "success", status: str = "completed", rid: int | None = None) -> dict:
+    """A check run as the API returns it: ``pull_requests[].base`` is the PR's CURRENT base (the event's), whatever was tested."""
+    prs = [{"number": 7, "base": {"ref": "main", "sha": BASE}, "head": {"ref": "release", "sha": B0}}]
     return {"id": rid if rid is not None else next(_ids), "name": name, "status": status, "conclusion": conclusion,
             "pull_requests": prs}
+
+
+def artifacts_listing(*names: str, expired: bool = False) -> list[dict]:
+    """``GET /actions/runs/{id}/artifacts`` ``artifacts`` as the API returns them."""
+    return [{"id": 9000 + i, "node_id": f"MDg6QXJ0aWZhY3Q{i}", "name": n, "size_in_bytes": 41, "url": f"https://api.github.com/x/{i}",
+             "archive_download_url": f"https://api.github.com/x/{i}/zip", "expired": expired, "created_at": "2026-12-15T10:00:00Z",
+             "expires_at": "2027-01-14T10:00:00Z", "workflow_run": {"id": 55, "head_sha": B0}} for i, n in enumerate(names)]
+
+
+TESTED = [*artifacts_listing("ddl-report-shard-1", f"carry-base-{BASE}", "ddl-report-shard-2")]
 
 
 def full_run(changed: str | None = "success", **overrides: str | None) -> list[dict]:
@@ -55,9 +66,15 @@ def full_run(changed: str | None = "success", **overrides: str | None) -> list[d
 class World:
     """Check-runs per sha and the paths each range changed."""
 
-    def __init__(self, runs: dict[str, list[dict]], changed: dict[tuple[str, str], list[str] | None], integration: bool = False):
+    def __init__(self, runs: dict[str, list[dict]], changed: dict[tuple[str, str], list[str] | None], integration: bool = False,
+                 artifacts: list[dict] | None = None):
         self.runs, self.changed, self.integration = runs, changed, integration
+        self.artifacts = TESTED if artifacts is None else artifacts
         self.api_calls = 0
+
+    def bases_for(self, sha: str) -> list[str]:
+        self.api_calls += 1
+        return carry.bases_from_artifacts(self.artifacts)
 
     def rows_for(self, sha: str) -> list[dict]:
         self.api_calls += 1
@@ -71,9 +88,9 @@ class World:
 
 
 def decide(world: World, readers=lambda: list(READERS), **kw):
-    args = dict(event="pull_request", action="synchronize", base_ref="main", base_sha=BASE, enabled=True, head=HEAD, before=B0)
+    args = dict(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD, before=B0)
     args.update(kw)
-    return carry.decide(rows_for=world.rows_for, changed_between=world.changed_between,
+    return carry.decide(rows_for=world.rows_for, bases_for=world.bases_for, changed_between=world.changed_between,
                         integration_affected=world.integration_affected, readers_for=readers, **args)
 
 
@@ -134,23 +151,43 @@ def test_a_same_named_green_run_from_another_workflow_does_not_prove_a_unit():
     assert [r["conclusion"] for r in kept if r["name"] == leg] == ["failure"]
 
 
-def test_the_api_side_asks_for_this_workflow_run_suites_only():
+def test_the_api_side_asks_for_this_workflows_pull_request_runs_and_their_artifacts():
     calls: list[str] = []
 
     def fake_get(api: str, token: str, path: str) -> dict:
         calls.append(path)
         if "/actions/workflows/" in path:
-            return {"workflow_runs": [{"head_sha": B0, "check_suite_id": 100}, {"head_sha": B0, "check_suite_id": 101}]}
+            return {"workflow_runs": [{"id": 55, "head_sha": B0, "check_suite_id": 100}, {"id": 56, "head_sha": "x" * 40, "check_suite_id": 101}]}
+        if "/artifacts" in path:
+            return {"total_count": 2, "artifacts": artifacts_listing(f"carry-base-{BASE}", "ddl-report-shard-1")}
         return {"total_count": 2, "check_runs": [_suite_row("a", 100), _suite_row("b", 999)]}
 
     orig = carry._get
     carry._get = fake_get
     try:
-        rows = carry.api_rows_for("o/r", "tok")(B0)
+        rows_for, bases_for = carry.api_evidence("o/r", "tok")
+        rows, bases = rows_for(B0), bases_for(B0)
     finally:
         carry._get = orig
     assert [r["name"] for r in rows] == ["a"]
+    assert bases == [BASE]
     assert "event=pull_request" in calls[0] and f"head_sha={B0}" in calls[0] and "ci.yml" in calls[0]
+    assert any(c.startswith("/repos/o/r/actions/runs/55/artifacts") for c in calls) and not any("/runs/56/" in c for c in calls)
+
+
+def test_an_artifact_listing_that_stops_short_of_total_count_is_an_error():
+    def fake_get(api: str, token: str, path: str) -> dict:
+        if "/actions/workflows/" in path:
+            return {"workflow_runs": [{"id": 55, "head_sha": B0, "check_suite_id": 100}]}
+        return {"total_count": 120, "artifacts": artifacts_listing(f"carry-base-{BASE}")}
+
+    orig = carry._get
+    carry._get = fake_get
+    try:
+        with pytest.raises(carry.IncompleteCheckRuns):
+            carry.api_evidence("o/r", "tok")[1](B0)
+    finally:
+        carry._get = orig
 
 
 # --- the path allowlist -------------------------------------------------------------------------------------
@@ -332,6 +369,24 @@ def test_the_reader_census_catches_a_path_built_indirectly(tmp_path: Path):
                    "tests/test_upper.py"]
 
 
+def test_an_unreadable_test_file_is_a_full_run_not_a_silent_skip(tmp_path: Path):
+    t = tmp_path / "tests"
+    t.mkdir()
+    (t / "test_ok.py").write_text("CHANGELOG.md\n")
+    (t / "test_bad.py").write_bytes(b"x")
+    (t / "test_bad.py").chmod(0)
+    try:
+        if (t / "test_bad.py").is_file() and not os.access(t / "test_bad.py", os.R_OK):
+            with pytest.raises(OSError):
+                carry.readers(tmp_path)
+            d = decide(World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}), readers=lambda: carry.readers(tmp_path))
+            assert d.carry is False and "could not read the evidence" in d.reason
+        else:
+            pytest.skip("running as a user that can read a mode-0 file")
+    finally:
+        (t / "test_bad.py").chmod(0o644)
+
+
 # --- the previous push's changelog-readers run -------------------------------------------------------------
 
 def test_a_green_changed_job_on_the_previous_head_allows_a_carry():
@@ -358,42 +413,58 @@ def test_a_previous_head_without_a_changed_job_forces_a_full_run():
     assert d.carry is False and "absent" in d.reason
 
 
-# --- the base --------------------------------------------------------------------------------------------
+# --- the base: what the previous head's run tested, from its carry-base artifact --------------------------
 
-def test_a_moved_base_is_a_full_run():
+def test_bases_come_from_non_expired_carry_base_artifacts_only():
+    other = "9" * 40
+    arts = artifacts_listing(f"carry-base-{BASE}", "ddl-report-shard-1", "carry-base-notasha", f"carry-base-{other}-x")
+    assert carry.bases_from_artifacts(arts) == [BASE]
+    assert carry.bases_from_artifacts(artifacts_listing(f"carry-base-{BASE}", expired=True)) == []
+
+
+def test_a_previous_head_that_tested_the_same_base_carries():
+    d, _ = simple(["CHANGELOG.md"])
+    assert d.carry is True
+
+
+@pytest.mark.parametrize("artifacts", [
+    artifacts_listing(f"carry-base-{'9' * 40}"),
+    artifacts_listing(f"carry-base-{BASE}", f"carry-base-{'9' * 40}"),
+    artifacts_listing("ddl-report-shard-1"),
+    artifacts_listing(f"carry-base-{BASE}", expired=True),
+    [],
+], ids=["moved base", "two bases", "no base artifact", "expired", "no artifacts"])
+def test_a_previous_head_whose_tested_base_is_missing_or_different_is_a_full_run(artifacts: list[dict]):
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}, artifacts=artifacts)
+    d = decide(w)
+    assert d.carry is False and d.proof == {} and "base" in d.reason
+
+
+def test_the_check_run_pull_request_base_is_not_evidence():
+    """The API reports the PR's CURRENT base on an old run (a 2026-12-08 run names a 2026-12-15 base): a row that names the
+    event's base proves nothing about what that run tested, so the artifact alone decides."""
+    runs = full_run()
+    assert all(r["pull_requests"][0]["base"]["sha"] == BASE for r in runs)
+    d, _ = simple(["CHANGELOG.md"], runs, artifacts=artifacts_listing(f"carry-base-{'8' * 40}"))
+    assert d.carry is False
+
+
+@pytest.mark.parametrize("tested", ["", carry.ZERO_SHA, "abc", "Z" * 40])
+def test_a_run_that_recorded_no_tested_base_is_a_full_run_and_reads_nothing(tested: str):
     w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
-    d = decide(w, base_sha="9" * 40)
-    assert d.carry is False and "base" in d.reason
+    d = decide(w, tested_base=tested)
+    assert d.carry is False and w.api_calls == 0
 
 
-@pytest.mark.parametrize("base_kw", [{"base": "9" * 40}, {"ref": "develop"}, {"base": None}], ids=["other sha", "other ref", "no pull request"])
-def test_a_unit_whose_check_run_names_another_base_is_a_full_run(base_kw: dict):
-    leg = LEGS[0]
-    runs = [r for r in full_run() if r["name"] != leg] + [row(leg, **base_kw)]
-    d, _ = simple(["CHANGELOG.md"], runs)
-    assert d.carry is False and "base" in d.reason
+def test_an_unreadable_artifact_listing_is_a_full_run():
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
 
-
-@pytest.mark.parametrize("base_kw", [{"base": "9" * 40}, {"ref": "develop"}, {"base": None}], ids=["other sha", "other ref", "no pull request"])
-def test_a_changed_job_run_on_another_base_is_a_full_run(base_kw: dict):
-    runs = [r for r in full_run() if r["name"] != CHANGED[0]] + [row(CHANGED[0], **base_kw)]
-    d, _ = simple(["CHANGELOG.md"], runs)
-    assert d.carry is False and "base" in d.reason
-
-
-def test_a_missing_base_sha_on_the_event_is_a_full_run():
-    for sha in ("", carry.ZERO_SHA):
-        w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
-        d = decide(w, base_sha=sha)
-        assert d.carry is False and w.api_calls == 0
-
-
-def test_a_failed_unit_with_another_base_just_reruns():
-    """It reruns anyway: the base only matters for a unit that is carried."""
-    bad = LEGS[0]
-    runs = [r for r in full_run() if r["name"] != bad] + [row(bad, "failure", base="9" * 40)]
-    d, _ = simple(["CHANGELOG.md"], runs)
-    assert d.carry is True and d.rerun == (bad,)
+    def boom(sha: str):
+        raise OSError("HTTP 500")
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD,
+                     before=B0, rows_for=w.rows_for, bases_for=boom, changed_between=w.changed_between,
+                     integration_affected=w.integration_affected, readers_for=lambda: list(READERS))
+    assert d.carry is False and "OSError" in d.reason
 
 
 # --- a chain of carries: induction, no walk back -----------------------------------------------------------
@@ -402,13 +473,13 @@ def test_two_changelog_pushes_in_a_row_stand_on_the_previous_carried_success():
     """H0 ran everything. H1 carried it (changelog) and ran the readers. H2 (changelog) stands on H1's carried successes."""
     h0, h1, h2 = "0" * 40, "1" * 40, "2" * 40
     w = World({h1: full_run(changed="success")}, {(h1, h2): ["CHANGELOG.md", "changelog/unreleased/x.md"]})
-    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", base_sha=BASE, enabled=True, head=h2, before=h1,
-                     rows_for=w.rows_for, changed_between=w.changed_between, integration_affected=w.integration_affected,
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=h2, before=h1,
+                     rows_for=w.rows_for, bases_for=w.bases_for, changed_between=w.changed_between, integration_affected=w.integration_affected,
                      readers_for=lambda: list(READERS))
     assert d.carry is True and set(d.carried) == set(CARRIED_ALL)
     assert {v["sha"] for v in d.proof.values()} == {h1}
     assert d.changed_files == READERS
-    assert w.api_calls == 1, "one read: the previous head, never an ancestor"
+    assert w.api_calls == 2, "its check runs and its tested base, both of the previous head, never an ancestor"
     assert h0 not in w.runs
 
 
@@ -461,8 +532,8 @@ def test_an_api_failure_is_a_full_run():
     def boom(sha: str):
         raise OSError("HTTP 502")
     w = World({}, {(B0, HEAD): ["CHANGELOG.md"]})
-    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", base_sha=BASE, enabled=True, head=HEAD, before=B0,
-                     rows_for=boom, changed_between=w.changed_between, integration_affected=w.integration_affected)
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD, before=B0,
+                     rows_for=boom, bases_for=w.bases_for, changed_between=w.changed_between, integration_affected=w.integration_affected)
     _full(d)
     assert "OSError" in d.reason
 
@@ -504,7 +575,7 @@ def test_a_carry_writes_what_each_unit_and_the_gate_read():
 def test_the_cli_is_off_by_default(tmp_path: Path):
     out = tmp_path / "out"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
-                     "--base-sha", BASE, "--head", HEAD, "--before", B0, "--output", str(out)])
+                     "--tested-base", BASE, "--head", HEAD, "--before", B0, "--output", str(out)])
     assert rc == 0
     assert "carry=false" in out.read_text().splitlines()
 
@@ -512,7 +583,7 @@ def test_the_cli_is_off_by_default(tmp_path: Path):
 def test_the_cli_writes_a_full_run_when_off_and_a_report(tmp_path: Path):
     out, summary = tmp_path / "out", tmp_path / "summary"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
-                     "--base-sha", BASE, "--head", HEAD, "--before", B0, "--enabled", "false", "--output", str(out),
+                     "--tested-base", BASE, "--head", HEAD, "--before", B0, "--enabled", "false", "--output", str(out),
                      "--summary", str(summary)])
     assert rc == 0
     lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
@@ -525,7 +596,7 @@ def test_the_cli_with_no_token_is_a_full_run_not_a_crash(tmp_path: Path, monkeyp
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
     out = tmp_path / "out"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
-                     "--base-sha", BASE, "--head", HEAD, "--before", B0, "--enabled", "true", "--output", str(out)])
+                     "--tested-base", BASE, "--head", HEAD, "--before", B0, "--enabled", "true", "--output", str(out)])
     assert rc == 0
     assert "carry=false" in out.read_text().splitlines()
 
@@ -554,11 +625,11 @@ def test_git_helper_reads_the_range_and_refuses_an_unknown_sha(tmp_path: Path):
     assert changed(carry.ZERO_SHA, shas[2]) is None
 
 
-# --- the executed floor of the changelog-readers run -------------------------------------------------------
+# --- the executed floor of the changelog-readers run: per file ---------------------------------------------
 
 def _project(tmp_path: Path, files: dict[str, str]) -> Path:
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.pytest.ini_options]\naddopts = "-m \'not integration\'"\nmarkers = ["integration: x"]\n')
+        '[tool.pytest.ini_options]\naddopts = "-m \'not integration and not lint\'"\nmarkers = ["integration: x", "lint: y", "slow: z"]\n')
     for rel, body in files.items():
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -566,41 +637,71 @@ def _project(tmp_path: Path, files: dict[str, str]) -> Path:
     return tmp_path
 
 
-def test_the_floor_passes_a_file_whose_tests_pass(tmp_path: Path):
-    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n"})
-    assert carry.run_changed(["tests/test_ok.py"], root) == 0
+OK = "def test_a():\n    assert True\n"
+SKIP = "import pytest\n\n@pytest.mark.skip(reason='x')\ndef test_a():\n    pass\n"
 
 
-def test_the_floor_fails_when_every_test_skips(tmp_path: Path):
-    body = "import pytest\n\n@pytest.mark.skip(reason='x')\ndef test_a():\n    pass\n"
-    root = _project(tmp_path, {"tests/test_skip.py": body})
-    assert carry.run_changed(["tests/test_skip.py"], root) == 1
+def _marked(mark: str) -> str:
+    return f"import pytest\n\n@pytest.mark.{mark}\ndef test_a():\n    assert True\n"
+
+
+def test_the_floor_passes_files_that_each_ran(tmp_path: Path):
+    root = _project(tmp_path, {"tests/test_ok.py": OK, "tests/test_ok2.py": OK})
+    assert carry.run_changed(["tests/test_ok.py", "tests/test_ok2.py"], root) == 0
+
+
+def test_the_floor_fails_a_file_whose_tests_all_skip_even_when_other_files_pass(tmp_path: Path):
+    """One pass across the census is not a floor: each file must have a passing test."""
+    root = _project(tmp_path, {"tests/test_ok.py": OK, "tests/test_skip.py": SKIP})
+    assert carry.run_changed(["tests/test_ok.py", "tests/test_skip.py"], root) == 1
 
 
 def test_the_floor_fails_a_file_that_collects_no_test(tmp_path: Path):
-    root = _project(tmp_path, {"tests/test_none.py": "x = 1\n"})
-    assert carry.run_changed(["tests/test_none.py"], root) == 1
+    root = _project(tmp_path, {"tests/test_ok.py": OK, "tests/test_none.py": "x = 1\n"})
+    assert carry.run_changed(["tests/test_ok.py", "tests/test_none.py"], root) == 1
 
 
 def test_a_red_test_fails_whatever_else_passes(tmp_path: Path):
-    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n",
-                               "tests/test_bad.py": "def test_b():\n    assert False\n"})
+    root = _project(tmp_path, {"tests/test_ok.py": OK, "tests/test_bad.py": "def test_b():\n    assert False\n"})
     assert carry.run_changed(["tests/test_ok.py", "tests/test_bad.py"], root) != 0
 
 
-def test_a_file_whose_tests_all_belong_to_another_marks_job_is_not_a_failure(tmp_path: Path):
-    body = "import pytest\n\n@pytest.mark.integration\ndef test_a():\n    assert True\n"
-    root = _project(tmp_path, {"tests/test_integ.py": body})
-    assert carry.run_changed(["tests/test_integ.py"], root) == 0
+@pytest.mark.parametrize("mark", ["integration", "lint"])
+def test_a_file_wholly_integration_or_lint_marked_is_exempt(tmp_path: Path, mark: str):
+    """Those tests belong to the integration family and the lint family, which have their own jobs."""
+    root = _project(tmp_path, {"tests/test_ok.py": OK, "tests/test_owned.py": _marked(mark)})
+    assert carry.run_changed(["tests/test_ok.py", "tests/test_owned.py"], root) == 0
+    assert carry.run_changed(["tests/test_owned.py"], root) == 0, "pytest exit 5 with only owned files is not a failure"
+
+
+def test_a_file_that_is_only_partly_owned_still_needs_a_pass(tmp_path: Path):
+    body = "import pytest\n\n@pytest.mark.integration\ndef test_a():\n    pass\n\n@pytest.mark.skip\ndef test_b():\n    pass\n"
+    root = _project(tmp_path, {"tests/test_mixed.py": body})
+    assert carry.run_changed(["tests/test_mixed.py"], root) == 1
+
+
+def test_a_slow_marked_file_is_not_exempt(tmp_path: Path):
+    """No PR job runs slow tests, so a file of only those proves nothing here."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\naddopts = "-m \'not slow\'"\nmarkers = ["integration: x", "lint: y", "slow: z"]\n')
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_slow.py").write_text(_marked("slow"))
+    assert carry.run_changed(["tests/test_slow.py"], tmp_path) == 1
 
 
 def test_a_deleted_file_is_not_run_and_only_deleted_files_pass(tmp_path: Path):
-    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n"})
+    root = _project(tmp_path, {"tests/test_ok.py": OK})
     assert carry.run_changed(["tests/test_gone.py"], root) == 0
     assert carry.run_changed(["tests/test_gone.py", "tests/test_ok.py"], root) == 0
 
 
+def test_workers_run_the_same_floor(tmp_path: Path):
+    root = _project(tmp_path, {"tests/test_ok.py": OK, "tests/test_skip.py": SKIP})
+    assert carry.run_changed(["tests/test_ok.py", "tests/test_skip.py"], root, workers=2) == 1
+    assert carry.run_changed(["tests/test_ok.py"], root, workers=2) == 0
+
+
 def test_the_run_changed_subcommand_is_wired(tmp_path: Path):
-    root = _project(tmp_path, {"tests/test_ok.py": "def test_a():\n    assert True\n"})
+    root = _project(tmp_path, {"tests/test_ok.py": OK})
     assert carry.main(["run-changed", "--repo", str(root), "tests/test_ok.py"]) == 0
     assert carry.main(["run-changed", "--repo", str(root), "tests/test_ok.py", "tests/test_missing.py"]) == 0

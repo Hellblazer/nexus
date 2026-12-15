@@ -14,15 +14,15 @@ Scope (Sam, via halcyon, 2026-12-15): CHANGELOG-ONLY. The allowlist is exactly `
 full run: a changed test file moves pytest-split's duration-balanced partition, so a failed leg's tests can land in a carried
 shard and never rerun. A tests-only fix gets a full run until a node-id carry is built.
 
-Only the pytest shard legs and the integration family are carried. The lint family always reruns (its changelog lints read
-the files this push changed). Everything else in ci.yml reruns as before.
+Only the pytest shard legs and the integration family are carried. The lint family and the changelog readers always
+rerun (the changelog lints and readers read the files this push changed). Everything else in ci.yml reruns as before.
 
 A unit is carried only when ALL of these hold:
 
 * the event is a ``pull_request`` ``synchronize`` into ``main`` and the switch is on;
 * every changed path between ``before`` and ``head`` is in the allowlist;
-* the previous head's check runs (this workflow's check suites only, read in full) are complete, and each proof row names
-  base ref ``main`` and the base sha of this event: a moved ``main`` or a re-targeted PR is a full run;
+* the previous head's check runs (this workflow's check suites only, read in full) are complete, and the base that run
+  tested equals the base this run tests: a moved ``main`` is a full run (see below);
 * the previous head's ``test-carry-changed`` check runs (both Pythons) are ``success``, never ``skipped``;
 * the unit's own check run on the previous head concluded ``success``.
 
@@ -34,10 +34,21 @@ changelog, and the changelog readers ran and passed at N in ``test-carry-changed
 The readers are a census (:func:`readers`): every ``test_*.py`` under ``tests/`` whose text contains ``changelog``, any case.
 They run in ``test-carry-changed`` on 3.12 and 3.13 with an executed floor (:func:`run_changed`).
 
+The base a run tested is recorded by the run itself. ``pull_requests[].base.sha`` on a check run is the PR's CURRENT base (a
+2026-12-08 run reports a 2026-12-15 base), so it cannot say what was tested. The ``changes`` job of every pull-request run
+into main takes the FIRST PARENT of the merge commit it checked out (``refs/pull/N/merge``: the base tip that merge was built
+on, which is what the tests ran against; ``origin/main`` as fetched could be newer than the merge) and uploads an artifact
+named ``carry-base-<sha>``. A carry needs the previous head's pull-request runs to hold exactly one such non-expired artifact
+and its sha to equal this run's own tested base; missing, unreadable, several or different is a full run.
+
+Known gap: ``pytest-gate`` fails on a whole-run check (DDL ratchet, storage-touch, shard-collection fan-in) that a carry
+skips. A failed gate on the previous head is "explained" only when at least one carried-or-rerun unit failed there; the unit
+is rerun, so its failure is judged again, but a whole-run failure that coincides with a failed unit is not re-judged until the
+next full run, which on a release PR is after the tag.
+
 ``pytest-gate`` accepts the carried units only against the proof this writes (``carry_proof``) and re-reads each proof check
-run by id from the API: ``success`` and the recorded head sha. The whole-run DDL, storage-touch and shard-collection fan-in
-needs every shard's report, so it does not run on a carry. On a release PR the next full run is after the tag. Every doubt,
-an API failure included, is a full run.
+run by id from the API: ``success`` and the recorded head sha. The whole-run fan-in needs every shard's report, so it does
+not run on a carry. Every doubt, an API failure included, is a full run.
 
 Standard library only: it runs under the runner's bare python3.
 """
@@ -105,11 +116,9 @@ def readers(repo: Path) -> list[str]:
     """
     out = []
     for p in sorted((repo / "tests").rglob("test_*.py")):
-        try:
-            if "changelog" in p.read_text(encoding="utf-8", errors="replace").lower():
-                out.append(p.relative_to(repo).as_posix())
-        except OSError:
-            continue
+        # No except: a file that cannot be read raises, and decide() turns that into a full run, never a silent skip.
+        if "changelog" in p.read_text(encoding="utf-8", errors="replace").lower():
+            out.append(p.relative_to(repo).as_posix())
     return out
 
 
@@ -146,10 +155,14 @@ def _latest(rows: Iterable[dict]) -> dict[str, dict]:
     return out
 
 
-def _on_base(row: dict, base_sha: str) -> bool:
-    """The check run belongs to a pull request whose base is ``main`` at exactly this sha."""
-    return any((pr.get("base") or {}).get("ref") == "main" and (pr.get("base") or {}).get("sha") == base_sha
-               for pr in row.get("pull_requests") or [])
+def bases_from_artifacts(artifacts: Iterable[dict]) -> list[str]:
+    """The tested-base shas named by a run's non-expired ``carry-base-<sha>`` artifacts (GET /actions/runs/{id}/artifacts)."""
+    out = []
+    for a in artifacts:
+        m = re.fullmatch(r"carry-base-([0-9a-f]{40})", str(a.get("name", "")))
+        if m and not a.get("expired"):
+            out.append(m.group(1))
+    return out
 
 
 @dataclass(frozen=True)
@@ -181,8 +194,8 @@ def _units(pythons: tuple[str, ...]) -> list[_Unit]:
     return legs + [_Unit(INTEGRATION_NAMES, "integration")]
 
 
-def decide(*, event: str, action: str, base_ref: str, base_sha: str, enabled: bool, head: str, before: str,
-           rows_for: RowsFor, changed_between: Callable[[str, str], "list[str] | None"],
+def decide(*, event: str, action: str, base_ref: str, tested_base: str, enabled: bool, head: str, before: str,
+           rows_for: RowsFor, bases_for: Callable[[str], list[str]], changed_between: Callable[[str, str], "list[str] | None"],
            integration_affected: Callable[[list[str]], bool],
            readers_for: Callable[[], list[str]] = lambda: []) -> Decision:
     """What this push carries. Any doubt, an exception included, is :meth:`Decision.full`."""
@@ -192,15 +205,15 @@ def decide(*, event: str, action: str, base_ref: str, base_sha: str, enabled: bo
         return Decision.full(f"not a synchronize of a pull request into main ({event}/{action}/{base_ref or 'no base'}): full run")
     if not before or before == ZERO_SHA or not head:
         return Decision.full(f"no usable previous head ({before!r}): full run")
-    if not base_sha or base_sha == ZERO_SHA:
-        return Decision.full("no base sha for this event: full run")
+    if not re.fullmatch(r"[0-9a-f]{40}", tested_base or "") or tested_base == ZERO_SHA:
+        return Decision.full(f"this run recorded no tested base ({tested_base!r}): full run")
     try:
-        return _decide(head, before, base_sha, rows_for, changed_between, integration_affected, readers_for)
+        return _decide(head, before, tested_base, rows_for, bases_for, changed_between, integration_affected, readers_for)
     except Exception as exc:  # noqa: BLE001 - any failure to read the evidence answers "run everything"
         return Decision.full(f"could not read the evidence ({type(exc).__name__}: {exc}): full run")
 
 
-def _decide(head: str, before: str, base_sha: str, rows_for: RowsFor, changed_between, integration_affected,
+def _decide(head: str, before: str, tested_base: str, rows_for: RowsFor, bases_for, changed_between, integration_affected,
             readers_for) -> Decision:
     raw = rows_for(before)
     if not raw:
@@ -209,6 +222,9 @@ def _decide(head: str, before: str, base_sha: str, rows_for: RowsFor, changed_be
     if open_:
         return Decision.full(f"previous head {before[:12]} still in progress ({', '.join(open_[:3])}): full run")
     latest = _latest(raw)
+    bases = sorted(set(bases_for(before)))
+    if bases != [tested_base]:
+        return Decision.full(f"previous head {before[:12]} tested base {bases or 'unrecorded'}, this run tests {tested_base[:12]}: full run")
 
     paths = changed_between(before, head)
     if not paths:
@@ -218,13 +234,11 @@ def _decide(head: str, before: str, base_sha: str, rows_for: RowsFor, changed_be
         return Decision.full(f"{len(outside)} path(s) outside the changelog allowlist, e.g. {outside[0]}: full run")
 
     # Every changed-readers job of the previous push must have succeeded (not skipped: skipped is a cancel race too), so that
-    # push's readers are proven, and its rows must sit on this event's base.
+    # push's readers are proven.
     for name in CHANGED_JOBS:
         r = latest.get(name)
         if r is None or r.get("conclusion") != "success":
             return Decision.full(f"{name!r} was {(r or {}).get('conclusion') or 'absent'} on {before[:12]}: its readers are not proven, full run")
-        if not _on_base(r, base_sha):
-            return Decision.full(f"{name!r} on {before[:12]} does not name base main at {base_sha[:12]}: full run")
     units = _units(PYTHONS_MAIN)
     names = [n for u in units for n in u.names] + list(LINT_NAMES)
     failed_before = [n for n in names if (latest.get(n) or {}).get("conclusion") in _FAILED]
@@ -244,8 +258,6 @@ def _decide(head: str, before: str, base_sha: str, rows_for: RowsFor, changed_be
             r = latest.get(bad[0]) or {}
             rerun += u.names
             notes.append(f"rerun {label}: {bad[0]} was {r.get('conclusion') or 'absent'} on {before[:12]}")
-        elif not all(_on_base(latest[n], base_sha) for n in u.names):
-            return Decision.full(f"{label}: its check run on {before[:12]} does not name base main at {base_sha[:12]}: full run")
         elif u.kind == "integration" and integration_affected(paths):
             rerun += u.names
             notes.append("rerun integration: the change selects integration tests")
@@ -322,35 +334,76 @@ def _get(api: str, token: str, path: str) -> dict:
         return json.load(resp)
 
 
-def api_rows_for(repository: str, token: str, workflow: str = WORKFLOW_FILE, api: str = "https://api.github.com") -> RowsFor:
-    """The check runs of one commit that belong to this workflow's own check suites (``workflow`` runs on that head sha)."""
+def api_evidence(repository: str, token: str, workflow: str = WORKFLOW_FILE, api: str = "https://api.github.com") -> tuple[RowsFor, Callable[[str], list[str]]]:
+    """``(rows_for, bases_for)`` for one commit: this workflow's check runs, and the bases its pull-request runs recorded."""
+    cache: dict[str, list[dict]] = {}
+
+    def runs(sha: str) -> list[dict]:
+        if sha not in cache:
+            q = urllib.parse.urlencode({"head_sha": sha, "event": "pull_request", "per_page": "100"})
+            body = _get(api, token, f"/repos/{repository}/actions/workflows/{workflow}/runs?{q}")
+            cache[sha] = [r for r in body.get("workflow_runs") or [] if r.get("head_sha") == sha]
+        return cache[sha]
+
     def rows_for(sha: str) -> list[dict]:
-        q = urllib.parse.urlencode({"head_sha": sha, "event": "pull_request", "per_page": "100"})
-        runs = _get(api, token, f"/repos/{repository}/actions/workflows/{workflow}/runs?{q}").get("workflow_runs") or []
-        suites = [r["check_suite_id"] for r in runs if r.get("head_sha") == sha and r.get("check_suite_id")]
+        suites = [r["check_suite_id"] for r in runs(sha) if r.get("check_suite_id")]
         if not suites:
             return []
         rows = collect_check_runs(lambda page: _get(api, token, f"/repos/{repository}/commits/{sha}/check-runs?per_page=100&page={page}"))
         return filter_check_runs(rows, suites)
-    return rows_for
+
+    def bases_for(sha: str) -> list[str]:
+        found: list[str] = []
+        for r in runs(sha):
+            body = _get(api, token, f"/repos/{repository}/actions/runs/{r['id']}/artifacts?per_page=100")
+            arts = body.get("artifacts") or []
+            if len(arts) < body.get("total_count", len(arts)):
+                raise IncompleteCheckRuns(f"read {len(arts)} of {body.get('total_count')} artifacts of run {r['id']}")
+            found += bases_from_artifacts(arts)
+        return found
+    return rows_for, bases_for
 
 
 # --- running the readers, with a floor ---------------------------------------------------------------------
 
-def _passed(junit: Path) -> int:
-    """Test cases that ran and neither skipped, failed nor errored."""
+#: The marks whose tests another CI job owns and the default ``-m`` deselects: ``integration`` (the integration family, which a
+#: carry may carry from the previous head only after it passed there) and ``lint`` (the lint family, which always reruns). A
+#: reader file wholly made of these has no default-run test, so it is exempt from the per-file floor. ``slow`` and
+#: ``quarantine`` are not exempt: no PR job runs them, so a file with only those would prove nothing, and none of the
+#: 52 default-run-empty readers measured on 2026-12-15 is anything but integration or lint.
+OWNED_MARKS: str = "integration or lint"
+
+
+def _passed_by_file(junit: Path) -> dict[str, int]:
+    """Passed test cases per file (junit_family=xunit1 puts ``file`` on every testcase)."""
+    out: dict[str, int] = {}
     if not junit.is_file():
-        return 0
-    return sum(1 for tc in ET.parse(junit).getroot().iter("testcase")
-               if not any(c.tag in ("skipped", "failure", "error") for c in tc))
+        return out
+    for tc in ET.parse(junit).getroot().iter("testcase"):
+        f = tc.get("file") or ""
+        out.setdefault(f, 0)
+        if not any(c.tag in ("skipped", "failure", "error") for c in tc):
+            out[f] += 1
+    return out
+
+
+def _collected_by_file(files: list[str], cwd: Path, *extra: str) -> dict[str, int]:
+    r = subprocess.run([sys.executable, "-m", "pytest", *files, "--collect-only", "-q", "-o", "addopts=", *extra],
+                       cwd=cwd, capture_output=True, text=True)
+    out: dict[str, int] = {}
+    for line in r.stdout.splitlines():
+        if "::" in line:
+            f = line.split("::", 1)[0]
+            out[f] = out.get(f, 0) + 1
+    return out
 
 
 def run_changed(files: list[str], cwd: Path, workers: int = 1) -> int:
-    """Run the named files under the repo's default marker selection and fail unless at least one test passed.
+    """Run the named files under the repo's default marker selection; every file must have run.
 
-    Exit 5 (every test deselected by the default ``-m``) is accepted only when the same files hold tests of the marks another
-    job owns (integration, slow, lint, quarantine); files that collect nothing at all are a failure. A file that no longer
-    exists is not run; if every named file is gone there is nothing to run and the run passes.
+    Each file that exists must have at least one test that passed, or hold only integration- and lint-marked tests
+    (:data:`OWNED_MARKS`). A file that no longer exists is not run; if every named file is gone there is nothing to run and
+    the run passes. The floor is per file, not one pass across the census: 1 passed of ~5800 would prove nothing.
     """
     present = [f for f in files if (cwd / f).is_file()]
     if not present:
@@ -358,25 +411,24 @@ def run_changed(files: list[str], cwd: Path, workers: int = 1) -> int:
         return 0
     junit = cwd / "carry-junit.xml"
     junit.unlink(missing_ok=True)
-    cmd = [sys.executable, "-m", "pytest", *present, "-q", "--durations=25", f"--junitxml={junit}"]
+    cmd = [sys.executable, "-m", "pytest", *present, "-q", "--durations=25", "-o", "junit_family=xunit1", f"--junitxml={junit}"]
     if workers > 1:
         cmd += ["-n", str(workers)]
     rc = subprocess.run(cmd, cwd=cwd).returncode
     if rc not in (0, 5):
         return rc
-    passed = _passed(junit)
-    if rc == 0 and passed >= 1:
-        sys.stdout.write(f"executed floor: {passed} test(s) passed\n")
-        return 0
-    if rc == 5:
-        owned = subprocess.run([sys.executable, "-m", "pytest", *present, "--collect-only", "-q", "-o", "addopts=",
-                                "-m", "integration or slow or lint or quarantine"], cwd=cwd, capture_output=True, text=True)
-        if "::" in owned.stdout:
-            sys.stdout.write("every test in these files is owned by another job's marks (integration, slow, lint, quarantine)\n")
-            return 0
-    sys.stdout.write(f"::error::executed floor: {passed} test(s) passed in {len(present)} file(s) (pytest exit {rc}); a run that "
-                     "proves nothing is not a pass\n")
-    return 1
+    passed = _passed_by_file(junit)
+    empty = [f for f in present if passed.get(f, 0) < 1]
+    if empty:
+        every = _collected_by_file(empty, cwd)
+        owned = _collected_by_file(empty, cwd, "-m", OWNED_MARKS)
+        empty = [f for f in empty if not (every.get(f, 0) > 0 and owned.get(f, 0) == every[f])]
+    if empty:
+        sys.stdout.write(f"::error::executed floor: {len(empty)} reader file(s) had no passing test and are not wholly "
+                         f"integration- or lint-marked (pytest exit {rc}): {' '.join(empty[:20])}\n")
+        return 1
+    sys.stdout.write(f"executed floor: {sum(passed.values())} test(s) passed across {len(present)} file(s), every file ran\n")
+    return 0
 
 
 def main_run_changed(argv: list[str]) -> int:
@@ -397,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--event", required=True)
     ap.add_argument("--action", default="")
     ap.add_argument("--base-ref", default="")
-    ap.add_argument("--base-sha", default="", help="github.event.pull_request.base.sha")
+    ap.add_argument("--tested-base", default="", help="first parent of the merge commit this run checked out")
     ap.add_argument("--head", default="")
     ap.add_argument("--before", default="")
     ap.add_argument("--enabled", default="false", help="true only when the repository variable NX_RELEASE_PR_CARRY is on")
@@ -408,12 +460,12 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(a.repo)
     token, repository = os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
 
-    def no_api(_sha: str) -> list[dict]:
+    def no_api(_sha: str):
         raise RuntimeError("no GH_TOKEN or GITHUB_REPOSITORY: cannot read the previous head's check runs")
 
-    d = decide(event=a.event, action=a.action, base_ref=a.base_ref, base_sha=a.base_sha, enabled=a.enabled.lower() == "true",
-               head=a.head, before=a.before,
-               rows_for=api_rows_for(repository, token, a.workflow) if token and repository else no_api,
+    rows_for, bases_for = api_evidence(repository, token, a.workflow) if token and repository else (no_api, no_api)
+    d = decide(event=a.event, action=a.action, base_ref=a.base_ref, tested_base=a.tested_base, enabled=a.enabled.lower() == "true",
+               head=a.head, before=a.before, rows_for=rows_for, bases_for=bases_for,
                changed_between=git_changed_between(repo), integration_affected=selector_integration_affected(repo),
                readers_for=lambda: readers(repo))
     sys.stdout.write(f"release-PR carry: {d.reason}\n")
