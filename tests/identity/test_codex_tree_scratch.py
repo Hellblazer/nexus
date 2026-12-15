@@ -1,0 +1,451 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-hxa24; src/nexus/mcp/thread_identity.py
+"""Under Codex a thread tree shares one T1 (nexus-hxa24, fix round 5).
+
+Codex sends ``_meta.threadId`` (the calling thread) and ``_meta.sessionId`` (the root thread's id, shared by every
+``spawn_agent`` descendant) on each ``tools/call``. T1 scratch is scoped by ``sessionId``, so a spawned child reads and
+writes the notes of its parent, the contract an Agent-tool sub-agent has under Claude. Identity, mailbox and subscription
+set stay per ``threadId``. A store that is let go is drained to T2 (flagged rows) before it is closed. Tenant-free, except
+the one row that drains into a real T2.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from mcp import Client
+from mcp.server.mcpserver import MCPServer
+
+from nexus.mcp import subscriptions, thread_identity
+from tests._mcp_inproc import call_tool
+from tests.identity.codex_machine import THREAD_A, THREAD_B, THREAD_C, FakeScratch, Machine, release
+
+sid = thread_identity.thread_session_id
+
+
+@pytest.fixture
+def machine(tmp_path: Path):
+    machine = Machine(tmp_path)
+    yield machine
+    release(machine)
+
+
+def _meta(thread: str, session: str | None) -> dict:
+    return {"threadId": thread, "sessionId": session} if session else {"threadId": thread}
+
+
+def _scope(server: MCPServer, thread: str, session: str | None = None) -> dict:
+    result = call_tool(server, "scratch_scope", meta=_meta(thread, session))
+    assert not result.is_error, result.content
+    return json.loads(result.content[0].text)
+
+
+def _who(server: MCPServer, thread: str, session: str | None = None) -> dict:
+    result = call_tool(server, "whoami", meta=_meta(thread, session))
+    assert not result.is_error, result.content
+    return json.loads(result.content[0].text)
+
+
+# ── item 1: the scope of a call ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_spawned_child_shares_its_roots_scratch_and_keeps_its_own_identity(machine: Machine) -> None:
+    server = machine.process()
+    root = _scope(server, THREAD_A, THREAD_A)
+    child = _scope(server, THREAD_C, THREAD_A)
+    assert child["scratch"] == root["scratch"] == sid(THREAD_A) and child["store"] == root["store"], "one T1 for the tree"
+    assert [s.session_id for s in machine.scratch_built] == [sid(THREAD_A)], "made once, for the root's session"
+    assert child["tree"] == root["tree"] == sid(THREAD_A)
+    assert child["session"] == sid(THREAD_C) != root["session"] == sid(THREAD_A), "the subscription set is the thread's"
+    root_who, child_who = _who(server, THREAD_A, THREAD_A), _who(server, THREAD_C, THREAD_A)
+    assert root_who["identity"] and child_who["identity"] not in (None, root_who["identity"]), "the child's own identity"
+
+
+def test_two_unrelated_roots_do_not_share_scratch(machine: Machine) -> None:
+    server = machine.process()
+    a, b = _scope(server, THREAD_A, THREAD_A), _scope(server, THREAD_B, THREAD_B)
+    assert a["scratch"] == sid(THREAD_A) and b["scratch"] == sid(THREAD_B) and a["store"] != b["store"]
+    child_of_b = _scope(server, THREAD_C, THREAD_B)
+    assert child_of_b["store"] == b["store"] != a["store"]
+
+
+def test_a_child_that_calls_before_its_root_makes_the_trees_store_once(machine: Machine) -> None:
+    server = machine.process()
+    child = _scope(server, THREAD_C, THREAD_A)
+    root = _scope(server, THREAD_A, THREAD_A)
+    assert child["store"] == root["store"] and [s.session_id for s in machine.scratch_built] == [sid(THREAD_A)]
+
+
+def test_a_hook_initiated_call_carries_only_a_thread_id_and_is_scoped_by_it(machine: Machine) -> None:
+    server = machine.process()
+    assert _scope(server, THREAD_A)["store"] == _scope(server, THREAD_A, THREAD_A)["store"]
+    assert _scope(server, THREAD_B)["scratch"] == sid(THREAD_B)
+
+
+def test_a_session_id_that_is_not_an_id_falls_back_to_the_thread(machine: Machine) -> None:
+    server = machine.process()
+    assert _scope(server, THREAD_A, "x")["scratch"] == sid(THREAD_A)
+    assert _scope(server, THREAD_B, "a b/../c d e f g")["scratch"] == sid(THREAD_B)
+
+
+def test_the_tree_of_a_request_is_its_session_id_else_its_thread_id() -> None:
+    assert thread_identity.tree_of({"_meta": {"threadId": THREAD_C, "sessionId": THREAD_A}}) == THREAD_A
+    assert thread_identity.tree_of({"_meta": {"threadId": THREAD_C}}) == THREAD_C
+    assert thread_identity.tree_of({"_meta": {"threadId": THREAD_C, "sessionId": "x"}}) == THREAD_C
+    assert thread_identity.tree_of({"_meta": {"sessionId": THREAD_A}}) is None, "no thread: no tree"
+    assert thread_identity.tree_of({}) is None and thread_identity.tree_of(None) is None
+
+
+def test_sessions_sharing_a_t1_each_keep_their_own_subscription_entry() -> None:
+    """The subscription set persists into the tree's T1; one session's write must not remove another's."""
+
+    class T1:
+        def __init__(self) -> None:
+            self.rows: dict[str, dict] = {}
+
+        def list_entries(self) -> list[dict]:
+            return list(self.rows.values())
+
+        def delete(self, entry_id: str) -> None:
+            del self.rows[entry_id]
+
+        def put(self, *, content: str, tags: str) -> str:
+            entry_id = uuid.uuid4().hex
+            self.rows[entry_id] = {"id": entry_id, "content": content, "tags": tags}
+            return entry_id
+
+    t1 = T1()
+    parent, child = subscriptions.SubscriptionSet(session_id=sid(THREAD_A)), subscriptions.SubscriptionSet(session_id=sid(THREAD_C))
+    parent.subscribe("board/parent-topic", templates=[])
+    child.subscribe("board/child-topic", templates=[])
+    subscriptions.persist(t1, parent)
+    subscriptions.persist(t1, child)
+    subscriptions.persist(t1, parent)
+    assert len(t1.rows) == 2, "one entry per session"
+    assert "board/parent-topic" in subscriptions.load(t1, sid(THREAD_A)).to_json()["board"]
+    assert "board/child-topic" in subscriptions.load(t1, sid(THREAD_C)).to_json()["board"]
+
+
+# ── item 2: a store that is let go is drained ───────────────────────────────────────────────────────────────────────────
+
+
+def _registry() -> thread_identity.ThreadIdentities:
+    identities = thread_identity._IDENTITIES  # noqa: SLF001 — the registry the install made
+    assert identities is not None
+    return identities
+
+
+def test_a_tree_let_go_at_the_cap_is_drained_then_closed(machine: Machine, monkeypatch) -> None:
+    monkeypatch.setattr(thread_identity, "MAX_TREES", 1)
+    server = machine.process()
+    _scope(server, THREAD_A, THREAD_A)
+    machine.scratch_built[0].flagged.append("note worth keeping")
+    _scope(server, THREAD_B, THREAD_B)
+    _registry().wait_drains()
+    first, second = machine.scratch_built
+    assert machine.drained == [(sid(THREAD_A), ["note worth keeping"])]
+    assert first.closed and not second.closed
+
+
+def test_every_held_store_is_drained_when_the_server_shuts_down(machine: Machine) -> None:
+    server = machine.process()
+    _scope(server, THREAD_A, THREAD_A)
+    _scope(server, THREAD_B, THREAD_B)
+    for store, note in zip(machine.scratch_built, ("one", "two")):
+        store.flagged.append(note)
+    machine.exit()
+    assert sorted(machine.drained) == sorted([(sid(THREAD_A), ["one"]), (sid(THREAD_B), ["two"])])
+    assert all(store.closed for store in machine.scratch_built)
+
+
+def test_a_threads_lease_let_go_does_not_close_the_store_its_tree_still_uses(machine: Machine, monkeypatch) -> None:
+    """The leases are capped by thread, the stores by tree: a child whose lease was let go leaves the tree's T1 alone."""
+    monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+    server = machine.process()
+    _scope(server, THREAD_A, THREAD_A)
+    _scope(server, THREAD_C, THREAD_A)  # the root's lease is let go
+    _scope(server, THREAD_A, THREAD_A)
+    assert not machine.scratch_built[0].closed and len(machine.scratch_built) == 1 and machine.drained == []
+
+
+def test_a_call_in_flight_keeps_its_store_until_it_ends(machine: Machine, monkeypatch) -> None:
+    monkeypatch.setattr(thread_identity, "MAX_TREES", 1)
+    server = machine.process()
+
+    @server.tool()
+    async def slow() -> str:
+        from nexus import mcp_infra  # noqa: PLC0415
+
+        store, _ = mcp_infra.get_t1()
+        await asyncio.sleep(0.4)
+        return json.dumps({"closed_while_in_use": store.closed})
+
+    async def go() -> dict:
+        async with Client(server, mode="legacy") as client:
+            held = asyncio.create_task(client.call_tool("slow", {}, meta=_meta(THREAD_A, THREAD_A)))
+            await asyncio.sleep(0.15)
+            other = await client.call_tool("scratch_scope", {}, meta=_meta(THREAD_B, THREAD_B))
+            assert not other.is_error
+            return json.loads((await held).content[0].text)
+
+    assert asyncio.run(go()) == {"closed_while_in_use": False}
+    deadline = time.monotonic() + 3
+    while not machine.drained and time.monotonic() < deadline:  # the call's own end runs just after its reply
+        time.sleep(0.02)
+    _registry().wait_drains()
+    assert machine.scratch_built[0].closed and machine.drained == [(sid(THREAD_A), [])], "dropped once the call ended"
+
+
+@pytest.mark.t2_tenant
+def test_a_flagged_note_reaches_t2_when_the_store_is_dropped() -> None:
+    """The real drain against the real engine: a T1 session minted for a thread tree, a note flagged for T2, the store
+    dropped (the server's shutdown), and the T2 row is there."""
+    from nexus import mcp_infra  # noqa: PLC0415
+
+    tree = str(uuid.uuid4())
+    identities = thread_identity.ThreadIdentities(lambda _thread: None, host="codex")
+    title = f"hxa24-tree-{uuid.uuid4().hex[:8]}"
+    store = identities.scratch(tree)
+    assert store.session_id == sid(tree)
+    store.put("a note flagged for T2", persist=True, flush_project="nexus_test_hxa24", flush_title=title)
+    identities.shutdown()
+    row = mcp_infra.t2_index_write(lambda db: db.memory.get(project="nexus_test_hxa24", title=title))
+    assert row is not None and row["content"] == "a note flagged for T2"
+
+
+# ── item 3: the behaviours the first round of tests could not turn red ──────────────────────────────────────────────────
+
+
+class _Engine401Once:
+    """A T1 endpoint that refuses the first session token it sees and accepts any other."""
+
+    def __init__(self, refuse: str) -> None:
+        self.refuse = refuse
+        self.tokens: list[str] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802 — the stdlib's name
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                token = self.headers.get("X-Nexus-T1-Session", "")
+                outer.tokens.append(token)
+                status, body = (401, {"error": "session_not_minted"}) if token == outer.refuse else (200, {"entries": []})
+                raw = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args) -> None:
+                return
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self._httpd.server_address[1]}"
+
+    @contextlib.contextmanager
+    def serving(self):
+        thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield self
+        finally:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            thread.join(5)
+
+
+def test_a_thread_store_re_mints_when_the_engine_refuses_its_token_and_never_writes_the_process_env(monkeypatch) -> None:
+    """The real ``_build_scratch`` over a real HTTP exchange: the first token is refused (it expired, or another process
+    serving the thread minted over it), the store asks for a new one, sends it, and the call succeeds. The process's T1
+    environment is not touched: the session is the thread's, not the process's."""
+    import nexus.db.http_scratch_store as scratch_module  # noqa: PLC0415
+    import nexus.db.t1 as t1_module  # noqa: PLC0415
+
+    monkeypatch.delenv("NX_T1_SESSION", raising=False)
+    monkeypatch.delenv("NX_T1_SESSION_ID", raising=False)
+    mints: list[str] = []
+
+    def mint(session_id: str, *, context: str = "") -> dict:
+        mints.append(session_id)
+        return {"session_token": "tok-old" if len(mints) == 1 else "tok-new"}
+
+    engine = _Engine401Once(refuse="tok-old")
+    session_id = str(uuid.uuid4())
+    with engine.serving():
+        monkeypatch.setattr(scratch_module, "_resolve_endpoint", lambda: (engine.url, "bearer"))
+        monkeypatch.setattr(t1_module, "mint_t1_session_token", mint)
+        store = thread_identity._build_scratch(session_id)  # noqa: SLF001
+        try:
+            assert store.list_entries() == []
+        finally:
+            store.close()
+    assert mints == [session_id, session_id], "one mint at the start, one after the refusal"
+    assert engine.tokens == ["tok-old", "tok-new"], "the new token is what the retry sent"
+    assert "NX_T1_SESSION" not in os.environ and "NX_T1_SESSION_ID" not in os.environ
+
+
+def test_calls_that_arrive_together_make_one_store_per_tree() -> None:
+    builds: list[str] = []
+    gate = threading.Event()
+
+    def build(session_id: str) -> FakeScratch:
+        builds.append(session_id)
+        gate.wait(2)  # the first caller is slow, so the others find it making the store
+        return FakeScratch(session_id)
+
+    identities = thread_identity.ThreadIdentities(lambda _t: None, host="codex", build_scratch=build, drain=lambda s, st: st.close())
+    got: list[FakeScratch] = []
+    workers = [threading.Thread(target=lambda: got.append(identities.scratch(THREAD_A))) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    time.sleep(0.2)
+    gate.set()
+    for worker in workers:
+        worker.join(5)
+    assert len(builds) == 1 and len(got) == 8 and len({id(s) for s in got}) == 1
+
+
+def test_a_slow_mint_for_one_tree_does_not_stall_another_tree() -> None:
+    release_a = threading.Event()
+
+    def build(session_id: str) -> FakeScratch:
+        if session_id == sid(THREAD_A):
+            release_a.wait(5)
+        return FakeScratch(session_id)
+
+    identities = thread_identity.ThreadIdentities(lambda _t: None, host="codex", build_scratch=build, drain=lambda s, st: st.close())
+    slow = threading.Thread(target=lambda: identities.scratch(THREAD_A))
+    slow.start()
+    time.sleep(0.1)
+    done: list[FakeScratch] = []
+    other = threading.Thread(target=lambda: done.append(identities.scratch(THREAD_B)))
+    other.start()
+    other.join(2)
+    stalled = other.is_alive()
+    release_a.set()
+    slow.join(5)
+    assert not stalled and done and done[0].session_id == sid(THREAD_B)
+
+
+def test_a_mint_that_failed_reaches_every_caller_waiting_on_it_and_is_tried_again() -> None:
+    attempts = [0]
+
+    def build(session_id: str) -> FakeScratch:
+        attempts[0] += 1
+        if attempts[0] == 1:
+            time.sleep(0.2)
+            raise RuntimeError("engine down")
+        return FakeScratch(session_id)
+
+    identities = thread_identity.ThreadIdentities(lambda _t: None, host="codex", build_scratch=build, drain=lambda s, st: st.close())
+    errors: list[str] = []
+
+    def call() -> None:
+        try:
+            identities.scratch(THREAD_A)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    workers = [threading.Thread(target=call) for _ in range(3)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(5)
+    assert errors == ["engine down"] * 3 and attempts[0] == 1, "one attempt, its failure to every waiter"
+    assert identities.scratch(THREAD_A).session_id == sid(THREAD_A), "the next call tries again"
+
+
+def test_the_tier_write_telemetry_of_a_thread_call_names_the_trees_session(machine: Machine, monkeypatch) -> None:
+    from nexus.mcp import core  # noqa: PLC0415
+
+    recorded: list[str] = []
+
+    class Telemetry:
+        def record_tier_write(self, **kw) -> None:
+            recorded.append(kw["session_id"])
+
+    class Db:
+        telemetry = Telemetry()
+
+    @contextlib.contextmanager
+    def t2_ctx():
+        yield Db()
+
+    monkeypatch.setattr("nexus.mcp_infra.t2_ctx", t2_ctx)
+    server = machine.process()
+
+    @server.tool()
+    def write() -> str:
+        core._record_tier_write(tool="scratch", tier="T1")  # noqa: SLF001
+        return "ok"
+
+    assert not call_tool(server, "write", meta=_meta(THREAD_C, THREAD_A)).is_error
+    assert recorded == [sid(THREAD_A)]
+
+
+# ── item 4: a thread with no lease ──────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_thread_with_no_lease_keeps_its_scratch_store_while_other_threads_come_and_go(machine: Machine) -> None:
+    machine.no_lease.add(THREAD_B)
+    server = machine.process()
+    first = _scope(server, THREAD_B, THREAD_B)
+    for thread in (THREAD_A, THREAD_C, THREAD_A):
+        _scope(server, thread, thread)
+    assert _scope(server, THREAD_B, THREAD_B)["store"] == first["store"], "no churn: one store for that thread"
+    assert not machine.scratch_built[0].closed and [s.session_id for s in machine.scratch_built].count(sid(THREAD_B)) == 1
+
+
+# ── item 5: identity binding switched off ───────────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("setting", [{"NX_IDENTITY_LEASE": "0"}, {"NX_IDENTITY_BIND": "0"}, {"NX_IDENTITY_TOKEN": "delegated"}])
+def test_scratch_is_scoped_by_the_tree_when_identity_binding_is_off(setting: dict, monkeypatch) -> None:
+    from nexus.identity import token_header  # noqa: PLC0415
+
+    monkeypatch.setenv("NX_MCP_HOST", "codex")
+    for key, value in setting.items():
+        monkeypatch.setenv(key, value)
+    built: list[FakeScratch] = []
+    monkeypatch.setattr(thread_identity, "_build_scratch", lambda session_id: built.append(FakeScratch(session_id)) or built[-1])
+    server = MCPServer("probe")
+
+    @server.tool()
+    def scratch_scope() -> str:
+        from nexus import mcp_infra  # noqa: PLC0415
+
+        store, _ = mcp_infra.get_t1()
+        return json.dumps({"session": thread_identity.call_session_id(), "scratch": store.session_id})
+
+    try:
+        identities = thread_identity.install_if_codex(server)
+        assert identities is not None, "the T1 provider is installed whatever the identity setting"
+        assert not token_header._LEASE_OWNER, "and no identity is wired"  # noqa: SLF001
+        child = json.loads(call_tool(server, "scratch_scope", meta=_meta(THREAD_C, THREAD_A)).content[0].text)
+        assert child == {"session": sid(THREAD_C), "scratch": sid(THREAD_A)}
+        assert [s.session_id for s in built] == [sid(THREAD_A)]
+    finally:
+        thread_identity.shutdown()
+        token_header.reset_for_tests()
+
+
+def test_no_thread_scope_is_installed_off_the_codex_host(monkeypatch) -> None:
+    monkeypatch.delenv("NX_MCP_HOST", raising=False)
+    server = MCPServer("probe")
+    assert thread_identity.install_if_codex(server) is None
+    from nexus import mcp_infra  # noqa: PLC0415
+
+    assert mcp_infra._t1_call_provider is None  # noqa: SLF001

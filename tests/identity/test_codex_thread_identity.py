@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -24,89 +23,15 @@ from nexus.identity.bind_client import IdentityApiError
 from nexus.mcp import identity_lease, subscriptions, thread_identity
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
 from tests._mcp_inproc import call_tool
-from tests.identity.fake_engine import FakeEngine
-from tests.identity.fakes import HOST, FakeProcesses
-
-T0 = "2026-11-17T08:00:00Z"
-THREAD_A = "019e0000-aaaa-7000-8000-000000000001"
-THREAD_B = "019e0000-bbbb-7000-8000-000000000002"
-
-
-class FakeScratch:
-    """A T1 store of one session: the session id it scopes by, and whether it was closed."""
-
-    def __init__(self, session_id: str) -> None:
-        self.session_id = session_id
-        self.closed = False
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class Machine:
-    """One engine and one process table; each ``process()`` is a server process with its own pid and its own lease table."""
-
-    def __init__(self, tmp_path: Path) -> None:
-        self.tmp = tmp_path
-        self.engine = FakeEngine()
-        self.procs = FakeProcesses(tmp_path / "sessions")
-        self.now = [time.time()]
-        self._pid = 4000
-        self.scratch_built = []
-
-    def process(self) -> MCPServer:
-        self._pid += 1
-        pid = self._pid
-        self.procs.start(pid, T0, started_at=pid * 1000, registry=False)
-        started = iter(range(pid * 1000, pid * 1000 + 100))
-
-        def build(thread_id: str) -> IdentityLease:
-            facts = ProcessSession(session_id=thread_identity.thread_session_id(thread_id), name=f"codex-{thread_id[:8]}",
-                                   host=HOST, pid=pid, started_at=next(started), proc_start=T0, resumable=True)
-            return IdentityLease(client_factory=lambda: self.engine, config_dir=self.tmp / "config", process_session=facts,
-                                 procs=self.procs, clock=lambda: self.now[0], client_version="1", sleep=lambda s: None)
-
-        server = MCPServer("probe")
-
-        @server.tool()
-        def whoami() -> str:
-            record = token_header.current()
-            return json.dumps({"identity": record.identity, "generation": record.generation, "token": record.token}
-                              if record else {"identity": None})
-
-        @server.tool()
-        def scratch_scope() -> str:
-            from nexus import mcp_infra  # noqa: PLC0415
-
-            store, _ = mcp_infra.get_t1()
-            return json.dumps({"session": thread_identity.call_session_id(), "scratch": store.session_id,
-                               "store": id(store)})
-
-        thread_identity.install(server, host="codex", build=build, build_scratch=self.scratch)
-        return server
-
-    def scratch(self, session_id: str) -> "FakeScratch":
-        if self.scratch_fails:
-            raise RuntimeError("T1 Codex thread session token mint failed: engine down")
-        store = FakeScratch(session_id)
-        self.scratch_built.append(store)
-        return store
-
-    scratch_fails = False
-    scratch_built: list["FakeScratch"]
-
-    def exit(self, pid: int | None = None) -> None:
-        """The process ends. A resumable lease leaves its identity open; the process table no longer has the pid."""
-        thread_identity.shutdown()
-        self.procs.stop(pid or self._pid)
+from tests.identity.codex_machine import THREAD_A, THREAD_B, FakeScratch, Machine, T0, release
+from tests.identity.fakes import HOST
 
 
 @pytest.fixture
 def machine(tmp_path: Path):
     machine = Machine(tmp_path)
     yield machine
-    thread_identity.shutdown()
-    token_header.reset_for_tests()
+    release(machine)
 
 
 def _who(server: MCPServer, thread: str | None) -> dict:
@@ -168,7 +93,7 @@ def test_each_thread_has_its_own_t1_scope_and_session_id(machine: Machine, proce
     assert b["session"] == b["scratch"] == thread_identity.thread_session_id(THREAD_B)
     assert _scope(server, THREAD_A)["store"] == a["store"], "one store per thread, made once"
     assert [s.session_id for s in machine.scratch_built] == [a["scratch"], b["scratch"]]
-    assert _scope(server, None) == {"session": None, "scratch": "launcher-session", "store": id(process_scratch)}
+    assert _scope(server, None) == {"session": None, "tree": None, "scratch": "launcher-session", "store": id(process_scratch)}
 
 
 def test_a_thread_scratch_that_cannot_be_made_fails_that_call_and_is_tried_again(machine: Machine, process_scratch) -> None:
@@ -179,17 +104,6 @@ def test_a_thread_scratch_that_cannot_be_made_fails_that_call_and_is_tried_again
     assert result.is_error and "engine down" in result.content[0].text
     machine.scratch_fails = False
     assert _scope(server, THREAD_A)["scratch"] == thread_identity.thread_session_id(THREAD_A)
-
-
-def test_a_thread_let_go_at_the_cap_closes_its_scratch_store(machine: Machine, process_scratch, monkeypatch) -> None:
-    monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
-    server = machine.process()
-    _scope(server, THREAD_A)
-    _scope(server, THREAD_B)
-    first, second = machine.scratch_built
-    assert first.closed and not second.closed
-    thread_identity.shutdown()
-    assert second.closed
 
 
 def test_a_bad_thread_id_is_no_thread(machine: Machine) -> None:
