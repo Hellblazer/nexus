@@ -225,3 +225,22 @@ def test_only_a_codex_host_is_told_the_setup_tools_hints(codex, claude) -> None:
     assert served["setup_status"]["annotations"] == {"readOnlyHint": True}
     assert served["setup"]["annotations"] == {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
     assert "annotations" not in kept["setup"] and "annotations" not in kept["setup_status"]
+
+
+def test_a_schema_keyword_holding_a_list_is_compacted_item_by_item_and_other_values_stay() -> None:
+    schema = {"type": "object", "properties": {"x": {"anyOf": [
+        {"type": "string", "title": "S", "description": "Cut at the end of this sentence. Then " + "w " * 200}, {"type": "null"}, "bare", 3]}}}
+    out = codex_profile.compact_schema(schema)["properties"]["x"]["anyOf"]
+    assert out[0] == {"type": "string", "description": "Cut at the end of this sentence."}, "a list of schemas is compacted in each item"
+    assert out[1:] == [{"type": "null"}, "bare", 3], "a value that is not a schema is left as it is"
+    whole = codex_profile.compact_schema(schema, keep=None)["properties"]["x"]["anyOf"][0]["description"]
+    assert whole.startswith("Cut at the end of this sentence. Then w w") and len(whole) > 300, "an argument in keep keeps its whole description"
+
+
+def test_only_the_setup_tools_get_annotations_of_their_own_and_every_other_tool_keeps_its_own() -> None:
+    from mcp.types import ToolAnnotations  # noqa: PLC0415
+
+    own = ToolAnnotations(readOnlyHint=True, idempotentHint=True)
+    assert codex_profile.codex_annotations("search", own) is own and codex_profile.codex_annotations("search", None) is None
+    assert codex_profile.codex_annotations("setup", own) is codex_profile.CODEX_ANNOTATIONS["setup"]
+    assert codex_profile.codex_annotations("setup_status", None).read_only_hint is True

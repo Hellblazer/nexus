@@ -154,3 +154,20 @@ def test_only_the_most_recent_threads_are_remembered(server: MCPServer, tmp_path
     assert _where(server, _meta(threads[1], empty=True))["project"] == "r2"
     assert _where(server, _meta(threads[0], empty=True))["project"] == "plugin-root", "the oldest thread was forgotten"
     assert len(client_workspace._LAST) <= 2  # noqa: SLF001
+
+
+def test_the_workspace_root_is_readable_during_a_call_and_gone_after_it(server: MCPServer, tmp_path: Path) -> None:
+    repo = tmp_path / "my-repo"
+    repo.mkdir()
+    seen: list[Path | None] = []
+
+    @server.tool()
+    def root() -> str:
+        seen.append(client_workspace.current_root())
+        return "ok"
+
+    assert client_workspace.current_root() is None
+    call_tool(server, "root", meta=_meta(THREAD, repo))
+    call_tool(server, "root", meta=None)
+    assert seen == [repo, None], "the call's own root, and none for a call that names no workspace"
+    assert client_workspace.current_root() is None
