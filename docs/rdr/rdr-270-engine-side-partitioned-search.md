@@ -551,10 +551,10 @@ Pass requires all of:
    503.
 2. Warm p50 within 2x of before at K <= 6 concurrent searches, and at most 150 ms slower absolute
    (Sam's ruling of 2026-12-15, T2 `nexus_rdr/270-criterion-2-ruling-2026-12-15`).
-3. recall@10 against brute-force exact at least before's. The before figure is a low floor (0.375 to
-   0.596 for queries from outside the group, Gap 4). A floor for those queries, 0.94 (the lowest
-   partitioned figure on record, research-8 G-21), is proposed but not in the pass bar: it changes a
-   pre-declared criterion, so it needs Sam's go.
+3. recall@10 against brute-force exact at least before's, and at least 0.94 for queries from outside
+   the group. Before is 0.375 to 0.596 for those queries (Gap 4); 0.94 is the lowest partitioned
+   figure on record (research-8, G-21). Sam added the 0.94 floor on 2026-12-15 (T2
+   `nexus_rdr/270-criterion-2-ruling-2026-12-15`).
 4. Every partitioned search's arm count within the Technical Design bound, and logged.
 
 Non-vacuity: the before run must show at least one timeout at some K <= 6 cold. If it shows none,
