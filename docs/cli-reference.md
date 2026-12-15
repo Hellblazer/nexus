@@ -3258,7 +3258,7 @@ Setup for the Codex CLI and app.
 ### nx codex install-servers
 
 ```
-nx codex install-servers [--home DIR] [--dry-run] [--remove]
+nx codex install-servers [--home DIR] [--dry-run] [--remove] [--no-agents]
 ```
 
 Writes the Nexus MCP servers into Codex's user config, `$CODEX_HOME/config.toml` (default `~/.codex`; `--home` names another). Codex hides an agent plugin's MCP tools beyond a shared budget (8,000 bytes a tool spec, 64,000 bytes for all plugin servers) and times a tool call out at 300 s, and a plugin's `mcp.json` cannot change either. A `[mcp_servers.<name>]` table of the same name in `config.toml` replaces the plugin's server and has neither limit, so this command writes `nexus` (the `nx-mcp-codex` entry point, `NX_MCP_HOST=codex`, `tool_timeout_sec = 600`), `nexus-catalog` (`nx-mcp-catalog`, `NX_MCP_HOST=codex`) and, when the sn plugin is enabled, `serena` (the sn plugin's cached arguments, started with the absolute `uvx`). `sequential-thinking` stays the plugin's own server: its cached path carries the plugin version and would dangle when Codex upgrades the plugin. Paths are absolute, so the servers start without a `PATH`.
@@ -3266,6 +3266,45 @@ Writes the Nexus MCP servers into Codex's user config, `$CODEX_HOME/config.toml`
 Everything is written between two marker lines (`# >>> conexus: Codex MCP servers ... >>>` and `# <<< conexus: Codex MCP servers <<<`). The rest of the file is never rewritten. The file is copied to `config.toml.nexus-backup-<UTC time>` before a write and parsed with `tomllib` after it; a failed check restores the copy. The newest five backups are kept. A `config.toml` that is a symlink is written through the link, so a dotfiles checkout keeps its file. An entry point found inside an activated virtual environment, a development checkout's for example, is not written into the global config: the tool install's copy under `~/.local/bin` is used, or the command stops and says so. A file that does not parse, a damaged marker pair, or a missing `nx-mcp-codex` on `PATH` is refused with nothing written. A server the user already defines outside the block (`[mcp_servers.nexus]`, for instance) is left alone and named in a note, and `serena` is skipped with a note when `uvx` or the plugin's cached copy is missing. A second run with nothing changed writes nothing and makes no backup. `--dry-run` reports and writes nothing; `--remove` takes the block out and leaves the rest of the file.
 
 `nx upgrade` refreshes the block when it exists (the paths change when the tool is reinstalled); it never creates one. Start a new Codex session after a change.
+
+The same command copies the plugin's agent profiles into `$CODEX_HOME/agents` (see `nx codex install-agents`); `--no-agents` leaves them alone and `--remove` takes them out with the block.
+
+### nx codex install-agents
+
+```
+nx codex install-agents [--home DIR] [--project DIR] [--dry-run] [--remove]
+```
+
+A Codex plugin cannot ship agents, so this copies the conexus plugin's cached `agents/nexus-<role>.toml` files (the ten conexus roles, and the prose-edit line editor when that plugin is enabled) into `$CODEX_HOME/agents`, or into `DIR/.codex/agents` with `--project` (Codex reads a project's agents only when it trusts the project). The user directory is the default because it works in every project; `--project` is for one project only. The plugin must be enabled in `config.toml`; without it the command stops and says so. Each file's first line is a marker (`# conexus-managed role file`). A marked file is refreshed when the plugin's copy changes, removed when a release drops the role, and removed by `--remove`. A file without the marker is the user's: it is never overwritten, pruned or removed, and a profile of the same name is not installed over it (a note names the file). A second run with nothing changed writes nothing. When only one of the two plugins is enabled, the marked profiles of the other are pruned; when neither is enabled, nothing is written and nothing is pruned. Pass a profile's name as `agent_type` to `spawn_agent` (`nexus-code-review-expert`, `nexus-substantive-critic`, `nexus-developer` and the rest); the rendered dispatch skills do this when `spawn_agent` lists the type.
+
+`nx upgrade` refreshes the marked profiles in the user directory and in each project directory that `--project` installed into, and never creates a profile. The project directories are recorded in `codex-agent-projects.json` in the Nexus config directory (`--project` adds one, `--project --remove` drops it); a recorded directory that no longer exists is skipped and dropped from the record. A project directory that was filled some other way (a copied file, another machine) is not in the record, so `nx upgrade` leaves it alone: run `nx codex install-agents --project DIR` again to refresh it. Start a new Codex session after a change.
+
+### nx codex review-brief
+
+```
+nx codex review-brief --role code-review-expert|substantive-critic --worktree DIR --task TEXT --ship-when TEXT [--pin FILE]... [--committed-only]
+```
+
+Prints the brief for one of the two named Codex reviewers, for the parent's `spawn_agent` message (dispatch with `fork_turns` set to `none`, so the child has no conversation to learn its scope from). The brief names the task, the physical worktree (`--worktree`, required, symlinks resolved; the parent's own directory may be another checkout), the full HEAD revision, the acceptance condition (`--ship-when`) and the SHA-256 of each pinned uncommitted file (`--pin FILE`, relative to the worktree, repeatable; HEAD alone does not say which bytes were reviewed; a tracked file deleted in the work tree is pinned as `DELETED`, and the child reviews the removal against HEAD). A changed, staged, deleted, renamed or untracked file (`git status --porcelain`) that is not pinned is refused with the files named: pin it, or pass `--committed-only` to review the committed tree alone, which the brief then says and the child's check honours. The brief gives the child the `nx codex review-check` command to run before it reads code, tells it to review only that target, tells it to write nothing into the work tree (another reviewer may share it, and its check reports a new file as an uncommitted change), and names the handback: a `## Verdict` block and a `## Gate record` section in the final message, which the parent stores. A role other than the two reviewers, a pin outside the worktree and a pin that is not a file are refused.
+
+### nx codex review-check
+
+```
+nx codex review-check --worktree PATH --head REVISION [--pin PATH=SHA256]... [--committed-only]
+```
+
+Run by the reviewer child from its own directory. Prints `TARGET_OK` and exits 0 only when the work tree it is in has exactly the brief's physical path and full HEAD, every `--pin` file has the brief's name and SHA-256, and no changed or untracked file is left unpinned, compared whole: a sibling checkout that shares the path as a prefix, an abbreviated revision, a different file name with the same digest, and an uncommitted file the brief does not name all fail. With `--committed-only` the uncommitted changes are ignored. Anything else prints `TARGET_MISMATCH` with each difference and exits 1, and so does a directory that is not in a git work tree. The reviewer's profile tells it to stop and return the output when it is not `TARGET_OK`.
+
+### nx codex review-collect
+
+```
+nx codex review-collect --child ID [--child ID]... [--sent ID]...            (messages on standard input)
+nx codex review-collect --state FILE [--child ID]... [--record ID] [--failed ID]
+```
+
+The parent's side of a review pair. `--child` names the dispatched children (their `task_name`s). The stateless form, which the rendered review skills use, writes no file and so works in a read-only parent: every final message received so far goes on standard input, each after a header line `=== verdict ID ===` (`=== failed ID ===` for a child that closed or errored with no verdict), and the parent calls it again with all the messages it then holds. `--sent ID` names each child whose message is piped in, and the headers in the input must be exactly those children: a child's own text can contain a line that imitates another child's header, so a header that `--sent` does not name, a `--sent` child with no header, and a header that appears twice are refused with the child named. `--sent` belongs to this form only. Pipe them in with `printf %s '<text>' | nx codex review-collect ...`: a here document fails under a read-only sandbox, because zsh makes a temporary file for it. The stateful form keeps a JSON file between calls (`--record ID` reads one child's final message from standard input, `--failed ID` marks a child with no verdict); put the file outside the reviewed work tree, where inside one it counts as an uncommitted change (the command says so on standard error).
+
+After each call the first word printed is the instruction: `HOLD` (a message has a line that begins `TARGET_MISMATCH`: triage nothing, fix the target, dispatch again), `FAILED` (a child ended with no verdict, or its final message has neither a `## Verdict` block nor a mismatch line, such as an empty message or `nx: command not found`), `WAIT` (call `wait_agent` again for the children named) or `DONE` (every verdict is in; each follows with its first line). `HOLD` outranks `FAILED`, which outranks `WAIT`. The exit status is 0 for `DONE` and 1 for the rest. A verdict from a child that was not named, a second different verdict from one child, a child named twice and a state file this command did not write are refused.
 
 ## nx collection
 

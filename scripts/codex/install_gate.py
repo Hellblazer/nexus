@@ -28,7 +28,8 @@ Steps (each reports its checks):
            parameters in Codex, so the gate also fails it as collapsed.
 5. user    ``nx codex install-servers --home <CODEX_HOME>``; ``codex mcp list --json`` then shows the user-level
            entries in place of the plugin's (``tool_timeout_sec`` 600 on nexus), the servers start from them, a second
-           run changes nothing, and ``--remove`` brings the plugin's entries back.
+           run changes nothing, and ``--remove`` brings the plugin's entries back. The same command copies the
+           plugin's agent profiles into ``CODEX_HOME/agents`` and ``--remove`` takes them out.
 
 What it cannot check: anything that needs a model (that the model calls a tool, that a skill is followed), a running
 engine (``tools/call``), and a server that needs the network to start (context7 is HTTP; serena starts only when uv
@@ -81,6 +82,8 @@ PLUGINS = ("conexus", "sn", "conexus-prose-edit")
 MARKETPLACE = "nexus-local"
 #: The plugin servers the gate must see start (sn's serena and context7 are measured when they can start).
 CORE_SERVERS = ("nexus", "nexus-catalog", "sequential-thinking")
+#: The two review profiles install-servers copies into CODEX_HOME/agents; the build renders one profile per shared role.
+AGENT_ROLES = {"nexus-code-review-expert", "nexus-substantive-critic"}
 #: What install-servers writes for the conexus plugin; sequential-thinking stays the plugin's (its cached path carries the version).
 USER_SERVERS = ("nexus", "nexus-catalog")
 
@@ -858,11 +861,16 @@ class Gate:
         sizes = self.measure({n: e for n, e in entries.items() if n in replaced}, "user", plugin_only=False)
         r.add("user", "the user-level servers start", set(USER_SERVERS) <= set(sizes), f"{sorted(sizes)}")
         r.sizes["user"] = {s: [t.spec_bytes for t in tools] for s, tools in sizes.items()}
+        roles = sorted(path.stem for path in (self.home / "agents").glob("*.toml"))
+        r.add("user", "install-servers copied the plugin's agent profiles into CODEX_HOME/agents (a plugin cannot ship agents)",
+              AGENT_ROLES <= set(roles) and len(roles) >= 10, f"{len(roles)} profiles")
         again = self._run([nx, "codex", "install-servers", "--home", str(self.home)], env=self.env(), cwd=self.project, check=False)
         r.add("user", "a second install-servers changes nothing", again.returncode == 0 and "Already up to date" in again.stdout,
               again.stdout.strip()[:120])
         removed = self._run([nx, "codex", "install-servers", "--home", str(self.home), "--remove"], env=self.env(),
                             cwd=self.project, check=False)
+        r.add("user", "--remove takes the managed agent profiles out", not list((self.home / "agents").glob("*.toml")),
+              f"{len(list((self.home / 'agents').glob('*.toml')))} left")
         back = self.mcp_entries()
         r.add("user", "--remove brings the plugin's entries back", removed.returncode == 0
               and all("PLUGIN_ROOT" in (back.get(n, {}).get("transport", {}).get("env") or {}) for n in CORE_SERVERS),

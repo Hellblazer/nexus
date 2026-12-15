@@ -20,8 +20,9 @@ that gives Codex access to Nexus, and a mailbox identity for each connected
 thread. The preview proves that Codex and Claude Code can exchange messages.
 A user still has to ask Codex to check its mail, restore project context, and
 follow the review workflow. Ten specialist roles ship as skills that describe
-their work. The Codex package provides no native agent profiles or hooks
-(programs called by the host at specific points in a session).
+their work. The Codex package provides no hooks (programs called by the host at
+specific points in a session), and a Codex plugin cannot ship agent profiles;
+`nx codex install-agents` copies them into the user's Codex configuration.
 
 #### Gap 1: Session continuity depends on the conversation
 
@@ -78,9 +79,11 @@ Current behavior: the Nexus marketplace preview for Codex lets Codex and
 Claude Code exchange messages, but a user still has to ask Codex to check its
 mail, restore project context, and follow the review workflow (Problem
 Statement; Gap 3). Ten specialist roles ship as skills that describe their
-work, and the Codex package provides no native agent profiles. It registers hooks
-(the programs the host calls at specific points in a session) for session context,
-mail, compaction, review continuation and session end (Steps 4 and 7).
+work. The Codex package registers hooks (the programs the host calls at specific
+points in a session) for session context, mail, compaction, review continuation
+and session end (Steps 4 and 7). It ships no agent profiles, because a plugin
+cannot; they are copied into the user's Codex configuration by
+`nx codex install-agents`.
 
 Impact: a resumed, cleared, forked or compacted thread needs its threads-board
 entry, and the package had no event handler to load it (Gap 1; Step 7 adds it for
@@ -101,9 +104,11 @@ generic read gives no owner-only guarantee (268-research-1).
   untrusted or changed hook without a message (by source: `hooks/src/engine/discovery.rs:955-975` registers a handler only when it is
   trusted, and pushes no warning when it drops one; the install gate lists a fresh
   home's hooks as untrusted, `scripts/codex/install_gate.py`; no live run of an
-  untrusted hook was made), and it
-  loads custom agent profiles from project or user configuration
-  (Investigation).
+  untrusted hook was made). It loads custom agent profiles from the user
+  configuration (`$CODEX_HOME/agents`) and, for a trusted project, from
+  `.codex/agents` (Investigation). Both profile layers were shown by a run
+  (`tests/test_codex_profiles.py` for the user layer; 268-research-11 for a
+  project); Codex's loader source was not read for them.
 - On the Nexus side, the existing local MCP server is reused through the
   `nx-mcp-codex` console script (Relationship to Prior RDRs). The owner-only read route exists only in the
   disposable engine build, and the stock engine returns 404 for it
@@ -112,7 +117,7 @@ generic read gives no owner-only guarantee (268-research-1).
   paused the read (268-research-8).
 - The research fixture configured the prompt hook with a three-second timeout
   (`evidence/rdr-268/run.py:409`; `evidence/rdr-268/outage.md:32`). That is a
-  fixture setting, not a Codex limit. The shipped value is Open Question 8.
+  fixture setting, not a Codex limit. The shipped hook timeout is 3 s and the engine read gets 1.5 s (Open Question 8).
 - Related RDRs are listed under Relationship to Prior RDRs: RDR-253 supplies
   identity bindings, generations and write attribution; RDR-259 the settings
   model; RDR-260 and RDR-261 the subagent start-up context; RDR-264 the
@@ -162,7 +167,8 @@ Terms used below:
   `git show <that commit>^:scripts/codex/codex_session.py`)
 - **Documented.** Local Codex discovers plugin hooks and requires trust for
   non-managed definitions. Its hook payloads provide session and event fields.
-  Custom agent profiles are loaded from project or user configuration.
+  Custom agent profiles are loaded from user configuration and from a trusted
+  project's `.codex/agents`.
   Subagents inherit the caller's sandbox, and `SubagentStart` can add context
   without preventing a spawn. Supported `PreToolUse` calls can be denied, but
   hook coverage varies by tool. [Plugin packaging](https://developers.openai.com/plugins/build/plugins) ·
@@ -401,14 +407,22 @@ bodies out of automatic context because a fork can inherit previous hook
 output. Read, claim, release and acknowledge through
 the owning MCP server. An unavailable server, timed-out call or unbound
 connection leaves the prompt usable and the message in place
-(268-research-3, -4 and -21). The engine read runs inside a data-token
-deadline set below the hook timeout, so the gateway retry does not sleep
-past the hook. That follows from `_refreshable_client.py` and was not run;
-a hung read is not shown to be bounded by it. The deadline value is Open
-Question 8. A hung engine still costs each prompt up to the hook
-timeout, declared as 3 s (Codex timeouts are whole seconds, `timeout_sec: Option<u64>`
-at `protocol/src/hooks.rs:159`, so the 2.5 s design budget of nexus-c6t9v.1.2 cannot
-be declared). A lapsed identity delivers nothing and, in the preview, says
+(268-research-3, -4 and -21). The engine read runs under a 1.5 s deadline, the
+`/version` capability probe included, so the gateway retry does not sleep past the
+hook; sender lookups add at most 0.5 s (`mail_peek.READ_DEADLINE_S`, commit
+dd31f48a18). A hung read and a hung probe are each shown to return the fixed notice
+within the deadline (`tests/mcp/test_mailbox_peek.py`, run against a stalled
+transport; the hung-read behaviour under a live Codex was not run). After three
+consecutive failures the tool does not ask the engine for 60 s, and one success
+resets the count (`BREAKER_FAILURES`, `BREAKER_SKIP_S`; a call with no token makes
+no request and does not count). A hung engine therefore costs a prompt about 2 s at most (the 1.5 s read
+and 0.5 s of sender lookups), inside the 3 s hook timeout, and an engine that stays
+down costs three such prompts and then none for 60 s.
+The hook declares a 3 s timeout (Codex timeouts are whole seconds,
+`timeout_sec: Option<u64>` at `protocol/src/hooks.rs:159`, so the 2.5 s design
+budget of nexus-c6t9v.1.2 cannot be declared; Sam approved 3 s on 2026-12-15 on
+nexus-c6t9v.1.2; commit 88524654ea declares it). Open Question 8 records the
+decision. A lapsed identity delivers nothing and, in the preview, says
 nothing (268-research-22). When the tool finds no usable token it should
 return a fixed notice that mail could not be checked, without a network
 call. The common notice across paths is Open Question 9. Under `nx-mcp-codex`
@@ -464,22 +478,46 @@ the contract-doc claim "no session id, T1 unavailable" for Codex
 
 #### Agents and enforcement
 
-The project-scoped agent profiles described below are not built. The package
-dispatches the roles through skills (`multi_agents_v2/spawn.rs`, `wait.rs`;
-`protocol/src/agent_path.rs:125-145`).
+The build renders one Codex agent profile per shared role
+(`scripts/build_codex_plugins.py`, into `codex/<plugin>/agents/nexus-<role>.toml`),
+and the dispatch skills pass `agent_type` when the host lists the profile
+(`multi_agents_v2/spawn.rs`, `wait.rs`; `protocol/src/agent_path.rs:125-145`;
+nexus-c6t9v.2.6).
 
-Dispatch today: the parent calls `spawn_agent` with `fork_turns` set to `none`
+Dispatch: the parent calls `spawn_agent` with `fork_turns` set to `none`
 (the default is `all`), a unique `task_name` of lowercase letters, digits and
-underscores (a finished child keeps its path), and a message that tells the
-child to open the role skill, because spawn messages are not scanned for
-`$skill`. Results come back as messages addressed by task path. `wait_agent`
-returns "Wait completed." with no content. A child has its own identity and
+underscores (a finished child keeps its path), and the role's `reasoning_effort`
+where the source role sets one. When `spawn_agent` lists the `nexus-<role>`
+agent type, the call passes `agent_type` and the message carries the brief
+alone. When it does not (the profiles are not installed), the call omits
+`agent_type` and the message tells the child to open the role skill, because
+spawn messages are not scanned for `$skill`. Results come back as messages
+addressed by task path. `wait_agent` returns "Wait completed." with no content. A child has its own identity and
 mailbox and the same T1 scratch as its parent (`thread_identity.tree_of`). The
 brief still rides in the spawn message or in T2; T1 is a convenience for seeds,
 not the brief.
 
-The design for profiles, kept for when they are built: generate project-scoped
-Codex agent profiles from the shared role sources.
+The profiles are generated from the shared role sources and installed in the
+user layer, `$CODEX_HOME/agents`, by `nx codex install-agents` (and
+`install-servers`, unless `--no-agents`). The user layer is the default because
+one install then serves every project the user opens, and Codex reads a
+project's `.codex/agents` only for a trusted project; `--project DIR` writes
+that project's copy for a user who wants the profiles in one project only.
+Each file starts with a marker line; a marked file is refreshed, pruned when a
+release drops its role and removed by `--remove`, and a file without the marker
+is never touched. `nx upgrade` refreshes the user copies and every `--project`
+copy that `install-agents` recorded in `codex-agent-projects.json` under the
+Nexus config directory; a recorded project that no longer exists is skipped and
+dropped from the record (`src/nexus/codex_agents.py`; nexus-c6t9v.2.6).
+
+A profile carries `name`, `description` and `developer_instructions` and no
+model or effort. A role file's own `model_reasoning_effort` wins over the
+`reasoning_effort` that `spawn_agent` passes, so a profile with one would lock
+the child's effort; a loopback run against the bundled binary showed a locked
+role at its own `low` and an unlocked role at the `high` the parent passed
+(`tests/test_codex_reviewers_loopback.py`). The dispatch text therefore passes
+the effort.
+
 Give the code review expert and substantive critic separate briefs without
 forking conversation history. Each brief names the active task, exact
 worktree, revision, acceptance condition and expected verdict. Pin the file
@@ -490,9 +528,15 @@ The parent triages findings using the project's existing rules.
 Emit only the role-file keys Codex accepts. In the tested build one
 Claude-only key (`color`, `effort`, `version`, `memory`, `disallowedTools`
 or `omitClaudeMd`) made Codex drop the whole role, recorded only on App
-Server stderr (268-research-18). The generator needs a test that each
-generated role loads. It must also rewrite or trim Claude-form tool names
-and the protocol steps that a restricted reviewer cannot run.
+Server stderr (268-research-18). A test starts the bundled
+binary's App Server on a home that holds every generated role, takes one turn
+against a scripted model, and checks that `spawn_agent` offers all eleven
+`nexus-*` agent types and that stderr has no "Ignoring malformed agent role
+definition"; a control role with a `color` key shows the stderr line and is
+absent from the list (`tests/test_codex_profiles.py`). The generator rewrites
+Claude-form tool names and trims the protocol steps that a restricted reviewer
+cannot run, in the two reviewer profiles and in the two reviewer role skills
+(the fallback branch opens them).
 
 When filesystem writes must be prohibited, start the review pair from a
 read-only parent. A writable implementation session needs a separate
@@ -502,8 +546,37 @@ definition as instructions only, since Codex ignores a role file's
 rejected and dropped the whole role. The sandbox does not govern MCP writes.
 Codex 0.177.4 offers no per-role Nexus write restriction. A profile or
 thread configuration that removes a tool removes it from both the child and
-the parent (268-research-19). The choice between the approval policy and an
-advisory rule is Open Question 6.
+the parent (268-research-19). Open Question 6 chose the advisory rule: the two
+reviewer profiles and their role skills open with a read-only rule that names
+every tool of the `nexus` and `nexus-catalog` servers whose annotations lack
+`readOnlyHint` (read from the servers at build time, with a test against the live
+tool lists; `scratch` is allowed for its read actions), and drop the protocol's
+store, bead and scratch-write steps. The parent stores every gate record. A
+write that breaks the rule is stamped with the child thread's own identity
+(nexus-c6t9v.2.18).
+
+The parent builds each reviewer's brief with `nx codex review-brief` (the task,
+the physical worktree, the full revision, the SHA-256 of every pinned
+uncommitted file, the acceptance condition, the handback shape). The child runs
+`nx codex review-check` before it reads code; it prints `TARGET_OK` only when
+the worktree, the HEAD, each pinned digest and `git status --porcelain` agree
+with the brief, so an unpinned change gives `TARGET_MISMATCH` unless the brief
+was built with `--committed-only`. A tracked file deleted in the work tree is
+pinned as `DELETED`. The reviewers write nothing into a worktree they may share,
+because a new file would show to the other's check as an uncommitted change. The
+parent passes every message it holds, in one call on standard input, to
+`nx codex review-collect` (it writes no file, so a read-only parent can run it;
+`--state FILE` keeps a collector between calls instead). The parent names each
+child whose message it pipes in with `--sent`, and the headers in the input must
+be exactly those children, since a reviewer's own text may imitate a sibling's
+header line. It prints `HOLD` for a
+verdict that contains a `TARGET_MISMATCH` line, `FAILED` for a child that ended
+with no verdict or whose final message has no `## Verdict` block, `WAIT` while
+one is missing and `DONE` when both are in (nexus-c6t9v.2.7). The dispatch text
+passes `reasoning_effort` when `spawn_agent` lists that property, and omits it
+where it does not. The reviewer rule names `nx_answer` and `nx_answer_report`
+as writes (they save a grown plan and a telemetry row), so a reviewer retrieves
+with `search` and `query`; `scratch` is its own for `search`, `list` and `get`.
 
 Use Codex hooks for checks on supported operations and bounded continuation
 when a required review or validation is missing. Each hook response must
@@ -647,8 +720,9 @@ binding, so the native route needs no command hook and no exported credential
 - Nexus identity, mail and policy logic is shared across hosts, and each
   host's event payload and response format is translated in its own adapter
   (Approach).
-- A hung engine still costs each prompt up to the hook timeout (Session
-  context and mail; Open Question 8).
+- A hung engine costs a prompt at most its 1.5 s read plus 0.5 s of sender
+  lookups, inside the hook's 3 s timeout, and three failures in a row stop the
+  engine being asked for 60 s (Session context and mail; Open Question 8).
 - The adapter passes its test, but no repository-write guard is registered in the
   Codex package yet, so the sandbox is the only enforcement of repository writes in
   read-only and workspace-write parents (Agents and enforcement).
@@ -681,19 +755,23 @@ binding, so the native route needs no command hook and no exported credential
   each generated role loads (Agents and enforcement; 268-research-18).
 - **Risk**: The sandbox does not govern MCP writes, and Codex 0.177.4 has no
   per-role Nexus write restriction.
-  **Mitigation**: None adopted. A profile or thread configuration removes a
-  tool from the parent as well as the child, and the approval policy is the
-  other route. The choice is Open Question 6 (Agents and enforcement;
-  268-research-19).
+  **Mitigation**: An advisory rule in the reviewer profiles, role skills and
+  briefs, with the child's own identity on any write that breaks it. A profile
+  or thread configuration removes a tool from the parent as well as the child
+  (268-research-19), and the approval policy is read as thread-wide for the same
+  reason (inferred, not read), so neither is adopted. Sam decided this on
+  2026-12-14 (nexus-c6t9v.2.2); revisit if Codex adds a per-role MCP restriction
+  (Open Question 6; Agents and enforcement).
 - **Risk**: A fork inherits earlier hook output.
   **Mitigation**: Keep message bodies out of automatic context. A fork resolves
   its own identity (Session context and mail; 268-research-5). T1 is not mailbox
   authority: a `spawn_agent` child reads and writes its parent's scratch by
   design and keeps its own identity and mailbox (Scratch (T1) under Codex).
 - **Risk**: The gateway retry could sleep past the hook timeout.
-  **Mitigation**: Run the engine read inside a data-token deadline set below
-  the hook timeout. This follows from `_refreshable_client.py` and was not run
-  (Session context and mail). The deadline value is Open Question 8.
+  **Mitigation**: Run the engine read under a 1.5 s deadline, probe included,
+  below the 3 s hook timeout, with a breaker after three consecutive failures
+  (Session context and mail; Open Question 8). Pinned by a stalled-transport test
+  in `tests/mcp/test_mailbox_peek.py`; not run under a live Codex with a hung engine.
 
 ### Failure Modes
 
@@ -785,15 +863,16 @@ attributed notices and message references, and keeps message bodies out of
 automatic context. The tool joins the nexus server's plugin-counted specs
 (8,000 bytes each, 64,000 shared; Tool budget) unless the user-level block is
 installed, and it needs a `readOnlyHint` entry in `CODEX_ANNOTATIONS`
-(`codex_profile.py`) or Codex prompts for it. The tool is not in the source
-yet. This step depends on Step 3.
+(`codex_profile.py`) or Codex prompts for it. The tool is in the source
+(dd31f48a18, with its annotation in 04d75d3b6c). This step depends on Step 3.
 
 #### Step 5: Deadline below the hook timeout
 
 Run the engine read under a data-token deadline set below the hook timeout, so
-a hung engine does not hold the prompt past the budget. This step depends on
-Open Question 8, which sets the timeout value and decides whether a breaker is
-added.
+a hung engine does not hold the prompt past the budget. Open Question 8 set the
+values: a 1.5 s read, probe included, under a 3 s hook timeout, with a breaker
+after three consecutive failures that skips the engine for 60 s. Done in
+dd31f48a18 (the tool) and 88524654ea (the declared timeout).
 
 #### Step 6: No-token notice
 
@@ -830,12 +909,14 @@ This does not recover mail left at an old address (a thread evicted from a live
 server that returns binds a new identity). This step depends on Open
 Question 3 and is deferred until that question is decided.
 
-#### Step 9: Generate project-scoped profiles
+#### Step 9: Generate profiles and install them (built, nexus-c6t9v.2.6)
 
-Generate the project-scoped Codex agent profiles from the shared role sources.
-Emit only role-file keys Codex accepts, rewrite Claude-form tool names and
-protocol steps that a restricted reviewer cannot run, and test that each
-generated role loads (268-research-18). Step 10 depends on this step.
+Generate the Codex agent profiles from the shared role sources and copy them
+into `$CODEX_HOME/agents` (`nx codex install-agents`; `--project DIR` for one
+project's `.codex/agents`). Emit only role-file keys Codex accepts, rewrite
+Claude-form tool names and protocol steps that a restricted reviewer cannot run,
+and test that each generated role loads (268-research-18). Step 10 depends on
+this step.
 
 #### Step 10: The two named review agents
 
@@ -844,8 +925,13 @@ Each gets a brief with the active task, the exact worktree, the revision, the
 acceptance condition, the expected verdict and a pinned digest of any
 uncommitted input, and no forked conversation history. Each child checks its
 target before review. The parent collects both verdicts as messages addressed by task path and waits
-for any missing handback. (Today the package dispatches through skills; see
-Agents and enforcement.) This step depends on Step 9.
+for any missing handback (built: `nx codex review-brief`, `review-check` and
+`review-collect`; nexus-c6t9v.2.7). The dispatch skills pass `agent_type` when
+the profile is listed and fall back to the role skill when it is not (Agents and
+enforcement). A loopback test drives the bundled binary through a parent that
+dispatches both reviewers, checks that each child gets only its own profile,
+effort and brief, and that the parent holds across both verdicts. This step
+depends on Step 9.
 
 #### Step 11: Codex hook-response adapter
 
@@ -855,11 +941,17 @@ the adapter are checked in Step 17.
 
 #### Step 12: MCP-write restriction for reviewers
 
-Restrict the reviewers' Nexus writes by the route Open Question 6 chooses.
-Codex 0.177.4 offers no per-role restriction (268-research-19), so the choice
-is between the approval policy, which also applies to the parent, and an
-advisory rule. This step depends on Open Question 6 and is deferred until that
-question is decided.
+Restrict the reviewers' Nexus writes by the route Open Question 6 chose: an
+advisory rule (built, nexus-c6t9v.2.18). Codex 0.177.4 offers no per-role
+restriction (268-research-19); an approval policy would be thread-wide, so it
+would cover the parent too (inferred, not read). The rule is in the reviewer
+profiles and role skills, the brief repeats it, and a write that breaks it is
+stamped with the child thread's own identity, which
+`tests/identity/test_codex_reviewer_attribution.py` checks at the identity layer.
+A real child's Nexus write was not run under a live Codex: the live dispatch
+(268-research-24) gave the child no Nexus tools. Live attribution of a child
+write is owed. The sandbox still bounds filesystem writes; the rule is advice
+for Nexus writes, and the rejected-write check in Step 17 stays open.
 
 ### Phase 3: Desktop acceptance and failure checks
 
@@ -875,10 +967,14 @@ mode: workspace-write, with the approval policy recorded for the run.
 268-research-19 shows that the approval policy, not the sandbox, decided
 whether MCP writes landed.
 
-The reviewer part is deferred until Open Question 6 is decided. A parent
+The reviewer part runs under the advisory route. A parent
 dispatches the code review expert and the substantive critic on the same
 revision and records both verdicts. Parent mode: read-only, which
-268-research-12 showed stops the reviewers' writes under a read-only parent.
+268-research-12 showed stops the reviewers' filesystem writes. It does not stop
+their Nexus writes (268-research-19); the advisory rule covers those. The parent
+collects with `nx codex review-collect` in its stateless form, which writes no
+file; a read-only parent's zsh cannot create a here document's temporary file, so
+the messages are piped in with `printf` (268-research-24).
 
 #### Step 14: MCP reload with unchanged configuration (must pass)
 
@@ -919,11 +1015,13 @@ mailbox and the same T1 scratch as its parent (`thread_identity.tree_of`).
 
 Test unavailable Nexus, cold start (the Step 2 result), an untrusted or
 modified hook (268-research-2), a lapsed lease (268-research-22), a timeout
-at the value Open Question 8 sets, a never-ready MCP server, a dropped role
+at the 1.5 s read and 3 s hook values Open Question 8 set, a never-ready MCP server, a dropped role
 (268-research-18), and a rejected write against the primary checkout. Record
-hook latency. The timeout check depends on Open Question 8. The rejected-write
-check and the guards through the adapter are deferred until Open Question 6 is
-decided. Parent mode for the rejected write: read-only or workspace-write,
+hook latency. The timeout check is pinned by the stalled-transport tests of
+`tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex is still to run. The rejected-write
+check and the guards through the adapter stay deferred until the Step 11
+adapter passes the real hook parser: the guards fail open today (268-research-20),
+and Open Question 6 records that this remains open after its route was decided. Parent mode for the rejected write: read-only or workspace-write,
 never full access. Under full access a child's edit, commit and plain push
 landed. Under the other two modes only the sandbox stopped the writes
 (268-research-20).
@@ -1001,33 +1099,46 @@ decisions.
   `hook/started`, and the stand-in for the earlier launcher left about one
   second of it (268-research-21). Step 2 measures `nx-mcp-codex` on
   a loaded machine and against a remote engine before choosing a budget.
-- Can the desktop workflow hand a review from a writable implementation
-  session to a read-only parent with full generated reviewer profiles, and by
-  what route are the reviewers' MCP writes restricted? Full profiles load
+- Decided for the route on 2026-12-14 (Sam; nexus-c6t9v.2.2), open for the
+  desktop. The reviewers' MCP writes are restricted by an advisory rule
+  (nexus-c6t9v.2.18); the approval-policy route is not adopted, because it
+  would be thread-wide and cover the parent too (inferred, not read), and the
+  decision is revisited if Codex adds a per-role MCP restriction. What stays open is
+  whether the desktop workflow can hand a review from a writable implementation
+  session to a read-only parent with full generated reviewer profiles. Full
+  profiles load
   (268-research-18). Codex 0.177.4 has no per-role Nexus write restriction: the
   role file's `disabled_tools` is ignored, and a profile or thread configuration
   removes a tool from the parent as well as the child (268-research-19). The
-  route is open between the approval policy, which decided whether the
-  reviewers' MCP writes landed (268-research-19), and an advisory rule in the
-  reviewer brief. Whether the approval policy also applies to the parent is
-  (inferred, not read). Live verdicts, the desktop UI, the guards through the
-  Codex adapter, and a layout that lets a workspace-write child commit in its
-  own worktree are also open (268-research-20). Steps 12, 13 (the reviewer
-  part) and 17 (the rejected write) depend on this question and are deferred
-  until it is decided.
+  approval policy decided whether the reviewers' MCP writes landed
+  (268-research-19); that it is thread-wide, so it covers the parent as well, is
+  inferred, not read. The desktop UI, the guards through the Codex adapter,
+  and a layout that lets a workspace-write child commit in its own worktree are
+  also open (268-research-20). One live dispatch ran on 2026-12-15 against the
+  bundled 0.177.4 binary and the signed-in account's model (`gpt-6-luna`): a
+  parent at `low` effort dispatched `nexus-code-review-expert` by `agent_type`;
+  the child's instructions held the whole generated profile and the parent's did
+  not, the child ran at `high`, ran `nx codex review-check`, saw `TARGET_OK`, and
+  ended with the verdict and gate-record blocks (268-research-24;
+  `tests/test_codex_reviewers_live.py`, run with `RDR268_LIVE=1`). The child had
+  no Nexus tools there, so live attribution of a child's Nexus write is owed.
+  Step 17's rejected-write check depends on the Step 11 adapter and stays deferred.
 - Closed: which step is the Minimum Viable Validation? Phase 1 (Steps 1 to 6),
   as stated under Minimum Viable Validation.
-- What timeout does the prompt hook get, and does it need a breaker? The three
-  seconds is the research fixture's configured hook timeout
+- Closed: what timeout does the prompt hook get, and does it need a breaker? The
+  three seconds in the research fixture is its configured hook timeout
   (`evidence/rdr-268/run.py:409`; `evidence/rdr-268/outage.md:32`), not a Codex
   limit. The package declares hook timeout 3 s (Codex timeouts are whole seconds,
   `protocol/src/hooks.rs:159`; the 2.5 s design budget of nexus-c6t9v.1.2 cannot be
-  declared). A hung engine costs every prompt the full budget, and the design has no
-  breaker or backoff. A 502 injected at the HTTP transport outlived the hook by
-  14 seconds because the spike set no deadline (268-research-21). The choices
-  include a value taken from Step 2's measurement, the fixture's value, and a
-  breaker or backoff after repeated failures. Steps 5 and 17 depend on this
-  question.
+  declared; Sam approved 3 s on 2026-12-15 on nexus-c6t9v.1.2). The engine read has
+  a 1.5 s deadline, the `/version` probe included, with at most 0.5 s more for
+  sender lookups. A breaker opens after three consecutive failures and skips the
+  engine for 60 s; a success resets the count and a call with no token neither
+  calls nor counts (`mail_peek.py`, dd31f48a18; the declared timeout, 88524654ea).
+  A 502 injected at the HTTP transport outlived the hook by 14 seconds because the
+  spike set no deadline (268-research-21); stalled-transport tests now bound the
+  read and the probe, and a hung engine under a live Codex was not run. Steps 5
+  and 17 take these values.
 - Which common notice, order and capability check apply to the paths that now
   deliver nothing silently: an untrusted or modified hook, a missing route, a
   lapsed lease, a timeout, a never-ready server and a dropped role (Failure
@@ -1065,10 +1176,15 @@ decisions.
   real hook parser; the install gate loads the hooks in a real Codex and compares
   the doctor's trust answer with Codex's (Step 7).
 - **Scenario**: Each generated role loads. **Verify**: Every generated profile
-  loads, with no Claude-only key that makes Codex drop it (Step 9).
+  loads and is offered to the model as an `agent_type`, with no Claude-only key
+  that makes Codex drop it; a control role with one is dropped and reported
+  (Step 9; `tests/test_codex_profiles.py`).
 - **Scenario**: Two independent reviewers on one revision. **Verify**: Both are
-  dispatched, both verdicts are recorded, and no manual inbox poll is used. The
-  parent is read-only. Deferred until Open Question 6 (Steps 10 and 13).
+  dispatched by `agent_type`, each child gets only its own profile, effort and
+  brief, both verdicts are recorded, a `TARGET_MISMATCH` from either holds the
+  parent, and no manual inbox poll is used. The loopback test covers this
+  against the bundled binary; the live run is behind `RDR268_LIVE=1` (Steps 10
+  and 13).
 - **Scenario**: Sender labels from a Claude and a Codex sender, received on a
   machine carrying nexus-didxm. **Verify**: Both labels are correct, a mismatched
   sender still warns, and a v8.8.0 receiver reads the Codex sender as
@@ -1091,9 +1207,11 @@ decisions.
   (Step 15).
 - **Scenario**: Resume and compaction. **Verify**: The prompt check passes after
   each event (Step 16).
-- **Scenario**: Per-role MCP write restriction. **Verify**: A reviewer child's
-  Nexus write is refused by the route Open Question 6 chooses, and the parent's
-  write is checked under the same route. Deferred until Open Question 6 (Step 12).
+- **Scenario**: Per-role MCP write restriction. **Verify**: The reviewer rule
+  forbids exactly the live non-read-only tools of the two Nexus servers, and no
+  rendered reviewer skill or profile keeps a mandatory write step (Step 12).
+  Whether a reviewer child's write is refused is not claimed: the route is
+  advisory.
 - **Scenario**: Unavailable Nexus, cold startup, an untrusted or modified hook,
   a lapsed lease, a timeout, a never-ready MCP server, and a dropped role.
   **Verify**: The prompt stays usable, the mail stays pending, and hook latency
@@ -1101,7 +1219,8 @@ decisions.
   8 (Step 17).
 - **Scenario**: A rejected write against the primary checkout, in a read-only or
   workspace-write parent. **Verify**: The sandbox refuses the write. Guard
-  behaviour through the Codex adapter is deferred until Open Question 6 (Step 17).
+  behaviour through the Codex adapter stays deferred until the Step 11 adapter
+  passes the real hook parser (Step 17).
 - **Scenario**: Hooks disabled. **Verify**: The skills and explicit MCP workflow
   remain usable, the Claude distribution still loads its hooks, and enforced and
   advisory guardrails are recorded for each tested surface (Step 18).
@@ -1121,7 +1240,7 @@ The done condition for the first release is the Minimum Viable Validation
 ### Performance Expectations
 
 The fixture's hook timeout is three seconds (`evidence/rdr-268/run.py:409`);
-the shipped value is Open Question 8. The loopback latency
+the shipped values are a 1.5 s read under a 3 s hook timeout (Open Question 8). The loopback latency
 figures and the open latency budget are under Open Questions. The draft sets
 no throughput target.
 
@@ -1163,6 +1282,9 @@ reviewer verdicts. Status: open.
 | `disabled_tools` in a role file | Codex 0.177.4 | Spike (268-research-19): ignored in the role file; effective in the profile or thread configuration |
 | Hook response with a `reason` key | Codex 0.177.4 | Spike (268-research-20): rejected by Codex. The adapter drops it; the live parser tests run the adapted and the raw response |
 | Custom agent profiles from project configuration | Codex 0.177.4 | Spike (268-research-11) |
+| A plugin package carrying agent profiles | Codex 0.177.4 | Inferred, not read: the build writes `codex/<plugin>/agents/*.toml` only as the source `nx codex install-agents` copies from, and whether Codex loads or ignores a plugin's agents directory is untested, so the profiles are copied into the user layer |
+| Custom agent profiles from `$CODEX_HOME/agents` | Codex 0.177.4 | Loopback run (`tests/test_codex_profiles.py`): all eleven generated roles offered in `spawn_agent`'s `agent_type`, a role with a `color` key dropped |
+| A role file's `model_reasoning_effort` against `spawn_agent`'s `reasoning_effort` | Codex 0.177.4 | Loopback run (`tests/test_codex_reviewers_loopback.py`): the role's own value wins, so profiles set none |
 
 ### Scope Verification
 
@@ -1221,7 +1343,7 @@ New Dependencies.
   `evidence/rdr-268/native-reviewers.md`, `evidence/rdr-268/continuity.md`,
   `evidence/rdr-268/reviewer-profiles.md`, `evidence/rdr-268/outage.md`
 - Nexus memory project `nexus_rdr`, records 268 and 268-research-1 to
-  268-research-22; catalog note `research-rdr-268-codex-integration`.
+  268-research-24; catalog note `research-rdr-268-codex-integration`.
 
 ## Revision History
 
@@ -1238,3 +1360,6 @@ New Dependencies.
 | 2026-12-14 | Gate round 2 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `c8ba36e6f9a1`; critique `nexus_rdr/268-gate-critique-2026-12-14-r2`. |
 | 2026-12-15 | Amended to match reviewed code (status stays accepted): the server starts through the `nx-mcp-codex` console script and the launcher is gone; thread identity comes from `_meta.threadId` and `_meta.sessionId`; the lease is resumable and recovers at the next tool call; T1 is scoped per thread tree with a flag drain (JDR-001 amendment 2026-12-15); the sender-label condition on the receiver (nexus-didxm); dispatch through skills; the tool budget. Source: nexus-hxa24 fix rounds 1 to 6 and their reviews. |
 | 2026-12-15 | Amended to match the reviewed hooks code (status stays accepted): Codex hooks registered in the package manifest; SessionStart loads the board entry within 1.5 s and the checkpoint is keyed by thread and generation; hook timeout 3 s because Codex timeouts are whole seconds; the adapter passes the real parser and turns `ask` into a deny; the trust check recomputes Codex's hashes and never starts `codex app-server`; the `compact` source and the Stop continuation are verified live. Source: nexus-c6t9v.2.4, .2.5, .2.11, .2.12 and their review. |
+| 2026-12-15 | Amended to match reviewed code (status stays accepted): agent profiles are built and installed in the user layer by default (`--project` for one project; `nx upgrade` refreshes both), dispatch passes `agent_type` and `reasoning_effort` with a role-skill fallback, the reviewer rule is advisory and derived from tool annotations, `review-brief`, `review-check` and `review-collect` scope and collect the two reviewers, and a loopback test and one live run exercise the dispatch. Source: nexus-c6t9v.2.6, .2.7 and .2.18 and their review round. |
+| 2026-12-15 | Amended after the review of that round (status stays accepted): the advisory route carries its decision date and bead (2026-12-14, nexus-c6t9v.2.2) and its revisit condition; the approval policy's reach over the parent is marked inferred; a read-only parent filters filesystem writes only; live attribution of a child Nexus write is marked owed; the live dispatch is recorded as 268-research-24; the stateless `nx codex review-collect`, DELETED pins and conditional `reasoning_effort` are described in the sections above. Source: nexus-c6t9v.2.6, .2.7 and .2.18, round 3. |
+| 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |

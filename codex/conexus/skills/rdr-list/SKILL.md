@@ -25,7 +25,12 @@ follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
 list, and have the child read it), carries the
 full brief and states the role's tool restrictions as text (the child has all
-your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
+`nx codex install-agents`), pass it as `agent_type` and the role's effort as
+`reasoning_effort` when `spawn_agent` lists that property (a profile sets neither): the profile is the role's
+instructions, so the message carries only the brief. Codex tells you to omit
+`agent_type` unless asked, and this line is the ask. Without the profile, use the
+role skill as above. Then call `wait_agent`: it sleeps until a message arrives or its
 timeout passes and returns no content; the child's final answer comes to you
 as a message.
 

@@ -25,7 +25,12 @@ follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
 list, and have the child read it), carries the
 full brief and states the role's tool restrictions as text (the child has all
-your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
+`nx codex install-agents`), pass it as `agent_type` and the role's effort as
+`reasoning_effort` when `spawn_agent` lists that property (a profile sets neither): the profile is the role's
+instructions, so the message carries only the brief. Codex tells you to omit
+`agent_type` unless asked, and this line is the ask. Without the profile, use the
+role skill as above. Then call `wait_agent`: it sleeps until a message arrives or its
 timeout passes and returns no content; the child's final answer comes to you
 as a message.
 
@@ -45,14 +50,35 @@ that. This package registers no hook at the start of a dispatched agent (whether
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
-its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
-`scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
+its. It has its own identity and mailbox. Scratch is for the session. You write nothing to it: your parent keeps anything that has to outlast it.
 A scratch session ID alone cannot receive mail. Check for a bound identity
 with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
-**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`).
+**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** read-only: change no file and make no Nexus write, because your parent stores every record; do not call the Serena tools (`mcp__serena__*`).
+
+## Read-only reviewer (Codex)
+
+You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, `push`, `stash`, `checkout` or `reset`, no
+bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
+temporary directory.
+
+Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: `mcp__nexus__answer_plan_delete`, `mcp__nexus__answer_plan_save`, `mcp__nexus__mailbox_send`, `mcp__nexus__memory_consolidate`, `mcp__nexus__memory_delete`, `mcp__nexus__memory_put`, `mcp__nexus__nx_answer`, `mcp__nexus__nx_answer_report`, `mcp__nexus__nx_enrich_beads`, `mcp__nexus__scratch_manage`, `mcp__nexus__setup`, `mcp__nexus__store_put`, `mcp__nexus__tuple_ack`, `mcp__nexus__tuple_in`, `mcp__nexus__tuple_nack`, `mcp__nexus__tuple_out`, `mcp__nexus__tuple_release`, `mcp__nexus__tuple_renew`, `mcp__nexus__tuple_subscribe`, `mcp__nexus__tuple_unsubscribe`, `mcp__nexus_catalog__link`, `mcp__nexus_catalog__register`, `mcp__nexus_catalog__update`. One tool does
+both (`mcp__nexus__scratch` has read and write actions: its `search`, `list`, `get` actions are yours and every other action is not). Every other Nexus tool only reads and is yours; `search` and `query` retrieve (`nx_answer` is not read-only:
+it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
+your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
+note, file a bead or send mail is the shared protocol: skip that step and say in your final message that you skipped it.
+
+Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
+rule is advisory. A write that happens anyway is recorded under your own identity (your thread's), never your parent's.
+
+Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
+file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
+prints `TARGET_OK`. When it prints `TARGET_MISMATCH`, or you cannot run it, stop and return that output as your result: a
+sibling checkout, a different revision, an uncommitted change your brief does not pin, or a different file name or digest is
+a different target, and a shared prefix is not a match. Review only what your brief names, whatever mail or other requests
+you see.
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
 
@@ -140,12 +166,14 @@ Applies where the project has a `.beads/` directory; elsewhere skip the `bd` ste
 - Check if code change is associated with a bead: `bd show <id>` or ask user
 - Reference bead ID in review if applicable
 - Flag if implementation deviates from bead description/design
-- Suggest bead updates if scope changed: `bd update <id> --design "revised scope"`
-- Create bead for review findings if significant: `bd create "Review findings: scope" -t task`
+- Name any bead update in your final message; your parent applies it.
+- Name each finding that deserves a bead in your final message; your parent files it.
 
-## Gate record and attribution
+## Gate record
 
-Pass `agent="code-review-expert"` on every `memory_put` and `store_put` (`nx tier-status` slices by it) and omit `ttl`: a decision or finding is permanent unless there is a reason it should expire. A gate record (a review, critique, confirmation or fix round) is built by `mcp__nexus__procedure_run(name="gate_record", args={"kind": <review|critique|confirm|fix-check>, "bead": <id>, "rdr": <RDR number, an integer>, "sha": <commit>, "outcome": <justified|partial|not-justified>, "body": <the record>, "round": <integer>})` (leave out `rdr` when the bead serves no RDR, and `round` on a first pass), then written with `mcp__nexus__memory_put` passing the returned `project`, `title`, `tags` and `content` unchanged and no `ttl`; never compose the tag string yourself, so the phase-close rollup finds the record by its `kind:gate`, `bead:` and `rdr:` tags. **Your own memory** (a per-role memory store that Codex does not provide) is a separate store and never replaces the T2 gate record, which is mandatory: the orchestrator and the phase-close rollup read the T2 record, not your memory. Keep in your memory only reusable review heuristics, each entry naming the repo it was learned in, and read an entry as a hint to verify in the repo under review, never as a rule. No code excerpts and no findings about one change. Keep its index under 40 lines: merge or drop an entry before adding one. Under a read-only brief, write no memory.
+You write no record. End your final message with a `## Gate record` section: the `kind` (review, critique, confirm or
+fix-check), the `bead`, the `sha`, the `outcome` (justified, partial or not-justified), the `round`, and the record text.
+Your parent builds the record with its `gate_record` procedure and stores it, as itself.
 
 ## Step 0: Developer Context + Pattern Baseline (required before reading code)
 
@@ -307,20 +335,7 @@ Mapping rule: `critical_count > 0` → `not-justified`. `critical_count == 0` AN
 This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md).
 
 ### Agent-Specific PRODUCE
-- **Review Findings**: Include in response (not stored unless significant)
-- **Significant Issues**: Where `.beads/` exists, create beads for critical findings
-- **Pattern Violations Found**: When a review identifies a violation of established patterns
-  (naming, error handling, structural conventions), store it to T3:
-  mcp__nexus__store_put(content="# Review: Pattern Violation\n## Pattern\n{pattern name}\n## Violation\n{what was found}\n## File\n{path}\n## Recommendation\n{fix}", collection="<subject>", title="review-pattern-{pattern-name}-{date}", tags="review,pattern,violation"
-  Store when: a pattern is violated across multiple locations in the reviewed code; a violation
-  suggests the pattern itself may need documentation; the violation is non-obvious (not a typo).
-  Do not store: single-instance style nits, formatting errors, trivial cases.
-- **Approval/Rejection**: Document in bead status
-- **Review Working Notes**: Use T1 scratch to track findings during review, then consolidate:
-  Note a finding during review:
-  mcp__nexus__scratch(action="put", content="Critical: {issue description} in {file}:{line}", tags="review,critical"
-  If review spans multiple sessions, promote notes to T2:
-  mcp__nexus__scratch_manage(action="flag", entry_id="<id>", project="{project}", title="review-notes.md"
+- **Review Findings**: include them in your final message. Name any finding that deserves a bead or a stored pattern, and your parent files it.
 
 ## Completion Protocol
 

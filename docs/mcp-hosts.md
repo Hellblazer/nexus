@@ -117,7 +117,7 @@ errors, times out or is skipped leaves the thread running without it.
 | Stop | With `NX_CODEX_REQUIRE_REVIEWS=1`, continues a turn that edited files and has not dispatched both a `code_review_expert_` and a `substantive_critic_` agent, at most twice per thread and turn. Off by default. | 10 s |
 | SessionEnd | Flushes the flagged T1 scratch rows of the thread's tree to T2 within 1.5 s. Best effort: the engine's own expiry still applies. | 3 s |
 
-Codex timeouts are whole seconds, so the 2.5 s design budget of the mail check is declared as 3 s. Project instructions are not
+Codex timeouts are whole seconds, so the 2.5 s design budget of the mail check is declared as 3 s (Sam approved 3 s on 2026-12-15, nexus-c6t9v.1.2). Project instructions are not
 loaded by a hook: Codex reads `AGENTS.md` itself.
 
 Codex runs a plugin hook only after you trust it, and it skips an untrusted
@@ -166,6 +166,49 @@ the plugin. A server you already define yourself is left alone and named.
 `--remove` takes the block out. `nx upgrade` refreshes an existing block, since
 the paths move when the tool is reinstalled; it never creates one. The `setup`
 skill offers the command after the CLI is installed.
+
+The same command installs the agent profiles. A Codex plugin cannot ship
+agents, so `nx codex install-servers` (or `nx codex install-agents`, which can
+also write a project's `.codex/agents`) copies the plugin's
+`agents/nexus-<role>.toml` files into `$CODEX_HOME/agents`. The user directory is
+the default because it works in every project; `--project` is for one project.
+A profile carries the role's whole instructions in Codex's tool names, with only
+the three role-file keys Codex 0.177.4 applies; any other key makes Codex drop
+the role. The parent names a profile in `spawn_agent`'s `agent_type` and passes the
+role's effort in `reasoning_effort` when `spawn_agent` lists that property (a profile
+sets neither model nor effort). The
+two review profiles, `nexus-code-review-expert` and `nexus-substantive-critic`,
+start with a read-only rule that names every Nexus tool the servers mark not
+read-only, and leave every Nexus write to the parent. The same rule and trims are
+in the two reviewers' role skills, which a child reads when no profile is
+installed. Codex 0.177.4 has no per-role tool restriction, so that rule is
+advisory; a write that happens anyway is recorded under the child's own identity.
+Profiles with the marker line are refreshed and pruned; a file of yours without it
+is never touched. `nx upgrade` refreshes them in the user directory and in each
+project directory `install-agents --project` recorded.
+
+The parent builds a reviewer's brief with `nx codex review-brief` (the task, the
+physical worktree, the full revision, a SHA-256 for each uncommitted file, the
+acceptance condition) and dispatches with `fork_turns` set to `none`. The
+reviewer runs `nx codex review-check` first and goes on only when it prints
+`TARGET_OK`: the path, the full HEAD and each pinned file's name and digest
+must equal the brief's and no changed or untracked file may be left unpinned
+(`--committed-only` reviews the committed tree alone), so a sibling checkout that
+shares the path as a prefix does not pass. The parent records each reviewer's
+final message, addressed by its `task_name` (the child id the parent holds), with
+`nx codex review-collect`, which says WAIT until both are in, HOLD on a
+`TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict or whose
+message has no `## Verdict` block. The parent passes every message in one call on
+standard input and the command writes no file, so a read-only parent can run it
+(`--state FILE` keeps the collector in a file instead). The parent names each
+child whose message it pipes in with `--sent`, and the command refuses a header
+that is not one of them, because a reviewer's own text may imitate a sibling's. A tracked file deleted in
+the work tree is pinned as `DELETED`. Two reviewers may share one work tree, so
+neither writes into it (test caches included): the other's check would report the
+new file as an uncommitted change. The reviewer rule lists `nx_answer` and
+`nx_answer_report` as writes (they save a grown plan and a telemetry row); a
+reviewer retrieves with `search` and `query`, and `scratch` is its own for the
+`search`, `list` and `get` actions.
 
 #### Tool budget and what a plugin cannot configure
 
