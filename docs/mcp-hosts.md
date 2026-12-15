@@ -63,8 +63,6 @@ Availability starts with the first client tag containing the Codex packages.
 The earlier v8.7.1 tag contains only the Claude packages. Install the CLI and
 set up the service first. Make sure Codex can find `uv`, `nx-mcp` and
 `nx-mcp-catalog` on its PATH. Use a clean profile for the first installation.
-Avoid enabling a local conversion or duplicate manual server entries alongside
-the native plugins.
 
 ```bash
 codex plugin marketplace add https://github.com/Hellblazer/nexus.git
@@ -83,6 +81,41 @@ dispatch, channel notifications and Tool Spill remain Claude-specific.
 
 Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
 marketplace and installed copies. Start a new session after an upgrade.
+
+#### Tool budget and what a plugin cannot configure
+
+Codex gives the MCP tools of agent plugins a budget: 8,000 bytes for one tool
+spec and 64,000 bytes for all of them together, shared by every agent plugin
+you enable (`mcp_tool_exposure.rs` in Codex 0.177.4; open issue
+[openai/codex#44308](https://github.com/openai/codex/issues/44308)). The
+conexus and sn plugins are agent plugins. A tool that falls outside the budget
+is registered but hidden: the model is not shown it and tool search does not
+find it. The full Nexus tool set is about 104 KB of specs, so on its own it
+exceeds the shared budget, and the Nexus Catalog, Sequential Thinking and Serena
+servers draw on the same 64,000 bytes. Check what the model can see with
+`codex exec` and a prompt that lists the `mcp__nexus__*` tools.
+
+A same-named entry in your own `~/.codex/config.toml` replaces the plugin's
+server and is not counted against the budget, so a `[mcp_servers.nexus]` table
+puts every Nexus tool in front of the model. Two costs come with it. The plugin
+launcher and `${PLUGIN_ROOT}` do not apply to a user entry, so it needs a command
+that resolves on its own, and the variables a standalone `nx-mcp` process needs
+are listed under "Reply addresses for standalone MCP sessions" below. Every
+exposed tool spec is also repeated in the prompt each turn, which costs tokens.
+`nx upgrade` never rewrites a user-level entry.
+
+A plugin's `mcp.json` accepts only `type`, `command`, `args`, `url`, `env` and
+`cwd`. A server entry that carries `startup_timeout_sec`, `tool_timeout_sec`,
+`required`, `default_tools_approval_mode` or a per-tool `approval_mode` is
+dropped without a message, and the plugin still reads as installed. The
+`[plugins."conexus@nexus-plugins".mcp_servers.<server>]` tables in `config.toml`
+tune a plugin's server without replacing it: `enabled`, `enabled_tools`,
+`disabled_tools` and approval modes. Timeouts are not among them, so a longer
+timeout needs a same-named user entry. Codex's defaults are 30 seconds to start
+a server and 300 seconds for one tool call. In non-interactive `codex exec`, an
+MCP call that needs approval is cancelled; set the approval mode in that table
+or run interactively.
+
 The [OpenAI plugin guide](https://developers.openai.com/plugins/build/plugins)
 covers the marketplace layout and portable manifests.
 
