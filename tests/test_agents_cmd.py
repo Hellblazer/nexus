@@ -342,6 +342,7 @@ class TestTheWriteIsAtomicAndItsFailureIsNamed:
         current = compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
         dest.write_text(current + "\nstale\n", encoding="utf-8")
         dest.chmod(0o640)
+        mode_before = dest.stat().st_mode & 0o777  # 0o640 on POSIX; Windows keeps only a read-only bit and reads 0o666
         inode_before = dest.stat().st_ino
         replaced: list[tuple[str, str]] = []
         real_replace = os.replace
@@ -352,7 +353,7 @@ class TestTheWriteIsAtomicAndItsFailureIsNamed:
         assert replaced and Path(replaced[0][1]).resolve() == dest.resolve()
         assert Path(replaced[0][0]).resolve().parent == dest.resolve().parent
         assert dest.stat().st_ino != inode_before
-        assert dest.stat().st_mode & 0o777 == 0o640, "the replacement keeps the file's mode"
+        assert dest.stat().st_mode & 0o777 == mode_before, "the replacement keeps the file's mode"
         assert dest.read_text(encoding="utf-8") == current
         assert [p.name for p in dest.parent.iterdir()] == [dest.name], "no temp file is left behind"
 
