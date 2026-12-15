@@ -1647,7 +1647,8 @@ public final class PgVectorRepository {
         final boolean chashAllowed = chashAllow != null;
         final WherePlan manifestPlan = chashAllow == null && wherePlan.manifest() != null ? wherePlan : null;
         Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
-            boundMs, collectionNames, () -> phases.route,
+            tenant, nResults, boundMs, collectionNames,
+            () -> phases.route + (budget.repairStarted() ? "+exact" : ""),
             () -> runPlainSearchStatement(tenant, model, fn, dim, sel, nResults, budget, true, phases, chashAllowed,
                                           manifestPlan));
 
@@ -4212,7 +4213,7 @@ public final class PgVectorRepository {
         String gateQueryText = queryText;
 
         Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
-            searchBoundMs(), collectionNames, () -> "hybrid",
+            tenant, nResults, searchBoundMs(), collectionNames, () -> "hybrid",
             () -> tenantScope.withTenant(tenant, ctx ->
                 hybridRank(ctx, dim, queryVec, gateQueryText, sel, wherePlan, nResults, selectiveGateMax,
                            model, tenant, PgVectorRepository::searchBoundMs, false, chashAllow, null)));
@@ -5674,7 +5675,7 @@ public final class PgVectorRepository {
             String tenant, org.jooq.Table<?> fn, int nResults, boolean excludeSensitive, List<String> collections) {
         // search-503: a statement that hits the bound is the typed timeout, not a bare failure.
         Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
-            searchBoundMs(), collections, () -> "scoped", () -> tenantScope.withTenant(tenant, ctx -> {
+            tenant, nResults, searchBoundMs(), collections, () -> "scoped", () -> tenantScope.withTenant(tenant, ctx -> {
             // nexus-g17tf: bound the statement so an orphaned or pathological
             // scan cancels (57014) instead of pinning xmin for hours. First, so the
             // GUC round trips below run under its network bound too (nexus-u9zkn).
@@ -5745,7 +5746,8 @@ public final class PgVectorRepository {
         boolean manifestPredicate = rb.hasManifest();
         // search-503: a statement that hits the bound is the typed timeout, not a bare failure.
         Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
-            searchBoundMs(), List.of(sel.nameArray()), () -> "scoped", () -> tenantScope.withTenant(tenant, ctx -> {
+            tenant, nResults, searchBoundMs(), List.of(sel.nameArray()), () -> "scoped",
+            () -> tenantScope.withTenant(tenant, ctx -> {
             // nexus-g17tf: bound the statement first (see runCombinedQuery), so the GUC round
             // trips below run under its network bound too (nexus-u9zkn).
             PgSession.setSearchStatementTimeout(ctx, searchBoundMs());
@@ -9059,7 +9061,8 @@ FROM scope s
      * is a known residual of this minimum fix for a chunk-row predicate (a manifest predicate's short page is
      * re-run, see the {@code rerunWhenShort} overload, nexus-6pfgb.61), as is the re-run's own
      * statement_timeout budget: a call that starves AND whose exact re-run is
-     * slow can take up to two bounds, never unbounded.
+     * slow can take up to two bounds, never unbounded. {@code /search} is the exception (search-503): its re-run, empty
+     * page or short, draws on one {@link SearchStatementBudget}, so the whole call takes at most one bound.
      */
     private static <R extends Result<? extends Record>> R exactOnUnderReturn(
             DSLContext ctx, int nResults, java.util.function.Supplier<R> fetch) {
@@ -9136,11 +9139,7 @@ FROM scope s
             return first;
         }
         if (!empty) {
-            // search-503: the single-statement search's budget bounds the empty-page re-run below; a short page's
-            // best-effort repair keeps its own failure handling, so it is handed no supplier.
-            return shortPageRerun(ctx, nResults, fetch,
-                                  rebindTimeoutMs instanceof SearchStatementBudget ? null : rebindTimeoutMs,
-                                  first, tenant, collection, qualifyingUpTo);
+            return shortPageRerun(ctx, nResults, fetch, rebindTimeoutMs, first, tenant, collection, qualifyingUpTo);
         }
         if (qualifyingUpTo != null
                 && manifestAdmitsNothing(ctx, nResults, rebindTimeoutMs, tenant, collection, qualifyingUpTo)) {
@@ -9166,6 +9165,9 @@ FROM scope s
             java.util.function.IntUnaryOperator qualifyingUpTo) {
         java.sql.Savepoint[] taken = new java.sql.Savepoint[1];
         ctx.connection(conn -> taken[0] = conn.setSavepoint());
+        // search-503: the single-statement search's budget bounds the repair like an arm's does, but its cancel or refusal
+        // is not an arm deadline: the repair is best-effort, so the page in hand is served (the failure branch below).
+        final boolean arm = rebindTimeoutMs != null && !(rebindTimeoutMs instanceof SearchStatementBudget);
         // True while the manifest count (not the re-run) is the statement in flight, so an arm deadline is counted
         // against the one that met it.
         boolean counting = false;
@@ -9177,7 +9179,7 @@ FROM scope s
                 // nexus-h7kw2: the count has its own budget; one it spends answers "unknown" and the page re-runs.
                 ShortPageCountBudget.Bound bound = ShortPageCountBudget.apply(ctx, rebindTimeoutMs);
                 int hits = qualifyingHits(ctx, ShortPageCountBudget.watch(bound, qualifyingUpTo, tenant, collection),
-                                          first.size() + 1, taken[0], rebindTimeoutMs != null && !bound.budgetBinds(),
+                                          first.size() + 1, taken[0], arm && !bound.budgetBinds(),
                                           tenant, collection);
                 ShortPageCountBudget.restore(ctx, bound);
                 if (hits <= first.size()) {
@@ -9201,7 +9203,7 @@ FROM scope s
             ctx.connection(conn -> conn.releaseSavepoint(taken[0]));
             return exact.size() >= first.size() ? exact : first;
         } catch (RuntimeException e) {
-            if (rebindTimeoutMs != null && isArmDeadline(e)) {
+            if (arm && isArmDeadline(e)) {
                 // nexus-8ptg4: a fan-out arm hands in a rebind supplier, and the bound it sets is the arm's remaining
                 // request or fan-out budget. A re-run that bound cancelled, or that the supplier refused because the
                 // budget was already spent, means the arm ran out of time, and the short page in hand is not that

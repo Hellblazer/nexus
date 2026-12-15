@@ -386,16 +386,16 @@ public final class VectorHandler implements HttpHandler {
             // search-503: the search statement hit statement_timeout (SQLSTATE 57014), or the single-statement search had no
             // time left for its exact re-run. 503 with a stable reason and the figures the client reads (bound_ms,
             // collection_count, route), never the opaque 500 it was. The client does not resend it, since the same
-            // statement runs to the same bound again; Retry-After is for a gateway that does. One structured line
+            // statement runs to the same bound again; Retry-After is that bound in seconds, for a gateway that does. One structured line
             // names what ran; the failed statement's cause rides on the exception.
-            long retryAfter = dev.nexus.service.vectors.RequestDeadlineExceededException.DEFAULT_RETRY_AFTER_SECONDS;
-            log.warn("event=vector_search_statement_timeout op={} reason={} bound_ms={} collection_count={} route={} "
-                     + "collections={}", op, HttpUtil.SEARCH_STATEMENT_TIMEOUT_REASON, e.boundMs(), e.collectionCount(),
-                     e.route(), e.collectionsLabel());
-            exchange.getResponseHeaders().set("Retry-After", Long.toString(retryAfter));
+            String timeoutReason = dev.nexus.service.vectors.SearchStatementTimeoutException.SEARCH_STATEMENT_TIMEOUT_REASON;
+            log.warn("event=vector_search_statement_timeout op={} tenant={} n_results={} reason={} bound_ms={} "
+                     + "collection_count={} route={} collections={}", op, e.tenant(), e.nResults(), timeoutReason,
+                     e.boundMs(), e.collectionCount(), e.route(), e.collectionsLabel());
+            exchange.getResponseHeaders().set("Retry-After", Long.toString(e.retryAfterSeconds()));
             HttpUtil.send(exchange, 503, json(Map.of(
                 "error", e.getMessage(),
-                "reason", HttpUtil.SEARCH_STATEMENT_TIMEOUT_REASON,
+                "reason", timeoutReason,
                 "bound_ms", e.boundMs(),
                 "collection_count", e.collectionCount(),
                 "route", e.route())));

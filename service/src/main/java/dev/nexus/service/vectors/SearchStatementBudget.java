@@ -14,9 +14,9 @@ import java.util.function.LongSupplier;
  * returns the whole bound and starts the clock; a later call returns what is left. A call with less than
  * {@link #FLOOR_MS} left throws {@link SpentException}, which refuses the re-run and is answered as the typed timeout.
  *
- * <p>It is used only for the empty-page re-run. {@code PgVectorRepository#exactOnUnderReturn} hands the short-page
- * re-run (a page with rows, repaired best-effort under a savepoint) no supplier when it is this type, so that repair
- * keeps its own failure handling. One instance serves one request on one thread.
+ * <p>Both repairs draw on it: the empty-page re-run, whose timeout or refusal answers the typed timeout, and the
+ * short-page re-run (a page with rows, repaired best-effort under a savepoint), which a spent or cancelled budget leaves
+ * as the first page, as any other failure of that repair does. One instance serves one request on one thread.
  */
 final class SearchStatementBudget implements IntSupplier {
 
@@ -33,6 +33,7 @@ final class SearchStatementBudget implements IntSupplier {
     private final int boundMs;
     private final LongSupplier nanoClock;
     private boolean started;
+    private boolean repairStarted;
     private long startNanos;
 
     SearchStatementBudget(int boundMs) {
@@ -57,6 +58,12 @@ final class SearchStatementBudget implements IntSupplier {
             throw new SpentException("search statement bound of " + boundMs + " ms has " + Math.max(left, 0)
                                      + " ms left, under the " + FLOOR_MS + " ms floor for the exact re-run");
         }
+        repairStarted = true;
         return (int) left;
+    }
+
+    /** True once a call after the first returned a bound: the exact repair (the re-run or its count) was started. */
+    boolean repairStarted() {
+        return repairStarted;
     }
 }
