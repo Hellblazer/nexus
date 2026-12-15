@@ -184,10 +184,11 @@ on, count over T), the engine splits the selection into **arms** (statements ove
 collections, run on the fan-out machinery) instead of running the one walking statement:
 
 1. Each collection with a valid PCI is its own arm and walks its own index. A PCI the recall canary
-   holds red counts as no PCI here, as the planner treats it, so its collection falls to rule 2 or 3
-   (2026-12-15, production holds `code__1-87` and `code__1-20` red, T2
-   `conexus/recall-canary-held-red-indexes-2026-12-15`; how the planner treats a held index is being
-   read). Fixture 2's after run marks one PCI invalid to measure that arm cold.
+   holds red is still valid and is used, as the one-collection path uses it today (the search path
+   never reads `red_unfixed`, `PgVectorRepository.java:1736-1744`); its arm inherits that index's
+   lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red at m=16,
+   ef_construction=64 (T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
+   would fix them is a separate engine defect, outside this RDR.
 2. Each collection without a PCI and over T rows is its own arm and walks the shared index filtered
    to it at `ef_search` 1000 (today's rule, `R:1749`).
 3. The rest (no PCI, at most T rows each) are packed first-fit decreasing into **exact bins** of at
