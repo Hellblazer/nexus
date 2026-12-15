@@ -250,8 +250,71 @@ def row_codex_threads_keep_their_identity_and_mailbox_across_a_restart(world: Wo
     assert world.identity(me_a)["state"] == "live" and int(world.identity(me_a)["generation"]) >= 2
 
 
+def row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_and_verified_mail(world: World) -> None:
+    """Codex starts the server with no ``NX_SESSION_ID`` (the live run of 2026-12-15): each thread's subscription set and
+    T1 scratch are scoped by its own session id, and its mail is stamped with the session its identity is bound to, so a
+    receiver resolving that stamp through the engine labels nothing."""
+    from mcp import ClientSession  # noqa: PLC0415 — the transport is only needed for this row
+    from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: PLC0415
+
+    from nexus.mcp import push_notices  # noqa: PLC0415
+    from nexus.mcp.thread_identity import thread_session_id  # noqa: PLC0415
+
+    thread_a, thread_b = str(uuid.uuid4()), str(uuid.uuid4())
+    env = {key: value for key, value in os.environ.items() if key.startswith(("NX_", "NEXUS_"))}
+    for key in ("NX_T1_SESSION", "NX_T1_SESSION_ID", "NX_SESSION_ID", "NX_IDENTITY_TOKEN", "NX_IDENTITY_LEASE",
+                "NX_IDENTITY_BIND"):
+        env.pop(key, None)
+    source = str(Path(__file__).resolve().parents[2] / "src")
+    env.update(PYTEST_CURRENT_TEST=os.environ["PYTEST_CURRENT_TEST"],
+               NX_MCP_HOST="codex", NEXUS_CONFIG_DIR=str(world.config_dir),
+               NX_ALLOW_PROD_WRITE="Codex thread scratch journey writes only to the pytest loopback tenant",
+               PYTHONPATH=os.pathsep.join(filter(None, (source, os.environ.get("PYTHONPATH")))),
+               PYTHONDONTWRITEBYTECODE="1")
+    params = StdioServerParameters(command=sys.executable, args=["-c", "from nexus.mcp.core import main; main()"], env=env)
+    topic = f"board/{world.q('codex-thread-topic')}"
+    note = f"codex thread note {uuid.uuid4().hex}"
+
+    async def call(client: ClientSession, thread: str, tool: str, args: dict) -> list[str]:
+        result = await client.call_tool(tool, args, meta={"threadId": thread, "sessionId": thread})
+        texts = [block.text for block in result.content]
+        assert not result.is_error and not any("no resolvable session id" in t or "T1 unavailable" in t for t in texts), (
+            tool, texts)
+        return texts
+
+    async def exercise() -> dict[str, list[str]]:
+        async with asyncio.timeout(90), stdio_client(params) as (read, write), ClientSession(read, write) as client:
+            await client.initialize()
+            seen: dict[str, list[str]] = {}
+            seen["subs_a"] = await call(client, thread_a, "tuple_subscriptions", {})
+            seen["subs_b"] = await call(client, thread_b, "tuple_subscriptions", {})
+            seen["subscribe_a"] = await call(client, thread_a, "tuple_subscribe", {"subspace": topic})
+            seen["subs_a2"] = await call(client, thread_a, "tuple_subscriptions", {})
+            seen["subs_b2"] = await call(client, thread_b, "tuple_subscriptions", {})
+            seen["put_a"] = await call(client, thread_a, "scratch", {"action": "put", "content": note})
+            seen["search_a"] = await call(client, thread_a, "scratch", {"action": "search", "query": note})
+            seen["search_b"] = await call(client, thread_b, "scratch", {"action": "search", "query": note})
+            me_b = json.loads(seen["subs_b"][0])["subspace"].removeprefix("mailbox/")
+            seen["sent"] = await call(client, thread_a, "mailbox_send", {"to": me_b, "body": "thread mail"})
+            return seen
+
+    seen = asyncio.run(exercise())
+    me_a = world.client.session(thread_session_id(thread_a))["identity"]
+    me_b = world.client.session(thread_session_id(thread_b))["identity"]
+    assert json.loads(seen["subs_a"][0])["subspace"] == f"mailbox/{me_a}" and me_a != me_b
+    assert seen["subscribe_a"] == [f"Subscribed {topic}"]
+    assert topic in "".join(seen["subs_a2"]) and topic not in "".join(seen["subs_b2"]), "one thread's subscription set"
+    assert note in "".join(seen["search_a"]) and note not in "".join(seen["search_b"]), "one thread's scratch"
+    assert json.loads(seen["sent"][0])["from"] == me_a
+    store = HttpTupleStore(base_url=world.base_url, tenant="default", _token=os.environ["NX_SERVICE_TOKEN"])
+    mail = store.rd(f"mailbox/{me_b}", {"to": me_b}, n=1)[0]
+    assert mail.body == "thread mail" and mail.sender_session == thread_session_id(thread_a)
+    assert push_notices._row_case(mail) is None, "the receiver labels the thread's mail"  # noqa: SLF001
+
+
 ROWS = (
     row_the_lease_starts_from_cores_start_path_adopts_a_marker_through_the_handoff_tick_and_ends_at_exit,
+    row_codex_thread_with_no_launcher_session_has_its_own_scratch_subscriptions_and_verified_mail,
     row_standalone_mcp_over_stdio,
     row_standalone_mcp_binds_and_exchanges_mail_with_claude,
     row_codex_threads_keep_their_identity_and_mailbox_across_a_restart,
