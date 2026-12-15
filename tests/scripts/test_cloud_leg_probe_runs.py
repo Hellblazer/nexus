@@ -393,3 +393,31 @@ def test_the_admin_storage_probe_fails_on_a_body_without_the_documented_parts(mo
         _run_storage(monkeypatch, {"databases": [], "relations": {}, "wal": {}})
     with pytest.raises(AssertionError, match="JSON object"):
         _run_storage(monkeypatch, None)
+
+
+def _run_chunks_leaves(monkeypatch, outcome) -> str:
+    class _Store(_FakeStore):
+        def chunks_leaves(self):
+            if isinstance(self.outcome, Exception):
+                raise self.outcome
+            return self.outcome
+
+    _Store.outcome = outcome
+    monkeypatch.setattr(token_store, "HttpTokenStore", _Store)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(compile(cl._routes.CHUNKS_LEAVES, "probe", "exec"), {"__name__": "probe"})  # noqa: S102 - the probe is the unit under test
+    return out.getvalue()
+
+
+def test_the_chunks_leaves_probe_passes_on_an_operators_body_and_on_a_tenants_refusal(monkeypatch) -> None:
+    assert "chunks leaves keys:" in _run_chunks_leaves(monkeypatch, {"leaves": [], "canary_indexes": []})
+    assert "chunks leaves keys:" in _run_chunks_leaves(monkeypatch, {"leaves": []})
+    assert "refused for this credential: 403" in _run_chunks_leaves(monkeypatch, _auth_error(403))
+
+
+def test_the_chunks_leaves_probe_fails_on_a_body_it_cannot_read(monkeypatch) -> None:
+    with pytest.raises(AssertionError, match="JSON object"):
+        _run_chunks_leaves(monkeypatch, None)
+    with pytest.raises(AssertionError, match="canary_indexes"):
+        _run_chunks_leaves(monkeypatch, {"leaves": [], "canary_indexes": "x"})

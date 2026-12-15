@@ -45,6 +45,10 @@ def test_a_floor_that_waits_on_the_stamp_moves_says_hours_not_a_minute(missing) 
         assert "minute or two" not in text, text
         assert "hours" in text and "large store" in text, text
         assert "18,000 chunks an hour" in text, "a scale the reader can multiply by their own store"
+        # nexus-880-upgrade-floor-wait: a local engine started by 8.8.0 runs the moves without the pause, so the text says both paces.
+        assert "local engine started by conexus 8.8.0 or later" in text and "without a pause between chunks" in text, text
+        assert "minutes, up to the better part of an hour on a large store" in text, text
+        assert "managed or throttled engine takes hours" in text, text
         assert "on its own" in text and "nothing needs doing" in text, "the engine does this unattended"
         assert "restart" not in text.lower(), "no restart is asked for"
         assert "Memory, plans and tuples keep working" in text, text

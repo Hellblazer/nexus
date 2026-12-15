@@ -763,6 +763,9 @@ public final class Main {
         // nexus-f3yqd.2.17: each open or failed move is an entry of /v1/status boot_work, sampled on its own thread
         // because the worker's is in a CALL for hours; nx doctor turns a blocked: or failed: one into a red row.
         var moveBootWork = startMoveBootWork(bootWork, dataMoveWorker, adminConnection);
+        // nexus-azcro: a deferred library upgrade and any retired library schemas are standing boot_work entries, so nx doctor can say so (the schema read runs off the boot thread).
+        dev.nexus.service.datamove.LibraryUpgradeBootWork.report(bootWork, dmlUtilsInstaller.status(), adminConnection,
+            dev.nexus.service.datamove.LibraryUpgradeBootWork.ownThread());
         // 8.7.1: /v1/status says when the re-own move completed (read on the admin connection, which alone reads nexus.data_moves), so nx doctor can tell a first boot from a restart.
         bootWork.reownMoveCompletedAt(dev.nexus.service.db.ReownMoveCompletion.statusSupplier(adminConnection));
         // nexus-p2m1x.17 (RDR-229 P3.1): the boot-time completion check, after the schema walk and on the admin connection.

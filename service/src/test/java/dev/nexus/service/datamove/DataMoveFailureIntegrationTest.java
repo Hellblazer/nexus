@@ -346,6 +346,12 @@ class DataMoveFailureIntegrationTest extends DataMoveIntegrationBase {
         assertThat(DataMoveRuns.errorMark(ctx(), "e-other")).isEqualTo(other.get(other.size() - 1).errorId());
     }
 
+    /** {@code set_config('session_replication_role', ...)} on the superuser session: 'replica' turns the triggers off. */
+    private void setSessionReplicationRole(String role) {
+        ctx().select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val("session_replication_role"), DSL.val(role),
+            DSL.inline(false))).fetch();
+    }
+
     @Test
     void aCallThatReturnsWithoutCompleting_isBlockedThroughTheWorker_andTheNextPassResumesIt() throws Exception {
         var clock = new MutableClock();
@@ -355,9 +361,16 @@ class DataMoveFailureIntegrationTest extends DataMoveIntegrationBase {
         // a CALL that returned with its run neither completed nor cancelled: the run's completion is taken back once
         w.afterCallHook = () -> {
             if (fired.compareAndSet(false, true)) {
-                ctx().update(table("dml_utils_data", "migration_run"))
-                    .set(DSL.field(DSL.name("completed_at"), OffsetDateTime.class), (OffsetDateTime) null)
-                    .where(DSL.field(DSL.name("label"), String.class).eq("i-inc")).execute();
+                // dml_utils v1.26.0 makes completed_at immutable once set (a trigger), so the state a CALL that returned
+                // early would leave is built with the library's triggers off for this one statement
+                setSessionReplicationRole("replica");
+                try {
+                    ctx().update(table("dml_utils_data", "migration_run"))
+                        .set(DSL.field(DSL.name("completed_at"), OffsetDateTime.class), (OffsetDateTime) null)
+                        .where(DSL.field(DSL.name("label"), String.class).eq("i-inc")).execute();
+                } finally {
+                    setSessionReplicationRole("origin");
+                }
             }
         };
 

@@ -279,6 +279,19 @@ final class TenantKeyedStateTables {
         notKeyed.put("DmlUtilsInstaller.status", "the latest data-move library install outcome (nexus-f3yqd.2.11): one "
             + "last-result slot for the engine's one database, written by the boot migration and read by the move worker; "
             + "it holds no tenant's data");
+        notKeyed.put("DmlUtilsInstaller.Library.schemas", "the schema names one vendored library installs into (nexus-azcro), "
+            + "fixed in the LIBRARIES constant; no tenant's data and nothing cached");
+        for (var held : new String[] {"LibraryRetirement.Result.holds", "LibraryRetirement.Live.incompleteRuns",
+            "LibraryRetirement.Live.openMoves", "DmlUtilsInstaller.Status.holds"}) {
+            notKeyed.put(held, "the move labels (never a tenant, a run label is reduced to its move's label) one retirement check "
+                + "found holding the library upgrade (nexus-azcro): an immutable value of one check's result, kept in the install "
+                + "status for the boot_work entry; it holds no tenant's data");
+        }
+        notKeyed.put("LibraryRetirement.Live.runLabels", "the labels of the unfinished runs one retirement check found (nexus-azcro), "
+            + "an immutable value of that check's result, used for one engine log line and never put in the status; the "
+            + "status names the owning move or a fixed phrase");
+        notKeyed.put("BaselineBreaks.Break.changesets", "the changeset keys a vendored library re-pin dropped or edited "
+            + "(nexus-azcro), read from the bundled baseline-breaks file; a build-time constant, no tenant's data");
         notKeyed.put("ChashConstraintValidator.knownTenants", "a supplier of the known tenant names (TokenStore#"
             + "listKnownTenants), read on the failure path of a VALIDATE; it caches nothing");
         notKeyed.put("ChashConstraintValidator.TENANT_COUNT_BUDGET_PROPERTY", CONSTANT);

@@ -30,7 +30,7 @@ import pytest
 
 from tests import _count_report as count
 
-pytestmark = pytest.mark.lint
+pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 NAME = "mode_string_site_census"
 KEY = "sites"

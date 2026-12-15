@@ -83,6 +83,48 @@ class DmlUtilsInstallerTest {
             .endsWith("...");
     }
 
+    // ── nexus-azcro: what the retirement of an old baseline retires, and what holds it ──────────────────────
+
+    @Test
+    void theLibrariesNameTheSchemasTheyOwn_thoseARetirementRenames() {
+        assertThat(DmlUtilsInstaller.LIBRARIES).extracting(DmlUtilsInstaller.Library::schemas)
+            .containsExactly(List.of("ddl_utils", "ddl_utils_lib"), List.of("dml_utils", "dml_utils_lib", "dml_utils_data"));
+    }
+
+    @Test
+    void aRunIsNamedByTheMoveThatOwnsIt_theLongestOne_neverByATenantSuffix() {
+        assertThat(LibraryRetirement.ownerOf("mv/acme", List.of("mv", "other"))).isEqualTo("mv");
+        assertThat(LibraryRetirement.ownerOf("mv", List.of("mv"))).isEqualTo("mv");
+        assertThat(LibraryRetirement.ownerOf("mv/a/b", List.of("mv", "mv/a"))).isEqualTo("mv/a");
+        assertThat(LibraryRetirement.ownerOf("mvx", List.of("mv"))).as("a prefix is not an owner without the slash").isEqualTo(DmlUtilsInstaller.UNOWNED_RUN);
+        assertThat(LibraryRetirement.ownerOf("loose", List.of("mv"))).as("no move owns it: a fixed phrase, never the run's own label").isEqualTo(DmlUtilsInstaller.UNOWNED_RUN);
+    }
+
+    @Test
+    void theLiveRunPredicate_isTheFirstArmThatHolds_andNothingWhenNoneDoes() {
+        assertThat(LibraryRetirement.Live.none().reason()).isEmpty();
+        assertThat(new LibraryRetirement.Live(List.of("r1"), List.of(), null).reason()).hasValueSatisfying(r -> assertThat(r).contains("r1").contains("has not completed"));
+        assertThat(new LibraryRetirement.Live(List.of(), List.of("m1"), null).reason()).hasValueSatisfying(r -> assertThat(r).contains("m1").contains("open move"));
+        assertThat(new LibraryRetirement.Live(List.of(), List.of(), "nexus-data-move-x").reason())
+            .hasValueSatisfying(r -> assertThat(r).contains("nexus-data-move-x").contains("backend"));
+        assertThat(new LibraryRetirement.Live(List.of("r1"), List.of("m1"), "b1").reason()).as("the run, then the move, then the backend")
+            .hasValueSatisfying(r -> assertThat(r).contains("r1"));
+    }
+
+    /** The backends the predicate looks for are the ones the move worker names, which the orphan reaper ends. */
+    @Test
+    void theBackendPrefix_isTheWorkersApplicationNamePrefix() {
+        assertThat(LibraryRetirement.BACKEND_PREFIX).isEqualTo(dev.nexus.service.datamove.DataMoveOrphans.PREFIX);
+    }
+
+    @Test
+    void aDeferredStatus_isApplied_andBlocksNoMove() {
+        var deferred = new DmlUtilsInstaller.Status(DmlUtilsInstaller.State.DEFERRED, "waiting for a run", "nexus_admin");
+        assertThat(deferred.applied()).isTrue();
+        assertThat(deferred.blockedReason()).isEmpty();
+        assertThat(new DmlUtilsInstaller.Status(DmlUtilsInstaller.State.FAILED, "x", null).applied()).isFalse();
+    }
+
     private String read(String resource) throws IOException {
         try (InputStream in = getClass().getClassLoader().getResourceAsStream(resource)) {
             assertThat(in).as(resource).isNotNull();

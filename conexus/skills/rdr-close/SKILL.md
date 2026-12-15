@@ -77,7 +77,7 @@ Branch on `Verdict.outcome`:
 
 **A. `justified`** → surface the one-line summary to the user and continue to Step 2. No constraint on `close_reason`.
 
-**B. `partial`** → surface all Critical and Significant findings to the user verbatim. Block closing as Implemented unless the user states an explicit override reason. If there is none, prompt the user: "The critic found significant issues. Address them and re-run, or give an override reason to close anyway with an audit trail." Do not proceed until the user either resolves findings (recursive loop) or gives the override.
+**B. `partial`** → surface all Critical and Significant findings to the user verbatim. Block closing as Implemented unless the user states an explicit override reason. If there is none, prompt the user: "The critic found significant issues. Address them and re-run, or give an override reason to close anyway with an audit trail." Do not proceed until the user either resolves findings (recursive loop) or gives the override. When the user gives one, ask which kind it is (Step E records it): `fixed-not-rerun` (every finding was fixed and the critic was not run again; the usual case, and re-running the critic is the better answer), `accepted-gap` (the user accepts a known gap), or `critic-wrong` (a finding is a false positive).
 
 **C. `not-justified`** → surface ALL Critical findings verbatim. Block closing as Implemented unless the user states an explicit override reason. `close_reason: reverted` and `close_reason: partial` are legitimate non-override paths on `not-justified` — a user who genuinely wants to acknowledge failure with `reverted` should be able to do so without an override. User's options: (1) address findings and re-run with reason Implemented (recursive refinement loop), (2) re-run with reason Reverted or Partial (honest failure-acknowledgment, no override needed), or (3) give a substantive override reason to close as Implemented despite the Critical findings. A one-word reason (e.g., "wontfix") is insufficient — prompt the user to expand it before accepting. Only `close_reason: implemented` requires the override.
 
@@ -89,13 +89,13 @@ Branch on `Verdict.outcome`:
 mcp__plugin_conexus_nexus__memory_put(
     project="{repo}_rdr",
     title="{rdr_id}-close-override-{YYYY-MM-DD}",
-    content="critic_verdict: {outcome}\nuser_reason: {override_reason}\nfinal_close_reason: {close_reason}\ntimestamp: {ISO8601}\nrdr_id: {rdr_id}",
+    content="critic_verdict: {outcome}\nkind: {kind}\nuser_reason: {override_reason}\nfinal_close_reason: {close_reason}\ntimestamp: {ISO8601}\nrdr_id: {rdr_id}",
     tags="rdr,close-override,rdr-{rdr_id}"
     # omit ttl (memory_put's ttl is int|None; permanent by omission, not the string "permanent")
 )
 ```
 
-If `{repo}_rdr/*-close-override-*` exceeds 20% of closes in any 30-day window, dispatch degrades to advisory mode.
+`{kind}` is `fixed-not-rerun`, `accepted-gap` or `critic-wrong`; a record with no `kind:` counts as `unclassified`. The audit preamble (`nx rdr preamble rdr-audit`) reports each kind separately. Only `accepted-gap` and `critic-wrong` count as real overrides: above 20% of closes in a 30-day window the preamble flags the critic prompt for tuning. Nothing in this step changes with that flag.
 
 **Scenario 4 — timeout or transport failure**: if the Agent tool dispatch fails, times out (>5 minutes without response), or returns an unparseable response (not just a missing Verdict block, but genuinely malformed output), ask: "Critic dispatch failed. Proceed without critique? (y/N)". Never block or proceed silently; the user chooses.
 

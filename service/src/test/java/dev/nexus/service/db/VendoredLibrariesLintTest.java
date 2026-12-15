@@ -75,7 +75,8 @@ class VendoredLibrariesLintTest {
         try (Stream<Path> files = Files.walk(VENDOR)) {
             for (Path file : files.filter(Files::isRegularFile).toList()) {
                 String name = file.getFileName().toString();
-                if (name.equals("PIN.manifest") || name.equals("pins.properties")) {
+                if (name.equals("PIN.manifest") || name.equals("pins.properties")
+                    || name.equals("baseline-breaks.properties")) {
                     continue; // nexus's own bookkeeping about the copy, not library text
                 }
                 scanned++;

@@ -18,6 +18,7 @@ import static dev.nexus.service.jooq.nexus.Tables.DATA_MOVES;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nexus.service.DmlUtilsTestFixtures;
+import dev.nexus.service.PgCatalogProbes;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.db.AdminConnection;
 import dev.nexus.service.db.DmlUtilsInstaller;
@@ -88,6 +89,11 @@ import java.util.function.Supplier;
  * {@code name-kept: unreachable after gate 3; dropped by step 5's DROP FUNCTION RESTRICT} with what makes the name branch unreachable) and the
  * file:line of the Java branch that decides it, with a needle the cited line must contain. Every failing function must also be {@code name-kept}
  * or {@code no-caller} in {@code rdr229/p35b-reader-dispositions.tsv}.
+ *
+ * <p><b>Phase H additions</b> (nexus-p2m1x.35, critic S3). On both stores every function whose body calls an allowanced function is itself an allowance row (the arms above see a
+ * function that fails, never one that only calls it), and this part fails rather than reports. Store B is asserted to be after step 4 and the name-lookup functions changeset
+ * and BEFORE step 5's registry changeset: that changeset also needs {@code rdr229-name-key-drop}, which store B never completes, so it skips and the 44 name-path functions are still there.
+ * The body check after step 5 is {@code Rdr229P41PgProcBodyCheckIntegrationTest}'s.
  */
 class P41PostDropRecompileReportIntegrationTest {
 
@@ -111,19 +117,26 @@ class P41PostDropRecompileReportIntegrationTest {
 
     @Test
     void everyFailureTheRecompileAndTheListedProbesSeeIsAllowedAndNamesTheBranchThatNeverRunsIt() throws Exception {
+        Map<String, Allowed> allowance = loadAllowance();
+        Set<String> allowedNames = new LinkedHashSet<>();
+        allowance.values().forEach(a -> allowedNames.add(a.function().substring(a.function().indexOf('.') + 1, a.function().indexOf('('))));
         // store A: the real drop's on_complete on the stamped pre-drop store, as ImportTestEnv.startPostDrop builds it, before step 4's changesets
         Result afterDrop;
+        Callers callersA;
         PostgreSQLContainer<?> pgA = BootedSchema.startContainer();
         try (Connection su = pgA.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
             P41RealDrop.apply(su);
             afterDrop = measure(su);
+            callersA = callersOfAllowanced(su, allowedNames);
         } finally {
             pgA.stop();
         }
-        // store B: the drop move completed through the production worker, then the engine's next boot (the real changelog walk: step 4's eleven
-        // changesets and step 5's), so the bodies step 4 rewrites are the ones checked
+        // store B: the drop move completed through the production worker, then the engine's next boot (the real changelog walk), so the bodies step 4 rewrites are the ones
+        // checked. Step 5 is NOT whole here: the name-key drop move is never completed on this store, so the registry changeset (vectors-095-...-registry, which needs both
+        // moves) skips, and what the boot adds after step 4 is the name-lookup functions changeset (it needs the drop move only). assertStep5HasNotApplied says so.
         Result afterStep4;
+        Callers callersB;
         PostgreSQLContainer<?> pgB = BootedSchema.startContainer();
         try (Connection su = pgB.createConnection("")) {
             Rdr229PostDropSchemaFixture.bootPreDropStore(su);
@@ -131,7 +144,9 @@ class P41PostDropRecompileReportIntegrationTest {
             completeTheDrop(su);
             migrateRealTree(su);
             assertStep4Applied(su);
+            assertStep5HasNotApplied(su);
             afterStep4 = measure(su);
+            callersB = callersOfAllowanced(su, allowedNames);
         } finally {
             pgB.stop();
         }
@@ -150,7 +165,6 @@ class P41PostDropRecompileReportIntegrationTest {
             afterDrop.executedFailures() + afterStep4.executedFailures(), afterDrop.controlCalls() + afterStep4.controlCalls(),
             afterDrop.controlOk() + afterStep4.controlOk(), List.copyOf(merged.values()));
 
-        Map<String, Allowed> allowance = loadAllowance();
         Map<String, String> dispositions = loadDispositions();
 
         List<String> unallowanced = new ArrayList<>();
@@ -194,6 +208,11 @@ class P41PostDropRecompileReportIntegrationTest {
         System.err.printf("P41-RECOMPILE-REPORT failures=%d allowanced=%d unallowanced=%d unused_allowance=%d undispositioned=%d stale_citations=%d%n",
             r.failures().size(), allowanced, unallowanced.size(), unused.size(), undispositioned.size(), stale.size());
         r.failures().forEach(f -> System.err.println("P41-RECOMPILE-FAILURE " + f.arm() + " " + f.function() + "  " + f.sqlState() + " " + f.message()));
+        for (var st : List.of(Map.entry("A:after-drop", callersA), Map.entry("B:after-step-4", callersB))) {
+            System.err.printf("P41-RECOMPILE-REPORT store=%s callers of allowanced functions: bodies_examined=%d callers=%d outside_the_allowance=%d%n",
+                st.getKey(), st.getValue().examined(), st.getValue().callers(), st.getValue().outside().size());
+            st.getValue().outside().forEach(o -> System.err.println("P41-RECOMPILE-CALLER-OUTSIDE store=" + st.getKey() + " " + o));
+        }
         merged.forEach((k, f) -> System.err.println("P41-RECOMPILE-SEEN-IN stores=" + seenIn.get(k) + " " + k.replace('\t', ' ').replaceAll("\\(.*", "")));
         unused.forEach(u -> System.err.println("P41-RECOMPILE-UNUSED-ALLOWANCE " + u));
         stale.forEach(s -> System.err.println("P41-RECOMPILE-CITATION " + s));
@@ -208,6 +227,13 @@ class P41PostDropRecompileReportIntegrationTest {
         // with zero failures; the real drop breaks name-kept functions in both arms, so each arm must report at least one
         assertThat(r.failures()).as("non-vacuity: the recompile arm detected a function the real drop breaks").anyMatch(f -> f.arm().equals("recompiled"));
         assertThat(r.failures()).as("non-vacuity: the run-time arm detected a function the real drop breaks").anyMatch(f -> f.arm().equals("executed"));
+        // the callers (Phase H, S3): a function that calls an allowanced function is itself an allowance row, on both stores. A caller outside the allowance would be a
+        // reader of a function that fails that nothing here lists, so this fails (it is not report mode).
+        for (var st : List.of(Map.entry("A", callersA), Map.entry("B", callersB))) {
+            assertThat(st.getValue().examined()).as("non-vacuity: store %s caller scan read more than 100 bodies", st.getKey()).isGreaterThan(100);
+            assertThat(st.getValue().callers()).as("non-vacuity: store %s has functions that call an allowanced function", st.getKey()).isPositive();
+            assertThat(st.getValue().outside()).as("store %s: callers of an allowanced function that are not themselves allowance rows", st.getKey()).isEmpty();
+        }
         // rule (h) report mode: unallowanced / undispositioned rows are printed above, not failed; the alarm line is the count of failing functions
         assertThat(r.failures().size()).as("failing functions above the alarm line of " + ALARM_LINE + " (RDR-258 rule (h); only Sam moves it)").isLessThanOrEqualTo(ALARM_LINE);
     }
@@ -266,7 +292,66 @@ class P41PostDropRecompileReportIntegrationTest {
         assertThat(still).as("store B: every step-4 name column is gone from information_schema.columns").isEmpty();
     }
 
-    /** The engine's next boot over the real changelog: step 4's changesets and step 5's apply, as a boot after the drop applies them. */
+    /** What the caller scan of one store found: bodies read, functions that call an allowanced one, and those callers that are not allowance rows. */
+    record Callers(int examined, int callers, List<String> outside) { }
+
+    /**
+     * Every function of schema nexus whose body calls an allowanced function ({@link Rdr229BodyScan}'s function-call arm, word-bounded, so a {@code _by_id} twin is not a call) must
+     * itself be an allowance row: the recompile and the run-time probe see a function that FAILS, never one that only calls a function that fails.
+     */
+    private static Callers callersOfAllowanced(Connection su, Set<String> allowedNames) {
+        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+        var dropped = new Rdr229BodyScan.Dropped(Map.of(), Rdr229BodyScan.Dropped.anyArity(allowedNames), Map.of());
+        int examined = 0;
+        int callers = 0;
+        List<String> outside = new ArrayList<>();
+        for (var e : PgCatalogProbes.functionDefinitionsIn(ctx, "nexus").entrySet()) {
+            String language = e.getValue().language();
+            if (!(language.equals("sql") || language.equals("plpgsql"))) {
+                assertThat(language).as("%s: the languages skipped are the C and internal ones, whose prosrc is a symbol", e.getKey()).isIn("c", "internal");
+                continue;
+            }
+            examined++;
+            String name = e.getKey().substring(0, e.getKey().indexOf('('));
+            List<String> calls = Rdr229BodyScan.STANDARD.scan(e.getValue().body(), dropped, Rdr229BodyScan.Fn.UNATTACHED).hits().stream()
+                .map(h -> h.what().substring("call:".length())).filter(c -> !c.equals(name)).distinct().toList();
+            if (!calls.isEmpty()) {
+                callers++;
+                if (!allowedNames.contains(name)) {
+                    outside.add(e.getKey() + " calls " + calls);
+                }
+            }
+        }
+        return new Callers(examined, callers, outside);
+    }
+
+    /**
+     * Store B's step-5 state, measured and asserted (the scope of Phase H inferred it, this reads it): the name-lookup functions changeset applied (it needs only the drop move) and the
+     * registry changeset did not (it also needs {@code rdr229-name-key-drop}, which this store never completes, so it skips and records nothing). So the registry still has
+     * {@code superseded_by} and the 44 name-path functions still exist: this store is after step 4 and the name-lookup rewrite, before step 5 proper.
+     */
+    private static void assertStep5HasNotApplied(Connection su) {
+        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+        var id = DSL.field(DSL.name("id"), String.class);
+        var exectype = DSL.field(DSL.name("exectype"), String.class);
+        var changelog = DSL.table(DSL.name("public", "databasechangelog"));
+        assertThat(ctx.select(exectype).from(changelog).where(id.eq(P41Step5Support.NAME_LOOKUP_ID)).fetch(exectype))
+            .as("store B: the name-lookup functions changeset applied (it needs the drop move only)").isNotEmpty().allMatch(t -> t.equals("EXECUTED") || t.equals("RERAN"));
+        assertThat(ctx.select(exectype).from(changelog).where(id.eq(P41Step5Support.STEP5_ID)).fetch(exectype))
+            .as("store B: the registry changeset of step 5 is not recorded (a CONTINUE skip records nothing)").isEmpty();
+        assertThat(PgCatalogProbes.columnExists(ctx, "nexus", "catalog_collections", "superseded_by")).as("store B: the registry still has superseded_by").isTrue();
+        assertThat(ctx.fetchCount(DATA_MOVES, DATA_MOVES.LABEL.eq(P41Step5Support.NAME_KEY_DROP).and(DATA_MOVES.COMPLETED_AT.isNotNull())))
+            .as("store B: the name-key drop move never completed, which is why the registry changeset skipped").isZero();
+        Set<String> present = new java.util.TreeSet<>();
+        PgCatalogProbes.functionDefinitionsIn(ctx, "nexus").keySet().forEach(k -> present.add(k.substring(0, k.indexOf('('))));
+        Set<String> missing = new java.util.TreeSet<>();
+        P41Step5Support.dropList().forEach(o -> {
+            if (!present.contains(o.name())) missing.add(o.name());
+        });
+        assertThat(missing).as("store B: the 44 name-path functions step 5 drops are all still there").isEmpty();
+    }
+
+    /** The engine's next boot over the real changelog: step 4's eleven changesets and the name-lookup functions changeset apply; the registry changeset of step 5 needs the name-key drop move too and skips on a store that did not complete it. */
     private static void migrateRealTree(Connection su) throws SQLException {
         var cfg = new HikariConfig();
         cfg.setJdbcUrl(su.getMetaData().getURL());
@@ -283,13 +368,15 @@ class P41PostDropRecompileReportIntegrationTest {
     record Result(int checked, int recompileFailures, int skippedAtomic, int executedFunctions, int executedCalls, int executedFailures,
                   int controlCalls, int controlOk, List<Failure> failures) { }
 
-    private static Result measure(Connection su) throws Exception {
+    /** The recompile arm alone: how many LANGUAGE sql functions were re-created from their own definition, how many were skipped as atomic, and which the server refused. */
+    record Recompile(int checked, int skippedAtomic, List<Failure> failures) { }
+
+    /** The recompile arm on {@code su}, whichever store it is: the probe lives in the changelog (it has no SQL text in Java), runs as the superuser and changes nothing. */
+    static Recompile recompile(Connection su) throws Exception {
         su.setAutoCommit(true);
         PgContainerHelper.runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-sql-recompile-probe.xml",
             "databasechangelog_test_sql_recompile_probe", Map.of());   // the changelog names PROBE's schema itself: no parameter, so RawSqlGateTest has nothing to validate
         DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
-
-        // arm 1: recompiled
         Integer checked = ctx.select(DSL.function(DSL.name(PROBE, "recompile"), SQLDataType.INTEGER)).fetchOne(0, Integer.class);
         Table<?> rows = DSL.table(DSL.name(PROBE, "recompile_result"));
         Field<String> schema = DSL.field(DSL.name("schema_name"), String.class);
@@ -306,6 +393,16 @@ class P41PostDropRecompileReportIntegrationTest {
                 failures.add(new Failure("recompiled", row.value1() + "." + row.value2(), row.value4(), row.value5()));
             }
         }
+        return new Recompile(checked == null ? 0 : checked, skipped, failures);
+    }
+
+    private static Result measure(Connection su) throws Exception {
+        // arm 1: recompiled
+        Recompile recompiled = recompile(su);
+        DSLContext ctx = DSL.using(su, SQLDialect.POSTGRES);
+        Integer checked = recompiled.checked();
+        List<Failure> failures = new ArrayList<>(recompiled.failures());
+        int skipped = recompiled.skippedAtomic();
         int recompileFailures = failures.size();
 
         // arm 2: executed, in a transaction that is rolled back, one savepoint a call

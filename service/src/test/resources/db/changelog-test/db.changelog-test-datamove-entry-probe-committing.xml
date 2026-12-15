@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    nexus-azcro: state "committing" of the scratch schema ep_probe, whose stub routines let EntryPointIntegrationTest check the
+    entry-point selection without touching the real dml_utils install. Superuser, runAlways. Run through
+    EntryPointIntegrationTest#probe.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="test-entry-probe-committing" author="nexus-azcro" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+CREATE PROCEDURE ep_probe.run_migration_chunks_committing() LANGUAGE sql AS 'SELECT 1';
+        </sql>
+        <rollback><!-- Test-only. --></rollback>
+    </changeSet>
+</databaseChangeLog>

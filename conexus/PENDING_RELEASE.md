@@ -43,23 +43,9 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.7.1)
+## Awaiting the next release (pinned: v8.8.0)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
-
-- `conexus/agents/developer.md`: the caller owns close behind the stacked-review gate, and the agent commits only when its brief says to; the Monitor bullet loses its incident date (prompt audit 2026-12-09)
-- `conexus/agents/strategic-planner.md`: an incident date becomes "In one observed run" in the round-count passage; the rule is unchanged (prompt audit 2026-12-09)
-- `conexus/commands/continuation.md`: the example handoff path is a generic placeholder (prompt audit 2026-12-09)
-- `conexus/hooks/scripts/_audience.py`: reads the `session_state_post` user setting, default off; the Windows profile lookup moves to `_audience_profile.py` (nexus-9hs8z.6)
-- `conexus/hooks/scripts/_audience_profile.py`: new; the Windows profile-directory lookup moved out of `_audience.py` and imported lazily (nexus-9hs8z.6)
-- `conexus/hooks/scripts/_endpoint_resolve.py`: `pinned_endpoint` takes the account's config directory from its caller and a `lease_margin`, so the session-state helper resolves its endpoint and credential as the telemetry senders do (nexus-9hs8z.12)
-- `conexus/hooks/scripts/_tuple_sender.py`: check current engine bindings for senders without local files (nexus-didxm)
-- `conexus/hooks/scripts/mailbox_drain.py`: resolve standalone senders within the drain budget (nexus-didxm)
-- `conexus/hooks/scripts/session_state_post.py`: new; the detached helper that posts a session's state to `session/state` with replace and bounded retries, its endpoint pinned to the account config; inert until the `session_state_post` setting is on (nexus-9hs8z.7, nexus-9hs8z.12)
-- `conexus/skills/catalog/SKILL.md`: `implements-heuristic` is described as a legacy type that no current code writes, and existing edges remain (prompt audit 2026-12-09)
-- `conexus/skills/orchestration/SKILL.md`: incident ids and dates removed from the false-loss, VERIFY, debugger and ratchet passages; the rules are unchanged (prompt audit 2026-12-09)
-- `conexus/hooks/scripts/routing/_lib.py`: the routing poster opens through its bearer opener and no longer calls `install_opener`. No change for users (the poster runs in a one-shot child); an in-process post in tests no longer leaves urllib's process-wide opener refusing redirects (binary-download fallback 302 leak, 2026-12-10)
-- `conexus/skills/tutorial/SKILL.md`: loop step (b) starts a stopped local service with `nx daemon service start` once and re-runs `nx doctor` when doctor prints `T3 mode: local` and every ✗ row is a service-down row, instead of stopping before any lesson can teach the start; any other failure still stops (nexus-c3y18)
 
 - `.agents/plugins/marketplace.json`: nexus-hxa24
 - `codex/conexus-prose-edit/plugin.json`: nexus-hxa24

@@ -146,6 +146,15 @@ SHA_ALLOWLIST: dict[str, str] = {
     "6cf0703": "rdr-066: feature-branch commit squashed away at merge (2026-04-11)",
     "44e9fe9": "rdr-066: feature-branch commit squashed away at merge (2026-04-11)",
     "86a5fa0ff1": "rdr-259: the nexus-5y47c guard branch tip its research read, before the 2026-11-26 rebase onto develop; the T2 confirmation record is keyed to it, so the citation keeps the read sha",
+    "04e052f": "rdr-269: a commit in the lamina repository (the tree the draft read lamina's ledger at), not a commit here",
+    "0374bdf82c": "rdr-269: a commit in the lamina repository (where the licence of the script under trial was read), not a commit here",
+    "f72b493549": "rdr-268: tip of i401's feature/nexus-hxa24-dual-host, the Codex build the research ran against; the branch is not on develop",
+    "f72b493549f1938eb28f0a03c25c3ba290a1285d": "rdr-268: the same feature/nexus-hxa24-dual-host tip as f72b493549, written in full",
+    "c8ba36e6f9a1": "rdr-268: the RDR file's blob id (git rev-parse HEAD:<file>), which the gate record and fix check in T2 are keyed to; a blob, not a commit",
+    "01a2727e": "rdr-268: the first segment of an owner tumbler's uuid in the continuity evidence, not a commit",
+    "a8d9d8218f58": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
+    "e2a8f5c4bcbc": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
+    "c91efea154ae": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
 }
 
 #: ``nexus-`` + five letters that are prose, not ids, and ids that are gone.
@@ -157,6 +166,8 @@ BEAD_ALLOWLIST: dict[str, str] = {
     "nexus-inode": "prose: 'nexus-inode-*' (a pathname fragment)",
     "nexus-shkww": "post-mortem 175: bead deleted; the record narrates its own misfiling",
     "nexus-exact": "prose: 'nexus-exact-probe-' (the fixed prefix of the taxonomy prune verification sentinel)",
+    "nexus-local": "path fragment: '.codex/plugins/cache/nexus-local/' (the Codex plugin marketplace name in rdr-268's evidence)",
+    "nexus-codex": "path fragment: '.local/share/nexus-codex/' (the Codex runtime directory in rdr-268's evidence)",
 }
 
 #: RDR numbers with no file in docs/rdr/. Value -> reason.

@@ -704,6 +704,83 @@ def test_a_build_seen_after_the_restart_finished_still_passes() -> None:
     assert rep.passed, rep.findings
 
 
+def _b9r6fv(*, sightings, adopted=True, builds=None):
+    """The figures of qwent run B9R6FV: a build in flight at 53.6 s, last seen at 61.4 s, the stop step finished at
+    55.0 s, the whole restart (the stop, then the 9 s ``nx daemon service start``) at 64.1 s, adopted, valid, one pid.
+    ``sightings`` are the watcher times at which the build is in view."""
+    cluster = FakeCluster(builds or [], {A: 70.0})
+    w = ur.PciWatcher(cluster.sql, clock=cluster.clock)
+    for t in sorted(sightings):
+        cluster.now = t
+        cluster.builds = [(A, 11, 0.0, t + 0.1)] if builds is None else builds
+        w.poll_once()
+    cluster.now = 70.0
+    cluster.builds = []
+    w.poll_once()
+    rec = ur.RestartRecord(
+        in_flight=[ur.PciObs(53.6, A, 11, "p", 1, 2, 3, 4)],
+        t_s=53.6,
+        at_clock=53.6,
+        upgrade_running_at_start=True,
+        marks={"m": 1},
+        outcome=ur.RestartOutcome(None, _outcome().steps, stopped_s=55.0),
+        restarted_s=64.1,
+        done_clock=64.1,
+    )
+    return ur.run_pci_check(
+        watcher=w,
+        sql=cluster.sql,
+        record=rec,
+        engine_log=FakeLog([ADOPT_A] if adopted else []),
+        expected=1,
+        end_bound_s=0.0,
+        clock=cluster.clock,
+        sleep=lambda dt: None,
+    )
+
+
+def test_a_build_seen_after_the_stop_that_finished_during_the_start_passes() -> None:
+    # B9R6FV: the same pid is seen at 55.5..61.4, after the stop (55.0) and before the start ended (64.1). It finished
+    # while `nx daemon service start` ran, so it cannot be seen after 64.1; it was kept (the reference is
+    # upgrade_boot_writes.resume_analysis, which counts a pid alive after the stop as kept).
+    rep = _b9r6fv(sightings=[53.6, 54.5, 55.5, 58.0, 61.4])
+    assert rep.passed, rep.findings
+
+
+def test_a_build_never_seen_after_the_stop_fails_even_though_it_was_seen_before_it() -> None:
+    rep = _b9r6fv(sightings=[53.6, 54.5, 54.9])
+    assert not rep.passed
+    assert any("not seen building again" in f for f in rep.findings), rep.findings
+
+
+def test_a_second_pid_after_the_stop_still_fails_as_a_rebuild() -> None:
+    cluster = FakeCluster([], {A: 70.0})
+    w = ur.PciWatcher(cluster.sql, clock=cluster.clock)
+    for t, pid in ((53.6, 11), (54.5, 11), (56.0, 12), (61.4, 12)):
+        cluster.now = t
+        cluster.builds = [(A, pid, 0.0, t + 0.1)]
+        w.poll_once()
+    cluster.now = 70.0
+    cluster.builds = []
+    w.poll_once()
+    rec = ur.RestartRecord(
+        in_flight=[ur.PciObs(53.6, A, 11, "p", 1, 2, 3, 4)], t_s=53.6, at_clock=53.6, upgrade_running_at_start=True,
+        marks={"m": 1}, outcome=ur.RestartOutcome(None, _outcome().steps, stopped_s=55.0), restarted_s=64.1, done_clock=64.1,
+    )
+    bad = ur.run_pci_check(
+        watcher=w, sql=cluster.sql, record=rec, engine_log=FakeLog([ADOPT_A]), expected=1, end_bound_s=0.0,
+        clock=cluster.clock, sleep=lambda dt: None,
+    )
+    assert not bad.passed
+    assert any("was rebuilt" in f for f in bad.findings), bad.findings
+
+
+def test_without_an_adoption_line_a_build_seen_after_the_stop_still_fails() -> None:
+    rep = _b9r6fv(sightings=[53.6, 55.5, 61.4], adopted=False)
+    assert not rep.passed
+    assert any("adoption" in f or "adopted" in f for f in rep.findings), rep.findings
+
+
 def test_a_watcher_whose_probe_kept_failing_leaves_a_pid_history_nobody_can_trust() -> (
     None
 ):

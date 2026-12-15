@@ -226,6 +226,7 @@ def test_a_module_that_is_the_check_by_its_lint_pytestmark_is_marked_as_a_whole(
     (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
     text = "\n".join(c["changes"])
     assert "every test is the check" in text and "--require tests/test_whole=2" in text and "ONLY" not in text
+    assert "collected node ids" in text and "-m class_a" in text, "the floor is the collect-only count, not the function count"
 
 
 def test_the_markdown_names_every_check_its_count_and_both_bounds(tmp_path):
@@ -381,13 +382,37 @@ def test_a_moved_check_batches_only_the_failing_tests_its_new_module_defines(tmp
     assert any("names no failing test" in c for c in changes) and not any("test_stays_behind" in c for c in changes)
 
 
-def test_a_mixed_modules_change_line_names_only_its_check_tests_not_the_behaviour_tests_that_failed_beside_them():
-    base = cr.load_baseline(ROOT / "scripts/red-run-data/red-run-extraction-2026-09-23_2026-11-23.jsonl.gz")
-    assert len(base.check_tests["llm_backend"]) > 2, "the baseline names behaviour tests too"
-    out = cr.build_batch(base, ROOT, size=500)
-    line = next(c for c in out["batch"] if c["check"] == "llm_backend")["changes"][0]
-    named = set(cr.re.findall(r"test_\w+", line.split("ONLY these test(s) (")[1].split(")")[0]))
-    assert named == set(cr.CHECK_TESTS["llm_backend"]), line
+def test_a_method_check_test_is_named_with_its_class_in_the_mark_and_the_floor_line(tmp_path):
+    """The baseline names a test by its leaf; a method of a class is ``Class::test`` in the floor's node id prefix."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_cls.py").write_text(
+        HEAD + "class TestSites:\n    def test_the_scan(self):\n        pass\n\n    def test_behaviour(self):\n        pass\n\ndef test_other():\n    pass\n")
+    base = cr.baseline_from_json(_baseline({"cls": 5}, other=1, tests={"cls": ["test_the_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "ONLY these test(s) (TestSites::test_the_scan)" in text and "--require tests/test_cls::TestSites::test_the_scan=1" in text
+    assert "the other 2 test(s) in the module stay blocking" in text
+
+
+def test_a_leaf_two_classes_share_lists_every_match_and_says_so(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_dup.py").write_text(
+        HEAD + "class TestA:\n    def test_scan(self):\n        pass\n\nclass TestB:\n    def test_scan(self):\n        pass\n\n    def test_other(self):\n        pass\n")
+    base = cr.baseline_from_json(_baseline({"dup": 5}, other=1, tests={"dup": ["test_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "(TestA::test_scan, TestB::test_scan)" in text and "--require tests/test_dup::TestB::test_scan=1" in text
+    assert "more than one class defines test_scan" in text and "the other 1 test(s)" in text
+
+
+def test_a_full_class_test_name_from_the_baseline_matches_exactly_and_is_not_flagged_shared(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_dup.py").write_text(
+        HEAD + "class TestA:\n    def test_scan(self):\n        pass\n\nclass TestB:\n    def test_scan(self):\n        pass\n")
+    base = cr.baseline_from_json(_baseline({"dup": 5}, other=1, tests={"dup": ["TestB::test_scan"]}))
+    (c,) = cr.build_batch(base, tmp_path, size=2)["batch"]
+    text = "\n".join(c["changes"])
+    assert "ONLY these test(s) (TestB::test_scan)" in text and "more than one class" not in text
 
 
 def test_every_listed_check_test_is_a_test_function_of_its_module():

@@ -520,6 +520,52 @@ or `--show-origin`, and two conditioned writes:
   `-b <new branch>` or `--detach` and nothing else from `-B`, `-f`/`--force`,
   `--lock` or `--orphan`.
 
+Added 2026-12-13 (nexus-h0krx.1), a third conditioned write, and the one
+place row A reads an operand instead of the directory git runs in. `clone`
+and `init` write the path they name, so they are judged by it:
+
+- From the primary, `clone <source> <path>` and `init <path>` pass when
+  every word is literal (no variable, substitution, brace or glob, in the
+  source too), the flags are on a short list that neither runs a program nor
+  names a second path, the command sets no `GIT_` variable and passes no
+  `--git-dir` or `--work-tree`, and the path is outside every repository (no
+  `.git` at it or above it).
+- From anywhere else, a `clone` or `init` (`init-db` and an alias the
+  command defines included) is denied when its destination,
+  `--separate-git-dir`, `--template` or a `GIT_` variable it sets names the primary, when
+  one of those cannot be read, or when an `init` lands in a linked worktree,
+  whose git directory is the primary's. A clone's source is only read, so
+  naming the primary there passes. `--template` denies when it names the
+  primary even though a template is only read: git accepts an abbreviation
+  (`--templ`), so its value cannot be told from a positional word, and a
+  template carries hooks that are copied into the new repository, so the
+  conservative reading is kept. This is an exception to "everything
+  outside the primary is allowed" in the amendment above. Other verbs that
+  can write a file into the primary through a flag (`--output`,
+  `format-patch -o`, `worktree add <path in the primary>`) stay the accepted
+  gap they were. Three more routes are open, for every verb and not only
+  these two. A `GIT_` variable set through a name the shell fills in
+  (`N=GIT_DIR; export $N=...`, `read`, `printf -v`). A verb the shell fills
+  in (`X=init; git -C <scratch> $X <primary>/x`): from outside the primary
+  the guard does not read it, though the same command aimed at the primary
+  (`git -C <primary> $X`) denies. And a path inside an alias body: the guard
+  does not read paths there, so `-c "alias.i=init <primary>/x" i` from
+  outside the primary passes. So does an alias read from somewhere other than
+  the command line: from the environment (`--config-env`, or
+  `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`), or
+  from a config file (`git config alias.i init`, then `git i <primary>/x`,
+  or an alias in `~/.gitconfig`). The body of a `-c` alias is literal text
+  on the command line, not a word the shell fills in.
+- An alias the command defines with `-c alias.<name>=<body>` is followed to
+  the verb it runs, through other aliases the command defines (to 8 deep) and
+  through quotes. When that verb is `clone` or `init`, or the body cannot be
+  read (empty, `!`, led by an option, filled in by the shell, a backslash,
+  deeper than 8), every operand that names the primary denies. An alias for
+  any other verb changes nothing. A path inside an alias body is not read for
+  any verb. It matters for `clone` and `init`, which write the path they are
+  given, and for the verbs with the operand flags accepted above, which can
+  write a file through one; for a read-only verb a path in a body is only read.
+
 The final table is derived in Phase 1 from the replay fixture's read-only
 commands and the git documentation for each listed verb, and pinned by a test
 that prints it; this RDR's list is the seed, not the contract.
@@ -1547,3 +1593,19 @@ temporary log.
 - 2026-11-30: Sam's rulings on the Phase 1 review's two open items (T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`) applied: no escape under `target` (Decided at accept, item 9, and the guard's escape branch is removed), and the Windows ceiling stays 1,000 ms with an idle-host re-measure before the soak (item 10, Phase 2 Step 1).
 - 2026-11-30: Scope shrinks to row A (T2 `nexus/sam-ruling-rdr260-row-a-only-2026-11-30`; basis T2 `nexus/analysis-subagent-git-guard-necessity-2026-11-30`, T2 `nexus/test-native-isolation-subagent-propagation-2026-11-30`, T2 `nexus/sam-ruling-retire-strict-guard-2026-11-30`): `target` = the seatbelt plus row A, rows G, W, E, B2 to B7 and C are not built and their code and cases are removed, and the escape and Windows-ceiling rulings (items 9 and 10) apply to row A. See "Amendment 2026-11-30: row A only".
 - 2026-11-30: Review round on the row-A build (T2 `nexus/review-c7b2a68421-nexus-h0krx.1-2026-11-30`, `nexus/critique-c7b2a68421-nexus-h0krx.1-2026-11-30`) applied: precedence sentence, accepted gaps and Phase 1 preconditions in the amendment, Gaps 3 and 4 marked accepted, Minimum Viable Validation, the Phase 1 non-vacuity list, the Phase 2 oracle trigger and done-when, and the Git row (Decision 4) match the built rule.
+- 2026-12-13: Row A judges `clone` and `init` by the path they write
+  (nexus-h0krx.1): a third conditioned write from the primary, and a deny
+  from elsewhere when the path is the primary. Wording added to match the
+  reviewed code.
+- 2026-12-14: Fix round on the clone and init rule (nexus-h0krx.1): an alias
+  is followed through other aliases and quotes; boolean clone flags no
+  longer turn a clone's source into a written path; `--template` is judged
+  by its value in every spelling. Gap text corrected: a literal alias body
+  is not shell-filled, the guard does not read paths inside it, and a
+  hidden verb denies only when aimed at the primary.
+- 2026-12-14: Confirmation round (nexus-h0krx.1): more boolean and valued
+  clone flags (`--ipv4`, `--ipv6`, `--object-format`, `--no-<valued flag>`)
+  known outside the primary; the alias depth is 8 in the code and here
+  (a chain of 8 is read to its end, a 9th alias denies); the case folds of
+  an alias key, name and chain pinned; gap 2 also names config-file and
+  `GIT_CONFIG_COUNT` aliases; the reason `--template` denies is stated.

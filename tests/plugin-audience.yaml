@@ -532,6 +532,7 @@ modules:
       _FETCH_OK: the flag names of a read-only allowlist row; matched against the command, never injected
       _WORKTREE_ADD: the flag names of a read-only allowlist row; matched against the command, never injected
       _CONFIG_READ: the flag names of a read-only allowlist row; matched against the command, never injected
+      _NEW_REPO: the flag names clone and init accept outside the primary; matched against the command, never injected
   hooks/scripts/_audience.py:
     wrapper: none
     predicates: []
@@ -915,6 +916,12 @@ constants:
   audience: EVERY-USER
   gate: none
   evidence: The credential guard refuses for everyone; a project adds its own helper text with credential_helper
+  target_state: as is
+  phase: '3'
+- id: hooks/scripts/routing/_git_target_tables.py:NEW_REPO_SHAPE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-260 row A: the git guard tells every user''s subagent the clone or init shape that passes when it denies one; names no nexus path or host'
   target_state: as is
   phase: '3'
 rules:

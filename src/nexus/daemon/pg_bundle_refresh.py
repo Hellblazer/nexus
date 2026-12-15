@@ -397,6 +397,15 @@ def _is_restart_notice(entry: dict) -> bool:
     return str(entry.get("id") or "") == RESTART_NOTICE_ID
 
 
+#: The engine's ``boot_work`` ids of the data-move library notes (nexus-azcro, ``LibraryUpgradeBootWork``): a deferred upgrade, which the
+#: restart this gate guards is what installs, and retired schemas left for an operator to drop. Visible and safe to stop; not work.
+LIBRARY_NOTE_IDS = ("data-move-library-upgrade", "data-move-library-retired")
+
+
+def _is_library_note(entry: dict) -> bool:
+    return str(entry.get("id") or "") in LIBRARY_NOTE_IDS
+
+
 def engine_busy_reason(config_dir: Path, *, moves_can_run: bool = True) -> str | None:
     """Why the stack should not be bounced now, or ``None`` when it is idle.
 
@@ -416,6 +425,7 @@ def engine_busy_reason(config_dir: Path, *, moves_can_run: bool = True) -> str |
     work = [
         e for e in (status.get("boot_work") or [])
         if isinstance(e, dict) and not _is_parked_move(e) and not _is_standing_condition(e) and not _is_restart_notice(e)
+        and not _is_library_note(e)
         and (moves_can_run or not _is_data_move(e))
     ]
     if work:

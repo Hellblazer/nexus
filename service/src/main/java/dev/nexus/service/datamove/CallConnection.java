@@ -22,11 +22,12 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Optional;
 import java.util.Properties;
 
 /**
  * The dedicated connection one run's CALL goes through (RDR-246, The move worker step 2): opened for the worker, borrowed
- * by nothing else, in autocommit. {@code run_migration_chunks_committing} COMMITs between steps, so it must be CALLed at
+ * by nothing else, in autocommit. dml_utils' entry point ({@link EntryPoint}) COMMITs between steps, so it must be CALLed at
  * top level, and a pooled or transaction-wrapped connection would fail its first COMMIT with 2D000. The session carries
  * {@code nexus.tenant} for the run (the pg_background workers copy the caller's settings, so the move's UPDATEs see the
  * tenant's rows under FORCE row-level security), and the setting is cleared again when the run ends.
@@ -140,7 +141,7 @@ final class CallConnection implements AutoCloseable {
     }
 
     /**
-     * CALLs the committing entry point for one run, threads 1, and returns when the run has done every chunk (or
+     * CALLs the installed entry point ({@link EntryPoint#installed}) for one run, threads 1, and returns when the run has done every chunk (or
      * was cancelled in dml_utils, which returns without raising).
      *
      * @throws SQLException what the CALL raised; the caller classifies it. SQLSTATE 57014 when the connection was
@@ -149,7 +150,9 @@ final class CallConnection implements AutoCloseable {
     void call(String sqlText, String drivingSchema, String drivingTable, String runLabel, int chunkSize, int sleepMs)
             throws SQLException {
         try {
-            new CommittingProcedure(sqlText, drivingSchema, drivingTable, runLabel, chunkSize, sleepMs)
+            EntryPoint entryPoint = EntryPoint.installed(ctx, "dml_utils").orElseThrow(() -> new SQLException(
+                MovePreflight.missingEntryPointReason(Optional.empty()), "42883"));
+            new CommittingProcedure(entryPoint, sqlText, drivingSchema, drivingTable, runLabel, chunkSize, sleepMs)
                 .execute(callConfiguration);
         } catch (DataAccessException e) {
             SQLException cause = e.getCause(SQLException.class);

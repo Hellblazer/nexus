@@ -1,0 +1,13 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>dev.nexus.research</groupId><artifactId>mailbox-peek</artifactId><version>0</version>
+  <properties><maven.compiler.release>25</maven.compiler.release></properties>
+  <dependencies>
+    <dependency><groupId>dev.nexus</groupId><artifactId>fixture-engine</artifactId><version>0</version>
+      <scope>system</scope><systemPath>${nexus.fixture.jar}</systemPath>
+    </dependency>
+  </dependencies>
+  <build><plugins><plugin>
+    <artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version>
+  </plugin></plugins></build>
+</project>

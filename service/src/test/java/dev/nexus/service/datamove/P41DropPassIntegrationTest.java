@@ -19,6 +19,7 @@ import org.jooq.Field;
 import org.jooq.SQLDialect;
 import org.jooq.Table;
 import org.jooq.impl.DSL;
+import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -309,6 +310,33 @@ class P41DropPassIntegrationTest {
         assertThat(s.pass().runOnce()).as("a second pass object (the next boot, a peer engine) adds nothing").isEqualTo(Outcome.PRESENT);
         assertThat(s.pass().runOnce()).isEqualTo(Outcome.PRESENT);
         assertThat(s.rows()).as("once only (ON CONFLICT (label) DO NOTHING)").isEqualTo(1);
+    }
+
+    /**
+     * Plan Phase B accept line B2, asserted rather than assumed: the transaction that registers the drop move (the pass's one admin transaction, in which
+     * {@link P41DropGuard#lockRegistration} is taken, the conditions are read and {@link P41DropMove#registerIfAbsent} inserts) runs at READ COMMITTED.
+     * The conditions are read after the registration lock; under REPEATABLE READ or SERIALIZABLE the snapshot is fixed by the transaction's first statement,
+     * before a down-step's lock wait ends, so a down-step that commits during the wait would be read as if it had not. The pass sets no level of its own, so
+     * the level is the connection's: the driver's default or the role's and database's {@code default_transaction_isolation}.
+     *
+     * <p>The level is read from inside the registering transaction: the test adds a column to {@code data_moves}, on its own database copy, whose DEFAULT is
+     * {@code current_setting('transaction_isolation')}. The registering INSERT does not name the column, so the default is evaluated in the INSERT's own
+     * transaction and committed with the row. Nothing in the pass changes for the observation. The control: the drop move's row carries a non-empty value
+     * there, so the default ran.
+     */
+    @Test
+    void theRegisteringTransactionRunsAtReadCommitted() throws Exception {
+        Store s = fresh();
+        Field<String> seen = DSL.field(DSL.name("p41_isolation_seen"), SQLDataType.VARCHAR.nullable(true).defaultValue(
+            DSL.function("current_setting", SQLDataType.VARCHAR, DSL.inline("transaction_isolation"))));
+        s.ctx.alterTable(DSL.table(DSL.name("nexus", "data_moves"))).addColumn(seen).execute();
+
+        assertRegisteredOnce(s, s.pass());
+
+        String level = s.ctx.select(DSL.field(DSL.name("p41_isolation_seen"), String.class)).from(DATA_MOVES)
+            .where(DATA_MOVES.LABEL.eq(P41DropMove.LABEL)).fetchOne(0, String.class);
+        assertThat(level).as("non-vacuity: the default ran in the registering INSERT and recorded a level").isNotNull().isNotEmpty();
+        assertThat(level).as("the isolation level the registering transaction ran at").isEqualTo("read committed");
     }
 
     /**

@@ -37,6 +37,10 @@ from nexus.rdr_gate_key import (
     gated_key,
     has_uncommitted_edits,
 )
+from nexus.commands._rdr_close_overrides import close_override_lines as _close_override_lines
+from nexus.commands._rdr_gate_loop_health import gate_loop_health_lines
+from nexus.commands._rdr_gate_ruling import chain_entry_mark, rounds_since_ruling
+from nexus.commands._rdr_t2_mirror import content_drift, file_mirror_fields, mirror_content
 from nexus.util.nx_argv import argv_off_cwd, nx_argv
 from nexus.plans.audit_rounds import (
     BLOCKS_PLANNING,
@@ -836,60 +840,86 @@ def _t2_statuses_for(repo_name: str, rdr_num: int) -> dict[str, str]:
 
 def _write_t2_status(
     repo_name: str, rdr_num: int, new_status: str, date: str, reason: str = "",
+    fields: dict[str, str] | None = None,
 ) -> tuple[str | None, str | None]:
     """Mirror a successful file flip onto the record's own T2 entry
-    (project ``<repo>_rdr``, title ``"<n>"`` or ``"RDR-<n>"``): rewrite the
+    (project ``<repo>_rdr``, title ``"<n>"`` or ``"RDR-<n>"``): the
     ``status:`` line (or prepend one -- several live records carried only
-    a prose ``STATUS: x`` the census could not read, bead nexus-nxn5g), and
-    set ``accepted_date`` / ``closed_date`` the way
-    :func:`_rewrite_frontmatter_status` does on the file. Until 2026-09-02
-    the lifecycle skills were the only T2 status writer, in prose; the
-    nine drift rows in nexus-nxn5g are what that produced. Same
-    preservation rules as :func:`_append_marker_to_t2` (tags, agent,
-    session, ttl=None). Every title shape the entry exists under is
-    rewritten (a record held under ``"122"`` and ``"RDR-122"`` is one
-    record; leaving one shape behind is what the census reports as
+    a prose ``STATUS: x`` the census could not read, bead nexus-nxn5g), the
+    flip's own date key, an explicit *reason*, and every lifecycle key the
+    file carries (*fields*, from :func:`_rdr_t2_mirror.file_mirror_fields`:
+    closed/deferred dates and reasons, ``superseded_by``). Every other line
+    is kept. Until 2026-09-02 the lifecycle skills were the only T2 status
+    writer, in prose; the nine drift rows in nexus-nxn5g are what that
+    produced. Same preservation rules as :func:`_append_marker_to_t2`
+    (tags, agent, session, ttl=None). Every title shape the entry exists
+    under is rewritten (a record held under ``"122"`` and ``"RDR-122"`` is
+    one record; leaving one shape behind is what the census reports as
     ambiguous). Returns ``(titles written, note)``; never raises."""
     project = f"{repo_name}_rdr"
+    want = dict(fields or {})
+    date_key = _STATUS_DATE_KEY.get(new_status)
+    if date_key and date_key not in want:
+        want[date_key] = date
+    if reason:
+        want["close_reason"] = _yaml_scalar(reason)
     written: list[str] = []
     try:
         with _t2_client_factory() as client:
             for title in _t2_rdr_titles(rdr_num):
+                # Read-modify-write with no version check: a writer that updates this
+                # record between the get and the put (a needs-reexamination marker, a
+                # lifecycle skill) is overwritten. The window is one round trip and the
+                # file is the authority; a same-status re-run repairs the fields.
                 entry = client.get(project=project, title=title)
                 if not entry:
                     continue
-                lines = str(entry.get("content", "")).splitlines()
-                date_key = _STATUS_DATE_KEY.get(new_status)
-                out: list[str] = []
-                seen_status = seen_date = False
-                for line in lines:
-                    stripped = line.strip()
-                    if stripped.startswith("status:") and not seen_status:
-                        out.append(f"status: {new_status}")
-                        seen_status = True
-                    elif date_key and stripped.startswith(f"{date_key}:") and not seen_date:
-                        out.append(f"{date_key}: {date}")
-                        seen_date = True
-                    else:
-                        out.append(line)
-                if not seen_status:
-                    out.insert(0, f"status: {new_status}")
-                if date_key and not seen_date:
-                    out.insert(1 if not seen_status else out.index(f"status: {new_status}") + 1, f"{date_key}: {date}")
-                if reason:
-                    out = [ln for ln in out if not ln.strip().startswith("close_reason:")]
-                    out.insert(out.index(f"status: {new_status}") + 1, f"close_reason: {_yaml_scalar(reason)}")
                 tags = entry.get("tags", "")
                 if isinstance(tags, (list, tuple)):
                     tags = ",".join(str(t) for t in tags)
                 keep = {k: entry[k] for k in ("agent", "session") if isinstance(entry.get(k), str) and entry[k]}
-                client.put(project=project, title=title, content="\n".join(out) + "\n", tags=str(tags or ""), ttl=None, **keep)
+                client.put(
+                    project=project, title=title, ttl=None, tags=str(tags or ""), **keep,
+                    content=mirror_content(str(entry.get("content", "")), new_status, want),
+                )
                 written.append(title)
         if written:
             return ", ".join(written), None
-        return None, f"no T2 entry for RDR {rdr_num} in {project} -- status not mirrored"
+        return None, f"no T2 record {project}/{rdr_num} -- status not mirrored"
     except Exception as exc:  # noqa: BLE001 — the file flip already happened; a T2 failure is named, never allowed to fail the command
         return None, f"T2 status not mirrored: {type(exc).__name__}: {exc}"
+
+
+def _t2_fields_behind(repo_name: str, rdr_num: int, new_status: str, fields: dict[str, str]) -> bool:
+    """True when any T2 title shape of the record disagrees with the file on
+    *fields* (the status is compared by the caller). Unreadable T2: False."""
+    try:
+        with _t2_client_factory() as client:
+            for title in _t2_rdr_titles(rdr_num):
+                entry = client.get(project=f"{repo_name}_rdr", title=title)
+                if entry and [k for k in content_drift(str(entry.get("content", "")), new_status, fields) if k != "status"]:
+                    return True
+    except Exception:  # noqa: BLE001 — a read failure means "unknown", which is nothing to complete
+        return False
+    return False
+
+
+def _warn_t2_not_mirrored(note: str, rdr_id: str, new_status: str, project: str, rdr_num: int) -> None:
+    """Say on stderr that T2 does not match the file, and what puts it right:
+    a re-run when the write failed, creating the record when there is none (a
+    re-run finds nothing to complete in that case)."""
+    if note.startswith("no T2 record"):
+        click.echo(
+            f"WARNING: no T2 record {project}/{rdr_num}; the file and README are written. "
+            f"Create it with `nx memory put \"status: {new_status}\" --project {project} --title {rdr_num}`.",
+            err=True,
+        )
+        return
+    click.echo(
+        f"WARNING: {note}. The file and README are written and T2 does not match them; "
+        f"re-run `nx rdr set-status {rdr_id} {new_status}` to complete the mirror.",
+        err=True,
+    )
 
 
 def _mark_dependents_needs_reexamination(
@@ -1273,7 +1303,10 @@ def set_status(
             repo_name = _gate_repo_name(repo_root)
             t2_statuses = _t2_statuses_for(repo_name, int(num_match.group(0)))
             behind = sorted({s for s in t2_statuses.values() if s and s != new_status})
-            if behind:
+            file_fields = file_mirror_fields(meta, _yaml_scalar)
+            if t2_statuses and (
+                behind or _t2_fields_behind(repo_name, int(num_match.group(0)), new_status, file_fields)
+            ):
                 # The record advances only along an edge the table admits
                 # (from what T2 holds to what the file holds): a hand-edited
                 # file is not a decision this command made, so an edge the
@@ -1286,8 +1319,9 @@ def set_status(
                         superseded_by=str(meta.get("superseded_by") or "").strip(), reason=reason,
                     )
                 click.echo(
-                    f"{rdr_file.name} is already {new_status}; T2 holds "
-                    f"{', '.join(behind)}, completing the mirror"
+                    f"{rdr_file.name} is already {new_status}; T2 "
+                    + (f"holds {', '.join(behind)}" if behind else "differs on the lifecycle fields")
+                    + ", completing the mirror"
                 )
                 # The file's own recorded date is the one to mirror; "today"
                 # would diverge T2 from the file it is mirroring (review of
@@ -1296,11 +1330,12 @@ def set_status(
                 t2_title, t2_note = _write_t2_status(
                     repo_name, int(num_match.group(0)), new_status,
                     date or file_date or datetime.now(timezone.utc).date().isoformat(),
+                    fields=file_fields,
                 )
                 if t2_title:
                     click.echo(f"updated T2 {repo_name}_rdr/{t2_title} status -> {new_status}")
                 if t2_note:
-                    click.echo(t2_note, err=True)
+                    _warn_t2_not_mirrored(t2_note, rdr_id, new_status, f"{repo_name}_rdr", int(num_match.group(0)))
                 return
         click.echo(f"{rdr_file.name} is already {new_status} (no-op)")
         return
@@ -1350,13 +1385,22 @@ def set_status(
     flipped_num_match = re.search(r"\d+", rdr_file.stem)
     if flipped_num_match:
         repo_name = _gate_repo_name(repo_root)
+        try:
+            mirror_fields = file_mirror_fields(_preamble_parse_frontmatter(rdr_file)[0], _yaml_scalar)
+        except Exception as exc:  # noqa: BLE001 — the file flip is done; an unreadable file costs the extra fields, never the command
+            mirror_fields = {}
+            click.echo(
+                f"WARNING: could not read the file's lifecycle fields for the T2 mirror ({type(exc).__name__}: {exc}); "
+                "only the status and the flip's own date are mirrored.",
+                err=True,
+            )
         t2_title, t2_note = _write_t2_status(
-            repo_name, int(flipped_num_match.group(0)), new_status, date, reason or "",
+            repo_name, int(flipped_num_match.group(0)), new_status, date, reason or "", fields=mirror_fields,
         )
         if t2_title:
             click.echo(f"updated T2 {repo_name}_rdr/{t2_title} status -> {new_status}")
         if t2_note:
-            click.echo(t2_note, err=True)
+            _warn_t2_not_mirrored(t2_note, rdr_id, new_status, f"{repo_name}_rdr", int(flipped_num_match.group(0)))
         if new_status == "superseded":
             # nexus-u1jxt.10: the factory used to be evaluated outside the
             # edge writer's own try, so a factory failure tracebacked AFTER
@@ -2737,69 +2781,6 @@ def _terminated_reason_lines(rows: list[dict]) -> list[str]:
     return lines
 
 
-def _close_override_lines(rows: list[dict], today: str) -> list[str]:
-    """Audit row: closes and `*-close-override-*` records in the last 30 days
-    and their ratio against the 20% trigger the close skill names. Nothing
-    computed it before, and no override record had ever been written
-    (nexus-5r0ho item 3)."""
-    from datetime import date, timedelta  # noqa: PLC0415 — local to keep the module's date handling in one place
-
-    end = date.fromisoformat(today)
-    start = end - timedelta(days=30)
-
-    def _in_window(s: str) -> bool:
-        try:
-            return start <= date.fromisoformat(s[:10]) <= end
-        except ValueError:
-            return False
-
-    def _parses(s: str) -> bool:
-        try:
-            date.fromisoformat(s[:10])
-            return True
-        except ValueError:
-            return False
-
-    closes = 0
-    overrides = 0
-    undated: list[str] = []
-    for row in _audit_rows_one_per_rdr(rows):
-        if not isinstance(row, dict):
-            continue
-        title = str(row.get("title", ""))
-        content = str(row.get("content", ""))
-        if "-close-override-" in title:
-            if _in_window(title.rsplit("-close-override-", 1)[-1]):
-                overrides += 1
-            continue
-        num = _rdr_number_of_title(title)
-        if num is None:
-            continue
-        if (_preamble_parse_t2_field(content, "status") or "").strip().lower() != "closed":
-            continue
-        closed_on = (_preamble_parse_t2_field(content, "closed_date") or _preamble_parse_t2_field(content, "closed") or "").strip()
-        if not _parses(closed_on):
-            undated.append(f"RDR-{num}")
-        elif _in_window(closed_on):
-            closes += 1
-    pct = (100 * overrides / closes) if closes else 0.0
-    verdict = "above the 20% trigger" if closes and pct > 20 else "under the 20% trigger"
-    if not closes and overrides:
-        verdict = "overrides with no dated closes in the window; check `closed_date` fields"
-    lines = [
-        f"**Close overrides (last 30 days to {today})**: {overrides} override{'s' if overrides != 1 else ''} "
-        f"against {closes} close{'s' if closes != 1 else ''} ({pct:.0f}%), {verdict}.",
-    ]
-    if undated:
-        lines.append(
-            f"{len(undated)} closed record{'s' if len(undated) != 1 else ''} could not be dated "
-            f"(no ISO `closed_date`) and sit outside the count: {', '.join(undated[:12])}"
-            + (", ..." if len(undated) > 12 else "") + "."
-        )
-    lines.append("")
-    return lines
-
-
 def _post_mortem_coverage_lines(rows: list[dict], postmortem_dir: Path) -> list[str]:
     """Audit row: post-mortems per terminal status. 44% of closed records had
     one and no abandoned or deferred record did (nexus-5r0ho item 10)."""
@@ -2853,9 +2834,14 @@ def _gate_round_lines(gate_record: str, critique_count: int = 0) -> list[str]:
     n_prior = round_no - 1
     unlabelled = n_prior - blocked - passed
     source = "critique records" if critique_count > n_chain else "prior chain"
+    since_ruling = rounds_since_ruling(gate_record)
     lines = [
         f"**Gate round {round_no}** (prior rounds: {n_prior} ({blocked} BLOCKED, {passed} PASSED, "
-        f"{unlabelled} unlabelled; from the {source}); the count never resets for this RDR)."
+        f"{unlabelled} unlabelled; from the {source}); the count never resets for this RDR, except at a round "
+        "that reviewed a ruled design change)."
+        if since_ruling is None else
+        f"**Gate round {round_no}** (the count restarted at a round that reviewed a ruled design change: "
+        f"{since_ruling} round(s) so far since, that round and this record's included; earlier rounds do not count)."
     ]
     hand_typed = (_preamble_parse_t2_field(gate_record, "round") or "").strip()
     if hand_typed.isdigit() and int(hand_typed) != n_prior:
@@ -3885,89 +3871,6 @@ def _residual_class_and_title(raw: str) -> tuple[str, str]:
     return BLOCKS_PLANNING, text
 
 
-#: The day the round cap shipped (nexus-g7zgw.2). Gate records dated before
-#: it are the uncapped baseline the doctrine's rise/fall test compares against.
-GATE_CAP_SHIPPED: str = "2026-09-07"
-
-
-def _gate_loop_health_lines(rows: list[dict]) -> list[str]:
-    """Per gated RDR: rounds, the Criticals-per-round series read from the
-    prior chain plus the record itself, the residual count, and a flag when
-    the loop ran past the round cap. Then the doctrine's own test
-    (conexus/skills/orchestration/SKILL.md § bounds): across RDRs gated
-    before and since :data:`GATE_CAP_SHIPPED`, findings per round must rise
-    while rounds per RDR fall; when both fall the bound is suppressing recall
-    (nexus-zbdm0; critique [24884] Critical 1)."""
-    out: list[str] = []
-    before: list[tuple[int, float]] = []
-    since: list[tuple[int, float]] = []
-    for row in sorted(rows, key=lambda r: str(r.get("title", ""))):
-        title = str(row.get("title", ""))
-        m = re.match(r"^(\d+)-gate-latest$", title)
-        if not m:
-            continue
-        rdr_id = m.group(1)
-        content = str(row.get("content", ""))
-        prior = _t2_field_block(content, "prior")
-        entries = re.findall(r"\[\d+\]\s*(?:\(([^)]*)\))?", prior)
-        series: list[str] = []
-        for e in reversed(entries):
-            c = re.search(r"(\d+)C\b", e or "")
-            series.append(c.group(1) if c else "?")
-        latest_c = (_preamble_parse_t2_field(content, "critical_count") or "").strip()
-        series.append(latest_c if latest_c.isdigit() else "?")
-        # The critique records are the count nobody retypes; the chain can
-        # undercount (deep critique [24873]), so the larger wins, exactly as
-        # in _gate_round_lines.
-        critique_count = len(_distinct_critique_rows(rows, rdr_id))
-        rounds = max(len(entries) + 1, critique_count)
-        n_res = _residual_count(content)
-        line = (
-            f"- RDR-{rdr_id}: {rounds} round{'s' if rounds != 1 else ''}; "
-            f"Criticals per round: {', '.join(series)}; residuals: {n_res}"
-        )
-        if rounds > GATE_MAX_ANY_CRITICAL_ROUNDS + 1:
-            line += (
-                f"; the cap did not end the loop (more than {GATE_MAX_ANY_CRITICAL_ROUNDS + 1} rounds): "
-                "check whether findings per round fell while rounds kept coming"
-            )
-        out.append(line)
-        known = [int(x) for x in series if x.isdigit()]
-        if known:
-            date = (_preamble_parse_t2_field(content, "date") or "").strip()
-            bucket = since if date >= GATE_CAP_SHIPPED else before
-            bucket.append((rounds, sum(known) / len(known)))
-    if not out:
-        return out
-    out.append("")
-
-    def _mean(pairs: list[tuple[int, float]], i: int) -> float:
-        return sum(p[i] for p in pairs) / len(pairs)
-
-    if before and since:
-        r_b, r_s = _mean(before, 0), _mean(since, 0)
-        f_b, f_s = _mean(before, 1), _mean(since, 1)
-        out.append(
-            f"Bound test (RDRs gated before {GATE_CAP_SHIPPED}: {len(before)}; since: {len(since)}): "
-            f"rounds per RDR {r_b:.1f} -> {r_s:.1f}; Criticals per round {f_b:.2f} -> {f_s:.2f}."
-        )
-        if r_s < r_b and f_s < f_b:
-            out.append(
-                "BOTH FELL: the round cap may be suppressing recall. Revert to full-review "
-                "rounds for the next gate and surface it (orchestration doctrine)."
-            )
-        elif r_s <= r_b and f_s >= f_b:
-            out.append("Rounds fell and findings per round did not: the bound is doing its job.")
-        else:
-            out.append("Mixed: rounds did not fall; the cap is not the limiting factor yet.")
-    else:
-        out.append(
-            f"Bound test: not yet measurable ({len(before)} RDRs gated before {GATE_CAP_SHIPPED}, "
-            f"{len(since)} since); it needs both sides."
-        )
-    return out
-
-
 # ---------------------------------------------------------------------------
 # preamble rdr-verdict — the gate outcome computed from the critique (nexus-yxo2l)
 # ---------------------------------------------------------------------------
@@ -4130,6 +4033,9 @@ def _gate_round_number(gate_record: str, critique_count: int) -> int:
     """The round the NEXT gate is: gate records so far plus one."""
     if not gate_record:
         return max(1, critique_count + 1) if critique_count else 1
+    since_ruling = rounds_since_ruling(gate_record)
+    if since_ruling is not None:  # a round that reviewed a ruled design change restarted the count
+        return since_ruling + 1
     prior = _t2_field_block(gate_record, "prior")
     n_prior = max(1 + len(re.findall(r"\[\d+\]", prior)), critique_count)
     return n_prior + 1
@@ -4144,8 +4050,17 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
     rdr_dir = _preamble_rdr_dir(repo_root)
     rdr_path = Path(repo_root) / rdr_dir
     tokens = [a for a in args if a.strip()]
-    if len(tokens) < 2 or not re.search(r"\d+", tokens[0]):
-        print("> **Usage**: `nx rdr preamble rdr-verdict <id> <critique-title>`")
+    ruling = ""  # --ruling <ref>: this round reviews a design change the user ruled
+    ruling_flag = False
+    if "--ruling" in tokens:
+        ruling_flag, at = True, tokens.index("--ruling")
+        ruling = tokens[at + 1] if at + 1 < len(tokens) else ""
+        tokens = tokens[:at] + tokens[at + 2:]
+    elif (eq := next((t for t in tokens if t.startswith("--ruling=")), None)) is not None:
+        ruling_flag, ruling = True, eq.split("=", 1)[1]
+        tokens.remove(eq)
+    if len(tokens) < 2 or not re.search(r"\d+", tokens[0]) or (ruling_flag and not ruling):
+        print("> **Usage**: `nx rdr preamble rdr-verdict <id> <critique-title> [--ruling <ref>]`")
         # nexus-sis0m.4: a malformed call is a usage error, not a result a
         # caller could read as a computed verdict.
         raise SystemExit(2)
@@ -4226,7 +4141,7 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
                 "line or the other) and run this again."
             )
         return
-    round_no = _gate_round_number(latest_content, critique_count)
+    round_no = 1 if ruling else _gate_round_number(latest_content, critique_count)
     rule = rule_for("rdr-gate", round_no)
     already_gated = (
         critique_title in (_preamble_parse_t2_field(latest_content, "critique") or "")
@@ -4334,7 +4249,7 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
     prev_chain = _t2_field_block(latest_content, "prior")
     prior_parts: list[str] = []
     if latest_content:
-        prior_parts.append(f"[{prev_round_id}] ({prev_outcome or '?'} {prev_c}C {prev_s}S)")
+        prior_parts.append(f"[{prev_round_id}] ({prev_outcome or '?'} {prev_c}C {prev_s}S{chain_entry_mark(latest_content)})")
     if prev_chain:
         prior_parts.append(prev_chain)
 
@@ -4375,6 +4290,8 @@ def preamble_rdr_verdict(args: tuple[str, ...]) -> None:
     print(f"significant_count: {significant_count}")
     print(f"ship_blockers: {ship_blockers}")
     print(f"round: {round_no}")
+    if ruling:
+        print(f"ruling: {ruling}")
     print("summary: <one sentence>")
     print(f"critique: {project}/{critique_title}")
     print(f"blob: {blob or '<git rev-parse --short=' + str(BLOB_ABBREV) + ' HEAD:' + rel + '>'}")
@@ -4663,7 +4580,7 @@ def preamble_rdr_audit(args: tuple[str, ...]) -> None:
             with _t2_client_factory() as client:
                 rows = client.get_all(project=f"{target}_rdr") or []
             audit_rows = [r for r in rows if isinstance(r, dict)]
-            health = _gate_loop_health_lines(audit_rows)
+            health = gate_loop_health_lines(audit_rows)
             if health:
                 for line in health:
                     print(line)

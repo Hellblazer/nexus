@@ -33,7 +33,8 @@ import java.util.List;
  * deadlock_timeout of 1 s), measured at 21 ms holding ACCESS EXCLUSIVE on the registry, the chunks tree and six tables. Raise rule: if
  * the move times out twice (57014 or 55P03), raise {@code statement_timeout_ms} alone to 4000 and record why. The lock wait of its
  * {@code on_complete} stays under {@code deadlock_timeout} whatever the statement bound is ({@link VerifyingFinisher#lockTimeoutMs(DataMove)}
- * clamps it to {@value VerifyingFinisher#WAITING_LOCK_TIMEOUT_CEILING_MS} ms for a move that waits for builds): at 4000 the unclamped
+ * clamps it to {@value VerifyingFinisher#WAITING_LOCK_TIMEOUT_CEILING_MS} ms for a move that waits for builds, as it does for every other bounded chunk-family
+ * move with an {@code on_complete} except the stamp and id-twin validation moves, nexus-p2m1x.35): at 4000 the unclamped
  * half would be 2000 ms, past the deadlock check, and a {@code CREATE INDEX CONCURRENTLY} waiting on the drop's transaction while the
  * drop waits on the build's table lock could be chosen as the deadlock victim, which ends the build the wait exists to spare.
  */

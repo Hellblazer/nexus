@@ -12,7 +12,7 @@ import click
 import structlog
 
 from nexus.catalog.rows import legacy_names as _legacy
-from nexus.collection_errors import RetiredNoSuccessorError, SupersededCollectionWriteError  # noqa: F401 — re-exported: callers import it from here
+from nexus.collection_errors import BlankModelVersionError, RetiredNoSuccessorError, SupersededCollectionWriteError  # noqa: F401 — re-exported: callers import it from here
 from nexus.registration_retry import REGISTRATION_RETRY_ACTIVE, reregister_after_unregistered
 from nexus.collection_mint import mint_knowledge_subject_label
 from nexus.knowledge_subject import CollectionRegistryUnreadableError, CollectionStoreUnreadableError, SubjectFinder, catalog_subject_finder, knowledge_subject_label  # noqa: F401 — re-exported (RDR-229 P2.8)
@@ -1544,7 +1544,7 @@ def t3_collection_name(
                     # cleanly by the for_write recompute at the bottom
                     # of this function, so the caller sees ONE raise,
                     # not a probe-time one).
-    except CollectionRegistryUnreadableError:  # a write that cannot read the subject's row refuses
+    except (CollectionRegistryUnreadableError, BlankModelVersionError):  # a write that cannot read the subject's row refuses; a blank-version row is named, read or write (nexus-p2m1x.39)
         raise
     except LocalVoyageCredentialMissingError:  # the strict recompute below raises it again, once
         pass

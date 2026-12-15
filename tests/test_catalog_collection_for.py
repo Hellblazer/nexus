@@ -19,6 +19,7 @@ from __future__ import annotations
 import pytest
 
 from nexus.catalog.collection_name import (
+    BlankModelVersionError,
     CollectionName,
     owner_segment_for_tumbler,
 )
@@ -355,10 +356,10 @@ def test_collection_for_conformant_row_with_empty_model_version(catalog) -> None
     DEFAULT '' and an upsert never rewrites it; ``register_collection``'s own
     default is ``v1``, so ``model_version=""`` is passed explicitly to bypass it).
 
-    RDR-229 P1.4: the client reads the row's version, so an empty one falls
-    back to the returned conformant name's version, with a warning
-    (``collection_for_row_model_version_empty``), until P1.2's census
-    (nexus-p2m1x.2) reads zero such rows. ``bump=True`` then adds one.
+    RDR-229 P1.4 read the version from the conformant name with a warning
+    (``collection_for_row_model_version_empty``). Sam ruled 2026-12-13 (nexus-p2m1x.39) that
+    it is refused instead, with ``BlankModelVersionError`` naming the repair: D2's cloud run
+    read zero such rows at the engine 0.1.200 deploy.
 
     RDR-229 P3.8: ``register_collection`` refuses a blank ``model_version`` (D1 refuses it for a new row
     on the engine too), so the legacy row is seeded straight into the fake engine, the way an install
@@ -371,14 +372,11 @@ def test_collection_for_conformant_row_with_empty_model_version(catalog) -> None
         "name": name, "content_type": "code", "owner_id": "1-7",
         "embedding_model": "voyage-code-3", "model_version": "",
     }
-    assert catalog.collection_for("code", "1.7", "voyage-code-3").model_version == 3
     with capture_logs() as logs:
-        bumped = catalog.collection_for(
-            content_type="code", owner="1.7", embedding_model="voyage-code-3", bump=True,
-        )
-    assert bumped.model_version == 4
-    assert [e["collection"] for e in logs
-            if e["event"] == "collection_for_row_model_version_empty"] == [name]
+        for bump in (False, True):
+            with pytest.raises(BlankModelVersionError, match="repair-catalog-collection-model-version"):
+                catalog.collection_for("code", "1.7", "voyage-code-3", bump=bump)
+    assert not [e for e in logs if e["event"] == "collection_for_row_model_version_empty"]
 
 
 # ── Schema: compound index for version-bump lookup ───────────────────────

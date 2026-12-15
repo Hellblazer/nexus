@@ -582,11 +582,11 @@ below, `nx doctor`, `nx search` and the package upgrade. The 1800 s hang guard, 
 900 s PCI end wait, the 50,000-row floor and the ten probe errors named below are the
 gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas lab-m:
 
-- `nx upgrade` from the newest release below the candidate: 600 s (Sam 2026-12-07 for engine 0.1.208's
+- `nx upgrade` from the newest release below the candidate: 1200 s (Sam 2026-12-14, T2 `nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14`: 8.8.0's wait for the RDR-229 moves took 375 to 590 s from 8.2.0 by host load; before that 600 s, Sam 2026-12-07 for engine 0.1.208's
   boot-floor wait: 362 s from 8.6.0; before that 120 s, 12.7 s from 8.0.0,
   a real engine change, 0.1.184 to 0.1.186).
-- `nx upgrade` from the last 7.x: 600 s (441 s from 7.99.0 on 2026-12-07; before that 120 s, 12.6 to 14.2 s from 7.99.0).
-- `nx upgrade` from 7.76.0: 600 s (448 s on 2026-12-07, Sam's 8.7.0 ruling; before that 420 s, calibrated on chas lab-m). Measured 209 to 211 s on chas lab-m with the
+- `nx upgrade` from the last 7.x: 1200 s (same ruling; 396.5 s from 7.99.0 on 2026-12-14; before that 600 s, 441 s from 7.99.0 on 2026-12-07; before that 120 s, 12.6 to 14.2 s from 7.99.0).
+- `nx upgrade` from 7.76.0: 1200 s (Sam 2026-12-14, T2 `nexus/sam-ruling-880-776-ceiling-2026-12-14`: 8.8.0's nx upgrade waits for the RDR-229 moves and the engine's restart, over 600 s on this fixture; before that 600 s, 448 s on 2026-12-07, Sam's 8.7.0 ruling; before that 420 s, calibrated on chas lab-m). Measured 209 to 211 s on chas lab-m with the
   rung-scan fix (nexus-mjmjl, conexus 8.1.1: 211 s at e979863a6, 209.1 s on develop
   after 8.1.1) for 140,000 rows in five collections (2.6 GB); 460 to 662 s before that
   fix. The ceiling is twice the measurement, because the same upgrade varied about 1.45
@@ -599,7 +599,7 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
 - The pre-PCI rung of that start, report only (nexus-518aj): the 7.76.0 start also reads one step of its
   `nx upgrade`, "Run the upgrade ladder's data steps", from the step durations `nx upgrade` prints in its own
   summary, and records it in the table and in `verdict.json` (`pre_pci_rung`: `within`, `over` or `unreadable`)
-  against the line of 420 s that Sam set on 2026-12-10. It adds no finding and fails no start; the 600 s whole-upgrade ceiling
+  against the line of 420 s that Sam set on 2026-12-10. It adds no finding and fails no start; the 1200 s whole-upgrade ceiling
   above stays the only gate on `nx upgrade`'s time. Why it exists: 600 s sits above the 460 to 662 s the whole
   upgrade took before the nexus-mjmjl fix, so that regression would no longer fail 6e. The 420 s is
   twice the 209 to 211 s whole-upgrade measurement, which is a whole-upgrade figure. Measured on the same fixture (140,042 rows) on chas lab-m on 2026-12-10, one run each:

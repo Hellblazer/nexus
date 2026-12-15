@@ -540,7 +540,7 @@ def in_flight_snapshot(eng: Engine) -> dict:
     """One statement: the move's committed chunks and every chunk in flight, so the two numbers come from one snapshot.
     A chunk runs in a ``pg_background`` worker whose query is ``SELECT dml_utils_lib.process_migration_chunk(run,
     chunk, 'UPDATE nexus.chunks_... SET mvv_n ...')`` (seen live on chas, 2026-11-17), beside the engine's
-    ``CALL dml_utils.run_migration_chunks_committing`` backend."""
+    ``CALL dml_utils.run_migration_chunks`` backend (``run_migration_chunks_committing`` before dml_utils v1.26.0)."""
     r = sql(eng, "select d.n, a.pid, a.backend_type, a.state, regexp_replace(left(a.query, 90), '\\s+', ' ', 'g'), a.age_s, "
                  "(select count(*) from pg_stat_activity where state = 'active' and pid <> pg_backend_pid() "
                  "and query ilike 'call %run_migration_chunks%') "
@@ -1008,7 +1008,7 @@ def _stop_move(eng: Engine, label: str) -> dict:
     """Pause a move and cancel its in-flight chunk (a pause alone waits for the run's end). Returns what was cancelled."""
     sql(eng, f"update nexus.data_moves set paused_at = now(), paused_by = 'mvv-sweep' where label = '{label}'")
     pids = [r[0] for r in sql(eng, "select pid from pg_stat_activity where pid <> pg_backend_pid() and state = 'active' and "
-                                   "(query like '%run_migration_chunks_committing%' or query like '%process_migration_chunk%')")]
+                                   "(query like '%run_migration_chunks%' or query like '%process_migration_chunk%')")]
     for pid in pids:
         sql(eng, f"select pg_cancel_backend({int(pid)})")
     time.sleep(10)

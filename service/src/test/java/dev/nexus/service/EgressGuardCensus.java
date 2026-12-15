@@ -221,6 +221,11 @@ final class EgressGuardCensus {
                 + " (nexus-p2m1x.35, 8.7.1), a global registry only the admin role can read, on admin.url() as DrivingTableIsolationCheck's"
                 + " read is (reviewed, not checked: the census does not read the URL at a getConnection site). One read-only connection, bounded"
                 + " by login, socket, statement and lock timeouts; a completed answer is kept for good, any other for a few seconds."));
+        m.put("dev/nexus/service/datamove/LibraryUpgradeBootWork.java", Allow.pinned(JDBC_SITE,
+            "JDBC to the engine's own database (NX_DB_ADMIN_*): the /v1/status read of the retired data-move library schemas"
+                + " from pg_catalog.pg_namespace (nexus-azcro), on admin.url() as ReownMoveCompletion's read is (reviewed, not checked:"
+                + " the census does not read the URL at a getConnection site). One read-only connection, bounded by login, connect"
+                + " and socket timeouts; an unreadable answer is an empty list."));
         m.put("dev/nexus/service/db/PoolerModeCheck.java", Allow.pinned(JDBC_SITE,
             "JDBC to the engine's own database (NX_DB_URL): the pooler-mode probe."));
         m.put("dev/nexus/service/db/EngineSingletonLock.java", Allow.pinned(JDBC_SITE,

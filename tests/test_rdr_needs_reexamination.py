@@ -539,7 +539,10 @@ def test_set_status_prepends_a_status_line_when_the_entry_has_only_prose(tmp_pat
     result = CliRunner().invoke(rdr, ["set-status", "14", "closed", "--date", "2026-09-02", "--root", str(tmp_path)])
     assert result.exit_code == 0, result.output
     assert t2.puts[0]["title"] == "RDR-14"
-    assert t2.puts[0]["content"] == "status: closed\nclosed_date: 2026-09-02\nRDR-14 thing. STATUS: accepted.\n"
+    # The file's own accepted_date travels with the flip (set-status mirrors the file's lifecycle keys).
+    assert t2.puts[0]["content"] == (
+        "status: closed\naccepted_date: 2026-01-01\nclosed_date: 2026-09-02\nRDR-14 thing. STATUS: accepted.\n"
+    )
 
 
 def test_set_status_names_a_missing_t2_entry_and_still_flips(tmp_path, monkeypatch):
@@ -549,7 +552,7 @@ def test_set_status_names_a_missing_t2_entry_and_still_flips(tmp_path, monkeypat
     result = _flip(tmp_path, 14, "closed")
     assert result.exit_code == 0, result.output
     assert "status: closed" in path.read_text()
-    assert "no T2 entry for RDR 14" in result.output
+    assert "no T2 record" in result.output and "/14" in result.output
 
 
 def test_t2_title_shapes_include_the_zero_padded_early_records():

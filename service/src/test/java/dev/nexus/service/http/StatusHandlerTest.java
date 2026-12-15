@@ -739,6 +739,16 @@ class StatusHandlerTest {
             entry("pci_aaaaaaaaaaaaaaaaaaaaaaaa", "red", null, 10, 0.82, 0.9, 2, "vacuum", "adopted", null, 0.25)));
     }
 
+    /** A green entry and a red one whose anchor holds red_unfixed (nexus-enew7 step 3). */
+    private static PciMaintenanceStatus heldCanary() {
+        return PciMaintenanceStatus.phase1(List.of(
+            entry("pci_3f9c0a1b2c3d4e5f6a7b8c9d", "green", null, 10, 0.9834, 0.9981, 0, "after_build", "built",
+                1.0712, 0.0312),
+            new PciMaintenanceStatus.Entry("pci_aaaaaaaaaaaaaaaaaaaaaaaa", "red", null, 10, 0.82, 0.95, 2, "after_reindex",
+                MEASURED_AT, "built", 1.0, 0.0, true,
+                new PciMaintenanceStatus.Held(MEASURED_AT, "rebuild", 0.9536, "rebuild_exhausted m=32 ef_construction=200"))));
+    }
+
     private static StatusHandler.PerCollectionIndexes pciWith(PciIndexSweep.Status sweep, PciReconciler.DdlStatus ddl,
                                                               PciMaintenanceStatus maintenance) {
         return StatusHandler.PerCollectionIndexes.of(sweep, ddl, maintenance);
@@ -800,7 +810,8 @@ class StatusHandlerTest {
         assertThat(m.get("last_reindex_at").isNull()).isTrue();
         assertThat(m.get("reindexes").asInt()).isZero();
         assertThat(keys(m.get("canary"))).as("counts only: the per-index list is on GET /v1/admin/chunks-leaves")
-            .containsExactly("green", "red", "unmeasured", "last_run_at");
+            .containsExactly("green", "red", "unmeasured", "held", "last_run_at");
+        assertThat(m.at("/canary/held").asInt()).as("none of the three entries is held").isZero();
         assertThat(m.at("/canary/green").asInt()).isEqualTo(1);
         assertThat(m.at("/canary/red").asInt()).isEqualTo(1);
         assertThat(m.at("/canary/unmeasured").asInt()).isEqualTo(1);
@@ -910,6 +921,10 @@ class StatusHandlerTest {
         cases.put("standby_with_canary_history", pciWith(read(4, 0, 0, false),
             new PciReconciler.DdlStatus(PciBuilderSession.BuilderState.STANDBY, null, null, DDL_AT),
             canaryHistory()));
+        // nexus-enew7 step 3: a holder whose one red index is held (a remedy ran and could not lift it): the count only.
+        cases.put("holder_with_held_canary", pciWith(read(4, 1, 2, 1, false), new PciReconciler.DdlStatus(
+            PciBuilderSession.BuilderState.OK, 1, 0, DDL_AT, java.time.Instant.parse("2026-10-10T07:58:30.250Z"), true),
+            heldCanary()));
         cases.put("never_held_lock", pciWith(read(4, 0, 0, false),
             new PciReconciler.DdlStatus(PciBuilderSession.BuilderState.STANDBY, null, null, null),
             PciMaintenanceStatus.phase1(List.of())));

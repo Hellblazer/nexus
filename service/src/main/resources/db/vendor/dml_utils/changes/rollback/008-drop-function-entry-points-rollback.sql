@@ -1,0 +1,7 @@
+-- This changeset exists only to upgrade a database that still has the previous
+-- function form of the two entry points: PostgreSQL cannot change a routine's
+-- kind in place, so the functions are dropped before procedures.xml creates the
+-- procedures. On a fresh database both DROP FUNCTION statements are no-ops.
+--
+-- The change is intentionally not reversible. Rolling back procedures.xml drops
+-- the procedures; the pre-change functions are not recreated by this rollback.

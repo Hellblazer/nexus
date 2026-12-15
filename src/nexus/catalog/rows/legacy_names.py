@@ -14,20 +14,14 @@ calls this module (it reads the row's ``content_type``, item 12).
 
 Every other name read is a classified census caller of something here. P4.3 deletes the
 parsers outside this module (RDR-229, Phase 4); this module stays as the floor, and P4.4
-removes the bundle callers of it. The blank-``model_version`` fallback
-(:func:`version_of_blank_row_label`) is removed once D2's cloud run
-(``nexus-f3yqd.2.23``) completes; no bead owns that removal. Nothing in this module imports
-another ``nexus`` module, because ``nexus.corpus`` imports it.
+removes the bundle callers of it. (The blank-``model_version`` fallback that lived here was
+removed by nexus-p2m1x.39: a blank row with a conformant name is refused, never read from its label.) Nothing in this
+module imports another ``nexus`` module, because ``nexus.corpus`` imports it.
 """
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
 from dataclasses import dataclass
-
-import structlog
-
-_log = structlog.get_logger(__name__)
 
 #: The content-type segments a conformant name may carry. ``nexus.corpus.CONTENT_TYPES``
 #: is the same tuple; this module cannot import it (corpus imports this module), so
@@ -320,29 +314,3 @@ def owner_stem(collection_name: str) -> tuple[str, tuple[str, str] | None]:
     stem = parts[1] if len(parts) > 1 else ""
     m = _REPO_STEM.match(stem)
     return stem, ((m["slug"], m["hash"]) if m else None)
-
-
-def version_of_blank_row_label(label: str | None, *, models: Collection[str]) -> int | None:
-    """The model version a registry row with a BLANK ``model_version`` takes from its label.
-
-    Migration source, temporary (P1.4 A, moved here by P2.2; removed once D2's cloud run,
-    ``nexus-f3yqd.2.23``, completes). The column is ``NOT NULL DEFAULT ''`` and an upsert never
-    rewrites it, so rows exist whose version is the empty string (53 live ones until D2). A
-    conformant label carries the version in its suffix: read it, and warn
-    (``collection_for_row_model_version_empty``). A label that carries none (a legacy slug), or
-    whose model token is not in *models*, answers ``None`` with its own warning, and the caller
-    decides what a row with no readable version means. *models* is the closed set of
-    embedding-model tokens a conformant name may carry (``CollectionName.parse`` refused any
-    other, and this fallback keeps that: a ``stub-code-1024`` label has no readable version);
-    this module cannot import them from ``nexus.corpus``, so the caller passes them. A label
-    whose suffix reads ``v0`` raises ``ValueError``: no collection version is below 1.
-    """
-    match = _CONFORMANT_COLLECTION_RE.match(label) if isinstance(label, str) else None
-    if match is None or match.group("model") not in models:
-        _log.warning("collection_for_row_model_version_unreadable", collection=label)
-        return None
-    version = int(match.group("ver"))
-    if version < 1:
-        raise ValueError(f"collection row {label!r} has an empty model_version and name version v0")
-    _log.warning("collection_for_row_model_version_empty", collection=label)
-    return version

@@ -48,10 +48,13 @@ def _need_key(name: str) -> str:
     return "@cc_need_" + _hex(name)
 
 
-def _ask(rig: Rig, *entries: str, group: str = "interrupt", legacy: list[dict] | None = None, extra: dict | None = None) -> None:
-    """The `nx ask list --json` answer: one structured ask per entry (session name) in `group`; every group is present."""
+def _ask(rig: Rig, *entries: str, group: str = "interrupt", legacy: list[dict] | None = None, extra: dict | None = None,
+         blocking: bool | None = None) -> None:
+    """The `nx ask list --json` answer: one structured ask per entry (session name) in `group`; every group is present.
+    `blocking` sets the ask's blocking flag, which the real list carries on every ask; None leaves it out."""
     body = {g: [] for g in (*GROUPS, "answered")}
-    body[group] = [{"ref": f"{e}/q", "id": "q", "entry": e, "identity": "i1", "question": "which?"} for e in entries]
+    body[group] = [{"ref": f"{e}/q", "id": "q", "entry": e, "identity": "i1", "question": "which?",
+                    **({} if blocking is None else {"blocking": blocking})} for e in entries]
     body["legacy"] = legacy or []
     body.update(extra or {})
     (rig.root / "nx-ask.json").write_text(json.dumps(body), encoding="utf-8")
@@ -122,10 +125,11 @@ def _idle(rig: Rig) -> None:
     assert rig.get("@cc_state") == "waiting"
 
 
-def _later_turn(rig: Rig) -> None:
-    """A turn nobody typed (a cron tick, a peer's mail): a tool runs, then Stop."""
+def _later_turn(rig: Rig, strong: bool = False) -> None:
+    """A turn nobody typed (a cron tick, a peer's mail): a tool runs, then Stop. Under a strong need (a blocking ask or a
+    needs_sam line) the tool call leaves the pane red instead of working (test_claude_tmux_state_needs_strong.py)."""
     rig.run("bg")
-    assert rig.get("@cc_state") == "working"
+    assert rig.get("@cc_state") == ("needs" if strong else "working")
     rig.run("waiting")
 
 
@@ -261,7 +265,7 @@ def test_a_needs_sam_line_that_says_something_is_red(rig: Rig, text: str, red: b
     _thread(rig, SESSION, "identity: i1\n\n" + text)
     _board(rig)
     assert rig.get("@cc_state") == ("needs" if red else "waiting")
-    _later_turn(rig)
+    _later_turn(rig, strong=red)
     assert rig.get("@cc_state") == ("needs" if red else "waiting")
 
 
@@ -272,7 +276,7 @@ def test_a_needs_sam_line_keeps_the_pane_red_across_a_later_turn(rig: Rig) -> No
     _board(rig)
     argv = _posted(rig, "needs")
     assert argv[5] == SESSION
-    _later_turn(rig)
+    _later_turn(rig, strong=True)
     assert rig.get("@cc_state") == "needs"
 
 
@@ -380,7 +384,7 @@ def test_a_failed_read_after_a_needs_sam_entry_leaves_the_red_on(rig: Rig) -> No
     (rig.root / "nx-fail").touch()
     _board(rig)
     assert rig.get("@cc_state") == "needs"
-    assert rig.tmux("show", "-gqv", _need_key(SESSION)) == "1"
+    assert rig.tmux("show", "-gqv", _need_key(SESSION)) == "2", "a needs_sam line is a strong need and the failed read left it"
 
 
 # --- rate and path --------------------------------------------------------------------------------
@@ -430,6 +434,7 @@ def test_the_hook_never_reads_the_board_on_its_own_path(rig: Rig) -> None:
     (rig.root / "nx-hold").touch()
     calls = len(_nx_calls(rig))
     rig.tmux("set", "-g", "@cc_sweep_at", str(int(time.time())))  # no sweep is due: only the hook's own path runs
+    rig.tmux("set", "-g", "@cc_board_kick", str(int(time.time())))  # nor a Stop's read, however slow the box has made the test
     for verb in ("bg", "waiting", "working", "waiting", "need", "hold", "agentdone"):
         rig.run(verb)
     assert rig.get("@cc_state") in ("needs", "held", "working")

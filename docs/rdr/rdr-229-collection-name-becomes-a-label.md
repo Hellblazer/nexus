@@ -757,11 +757,13 @@ routing 36, diagnostic 30, migration-source 14), 244 with the one-off P1.2
 collections-census parse (a diagnostic, deleted before Phase 4), and 265 at the
 P1.R fix round (mint 111, holdover 45, routing 36, diagnostic 40,
 migration-source 17): the helper set now takes roots across modules
-(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 198
-now (mint 129, diagnostic 43, migration-source 22, label-pattern 2,
+(`tests/_collection_name_census_cross.py`), which added 21 sites. The pin is 197
+now (mint 129, diagnostic 43, migration-source 21, label-pattern 2,
 uri-classifier 2): 212 at P3.8, 207 when P4.3's non-mint subset removed the five
-file-path `fnmatch` calls, 197 when it removed the configured-glob ones, and 198
-when `entity_keys`' rendered-name match went back on the ledger. RDR-204's
+file-path `fnmatch` calls, 197 when it removed the configured-glob ones, 198
+when `entity_keys`' rendered-name match went back on the ledger, and 197 when
+P1.4's conformant-name fallback was deleted (two sites out, the one name test
+that keeps the slug arm in). RDR-204's
 four dispositions (a) to (d) map onto the first three; its class (b),
 write-model resolution, becomes a row read and leaves the list.
 
@@ -1422,7 +1424,10 @@ while the engine serves:
   registry and `nexus.chunks`), only when no orphan row remains (below). Its
   `statement_timeout_ms` bounds each verification run and the
   `on_complete`, and RDR-246 sets the `on_complete`'s `lock_timeout`
-  to "min(5 s, `statement_timeout_ms` / 2)". P3.2 sizes the timeout, with
+  to "min(5 s, `statement_timeout_ms` / 2)" (since 2026-12-13, a bounded
+  chunk-family move with an `on_complete` that is not a stamp or id-twin
+  validation move waits at most 900 ms, under `deadlock_timeout`;
+  `VerifyingFinisher.lockTimeoutMs`, nexus-p2m1x.35). P3.2 sizes the timeout, with
   `chunk_size` and `sleep_ms`: `nexus.chunks` 100 rows and a 20 s pause,
   `taxonomy_centroids` 100 rows and 2 s, every other table 1000 rows and 4
   s, and 60 s for the timeout on all of them. That 60 s is what
@@ -2640,8 +2645,8 @@ has. The routing class is 24 sites plus the `taxonomy__` half of the 12
   label-pattern `fnmatch` (label-pattern 10 -> 11, fnmatch 14 -> 15), so the
   total is 212. P4.3's non-mint subset (nexus-p2m1x.37) then removed the 14 `fnmatch`
   calls that read no name, the five over file paths and nine over configured globs
-  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198,
-  the current `PARSE_SITE_PIN`.
+  (fnmatch 15 -> 1, label-pattern 11 -> 2, file-path 5 -> 0), so the total is 198 at P4.3,
+  and 197 since nexus-p2m1x.39 (the `PARSE_SITE_PIN`).
 - *The shipped default exclude pattern.* `config.py:1391`
   (`"local_exclude_collections": ["code__*"]`) excludes code collections
   from local-mode taxonomy by name. P2.9 replaces that default with a
@@ -3027,7 +3032,7 @@ quarantine-literal ceilings 0 (`CollectionParseGateTest`). After Phase 3, the sa
 renamed and searched: the rename touches one registry row, its chunks and
 per-collection index are unchanged, and `store_put` to a new subject
 registers a collection with a minted label that `nx search --corpus
-<subject>` finds.
+knowledge__<subject>` finds.
 
 ### Proposed beads
 
@@ -3081,16 +3086,17 @@ its acceptance is that test green plus the census pin it lowers.
   `version_from_for_tuple_row` (`catalog/collection_name.py:147`) raises when
   the row's `(content_type, owner_id, embedding_model)` differ from the tuple
   asked for (`:171-175`) or its `model_version` is malformed, and for an empty
-  `model_version` falls back to the returned conformant name with a
-  `collection_for_row_model_version_empty` warning (`:177-188`). The fallback is
-  temporary, removed once P1.2's census counts zero empty rows; no bead owns
-  the removal, and D2's cloud run (below) is its trigger. P1.4 shipped the tie
+  `model_version` first fell back to the returned conformant name with a
+  `collection_for_row_model_version_empty` warning. That fallback is deleted
+  (revision 2026-12-13, below): an empty `model_version` under a conformant name
+  raises `BlankModelVersionError`, which names the repair. P1.4 shipped the tie
   as `created_at` ascending then name (P3.8 has since put the lowest
   `collection_id` first, `CatalogRepository.java:11016`), gated on
   P1.2's census, which read `created_at_winner_differs` 0 on both tenants. P1.4
-  lowered no census pin: the name parse it removed
-  (`http_catalog_client.py:3875`) was never a counted site, and the fallback adds
-  the counted caller `collection_name.py:180`. Test: a row whose
+  lowered no census pin when it shipped: the name parse it removed
+  (`http_catalog_client.py:3875`) was never a counted site, and the fallback added
+  two counted callers. Deleting the fallback removes both and adds one name test
+  (below). Test: a row whose
   `model_version` differs from its name's suffix; and a repo with a legacy
   slug collection and a conformant collection on one tuple resolves the same
   collection before and after P1.4 where no legacy slug is older than its
@@ -3099,6 +3105,18 @@ its acceptance is that test green plus the census pin it lowers.
   `CatalogRepositoryTest.java:2434`, pins the flip when one is); and again after
   D5's filter drop, which the lead ruling of 2026-11-20 moved from P3.8 to the
   Phase 2 engine cut, 0.1.200 (item 11).
+  Revision 2026-12-13 (nexus-p2m1x.39; Sam, T2
+  `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13` and
+  `nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13`): the conformant-name
+  fallback is deleted, since D2's cloud run read zero empty rows at the engine
+  0.1.200 deploy. A registry row with an empty `model_version` and a conformant
+  name is refused with `BlankModelVersionError`, whose message names the repair:
+  the engine's `repair-catalog-collection-model-version` move, `nx upgrade`, the
+  Data moves rows of `nx doctor` and `nx catalog collections-census`. A row with a
+  legacy slug name keeps the P2.8 arm: it is answered as it is, with no version,
+  and only a bump is refused. The one name test that tells the two apart is a
+  migration-source site; the census pin goes 198 to 197 (the fallback's two sites
+  out, that test in), and the alarm line, the pin plus 5, goes 203 to 202.
 - P1.R Review gate for Phase 1 (code-review-expert and substantive-critic;
   "Ship when the three gates are green at pins that match a fresh census").
 
@@ -4553,8 +4571,7 @@ its acceptance is that test green plus the census pin it lowers.
   source id. `GET /v1/status` carries a `p41` object under `rdr229_completion`, and `nx doctor` an `RDR-229 P4.1`
   row that says how many changesets waiting on the drop move have not applied and
   whether one restart can apply them.
-  Test, run after P4.1's last changeset (the target; what ships reports and
-  fails on nothing, see the end of this paragraph): P4.1 creates one drop
+  Test, run after P4.1's last changeset: P4.1 creates one drop
   list, a list of table-qualified columns that its changesets, its drop
   move's `on_complete` and this test read. The test reads the body (`prosrc`) of every function in
   schema `nexus` from `pg_proc` and fails when a body references a column
@@ -4565,13 +4582,21 @@ its acceptance is that test green plus the census pin it lowers.
   records the label at the time of the event. `superseded_by` is on the
   list only once the registry changeset has run. The test also fails
   unless every function of the dispositions tsv outside its `name-kept`
-  and `no-caller` rows was examined (linda 2026-11-23 and 2026-11-24; T2
-  `229-research-322`, `229-research-323`, `229-research-325`). The test ships in
-  report mode (Sam, 2026-12-10, ask `rdr229-pgproc-test-criterion`):
-  `Rdr229P41Step4FullWalkIntegrationTest` scans `pg_proc` with `REPORT_MODE`
-  true (house rule h), prints what it finds against the readers dispositioned in
-  `p41-step4-function-readers.tsv`, and fails on neither a new nor a stale row.
-  The failing body check described above is Phase H's work (c2adfeb96d).
+  and `no-caller` rows was examined, or is asserted absent when P4.1 drops
+  it (linda 2026-11-23 and 2026-11-24; T2 `229-research-322`,
+  `229-research-323`, `229-research-325`; the absent case per Sam,
+  2026-12-13, ask `rdr229-p41-examined-rule`, option 1). Of the 57 such
+  functions, 50 survive step 5 and are examined; the 7 dropped at step 2
+  (the three `*_name_from_chunk` and the four chunk-family
+  `*_name_from_id`) are asserted absent. The check is
+  `Rdr229P41PgProcBodyCheckIntegrationTest`, on a store where step 5 has
+  applied, over the scan in `Rdr229BodyScan`; it fails, with no report
+  mode. On the same store the recompile probe of every `LANGUAGE sql`
+  body must find no failure, and `plpgsql_check` must find no error
+  outside its allowance (`Rdr229P41PlpgsqlCheckPostStep5IntegrationTest`).
+  The step-4 scan `Rdr229P41Step4FullWalkIntegrationTest` stays in report
+  mode (Sam, 2026-12-10, ask `rdr229-pgproc-test-criterion`); it covers
+  the store before step 5.
   UNIQUE `(tenant_id,
   collection_id, embedding_model)` stays: the RDR-225 composite depends on
   it, and PostgreSQL drops such a constraint only with CASCADE (item 6; T2
@@ -4597,7 +4622,8 @@ its acceptance is that test green plus the census pin it lowers.
 - P4.3 Delete every parser that is neither in `legacy_names` nor in the mint class; both
   census gates fall to the migration-source and diagnostic floor plus the mint class, pinned
   at 129 (Sam, 2026-11-27 and 2026-12-04, ask `rdr229-p43-mint`, option 1), and the census
-  alarm line is 203, the pin of 198 plus 5. P4.3 closes on the non-mint cleanup plus its
+  alarm line is 202 since
+  nexus-p2m1x.39 (the pin of 197 plus 5; it was 203 at the pin of 198). P4.3 closes on the non-mint cleanup plus its
   engine items, which find the engine census at its floor. `COLLECTION_LITERAL_TOTAL_CEILING`
   stays 4 (`CollectionRegistration`'s version regex 1, `NoteUri`'s three file-routed prefixes
   of the fifth class). The `quarantine-` literal pin is 0 and its read pin stays 36: each read
@@ -5358,6 +5384,7 @@ large, and moved under a ratchet.
 - 2026-11-27: correction batch 2 (grant 3, nexus-p2m1x.48, .34, .28; fix check `229-fix-check-4a034623990a`): P4.0's bullet and the Versioning paragraph carry R7's remainder, its client-first pairing and the open acceptance (readable by no route; reads by id are refused already, a read by label is not), which goes to P4.0 undecided; the restart signal and the order sentence say `restart` is reached only when a listed changeset fails on its own, `vectors-078-4` under lock contention included; the `rdr229-restart` notice needs gate 1; the P3.7 lane tests are cited as corrected versions on the lane with develop's older versions named, and search is cited to its repository-level pins; `topic_assignments_collection_fk` is named where `that key` stood; the mint class's retirement is marked as inferred from P4.3; item 12's census arithmetic reaches 212, the current pin. No decision changed.
 - 2026-11-27: the test-location wording: the corrected fresh-install, refusal-window, restart-value and half-stamped tests are on develop, no longer on a separate lane (both lanes are stacked on one branch before the push; no decision changed).
 - 2026-12-04: P4.2 and P4.3's non-mint subset landed (grant 3, nexus-p2m1x.36 and .37; T2 `nexus/confirm-crit-8d5dbf5cbe-2026-12-04-r2`): P4.2's drop of `legacy_grandfathered` and its index is changeset `catalog-054-1`, held from release (item 11 and P4.2 say what shipped); P4.3's non-mint subset removes the 14 `fnmatch` calls that read no collection name from the client census (five over file paths, nine over configured globs; `file-path` retired), the pin is 198 (mint 129, diagnostic 43, migration-source 22, label-pattern 2, uri-classifier 2), and the pin history, the shape list and the label-pattern paragraph say so. The mint class stays at 129 through Phase 4, P4.3's floor line names it and the census alarm line is 203 (Sam, 2026-12-04, ask `rdr229-p43-mint`, option 1; T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`), and `catalog-054-1`'s empty-registry arm is no longer provisional (ask `rdr229-p40-fresh`, option 2). The 2026-11-27 line above that says the mint class retires with the Phase 4 parsers is the record of that date.
+- 2026-12-13: P1.4's conformant-name fallback for an empty `model_version` is deleted (nexus-p2m1x.39; Sam, T2 `nexus/sam-ruling-rdr229-p4g-gaps-2026-12-13` and `nexus/sam-ruling-rdr229-p4g-gap1-scope-2026-12-13`): a conformant-named row with no version raises `BlankModelVersionError` naming the repair, the slug arm of P2.8 stays, the census pin goes 198 to 197 and the alarm line 203 to 202.
 - 2026-12-05: P4.3's two engine name reads are decided (Sam, ask `rdr229-p43-engine-reads`, choice 2, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; grant 3, nexus-p2m1x.37): the engine no longer reads a model from a name at run time, and reads a version only as the fallback for a client that predates the request's new optional `model_version`, which retires at Phase 4's P4.4 step. `modelOfConformantName` is deleted, replaced by `reembed_jobs.source_embedding_model` (filled at job start, backfilled once by the post-serve data move `rdr229-reembed-source-model` from the registry row or, for a gone row, the name; an unstamped job whose row is gone is never filled, which Sam accepted on the same day, ask `rdr229-p43-orphan-jobs`, option 1). The "open ruling" wording of 2026-12-04 is the record of that date. The version regex literal pin stays at 4.
 - 2026-12-04: P4.0 option C, the fresh-install chain (Sam's ruling, ask `rdr229-p40-fresh`, option 2, T2 `nexus/sam-ruling-rdr229-p40-fresh-and-p43-mint-2026-12-04`; reviewed code, bead nexus-p2m1x.34; RDR-246 records the exception and its rule 2 carve-out): the stamp moves complete in the walk over empty tables (`vectors-087-2`, scope the stamp moves only), so a fresh install applies P3.5b, latches gate 3, completes the drop move and lifts P4.0's floor in boot 1, with no `rdr229-restart` notice; the re-own move is outside the scope, so `catalog_collections_live_tuple_uq` still lands at boot 2 and the doctor row says so; the half-stamped chain and its one restart are unchanged, and the restart notice stays P3.7's (Sam, 2026-11-24). Item 6's order text, P3.5's and P3.7's tests, P4.0's bullet and test, the Test Plan's fresh-install scenarios and the downgrade window say so. Supersedes the 2026-11-27 "Accept for now" for fresh installs. No other decision changed.
 - 2026-12-05: P4.0's floor with no worker library (Sam's ruling, ask `rdr229-p40-noworker`, option 1, T2 `nexus/sam-ruling-rdr229-p40-p43-p41-asks-2026-12-05`; bead nexus-p2m1x.34): on an empty store a move on a closed allow-list (`DataMoveWorker.EMPTY_STORE_FINISHABLE`, the per-member table in P4.0) whose driving table is empty finishes in the worker through its verifying finisher with no run, so the floor lifts in boot 1 where `pg_background` is absent; on a store with rows the floor holds and names `pg_background` (client and `nx doctor`: refresh the bundle with `nx upgrade`, no waiting); the paired Phase 4 release requires `pg_background`. The mechanism is the worker's, not `vectors-087`'s function (which never runs a move's text, and the swaps' and the drop move's `on_complete` are DDL only the finisher runs). The walk's step is unchanged for the two-role install and gains the storage proof in the next entry. No other decision changed.
@@ -5367,3 +5394,6 @@ large, and moved under a ratchet.
 - 2026-12-10: P4.1's wording matches the shipped changesets (grant 3, nexus-p2m1x.35; reviewed code on develop 4b40cf3c78, released as engine-service-v0.1.209; T2 `nexus/rdr229-p41-wording-amendment-2026-12-10`). The P4.1 step now says what `vectors-088` to `vectors-096` do: the id CHECKs and name-from-id triggers that prepare the drop, the registration conditions and the arm row, the drop move's order (survivors, views, child keys, triggers, the four chunk-family columns, the keys), `nexus.chunks` keeping its id UNIQUE with no primary key (Sam, ask `rdr229-p41-g7-method`, option 1), the eleven per-table changesets and where the centroids' primary key lands, the registry changeset's order and 44 function drops, the name-lookup functions changeset, the label reuse guard (Sam, ask `p41-label-reuse-scope`, option 3), the `retired_no_successor` wire marker, `reembed_jobs.source_label`, and the one hold left, `NamePathRetired.PRESENT`. Row 23's wait now covers P4.1's drop move, a fresh install applies P4.1's changesets in its second boot, and item 10 states the effect on a backup taken before P3.1. One test line changed: the label-reuse Test now names the shared-tuple clause and its test class, narrowed under Sam's ruling `p41-label-reuse-scope` (option 3). The `pg_proc` body test and the drop list stay as written, ahead of Phase H.
 - 2026-12-10: the P4.1 pg_proc body test is stated as shipped, in report mode, with the failing check left to Phase H (Sam, option 1 on ask `rdr229-pgproc-test-criterion`; nexus-p2m1x.35).
 - 2026-12-10: `vectors-090`'s lock bound and an operator note against a hand-run `CREATE INDEX CONCURRENTLY` during an upgrade (Sam, option 1 on ask `p2m1x-35-1-fork`; nexus-p2m1x.35.1).
+- 2026-12-13: the P4.1 pg_proc body check is stated as built, failing on a store where step 5 has applied (Phase H; grant 3, nexus-p2m1x.35), with the recompile and `plpgsql_check` arms on that store; the examined rule reads "examined, or asserted absent when P4.1 drops it" (Sam, option 1 on ask `rdr229-p41-examined-rule`).
+- 2026-12-13: the Minimum Viable Validation names `nx search --corpus knowledge__<subject>`, not the bare `<subject>`. A bare word is a label prefix by design (`resolve_corpus` stage 3b in `src/nexus/corpus.py`, kept by P2.7) and never resolved a subject; `knowledge__<subject>` is the form that resolves through the registry row (stage 3a). The wording matches the code and the P3.R gate (nexus-p2m1x.39).
+- 2026-12-13: wording to reviewed code (grant 3, nexus-p2m1x.35): the P3.2 paragraph's `on_complete` `lock_timeout` names the 900 ms cap on bounded chunk-family moves with an `on_complete`, stamp and id-twin validation moves excepted.

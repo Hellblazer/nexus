@@ -340,6 +340,53 @@ class PciCatalogTest {
         }
     }
 
+    /** nexus-enew7 step 3: the recall at the hold and the remedy that ran are two more additive fields of red_unfixed. */
+    @Test
+    void redUnfixed_recallAndRemedy_areAdditiveFields_thatRoundTrip_andAnOldCommentReadsThemAsNull() {
+        var at = java.time.Instant.parse("2026-10-20T08:00:00Z");
+        var held = new PciCatalog.RedUnfixed(java.time.Instant.parse("2026-10-21T09:30:00.123456Z"), 16421L, 58588L,
+            java.util.List.of("0123456789abcdef"), "rebuild_exhausted m=32 ef_construction=200", 0.9536, "rebuild");
+        var anchor = new PciCatalog.Anchor(at, 58588, 480116736, PciCatalog.ORIGIN_BUILT, 16421L, held);
+        String tail = "\"relfilenode\":16421,\"rows\":58588,\"queries\":[\"0123456789abcdef\"]";
+        String text = ANCHOR_WITH_RELFILENODE.replace("}", ",\"red_unfixed\":{\"at\":\"2026-10-21T09:30:00.123456Z\"," + tail
+            + ",\"reason\":\"rebuild_exhausted m=32 ef_construction=200\",\"recall\":0.9536,\"remedy\":\"rebuild\"}}");
+
+        assertThat(anchor.toJson()).isEqualTo(text);
+        assertThat(PciCatalog.parseAnchor(text)).contains(anchor);
+        assertThat(PciCatalog.parseAnchor(text).orElseThrow().redUnfixed().recall()).isEqualTo(0.9536);
+        assertThat(PciCatalog.parseAnchor(text).orElseThrow().redUnfixed().remedy()).isEqualTo("rebuild");
+        assertThat(oldRuleReadsIt(text)).as("an engine that knows only the old fields reads it").isTrue();
+
+        // A comment written before this change has neither field: it parses, and both read as null.
+        String old = ANCHOR_WITH_RELFILENODE.replace("}", ",\"red_unfixed\":{\"at\":\"2026-10-21T09:30:00.123456Z\"," + tail
+            + ",\"reason\":\"rebuild_exhausted m=16 ef_construction=100\"}}");
+        var parsed = PciCatalog.parseAnchor(old).orElseThrow().redUnfixed();
+        assertThat(parsed).isNotNull();
+        assertThat(parsed.recall()).isNull();
+        assertThat(parsed.remedy()).isNull();
+        assertThat(parsed.reason()).isEqualTo("rebuild_exhausted m=16 ef_construction=100");
+
+        // A field of the wrong type or out of range is read as absent; the hold itself stands.
+        for (String bad : new String[] {"\"0.9\"", "1.5", "-0.1", "null", "true"}) {
+            assertThat(PciCatalog.parseAnchor(text.replace("0.9536", bad))).as(bad)
+                .hasValueSatisfying(a -> {
+                    assertThat(a.redUnfixed()).isNotNull();
+                    assertThat(a.redUnfixed().recall()).isNull();
+                });
+        }
+        for (String bad : new String[] {"\"Bad Word\"", "1", "\"\""}) {
+            assertThat(PciCatalog.parseAnchor(text.replace("\"rebuild\"}", bad + "}"))).as(bad)
+                .hasValueSatisfying(a -> {
+                    assertThat(a.redUnfixed()).isNotNull();
+                    assertThat(a.redUnfixed().remedy()).isNull();
+                });
+        }
+        assertThatThrownBy(() -> new PciCatalog.RedUnfixed(held.at(), 1, 1, held.queries(), null, 1.5, null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PciCatalog.RedUnfixed(held.at(), 1, 1, held.queries(), null, null, "Bad Word"))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void queryIds_areSortedAndDistinct_andAQueryKeepsItsIdWhateverElseIsInTheSet() {
         var a = new float[] {1f, 2f, 3f};

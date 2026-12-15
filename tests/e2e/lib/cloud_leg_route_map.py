@@ -47,6 +47,9 @@ def build(Step: Any, _routes: Any) -> dict[str, Any]:
         "GET /v1/tenant/import-marker": Step("route-tenant-import-marker", "py", ["-c", _routes.IMPORT_MARKER],
                                              expect_route="/v1/tenant/import-marker"),
         "GET /v1/admin/storage": Step("route-admin-storage", "py", ["-c", _routes.ADMIN_STORAGE], expect_route="/v1/admin/storage"),
+        # nexus-enew7: the doctor's held-canary read of `canary_indexes` (operator-only; a tenant credential's refusal still counts).
+        "GET /v1/admin/chunks-leaves": Step("route-admin-chunks-leaves", "py", ["-c", _routes.CHUNKS_LEAVES],
+                                            expect_route="/v1/admin/chunks-leaves"),
         "GET /v1/status": Step("route-engine-status", "py", ["-c", _routes.ENGINE_STATUS], expect_route="/v1/status"),
         "POST /v1/catalog/doc/register": Step("route-doc-register-unregistered", "py", ["-c", _routes.DOC_REGISTER_UNREGISTERED],
                                               expect_route="/v1/catalog/doc/register",

@@ -296,7 +296,8 @@ class DataMoveOnCompleteIntegrationTest extends DataMoveIntegrationBase {
             assertThat(result.failure().stage()).isEqualTo(FailureHandler.Stage.ON_COMPLETE);
             assertThat(result.failure().raised().getSQLState()).as("lock_not_available, not the statement timeout")
                 .isEqualTo("55P03");
-            assertThat(elapsedMs).as("lock_timeout is half of statement_timeout_ms: 2 s").isBetween(1_500L, 3_900L);
+            assertThat(elapsedMs).as("a chunk-family on_complete with a bound holds lock_timeout under deadlock_timeout: 900 ms, not half of the 4 s bound")
+                .isBetween(800L, 1_400L);
             assertThat(completedAt("oc-lock")).isNull();
             assertThat(holder.isValid(2)).as("a reader is not ended").isTrue();
         } finally {

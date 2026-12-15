@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.1 (nexus-p2m1x.35, review round 1): the positive control of the plpgsql_check run on the store after step 5. One plpgsql function that reads
+    nexus.topics.collection, a column the real drop removed. CREATE FUNCTION checks only plpgsql syntax, so the server accepts it; plpgsql_check resolves the
+    names and must report it as an error. If it does not, a clean report on the real functions says nothing. Run through PgContainerHelper#runSuperuserTestChangelog;
+    runAlways, bookkeeping in its own table. The tests carry no SQL text (nexus-zrcj7), so the definition lives here.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="plpgsql-planted-reader" author="nexus-p2m1x.35" runAlways="true">
+        <sql splitStatements="false" stripComments="false">
+CREATE OR REPLACE FUNCTION nexus.zz_planted_reader() RETURNS text LANGUAGE plpgsql AS $f$
+DECLARE
+    v text;
+BEGIN
+    SELECT t.collection INTO v FROM nexus.topics t LIMIT 1;
+    RETURN v;
+END
+$f$
+        </sql>
+    </changeSet>
+</databaseChangeLog>

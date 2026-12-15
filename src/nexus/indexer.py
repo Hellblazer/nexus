@@ -801,6 +801,7 @@ def _migrate_legacy_collections(
     # up into commands/. The CLI wrapper in commands/collection.py
     # adds the ``t3_db=_t3()`` default; we pass ``t3_db`` explicitly.
     from nexus.catalog.collection_name import owner_segment_for_tumbler  # noqa: PLC0415  — circular-dep avoidance (nexus.catalog.collection_name)
+    from nexus.collection_errors import BlankModelVersionError  # noqa: PLC0415  — circular-dep avoidance (nexus.collection_errors)
     from nexus.collection_rename import (  # noqa: PLC0415  — circular-dep avoidance (nexus.collection_rename)
         rename_collection_data_plane,
     )
@@ -839,18 +840,24 @@ def _migrate_legacy_collections(
         # is configured. Previously reached only because an outer
         # ``except Exception`` in the caller (nx index repo) happened to
         # swallow the raise, not by design.
-        conformant_name = cat_obj.collection_for(
-            content_type=ct,
-            owner=owner,
-            embedding_model=resolve_write_embedding_model(
-                ct,
-                collection_exists=(
-                    lambda token, _owner_id=owner_id, _ct=ct: t3_db.collection_exists(
-                        f"{_ct}__{_owner_id}__{token}__v1"
-                    )
+        try:
+            conformant_name = cat_obj.collection_for(
+                content_type=ct,
+                owner=owner,
+                embedding_model=resolve_write_embedding_model(
+                    ct,
+                    collection_exists=(
+                        lambda token, _owner_id=owner_id, _ct=ct: t3_db.collection_exists(
+                            f"{_ct}__{_owner_id}__{token}__v1"
+                        )
+                    ),
                 ),
-            ),
-        )
+            )
+        except BlankModelVersionError as exc:
+            # nexus-p2m1x.39: a registered row with a blank model_version and a conformant name is refused.
+            # The other content types go on; this one is migrated once the engine's repair move has run.
+            _log.warning("phase4_migration_blank_model_version", content_type=ct, error=str(exc))
+            continue
         conformant = conformant_name.render()
 
         # nexus-7vuw: pick the first source candidate that exists in T3.

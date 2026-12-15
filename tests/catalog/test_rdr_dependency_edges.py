@@ -644,6 +644,8 @@ class TestRealRepoNonVacuityFloor:
             )
         return _FakeCat(entries, repo_root=repo_root), entries
 
+    @pytest.mark.lint
+    @pytest.mark.class_a
     def test_real_tree_produces_the_exact_known_supersedes_edges_and_a_relates_floor(
         self,
     ) -> None:

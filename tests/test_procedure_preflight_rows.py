@@ -357,7 +357,7 @@ def test_r62_the_fence_gate_follows_every_python_file_it_scans(
     assert bool(rows) is fires
     if fires:
         assert _inner(rows[0]["command"]).endswith(
-            "pytest -q -rf -p no:randomly --color=no tests/test_vw594_fence_coverage_gate.py"
+            "pytest -q -rf -p no:randomly --color=no -m 'not integration and not slow' tests/test_vw594_fence_coverage_gate.py"
         )
 
 

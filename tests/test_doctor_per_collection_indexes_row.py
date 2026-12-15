@@ -334,8 +334,8 @@ def test_the_golden_off_body_passes_with_the_switch_note() -> None:
 # only; the per-index list is on the authenticated GET /v1/admin/chunks-leaves (key canary_indexes).
 
 _MAINTENANCE_KEYS = ["reindex", "reindexing", "last_reindex_at", "reindexes", "unanchored", "canary"]
-_CANARY_KEYS = ["green", "red", "unmeasured", "last_run_at"]
-_WITH_MAINTENANCE = ("holder_with_canary", "standby_with_canary_history", "never_held_lock")
+_CANARY_KEYS = ["green", "red", "unmeasured", "held", "last_run_at"]   # held: nexus-enew7 step 3
+_WITH_MAINTENANCE = ("holder_with_canary", "standby_with_canary_history", "never_held_lock", "holder_with_held_canary")
 
 
 def _without_maintenance(name: str) -> dict:
