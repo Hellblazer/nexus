@@ -131,6 +131,19 @@ the plugin. A server you already define yourself is left alone and named.
 the paths move when the tool is reinstalled; it never creates one. The `setup`
 skill offers the command after the CLI is installed.
 
+The same command installs the agent profiles. A Codex plugin cannot ship
+agents, so `nx codex install-servers` (or `nx codex install-agents`, which can
+also write a project's `.codex/agents`) copies the plugin's
+`agents/nexus-<role>.toml` files into `$CODEX_HOME/agents`. A profile carries
+the role's whole instructions in Codex's tool names, with only the three role-file
+keys Codex 0.177.4 applies; any other key makes Codex drop the role. The
+parent names a profile in `spawn_agent`'s `agent_type`. The two review
+profiles, `nexus-code-review-expert` and `nexus-substantive-critic`, start with
+a read-only rule and leave every Nexus write to the parent. Codex 0.177.4 has no
+per-role tool restriction, so that rule is advisory; a write that happens anyway
+is recorded under the child's own identity. Profiles with the marker line are
+refreshed and pruned; a file of yours without it is never touched.
+
 #### Tool budget and what a plugin cannot configure
 
 Codex gives the MCP tools of agent plugins a budget: 8,000 bytes for one tool

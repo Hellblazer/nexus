@@ -3254,7 +3254,7 @@ Setup for the Codex CLI and app.
 ### nx codex install-servers
 
 ```
-nx codex install-servers [--home DIR] [--dry-run] [--remove]
+nx codex install-servers [--home DIR] [--dry-run] [--remove] [--no-agents]
 ```
 
 Writes the Nexus MCP servers into Codex's user config, `$CODEX_HOME/config.toml` (default `~/.codex`; `--home` names another). Codex hides an agent plugin's MCP tools beyond a shared budget (8,000 bytes a tool spec, 64,000 bytes for all plugin servers) and times a tool call out at 300 s, and a plugin's `mcp.json` cannot change either. A `[mcp_servers.<name>]` table of the same name in `config.toml` replaces the plugin's server and has neither limit, so this command writes `nexus` (the `nx-mcp-codex` entry point, `NX_MCP_HOST=codex`, `tool_timeout_sec = 600`), `nexus-catalog` (`nx-mcp-catalog`, `NX_MCP_HOST=codex`) and, when the sn plugin is enabled, `serena` (the sn plugin's cached arguments, started with the absolute `uvx`). `sequential-thinking` stays the plugin's own server: its cached path carries the plugin version and would dangle when Codex upgrades the plugin. Paths are absolute, so the servers start without a `PATH`.
@@ -3262,6 +3262,16 @@ Writes the Nexus MCP servers into Codex's user config, `$CODEX_HOME/config.toml`
 Everything is written between two marker lines (`# >>> conexus: Codex MCP servers ... >>>` and `# <<< conexus: Codex MCP servers <<<`). The rest of the file is never rewritten. The file is copied to `config.toml.nexus-backup-<UTC time>` before a write and parsed with `tomllib` after it; a failed check restores the copy. The newest five backups are kept. A `config.toml` that is a symlink is written through the link, so a dotfiles checkout keeps its file. An entry point found inside an activated virtual environment, a development checkout's for example, is not written into the global config: the tool install's copy under `~/.local/bin` is used, or the command stops and says so. A file that does not parse, a damaged marker pair, or a missing `nx-mcp-codex` on `PATH` is refused with nothing written. A server the user already defines outside the block (`[mcp_servers.nexus]`, for instance) is left alone and named in a note, and `serena` is skipped with a note when `uvx` or the plugin's cached copy is missing. A second run with nothing changed writes nothing and makes no backup. `--dry-run` reports and writes nothing; `--remove` takes the block out and leaves the rest of the file.
 
 `nx upgrade` refreshes the block when it exists (the paths change when the tool is reinstalled); it never creates one. Start a new Codex session after a change.
+
+The same command copies the plugin's agent profiles into `$CODEX_HOME/agents` (see `nx codex install-agents`); `--no-agents` leaves them alone and `--remove` takes them out with the block.
+
+### nx codex install-agents
+
+```
+nx codex install-agents [--home DIR] [--project DIR] [--dry-run] [--remove]
+```
+
+A Codex plugin cannot ship agents, so this copies the conexus plugin's cached `agents/nexus-<role>.toml` files (the ten conexus roles, and the prose-edit line editor when that plugin is enabled) into `$CODEX_HOME/agents`, or into `DIR/.codex/agents` with `--project` (Codex reads a project's agents only when it trusts the project). The plugin must be enabled in `config.toml`; without it the command stops and says so. Each file's first line is a marker (`# conexus-managed role file`). A marked file is refreshed when the plugin's copy changes, removed when a release drops the role, and removed by `--remove`. A file without the marker is the user's: it is never overwritten, pruned or removed, and a profile of the same name is not installed over it (a note names the file). A second run with nothing changed writes nothing. Pass a profile's name as `agent_type` to `spawn_agent` (`nexus-code-review-expert`, `nexus-substantive-critic`, `nexus-developer` and the rest); the rendered dispatch skills do this when `spawn_agent` lists the type. `nx upgrade` refreshes installed profiles and never creates them. Start a new Codex session after a change.
 
 ## nx collection
 

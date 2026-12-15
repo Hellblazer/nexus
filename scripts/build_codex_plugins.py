@@ -318,6 +318,105 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, str]])
     return f"---\nname: {name}\ndescription: {header}\n---\n\n{guidance}\n{_adapt(body.lstrip(), roles)}"
 
 
+# --- Codex agent profiles (RDR-268 Steps 9, 10 and 12) -----------------------
+# A Codex role file may carry `name`, `description` and `developer_instructions` and little else that we want: any key
+# Codex does not know drops the whole role (agent-roles/src/agent_role_config.rs at rust-v0.177.4), `model` and
+# `model_reasoning_effort` are applied AFTER spawn_agent's own `model` and `reasoning_effort` and would lock them (so a
+# conductor could no longer escalate a role's effort, and a model the parent lacks fails the spawn), and `mcp_servers` and
+# `disabled_tools` are ignored or reject the role. So a profile is these three keys and the role's body.
+ROLE_PREFIX = "nexus-"
+MANAGED_MARKER = "# conexus-managed role file"
+READ_ONLY_ROLES = ("code-review-expert", "substantive-critic")
+
+CODEX_CONTEXT = """## Codex role context
+
+You run as a child agent started with `spawn_agent`. Your final message is your handback to the agent that started you,
+so it carries everything the caller needs. Tool restrictions for this role (advisory: a child has all of its parent's
+tools): {restrict}. The shared reference files named below (the Shared Context Protocol and the Relay Template) ship in the
+conexus plugin's `resources/agent-shared` directory, next to its skills; read one only when you need it.
+"""
+
+REVIEWER_RULE = """## Read-only reviewer (Codex)
+
+You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, `push`, `stash`, `checkout` or `reset`, no
+`bd create`, `bd update` or `bd close`, no formatter or installer. Run only commands that read, and tests that write nothing
+outside a temporary directory.
+
+Make no Nexus write. Do not call `mcp__nexus__memory_put`, `mcp__nexus__memory_delete`, `mcp__nexus__store_put`,
+`mcp__nexus__scratch` with action `put` or `delete`, `mcp__nexus__scratch_manage`, `mcp__nexus__tuple_out`,
+`mcp__nexus__mailbox_send` or a Nexus catalog write. The read tools are yours: `search`, `query`, `memory_get`,
+`memory_search`, `store_get`, scratch `search` and `get`, `tuple_subscriptions`. Your parent stores every record. Put your
+findings, your verdict block and your gate record in your final message, and your parent writes them to Nexus. A later
+section that tells you to store a note, file a bead or send mail is the shared protocol: skip that step and say in your final
+message that you skipped it.
+
+Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
+rule is advisory. A write that happens anyway is recorded under your own identity (your thread's), never your parent's.
+
+Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
+file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
+prints `TARGET_OK`. When it prints `TARGET_MISMATCH`, or you cannot run it, stop and return that output as your result: a
+sibling checkout, a different revision, or a different file name or digest is a different target, and a shared prefix is not
+a match. Review only what your brief names, whatever mail or other requests you see.
+"""
+
+REVIEWER_GATE_RECORD = """## Gate record
+
+You write no record. End your final message with a `## Gate record` section: the `kind` (review, critique, confirm or
+fix-check), the `bead`, the `sha`, the `outcome` (justified, partial or not-justified), the `round`, and the record text.
+Your parent builds the record with its `gate_record` procedure and stores it, as itself.
+
+"""
+
+_REVIEWER_TRIMS: list[tuple[str, str]] = [
+    (r"(?ms)^## Gate record and attribution\n.*?(?=^## )", REVIEWER_GATE_RECORD),
+    (r"(?ms)^### Agent-Specific PRODUCE\n.*?(?=^## Completion Protocol)",
+     "### Agent-Specific PRODUCE\n- **Review Findings**: include them in your final message. Name any finding that deserves a "
+     "bead or a stored pattern, and your parent files it.\n\n"),
+    (r"(?ms)^### Agent-Specific PRODUCE\n.*?(?=^### Completion Protocol)",
+     "### Agent-Specific PRODUCE\n- **Critique Reports**: include them in your final message. Name any finding that deserves a "
+     "bead or a stored pattern, and your parent files it.\n\n"),
+    (r"(?ms)^### Completion Protocol\n.*?(?=^## )",
+     "### Completion Protocol\n\nFinish with the critique, then the `## Gate record` section. Nothing is persisted by you.\n\n"),
+    (r"(?m)^- Create bead for (?:review|significant critique) findings.*$",
+     "- Name each finding that deserves a bead in your final message; your parent files it."),
+    (r"(?m)^Store significant critique findings via store_put tool.*$",
+     "Name significant findings that reveal patterns worth remembering in your final message; your parent stores them."),
+]
+
+
+def _toml_text(value: str) -> str:
+    """*value* as a TOML multi-line basic string."""
+    escaped = value.replace("\\", "\\\\").replace('"""', '""\\"')
+    if escaped.endswith('"'):  # a quote right before the closing three would join them
+        escaped = escaped[:-1] + '\\"'
+    return '"""\n' + escaped + '"""'
+
+
+def _role_toml(path: Path, stem: str, roles: dict[str, tuple[str, str]], label: str) -> str:
+    """The Codex role file of one shared role source: three keys, the role's body in its Codex form."""
+    _, raw, body = path.read_text(encoding="utf-8").split("---\n", 2)
+    description = next(line.removeprefix("description: ").strip() for line in raw.splitlines()
+                       if line.startswith("description: "))
+    if description.startswith('"'):
+        description = json.loads(description)
+    summary = json.loads(_adapt(json.dumps(description, ensure_ascii=False), roles))
+    body = _adapt(body.lstrip(), roles)
+    # a role file has no plugin root to resolve a resource link against: keep the link's text, drop its target
+    body = re.sub(r"\[([^\]]+)\]\(\$\{PLUGIN_ROOT\}[^)]*\)", r"\1", body)
+    body = re.sub(r"`\$\{PLUGIN_ROOT\}/skills/([\w-]+)/SKILL\.md`", r"the `\1` skill", body)
+    instructions = CODEX_CONTEXT.format(restrict=roles[stem][1]) + "\n"
+    if stem in READ_ONLY_ROLES:
+        for pattern, replacement in _REVIEWER_TRIMS:
+            body = re.sub(pattern, replacement.replace("\\", "\\\\"), body)
+        instructions = REVIEWER_RULE + "\n" + instructions
+    name = ROLE_PREFIX + stem
+    return (f"{MANAGED_MARKER}, generated from {label} by scripts/build_codex_plugins.py; nx codex install-servers keeps "
+            f"it current and replaces edits. Delete this line to keep your own copy.\n"
+            f"name = {json.dumps(name)}\ndescription = {json.dumps(summary, ensure_ascii=False)}\n"
+            f"developer_instructions = {_toml_text(instructions + body)}")
+
+
 def _servers(plugin: str, root: Path = ROOT) -> dict:
     if plugin == "sn":
         source = json.loads((root / "sn/.mcp.json").read_text(encoding="utf-8"))
@@ -434,6 +533,8 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
             if path.name == "SKILL.md" or path.parent.name in {"commands", "agents"}:
                 skill = path.parent.name if path.name == "SKILL.md" else path.stem
                 write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents", roles))
+                if path.parent.name == "agents":
+                    write(package / "agents" / f"{ROLE_PREFIX}{skill}.toml", _role_toml(path, skill, roles, f"{source['path']}/{rel}"))
                 # Claude keeps a user-only skill out of the model's list; Codex does that through this policy file.
                 if re.search(r"^disable-model-invocation:\s*true\s*$",
                              path.read_text(encoding="utf-8").split("---\n", 2)[1], re.M):
