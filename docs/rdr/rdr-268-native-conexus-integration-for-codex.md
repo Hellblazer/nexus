@@ -1231,7 +1231,7 @@ reviewer verdicts. Status: open.
 | `disabled_tools` in a role file | Codex 0.177.4 | Spike (268-research-19): ignored in the role file; effective in the profile or thread configuration |
 | Hook response with a `reason` key | Codex 0.177.4 | Spike (268-research-20): rejected by Codex |
 | Custom agent profiles from project configuration | Codex 0.177.4 | Spike (268-research-11) |
-| A plugin package carrying agent profiles | Codex 0.177.4 | Inferred, not read: the build's packages carry no agents directory, and nothing tests that Codex ignores one; `src/nexus/codex_agents.py` states that a plugin cannot ship agents, so the profiles are copied into the user layer |
+| A plugin package carrying agent profiles | Codex 0.177.4 | Inferred, not read: the build writes `codex/<plugin>/agents/*.toml` only as the source `nx codex install-agents` copies from, and whether Codex loads or ignores a plugin's agents directory is untested, so the profiles are copied into the user layer |
 | Custom agent profiles from `$CODEX_HOME/agents` | Codex 0.177.4 | Loopback run (`tests/test_codex_profiles.py`): all eleven generated roles offered in `spawn_agent`'s `agent_type`, a role with a `color` key dropped |
 | A role file's `model_reasoning_effort` against `spawn_agent`'s `reasoning_effort` | Codex 0.177.4 | Loopback run (`tests/test_codex_reviewers_loopback.py`): the role's own value wins, so profiles set none |
 

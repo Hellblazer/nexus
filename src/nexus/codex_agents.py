@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The Nexus agent profiles in a user's Codex agents directory (RDR-268 Step 9, nexus-c6t9v.2.6).
 
-A Codex plugin cannot ship agents: Codex reads agent roles from ``<config folder>/agents`` of the user layer
-(``$CODEX_HOME/agents``) and of a trusted project layer (``<project>/.codex/agents``), never from a plugin
-(``codex-rs/agent-roles/src/loader.rs`` at rust-v0.177.4). The Codex build renders one role file per shared role into the
+A Codex plugin is not relied on to ship agents: Codex 0.177.4 was seen to load agent roles from the user layer
+(``$CODEX_HOME/agents``) and from a trusted project layer (``<project>/.codex/agents``); whether it loads or ignores a
+plugin's own agents directory is untested, and Codex's loader source was not read (RDR-268). The Codex build renders one role file per shared role into the
 conexus and conexus-prose-edit packages (``codex/<plugin>/agents/nexus-<role>.toml``, ``scripts/build_codex_plugins.py``).
 This module copies the cached copies of those files, so they match the installed plugin version, into the agents
 directory.
