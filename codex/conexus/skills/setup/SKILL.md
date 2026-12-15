@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -35,9 +36,9 @@ The way back after "not now" or "CLI only", the way to start a service that is d
 
 ## Step 1: find out what is missing
 
-Call the `setup_status` tool of the nexus server (in Claude Code its full name is `mcp__nexus__setup_status`) and read the answer.
+Call the `setup_status` tool of the nexus server (its full name is `mcp__nexus__setup_status`) and read the answer.
 
-If the nexus server offers no `setup_status` tool, first check that the server is connected: in Claude Code look at `/mcp`. A server that is disconnected, failed or still starting offers no tools at all, and that is not an older CLI. Tell the user what `/mcp` shows; if the server is not connected, have the user reconnect it (`/mcp`, the server, Reconnect) or start a new session, then call `setup_status` again.
+If the nexus server offers no `setup_status` tool, first check that the server is connected: look at `/mcp`. A server that is disconnected, failed or still starting offers no tools at all, and that is not an older CLI. Tell the user what `/mcp` shows; if the server is not connected, have the user reconnect it (`/mcp`, the server, Reconnect) or start a new session, then call `setup_status` again.
 
 Only when the server is connected and still offers no `setup_status` tool, the installed Nexus CLI is older than the release that carries the setup tools. Say that, and give the user these two commands as text, to run in a terminal. Do not run them yourself.
 
@@ -46,7 +47,7 @@ nx self install
 nx upgrade
 ```
 
-The first builds the current version and the second converges the data. From a CLI this old, `nx self install` can sit silent for up to ten minutes at the end, clearing uv's cache while another uv process holds it; tell the user it is not stuck and to let it finish. A CLI older than 7.20.0 that was installed with `uv tool install` refuses `nx self install` (it says this nx is not running from a generation). For that CLI the first command is `uv tool upgrade conexus`, and a third command, `nx self install`, then moves the box onto the generation layout and keeps PDF support (the upgrade alone leaves a slim tree). From 7.20.0 on, `nx self install` makes that move itself. Afterwards the user reconnects the `nexus` server or starts a new session, and runs `/conexus:setup` again. Stop here.
+The first builds the current version and the second converges the data. From a CLI this old, `nx self install` can sit silent for up to ten minutes at the end, clearing uv's cache while another uv process holds it; tell the user it is not stuck and to let it finish. A CLI older than 7.20.0 that was installed with `uv tool install` refuses `nx self install` (it says this nx is not running from a generation). For that CLI the first command is `uv tool upgrade conexus`, and a third command, `nx self install`, then moves the box onto the generation layout and keeps PDF support (the upgrade alone leaves a slim tree). From 7.20.0 on, `nx self install` makes that move itself. Afterwards the user reconnects the `nexus` server or starts a new session, and runs `$conexus:setup` again. Stop here.
 
 ## Step 2: act on the answer
 
@@ -77,6 +78,6 @@ With Cloud, setup opens a page in the user's browser where they type the service
 
 Call the `setup` tool with `mode` set to `local`, `cloud`, `cli-only` or `not-now`. For `local` pass `autostart` true only if the user said yes to starting at login; leave it out otherwise. Pass `slim` true only if the user asked to leave PDF support out; leave it out otherwise.
 
-The call returns at once and the work continues in the background for several minutes. Tell the user it has started, then follow it with `setup_status`, not in a loop and no sooner than the interval each answer names. When the answer says setup is done, the user reconnects the `nexus` server (in Claude Code: `/mcp`, the server, Reconnect) or starts a new session before the Nexus tools appear.
+The call returns at once and the work continues in the background for several minutes. Tell the user it has started, then follow it with `setup_status`, not in a loop and no sooner than the interval each answer names. When the answer says setup is done, the user reconnects the `nexus` server (in Codex: `/mcp`, the server, Reconnect) or starts a new session before the Nexus tools appear.
 
 "Not now" installs nothing and stops the session-start question. This command still works whenever the user changes their mind.

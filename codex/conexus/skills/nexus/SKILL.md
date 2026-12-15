@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -73,10 +74,10 @@ mcp__nexus__traverse(seeds=["1.1.635"], link_types=["implements","cites"], depth
 mcp__nexus__traverse(seeds="1.1.635", purpose="find-implementations"          # link_types XOR purpose
 
 # Analytical operators (summarize, extract, rank, compare, generate, filter, check, verify, groupby,
-# aggregate) are NOT MCP tools: they run as plan steps inside nx_answer, each a claude -p subprocess
+# aggregate) are NOT MCP tools: they run as plan steps inside nx_answer, each a headless LLM subprocess (it needs the `claude` CLI on PATH or `anthropic_api_key` set in Nexus config; with neither, `nx_answer` plan steps fail with "no LLM backend is available")
 mcp__nexus__nx_answer(question="rank these approaches by relevance to X"   # plan-matched; operator steps run server-side
 
-# Background hygiene — call and let run (claude -p subprocesses); each requires real args
+# Background hygiene — call and let run (headless LLM subprocesses); each requires real args
 mcp__nexus__nx_tidy(topic="embedding quotas", collection="<subject>")   # read-only T3 consolidation report for one collection
 mcp__nexus__nx_enrich_beads(bead_description="<title + description>")  # enriches ONE bead's description
 mcp__nexus__nx_plan_audit(plan_json='{"steps": [...]}')                # audits ONE plan against the codebase
@@ -106,7 +107,7 @@ mcp__nexus__answer_plan_save(query="...", plan_json="{...}", verb="research", an
 - **`traverse`** — walk the typed link graph from known tumblers. `link_types` XOR `purpose`; depth ≤ 3.
 - **`store_get_many`** — batch-hydrate chunk IDs from `search(structured=True)` or `traverse`. Safe past the 300-record write cap.
 - **Operators** — content transforms; take raw text, return structured JSON. Use after retrieval to summarize/extract/rank/compare/generate.
-- **`nx_tidy`** — read-only report on ONE T3 collection (`topic` + `collection` required); does not write. For T2 consolidation use `memory_consolidate` instead. **`nx_enrich_beads`** / **`nx_plan_audit`** — enrich/audit the ONE bead or plan passed in as an argument, not a sweep of beads or the plan library. All three: slow (claude -p), call and move on.
+- **`nx_tidy`** — read-only report on ONE T3 collection (`topic` + `collection` required); does not write. For T2 consolidation use `memory_consolidate` instead. **`nx_enrich_beads`** / **`nx_plan_audit`** — enrich/audit the ONE bead or plan passed in as an argument, not a sweep of beads or the plan library. All three: slow (headless LLM), call and move on.
 
 ## Catalog (T3 metadata — document registry + typed link graph)
 

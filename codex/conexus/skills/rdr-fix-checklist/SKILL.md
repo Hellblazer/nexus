@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -36,7 +37,7 @@ The fix step of the RDR lifecycle: between a gate critique and the next gate. De
 ## When This Skill Activates
 
 - User says "fix the gate findings", "address the critique", "fix RDR NNN"
-- User invokes `/conexus:rdr-fix`
+- User invokes `$conexus:rdr-fix`
 - A gate returned findings and the author is about to edit the RDR
 
 ## Input
@@ -55,7 +56,7 @@ Prose register: `$RDR_DIR/REGISTER.md`, falling back to `${PLUGIN_ROOT}/resource
 ## Behavior
 
 1. Run `nx rdr preamble rdr-fix -- <id>`. It prints the latest gate's outcome and round, every Critical and Significant with its `Sites:` list, the diff range and fix commits since the gate, whether a fix-check record exists for the file's current blob, the research title the pre-edit entry will get, and the rules below.
-2. No gate record: stop; findings from a review go through `/conexus:rdr-research add <id>`. Past the gate (status not draft/open): stop; post-accept edits are not gate fixes.
+2. No gate record: stop; findings from a review go through `$conexus:rdr-research add <id>`. Past the gate (status not draft/open): stop; post-accept edits are not gate fixes.
 3. For each finding, before the edit: read the source and quote it with a tool (`sed -n`, `grep -n`, a T2 read); record the research entry with the `rdr-research` skill's `add` (the `research_add` procedure, read back, `memory_put`). A file:line from a T3 search hit is a lead, not a citation; re-read it from the working tree.
 4. Edit every site in the finding's `Sites:` list; where a finding has none, grep the RDR for the refuted phrasing AND the corrected one. A fact lives in Problem Statement, Research Findings, Technical Design and the Implementation Plan at once.
 5. Commit by explicit path. After the round's last fix commit, run `nx rdr preamble rdr-gate -- <id>`; it prints the Fix check section (range, fix commits, T2 title `{id}-fix-check-<blob>`). For every identifier whose meaning, bound, or owning phase this change alters (a column, a caller-supplied parameter, a typed error, a setting, a phase or step number), list every other occurrence in the file, and every check, bound or rule stated over the value it names under any other name, and say whether each still holds. For every check, bound or rule this change adds, name the parameter, column or setting it constrains, and for every parameter, column or setting this change adds or alters, name every check, bound or rule that constrains it, whether or not they share a name, and a pair the previous check already named is not named again. Dispatch the fix check (relay below) and store the consensus verdict under that title. The fix check is three independent dispatches of the fix-check brief on the same range, never one; the caller computes the consensus and stores one verdict naming all three; a defect counts only when at least two of the three raise it, whichever lines each cites, its Class is the one at least two of the three assign, and a three-way class split reads as BLOCKS-PLANNING; a defect one critic alone raises is recorded as an observation and never fails the check; the check fails only on a counted BLOCKS-PLANNING defect; a failed check is fixed once and checked once more, and a second failure ends the loop: its counted defects are written as `residuals:` lines of the gate record (`[<class>] <title> (fix check <sha>)`) for accept to disposition, the check is then closed, and nothing runs a third time. The fix check and the gate critique are never dispatched against the same commit in parallel: fix, then check, then Layer 1 and Layer 3.

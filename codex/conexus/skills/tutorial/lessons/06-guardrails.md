@@ -2,7 +2,7 @@
 
 ## Do
 
-Everything here happens in a throwaway directory, not in your project. Claude Code may ask your permission for commands there, because it lies outside the directory you work in.
+Everything here happens in a throwaway directory, not in your project. Codex may ask your permission for commands there, because it lies outside the directory you work in.
 
 Make the sandbox. This lesson, lesson 7 and lesson 8 share it. It prints the real path of a new directory in your operating system's temporary location, with a random ending (use `python` if `python3` is not found):
 

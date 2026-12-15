@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -31,15 +32,15 @@ persistent notes and model calls.
 
 # RDR Audit Skill
 
-Wraps the canonical audit pattern proven in a validation spike as a one-command skill. Delegates the classification work to the **deep-research-synthesizer** agent, dispatched with `model: "sonnet"`: the classification is a gate, so it does not take the agent's haiku default. See [${PLUGIN_ROOT}/registry.yaml](../../registry.yaml).
+Wraps the canonical audit pattern proven in a validation spike as a one-command skill. Delegates the classification work to the **deep-research-synthesizer** agent, dispatched with `reasoning_effort: "medium"`: the classification is a gate, so it does not take the agent's low default. See [${PLUGIN_ROOT}/registry.yaml](../../registry.yaml).
 
 **Phase 2a scope**: default-mode audit dispatch only. The `list` / `status` / `history` management subcommands are added in Phase 2b (`nexus-dqp.4`) and are not implemented here.
 
 ## When This Skill Activates
 
-- User invokes `/conexus:rdr-audit` (no argument → current project) or `/conexus:rdr-audit <project>` — runs the audit
+- User invokes `$conexus:rdr-audit` (no argument → current project) or `$conexus:rdr-audit <project>` — runs the audit
 - User says "audit this project", "run the silent-scope-reduction audit", "check the base rate on `<project>`"
-- Periodic audit trigger fires headlessly: external cron or launchd invokes `claude -p '/conexus:rdr-audit <project>'` on the user's local machine
+- Periodic audit trigger fires headlessly: external cron or launchd invokes `codex exec '$conexus:rdr-audit <project>'` on the user's local machine
 - User invokes a management subcommand: `list` / `status <project>` / `history <project>` (Phase 2b)
 
 ## Inputs
@@ -69,7 +70,7 @@ Derivation happens in the skill body before anything else runs. The derived name
 
 The skill body resolves the **absolute filesystem path** to the target project's worktree so the canonical prompt can Glob files via fully-qualified paths. There is no universal convention for where users keep project worktrees, so the resolution precedence is:
 
-1. **Explicit path argument**: if the positional project argument is already an absolute path (e.g. `/conexus:rdr-audit /srv/work/ART`) OR a path containing a `/`, use it directly and derive the project name from its basename.
+1. **Explicit path argument**: if the positional project argument is already an absolute path (e.g. `$conexus:rdr-audit /srv/work/ART`) OR a path containing a `/`, use it directly and derive the project name from its basename.
 2. **The checkout you run in**: when the current git checkout's repo name (the parent of its git common dir, so a linked worktree names its repo, not its directory) equals the project name, that checkout is the worktree, ahead of every root below including an explicit `NEXUS_PROJECT_ROOTS` (the roots alone scanned nothing from a repo outside them, and from a linked worktree they scanned the primary checkout). The env is a standing default; the checkout you stand in is this invocation's intent. The preamble's `**Worktree found:**` line names which source won.
 3. **`NEXUS_PROJECT_ROOTS` env var**: colon-separated list of directories under which the user keeps project worktrees. Example: `NEXUS_PROJECT_ROOTS="$HOME/src:$HOME/work"`. The skill body expands `~` and `$HOME`, probes each root for a child directory matching the project name, and uses the first existing match.
 4. **Default candidate roots** (probed in order, used only if `NEXUS_PROJECT_ROOTS` is unset): `$HOME/git`, `$HOME/src`, `$HOME/projects`, `$HOME/code`, `$HOME/work`, `$HOME/dev`, `$HOME/Documents/git`. None of these are authoritative — they are common conventions, not assumptions. Users whose project roots are elsewhere should set `NEXUS_PROJECT_ROOTS`.
@@ -77,21 +78,9 @@ The skill body resolves the **absolute filesystem path** to the target project's
 
 The resolved absolute path is what gets substituted into `{project_path}` in the canonical prompt. The relative project name goes into `{project}` separately for display purposes. Never let the canonical prompt Glob a relative path — it will resolve against the main session's CWD (not the target project) and silently audit the wrong files, as surfaced in the first validation run.
 
-## Main-Session PRE-STEP (NOT DELEGATABLE)
+## Transcript Pre-Step
 
-**Transcript mining is NOT delegatable to subagents.** The `~/.claude/projects/*.jsonl` tree is not efficiently scannable from a subagent context — subagents do not have the main session's working directory, cannot traverse the directory efficiently with their tool budget, and the JSONL line lengths cause truncation in Grep tool output. The main session must gather transcript excerpts BEFORE dispatching the deep-research-synthesizer agent.
-
-This invariant was verified in the audit's first validation spike. Violating it means the subagent receives an empty evidence layer and degrades silently.
-
-**Pre-step flow**:
-
-1. If `--no-transcripts` was passed → skip mining, leave the slot empty, proceed to dispatch. The canonical prompt explicitly supports the empty-slot degraded case.
-2. Otherwise, scope the transcript directory: `ls ~/.claude/projects/-Users-<username>-git-<project>/` (path-mangled from the project's git worktree location). If the directory doesn't exist → leave the slot empty and proceed.
-3. Grep the transcript tree for composition-failure indicator patterns (use the pattern list from the canonical prompt's §Indicator patterns section). Filter files by hit count and recency.
-4. **Filter out meta-session noise**: sessions that DISCUSS the failure mode (the session that created this skill, any session working on the audit RDR family) must be excluded. They are self-referential noise, not evidence. The skill heuristic: exclude sessions modified within the last 24h if they contain ≥5 hits on meta-discussion terms (`silent scope reduction`, `composition failure`, `meta-RDR`, `failure mode`).
-5. From the filtered candidates, extract up to 3 short decision-point turns (≤20 lines each) — prefer turns showing a retcon framing (`design mistake`, `latent`, `the plan was wrong`) or a reopen decision.
-6. Format the excerpts as the `{transcript_excerpts}` substitution block with session ID and line numbers preserved as citations.
-7. Budget cap on the pre-step: ≤10 main-session tool calls. Hitting the cap → fall back to empty slot + note the truncation in the dispatch record.
+Codex keeps no per-project transcript tree that this audit can mine, so the transcript pre-step is skipped as if `--no-transcripts` was passed: leave `{transcript_excerpts}` empty and dispatch. The canonical prompt supports the empty case.
 
 ## Bead Sweeps
 
@@ -100,7 +89,7 @@ This invariant was verified in the audit's first validation spike. Violating it 
 1. Query BOTH case forms (`RDR-NNN` and `rdr-NNN`) and union the results — a single-form empty result is NOT a "no open beads" clear.
 2. Never match on the bare number alone: RDR numbers collide across projects (two projects can each hold an RDR numbered the same). Always carry the `RDR-`/`rdr-` prefix, and verify project scope on each hit before counting it.
 
-**Fast path**: if the target project has no `~/.claude/projects/*` directory, or `--no-transcripts` was passed, skip the entire pre-step and dispatch with an empty `{transcript_excerpts}` block. Phase 1b validated that the prompt handles the empty case cleanly.
+**Fast path**: the transcript pre-step is always skipped under Codex (no per-project transcript tree), as it is when `--no-transcripts` is passed: dispatch with an empty `{transcript_excerpts}` block. Phase 1b validated that the prompt handles the empty case cleanly.
 
 ## Canonical Prompt
 
@@ -127,7 +116,7 @@ Do NOT inline the canonical prompt text into this skill file — the shipped res
    ```
 3. **Main-session PRE-STEP** (transcript mining, see above — NOT delegatable)
 4. **Load canonical prompt** (the shipped `AUDIT-PROMPT.md`, or the T2 override when one exists; see above) and substitute `{project}` + `{transcript_excerpts}`
-5. **Dispatch the deep-research-synthesizer agent** via `spawn_agent` with `model: "sonnet"` and the substituted prompt as the task body (see Agent Invocation section)
+5. **Dispatch the deep-research-synthesizer agent** via `spawn_agent` with `reasoning_effort: "medium"` and the substituted prompt as the task body (see Agent Invocation section)
 6. **Wait for the subagent result**
 7. **Parse the output** — extract the verdict category (VERIFIED / PARTIALLY VERIFIED / INCONCLUSIVE / FALSIFIED), incident count, confidence level, and drift-category distribution
 8. **Skill body owns persistence** (critical — see Persistence Ownership note below): after the subagent returns, the main session calls `memory_put` to persist the full output. Subagents do NOT reliably self-persist; this was observed in 3/3 Phase 1b spike runs where subagents acknowledged persistence instructions but never called `memory_put`. The skill body itself must own this step.
@@ -144,12 +133,12 @@ Do NOT inline the canonical prompt text into this skill file — the shipped res
 
 ## Management Subcommands
 
-Three management subcommands let users and agents inspect scheduled audits from inside Claude Code without shelling out to OS primitives manually. They read triggers a user installed by hand (a launchd job named `com.nexus.rdr-audit.<project>.90d` or a cron line containing `rdr-audit`);  nothing in the plugin or the CLI creates one, so on most machines `list` prints `No audits scheduled`. Invoked as the first positional argument: `/conexus:rdr-audit list`, `/conexus:rdr-audit status <project>`, etc. If the first token is not one of the reserved subcommand words, the argument is treated as a project name and the skill routes to the default audit-dispatch flow instead.
+Three management subcommands let users and agents inspect scheduled audits from inside Codex without shelling out to OS primitives manually. They read triggers a user installed by hand (a launchd job named `com.nexus.rdr-audit.<project>.90d` or a cron line containing `rdr-audit`);  nothing in the plugin or the CLI creates one, so on most machines `list` prints `No audits scheduled`. Invoked as the first positional argument: `$conexus:rdr-audit list`, `$conexus:rdr-audit status <project>`, etc. If the first token is not one of the reserved subcommand words, the argument is treated as a project name and the skill routes to the default audit-dispatch flow instead.
 
 ### Safety Split (core user-protection invariant)
 
 All three subcommands are **read-only**: `list`, `status`, `history`
-- Safe to invoke from any session — interactive, headless `claude -p`, CCR remote agent
+- Safe to invoke from any session — interactive, headless `codex exec`, CCR remote agent
 - The skill body **must not modify OS state** — no file writes, no process spawns, no `launchctl load`, no `crontab -e`
 - The skill body **must not modify T2 state** — no `memory_put`, no `memory_delete`, no mutation of any T2 record
 - Invariant verification approach: a session snapshot of OS state (`launchctl list` + `crontab -l`) and T2 state (`memory_get(project="rdr_process", title="")`, which lists all entries) taken before and after a read-only invocation should be byte-identical
@@ -200,7 +189,7 @@ Read-only: exclusively T2 `memory_search` + `memory_get`. No OS interaction. No 
 
 ### Subcommand-to-project-name disambiguation
 
-The first positional argument may be either a reserved subcommand word or a project name. Rule: check the reserved subcommand set first (`list`, `status`, `history`) — if the first token matches any of these exactly, route to the named subcommand. Otherwise treat the first token as a project-name argument and route to the default audit-dispatch flow. This prevents a project literally named `list` from being hijacked to the listing subcommand (the user can use `/conexus:rdr-audit <full-qualified-name>` or rename the project).
+The first positional argument may be either a reserved subcommand word or a project name. Rule: check the reserved subcommand set first (`list`, `status`, `history`) — if the first token matches any of these exactly, route to the named subcommand. Otherwise treat the first token as a project-name argument and route to the default audit-dispatch flow. This prevents a project literally named `list` from being hijacked to the listing subcommand (the user can use `$conexus:rdr-audit <full-qualified-name>` or rename the project).
 
 ## Persistence Ownership (Phase 1b finding)
 
@@ -214,7 +203,7 @@ The root cause is not diagnosed (could be model-level instruction compliance, co
 
 ## Agent Invocation
 
-Use `spawn_agent` with `model: "sonnet"` and the standardized relay format.
+Use `spawn_agent` with `reasoning_effort: "medium"` and the standardized relay format.
 See [${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md](../../resources/agent-shared/RELAY_TEMPLATE.md) for required fields and examples.
 
 ```markdown
@@ -243,7 +232,7 @@ Full audit output conforming to the canonical prompt's output-format contract:
 - [ ] All four CA-1 structural criteria satisfied (a confirmed-or-inconclusive, b caveats, c frequency+confidence, d drift-category per incident)
 - [ ] ≤25 tool calls (budget ceiling from Phase 1b)
 - [ ] No unsolicited trailing relay sections ("Next Step", "Recommended Next Step", etc.)
-- [ ] Respects the non-delegatable invariant — do NOT attempt to glob `~/.claude/projects/*` from within the subagent context
+- [ ] Respects the non-delegatable invariant — do NOT attempt to mine session transcripts from within the subagent context
 ```
 
 **Task body**: embed the full substituted canonical prompt (the shipped `AUDIT-PROMPT.md`, or the T2 override `memory_get(project="nexus_rdr", title="067-canonical-prompt-v1")` when it exists, with `{project}` and `{transcript_excerpts}` filled in) as the task content. The relay envelope above wraps the prompt — the prompt itself is the dispatch payload.

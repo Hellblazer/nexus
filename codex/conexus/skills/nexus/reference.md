@@ -82,7 +82,7 @@ Use `search` for chunk-level retrieval. Use `query` when you need to know **whic
 
 ### nx_answer
 
-Plan-match-first analytical retrieval, for answers that must be reduced from many documents (cross-corpus synthesis, ranking, RDR research), not file:line, single-fact or already-in-T2 questions (use `search`/`query`: seconds). It runs a saved plan from the plan library; on a miss an inline `claude -p` planner grows, runs and saves one (there are no `plan_match`/`plan_run` tools). Every run is logged to T2 `nx_answer_runs`. Cost: p50 80s, p95 217s, can time out at 300s.
+Plan-match-first analytical retrieval, for answers that must be reduced from many documents (cross-corpus synthesis, ranking, RDR research), not file:line, single-fact or already-in-T2 questions (use `search`/`query`: seconds). It runs a saved plan from the plan library; on a miss an inline headless LLM planner grows, runs and saves one (there are no `plan_match`/`plan_run` tools). Every run is logged to T2 `nx_answer_runs`. Cost: p50 80s, p95 217s, can time out at 300s.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -145,7 +145,7 @@ mcp__nexus__store_get_many(ids="id1,id2", collections="<collection name>", struc
 ### Operators (plan steps, not MCP tools)
 
 The ten analytical operators are not callable from a session. They run as steps
-of a plan inside `nx_answer` (or `plan_run`), each a `claude -p` subprocess
+of a plan inside `nx_answer` (or `plan_run`), each a headless LLM subprocess (it needs the `claude` CLI on PATH or `anthropic_api_key` set in Nexus config; with neither, `nx_answer` plan steps fail with "no LLM backend is available")
 (default timeout 300s); consecutive steps are bundled into one subprocess. A
 plan step names the bare verb, and the plan runner resolves it in-process to
 `operator_<verb>`. To use one, ask `nx_answer` a question its plans cover, or
@@ -166,7 +166,7 @@ save a plan with `answer_plan_save` whose steps name these verbs.
 
 ### nx_tidy / nx_enrich_beads / nx_plan_audit
 
-Each spawns a `claude -p` subprocess (300-600s timeout) and requires real arguments — none of the three runs with no args. For T2 consolidation (overlaps, stale entries), use `memory_consolidate` instead — it operates on T2 directly with no subprocess.
+Each spawns a headless LLM subprocess (300-600s timeout) and requires real arguments — none of the three runs with no args. For T2 consolidation (overlaps, stale entries), use `memory_consolidate` instead — it operates on T2 directly with no subprocess.
 
 - **`nx_tidy(topic, collection="knowledge")`** — read-only. Searches ONE T3 collection for entries matching `topic` and reports duplicates, contradictions and outdated entries with suggested actions; it writes nothing.
 - **`nx_enrich_beads(bead_description, context="")`** — enriches the ONE bead description passed in with execution context (file paths, test commands, constraints) and returns markdown; it reads and writes no bead, so the caller writes the result back.

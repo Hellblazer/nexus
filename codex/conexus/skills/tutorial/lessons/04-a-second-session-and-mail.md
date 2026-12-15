@@ -16,7 +16,7 @@ Now claim it. Your mailbox may hold other mail, and a claim always returns the o
 
 When the loop ends, give back every row you noted with `mcp__nexus__tuple_release`, using its own `claim_id` and `claimant`, on every path, even after an error. Without that, the row stays hidden until the 120-second lease lapses, and each lapse counts as a failed attempt. If 5 claims found only other mail, release them and report that your message waits behind 5 others.
 
-Optional: in a second Claude Code session, ask it to send mail to your identity id, with its own `correlation_id`. Claim it with the same loop and that id. Without a second session, that part is an expected skip.
+Optional: in a second Codex session, ask it to send mail to your identity id, with its own `correlation_id`. Claim it with the same loop and that id. Without a second session, that part is an expected skip.
 
 ## Check
 

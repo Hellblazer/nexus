@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -33,17 +34,14 @@ persistent notes and model calls.
 
 Delegates to the **strategic-planner** agent.
 
-## Model Selection
+## Effort Selection
 
-Default: **opus** (`${PLUGIN_ROOT}/skills/strategic-planner/SKILL.md` pins `model: opus` in its
-frontmatter, and an agent's own declaration beats the session default, so
-omitting `model` on `spawn_agent` gets opus). Pass `model: sonnet`
-explicitly for the cheap end of the table below:
+Default: **high** reasoning effort (a Codex child inherits your model and effort unless `spawn_agent` is given `reasoning_effort`, so pass `reasoning_effort: "high"` for this role). Pass `reasoning_effort: "medium"` explicitly for the cheap end of the table below:
 
-| Task Shape | Model | When |
+| Task Shape | Effort | When |
 |-----------|-------|------|
-| ≤10 beads, single-phase, clear scope | sonnet (pass it) | Most planning work |
-| >15 beads, multi-RDR, or ambiguous requirements | opus (default) | Complex decomposition |
+| ≤10 beads, single-phase, clear scope | medium (pass it) | Most planning work |
+| >15 beads, multi-RDR, or ambiguous requirements | high (default) | Complex decomposition |
 
 ## When This Skill Activates
 
@@ -55,7 +53,7 @@ explicitly for the cheap end of the table below:
 
 ## Pre-Dispatch: Seed Link Context
 
-Before dispatching the strategic-planner agent, seed T1 scratch with link targets so the auto-linker can create catalog links when the agent stores planning artifacts. See `/conexus:catalog` skill for full reference.
+Before dispatching the strategic-planner agent, seed T1 scratch with link targets so the auto-linker can create catalog links when the agent stores planning artifacts. See `$conexus:catalog` skill for full reference.
 
 1. If the task references an RDR (pattern `RDR-\d+`), resolve it: `mcp__nexus_catalog__search(query="RDR-NNN")`
 2. Check T1 scratch for `rdr-planning-context` (set by rdr-accept for RDR-driven plans)

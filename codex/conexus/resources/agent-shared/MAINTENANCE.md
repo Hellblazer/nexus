@@ -14,7 +14,7 @@
    name: new-agent
    version: "2.0"
    description: What this agent does
-   model: sonnet
+   reasoning_effort: medium
    color: blue
    ---
    ```

@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -36,18 +37,7 @@ Use it for symbol-level tasks. Use Grep for text-pattern tasks.
 
 ## MANDATORY Setup
 
-**Tool names vary by backend (JetBrains vs LSP).** Load with both variants — only available ones resolve:
-
-```
-ToolSearch("select:mcp__serena__jet_brains_find_symbol,mcp__serena__find_symbol")
-ToolSearch("select:mcp__serena__jet_brains_find_referencing_symbols,mcp__serena__find_referencing_symbols")
-ToolSearch("select:mcp__serena__jet_brains_get_symbols_overview,mcp__serena__get_symbols_overview")
-ToolSearch("select:mcp__serena__jet_brains_type_hierarchy")
-ToolSearch("select:mcp__serena__jet_brains_rename,mcp__serena__rename_symbol")
-ToolSearch("select:mcp__serena__replace_symbol_body,mcp__serena__insert_before_symbol,mcp__serena__insert_after_symbol")
-```
-
-Then call `mcp__serena__initial_instructions` for full backend-specific parameter docs.
+**Codex starts Serena with its LSP backend.** Its tools are listed under the `serena` server with the names below (`mcp__serena__find_symbol` and the like); there is no loading step. Call `mcp__serena__initial_instructions` for the parameter docs when the server offers it.
 
 Project is auto-activated via `--project-from-cwd`. No `activate_project` call needed.
 
@@ -64,8 +54,8 @@ Tool names below show `LSP name` / `JetBrains name`. Use whichever resolved in S
 | Replace an entire function body | `replace_symbol_body` | Read + Edit (line arithmetic) |
 | Insert code before/after a method | `insert_before/after_symbol` | Read + Edit (fragile on large files) |
 | Rename a symbol across codebase | `rename_symbol` / `jet_brains_rename` | Grep + Edit (corrupts comments/strings) |
-| Pattern search across files | Grep | Serena (its pattern search is not exposed under Claude Code) |
-| Find files by name | Glob | Serena (its file search is not exposed under Claude Code) |
+| Pattern search across files | Grep | Serena (its pattern search is not part of the Codex Serena context) |
+| Find files by name | Glob | Serena (its file search is not part of the Codex Serena context) |
 | Semantic/conceptual search | `mcp__nexus__search` | Serena (no semantic search) |
 | Exact text, comments, config | Grep | Serena |
 
@@ -115,6 +105,6 @@ rename_symbol("old_name", "new_name")         # LSP-safe: skips comments/strings
 ## Gotchas
 
 - **Project auto-activated.** Via `--project-from-cwd` when `.serena/project.yml` exists.
-- **All tools are deferred.** They do not exist until loaded via `ToolSearch`. Do Setup above before any call.
+- **Tools come from the `serena` server.** If a tool named here is missing from your tool list, the server did not start or the tool is hidden: say so and fall back to Grep.
 - **Stale index after bulk external edits.** If many files were edited via Edit/Write (not Serena), symbol results may be stale. Re-indexing is automatic on next tool use.
 - **Large reference sets.** `find_referencing_symbols` on widely-used names (e.g., `put`, `search`) may return hundreds of results. Scope by file or type when possible.

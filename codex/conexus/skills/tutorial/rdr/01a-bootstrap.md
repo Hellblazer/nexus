@@ -2,7 +2,7 @@
 
 ## Do
 
-Everything here happens in a throwaway directory, not in your project. This part runs in your own session and writes no RDR record anywhere. Claude Code may ask your permission for commands there, because it lies outside the directory you work in. Where this lesson says `<rdr dir>`, it means the directory you read this lesson file from: the fixtures are in its `fixtures` folder, and the plugin root is three folders above it.
+Everything here happens in a throwaway directory, not in your project. This part runs in your own session and writes no RDR record anywhere. Codex may ask your permission for commands there, because it lies outside the directory you work in. Where this lesson says `<rdr dir>`, it means the directory you read this lesson file from: the fixtures are in its `fixtures` folder, and the plugin root is three folders above it.
 
 1. Check the storage service, before anything that needs it. A fresh container or a restarted machine can have it down. Run `nx daemon service status`: it prints the endpoint and exits 0 when the service runs, and exits non-zero when it finds no live lease. On a non-zero exit run `nx daemon service start`, which starts the service in the background and returns, then run `nx daemon service status` again and show that it is up. If it is still down, stop and say so: the note and the checks below need the service.
 2. Make the practice repository's directory. It prints a real path in your operating system's temporary location, `rdr-tutorial-` and eight hex characters (use `python` if `python3` is not found):
@@ -28,7 +28,7 @@ Everything here happens in a throwaway directory, not in your project. This part
    nx collection list > "<sandbox>/.git/t3-baseline.txt"
    ```
 
-6. Run the first-use setup of `/conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files, where `<root>` is the plugin root: `<root>/resources/rdr/TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `<root>/resources/rdr/post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `<root>/resources/rdr/README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
+6. Run the first-use setup of `$conexus:rdr-create` by hand, not through that skill: the skill writes into the repository your session started in, and that is your own project. Make the folders, then copy three files, where `<root>` is the plugin root: `<root>/resources/rdr/TEMPLATE.md` to `<sandbox>/docs/rdr/TEMPLATE.md`, `<root>/resources/rdr/post-mortem/TEMPLATE.md` to `<sandbox>/docs/rdr/post-mortem/TEMPLATE.md`, and `<root>/resources/rdr/README-TEMPLATE.md` to `<sandbox>/docs/rdr/README.md`:
 
    ```text
    mkdir -p "<sandbox>/docs/rdr/post-mortem"
@@ -56,7 +56,7 @@ Pass is all five: the first prints `<sandbox>`; the second lists, under their fo
 After the output is shown, write `lesson_done: 1a` and `next: 1b`, then print this, with the real path in it:
 
 ```text
-Restart now. Start Claude Code in the practice repository: run `cd "<sandbox>"`, then `claude`, then `/conexus:tutorial rdr`. The tutorial picks lesson 1b.
+Restart now. Start Codex in the practice repository: run `cd "<sandbox>"`, then `claude`, then `$conexus:tutorial rdr`. The tutorial picks lesson 1b.
 ```
 
 ## Why
@@ -65,7 +65,7 @@ The RDR skills write a file, a T2 record and an index row into the repository yo
 
 ## Undo
 
-Nothing to run by hand. `/conexus:tutorial rdr cleanup` removes the directory under its guards, after any T2 titles; `/conexus:tutorial rdr reset` also removes the note.
+Nothing to run by hand. `$conexus:tutorial rdr cleanup` removes the directory under its guards, after any T2 titles; `$conexus:tutorial rdr reset` also removes the note.
 
 ## Deeper
 

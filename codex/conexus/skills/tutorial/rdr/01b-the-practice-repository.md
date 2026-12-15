@@ -12,8 +12,8 @@ This lesson runs in the practice repository: your session started there. Its fir
    nx memory list --project "<sandbox>"
    ```
 
-   Each must print `No entries found.` If one lists records, stop with nothing written, and write no `lesson_done:` line. Say: run `/conexus:tutorial rdr reset` from a session started outside the practice repository (it removes this directory, which is this session's own), then `/conexus:tutorial rdr`. The tutorial starts again at lesson 1a and makes a sandbox with a new name.
-3. Run `/conexus:rdr-create` with the title `Where greet reads its greeting from`, type Feature, priority Medium and no related issues. Give the file the name `<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md`. The preamble may print another default file-name style; use this name, because the later lessons name this path. Write `created: memory <sandbox>_rdr/001` and `rdr: 001` before the skill's step that writes the T2 record `001`, not after it: a `created:` line goes in before the thing it names. The skill also copies `REGISTER.md` into `<sandbox>/docs/rdr` and writes the index row for 001 in `<sandbox>/docs/rdr/README.md`; that row carries no file link, which lesson 6 allows for. Let the skill do both: do not copy `REGISTER.md` or add the row yourself. The `created: dir` line already covers the file, and both are committed in step 5 with `docs/rdr`.
+   Each must print `No entries found.` If one lists records, stop with nothing written, and write no `lesson_done:` line. Say: run `$conexus:tutorial rdr reset` from a session started outside the practice repository (it removes this directory, which is this session's own), then `$conexus:tutorial rdr`. The tutorial starts again at lesson 1a and makes a sandbox with a new name.
+3. Run `$conexus:rdr-create` with the title `Where greet reads its greeting from`, type Feature, priority Medium and no related issues. Give the file the name `<sandbox>/docs/rdr/001-where-greet-reads-its-greeting-from.md`. The preamble may print another default file-name style; use this name, because the later lessons name this path. Write `created: memory <sandbox>_rdr/001` and `rdr: 001` before the skill's step that writes the T2 record `001`, not after it: a `created:` line goes in before the thing it names. The skill also copies `REGISTER.md` into `<sandbox>/docs/rdr` and writes the index row for 001 in `<sandbox>/docs/rdr/README.md`; that row carries no file link, which lesson 6 allows for. Let the skill do both: do not copy `REGISTER.md` or add the row yourself. The `created: dir` line already covers the file, and both are committed in step 5 with `docs/rdr`.
 4. Replace the body of that file with the shipped draft. Read the file, then write it back with its first 12 lines unchanged (the frontmatter, up to and including the closing `---`), one blank line, and then the whole text of `<rdr dir>/fixtures/draft-001.md`, from its title line on. Add no frontmatter line and no second blank line: the later lessons quote line numbers that depend on the draft starting at line 14.
 5. Commit the bootstrap files, the draft and the two programs, by path. Use the commit message exactly as given, with no trailer: no `Co-Authored-By` line and no other line added.
 
@@ -43,7 +43,7 @@ The skills take the repository's name from where the session started, and that n
 
 ## Undo
 
-Nothing to run by hand: `/conexus:tutorial rdr cleanup` removes the T2 titles from the note's `created:` lines, then the directory.
+Nothing to run by hand: `$conexus:tutorial rdr cleanup` removes the T2 titles from the note's `created:` lines, then the directory.
 
 ## Deeper
 

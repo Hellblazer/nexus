@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -33,12 +34,12 @@ persistent notes and model calls.
 
 Optional validation for high-stakes decisions. Most RDRs don't need a formal gate — use this when the decision is expensive to reverse and you want to confront what you don't actually know before committing.
 
-Delegates Layer 3 to the **substantive-critic** agent (sonnet). See [${PLUGIN_ROOT}/registry.yaml](../../registry.yaml).
+Delegates Layer 3 to the **substantive-critic** agent (medium). See [${PLUGIN_ROOT}/registry.yaml](../../registry.yaml).
 
 ## When This Skill Activates
 
 - User says "gate this RDR", "finalization check", "is this RDR ready?"
-- User invokes `/conexus:rdr-gate`
+- User invokes `$conexus:rdr-gate`
 - User wants to validate an RDR before locking it as Final
 
 ## Input
@@ -132,7 +133,7 @@ A gated blob that never lands (a squash, or a further edit before landing) is un
 
 ### Fixing findings
 
-Fixes go through `/conexus:rdr-fix <id>` (the rdr-fix skill); its preamble prints the findings with their Sites, the diff range and the pre-edit research title. The rules, restated:
+Fixes go through `$conexus:rdr-fix <id>` (the rdr-fix skill); its preamble prints the findings with their Sites, the diff range and the pre-edit research title. The rules, restated:
 
 - After a PASSED gate, fix only the findings the user names; before round 3 the rest stay in the critique record and the next gate's Layer 0 does not re-sweep them, and from round 3 they are the gate record's residuals, dispositioned at accept.
 - A fix for a Significant adds no new design; a Significant that needs design is left unfixed, stays in the critique record, and becomes a residual if the gate reaches round 3. A Critical in rounds 1 and 2, or a ship-blocker from round 3, is fixed even when its remedy is design.
@@ -167,7 +168,7 @@ Read the RDR markdown file. Check that these sections are present AND non-empty 
 
 **Heading matching**: RDRs use varied heading names. Match any of the variants listed above (separated by `/`). If none of the variants match, report the section as missing — do NOT silently skip it.
 
-**Gap-structure sub-check (post-65 RDRs only)**: the `## Problem Statement` (or `## Problem`) section must contain one or more `#### Gap N: <title>` headings (regex `^#{3,5} Gap \d+:`). The command preamble script emits a BLOCKED outcome automatically when this check fails — the gate skill should not attempt to run Layers 2 or 3 after that block. Legacy RDRs with `id < 65` are grandfathered and skip the gap check. Use `/conexus:rdr-gate <id> --skip-gaps` to override for the rare RDR where the structure does not fit; the override is recorded in the gate audit trail.
+**Gap-structure sub-check (post-65 RDRs only)**: the `## Problem Statement` (or `## Problem`) section must contain one or more `#### Gap N: <title>` headings (regex `^#{3,5} Gap \d+:`). The command preamble script emits a BLOCKED outcome automatically when this check fails — the gate skill should not attempt to run Layers 2 or 3 after that block. Legacy RDRs with `id < 65` are grandfathered and skip the gap check. Use `$conexus:rdr-gate <id> --skip-gaps` to override for the rare RDR where the structure does not fit; the override is recorded in the gate audit trail.
 
 **If any section is missing or contains only placeholder text** (e.g., `[What is the specific challenge]`):
 - Report which sections are incomplete
@@ -293,9 +294,9 @@ lists the round apart from any cap overrun. The rules it applies (stated here in
 3. Append the one printed Revision History line to the RDR's Revision History
    section — never the findings themselves; those live only in the two T2
    records written in steps 1 and 2.
-4. Print: `> Run '/conexus:rdr-accept <id>' to accept this RDR.`
+4. Print: `> Run '$conexus:rdr-accept <id>' to accept this RDR.`
 
-Status remains **Draft** until the author explicitly accepts via `/conexus:rdr-accept`.
+Status remains **Draft** until the author explicitly accepts via `$conexus:rdr-accept`.
 
 ### On Fail
 

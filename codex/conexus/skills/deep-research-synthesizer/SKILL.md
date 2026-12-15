@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -41,7 +42,7 @@ Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__
 
 ## Relay Reception (MANDATORY)
 
-Validate the relay before starting. The SubagentStart hook lists its fields and [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md) defines them:
+Validate the relay before starting. Codex runs no start hook that lists the relay fields; [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md) defines them:
 
 1. [ ] Non-empty **Task** field (1-2 sentences)
 2. [ ] **Bead** field present (ID with status, a tracking id, or 'none')
@@ -110,13 +111,13 @@ If your project uses beads for task tracking, consider linking research findings
 - bd create "Implement: finding" -t task
 - Reference research T3 store titles in the design field
 
-**Consult CLAUDE.md**: Check if your project mandates beads integration for research tracking.
+**Consult AGENTS.md**: Check if your project mandates beads integration for research tracking.
 
 ## Persistence (before returning)
 
-You MUST persist your research findings to the conexus knowledge store BEFORE returning, **unless the dispatching relay specifies an alternative storage target** (a T2 `memory_put` destination or a T1 `scratch` target) in its Input Artifacts, Deliverable, or Operational Notes section. The default is T3 (`store_put`, title `research-{agent}-{topic}-{date}`, tags `research,{domain}`): for generic `/conexus:research-synthesis` dispatches the auto-linker creates catalog links at `store_put` time, and those links are lost if you skip this step.
+You MUST persist your research findings to the conexus knowledge store BEFORE returning, **unless the dispatching relay specifies an alternative storage target** (a T2 `memory_put` destination or a T1 `scratch` target) in its Input Artifacts, Deliverable, or Operational Notes section. The default is T3 (`store_put`, title `research-{agent}-{topic}-{date}`, tags `research,{domain}`): for generic `$conexus:research-synthesis` dispatches the auto-linker creates catalog links at `store_put` time, and those links are lost if you skip this step.
 
-**When to override to T2 or T1**: when the dispatching skill is using this agent as a classifier or analyzer rather than as a research persister, for example `/conexus:rdr-audit`, whose output is a project-local audit record that belongs in T2 `rdr_process`, not in the permanent T3 knowledge graph. If the relay says "write findings to `<project>/<title>` via `memory_put`", do that instead and do not also store to T3. After major research sessions, call `nx_tidy` MCP tool to consolidate findings if duplication is a concern.
+**When to override to T2 or T1**: when the dispatching skill is using this agent as a classifier or analyzer rather than as a research persister, for example `$conexus:rdr-audit`, whose output is a project-local audit record that belongs in T2 `rdr_process`, not in the permanent T3 knowledge graph. If the relay says "write findings to `<project>/<title>` via `memory_put`", do that instead and do not also store to T3. After major research sessions, call `nx_tidy` MCP tool to consolidate findings if duplication is a concern.
 
 ## Recommended Next Step (MANDATORY output)
 
@@ -172,7 +173,7 @@ For author/citation-specific questions ("what did Fagin write", "what cites X"):
   - Link types: `cites`, `implements`, `supersedes`, `relates` (`implements-heuristic` is legacy: nothing writes it since engine 0.1.57, and traversal excludes it by default)
 - Resolve to T3 collections via `mcp__nexus_catalog__resolve(owner="...")`, or `corpus="rdr"` (any of `code`, `docs`, `rdr`, `knowledge`, or an exact corpus label); an unknown `corpus` value fails the whole call
 
-Skip catalog only if tools are not available (not injected by SubagentStart hook).
+Skip catalog only if tools are not available (not injected in Codex).
 
 ### Phase 2: Information Gathering
 You will systematically:

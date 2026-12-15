@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -36,7 +37,7 @@ Gates on open bead status before closing. Archives post-mortem directly via `mcp
 ## When This Skill Activates
 
 - User says "close this RDR", "RDR done", "finish RDR"
-- User invokes `/conexus:rdr-close`
+- User invokes `$conexus:rdr-close`
 - Implementation is complete and the RDR should be finalized
 
 ## Inputs
@@ -66,7 +67,7 @@ If diverged, carry the notes into the post-mortem (Step 2).
 
 ### Step 1.75: Automatic Critique
 
-Dispatch `/conexus:substantive-critique <rdr-id>` via `spawn_agent` and parse the `## Verdict` block from the response. This is the authoritative gate signal (CA-1 verified n=4 for outcome-category determinism; finding-level variance is expected).
+Dispatch `$conexus:substantive-critique <rdr-id>` via `spawn_agent` and parse the `## Verdict` block from the response. This is the authoritative gate signal (CA-1 verified n=4 for outcome-category determinism; finding-level variance is expected).
 
 **Verdict extraction** — try in order, take the first hit:
 
@@ -167,7 +168,7 @@ If T2 record has no `epic_bead` field (user skipped planning at accept time):
 ### Step 4: Update State
 
 1. Update T2 record: mcp__nexus__memory_put(content="... (same fields, status: closed, closed: YYYY-MM-DD, close_reason: Implemented, archived: true)", project="{repo}_rdr", title="NNN", tags="rdr,{type},closed"  # omit ttl (memory_put's ttl is int|None; permanent by omission)
-   If T3 archive fails, set `archived: false` — retryable by re-running `/conexus:rdr-close`
+   If T3 archive fails, set `archived: false` — retryable by re-running `$conexus:rdr-close`
 
 2. **Flip the file frontmatter + README via the CLI (do NOT hand-edit):**
    ```bash
@@ -323,7 +324,7 @@ Renamed chunks lack `category="rdr_postmortem"`; they stay findable by their `ta
 The close operation performs multiple state mutations. If any step fails:
 - Each step emits clear status (e.g., "T2 updated ✓", "Bead gate ✓", "T3 archive ✗ FAILED")
 - T2 `archived` flag tracks whether T3 archival succeeded
-- Re-running `/conexus:rdr-close` is idempotent: checks T2 state and skips completed steps
+- Re-running `$conexus:rdr-close` is idempotent: checks T2 state and skips completed steps
 
 ## Agent Invocation
 

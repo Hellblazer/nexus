@@ -69,7 +69,7 @@ Consult the sources below in order. Budget guidance is a ceiling, not a floor â€
 {transcript_excerpts}
 ```
 
-If the block above is empty, transcript mining was skipped or found no high-signal transcripts. Do NOT attempt to glob `~/.claude/projects/*` yourself â€” that tree is not efficiently scannable from a subagent context, and the main session is authoritative on transcript selection. Proceed with post-mortems as the primary evidence source.
+If the block above is empty, transcript mining was skipped or found no high-signal transcripts. Do NOT attempt to mine session transcripts yourself: the main session is authoritative on transcript selection. Proceed with post-mortems as the primary evidence source.
 
 4. **`{project}` RDR directory** (only if post-mortem evidence is inconclusive)
    - Path: `{project_path}/docs/rdr/*.md`

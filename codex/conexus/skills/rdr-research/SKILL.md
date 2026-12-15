@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -31,12 +32,12 @@ persistent notes and model calls.
 
 # RDR Research Skill
 
-Optionally delegates to **deep-research-synthesizer** (haiku) for evidence gathering, or **codebase-deep-analyzer** (haiku) for code-specific questions.
+Optionally delegates to **deep-research-synthesizer** (low) for evidence gathering, or **codebase-deep-analyzer** (low) for code-specific questions.
 
 ## When This Skill Activates
 
 - User says "add research finding", "update RDR research", "verify assumption"
-- User invokes `/conexus:rdr-research`
+- User invokes `$conexus:rdr-research`
 - User wants to record or classify a discovery during RDR planning
 
 ## Path Detection
@@ -48,7 +49,7 @@ In any brief or relay, put the absolute path itself where `<RDR dir>` stands, ne
 
 ## Subcommands
 
-### `/conexus:rdr-research add <id>`
+### `$conexus:rdr-research add <id>`
 
 **Inputs** (prompt the user):
 1. **Finding text**: What was discovered
@@ -96,7 +97,7 @@ In any brief or relay, put the absolute path itself where `<RDR dir>` stands, ne
    ```
    Skip silently if catalog not initialized, RDR not indexed, or no match found. This enriches the citation graph incrementally as research findings are added.
 
-### `/conexus:rdr-research status <id>`
+### `$conexus:rdr-research status <id>`
 
 1. List T2 entries: mcp__nexus__memory_get(project="{repo}_rdr", title=""
 2. Filter titles matching `NNN-research-*`
@@ -110,7 +111,7 @@ In any brief or relay, put the absolute path itself where `<RDR dir>` stands, ne
      - [seq 6] "Latency under 100ms" (docs only)
    ```
 
-### `/conexus:rdr-research verify <id> <finding-seq>`
+### `$conexus:rdr-research verify <id> <finding-seq>`
 
 1. Read T2 record: mcp__nexus__memory_get(project="{repo}_rdr", title="NNN-research-{seq}"
 2. Prompt for new classification (verified or documented) and updated verification method

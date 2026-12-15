@@ -249,7 +249,6 @@ RULES: list[tuple[str, str, object]] = [
      r"\(`disable-model-invocation: true`\), so it is out of the model's skill listing;",
      "(`allow_implicit_invocation: false`), so the model does not pick it by itself;"),
 ]
-RULES = [rule for rule in RULES if rule[0].startswith(("dispatch-", "agent-"))]  # dispatch step only
 _COMPILED = [(name, re.compile(pattern, re.M), replacement) for name, pattern, replacement in RULES]
 
 

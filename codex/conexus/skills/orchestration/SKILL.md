@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -77,7 +78,7 @@ REJECTED: <each rejected alternative + the concrete reason it breaks something, 
 - <test command scoped to the change>
 - <lint command>
 - Report the collected test COUNT, not a description.
-- Verification runs FOREGROUND inside the agent's own turn. Never `run_in_background`, never `Monitor`. A dispatched subagent cannot receive Monitor events or background-task-completion notifications; those route to the MAIN loop only. Waiting on either strands the agent.
+- Verification runs FOREGROUND inside the agent's own turn. Never leave a verification command running in a background terminal session: wait for it to finish inside the turn and read its output before you hand back.
 - Close the hand-back with a VERIFY block in the § VERIFY Line Convention shape below — one line per claim, not prose.
 
 ## WRITE-BACK (mandatory, before returning)
@@ -85,7 +86,7 @@ mcp__nexus__scratch(action="put", content="<bead> <phase> ...", tags="<bead>,<ro
 Report the returned entry_id VERBATIM. It is a UUID; do not invent a title-shaped id.
 
 ## HAND-BACK
-SubagentHandback (or SendMessage) to orchestrator: outcome, artifact paths, deviations (each labelled DEVIATION with rationale), blockers.
+Your final message to the orchestrator: outcome, artifact paths, deviations (each labelled DEVIATION with rationale), blockers.
 Shared tree: never git add/commit. Hand back diffs + paths. Unless the brief tells you to commit; in a linked worktree the brief assigned you, commit as the brief says.
 ```
 
@@ -102,17 +103,13 @@ Task notifications are at-least-once, unbounded-delay, and cross session boundar
 5. Never background-dispatch near a session pause; a live agent at session end cannot be recovered except by hand.
 6. A long job or wait you start by hand (a CI wait loop, a remote suite) has no hook behind it, so register it as work your session owns: `nx identity work register --kind wait --ref <what>` when it starts and `nx identity work done --kind wait --ref <what>` when it ends (`nx identity work run --kind remote-run --ref <what> -- <command>` does both for one command). The restart's ready check lists it and asks you before it cuts it off. The label never blocks the job, and a row nothing has written for 12 hours or that predates your session reads stale.
 
-## Resuming a Worktree Agent After a `/clear`
+## Resuming a Worktree Agent
 
-A background `worktree-developer` still mid-flight when the session `/clear`s can be resumed with `SendMessage` under the NEW session id, but the harness re-fires SubagentStart with `agent_type` collapsed to `general-purpose` (the original type is dropped) and the agent's cwd reset to the PRIMARY checkout, not its worktree. One consequence follows:
-
-- **The cwd/git-guard problem is NOT fixed and cannot be from this side.** The resumed agent's cwd is the primary checkout, so the subagent Bash git-policy guard correctly refuses its `git add`/`commit` there — that guard is doing its job, protecting the shared primary. This is harness behavior (SendMessage resume drops the dispatch-time cwd and type), so there is no fix for it from this side. **The resumed agent itself must account for this when producing its own hand-back**: its Bash cwd is the primary, so a bare `git diff`/`git status` in its own turn reports on the PRIMARY's (usually clean) state, not its worktree's actual changes — its hand-back diff and status must use `git -C <worktree-path> diff` / `git -C <worktree-path> status --short` explicitly (read-only git is guard-exempt regardless of cwd, so this works from inside the resumed agent's own turn).
-
-Prefer, in order: (1) dispatch a FRESH `worktree-developer` (a new Agent call, cwd genuinely inside the worktree) and relay the resumed agent's last-known state (branch, file list, what it had done) in the new dispatch's brief, rather than resuming the old one; (2) if resuming is unavoidable, have the COORDINATOR commit on the resumed agent's behalf, pathspec-limited, after reading its hand-back (`git -C <worktree-path> diff`, per above) — never work around the guard from inside the resumed agent's own turn.
+After the session is cleared or restarted, prefer a fresh child over resuming the old one: dispatch it into the same worktree and relay the old one's last-known state (branch, file list, what it had done) in the brief. Read the worktree's state with `git -C <worktree-path> diff` and `git -C <worktree-path> status --short`, never a bare `git diff` from another directory. If the coordinator must commit for it, commit pathspec-limited after reading that diff.
 
 ## Sending a Mid-Turn Message to an Agent
 
-To send a directive or other message to a dispatched agent while it works, `mailbox_send(to="<agent id>", body=...)` (an agent id is used as is); the agent's start-hook rules tell it to re-check its inbox (`mailbox/<agent id>`) right before composing a hand-back, and no hook enforces that. A caller that wants a resend to land on the same tuple rather than pile up sends raw `tuple_out` with its own nonce instead. Full convention, dead-letter rule, and the template shape: `/conexus:mailbox`. Choosing between `SendMessage`, the mailbox and T2, and messaging peer sessions rather than your own agents: `/conexus:peer-messaging`.
+To send a directive or other message to a dispatched agent while it works, `mailbox_send(to="<agent id>", body=...)` (an agent id is used as is); tell it in the brief to re-check its inbox (`mailbox/<agent id>`) right before composing a hand-back, and no hook enforces that. A caller that wants a resend to land on the same tuple rather than pile up sends raw `tuple_out` with its own nonce instead. Full convention, dead-letter rule, and the template shape: `$conexus:mailbox`. Choosing between `send_message`, the mailbox and T2, and messaging peer sessions rather than your own agents: `$conexus:peer-messaging`.
 
 ## VERIFY Line Convention (MANDATORY)
 
@@ -149,7 +146,7 @@ The reviewers do not dispatch each other and the developer does not commit unles
 7. **Commit only after both reviewers are clean**: explicit paths, never `git add -A`, bead reference, then close the bead.
 8. `test-validator` follows when coverage needs verifying; not automatic after Ship.
 
-**Model.** `code-review-expert` defaults to sonnet; pass `model: "opus"` for cycle-level or architectural diffs.
+**Effort.** `code-review-expert` defaults to medium; pass `reasoning_effort: "high"` for cycle-level or architectural diffs.
 
 **First-pass reviewer brief.** Friendly relays return friendly reviews, so name what to suspect:
 
@@ -177,7 +174,7 @@ ship-blocking. Report it as a Critical and name the fix line that introduced it.
 
 ## Implementer and Debugger Dispatch
 
-**Implementer brief checklist.** A brief that says only WHAT to change leaves these to the reviewer, and each cost a fix round when omitted. Answer them in the brief, or write `UNKNOWN: resolve first` and the agent resolves it before its first edit (the SubagentStart hook injects the first five of these questions into every implementer dispatch):
+**Implementer brief checklist.** A brief that says only WHAT to change leaves these to the reviewer, and each cost a fix round when omitted. Answer them in the brief, or write `UNKNOWN: resolve first` and the agent resolves it before its first edit:
 
 1. **Consumers.** Every caller and consumer of what changes, including any consumer that deletes something derived from it (grep for them before the first test run, and run any test that deletes a computed path under a throwaway `TMPDIR`), and which of them filter, re-rank or page after it.
 2. **Final point.** Where the output's real final order or display is decided (after boosts, caps, paging), and that the change acts there, not on a proxy.
@@ -197,13 +194,13 @@ ship-blocking. Report it as a Critical and name the fix line that introduced it.
 - Run a real hook verb (`nx-hook`, a hook entry's `main`, `session_start`) only inside pytest or with `HOME` and `NEXUS_CONFIG_DIR` both pointed at a scratch directory; measure hook output through `render_session_start`.
 - Scan only the exact roots your run wrote to, depth-bounded on shared roots; when a bead or RDR says to scan a whole home or volume, narrow it and correct its text.
 
-**Debugger.** Defaults to opus; pass `model: "sonnet"` for a single failure with a clear stack trace. Conexus agents do not get the shared Serena (their frontmatter denies it; a 30-day count found 4 uses in about 2,900 conexus-agent runs), so do symbol-level tracing with `/conexus:serena-code-nav` in the main session and put what it finds in the relay. Pass a failing test's error, hypotheses and what was tried in the relay.
+**Debugger.** Defaults to high; pass `reasoning_effort: "medium"` for a single failure with a clear stack trace. Conexus agents do not get the shared Serena (their frontmatter denies it; a 30-day count found 4 uses in about 2,900 conexus-agent runs), so do symbol-level tracing with `$conexus:serena-code-nav` in the main session and put what it finds in the relay. Pass a failing test's error, hypotheses and what was tried in the relay.
 
-**Developer model.** A mechanical bead goes to the same agent (`developer`, or `worktree-developer` for a worktree dispatch) with `model: "haiku"`. Mechanical means all of: the brief names every file to edit by path, says what changes in each, adds no new file, and leaves no design choice (no `UNKNOWN` above). Typical cases are a rename, a string or doc edit, a version bump, a frontmatter flip, or a pin update the brief spells out; a test pin or ratchet fix whose fix still has to be found is not mechanical. Everything else keeps the agent's own model. Label the bead `dev-model:haiku` or `dev-model:sonnet` at dispatch so the two can be compared on completion and review rounds. A Haiku developer whose work fails a review round is re-dispatched on Sonnet, not retried on Haiku. Either Sonnet re-dispatch, after a failed round or after the debugger, also gives the bead `dev-model:redispatched`. An `ESCALATION: Debugger Required` from a Haiku developer follows the escalation rule below like any other; the developer re-dispatch after the debugger resolves runs on Sonnet.
+**Developer effort.** A mechanical bead goes to the same agent (`developer`, or `worktree-developer` for a worktree dispatch) with `reasoning_effort: "low"`. Mechanical means all of: the brief names every file to edit by path, says what changes in each, adds no new file, and leaves no design choice (no `UNKNOWN` above). Typical cases are a rename, a string or doc edit, a version bump, a frontmatter flip, or a pin update the brief spells out; a test pin or ratchet fix whose fix still has to be found is not mechanical. Everything else keeps the agent's own model. Label the bead `dev-effort:low` or `dev-effort:medium` at dispatch so the two can be compared on completion and review rounds. A Low-effort developer whose work fails a review round is re-dispatched on Medium-effort, not retried on Low-effort. Either Medium-effort re-dispatch, after a failed round or after the debugger, also gives the bead `dev-effort:redispatched`. An `ESCALATION: Debugger Required` from a Low-effort developer follows the escalation rule below like any other; the developer re-dispatch after the debugger resolves runs on Medium-effort.
 
 **Developer escalation.** If the developer returns `ESCALATION: Debugger Required` (scan for `<!-- ESCALATION -->`), its circuit breaker fired. Do not re-dispatch the developer. Guard first: `scratch(action="search", query="circuit-breaker-fired-for-<bead>")`. If found, this is the second firing: stop and report to the user that the debugger's fix did not hold and human investigation is needed. If not found, write that scratch entry (tag `escalation-guard`), then dispatch the debugger with the escalation's Failing test, Error, What I tried, Hypothesis and Diagnostic suggestion fields plus scratch entries tagged `failed-approach`. When it resolves, re-dispatch the developer with the debugger's one-sentence root cause, the files it touched, and "do not retry approaches listed under scratch tag `failed-approach`".
 
-**Link context.** When the work references an RDR or bead, seed T1 scratch tag `link-context` before dispatch so patterns the agent stores to T3 auto-link (`/conexus:catalog`). Skip for ad-hoc work.
+**Link context.** When the work references an RDR or bead, seed T1 scratch tag `link-context` before dispatch so patterns the agent stores to T3 auto-link (`$conexus:catalog`). Skip for ad-hoc work.
 
 ## Review Rounds (MANDATORY)
 

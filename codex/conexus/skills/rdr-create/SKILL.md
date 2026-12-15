@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -36,7 +37,7 @@ persistent notes and model calls.
 Prose follows the register, `$RDR_DIR/REGISTER.md` (copied from `${PLUGIN_ROOT}/resources/rdr/REGISTER.md` in Step 1b): written for a smart reader who may not know this project's jargon; simplified, never simplistic; jargon defined on first use. Each lifecycle stage has a named reader there; write the RDR for the create-stage reader.
 
 - User says "create an RDR", "new RDR", "start an RDR"
-- User invokes `/conexus:rdr-create`
+- User invokes `$conexus:rdr-create`
 - User wants to think through a technical decision — before, during, or after building
 
 ## Inputs
@@ -80,7 +81,7 @@ If `$RDR_DIR` does not exist:
 
 If the plugin's resources directory cannot be read, use the templates inline (they are embedded below in the Templates section).
 
-> **Gap convention** (enforced at `/conexus:rdr-gate` Layer 1 for post-65 RDRs): the `## Problem Statement` (or `## Problem`) section must contain one or more `#### Gap N: <title>` headings (regex: `^#{3,5} Gap \d+:`). Fill these in during drafting — the template scaffolds `Gap 1` and `Gap 2` placeholders. Replacing the Problem Statement with free-form prose and removing the gap headings will fail the gate. Authors can override with `/conexus:rdr-gate <id> --skip-gaps` when the gap structure truly does not fit (audit-trail escape only; prefer adding real gap headings).
+> **Gap convention** (enforced at `$conexus:rdr-gate` Layer 1 for post-65 RDRs): the `## Problem Statement` (or `## Problem`) section must contain one or more `#### Gap N: <title>` headings (regex: `^#{3,5} Gap \d+:`). Fill these in during drafting — the template scaffolds `Gap 1` and `Gap 2` placeholders. Replacing the Problem Statement with free-form prose and removing the gap headings will fail the gate. Authors can override with `$conexus:rdr-gate <id> --skip-gaps` when the gap structure truly does not fit (audit-trail escape only; prefer adding real gap headings).
 
 ### Step 1b: Ensure the prose register is present (every invocation)
 
@@ -154,7 +155,7 @@ Created RDR PREFIX-NNN: "Title"
 File: docs/rdr/NNN-kebab-title.md
 Status: Draft
 
-Next: Fill in Problem Statement and Context, then use /conexus:rdr-research to add findings.
+Next: Fill in Problem Statement and Context, then use $conexus:rdr-research to add findings.
 ```
 
 ## Success Criteria
@@ -171,7 +172,7 @@ Next: Fill in Problem Statement and Context, then use /conexus:rdr-research to a
 
 This skill produces outputs directly (no agent delegation):
 
-- **T3 knowledge**: Not produced at create time (archival happens at `/conexus:rdr-close`)
+- **T3 knowledge**: Not produced at create time (archival happens at `$conexus:rdr-close`)
 - **T2 memory**: RDR metadata record via memory_put tool: project="{repo}_rdr", title="{NNN}", tags="rdr,{type}" (omit `ttl`; permanent by omission)
 - **T1 scratch**: Working notes during creation via scratch tool: action="put", content="RDR NNN: scaffolding", tags="rdr,create" (optional, for tracking multi-step creation)
 - **Filesystem**: `docs/rdr/NNN-kebab-title.md`, updated `docs/rdr/README.md`
@@ -180,7 +181,7 @@ This skill produces outputs directly (no agent delegation):
 
 ## Does NOT
 
-- Create beads (that happens at `/conexus:rdr-close`)
-- Run validation (that happens at `/conexus:rdr-gate`)
+- Create beads (that happens at `$conexus:rdr-close`)
+- Run validation (that happens at `$conexus:rdr-gate`)
 - Commit (user decides when to commit)
 - Run `nx index rdr` (user can do this manually or it happens at gate/close)

@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -62,7 +63,7 @@ Run the scripts from the project directory. Resolve each path against the instal
    | any other non-zero exit | Show stderr and stop. |
 
 3. WORK is the directory on the `WORK=` line. Every path below comes from a header line and is used exactly as printed: `<work>` is the `WORK=` path, `<reply>` the `REPLY=` path, `<filtered>` the `FILTERED=` path. Never type the word WORK as a path and never create a directory named WORK. On every stop after WORK exists and before step 7, delete WORK first with `BRIEF rmtmp '<work>'`. Step 7 ends the run with WORK in place, because the decide run needs it.
-4. Dispatch the `line-editor` agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a `task_name` of `line-editor` and a `message` that begins `$conexus-prose-edit:line-editor` (so the child reads that role skill), carries the full brief and states the role's tool restrictions as text (the child has all your tools; use only the read, search and file-listing tools and change nothing), then `wait_agent` for the result. The `message` is that role line, then the text after `DISPATCH=` on the header line, exactly as printed: copy it whole, change nothing, add nothing, and never type a path yourself. Do not paste the brief into the prompt. If the line-editor says it cannot read the brief, delete WORK, show its error and stop. Wait for its reply. The harness may run the agent in the background even so: then the tool result only says the agent started, and the reply comes later as a message from the agent. Wait for that message and do nothing else meanwhile.
+4. Dispatch the `line-editor` agent: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a `task_name` of `line-editor` and a `message` that begins `$conexus-prose-edit:line-editor` (so the child reads that role skill), carries the full brief and states the role's tool restrictions as text (the child has all your tools; use only the read, search and file-listing tools and change nothing), then `wait_agent` for the result. The `message` is that role line, then the text after `DISPATCH=` on the header line, exactly as printed: copy it whole, change nothing, add nothing, and never type a path yourself. Do not paste the brief into the prompt. If the line-editor says it cannot read the brief, delete WORK, show its error and stop. Wait for its reply. `wait_agent` returns its reply; do nothing else meanwhile.
 5. Write the agent's whole reply, once, with the Write tool to the `<reply>` path. Keep its indentation and its json fence as they are: the filter reads both. Never copy the reply with Bash.
 6. Run `BRIEF filter <target> --budget <budget> --mode cut-only --word-budget <word_budget> --save '<filtered>' < '<reply>'`, then `REVIEW render <target> --work '<work>' [--genre <genre>]`, passing `--genre` when step 1 gave one. On exit 3 (a T2 outage) keep WORK, show stderr and stop. On any other failure delete WORK, show stderr and stop.
 7. Report to the caller and stop. Print `WORK=<the work path>` first, so the caller can decide later. Then show, from the filter output:
@@ -87,7 +88,7 @@ Run the scripts from the project directory. Resolve each path against the instal
 
 The caller's reasons for its rejections go in one file: it writes `{"<n>": "<reason>"}` (one key per rejected cut) to `<work>/reasons.json`, a file directly in `<work>`, and passes `--reasons-file '<work>/reasons.json'`. A reasons file anywhere else is refused.
 
-A cut named in no set is held: the text stays and nothing is stored. A rejection stays until the author removes it with `/conexus-prose-edit:prose-edit rejections '<page>' --remove N`: the cut is stored for the page and the editor does not propose it again, so `--reject` is for a cut declined on its merits and for nothing else. An accepted cut whose old text no longer matches the page (the caller's own fix changed it) is skipped with the cause `not-found`, and a skipped cut is not stored. A paragraph cut takes no decide number and nothing is stored for it.
+A cut named in no set is held: the text stays and nothing is stored. A rejection stays until the author removes it with `$conexus-prose-edit:prose-edit rejections '<page>' --remove N`: the cut is stored for the page and the editor does not propose it again, so `--reject` is for a cut declined on its merits and for nothing else. An accepted cut whose old text no longer matches the page (the caller's own fix changed it) is skipped with the cause `not-found`, and a skipped cut is not stored. A paragraph cut takes no decide number and nothing is stored for it.
 
 1. Run `BRIEF parse decide <work> --accept <spec> [--reject <spec>] [--hold <spec>] [--reasons-file <file>]`, with the caller's arguments as tokens. On exit 1 show stderr and stop. The JSON holds `apply_argv`, the arguments for `REVIEW apply`.
 2. Run `REVIEW apply <apply_argv...> --dry-run`, each element of `apply_argv` as its own argument. It prints the sets it understood and changes nothing. Show `accept` (the new text goes in), `hold` (the text stays, nothing stored), `reject` (the text stays and the cut is stored as a rejection for the document), `unplaced` and `would_skip` with its causes.

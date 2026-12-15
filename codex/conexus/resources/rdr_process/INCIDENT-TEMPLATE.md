@@ -3,7 +3,7 @@ rdr_process incident filing template
 
 Use this template to file a cross-project silent-scope-reduction incident into
 the `rdr_process` T2 collection. Filings from different projects aggregate into
-the `/conexus:rdr-audit` subagent's evidence base and let future audits see
+the `$conexus:rdr-audit` subagent's evidence base and let future audits see
 historical patterns beyond any single project's post-mortem corpus.
 
 ## How to file

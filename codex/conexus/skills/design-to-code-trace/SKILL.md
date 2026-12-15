@@ -1,6 +1,6 @@
 ---
 name: design-to-code-trace
-description: "Use when doing design / architecture / planning work that walks from prose (RDRs, docs, knowledge) into the modules implementing a concept — not for open-ended topic research, that's /conexus:research-synthesis"
+description: "Use when doing design / architecture / planning work that walks from prose (RDRs, docs, knowledge) into the modules implementing a concept — not for open-ended topic research, that's $conexus:research-synthesis"
 ---
 
 ## Running this workflow in Codex
@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -56,9 +57,9 @@ That's it. One tool call. `nx_answer` internally:
    research-verb templates via the dimensional filter.
 2. On hit: executes the matched template. Contiguous operator chains
    (extract → summarize, extract → rank → summarize) collapse into a
-   single `claude -p` subprocess — 55-72% faster than the old per-step
+   single headless LLM subprocess — 55-72% faster than the old per-step
    isolation while preserving or improving output quality.
-3. On miss: inline `claude -p` planner decomposes the question into a DAG,
+3. On miss: inline headless LLM planner decomposes the question into a DAG,
    then `plan_run` executes it.
 4. Records the run to `nx_answer_runs` for observability and bumps
    `plans.use_count`/`success_count`/`failure_count` on matched plans.
@@ -95,6 +96,6 @@ history walking through typed catalog links.
   Research plans are `scope:global` and don't pin a domain; narrowing
   further will miss.
 
-See [`/conexus:plan-first`](../plan-first/SKILL.md) for the gate discipline
+See [`$conexus:plan-first`](../plan-first/SKILL.md) for the gate discipline
 across all retrieval, and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md) for how the
 research plan template is authored.

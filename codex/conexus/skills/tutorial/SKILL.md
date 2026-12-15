@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -35,7 +36,7 @@ Teaches nexus by doing, one lesson at a time, in a sandbox the learner can remov
 
 ## When This Skill Activates
 
-- The user runs `/conexus:tutorial`, with `rdr`, `reset` or `cleanup`, or with none of them.
+- The user runs `$conexus:tutorial`, with `rdr`, `reset` or `cleanup`, or with none of them.
 - The user asks to learn nexus, to be taught it or walked through it, or to resume, reset or clean up the tutorial.
 - The user asks to learn the RDR loop (research, gate, fix, accept, close), which is the `rdr` track.
 
@@ -52,8 +53,8 @@ Teaches nexus by doing, one lesson at a time, in a sandbox the learner can remov
 
 On every start and every resume, in this order:
 
-(a) On a host without the Bash tool, stop: the tutorial needs Claude Code.
-(b) Run `nx doctor`. On exit 1 or 2, start the service only when doctor prints `T3 mode: local` (a mode that cannot be read counts as managed cloud, as in (c), so no start), there is at least one ✗ row, and every ✗ row is a service-down row: Vector service not reachable, Storage service health unreachable, or Schema migrations or RLS failing only because of that (⚠ rows do not count). Then say in one clause that the tutorial is starting the learner's local service and that it keeps running, run `nx daemon service start` once (`cleanup` and `reset` start it too, since cleanup needs the service), and run `nx doctor` again; the second result is final. If the start fails, show its error output, offer `/conexus:setup` when the box was never set up, and stop. On exit 1 or 2 in any other case, or if ✗ rows remain after the second run, show those rows and stop. For `cleanup` and `reset`, warn and go on instead of stopping. If `nx` is missing, offer `/conexus:setup` and stop. If tool calls fail, name `/mcp`, nexus, Reconnect.
+(a) On a host without the Bash tool, stop: the tutorial needs Codex.
+(b) Run `nx doctor`. On exit 1 or 2, start the service only when doctor prints `T3 mode: local` (a mode that cannot be read counts as managed cloud, as in (c), so no start), there is at least one ✗ row, and every ✗ row is a service-down row: Vector service not reachable, Storage service health unreachable, or Schema migrations or RLS failing only because of that (⚠ rows do not count). Then say in one clause that the tutorial is starting the learner's local service and that it keeps running, run `nx daemon service start` once (`cleanup` and `reset` start it too, since cleanup needs the service), and run `nx doctor` again; the second result is final. If the start fails, show its error output, offer `$conexus:setup` when the box was never set up, and stop. On exit 1 or 2 in any other case, or if ✗ rows remain after the second run, show those rows and stop. For `cleanup` and `reset`, warn and go on instead of stopping. If `nx` is missing, offer `$conexus:setup` and stop. If tool calls fail, name `/mcp`, nexus, Reconnect.
 (c) Read the storage mode (local default, local keyed, managed cloud) from doctor's output, or ask. Print no key. This is the current mode, and every later step uses it. A mode that cannot be read counts as managed cloud. The note's `mode:` line is only a record of the last mode.
 (d) Run `nx identity show`, then look the progress note up by its exact title. These are the only reads before the yes. The title is `progress-<identity id>` when `nx identity show` reports kind `seat`, else `progress` (kind ephemeral or delegated, an error such as "this process holds no identity", or no output), in T2 project `tutorial` (project `rdr-tutorial` under `rdr`). On a first start the lookup finds nothing. In managed cloud with no seat, tell the learner the note may be shared across the tenant: another learner's `yes:` satisfies step (e), and the shared `session:` lines let one learner's `cleanup` delete titles the other wrote.
 (e) Ask the off-machine yes (rules below) when the mode is not local default and the note has no `yes:` line for a mode at least as wide as the current one. Width: local default sends nothing, local keyed sends only Voyage-family T3 work, managed cloud sends everything. An unknown `yes:` value counts as no yes. In managed cloud a decline writes nothing and stops. In local keyed a decline records no `yes:` line, skips the Voyage-family T3 steps this run, and the yes is asked again at the next start; `mode:` and `session:` are still written at step (f).
@@ -119,12 +120,12 @@ Applied by `cleanup`, `reset` and every Undo before a delete. A line outside its
 
 - Stay inside the sandbox (team lessons are the one exception, see Team Lessons): T1 entries tagged `tutorial`; T2 projects `tutorial-scratch` and `tutorial`; the T3 subject the learner names (default `tutorial-scratch`); the temporary directory. Beyond them a lesson writes only the two records of lesson 5 and the mail rows of lessons 4 and 5, to the learner's own mailbox, claimed and acknowledged in the lesson's Do (or by the drain hook first, which the lesson reports). Under `rdr` the bounds in `rdr/TRACK.md` join this list of places a lesson may write.
 - Mail goes to `mailbox/<identity id>`, the id `nx identity show` prints, never to a session id. A session bound to no identity (`nx identity show` prints an error such as "this process holds no identity") skips lessons 4 and 5: an expected skip, named in the Check, and it passes. The lesson writes nothing, and the loop writes `lesson_done:` as for any pass.
-- Never ask for, show or pass a token, key or password. Setup goes through `/conexus:setup`.
+- Never ask for, show or pass a token, key or password. Setup goes through `$conexus:setup`.
 - Never change telemetry, the user's settings file, or another project's files.
 - Show every command before it runs.
 - The off-machine rule: in any mode other than local default, step (e) asks one yes covering every write and read that leaves the machine. In managed cloud that is everything the service stores or searches: T1 puts, T2 writes, catalog writes, mail rows, T2 and T3 searches. In local keyed it is T3 writes and searches on Voyage-family collections only. Each paid step also gets its own yes when it comes: every subagent run, and every T3 write or search that reaches Voyage. In local keyed, read the sandbox collection's model from its `nx collection list` row (see Collection label) first and ask unless the model was read and is not Voyage-family. Before the collection exists, the first write asks the paid yes unless the learner's configured model is known to be local. Lesson 2's search gets the same paid yes as its write whenever that applies. In managed cloud, T3 is covered by the up-front yes, so the per-step Voyage yes is for local keyed only; every subagent run still gets its own yes in every mode.
 - Re-read the mode from doctor at every start (step (c)). Update the note's `mode:` line only at step (f), after the yes.
-- Claude Code may ask permission for commands on the temporary directory, which lies outside the working directory; say so before the first such command.
+- Codex may ask permission for commands on the temporary directory, which lies outside the working directory; say so before the first such command.
 - Load one lesson file at a time.
 - Never stage or fake a failure. An incident is a dated past event with its source, or labelled an example of a rule.
 - Show no lesson duration until it has been timed on a fresh install.

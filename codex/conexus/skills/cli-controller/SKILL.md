@@ -1,6 +1,6 @@
 ---
 name: cli-controller
-description: "Use when controlling interactive CLI applications, debugging with pdb/gdb/jshell, spawning Claude Code instances, or working with REPLs and long-running processes"
+description: "Use when controlling interactive CLI applications, debugging with pdb/gdb/jshell, spawning Codex instances, or working with REPLs and long-running processes"
 ---
 
 ## Running this workflow in Codex
@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -36,7 +37,7 @@ This is a **standalone skill** that provides workflows and best practices for in
 ## When This Skill Activates
 
 - Debug Python, Java, or other code interactively
-- Spawn Claude Code instances for parallel work
+- Spawn Codex instances for parallel work
 - Control long-running interactive processes
 - Test web applications with coordinated automation
 - Work with REPLs or interactive CLIs
@@ -163,9 +164,9 @@ sleep 0.3
 tmux kill-pane -t "$PANE"
 ```
 
-### Spawning Claude Code
+### Spawning Codex
 
-**Two gotchas specific to Claude Code:**
+**Two gotchas specific to Codex:**
 
 1. **Splash screen swallows the first Enter.** Claude shows a welcome splash on first launch that absorbs the keystroke. Always type the prompt first, wait for idle (splash gone), then send a bare `Enter`.
 2. **Persistent footer lines confuse idle detection.** Claude's UI always renders a status footer (`⎇ main`, context %, `bypass permissions on`). The standard hash-based `wait_idle` will never settle on "no changes" while Claude is actively generating. Instead, **poll for content markers** (specific strings you expect in the response) rather than waiting for the output to stop changing.

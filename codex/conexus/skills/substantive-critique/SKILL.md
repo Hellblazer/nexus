@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -45,18 +46,18 @@ Delegates to the **substantive-critic** agent. See [${PLUGIN_ROOT}/registry.yaml
 
 ## Pre-Dispatch: Seed Link Context (optional)
 
-If the critique targets an RDR or architectural artifact, seed link-context so critique findings stored to T3 auto-link. See `/conexus:catalog` for details.
+If the critique targets an RDR or architectural artifact, seed link-context so critique findings stored to T3 auto-link. See `$conexus:catalog` for details.
 
-## Model Selection
+## Effort Selection
 
-The substantive-critic agent defaults to **sonnet** (its frontmatter pins it; omitting `model` gets sonnet). Escalate at dispatch time via `spawn_agent`'s `model` parameter:
+The substantive-critic agent defaults to **medium** reasoning effort (pass `reasoning_effort: "medium"`). Escalate at dispatch time with `spawn_agent`'s `reasoning_effort` parameter:
 
-| Task Shape | Model | When |
+| Task Shape | Effort | When |
 |-----------|-------|------|
-| Focused or multi-file critique | sonnet (default) | Docs, plans, implementation vs spec |
-| Cycle-level or architectural | opus | Multi-RDR assessment, system-wide design review |
+| Focused or multi-file critique | medium (default) | Docs, plans, implementation vs spec |
+| Cycle-level or architectural | high | Multi-RDR assessment, system-wide design review |
 
-Pass `model: "opus"` on the `spawn_agent` call to escalate. Briefing rigour beats model choice — see the `orchestration` skill's Review Gate (first-pass reviewer brief).
+Pass `reasoning_effort: "high"` on the `spawn_agent` call to escalate. Briefing rigour beats model choice — see the `orchestration` skill's Review Gate (first-pass reviewer brief).
 
 ## Rounds (bounded — same gate as code-review-expert)
 

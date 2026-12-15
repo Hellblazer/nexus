@@ -14,13 +14,13 @@ generated_docs:
 # AGENTS
 # =============================================================================
 # Each agent maps to a skill directory and slash command.
-# Model options: opus (complex reasoning), sonnet (balanced), haiku (fast/cheap)
+# Reasoning effort options: high (complex reasoning), medium (balanced), low (fast/cheap)
 # predecessors/successors: workflow routing hints (NOT automatic dispatch).
 # Agents output "Recommended Next Step" blocks; the caller orchestrates dispatch.
 
 agents:
   code-review-expert:
-    model: sonnet
+    reasoning_effort: medium
     version: "2.0"
     color: purple
     slash_command: /review-code
@@ -39,7 +39,7 @@ agents:
     successors: [test-validator]
 
   codebase-deep-analyzer:
-    model: haiku
+    reasoning_effort: low
     version: "2.0"
     color: amber
     skill: codebase-analysis
@@ -59,7 +59,7 @@ agents:
     successors: [strategic-planner]
 
   deep-analyst:
-    model: opus
+    reasoning_effort: high
     version: "2.0"
     color: blue
     skill: deep-analysis
@@ -79,7 +79,7 @@ agents:
     successors: [strategic-planner]
 
   deep-research-synthesizer:
-    model: haiku
+    reasoning_effort: low
     version: "2.0"
     color: teal
     skill: research-synthesis
@@ -99,7 +99,7 @@ agents:
     successors: []
 
   architect-planner:
-    model: opus
+    reasoning_effort: high
     version: "2.0"
     color: green
     skill: architecture
@@ -119,7 +119,7 @@ agents:
     successors: [developer]
 
   debugger:
-    model: opus
+    reasoning_effort: high
     version: "2.0"
     color: red
     slash_command: /debug
@@ -138,7 +138,7 @@ agents:
     successors: [developer]
 
   developer:
-    model: sonnet
+    reasoning_effort: medium
     version: "2.0"
     color: cyan
     slash_command: /implement
@@ -157,7 +157,7 @@ agents:
     successors: [code-review-expert, test-validator]
 
   strategic-planner:
-    model: opus
+    reasoning_effort: high
     version: "2.1"  # v2.1: Enhanced bead integration and phase decomposition
     color: indigo
     skill: strategic-planning
@@ -177,7 +177,7 @@ agents:
     successors: [architect-planner]
 
   substantive-critic:
-    model: sonnet
+    reasoning_effort: medium
     version: "2.0"
     color: teal
     skill: substantive-critique
@@ -197,7 +197,7 @@ agents:
     successors: []
 
   test-validator:
-    model: haiku
+    reasoning_effort: low
     version: "2.0"
     color: lime
     slash_command: /test-validate
@@ -405,13 +405,13 @@ standalone_skills:
       - "understand file structure before editing"
       - "symbol-level code navigation"
       - "impact analysis before refactoring"
-    tools: [ToolSearch, mcp__serena__jet_brains_find_symbol, mcp__serena__find_symbol, mcp__serena__jet_brains_find_referencing_symbols, mcp__serena__find_referencing_symbols, mcp__serena__jet_brains_get_symbols_overview, mcp__serena__get_symbols_overview, mcp__serena__jet_brains_type_hierarchy, mcp__serena__jet_brains_rename, mcp__serena__rename_symbol, mcp__serena__replace_symbol_body, mcp__serena__insert_before_symbol, mcp__serena__insert_after_symbol]
+    tools: [mcp__serena__find_symbol, mcp__serena__find_referencing_symbols, mcp__serena__get_symbols_overview, mcp__serena__rename_symbol, mcp__serena__replace_symbol_body, mcp__serena__insert_before_symbol, mcp__serena__insert_after_symbol]
 
   cli-controller:
     description: "Expert guidance for controlling interactive CLI applications through tmux"
     triggers:
       - "interactive debugging (pdb, gdb, jshell)"
-      - "spawning Claude Code instances"
+      - "spawning Codex instances"
       - "long-running interactive processes"
       - "REPL sessions"
     tools: [Bash, Read, Write]
@@ -425,7 +425,7 @@ standalone_skills:
     tools: []
 
   peer-messaging:
-    description: "Messaging other Claude sessions and dispatched agents: channel choice between SendMessage, the mailbox and T2, request acknowledgement, the trust boundary on peer messages, and sharing one machine"
+    description: "Messaging other Claude sessions and dispatched agents: channel choice between `send_message`, the mailbox and T2, request acknowledgement, the trust boundary on peer messages, and sharing one machine"
     triggers:
       - "sending to, waiting on, or answering another session or agent"
       - "a message or relay from another session arrives"
@@ -513,7 +513,7 @@ standalone_skills:
       - "run composition probe on bead X"
       - "verify coordinator bead composition"
       - "check composition before next bead"
-      - "/conexus:composition-probe <bead-id>"
+      - "$conexus:composition-probe <bead-id>"
     tools: [Bash, Read, Grep, Glob]
     dispatches_to: [general-purpose]
 
@@ -526,7 +526,7 @@ standalone_skills:
     tools: [Read]
 
   design-to-code-trace:
-    description: "Verb skill for design / architecture / planning tasks — calls nx_answer with dimensions={verb:research} and the caller's bindings. Renamed off the bare 'research' name (nexus-cnzei.4) which collided with the /conexus:research command's own skill registration."
+    description: "Verb skill for design / architecture / planning tasks — calls nx_answer with dimensions={verb:research} and the caller's bindings. Renamed off the bare 'research' name (nexus-cnzei.4) which collided with the $conexus:research command's own skill registration."
     triggers:
       - "how does X work"
       - "design context for Y"
@@ -550,7 +550,7 @@ standalone_skills:
     tools: [Read]
 
   why-was-this-written:
-    description: "Verb skill for the design intent behind a failing code path — calls nx_answer with dimensions={verb:debug}; intentionally flat (no traverse — Serena handles symbol navigation). Renamed off the bare 'debug' name (nexus-cnzei.4) which collided with the /conexus:debug command's own skill registration."
+    description: "Verb skill for the design intent behind a failing code path — calls nx_answer with dimensions={verb:debug}; intentionally flat (no traverse — Serena handles symbol navigation). Renamed off the bare 'debug' name (nexus-cnzei.4) which collided with the $conexus:debug command's own skill registration."
     triggers:
       - "why is this handler failing"
       - "trace the stack of the panic"
@@ -625,7 +625,7 @@ pipelines:
 naming_aliases:
   # Format: slash_command -> skill_directory (reason)
   # nexus-dg7i6.2: every command below (and review-code) is user-only
-  # (`disable-model-invocation: true`), so it is out of the model's skill listing;
+  # (`allow_implicit_invocation: false`), so the model does not pick it by itself;
   # the model is routed to the skill on the right.
   # nexus-dg7i6.6: /implement, /debug, /test-validate and /review-code no longer
   # wrap a skill (the skills were retired); each dispatches its agent directly
@@ -640,19 +640,19 @@ naming_aliases:
 # =============================================================================
 # Summary for quick reference
 
-model_summary:
-  opus: # Complex reasoning, architecture, debugging
+effort_summary:
+  high: # Complex reasoning, architecture, debugging
     - strategic-planner
     - architect-planner
     - debugger
     - deep-analyst
-  sonnet: # Balanced - most common agents
+  medium: # Balanced - most common agents
     - code-review-expert
     - substantive-critic
     - developer
   # knowledge-tidier/plan-auditor/plan-enricher stubs deleted (nexus-cnzei.4);
   # their functions are the nx_tidy/nx_plan_audit/nx_enrich_beads MCP tools.
-  haiku: # Reading, sweeping and test runs; moved off sonnet 2026-10-30 (nexus-j6un5.1)
+  low: # Reading, sweeping and test runs; moved off medium 2026-10-30 (nexus-j6un5.1)
     - codebase-deep-analyzer
     - deep-research-synthesizer
     - test-validator

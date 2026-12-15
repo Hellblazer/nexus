@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -36,7 +37,7 @@ Git worktrees create isolated workspaces sharing the same repository.
 ## Directory Selection (priority order)
 
 1. Check existing: `.worktrees/` (preferred) or `worktrees/`
-2. Check CLAUDE.md for worktree directory preference
+2. Check AGENTS.md for worktree directory preference
 3. Ask user: `.worktrees/` (project-local, hidden) or `~/.config/nexus/worktrees/<project>/` (global)
 
 ## Safety: Verify Ignored
@@ -144,7 +145,7 @@ use ordinary file edits with absolute worktree paths instead.
 A worktree may need setup the shared checkout already has — a virtualenv,
 a built artifact, a cached toolchain — and which suites or gates must run
 in the original checkout is a property of that project's build, not of
-worktrees. Those rules belong in the project's own AGENTS.md or CLAUDE.md
+worktrees. Those rules belong in the project's own AGENTS.md
 next to the commands they concern, NOT here: a second copy of a
 project-specific rule drifts from the first until the stale one wins.
 
@@ -159,7 +160,7 @@ project-specific rule drifts from the first until the stale one wins.
 | `.worktrees/` exists | Use it (verify ignored) |
 | `worktrees/` exists | Use it (verify ignored) |
 | Both exist | Use `.worktrees/` |
-| Neither exists | Check CLAUDE.md → ask user |
+| Neither exists | Check AGENTS.md → ask user |
 | Not ignored | Add to .gitignore + commit |
 | Tests fail baseline | Report + ask |
 | Parallel agents | Create the worktree before dispatch and name it in the brief |
@@ -167,4 +168,4 @@ project-specific rule drifts from the first until the stale one wins.
 | Relocating a session mid-flight | Verify in the new worktree BEFORE reverting the source |
 | Verifying a change | Run it from the worktree holding the edits, not from the reference checkout |
 
-**Pairs with:** `/conexus:finishing-branch` for merge/PR/cleanup after work is done.
+**Pairs with:** `$conexus:finishing-branch` for merge/PR/cleanup after work is done.

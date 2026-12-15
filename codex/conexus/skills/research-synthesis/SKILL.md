@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -35,18 +36,18 @@ persistent notes and model calls.
 
 Delegates to the **deep-research-synthesizer** agent.
 
-## Model Selection
+## Effort Selection
 
-Default: **haiku** (`${PLUGIN_ROOT}/skills/deep-research-synthesizer/SKILL.md` pins
-`model: haiku` in its frontmatter, and an agent's own
+Default: **low** (`${PLUGIN_ROOT}/skills/deep-research-synthesizer/SKILL.md` pins
+`reasoning_effort: low` in its frontmatter, and an agent's own
 declaration beats the session default, so omitting `model` on `spawn_agent`
-gets haiku). Pass `model: sonnet` explicitly for the heavy end of the table
+gets low). Pass `reasoning_effort: medium` explicitly for the heavy end of the table
 below:
 
-| Task Shape | Model | When |
+| Task Shape | Effort | When |
 |-----------|-------|------|
-| Single-topic lookup, ≤3 sources | haiku (default) | Quick research |
-| Multi-source synthesis, >5 sources, or cross-project | sonnet (pass it) | Comprehensive research |
+| Single-topic lookup, ≤3 sources | low (default) | Quick research |
+| Multi-source synthesis, >5 sources, or cross-project | medium (pass it) | Comprehensive research |
 
 ## When This Skill Activates
 

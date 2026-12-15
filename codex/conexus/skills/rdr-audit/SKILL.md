@@ -11,8 +11,9 @@ treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from t
 location of this SKILL.md, two directories up. Substitute the absolute path
 before running commands. The shell may have no such environment variable.
 
-Use the available Codex tools for files, shell commands and questions. Resolve
-MCP names against the connected servers. Treat slash commands and agent roles as sibling skills, and
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. Resolve MCP names against the
+connected servers. Treat slash commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -20,7 +21,7 @@ not be independent), a `task_name`, and a `message` that begins with the role
 skill (`$conexus:<role>`), carries the full brief and states the role's tool
 restrictions as text (the child has all your tools), then call `wait_agent`.
 At most four children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, model choices,
+and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -46,7 +47,7 @@ line — free text with apostrophes/quotes breaks the quoting.
 
 Follow the `rdr-audit-checklist` skill body.
 
-The preamble above has already derived the target project and pre-scoped the evidence layer, AND run a closed-vocabulary scan of the target's `docs/rdr/*.md` frontmatter against the packaged `rdr-lifecycle` table: any on-disk `status:` value outside the table's domain is printed as a `FINDING:` line naming the file and the value; a file carrying `kind: companion` is skipped and counted separately (companions carry no lifecycle status at all). A separate `T2 <repo>_rdr status census:` line reports the same repo's T2-side status counts — this is informational only, never merged into the file findings. Directly under it, one `DRIFT:` line per RDR whose file frontmatter status and T2 status disagree, plus a count: nothing reconciles the two surfaces automatically (the SessionStart reconcile that claimed to had never run and was deleted; `set-status` writes the file, the lifecycle skills write T2), so a disagreement is a finding for a human to settle by hand. If those `FINDING:` lines are non-empty, surface them to the user alongside the skill body's own drift-audit summary below; they are a distinct, mechanically-checked signal from the LLM-judged silent-scope-reduction audit the rest of this command runs.
+The preamble above has already derived the target project and pre-scoped the evidence layer, AND run a closed-vocabulary scan of the target's `docs/rdr/*.md` frontmatter against the packaged `rdr-lifecycle` table: any on-disk `status:` value outside the table's domain is printed as a `FINDING:` line naming the file and the value; a file carrying `kind: companion` is skipped and counted separately (companions carry no lifecycle status at all). A separate `T2 <repo>_rdr status census:` line reports the same repo's T2-side status counts — this is informational only, never merged into the file findings. Directly under it, one `DRIFT:` line per RDR whose file frontmatter status and T2 status disagree, plus a count: nothing reconciles the two surfaces automatically (the session start reconcile that claimed to had never run and was deleted; `set-status` writes the file, the lifecycle skills write T2), so a disagreement is a finding for a human to settle by hand. If those `FINDING:` lines are non-empty, surface them to the user alongside the skill body's own drift-audit summary below; they are a distinct, mechanically-checked signal from the LLM-judged silent-scope-reduction audit the rest of this command runs.
 
 A `Needs re-examination (T2 <repo>_rdr markers):` section follows the census: every `needs-reexamination: RDR-<from> <old>-><new>` line that `nx rdr set-status` appended to a dependent's T2 entry when a record joined to it by a `supersedes` edge changed status. Each marker names the flipped record, its transition, and the edge (`RDR-a supersedes RDR-b`) so the direction is on the line; a repeated flip does not stack a duplicate. Report-only: surface the list verbatim, never treat a marker as blocking. A marker is CLEARED by hand, by deleting its line from the dependent's T2 entry once that record has actually been re-examined (and its own status flipped if the re-examination changes it) -- the audit listing is what is left to do, and an entry that keeps accumulating lines is one nobody re-examined.
 
@@ -55,7 +56,7 @@ The skill body should:
 1. **Seed T1 link context** to the audit prompt record's tumbler so audit findings auto-link (look it up with a catalog search: tumblers are per install; skip the seed when the catalog has none)
 2. **Run the main-session transcript pre-step** — NOT delegatable (see skill body §Main-Session PRE-STEP). Honor the `--no-transcripts` flag if passed.
 3. **Load the canonical prompt** from the shipped `${PLUGIN_ROOT}/resources/rdr_process/AUDIT-PROMPT.md` (T2 `nexus_rdr/067-canonical-prompt-v1` overrides it when present) and substitute `{project}` + `{transcript_excerpts}`
-4. **Dispatch `deep-research-synthesizer`** via `spawn_agent` with `model: "sonnet"` and the substituted prompt as the task body
+4. **Dispatch `deep-research-synthesizer`** via `spawn_agent` with `reasoning_effort: "medium"` and the substituted prompt as the task body
 5. **Parse the subagent output** for verdict, incident count, confidence, drift distribution
 6. **The skill body owns `memory_put`** — persist the full output to T2 `rdr_process/audit-<project>-<YYYY-MM-DD>` permanently (omit `ttl`). Do NOT rely on the subagent to self-persist (Phase 1b finding: 0/3 runs self-persisted).
 7. **Surface a compact summary** to the user: verdict, rate, confidence, drift distribution, T2 record id for the full record
