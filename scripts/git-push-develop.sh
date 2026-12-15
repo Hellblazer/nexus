@@ -77,6 +77,9 @@
 #                                 changelog-coverage, context-budget, ruff, wire-ledger, cloud-leg, plugin-ledger, pg-cluster, docs-readers, write-seam, or
 #                                 check-gate (the whole gate, for a gate that cannot start). Flags only, with no
 #                                 environment twin: an exported variable from an earlier session overrides nothing.
+#     --stage0 <report|enforce>   Stage 0 (see "Stage 0" below): report (the default) lists its reds and the push goes on, enforce refuses
+#                                 a red with exit 16. Flag only.
+#     --skip-stage0 <reason>      Skip stage 0, on the record (PUSH_STAGE0_SKIPPED; the push record's skips carry "stage0").
 #     --ledger-report <reason>    Run the changelog, changelog-coverage, cloud-leg and plugin-ledger checks in report mode (RDR-258 Phase 4): a
 #                                 finding is listed (PUSH_CHECK_REPORT) and not refused, a run that examined nothing still is.
 #                                 On the record like a skip (the push record's skips carry "<check>-report"). A flag only:
@@ -149,6 +152,14 @@
 # A push that overrode the develop-red hold with --red-fix has its reason in the record
 # body as "red_fix", so the board shows every escape. A push to any other branch writes
 # no record.
+#
+# Stage 0 (nexus-zzbtl.1). The first step after the vouch checks, before the scope audit, the scrub gate, the develop-red hold, the
+# check gate and the lock: scripts/stage0_checks.py runs the seconds-scale checks together (the five RDR-229 census --check scripts, the
+# check gate's light legs, scripts/meta_tests.py, and the Java source walkers when service/ is in the range) and prints every red in one
+# PUSH_STAGE0_REPORT block on stderr. REPORT MODE: the push goes on after the report (--stage0 enforce refuses a red with exit 16).
+# Armed by the remote branch (it carries scripts/stage0_checks.py), as the check gate is. The runner writes a hand-over file for the tip's
+# tree (<TMPDIR>/nx-stage0-<uid>/<tree>.json); the check gate skips a light leg green in it, and a second run on the same tree (the second
+# step of --allowed-paths-from-range) reuses a green leg. Develop only.
 #
 # Hold your pushes (RDR-252, nexus-igea9). A push to develop while a red is open on
 # board/ci/nexus-develop--owner is refused (PUSH_REFUSED_DEVELOP_RED, exit 13) unless
@@ -308,6 +319,7 @@
 #  15  PUSH_REFUSED_CHECK_GATE_ERROR
 #                               the check gate could not run (no usable Python, a temp directory it could not make, a
 #                               worktree it could not add); --skip-check-gate '<reason>' pushes past it, on the record
+#  16  PUSH_REFUSED_STAGE0     --stage0 enforce, and stage 0 found a red or could not run (--skip-stage0 '<reason>' skips it, on the record)
 #  64  PUSH_REFUSED_USAGE      a flag is unknown, lacks its value, or flags that
 #                               cannot combine were combined; nothing was fetched
 #  11  PUSH_LOCK_RELEASE_FAILED a claim was taken (nx tuple in succeeded)
@@ -419,7 +431,7 @@ trap _release_push_lock EXIT
 # assignment. Parsed before the first remote call: a typo costs nothing.
 _usage_refuse() {
   echo "PUSH_REFUSED_USAGE $*"
-  echo "Flags: --source --remote --branch --allowed-paths --allowed-paths-from --allowed-paths-from-range[=<digest>] --skip-scope-audit --skip-lock --batch-minutes --tenant-check --skip-scrub --red-fix --proof --skip-<check> --ledger-report (see the header of $0)."
+  echo "Flags: --source --remote --branch --allowed-paths --allowed-paths-from --allowed-paths-from-range[=<digest>] --skip-scope-audit --skip-lock --batch-minutes --tenant-check --skip-scrub --red-fix --proof --skip-<check> --ledger-report --stage0 --skip-stage0 (see the header of $0)."
   exit 64
 }
 _vouch_args=()
@@ -437,6 +449,8 @@ done
 # --ledger-report (RDR-258 Phase 4) is a flag and nothing else, for the same reason: a variable inherited from an earlier session
 # must not put the changelog, changelog-coverage, cloud-leg and plugin-ledger checks in report mode.
 unset _CHECK_LEDGER_REPORT
+# --stage0 and --skip-stage0 are flags and nothing else, for the same reason.
+unset _STAGE0_MODE _STAGE0_SKIP
 while [[ $# -gt 0 ]]; do
   _arg="$1"
   case "$_arg" in
@@ -468,7 +482,7 @@ while [[ $# -gt 0 ]]; do
       | --skip-scope-audit | --skip-lock | --batch-minutes | --tenant-check | --skip-scrub | --red-fix \
       | --proof | --skip-file-size | --skip-changelog | --skip-changelog-coverage | --skip-context-budget | --skip-ruff | --skip-wire-ledger | --skip-cloud-leg \
       | --skip-plugin-ledger | --skip-pg-cluster | --skip-docs-readers | --skip-write-seam | --skip-check-gate \
-      | --ledger-report) ;;
+      | --ledger-report | --stage0 | --skip-stage0) ;;
     *) _usage_refuse "unknown flag $_name" ;;
     esac
     if (( _has_val )); then
@@ -502,6 +516,10 @@ while [[ $# -gt 0 ]]; do
     --ledger-report)
       [[ -n "${_val//[[:space:]]/}" ]] || _usage_refuse "--ledger-report needs a reason, not blank space: it goes on the push record"
       _CHECK_LEDGER_REPORT="$_val"; _echo_flags+=("$_name" "$_val") ;;
+    --stage0)
+      [[ "$_val" == "report" || "$_val" == "enforce" ]] || _usage_refuse "--stage0 takes report or enforce, got '$_val'"
+      _STAGE0_MODE="$_val"; _echo_flags+=("$_name" "$_val") ;;
+    --skip-stage0) _STAGE0_SKIP="$_val" ;;
     --batch-minutes) NX_PUSH_BATCH_MINUTES="$_val" ;;
     --tenant-check)
       [[ "$_val" == "0" || "$_val" == "1" ]] || _usage_refuse "--tenant-check takes 0 or 1, got '$_val'"
@@ -624,6 +642,71 @@ if [[ ${#stale[@]} -gt 0 ]]; then
   done
   echo "Re-read the range: the commit was already pushed, rebased away, or is on another branch."
   exit 3
+fi
+
+# ── Stage 0 (nexus-zzbtl.1) ──────────────────────────────────────────────
+# See "Stage 0" in the header. Placed before the scope audit, the scrub gate, the hold and the lock: the cheap checks come first and all of
+# their reds are listed once. Report mode (the default) never stops the push; --stage0 enforce refuses a red (exit 16). The Python helpers
+# and the two record arrays below are shared with the check gate further down.
+_check_skip_records=()   # "check=reason" for each check overridden by name; the push record carries them
+_check_proof_records=()  # "leg=tree12,started,seconds,host" for each proof accepted; the push record carries them
+_check_python_ok() {
+  "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
+}
+_check_python_find() {
+  local cand top
+  if [[ -n "${NX_PUSH_CHECK_PYTHON:-}" ]]; then
+    _check_python_ok "$NX_PUSH_CHECK_PYTHON" && { printf '%s' "$NX_PUSH_CHECK_PYTHON"; return 0; }
+    return 1
+  fi
+  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  for cand in "${top:+$top/.venv/bin/python}" python3.13 python3.12 python3.11 python3; do
+    [[ -n "$cand" ]] || continue
+    if [[ "$cand" == */* ]]; then [[ -x "$cand" ]] || continue; else command -v "$cand" >/dev/null 2>&1 || continue; fi
+    _check_python_ok "$cand" && { printf '%s' "$cand"; return 0; }
+  done
+  return 1
+}
+_stage0_results=""   # the hand-over file stage 0 wrote for this tree; the check gate skips the light legs it holds green
+if [[ "$branch" == "develop" ]]; then
+  _s0_mode="${_STAGE0_MODE:-report}"
+  _s0_code=0
+  _s0_why=""
+  if [[ -n "${_STAGE0_SKIP:-}" ]]; then
+    echo "PUSH_STAGE0_SKIPPED reason=${_STAGE0_SKIP}" >&2
+    _check_skip_records+=("stage0=${_STAGE0_SKIP}")
+  elif ! git cat-file -e "refs/remotes/$remote/$branch:scripts/stage0_checks.py" 2>/dev/null; then
+    echo "PUSH_STAGE0_SKIPPED reason=stage 0 is not armed here: $remote/$branch has no scripts/stage0_checks.py" >&2
+  else
+    _s0_py="$(_check_python_find || true)"
+    _s0_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ ! -f "$_script_dir/stage0_checks.py" ]]; then
+      _s0_code=127; _s0_why="$_script_dir/stage0_checks.py is missing from this checkout"
+    elif [[ -z "$_s0_py" || -z "$_s0_root" ]]; then
+      _s0_code=127; _s0_why="no Python 3.11 or newer, or no checkout to read"
+    elif ! _check_workdir="$(mktemp -d "${TMPDIR:-/tmp}/push-check-gate.XXXXXX" 2>/dev/null)" || [[ ! -d "$_check_workdir" ]]; then
+      _check_workdir=""; _s0_code=127; _s0_why="no temp directory (TMPDIR=${TMPDIR:-/tmp})"
+    else
+      _stage0_results="${TMPDIR:-/tmp}/nx-stage0-$(id -u)/$(git rev-parse "$tip^{tree}").json"
+      _s0_args=(--repo "$_s0_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_s0_py"
+                --handover "$_stage0_results" --reuse-green)
+      [[ "$_s0_mode" != "enforce" ]] || _s0_args+=(--enforce)
+      "$_s0_py" "$_script_dir/stage0_checks.py" "${_s0_args[@]}" >&2 || _s0_code=$?
+      _check_cleanup
+    fi
+    if (( _s0_code != 0 )); then
+      if [[ "$_s0_mode" == "enforce" ]]; then
+        if (( _s0_code == 1 )); then
+          echo "PUSH_REFUSED_STAGE0 stage 0 found a red and --stage0 enforce refuses on one (the report is above)."
+        else
+          echo "PUSH_REFUSED_STAGE0 stage 0 could not run to a verdict (exit $_s0_code${_s0_why:+: $_s0_why})."
+        fi
+        echo "  override, on the record: --skip-stage0 '<reason>' (or drop --stage0 enforce for report mode)"
+        exit 16
+      fi
+      echo "PUSH_STAGE0_UNCHECKED stage 0 did not run to a verdict (exit $_s0_code${_s0_why:+: $_s0_why}); report mode, so the push goes on" >&2
+    fi
+  fi
 fi
 
 # True when the allowlist matches every file, so the audit would prove
@@ -959,25 +1042,6 @@ fi
 # script owns, so the EXIT trap can remove the tree even when the gate is killed. It needs Python 3.11 or newer: NX_PUSH_CHECK_PYTHON
 # when set (and then it must work, no fallback), else this checkout's .venv, else python3.13/3.12/3.11/python3.
 # stdout carries the refusal and the PUSH_CHECK_SKIPPED lines (this script's summary); the rest is on stderr.
-_check_skip_records=()   # "check=reason" for each check overridden by name; the push record carries them
-_check_proof_records=()  # "leg=tree12,started,seconds,host" for each proof accepted; the push record carries them
-_check_python_ok() {
-  "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
-}
-_check_python_find() {
-  local cand top
-  if [[ -n "${NX_PUSH_CHECK_PYTHON:-}" ]]; then
-    _check_python_ok "$NX_PUSH_CHECK_PYTHON" && { printf '%s' "$NX_PUSH_CHECK_PYTHON"; return 0; }
-    return 1
-  fi
-  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  for cand in "${top:+$top/.venv/bin/python}" python3.13 python3.12 python3.11 python3; do
-    [[ -n "$cand" ]] || continue
-    if [[ "$cand" == */* ]]; then [[ -x "$cand" ]] || continue; else command -v "$cand" >/dev/null 2>&1 || continue; fi
-    _check_python_ok "$cand" && { printf '%s' "$cand"; return 0; }
-  done
-  return 1
-}
 _check_gate_error() {
   echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate could not run: $*"
   echo "  override, on the record: --skip-check-gate '<reason>'"
@@ -997,6 +1061,7 @@ if [[ "$branch" == "develop" ]]; then
     _check_args=(--repo "$_scrub_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_check_py")
     for _check_proof in "${_check_proofs[@]+"${_check_proofs[@]}"}"; do _check_args+=(--proof "$_check_proof"); done
     [[ -z "${_CHECK_LEDGER_REPORT:-}" ]] || _check_args+=(--ledger-report "$_CHECK_LEDGER_REPORT")
+    [[ -z "$_stage0_results" ]] || _check_args+=(--stage0-results "$_stage0_results")
     for _check_name in file-size changelog changelog-coverage context-budget ruff wire-ledger cloud-leg plugin-ledger pg-cluster docs-readers write-seam; do
       _check_var="_CHECK_SKIP_$(printf '%s' "${_check_name//-/_}" | tr '[:lower:]' '[:upper:]')"
       [[ -z "${!_check_var:-}" ]] || _check_args+=(--skip "$_check_name=${!_check_var}")

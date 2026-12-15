@@ -229,6 +229,8 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/rdr229_p35c_i8_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
 | `scripts/rdr229_p35c_java_reader_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
 | `scripts/scrub_check.py` | A | release | the premise 'guards nothing published' is false as worded (it scans src/nexus, conexus and web); A on the one class test: a home path or tailnet host is maintainer data, not a failure a user receives; Sam may flip it |
+| `scripts/stage0_checks.py` | A | release | the pre-push runner of the seconds-scale checks (report mode, nexus-zzbtl.1): each leg takes the class of the check it runs, and the runner itself guards no product path |
+| `scripts/stage0_handover.py` | A | release | the hand-over file between stage 0 and the push gate (nexus-zzbtl.1): a rerun-avoidance cache, no verdict of its own |
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
 | `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
