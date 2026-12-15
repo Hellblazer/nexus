@@ -86,7 +86,7 @@ def test_command_hooks_run_the_codex_flavoured_nx_hook_verbs() -> None:
 def test_the_prompt_hook_is_the_argument_free_mailbox_peek_tool_with_a_whole_second_budget() -> None:
     (prompt,) = [h for e, h in _handlers() if e == "UserPromptSubmit"]
     assert (prompt["type"], prompt["server"], prompt["tool"], prompt["input"]) == ("mcp_tool", "nexus", "mailbox_peek", {})
-    # The decision was 2.5 s; Codex counts whole seconds, and the tool keeps its own 2.5 s budget.
+    # The decision was 2.5 s; Codex counts whole seconds, so the hook declares 3 s. The tool bounds its own engine read at 1.5 s.
     assert prompt["timeout"] == 3
 
 
