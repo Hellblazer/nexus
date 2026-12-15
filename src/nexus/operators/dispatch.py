@@ -263,6 +263,9 @@ def _build_dispatch_env(
     # claude child (or the tools it runs) has no use for it. ANTHROPIC_API_KEY
     # stays: ``claude -p`` honours it, as it did before the API backends existed.
     base.pop("NX_LLM_OPENAI_API_KEY", None)
+    # nexus-hxa24: nx-mcp-codex keeps NX_MCP_HOST=codex in its environment for its whole life. The child is Claude, and
+    # a nested nx-mcp it starts would take the Codex tool profile (no hook tools, shortened descriptions) from it.
+    base.pop("NX_MCP_HOST", None)
 
     if share_t1:
         raise RuntimeError(

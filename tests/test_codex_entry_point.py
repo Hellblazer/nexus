@@ -110,3 +110,14 @@ def test_a_non_codex_host_with_a_bad_session_id_still_logs_the_fault(monkeypatch
     with capture_logs() as logs:
         assert identity_lease.start() is None
     assert [entry["event"] for entry in logs if entry["log_level"] == "warning"] == ["identity_invalid_mcp_session"]
+
+
+@pytest.mark.parametrize("ephemeral", [False, True])
+def test_a_dispatched_claude_child_does_not_inherit_the_codex_host(monkeypatch, ephemeral: bool) -> None:
+    """nx_answer's plan steps run ``claude -p``, whose own nx-mcp would otherwise take the Codex tool profile from the
+    parent's environment and lose tools. The server needs ``NX_MCP_HOST`` for its whole life, so the child's env drops it."""
+    from nexus.operators.dispatch import _build_dispatch_env  # noqa: PLC0415 — heavy module, only this test needs it
+
+    monkeypatch.setenv("NX_MCP_HOST", "codex")
+    assert os.environ["NX_MCP_HOST"] == "codex"  # non-vacuity: the variable is in the parent
+    assert "NX_MCP_HOST" not in _build_dispatch_env(ephemeral=ephemeral)
