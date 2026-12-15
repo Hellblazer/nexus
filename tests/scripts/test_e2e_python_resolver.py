@@ -86,7 +86,7 @@ def test_battery_with_a_qualifying_python_gets_past_the_resolver(tmp_path: Path)
     assert "no Python 3.10 or newer found" not in r.stderr, r.stderr
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
     assert "RELEASE BATTERY: work=" in r.stdout, r.stdout
-    assert "PLAN lsg group" in r.stdout, r.stdout
+    assert "PLAN mvv group" in r.stdout, r.stdout
 
 
 # ── no bare python3 on the host side ─────────────────────────────────────────────────────────
