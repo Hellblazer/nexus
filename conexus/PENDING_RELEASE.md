@@ -187,5 +187,17 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/agents/strategic-planner.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
 - `conexus/agents/substantive-critic.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
 - `conexus/agents/test-validator.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `codex/conexus-prose-edit/skills/prose-edit/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/analyze-code/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/create-plan/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/debug/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/implement/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/nx-preflight/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/plan-audit/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/rdr-list/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/research/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/review-code/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `codex/conexus/skills/test-validate/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
+- `conexus/skills/upgrade/SKILL.md`: documents nx upgrade --client-steps (develop cf60b11124; its bead is not named in the commit)
 
 ## Deferred to the next client release
