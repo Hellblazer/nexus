@@ -67,12 +67,18 @@ def test_job_is_not_a_required_check() -> None:
     assert JOB_DOC.get("name", JOB) not in REQUIRED_CHECK_CONTEXTS
 
 
-def test_job_is_report_mode_and_says_so() -> None:
-    """Report mode (AGENTS.md hot rule on new checks): a red never blocks the merge, even if someone later lists the job."""
-    assert JOB_DOC.get("continue-on-error") is True
+def test_job_is_report_mode_by_placement_and_says_so() -> None:
+    """Report mode (AGENTS.md hot rule on a new check), the shape of ``test-class-a-report``: non-blocking because the job
+    is outside pytest-gate's ``needs`` and REQUIRED_CHECK_CONTEXTS, and the step warns on a red and fails only on an empty
+    run. A job-level ``continue-on-error`` would render that empty-run failure green, so it must be absent."""
+    assert "continue-on-error" not in JOB_DOC
+    assert all("continue-on-error" not in s for s in JOB_DOC["steps"])
+    assert JOB not in CI["jobs"]["pytest-gate"]["needs"]
+    assert JOB not in REQUIRED_CHECK_CONTEXTS
     text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     header = text.split(f"\n  {JOB}:\n", 1)[1].split("\n    name:", 1)[0].lower()
-    assert "owner: release" in header and "report" in header
+    assert "owner: release" in header and "report mode" in header
+    assert "2026-12-15" in header, "the comment names the incident it answers"
 
 
 def test_job_follows_ci_cost_discipline() -> None:
