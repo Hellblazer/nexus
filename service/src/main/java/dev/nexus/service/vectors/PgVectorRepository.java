@@ -1639,9 +1639,17 @@ public final class PgVectorRepository {
             ? plainSearchFn(dim, queryVec, sel, wherePlan, nResults, model, tenant)
             : chashAllowedSearchFn(dim, queryVec, chashAllow, sel, wherePlan, nResults, model, tenant);
 
-        Result<? extends Record> result = runPlainSearchStatement(
-            tenant, model, fn, dim, sel, nResults, PgSession::startupSearchStatementTimeoutMs, false, null,
-            chashAllow != null, chashAllow == null && wherePlan.manifest() != null ? wherePlan : null);
+        // search-503: the HNSW walk and the exact re-run of an empty page share ONE bound (the budget hands the re-run
+        // what the walk left), and a statement that hits it is the typed timeout, not a bare failure.
+        final int boundMs = searchBoundMs();
+        final var budget = new SearchStatementBudget(boundMs);
+        final var phases = new ArmPhases();
+        final boolean chashAllowed = chashAllow != null;
+        final WherePlan manifestPlan = chashAllow == null && wherePlan.manifest() != null ? wherePlan : null;
+        Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
+            boundMs, collectionNames, () -> phases.route,
+            () -> runPlainSearchStatement(tenant, model, fn, dim, sel, nResults, budget, true, phases, chashAllowed,
+                                          manifestPlan));
 
         List<Map<String, Object>> rows = plainSearchRows(result);
         // nexus-4lnn1.1.3: the vector for the recall canary's query ring. One collection: admitted to it. Several (one
@@ -1848,6 +1856,7 @@ public final class PgVectorRepository {
                     // the time it ran: the slow arms are the ones the fan-out telemetry exists to find. A probe
                     // that failed has no statement; its time is the probe's.
                     phases.completed = completed;
+                    phases.route = slowRouteLabel(exactMaxRows, exact, probedRows, efSearch);
                     if (statementStarted) {
                         phases.statementNanos = endNanos - statementStartNanos;
                     } else {
@@ -2064,6 +2073,26 @@ public final class PgVectorRepository {
 
     public static void resetSlowStatementMsForTests() {
         slowStatementMs = SLOW_STATEMENT_MS;
+    }
+
+    private static volatile int searchBoundOverrideMs = 0;
+
+    /**
+     * The statement bound of a single-statement search ({@code /search}, {@code /hybrid-search}, the scoped routes):
+     * {@code NX_SEARCH_STATEMENT_TIMEOUT_MS}, or the test pin. It is the figure the typed timeout answer reports.
+     */
+    private static int searchBoundMs() {
+        int o = searchBoundOverrideMs;
+        return o > 0 ? o : PgSession.startupSearchStatementTimeoutMs();
+    }
+
+    /** TEST SEAM (search-503): pin the single-statement search bound. Pair with {@link #resetSearchBoundMsForTests()}. */
+    public static void overrideSearchBoundMsForTests(int ms) {
+        searchBoundOverrideMs = ms;
+    }
+
+    public static void resetSearchBoundMsForTests() {
+        searchBoundOverrideMs = 0;
     }
 
     /**
@@ -2594,6 +2623,8 @@ public final class PgVectorRepository {
         volatile boolean walkedWide;
         /** False when the statement started and did not return (a timeout, an error); its time is still stamped. */
         volatile boolean completed;
+        /** The route label of the statement ({@link #slowRouteLabel}), stamped when it ends, whatever way it ended. */
+        volatile String route = "unrouted";
     }
 
     /** Per-request sums and maxima of {@link ArmPhases}; {@code other} is the arm total minus the four phases. */
@@ -4180,9 +4211,11 @@ public final class PgVectorRepository {
         final CollectionSelector sel = IdOnly.selector(tenantScope, tenant, collectionNames);
         String gateQueryText = queryText;
 
-        Result<? extends Record> result = tenantScope.withTenant(tenant, ctx ->
-            hybridRank(ctx, dim, queryVec, gateQueryText, sel, wherePlan, nResults, selectiveGateMax,
-                       model, tenant, PgSession::startupSearchStatementTimeoutMs, false, chashAllow, null));
+        Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
+            searchBoundMs(), collectionNames, () -> "hybrid",
+            () -> tenantScope.withTenant(tenant, ctx ->
+                hybridRank(ctx, dim, queryVec, gateQueryText, sel, wherePlan, nResults, selectiveGateMax,
+                           model, tenant, PgVectorRepository::searchBoundMs, false, chashAllow, null)));
         if (ringOut != null) {
             // nexus-4lnn1.1.7: the recall canary's query ring, by the rule /search follows. The rows are the text-gated
             // ones, so on a fan-out the nearest gated row names the arm.
@@ -5365,7 +5398,8 @@ public final class PgVectorRepository {
         }
         org.jooq.Table<?> fn = SearchFunctions.topicScopedFn(dim, sel, collection, queryVec, topicLabel, nResults, model, tenant,
             excludeSensitive);
-        return new Tokened<>(runCombinedQuery(tenant, fn, nResults, excludeSensitive), embed.tokens(), List.of(),
+        return new Tokened<>(runCombinedQuery(tenant, fn, nResults, excludeSensitive, List.of(collection)), embed.tokens(),
+                             List.of(),
                              QueryVector.alone(model, embed.embeddings().get(0), collection));
     }
 
@@ -5637,12 +5671,14 @@ public final class PgVectorRepository {
      * allowlist).
      */
     private List<Map<String, Object>> runCombinedQuery(
-            String tenant, org.jooq.Table<?> fn, int nResults, boolean excludeSensitive) {
-        Result<? extends Record> result = tenantScope.withTenant(tenant, ctx -> {
+            String tenant, org.jooq.Table<?> fn, int nResults, boolean excludeSensitive, List<String> collections) {
+        // search-503: a statement that hits the bound is the typed timeout, not a bare failure.
+        Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
+            searchBoundMs(), collections, () -> "scoped", () -> tenantScope.withTenant(tenant, ctx -> {
             // nexus-g17tf: bound the statement so an orphaned or pathological
             // scan cancels (57014) instead of pinning xmin for hours. First, so the
             // GUC round trips below run under its network bound too (nexus-u9zkn).
-            PgSession.setSearchStatementTimeout(ctx);
+            PgSession.setSearchStatementTimeout(ctx, searchBoundMs());
             PgSession.setLocal(ctx, "hnsw.iterative_scan", "relaxed_order");
             // nexus-4ktfm: crowd-out headroom — the combined-query SQL functions run
             // inside this same transaction, so the GUC governs their HNSW scans.
@@ -5654,7 +5690,7 @@ public final class PgVectorRepository {
             // collection ran ~30s and returned EMPTY in production).
             PgSession.setSearchPlanCacheMode(ctx);
             return ctx.selectFrom(fn).fetch();
-        });
+        }));
         List<Map<String, Object>> rows = new ArrayList<>(result.size());
         for (Record rec : result) {
             Map<String, Object> row = new LinkedHashMap<>();
@@ -5707,10 +5743,12 @@ public final class PgVectorRepository {
             String tenant, org.jooq.Table<?> fn, int nResults, RouteBWhere rb, CollectionSelector sel, String model,
             boolean countable, boolean excludeSensitive) {
         boolean manifestPredicate = rb.hasManifest();
-        Result<? extends Record> result = tenantScope.withTenant(tenant, ctx -> {
+        // search-503: a statement that hits the bound is the typed timeout, not a bare failure.
+        Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
+            searchBoundMs(), List.of(sel.nameArray()), () -> "scoped", () -> tenantScope.withTenant(tenant, ctx -> {
             // nexus-g17tf: bound the statement first (see runCombinedQuery), so the GUC round
             // trips below run under its network bound too (nexus-u9zkn).
-            PgSession.setSearchStatementTimeout(ctx);
+            PgSession.setSearchStatementTimeout(ctx, searchBoundMs());
             PgSession.setLocal(ctx, "hnsw.iterative_scan", "relaxed_order");
             // nexus-4ktfm: same crowd-out headroom as runCombinedQuery.
             PgSession.setHnswEfSearch(ctx, nResults);
@@ -5729,7 +5767,7 @@ public final class PgVectorRepository {
                                                                           false, null)
                                       : null)
                 : ctx.selectFrom(fn).fetch();
-        });
+        }));
         List<Map<String, Object>> rows = new ArrayList<>(result.size());
         for (Record rec : result) {
             Map<String, Object> row = new LinkedHashMap<>();
@@ -9098,7 +9136,11 @@ FROM scope s
             return first;
         }
         if (!empty) {
-            return shortPageRerun(ctx, nResults, fetch, rebindTimeoutMs, first, tenant, collection, qualifyingUpTo);
+            // search-503: the single-statement search's budget bounds the empty-page re-run below; a short page's
+            // best-effort repair keeps its own failure handling, so it is handed no supplier.
+            return shortPageRerun(ctx, nResults, fetch,
+                                  rebindTimeoutMs instanceof SearchStatementBudget ? null : rebindTimeoutMs,
+                                  first, tenant, collection, qualifyingUpTo);
         }
         if (qualifyingUpTo != null
                 && manifestAdmitsNothing(ctx, nResults, rebindTimeoutMs, tenant, collection, qualifyingUpTo)) {

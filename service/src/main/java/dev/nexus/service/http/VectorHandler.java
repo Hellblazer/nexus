@@ -382,6 +382,23 @@ public final class VectorHandler implements HttpHandler {
                 log.error("event=vector_handler_error op={}", op, e);
                 HttpUtil.send(exchange, 500, json(Map.of("error", "internal server error")));
             }
+        } catch (dev.nexus.service.vectors.SearchStatementTimeoutException e) {
+            // search-503: the search statement hit statement_timeout (SQLSTATE 57014), or the single-statement search had no
+            // time left for its exact re-run. 503 with a stable reason and the figures the client reads (bound_ms,
+            // collection_count, route), never the opaque 500 it was. The client does not resend it, since the same
+            // statement runs to the same bound again; Retry-After is for a gateway that does. One structured line
+            // names what ran; the failed statement's cause rides on the exception.
+            long retryAfter = dev.nexus.service.vectors.RequestDeadlineExceededException.DEFAULT_RETRY_AFTER_SECONDS;
+            log.warn("event=vector_search_statement_timeout op={} reason={} bound_ms={} collection_count={} route={} "
+                     + "collections={}", op, HttpUtil.SEARCH_STATEMENT_TIMEOUT_REASON, e.boundMs(), e.collectionCount(),
+                     e.route(), e.collectionsLabel());
+            exchange.getResponseHeaders().set("Retry-After", Long.toString(retryAfter));
+            HttpUtil.send(exchange, 503, json(Map.of(
+                "error", e.getMessage(),
+                "reason", HttpUtil.SEARCH_STATEMENT_TIMEOUT_REASON,
+                "bound_ms", e.boundMs(),
+                "collection_count", e.collectionCount(),
+                "route", e.route())));
         } catch (EmbeddingModelUnavailableException e) {
             // nexus-pebfx.2: well-formed request, unservable in this embedding
             // mode (e.g. voyage-* collection while the service has no Voyage
