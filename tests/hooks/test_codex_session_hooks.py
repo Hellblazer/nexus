@@ -19,6 +19,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,7 +72,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _plugin(tmp_path: Path) -> Path:
     root = tmp_path / "plugin"
     (root / "hooks").mkdir(parents=True)
-    (root / "hooks/guidance.md").write_text((ROOT / "scripts/codex/guidance.md").read_text())
+    (root / "hooks/guidance.md").write_text((ROOT / "scripts/codex/guidance.md").read_text(encoding="utf-8"), encoding="utf-8")
     return root
 
 
@@ -87,7 +88,7 @@ def _context(result) -> str:
 def test_pre_writes_a_private_checkpoint_with_the_working_state(home: Path, tmp_path: Path) -> None:
     path = cp.write({"session_id": THREAD, "trigger": "auto", "cwd": str(tmp_path)}, now=NOW, probe=GIT)
     assert path is not None and path.parent == home / "codex-compact-checkpoints"
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     for needle in (f"session: {THREAD}", "trigger: auto", "written: 2026-12-15T13:00:00Z", "branch: feature/x",
                    "abc1234 the subject", " M a.py", "nexus-1 in progress thing", "two"):
         assert needle in text, needle
@@ -100,18 +101,18 @@ def test_a_hanging_probe_cannot_hold_the_write_past_its_deadline(home: Path, tmp
     with what was gathered and a line saying where it stopped."""
     monkeypatch.setattr(cp, "WRITE_DEADLINE_S", 0.6)
     monkeypatch.setattr(cp, "PROBE_TIMEOUT_S", 0.5)
+    now = [0.0]  # the write's own clock, virtual: a hung probe is one that uses up the time it is given
+    monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=lambda: now[0]))
     asked: list[float] = []
 
     def hang(argv: list[str], cwd: Path, timeout: float) -> str | None:
         asked.append(timeout)
-        time.sleep(timeout)  # a probe that uses everything it is given, as a hung git does
+        now[0] += timeout
         return "main\n" if argv[:2] == ["git", "rev-parse"] else None
 
-    began = time.monotonic()
     path = cp.write({"session_id": THREAD, "cwd": str(tmp_path)}, now=NOW, probe=hang, binding=cb.Binding("none", generation="none"))
-    took = time.monotonic() - began
-    assert path is not None and took < 1.2, took  # without the shared deadline: 5 probes of 0.5 s
-    text = path.read_text()
+    assert path is not None and now[0] < 1.2, now[0]  # without the shared deadline: 5 probes of 0.5 s
+    text = path.read_text(encoding="utf-8")
     assert "branch: main" in text and cp.DEADLINE_NOTE in text
     assert max(asked) <= 0.5 and len(asked) < 5, asked
 
@@ -119,7 +120,7 @@ def test_a_hanging_probe_cannot_hold_the_write_past_its_deadline(home: Path, tmp
 def test_pre_survives_missing_tools_and_a_bad_session_id(home: Path, tmp_path: Path) -> None:
     none = _probe({})
     path = cp.write({"session_id": THREAD, "trigger": "manual", "cwd": str(tmp_path)}, now=NOW, probe=none)
-    assert path is not None and "git: not available" in path.read_text()
+    assert path is not None and "git: not available" in path.read_text(encoding="utf-8")
     for bad in (None, "", "../../etc/passwd", "a/b", "x" * 200, 7):
         assert cp.write({"session_id": bad, "cwd": str(tmp_path)}, now=NOW, probe=GIT) is None
     assert not (home.parent / "etc").exists()
@@ -154,7 +155,7 @@ def test_inject_is_bounded_and_ignores_a_stale_checkpoint(home: Path, tmp_path: 
     cp.write({"session_id": THREAD, "cwd": str(tmp_path)}, now=NOW, probe=GIT)
     assert cp.inject_text(THREAD, now=NOW + timedelta(days=8)) is None, "older than seven days is not restored"
     path = home / "codex-compact-checkpoints" / f"{THREAD}.gunknown.md"
-    path.write_text("written: 2026-12-15T13:00:00Z\n" + "x" * 50_000)
+    path.write_text("written: 2026-12-15T13:00:00Z\n" + "x" * 50_000, encoding="utf-8")
     text = cp.inject_text(THREAD, now=NOW)
     assert text is not None and len(text.encode()) <= cp.CHECKPOINT_MAX_BYTES + 1_000
     assert "cut" in text
@@ -164,10 +165,10 @@ def test_old_checkpoints_are_pruned_by_a_write(home: Path, tmp_path: Path) -> No
     directory = home / "codex-compact-checkpoints"
     directory.mkdir(parents=True)
     old = directory / "019b0000-0000-7000-8000-000000000001.md"
-    old.write_text("written: 2026-11-01T00:00:00Z\n")
+    old.write_text("written: 2026-11-01T00:00:00Z\n", encoding="utf-8")
     os.utime(old, (0, 0))
     leftover = directory / f".{FORK}.abc123.tmp"  # what a write killed between create and rename leaves behind
-    leftover.write_text("partial")
+    leftover.write_text("partial", encoding="utf-8")
     os.utime(leftover, (0, 0))
     cp.write({"session_id": THREAD, "cwd": str(tmp_path)}, now=NOW, probe=GIT)
     assert not old.exists() and not leftover.exists()
@@ -194,7 +195,7 @@ def test_session_start_without_the_plugin_root_still_says_something_useful(home:
 def test_session_start_size_bound_and_marker(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _plugin(tmp_path)
     monkeypatch.setenv("PLUGIN_ROOT", str(root))
-    (root / "hooks/guidance.md").write_text("g" * 40_000)
+    (root / "hooks/guidance.md").write_text("g" * 40_000, encoding="utf-8")
     text = _context(start.run({"session_id": THREAD, "source": "startup"}))
     assert len(text.encode()) <= start.SESSION_CONTEXT_MAX_BYTES
     assert text.endswith(start.TRUNCATION_MARKER)
@@ -226,7 +227,7 @@ def test_a_broken_checkpoint_directory_never_costs_the_guidance(home: Path, tmp_
                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PLUGIN_ROOT", str(_plugin(tmp_path)))
     home.parent.mkdir(parents=True, exist_ok=True)
-    home.write_text("a file where the config directory should be")
+    home.write_text("a file where the config directory should be", encoding="utf-8")
     text = _context(start.run({"session_id": THREAD, "source": "compact"}))
     assert "## Running this workflow in Codex" in text
 
@@ -245,7 +246,7 @@ def _nx_hook(verb: str, payload: dict, tmp_path: Path, extra_env: dict[str, str]
     env.pop("PLUGIN_ROOT", None)
     env.update(extra_env or {})
     return subprocess.run([sys.executable, "-m", "nexus._hook_runtime.entry", verb, "--codex"], input=json.dumps(payload),
-                          capture_output=True, text=True, env=env, timeout=60, cwd=tmp_path)
+                          capture_output=True, text=True, encoding="utf-8", env=env, timeout=60, cwd=tmp_path)
 
 
 def test_nx_hook_codex_prints_only_a_response_codex_accepts(tmp_path: Path) -> None:
@@ -261,7 +262,7 @@ def test_nx_hook_codex_prints_only_a_response_codex_accepts(tmp_path: Path) -> N
 def test_nx_hook_without_the_flag_keeps_the_claude_envelope(tmp_path: Path) -> None:
     env = {**os.environ, "NEXUS_CONFIG_DIR": str(tmp_path / "nx"), "HOME": str(tmp_path / "home"), "NX_LOCAL": "1"}
     done = subprocess.run([sys.executable, "-m", "nexus._hook_runtime.entry", "codex-session-start"], input="{}",
-                          capture_output=True, text=True, env=env, timeout=60, cwd=tmp_path)
+                          capture_output=True, text=True, encoding="utf-8", env=env, timeout=60, cwd=tmp_path)
     assert done.returncode == 0
     assert json.loads(done.stdout)["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 

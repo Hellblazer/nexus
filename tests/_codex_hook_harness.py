@@ -128,6 +128,18 @@ class AppServer:
             if predicate(event):
                 return event
 
+    def until_quiet(self, quiet: float) -> None:
+        """Take every event that arrives until none has come for *quiet* seconds: the hooks of a turn report after ``turn/completed``,
+        and a read on the event queue (not a sleep) is what waits for them."""
+        while True:
+            try:
+                event = self.inbox.get(timeout=quiet)
+            except queue.Empty:
+                return
+            if event is None:
+                raise RuntimeError("the app-server closed")
+            self.events.append(event)
+
     def rpc(self, method: str, params: dict[str, Any]) -> Any:
         self.next_id += 1
         ident = self.next_id
@@ -245,7 +257,7 @@ class Lab:
         FakeModel.script = [list(group) for group in items] or [[answer("ok")]]
         self.app.rpc("turn/start", {"threadId": thread, "input": [{"type": "text", "text": prompt}]})
         self.app.until(lambda e: e.get("method") == "turn/completed" and e.get("params", {}).get("threadId") == thread)
-        time.sleep(0.2)
+        self.app.until_quiet(0.2)
         return self._collect(before, requests_before)
 
     def compact(self) -> Turn:
@@ -258,7 +270,7 @@ class Lab:
             self.app.until(lambda e: e.get("method") in ("turn/completed", "thread/compacted"), 15)
         except TimeoutError:
             pass
-        time.sleep(0.5)
+        self.app.until_quiet(0.5)
         return self._collect(before, requests_before)
 
     def _collect(self, before: int, requests_before: int) -> Turn:

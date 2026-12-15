@@ -43,6 +43,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from nexus.bounded_subprocess import run_bounded
+
 #: The Codex release this package's hooks were verified against (rust-v0.177.4).
 FLOOR: tuple[int, int, int] = (0, 177, 4)
 #: The whole check, ``codex --version`` included. The doctor's supplementary sweep runs it on every ``nx doctor`` where Codex exists.
@@ -101,8 +103,7 @@ def _run(argv: list[str], timeout: float) -> str | None:
     """Run *argv* with ``CODEX_HOME`` set to a fresh empty directory, removed afterwards (an absent path makes Codex warn on stderr)."""
     scratch = tempfile.mkdtemp(prefix="nx-codex-version-")
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                              stdin=subprocess.DEVNULL, check=False, env={**os.environ, "CODEX_HOME": scratch})
+        done = run_bounded(argv, timeout=timeout, stdin=subprocess.DEVNULL, env={**os.environ, "CODEX_HOME": scratch})
     except (OSError, subprocess.SubprocessError):
         return None
     finally:

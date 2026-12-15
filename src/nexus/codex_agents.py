@@ -26,8 +26,8 @@ from typing import Any
 
 import structlog
 
+from nexus import config as _config
 from nexus.codex_servers import CodexConfigError, _plugin_dir, _read, _write, codex_home
-from nexus.config import nexus_config_dir
 
 _log = structlog.get_logger(__name__)
 
@@ -50,14 +50,14 @@ class AgentsResult:
 
 def _projects() -> list[str]:
     try:
-        data = json.loads((nexus_config_dir() / PROJECTS_FILE).read_text(encoding="utf-8"))
+        data = json.loads((_config.nexus_config_dir() / PROJECTS_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     return [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
 
 
 def _save_projects(projects: list[str]) -> None:
-    path = nexus_config_dir() / PROJECTS_FILE
+    path = _config.nexus_config_dir() / PROJECTS_FILE
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         _write(path, json.dumps(sorted(set(projects)), indent=1) + "\n")

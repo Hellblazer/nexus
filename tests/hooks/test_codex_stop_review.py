@@ -169,10 +169,10 @@ def test_old_state_files_are_pruned(tmp_path: Path) -> None:
     directory = tmp_path / "nx" / "codex-stop-review"
     directory.mkdir(parents=True)
     old = directory / "019b0000-0000-7000-8000-000000000001.json"
-    old.write_text("{}")
+    old.write_text("{}", encoding="utf-8")
     os.utime(old, (0, 0))
     leftover = directory / ".state.q1w2e3.tmp"  # a write killed between create and rename
-    leftover.write_text("{")
+    leftover.write_text("{", encoding="utf-8")
     os.utime(leftover, (0, 0))
     stop.run(_payload(_rollout(tmp_path, _edit())))
     assert not old.exists() and not leftover.exists()
@@ -182,7 +182,7 @@ def test_through_nx_hook_with_the_codex_flag_the_continuation_is_what_codex_acce
     path = _rollout(tmp_path, _edit())
     env = {**os.environ, "NEXUS_CONFIG_DIR": str(tmp_path / "nx2"), "HOME": str(tmp_path / "home"), "NX_CODEX_REQUIRE_REVIEWS": "1"}
     done = subprocess.run([sys.executable, "-m", "nexus._hook_runtime.entry", "codex-stop-review", "--codex"],
-                          input=json.dumps(_payload(path)), capture_output=True, text=True, env=env, timeout=60, cwd=tmp_path)
+                          input=json.dumps(_payload(path)), capture_output=True, text=True, encoding="utf-8", env=env, timeout=60, cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     assert parser_verdict("Stop", done.stdout) is None and json.loads(done.stdout)["decision"] == "block"
 

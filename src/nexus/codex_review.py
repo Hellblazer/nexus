@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from nexus.bounded_subprocess import run_bounded
+from nexus.util.nx_argv import nx_argv
 
 ROLES = ("code-review-expert", "substantive-critic")
 #: The handback every brief asks for (the generated profile's read-only rule says the same from the child's side).
@@ -173,7 +174,7 @@ def check_target(expected: Target, seen: Observation) -> list[str]:
 
 def check_command(target: Target) -> str:
     """The command a child runs, with the target spelled out and every value shell-quoted."""
-    argv = ["nx", "codex", "review-check", "--worktree", target.worktree, "--head", target.revision]
+    argv = nx_argv("codex", "review-check", "--worktree", target.worktree, "--head", target.revision)
     if target.committed_only:
         argv.append("--committed-only")
     for name, digest in target.pins:

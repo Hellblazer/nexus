@@ -525,7 +525,9 @@ def snapshot_auth(path: Path) -> AuthSnapshot:
 
 def _write_private(path: Path, data: bytes) -> None:
     """Create *path* (never over an existing file) with mode 600 and *data*, flushed to disk."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    from nexus._winsec import open_private  # noqa: PLC0415 -- the repo's own helper, so the credential file is owner-only on every platform
+
+    fd = open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
     with os.fdopen(fd, "wb") as out:
         out.write(data)
         out.flush()

@@ -50,8 +50,8 @@ def install_servers_cmd(home: Path | None, dry_run: bool, remove: bool, no_agent
     a file that does not parse is refused. Run it again after nx upgrade changes the install
     paths (nx upgrade does that for you once the block exists).
 
-    Also copies the plugin's agent profiles (nexus-code-review-expert and the
-    rest) into $CODEX_HOME/agents, because a Codex plugin cannot ship agents.
+    Also copies the plugin's agent profiles (the two reviewers and the rest)
+    into $CODEX_HOME/agents, because a Codex plugin cannot ship agents.
     A profile file carries a marker line; a file of yours without it is never
     touched. --no-agents skips them.
     """
@@ -82,8 +82,8 @@ def install_servers_cmd(home: Path | None, dry_run: bool, remove: bool, no_agent
 def install_agents_cmd(home: Path | None, project: Path | None, dry_run: bool, remove: bool) -> None:
     """Install the Nexus agent profiles into Codex's agents directory.
 
-    Copies the conexus plugin's cached agent profiles (nexus-code-review-expert,
-    nexus-substantive-critic, nexus-developer and the rest) to $CODEX_HOME/agents,
+    Copies the conexus plugin's cached agent profiles (the code reviewer, the
+    critic, the developer and the rest, each named nexus-<role>) to $CODEX_HOME/agents,
     or to <project>/.codex/agents with --project (Codex reads a project's agents
     only when it trusts the project). The plugin must be enabled. Each file
     starts with a marker line; a file of yours without it is never overwritten,

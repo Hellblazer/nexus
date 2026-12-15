@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import time
@@ -60,11 +59,13 @@ Probe = Callable[[list[str], Path, float], "str | None"]
 
 
 def _run(argv: list[str], cwd: Path, timeout: float) -> str | None:
-    if shutil.which(argv[0]) is None:
-        return None
+    from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 -- deferred: a hook process pays for the import only when it spawns
+    from nexus.util.nx_argv import argv_off_cwd  # noqa: PLC0415 -- stdlib-only, deferred with the spawn
+
     try:
-        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                              encoding="utf-8", errors="replace")
+        # The head is resolved off the project directory (a hook runs with the project as its cwd): a tool found only there is
+        # as good as missing. run_bounded kills the child's whole group at the timeout.
+        done = run_bounded(argv_off_cwd(argv), cwd=cwd, timeout=timeout, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout if done.returncode == 0 else None
@@ -96,33 +97,34 @@ def _body(payload: dict, now: datetime, probe: Probe, deadline: float) -> str:
     trigger = payload.get("trigger") if payload.get("trigger") in ("manual", "auto") else "unknown"
     stopped = False
 
-    def timed(argv: list[str]) -> str | None:
+    def timed(*argv: str) -> str | None:
+        """Run one probe under what is left of the deadline. The head is a tool name, resolved off the cwd where the probe spawns."""
         nonlocal stopped
         left = deadline - time.monotonic()
         if left <= 0:
             stopped = True
             return None
-        return probe(argv, cwd, min(PROBE_TIMEOUT_S, left))
+        return probe(list(argv), cwd, min(PROBE_TIMEOUT_S, left))
 
     out = ["# conexus checkpoint", f"session: {payload['session_id']}", f"trigger: {trigger}", f"written: {_stamp(now)}",
            f"cwd: {cwd}", "", "## git"]
-    branch = timed(["git", "rev-parse", "--abbrev-ref", "HEAD"])
+    branch = timed("git", "rev-parse", "--abbrev-ref", "HEAD")
     if branch is None:
         out.append("git: not gathered" if stopped else "git: not available here")
     else:
         out.append(f"branch: {branch.strip()}")
-        head = timed(["git", "log", "-1", "--format=%h %s"])
+        head = timed("git", "log", "-1", "--format=%h %s")
         out.append(f"head: {head.strip()}" if head else "head: unknown")
-        status, more = _lines(timed(["git", "status", "--short"]), MAX_STATUS_LINES)
+        status, more = _lines(timed("git", "status", "--short"), MAX_STATUS_LINES)
         out.append(f"changed files ({len(status) + more}):" if status else "changed files: none")
         out.extend(status)
         if more:
             out.append(f"... and {more} more changed files")
-        commits, _ = _lines(timed(["git", "log", f"-{MAX_COMMIT_LINES}", "--format=%h %s"]), MAX_COMMIT_LINES)
+        commits, _ = _lines(timed("git", "log", f"-{MAX_COMMIT_LINES}", "--format=%h %s"), MAX_COMMIT_LINES)
         if commits:
             out.append("recent commits:")
             out.extend(commits)
-    beads, more_beads = _lines(timed(["bd", "list", "--status=in_progress"]), MAX_BEAD_LINES)
+    beads, more_beads = _lines(timed("bd", "list", "--status=in_progress"), MAX_BEAD_LINES)
     if beads:
         out += ["", "## beads in progress", *beads]
         if more_beads:
@@ -160,13 +162,15 @@ def write(payload: dict, *, now: datetime | None = None, probe: Probe | None = N
             binding = codex_binding.thread_state(key, with_board=False, seconds=min(codex_binding.STATE_DEADLINE_S, WRITE_DEADLINE_S / 2)).binding
         name = _name(key, binding.generation)
         text = _cut(_body(payload, now, probe or _run, deadline), CHECKPOINT_MAX_BYTES)
+        from nexus._winsec import restrict_to_owner  # noqa: PLC0415 -- deferred: the hook pays for it only when it writes
+
         directory = checkpoint_dir()
         directory.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{key}.", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write(text)
-            os.chmod(tmp, 0o600)
+            restrict_to_owner(tmp)  # owner-only on Windows too (nexus._winsec), before the file takes its name
             os.replace(tmp, directory / f"{name}.md")
         except BaseException:
             Path(tmp).unlink(missing_ok=True)

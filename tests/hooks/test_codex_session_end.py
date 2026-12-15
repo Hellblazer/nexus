@@ -13,6 +13,7 @@ bounded below that and the hook never prints.
 from __future__ import annotations
 
 import os
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -30,11 +31,12 @@ THREAD = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"
 class Store:
     def __init__(self, rows: list[dict] | None = None, delay: float = 0.0, boom: bool = False) -> None:
         self.rows, self.delay, self.boom, self.closed = rows or [], delay, boom, False
+        self.release = threading.Event()  # a hung engine waits on this, up to its delay; a test sets it so no thread outlives the test
 
     def flagged_entries(self) -> list[dict]:
         if self.boom:
             raise RuntimeError("engine down")
-        time.sleep(self.delay)
+        self.release.wait(self.delay)
         return self.rows
 
     def close(self) -> None:
@@ -68,7 +70,9 @@ def test_nothing_flagged_writes_nothing_and_closes_the_store() -> None:
 
 def test_a_slow_engine_is_abandoned_at_the_deadline() -> None:
     started = time.monotonic()
-    result = end.flush(THREAD, open_store=lambda sid: Store([{"id": 1}], delay=5.0), write=lambda rows: len(rows), deadline=0.3)
+    hung = Store([{"id": 1}], delay=5.0)
+    result = end.flush(THREAD, open_store=lambda sid: hung, write=lambda rows: len(rows), deadline=0.3)
+    hung.release.set()
     assert time.monotonic() - started < 1.5
     assert result.outcome == "deadline" and result.flushed == 0
 
