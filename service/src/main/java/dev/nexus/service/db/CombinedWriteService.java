@@ -773,13 +773,17 @@ public final class CombinedWriteService {
 
         // Phase 1: dedupe by chash, first occurrence wins.
         LinkedHashMap<String, Map<String, Object>> dedup = new LinkedHashMap<>();
+        // The request position of each deduped chunk (aligned with dedup's order), for BlankChunkTextException.
+        List<Integer> dedupSrcIdx = new ArrayList<>();
         for (int i = 0; i < src.size(); i++) {
             Map<String, Object> c = src.get(i);
             Object rawChash = c.get("chash");
             if (!(rawChash instanceof String chash) || chash.isBlank()) {
                 throw new IllegalArgumentException("chunks[" + i + "].chash required (string)");
             }
-            dedup.putIfAbsent(chash, c);
+            if (dedup.putIfAbsent(chash, c) == null) {
+                dedupSrcIdx.add(i);
+            }
         }
 
         List<String> dedupChashes = new ArrayList<>(dedup.keySet());
@@ -991,7 +995,14 @@ public final class CombinedWriteService {
             if (dedupVectors.get(idx) != null) {
                 suppliedCount++;
             } else {
-                textsToEmbed.add(dedupTexts.get(idx));
+                String text = dedupTexts.get(idx);
+                // Voyage answers an empty input with a 400 that used to reach the client as a bare 500.
+                // Refused here, before the embedder is called; only chunks that would be embedded are
+                // checked, so a stored blank chunk whose text is unchanged still takes the metadata refresh.
+                if (text.isBlank()) {
+                    throw new BlankChunkTextException(dedupSrcIdx.get(idx), dedupChashes.get(idx));
+                }
+                textsToEmbed.add(text);
             }
         }
 
