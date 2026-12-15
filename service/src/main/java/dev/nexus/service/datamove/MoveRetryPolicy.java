@@ -41,8 +41,8 @@ final class MoveRetryPolicy {
      * needs an operator with the reason {@link #BLOCKED_BY_AUTOVACUUM}. <b>The ceiling, its length and the reason are the engine author's
      * choice, not part of Sam's ruling</b> (2026-12-14, item 2, option 2: an autovacuum-only {@code on_complete} 55P03 does not count toward the three
      * strikes); <b>30 minutes is a judgement, not a measurement.</b> the HNSW vacuums measured on file took 367.6 s, 145.0 s (on a PITR fork, with
-     * autovacuum's throttle) and 61.4 s (RDR-230), and no measurement approaches 30 minutes, but docs/architecture.md says a vacuum can outlast a period, so one longer
-     * than the ceiling is possible; the page then says what the move waits for ("blocked by autovacuum") and the move keeps retrying, and
+     * autovacuum's throttle) and 61.4 s (RDR-230), and no measurement approaches 30 minutes, but a vacuum longer than the ceiling is not ruled out;
+     * the page then says what the move waits for ("blocked by autovacuum") and the move keeps retrying, and
      * an operator decides. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}, and the row's count of them does not
      * page the move either ({@link #pagedByCount}). The chain, and so the clock, is held in memory: an engine restart starts the 30 minutes again.
      *
