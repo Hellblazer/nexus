@@ -40,8 +40,9 @@ final class MoveRetryPolicy {
      * How long on_complete may keep timing out behind autovacuum alone, from the first such attempt in an unbroken chain, before the move
      * needs an operator with the reason {@link #BLOCKED_BY_AUTOVACUUM}. <b>The ceiling, its length and the reason are the engine author's
      * choice, not part of Sam's ruling</b> (2026-12-14, item 2, option 2: an autovacuum-only {@code on_complete} 55P03 does not count toward the three
-     * strikes); <b>30 minutes is a judgement, not a measurement.</b> docs/architecture.md says the vacuum of an HNSW leaf can outlast a period, so a
-     * vacuum longer than the ceiling is possible; the page then says what the move waits for ("blocked by autovacuum") and the move keeps retrying, and
+     * strikes); <b>30 minutes is a judgement, not a measurement.</b> the HNSW vacuums measured on file took 367.6 s, 145.0 s (on a PITR fork, with
+     * autovacuum's throttle) and 61.4 s (RDR-230), and no measurement approaches 30 minutes, but docs/architecture.md says a vacuum can outlast a period, so one longer
+     * than the ceiling is possible; the page then says what the move waits for ("blocked by autovacuum") and the move keeps retrying, and
      * an operator decides. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}, and the row's count of them does not
      * page the move either ({@link #pagedByCount}). The chain, and so the clock, is held in memory: an engine restart starts the 30 minutes again.
      *
@@ -68,14 +69,14 @@ final class MoveRetryPolicy {
      * includes them; the ladder and the 20 rule read {@link #strikes} instead, the count without them.
      */
     static final String AV_TOTAL_PREFIX = "; av_total=";
-    private static final java.util.regex.Pattern AV_TOTAL = java.util.regex.Pattern.compile("; av_total=([0-9]{1,9})");
+    private static final java.util.regex.Pattern AV_TOTAL = java.util.regex.Pattern.compile("; av_total=([0-9]{1,9})\\z");
 
     /** How many of the row's retries were autovacuum-only: read from the row, zero for a cleared count. */
     static int avTotal(DataMove move) {
         if (move.transientRetries() <= 0 || move.lastTransient() == null) {
             return 0;
         }
-        var m = AV_TOTAL.matcher(move.lastTransient());
+        var m = AV_TOTAL.matcher(move.lastTransient());   // anchored at the end: the suffix the handler appended, never text inside the reason
         return m.find() ? Integer.parseInt(m.group(1)) : 0;
     }
 
@@ -90,12 +91,21 @@ final class MoveRetryPolicy {
      */
     static String recordedText(String reason, DataMove prior, boolean autovacuumOnly) {
         int total = avTotal(prior) + (autovacuumOnly ? 1 : 0);
-        return reason + (autovacuumOnly ? AUTOVACUUM_MARK : "") + (total > 0 ? AV_TOTAL_PREFIX + total : "");
+        // a reason that carries the marker words (server text can) must not read as the handler's own suffix
+        String plain = reason.replace(AV_TOTAL_PREFIX, ";av_total=").replace(AUTOVACUUM_MARK, ";blocked_by_autovacuum");
+        return plain + (autovacuumOnly ? AUTOVACUUM_MARK : "") + (total > 0 ? AV_TOTAL_PREFIX + total : "");
     }
 
     /** Whether the move's last transient failure was an autovacuum-only one: read from the row, so a restart changes nothing. */
     static boolean lastWasAutovacuum(DataMove move) {
-        return move.transientRetries() > 0 && move.lastTransient() != null && move.lastTransient().contains(BLOCKED_BY_AUTOVACUUM);
+        if (move.transientRetries() <= 0 || move.lastTransient() == null) {
+            return false;
+        }
+        // the mark is the suffix, just before the running total when there is one: the text is {@code reason [mark] [total]}
+        String text = move.lastTransient();
+        var total = AV_TOTAL.matcher(text);
+        String head = total.find() ? text.substring(0, total.start()) : text;
+        return head.endsWith(AUTOVACUUM_MARK);
     }
 
     /**

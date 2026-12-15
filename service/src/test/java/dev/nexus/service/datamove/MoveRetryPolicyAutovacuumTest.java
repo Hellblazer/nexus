@@ -255,4 +255,24 @@ class MoveRetryPolicyAutovacuumTest {
         assertThat(MoveRetryPolicy.blockedReason(31, true, false, T0, "e", HOLD, false)).doesNotContain("autovacuum_ceiling");
         assertThat(MoveRetryPolicy.blockedReason(31, false, false, T0, "e", HOLD, false)).as("the caller's verdict, not the row's count of 31").doesNotContain("needs an operator");
     }
+
+    @Test
+    void aReasonThatCarriesTheMarkerWords_isNotTakenForTheHandlersSuffix() {
+        String decoy = "server said: x; av_total=99; blocked_by_autovacuum; av_total=7";
+        // a real failure with no autovacuum history: the decoys are neutralised, so nothing is read from them
+        String real = MoveRetryPolicy.recordedText(decoy, row(0, null, null), false);
+        assertThat(MoveRetryPolicy.avTotal(row(1, T0, real))).isZero();
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(row(1, T0, real))).isFalse();
+        assertThat(MoveRetryPolicy.strikes(row(1, T0, real))).isEqualTo(1);
+        // an autovacuum-only failure after 3 of them: the handler's own suffix is what counts
+        String av = MoveRetryPolicy.recordedText(decoy, row(3, T0, "e" + MoveRetryPolicy.AUTOVACUUM_MARK + MoveRetryPolicy.AV_TOTAL_PREFIX + 3), true);
+        assertThat(MoveRetryPolicy.avTotal(row(4, T0, av))).isEqualTo(4);
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(row(4, T0, av))).isTrue();
+        // and a row written by something else, with the decoys in the middle and nothing at the end, reads as neither
+        String raw = "x; av_total=99; blocked_by_autovacuum; av_total=7; more text";
+        assertThat(MoveRetryPolicy.avTotal(row(2, T0, raw))).isZero();
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(row(2, T0, raw))).isFalse();
+        // the mark must be the suffix: the words earlier in the text do not make it autovacuum's
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(row(2, T0, "blocked_by_autovacuum happened earlier" + MoveRetryPolicy.AV_TOTAL_PREFIX + 2))).isFalse();
+    }
 }

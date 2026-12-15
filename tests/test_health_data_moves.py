@@ -629,7 +629,9 @@ def test_the_ceiling_page_says_how_long_and_a_page_from_real_strikes_does_not():
 
     assert "for 30 minutes" in " ".join(rows["ceiling"].fix_suggestions)
     assert "for 30 minutes" not in " ".join(rows["strikes"].fix_suggestions)
-    assert "failed for other reasons" in " ".join(rows["strikes"].fix_suggestions)
+    assert "failed repeatedly for other reasons" in " ".join(rows["strikes"].fix_suggestions)
+    assert "latest retry was blocked by autovacuum" in " ".join(rows["strikes"].fix_suggestions)
+    assert "367.6 s" in " ".join(rows["ceiling"].fix_suggestions) and "approaches it" in " ".join(rows["ceiling"].fix_suggestions)
     for row in rows.values():
         assert "times in a row" not in row.detail, "autovacuum retries are not failures in a row"
         assert "hours" not in " ".join(row.fix_suggestions), "no unsourced duration"

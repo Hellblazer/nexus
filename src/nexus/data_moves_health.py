@@ -146,7 +146,7 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
     builds = info.get("terminates_index_builds") is True
     av = _blocked_by_autovacuum(entry)
     count = retries if retries is not None else "many"
-    parts = [f"needs an operator: {label} has been retried {count} times, most of them behind autovacuum" if av
+    parts = [f"needs an operator: {label} has been retried {count} times" if av
              else f"needs an operator: {label} has failed {count} times in a row"]
     if step and sqlstate in _TIMEOUT_SQLSTATES and bound is not None:
         parts.append(f"step {step} missed its {bound} ms bound (SQLSTATE {sqlstate})")
@@ -211,11 +211,12 @@ def _autovacuum_advice(entry: dict) -> str:
     m = _CEILING_MINUTES.search(str(entry.get("what") or ""))
     head = (f"This one is blocked by autovacuum: the completion has timed out behind an autovacuum of the chunk table or a leaf "
             f"for {m.group(1)} minutes and no other lock holder was found" if m else
-            "This one was blocked by autovacuum and then failed for other reasons: the engine log has the reason of each retry")
+            "This one failed repeatedly for other reasons, and its latest retry was blocked by autovacuum: the engine log has the reason of each retry")
     return (head + " (event=data_move_blocked_by_autovacuum names the worker's pid and the leaf). The engine retries every minute and ends "
             "no index build for the retries that autovacuum alone blocked; it completes about a minute after the autovacuum ends. Wait, "
-            "or look at the worker in pg_stat_activity: a vacuum longer than 30 minutes is possible (docs/architecture.md), and the one "
-            "measurement on file is 145 s for the busiest production leaf. The next retry time above says whether to wait or act")
+            "or look at the worker in pg_stat_activity. The HNSW vacuums measured on file took 367.6 s, 145.0 s (on a PITR fork, with autovacuum's "
+            "throttle) and 61.4 s (RDR-230); 30 minutes is the engine's own judgement and no measurement approaches it. The next retry time above "
+            "says whether to wait or act")
 
 
 def _blocked_by_autovacuum(entry: dict) -> bool:
@@ -390,8 +391,7 @@ def check_data_moves(engine_status: object = _ENGINE_STATUS_UNSET) -> list[Healt
                 fix_suggestions=[
                     ("The completion is waiting behind an autovacuum of the chunk table or a leaf (the engine log has "
                      "event=data_move_blocked_by_autovacuum with the worker's pid and the leaf). The engine retries every minute, ends no "
-                     "index build for those retries and completes soon after the autovacuum ends; there is nothing to fix, and it pages "
-                     "this row red if the wait passes 30 minutes"
+                     "index build for those retries and completes soon after the autovacuum ends; there is nothing to fix"
                      if av else
                      "The engine retries a blocked move by itself; fix what the reason names. The status carries no run, "
                      "tenant or server text: the full reason is in the engine log (event=data_move_blocked)"),

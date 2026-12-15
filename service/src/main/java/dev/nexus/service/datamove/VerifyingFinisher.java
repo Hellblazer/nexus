@@ -379,8 +379,10 @@ final class VerifyingFinisher implements MoveFinisher {
                     tx.connection(c -> MoveSql.runOnComplete(c, dev.nexus.service.vectors.Rdr229ChunksFk.leafClaimCheck(move.label())));
                 }
                 if (onComplete != null && !move.unbounded()) {
-                    // the adoption ends builders itself, once it holds its lock and is about to add; an attempt that follows an autovacuum-only failure
-                    // ends none: the builds were ended before the first attempt, and a builder that started since is a holder the next read sees
+                    // per move kind: the chunks swap ends the builds on its first attempt and on a retry after a real strike, and on none after an autovacuum-only
+                    // failure (the builds were ended before, and a builder that started since is a holder the next read sees). The adoption ends builders itself,
+                    // and only when its own lock times out with every blocker a builder (Rdr229ChunksFk, AdoptionBuilders): with an autovacuum holder it ends
+                    // none. A per-leaf validation ends none (this branch is bounded moves only)
                     if (ChunkFamily.endsIndexBuilds(move) && !isAdoption(move) && !MoveRetryPolicy.lastWasAutovacuum(move)) {
                         // only now: the move is known to complete, so no pause or supersede ends a build for nothing
                         // best effort: a savepoint keeps a refused signal from aborting the transaction

@@ -4,6 +4,9 @@ package dev.nexus.service.datamove;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.vectors.PciBuilderSession;
 import dev.nexus.service.vectors.Rdr229ChunksFk;
@@ -11,12 +14,14 @@ import org.jooq.Field;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -45,6 +50,25 @@ class VerifyingFinisherAutovacuumGatesIntegrationTest extends Rdr229SwapMovesFix
             client = null;
         }
         releaseWhatTheTestParked();
+    }
+
+    private interface Body {
+        void run() throws Exception;
+    }
+
+    /** The messages of the engine's {@code event=data_move_} lines that {@code body} logged, in order. */
+    private static List<String> events(Body body) throws Exception {
+        Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        root.addAppender(logs);
+        try {
+            body.run();
+            return new ArrayList<>(logs.list.stream().map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("event=data_move_")).toList());
+        } finally {
+            root.detachAppender(logs);
+            logs.stop();
+        }
     }
 
     private String lastTransient(String label) {
@@ -108,8 +132,11 @@ class VerifyingFinisherAutovacuumGatesIntegrationTest extends Rdr229SwapMovesFix
             return List.of(AUTOVACUUM);   // an autovacuum holds a leaf, as far as the reader says
         };
 
-        runSwaps(finisher);
+        List<String> events = events(() -> runSwaps(finisher));
 
+        assertThat(events).as("the registry row's lock timeout really happened: a counted failure with sqlstate 55P03 reached the handler")
+            .anyMatch(e -> e.contains("event=data_move_blocked ") && e.contains("label=\"" + CHUNKS_SWAP + "\"") && e.contains("sqlstate=55P03"));
+        assertThat(events).as("and no autovacuum event for it").noneMatch(e -> e.contains("data_move_blocked_by_autovacuum"));
         assertThat(reads).as("the read ran only for a timeout of the move's own on_complete: this one is not").hasValue(0);
         // the open transaction holds the row, so the failure's own record waits on it too and may not be written: the read count is the assertion
         assertThat(String.valueOf(lastTransient(CHUNKS_SWAP))).as("never marked as autovacuum's").doesNotContain(MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM);
