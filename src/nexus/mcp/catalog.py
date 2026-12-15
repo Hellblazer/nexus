@@ -483,7 +483,7 @@ def catalog_list(
 @mcp.tool(
     name="register",
     title="Register Document in Catalog",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},  # an https:// source_uri gets one HEAD request
     structured_output=False,
 )
 def catalog_register(
@@ -618,7 +618,7 @@ def catalog_register(
 @mcp.tool(
     name="update",
     title="Update Catalog Entry",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def catalog_update(
@@ -680,7 +680,7 @@ def catalog_update(
 @mcp.tool(
     name="link",
     title="Create Catalog Link",
-    annotations={"readOnlyHint": False, "destructiveHint": False},
+    annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
 def catalog_link(
