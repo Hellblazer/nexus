@@ -650,3 +650,148 @@ def test_the_release_of_an_evicted_thread_never_drops_the_set_it_loaded_after_co
     assert subscriptions._CACHE.get(thread_identity.thread_session_id(THREAD_A)) is returned, "the paused release dropped A's new set"  # noqa: SLF001
     assert outgoing._identity_listener is None  # noqa: SLF001 — the set that went out is torn down
     assert returned.board_topics() == ["board/changed-since-t1"]
+
+
+def test_a_thread_leases_identity_changes_reach_only_its_own_threads_set(tmp_path: Path) -> None:
+    """Letting one thread's lease go tells None to the sets listening for that thread, not to every other thread's set."""
+    machine = Machine(tmp_path)
+    facts = ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="example", host=HOST, pid=4001,
+                           started_at=4_001_000, proc_start=T0)
+    machine.procs.start(4001, T0, registry=False)
+    lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", process_session=facts,
+                          procs=machine.procs, clock=lambda: machine.now[0], client_version="1", notify_scope="thread-a")
+    own: list[str | None] = []
+    other: list[str | None] = []
+    everyone: list[str | None] = []
+    identity_lease.add_identity_listener(own.append, scope="thread-a")
+    identity_lease.add_identity_listener(other.append, scope="thread-b")
+    identity_lease.add_identity_listener(everyone.append)
+    try:
+        lease.tick()
+        first = lease.identity
+        lease.shutdown(wait_for_claude=False)
+        assert own[0] == first and own[-1] is None, own
+        assert everyone == own, "a listener with no scope hears every lease"
+        assert other == [], "another thread's set was told this thread's lease let go"
+        identity_lease._notify_identity("i99")  # noqa: SLF001 — the process's own lease has no scope: everyone hears it
+        assert other == ["i99"]
+    finally:
+        for callback in (own.append, other.append, everyone.append):
+            identity_lease.remove_identity_listener(callback)
+    assert own.append not in identity_lease._LISTENER_SCOPES and other.append not in identity_lease._LISTENER_SCOPES  # noqa: SLF001
+
+
+def _context(thread_id: str) -> object:
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    return SimpleNamespace(params={"_meta": {"threadId": thread_id, "sessionId": thread_id}})
+
+
+def _registry() -> thread_identity.ThreadIdentities:
+    return thread_identity.ThreadIdentities(None, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+
+
+def _idle(identities: thread_identity.ThreadIdentities) -> bool:
+    return not identities._busy and not identities._active  # noqa: SLF001
+
+
+def test_a_call_that_hangs_and_is_cancelled_leaves_no_pin_and_no_scratch_user() -> None:
+    identities = _registry()
+    started = asyncio.Event()
+
+    async def hang(_ctx: object) -> str:
+        assert identities._busy[THREAD_A] == 1 and identities._active  # noqa: SLF001 — pinned while it runs
+        assert thread_identity.current_thread() == THREAD_A
+        started.set()
+        await asyncio.Event().wait()
+        return "never"
+
+    async def scenario() -> None:
+        call = asyncio.ensure_future(thread_identity._bound_call(identities, _context(THREAD_A), hang))  # noqa: SLF001
+        await started.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert thread_identity.current_thread() is None, "the call's thread was left in the context"
+
+    asyncio.run(scenario())
+    assert _idle(identities), (dict(identities._busy), dict(identities._active))  # noqa: SLF001
+
+
+def test_a_call_that_raises_leaves_no_pin_and_no_scratch_user() -> None:
+    identities = _registry()
+
+    async def boom(_ctx: object) -> str:
+        raise ValueError("the tool failed")
+
+    async def scenario() -> None:
+        for _ in range(2):
+            with pytest.raises(ValueError, match="the tool failed"):
+                await thread_identity._bound_call(identities, _context(THREAD_A), boom)  # noqa: SLF001
+
+    asyncio.run(scenario())
+    assert _idle(identities)
+
+
+def test_a_thread_whose_lease_cannot_be_built_still_leaves_no_pin() -> None:
+    def broken(_thread_id: str) -> None:
+        raise RuntimeError("engine down")
+
+    identities = thread_identity.ThreadIdentities(broken, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+
+    async def ok(_ctx: object) -> str:
+        return "served"
+
+    assert asyncio.run(thread_identity._bound_call(identities, _context(THREAD_A), ok)) == "served"  # noqa: SLF001
+    assert _idle(identities)
+
+
+def test_a_slow_lease_build_does_not_stall_the_pin_of_another_thread() -> None:
+    """pin and unpin run on the event loop; the registry lock must not be held across an engine call."""
+    building, finish = threading.Event(), threading.Event()
+    built: list[str] = []
+
+    def slow(thread_id: str) -> _FakeLease:
+        built.append(thread_id)
+        building.set()
+        assert finish.wait(10)
+        return _FakeLease(thread_id)
+
+    identities = thread_identity.ThreadIdentities(slow, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+    first = threading.Thread(target=identities.ensure, args=(THREAD_A,))
+    second = threading.Thread(target=identities.ensure, args=(THREAD_A,))  # the same thread again: it waits, never builds twice
+    first.start()
+    assert building.wait(5)
+    second.start()
+    other = threading.Thread(target=lambda: (identities.pin(THREAD_B), identities.unpin(THREAD_B)))
+    other.start()
+    other.join(2)
+    stalled = other.is_alive()
+    finish.set()
+    first.join(5)
+    second.join(5)
+    other.join(5)
+    assert not stalled, "pin of another thread waited for A's lease to be built"
+    assert built == [THREAD_A], "two calls of one thread made two leases"
+    assert identities.lease(THREAD_A) is not None
+
+
+def test_a_lease_that_finishes_building_after_shutdown_is_shut_down_not_kept() -> None:
+    building, finish = threading.Event(), threading.Event()
+    made: list[_FakeLease] = []
+
+    def slow(thread_id: str) -> _FakeLease:
+        building.set()
+        assert finish.wait(10)
+        made.append(_FakeLease(thread_id))
+        return made[0]
+
+    identities = thread_identity.ThreadIdentities(slow, host="codex", build_scratch=FakeScratch, drain=lambda s, st: None)
+    result: list[object] = []
+    worker = threading.Thread(target=lambda: result.append(identities.ensure(THREAD_A)))
+    worker.start()
+    assert building.wait(5)
+    identities.shutdown()
+    finish.set()
+    worker.join(5)
+    assert result == [None] and made[0].closed and identities.lease(THREAD_A) is None

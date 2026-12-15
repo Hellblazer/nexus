@@ -114,9 +114,18 @@ class TickReport:
 _IDENTITY_LISTENERS: list[Callable[[str | None], None]] = []
 
 
-def add_identity_listener(callback: Callable[[str | None], None]) -> None:
-    """Register *callback*; it is called at once with the current lease's identity when one is bound."""
+#: A listener's scope: the session id of the subscription set that registered it. A lease with a ``notify_scope`` (one per
+#: Codex thread) notifies the listeners of that scope and the unscoped ones, never another thread's set; a lease with none
+#: (the process's own) notifies everyone.
+_LISTENER_SCOPES: dict[Callable[[str | None], None], str] = {}
+
+
+def add_identity_listener(callback: Callable[[str | None], None], *, scope: str | None = None) -> None:
+    """Register *callback*; it is called at once with the current lease's identity when one is bound. With *scope*, only the
+    notifications of a lease of that scope (or of none) reach it."""
     _IDENTITY_LISTENERS.append(callback)
+    if scope is not None:
+        _LISTENER_SCOPES[callback] = scope
     lease = _LEASE
     if lease and lease.bound:
         callback(lease.identity)
@@ -128,10 +137,14 @@ def remove_identity_listener(callback: Callable[[str | None], None]) -> None:
         _IDENTITY_LISTENERS.remove(callback)
     except ValueError:
         pass
+    _LISTENER_SCOPES.pop(callback, None)
 
 
-def _notify_identity(identity: str | None) -> None:
+def _notify_identity(identity: str | None, scope: str | None = None) -> None:
     for callback in list(_IDENTITY_LISTENERS):
+        wanted = _LISTENER_SCOPES.get(callback)
+        if scope is not None and wanted is not None and wanted != scope:
+            continue  # another thread's set: this lease's identity moving is none of its business
         try:
             callback(identity)
         except Exception as exc:  # noqa: BLE001 -- a listener's failure never stops the lease
@@ -150,8 +163,10 @@ class IdentityLease:
                  procs: Processes | Any | None = None, clock: Callable[[], float] = time.time,
                  client_version: str | None = None, sleep: Callable[[float], None] = time.sleep,
                  close_client: bool = False, monotonic: Callable[[], float] | None = None,
-                 fork_grace: bool = True, process_session: ProcessSession | None = None) -> None:
+                 fork_grace: bool = True, process_session: ProcessSession | None = None,
+                 notify_scope: str | None = None) -> None:
         self._factory = client_factory
+        self._notify_scope = notify_scope
         self._idir = identity_dir(config_dir)
         if (process_session is None) == (claude_pid is None):
             raise ValueError("Expected exactly one session owner")
@@ -352,7 +367,7 @@ class IdentityLease:
             if record.session_id:
                 self._known_sessions.add(record.session_id)
         if changed:
-            _notify_identity(record.identity if self.bound else None)  # outside the lock: a listener may take its own
+            _notify_identity(record.identity if self.bound else None, self._notify_scope)  # outside the lock: a listener may take its own
         return True
 
     def adopt_marker(self, *, identity: str | None, generation: int | None, token_file: str | None) -> bool:
@@ -377,7 +392,7 @@ class IdentityLease:
             identity, generation = self.identity, self.generation
         if self._process_session is not None and not self._live_token():
             self._token_lapsed = True
-            _notify_identity(None)
+            _notify_identity(None, self._notify_scope)
             _log.warning("identity_token_lapsed", identity=identity, consequence=TOKEN_LAPSED_NOTICE)
             return
         client = self._engine()
@@ -447,7 +462,7 @@ class IdentityLease:
             self._wake_pending, self._wake_failures = False, 0
         if first:
             if self._process_session is not None:
-                _notify_identity(None)
+                _notify_identity(None, self._notify_scope)
             _log.warning("identity_token_lapsed", identity=identity, consequence=TOKEN_LAPSED_NOTICE)
         return True
 
@@ -559,7 +574,7 @@ class IdentityLease:
             self.superseded = True
         if first:
             if self._process_session is not None:
-                _notify_identity(None)
+                _notify_identity(None, self._notify_scope)
             _log.error("identity_lease_superseded", identity=identity, generation=generation, detail=str(exc),
                        consequence="another process holds this identity now; this server stops writing identity state")
 
@@ -652,7 +667,7 @@ class IdentityLease:
         self._adopt_process_view(facts, view)
         if not self._token_lapsed:
             _log.info("identity_lapse_recovered", identity=identity)
-            _notify_identity(identity)
+            _notify_identity(identity, self._notify_scope)
         return not self._token_lapsed
 
     def _ready(self) -> bool:
@@ -738,7 +753,7 @@ class IdentityLease:
             if self._process_session is not None:
                 self._closed = True
                 self._token_lapsed = True
-                _notify_identity(None)
+                _notify_identity(None, self._notify_scope)
             self._drop_engine()
             if got:
                 self._tick_lock.release()

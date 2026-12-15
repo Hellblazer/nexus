@@ -550,7 +550,7 @@ def _follow_identity(subs: SubscriptionSet) -> None:
             subs.set_identity(_valid_identity(identity))
 
         subs._identity_listener = follow  # noqa: SLF001 -- the set owns its listener, reset_cache removes it
-        add_identity_listener(follow)
+        add_identity_listener(follow, scope=subs.session_id)
     except Exception as exc:  # noqa: BLE001 -- no lease module path: no identity mailbox follows
         _log.debug("identity_follow_unavailable", error=str(exc))
 

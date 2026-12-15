@@ -145,6 +145,8 @@ class ThreadIdentities:
         self._served: OrderedDict[str, None] = OrderedDict()
         #: thread id -> its calls in flight; a thread with one is let go by neither LRU above.
         self._busy: Counter[str] = Counter()
+        #: thread id -> the build of its lease in progress, so concurrent first calls of one thread make one lease.
+        self._making_lease: dict[str, concurrent.futures.Future] = {}
         self._closed = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -164,27 +166,56 @@ class ThreadIdentities:
         """The lease of *thread_id*, made and bound on first use, and made ready again when its token lapsed. A thread
         let go to keep the cap has its lease shut down and its subscription set dropped; never the thread just served and
         never one with a call in flight (:meth:`pin`). Blocks on the engine, so a caller on the event loop runs it in a
-        thread."""
+        thread. The lease is made outside the registry lock, which :meth:`pin` and :meth:`unpin` take on the event loop:
+        the first caller for a thread reserves the slot and builds, any other caller for it waits for that build."""
         with self._lock:
             if self._closed:
                 return None
             self._served[thread_id] = None
             self._served.move_to_end(thread_id)
-            lease = None
-            if self._build is not None:
-                lease = self._leases.get(thread_id)
-                if lease is None:
-                    lease = self._build(thread_id)
-                    if lease is not None:
-                        self._leases[thread_id] = lease
-                        self._start_thread()
-                if lease is not None:
-                    self._leases.move_to_end(thread_id)
-            forgotten, dropped, outgoing = self._over_threads_locked()
+            lease = self._leases.get(thread_id) if self._build is not None else None
+            making = None
+            owner = False
+            if self._build is not None and lease is None:
+                making = self._making_lease.get(thread_id)
+                if making is None:
+                    making = self._making_lease[thread_id] = concurrent.futures.Future()
+                    owner = True
+        if owner:
+            lease = self._make_lease(thread_id, making)
+        elif making is not None:
+            lease = making.result()
+        with self._lock:
+            if lease is not None and self._leases.get(thread_id) is lease:
+                self._leases.move_to_end(thread_id)
+            forgotten, dropped, outgoing = self._over_threads_locked() if not self._closed else ([], [], [])
         self._release(forgotten, dropped, outgoing)
         if lease is None:
             return None
         lease.ensure_live()
+        return lease
+
+    def _make_lease(self, thread_id: str, making: concurrent.futures.Future) -> Any | None:
+        """Build the lease of *thread_id* with no lock held and publish it. A lease finished after :meth:`shutdown` is shut
+        down here: nothing holds it any more."""
+        assert self._build is not None
+        try:
+            lease = self._build(thread_id)
+        except BaseException as exc:
+            with self._lock:
+                self._making_lease.pop(thread_id, None)
+            making.set_exception(exc)
+            raise
+        with self._lock:
+            self._making_lease.pop(thread_id, None)
+            closed = self._closed
+            if lease is not None and not closed:
+                self._leases[thread_id] = lease
+                self._start_thread()
+        if closed and lease is not None:
+            lease.shutdown(wait_for_claude=False)
+            lease = None
+        making.set_result(lease)
         return lease
 
     def pin(self, thread_id: str) -> None:
@@ -493,7 +524,7 @@ def _build_lease(host: str) -> Callable[[str], Any]:
         return identity_lease.IdentityLease(
             client_factory=IdentityClient.from_config, config_dir=_nx_config.nexus_config_dir(), process_session=session,
             client_version=identity_lease._conexus_version(PackageNotFoundError, _dist_version),  # noqa: SLF001
-            close_client=True)
+            close_client=True, notify_scope=thread_session_id(thread_id))
 
     return build
 
