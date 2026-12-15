@@ -596,16 +596,41 @@ public final class CatalogHandler implements HttpHandler {
             // inside the client's gateway retry codes.
             log.info("event=catalog_refused_shutting_down op={} tenant={} error={}", op, tenant, e.getMessage());
             HttpUtil.send(exchange, 503, "{\"error\":" + MAPPER.writeValueAsString(e.getMessage()) + "}");
-        } catch (Exception e) {
-            // Shared typed-DB-error ladder: pool-exhaustion 503 + class-23 409
-            // (nexus-h8rf6.2 / nexus-7e057) — see HttpUtil.sendTypedDbError.
-            if (!HttpUtil.sendTypedDbError(exchange, e, log, "catalog_handler",
-                    "op=" + op + " tenant=" + tenant)) {
-                log.error("event=catalog_handler_error op={} tenant={} error={}", op, tenant, e.getMessage(), e);
-                HttpUtil.send(exchange, 500, "{\"error\":\"internal server error\"}");
+        } catch (dev.nexus.service.vectors.UpstreamAuthException e) {
+            // Voyage rejected OUR credentials during write_many's server-side embed: an operator/config
+            // problem, not a bug in the request. Mirror VectorHandler's arm: 502 with the actionable
+            // detail, never the opaque 500 below.
+            log.error("event=catalog_upstream_auth_failed op={} tenant={} error={}", op, tenant, e.getMessage());
+            HttpUtil.send(exchange, 502, "{\"error\":" + MAPPER.writeValueAsString(e.getMessage()) + "}");
+        } catch (dev.nexus.service.vectors.CceEmbedder.CceStatusException e) {
+            if (e.status() >= 400 && e.status() < 500) {
+                // Voyage refused the request itself (e.g. 400 "Input cannot contain empty strings"). Well-formed
+                // as far as this service could tell, unprocessable upstream: 422 carrying Voyage's message so
+                // the client sees why. 401/403 and 429 never get here (UpstreamAuthException and
+                // UpstreamRateLimitedException above). Not in the client's gateway retry codes: resending the
+                // same body fails the same way.
+                log.warn("event=catalog_upstream_rejected op={} tenant={} upstream_status={} error={}",
+                         op, tenant, e.status(), e.getMessage());
+                HttpUtil.send(exchange, 422, MAPPER.writeValueAsString(Map.of(
+                    "error", e.getMessage(), "upstream_status", e.status())));
+            } else {
+                sendUnhandled(exchange, e, op, tenant);
             }
+        } catch (Exception e) {
+            sendUnhandled(exchange, e, op, tenant);
         } finally {
             coverage.finish(exchange, tenant, armed);
+        }
+    }
+
+    /** The ladder's last arm: the shared typed-DB-error mapping, else an opaque 500 (the cause is logged). */
+    private void sendUnhandled(HttpExchange exchange, Exception e, String op, String tenant) throws IOException {
+        // Shared typed-DB-error ladder: pool-exhaustion 503 + class-23 409
+        // (nexus-h8rf6.2 / nexus-7e057) — see HttpUtil.sendTypedDbError.
+        if (!HttpUtil.sendTypedDbError(exchange, e, log, "catalog_handler",
+                "op=" + op + " tenant=" + tenant)) {
+            log.error("event=catalog_handler_error op={} tenant={} error={}", op, tenant, e.getMessage(), e);
+            HttpUtil.send(exchange, 500, "{\"error\":\"internal server error\"}");
         }
     }
 

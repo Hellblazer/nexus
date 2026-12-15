@@ -203,12 +203,17 @@ public final class CceEmbedder implements Embedder {
 
     /** Thrown for a non-2xx CCE status the retry loop gives up on, so the batch path can
      *  tell a 400 (fall back to one call per text) from anything else. */
-    static final class CceStatusException extends RuntimeException {
+    public static final class CceStatusException extends RuntimeException {
         final int status;
 
-        CceStatusException(int status, String message) {
+        public CceStatusException(int status, String message) {
             super(message);
             this.status = status;
+        }
+
+        /** The upstream HTTP status the retry loop gave up on (public so a handler can map it). */
+        public int status() {
+            return status;
         }
     }
 
