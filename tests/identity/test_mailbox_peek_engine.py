@@ -63,7 +63,8 @@ def row_a_peek_shows_the_owner_references_only_and_never_what_another_identity_h
                            identity_of=lambda: (lambda session: ""))
 
         def peek(identity: str | None, scope: str) -> str:
-            return json.loads(mp.peek(deps(identity, scope)))["hookSpecificOutput"]["additionalContext"]
+            raw = mp.peek(deps(identity, scope))
+            return json.loads(raw)["hookSpecificOutput"]["additionalContext"] if raw else ""    # nothing to say is empty tool text
 
         mp.reset_for_tests()
         try:

@@ -80,12 +80,25 @@ def _fresh_state():
 
 def context(result: str) -> str:
     """The additionalContext of a hook response, after checking the response's whole shape."""
+    if result == "":
+        return ""
     parsed = json.loads(result)
     assert set(parsed) == {"hookSpecificOutput"}
     out = parsed["hookSpecificOutput"]
     assert set(out) == {"hookEventName", "additionalContext"} and out["hookEventName"] == "UserPromptSubmit"
     assert isinstance(out["additionalContext"], str)
     return out["additionalContext"]
+
+
+def test_nothing_to_say_is_empty_tool_text_never_an_empty_additional_context() -> None:
+    w = World(answers=[{"messages": []}, {"messages": []}], supported=True)
+    assert mp.peek(w.deps()) == "", "an empty window"
+    assert mp.render([], lambda s: "") == ""
+    mp.reset_for_tests()
+    old = World(supported=False)
+    assert json.loads(mp.peek(old.deps()))["hookSpecificOutput"]["additionalContext"] == mp.NOTICE_ENGINE_OLD
+    assert mp.peek(old.deps()) == "", "the second and later too-old answers"
+    assert mp.response("") == ""
 
 
 # ── references and never bodies ──────────────────────────────────────────────

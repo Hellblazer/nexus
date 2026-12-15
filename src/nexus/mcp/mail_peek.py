@@ -2,7 +2,8 @@
 """``mailbox_peek``: the prompt-time look at this thread's own mail (RDR-268 Step 4, nexus-c6t9v.1.9).
 
 The tool takes no arguments and returns one bounded text, the Codex ``UserPromptSubmit`` hook response
-``{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": <text>}}``. The text holds fixed
+``{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": <text>}}``, or empty text when there is
+nothing to say (no mail, an engine already reported too old). The text holds fixed
 sentences, one ``Nexus mailbox reference <64 hex>`` line per pending message with a sender label, and nothing a sender
 wrote: a message body never reaches automatic context, because a fork inherits earlier hook output. The model reads,
 claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; reading it there is what takes it off the list.
@@ -20,7 +21,7 @@ claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; readin
   ``mailbox_peek_supported`` in ``GET /version`` is "too old", said once per process, and the route is never called
   (OQ9, nexus-c6t9v.1.3; a 404 is not read as "too old").
 * **Time.** The engine read has :data:`READ_DEADLINE_S` (OQ5/8, nexus-c6t9v.1.2), probe included, and the sender lookups
-  at most half a second more, under the hook's 2.5 s. After :data:`BREAKER_FAILURES` consecutive failures the engine is
+  at most half a second more, under the hook's 3 s timeout (Sam's 2.5 s cannot be declared: Codex hook timeouts are whole seconds). After :data:`BREAKER_FAILURES` consecutive failures the engine is
   not asked for :data:`BREAKER_SKIP_S`; one success resets the count.
 """
 from __future__ import annotations
@@ -41,7 +42,7 @@ import structlog
 _log = structlog.get_logger(__name__)
 
 HOOK_EVENT = "UserPromptSubmit"
-#: The engine read, capability probe included (OQ5/8). The hook's own timeout is 2.5 s.
+#: The engine read, capability probe included (OQ5/8). The hook's declared timeout is 3 s (whole seconds only; 2.5 s was the intent).
 READ_DEADLINE_S: float = 1.5
 BREAKER_FAILURES: int = 3
 BREAKER_SKIP_S: float = 60.0
@@ -101,7 +102,11 @@ def reset_for_tests() -> None:
 
 
 def response(text: str) -> str:
-    """The hook response carrying *text* (empty is a valid, silent answer)."""
+    """The hook response carrying *text*; "" for nothing to say. Codex's ``UserPromptSubmit`` parser appends whatever
+    ``additionalContext`` holds, an empty string included, so an empty answer is empty tool text, which Codex takes as a
+    no-op (hooks/src/events/user_prompt_submit.rs, rust-v0.177.4)."""
+    if not text:
+        return ""
     return json.dumps({"hookSpecificOutput": {"hookEventName": HOOK_EVENT, "additionalContext": text}})
 
 
