@@ -146,7 +146,7 @@ class Rdr229P31SqlCatalogDualWriteIntegrationTest {
                 var a = after.get(entry.getKey());
                 String fn = entry.getKey().substring(0, entry.getKey().indexOf('('));
                 if (REDEFINED_AFTER_DUAL_WRITE.contains(fn) || p35b.contains(fn)) {
-                    // a later changeset replaces the body (collections-003, vectors-073, vectors-077); the definition around it is untouched
+                    // a later changeset replaces the body (collections-003, vectors-073, vectors-077, vectors-097-3); the definition around it is untouched
                     laterChanged++;
                     if (p35b.contains(fn)) p35bSeen++;
                     assertThat(a.body()).as("%s has a new body from its later changeset", entry.getKey()).isNotEqualTo(b.body());
@@ -295,7 +295,7 @@ class Rdr229P31SqlCatalogDualWriteIntegrationTest {
      *       UPDATEs no row of a guarded table, and the signature and attributes stay as asserted below.</li>
      * </ul>
      */
-    private static final Set<String> REDEFINED_AFTER_DUAL_WRITE = new TreeSet<>(Set.of("collection_tuple_lock_key", "partition_ensure_leaf"));
+    private static final Set<String> REDEFINED_AFTER_DUAL_WRITE = new TreeSet<>(Set.of("collection_tuple_lock_key", "partition_ensure_leaf", "drop_tenant_partitions"));   // drop_tenant_partitions: vectors-097-3 (shakedown-880-c) adds one DELETE
 
     /** RDR-229 P3.5b's form-B readers (nexus-p2m1x.24): every function it redefines is named by a CREATE OR REPLACE in it. */
     private static final Path P41_TRIGGERS_FILE = Path.of("src", "main", "resources", "db", "changelog", "vectors-090-rdr229-p41-name-from-id-triggers.xml");

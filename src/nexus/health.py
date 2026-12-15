@@ -4323,6 +4323,10 @@ _RLS_TENANT_TABLES: tuple[str, ...] = (
     # vectors-021-1, ENABLE + FORCE + tenant_isolation. The side table the
     # manifest triggers write when a chunk loses an owner row.
     "nexus.chunk_orphaned_at",
+    # nexus.chunk_pending_sweep: shakedown 880-c (vectors-097), the chunks a
+    # re-index dropped whose post-commit sweep has not completed, which the
+    # reaper drains without the 30 day grace; ENABLE + FORCE + tenant_isolation.
+    "nexus.chunk_pending_sweep",
     # nexus.chunks: RDR-191 Phase 4 unify (nexus-o8dil.51). Added in the SAME
     # engine release as vectors-004-unify-chunks.xml, which creates the
     # unified table WITH RLS in the same changeset that drops chunks_384/
