@@ -405,8 +405,8 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   requests, and named the pool and arm-permit defaults as the lever (RDR-247:732-734). Arms also share
   `withTenant` admission and
   connections with the re-queries of about 40 parked tuple waits (Technical Environment, T2 57703).
-  The chas run uses the cloud's pool and arm-permit values (A6) and a parked-wait load of about 40
-  waits. **Mitigation**: the pass bar measures K up to 6 cold; arm counts are bounded and
+  The fixtures ran at the defaults, pool 10 and 5 permits, which are the cloud's values (A6). Fixture 2
+  ran with no parked-wait load; fixture 1 ran with about 40 parked waits and its figures moved under 10%. **Mitigation**: the pass bar measures K up to 6 cold; arm counts are bounded and
   logged.
 - **Risk**: Pages differ from today's (per-collection walks against one filtered walk).
   **Mitigation**: recall@10 against brute-force exact must not drop. The 2026-11-10 row-count gap
@@ -534,7 +534,10 @@ arm (Validation, known gaps).
 
 ### Testing Strategy
 
-**Pass bar (D4, declared before any measurement).** A local engine on chas at production row counts.
+**Pass bar (D4, declared 2026-12-14, before fixture 1's result).** A local engine on chas at production
+row counts. Two amendments are dated 2026-12-15 and recorded in this section: the 3,000 read IOPS cap
+used for fixture 2 (added after fixture 1 failed, so it is not part of the original declaration), and
+criterion 2 (Sam's ruling).
 Fixture: a 15-collection code group (two PCI collections of about 45k and 28k rows, and 13
 collections of 16k down to 1.9k rows) plus filler collections in the same leaf so a walk can reach
 200,000 visits. Cold: CHECKPOINT, stop PG, `posix_fadvise(DONTNEED)` on the data files, start.
@@ -579,10 +582,9 @@ fixture is too easy for the walk: every collection shares the same centroids and
 the leaf, so rows passing the filter turn up within a few hundred visits. Recall@10 against brute
 force is 0.897 for queries inside the group and 0.976 outside; one query scores 0.0 on all 42 calls
 (10 group rows returned, none of the true top 10), a recall defect of the filtered leaf-wide walk.
-Fixture 2 (running) gives each collection its own centroids, uses groups at about 5%, 10-15% and a
-21-collection mix with the two PCI collections, draws two thirds of the queries from outside the
-group, and sets `shared_buffers` to the cloud's 4 GB. The pass bar is unchanged; it is read against
-the first fixture that passes non-vacuity.
+Fixture 2 gives each collection its own centroids, uses groups at about 5%, 10-15% and a 21-collection
+mix with the two PCI collections, draws two thirds of the queries from outside the group, and sets
+`shared_buffers` to the cloud's 4 GB. Fixture 2 is the first fixture that passes non-vacuity (below).
 
 **If fixture 2 also misses (declared 2026-12-14, before its results).** A miss is no timeout at
 K <= 6 cold and under about 20,000 pages read per cold call in its lowest-selectivity group. Then
@@ -607,10 +609,8 @@ without background load (19,717 with it), around and above the 20,000 line.
 
 Projected to gp3 at 3,000 IOPS shared by the K calls of a round, cold rounds of K = 4 to 6 reach
 26 to 40 s, past the 30 s bound; K = 1 projects to 7 to 13 s. That is arithmetic, not a measured
-timeout, so non-vacuity (a timeout observed at some K <= 6 cold) is not yet met. Next: the same
-cold phase with Postgres reads capped at 3,000 IOPS on chas, which turns the projection into a
-measurement without changing the fixture. If chas cannot cap IOPS, reading non-vacuity from the
-projection would change a pre-declared criterion, which is Sam's decision. Recall of the filtered
+timeout, so non-vacuity (a timeout observed at some K <= 6 cold) was not met by this table. The capped
+run below turned the projection into a measurement without changing the fixture. Recall of the filtered
 walk is the larger finding: for queries from outside the group it is 0.375 to 0.596, because the
 walk stops at the 200,000-tuple cap or the page limit before it finds the true neighbours. Exact
 bins answered those collections with recall 1.0 (research-12 R4). The per-collection indexes give 0.94
@@ -635,8 +635,13 @@ Every one of the 20 cold blocks had timeouts. All 112 are the production signatu
 bench jar predates the search-503 engine half). Reads per block equal 3,000 IOPS times the block's
 91 to 98 s, so the uncapped projection held. A7 holds for fixture 2 capped, and A1 is verified for it:
 the timeouts are cold random reads of the shared walk, at production storage speed, under bursts of
-4 to 6. Harness: `capped_pg.py` and `--read-iops` on the local spike branch. Harness: `scripts/bench/rdr270/` on the local spike
-branch (not pushed: its size files carry production collection names).
+4 to 6. Harness: `capped_pg.py` and `--read-iops`, and `scripts/bench/rdr270/`, on the local spike branch.
+That branch is not pushed: its size files carry production collection names.
+
+Warm baseline for criterion 2 (fixture 2). The single walk, against which warm p50 is read: G-mid 212,
+156 and 124 ms at K = 1, 4 and 6; G-21 172, 272 and 236 ms; G-small 85 to 151 ms across K (research-8
+and research-7). The research-8 runs shared chas with CI (research-11 E7), so this baseline carries
+that load. The partitioned figures are in research-11 E6 and E7.
 
 The arm and exact-bin costs behind the design are recorded in research-6 (exact bins, cold and warm),
 research-7 (G-small: PCI arms and exact bins) and research-8 (G-mid and G-21: PCI arms against the
