@@ -444,6 +444,94 @@ class TestIndexMarkdownUnchunkableGuard:
             index_markdown(sample_md, corpus="test")
         mock_register.assert_called_once()
 
+    @pytest.mark.parametrize("body", ["###\n", "### \n#### \n", "# \n\n## \n", "---\ntitle: T\n---\n"])
+    def test_content_that_chunks_to_nothing_rolls_back_the_minted_document_and_raises(
+        self, tmp_path, mock_t3, monkeypatch, owner_write, body,
+    ):
+        """Blank headings (or frontmatter alone) pass the whitespace-only file guard
+        but chunk to nothing, so ``_index_document`` returned 0 with the document
+        already registered: a chunk_count=0 phantom reported as success
+        (nexus-rqsh1, nexus-5j8fp). A document this call minted is rolled back and
+        the run raises. Runs the real chunker and ``_index_document`` with the
+        catalog registration and rollback doubled, so it needs no engine."""
+        from nexus.errors import UnchunkableContentError
+
+        p = tmp_path / "blank-headings.md"
+        p.write_text(body)
+        rollbacks: list[str] = []
+        monkeypatch.setattr(
+            "nexus.catalog.store_hook.rollback_minted_catalog_entry",
+            lambda tumbler, *, original_error="": rollbacks.append(tumbler) or True,
+        )
+        with patch(
+            "nexus.doc_indexer._register_or_lookup_doc_id", return_value=("1.1.blank", True),
+        ), patch("nexus.doc_indexer._register_before_read"), patch(
+            "nexus.doc_indexer._catalog_markdown_hook",
+        ) as mock_hook:
+            with pytest.raises(UnchunkableContentError, match="no chunkable text"):
+                index_markdown(p, corpus="blank-headings", t3=mock_t3, embed_fn=_fake_embed)
+        assert rollbacks == ["1.1.blank"]
+        mock_hook.assert_not_called()
+
+    def test_content_that_chunks_to_nothing_keeps_a_preexisting_document(
+        self, tmp_path, mock_t3, monkeypatch, owner_write,
+    ):
+        """The same file against a document registered by an earlier run still
+        raises, but never deletes someone else's registration. ``force=True``
+        skips the staleness read, which would otherwise reach the catalog."""
+        from nexus.errors import UnchunkableContentError
+
+        p = tmp_path / "blank-headings.md"
+        p.write_text("###\n")
+        rollbacks: list[str] = []
+        monkeypatch.setattr(
+            "nexus.catalog.store_hook.rollback_minted_catalog_entry",
+            lambda tumbler, *, original_error="": rollbacks.append(tumbler) or True,
+        )
+        with patch(
+            "nexus.doc_indexer._register_or_lookup_doc_id", return_value=("1.1.old", False),
+        ), patch("nexus.doc_indexer._register_before_read"):
+            with pytest.raises(UnchunkableContentError):
+                index_markdown(p, corpus="blank-headings", t3=mock_t3, embed_fn=_fake_embed, force=True)
+        assert rollbacks == []
+
+    def test_markdown_chunks_drops_a_blank_chunk_before_embedding(self, tmp_path):
+        """Boundary filter: whatever the chunker returns, no blank text reaches the
+        embedder, and an all-blank result is an empty prepared list."""
+        from nexus.md_chunker import MarkdownChunk
+
+        p = tmp_path / "doc.md"
+        p.write_text("# T\n\nbody\n")
+
+        def _chunks(texts):
+            return [MarkdownChunk(text=t, chunk_index=i, metadata={}, header_path=[]) for i, t in enumerate(texts)]
+
+        with patch("nexus.doc_indexer.SemanticMarkdownChunker") as chunker_cls:
+            chunker_cls.return_value.chunk.return_value = _chunks(["real", "", "  \n"])
+            prepared = _markdown_chunks(p, "h", "voyage-context-3", "now", "c")
+            assert [row[1] for row in prepared] == ["real"]
+            chunker_cls.return_value.chunk.return_value = _chunks(["", " "])
+            assert _markdown_chunks(p, "h", "voyage-context-3", "now", "c") == []
+
+    def test_pdf_chunks_drops_a_blank_chunk_before_embedding(self, tmp_path):
+        """Boundary filter for the PDF path: a blank chunk from the chunker never
+        reaches the embedder."""
+        from nexus.doc_indexer import _pdf_chunks
+        from nexus.pdf_chunker import TextChunk
+
+        p = tmp_path / "doc.pdf"
+        p.write_bytes(b"fake pdf bytes")
+        with patch("nexus.doc_indexer.PDFExtractor") as ext_cls, \
+                patch("nexus.doc_indexer.PDFChunker") as chunker_cls:
+            ext_cls.return_value.extract.return_value = MagicMock(
+                text="real text", metadata={"page_count": 1, "extraction_method": "pymupdf"},
+            )
+            chunker_cls.return_value.chunk.return_value = [
+                TextChunk("real", 0, {}), TextChunk(" ", 1, {}),
+            ]
+            prepared = _pdf_chunks(p, "h", "voyage-context-3", "now", "c")
+        assert [row[1] for row in prepared] == ["real"]
+
     @pytest.mark.t2_tenant
     def test_zero_byte_file_never_registers_a_catalog_document(
         self, tmp_path,
@@ -731,6 +819,35 @@ class TestIndexPdfFreshMintRollback:
         # A refused stamp propagates directly (nexus-5xn3k.4 contract) -- it is not routed back
         # through _fence_fail, which is reserved for the write's own failures.
         mock_fail.assert_not_called()
+
+    def test_pdf_that_chunks_to_nothing_rolls_back_the_minted_document_and_raises(
+        self, sample_pdf, mock_t3, monkeypatch, owner_write,
+    ):
+        """index_pdf returned 0 with the fresh registration left behind when the
+        chunker produced nothing: the same chunk_count=0 phantom as markdown."""
+        from nexus.doc_indexer import index_pdf
+        from nexus.errors import UnchunkableContentError
+        from nexus.hook_registry import HookRegistry
+
+        rollbacks: list[str] = []
+        monkeypatch.setattr(
+            "nexus.catalog.store_hook.rollback_minted_catalog_entry",
+            lambda tumbler, *, original_error="": rollbacks.append(tumbler) or True,
+        )
+
+        def _register(*args, with_created=False, **kwargs):
+            return ("1.1.blankpdf", True) if with_created else "1.1.blankpdf"
+
+        with patch("nexus.doc_indexer._register_or_lookup_doc_id", side_effect=_register), \
+                patch("nexus.doc_indexer._register_before_read"), \
+                patch("nexus.doc_indexer._pdf_chunks", return_value=[]), \
+                pdf_extract_patches_ctx():
+            with pytest.raises(UnchunkableContentError, match="no chunkable text"):
+                index_pdf(
+                    sample_pdf, corpus="blank-pdf", t3=mock_t3,
+                    embed_fn=_fake_embed, hooks=HookRegistry(),
+                )
+        assert rollbacks == ["1.1.blankpdf"]
 
     def test_embed_failure_after_fresh_mint_rolls_back(
         self, sample_pdf, mock_t3, monkeypatch,
@@ -2591,6 +2708,10 @@ def test_index_pdf_return_metadata_true_skipped_returns_empty_dict(sample_pdf, m
     # process-wide ``mcp_infra._t3_instance`` — a shield that the
     # ``_restore_t3_singleton`` guard (nexus-jovc9) correctly removed.
     set_credentials(monkeypatch)
+    # A Document the call itself mints is never skipped (nexus-o19i0), so register it first, as the
+    # sibling skip tests do. Without this the run reached the chunker, which this test mocks, and
+    # only returned the empty dict because an empty chunk list used to be a silent 0.
+    _registered_before(sample_pdf, "test", "paper", monkeypatch)
     content_hash = hashlib.sha256(sample_pdf.read_bytes()).hexdigest()
     mock_col = MagicMock()
     mock_col.get.return_value = {
@@ -2991,6 +3112,8 @@ def test_index_pdf_incremental_without_catalog_identity_writes_nothing(incr_setu
 @pytest.mark.t2_tenant
 class TestStreamingRouting:
     def test_streaming_never_forces_batch_path(self, tmp_path):
+        from nexus.errors import UnchunkableContentError
+
         pdf = tmp_path / "small.pdf"
         pdf.write_bytes(b"dummy")
         with (
@@ -3003,8 +3126,11 @@ class TestStreamingRouting:
             patch("nexus.doc_indexer._vector_with_retry", return_value={"metadatas": []}),
             patch("nexus.doc_indexer._pdf_chunks", return_value=[]) as mock_chunks,
         ):
-            result = index_pdf(pdf, "test", streaming="never")
-        assert result == 0
+            # A PDF that chunks to nothing raises (and rolls back a fresh registration) instead
+            # of returning the 0 an unchanged document returns. The point of this test, that
+            # streaming="never" still reaches the batch chunker, is the call count.
+            with pytest.raises(UnchunkableContentError, match="no chunkable text"):
+                index_pdf(pdf, "test", streaming="never")
         mock_chunks.assert_called_once()
 
     @pytest.mark.parametrize("streaming,page_count,expected", [

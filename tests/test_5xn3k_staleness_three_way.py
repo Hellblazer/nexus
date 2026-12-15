@@ -46,6 +46,7 @@ from unittest.mock import MagicMock
 import structlog
 
 from nexus.doc_indexer import _index_document, index_pdf
+from nexus.errors import UnchunkableContentError
 
 CONTENT_HASH = "c" * 64
 OTHER_HASH = "d" * 64
@@ -268,11 +269,16 @@ def _run_pdf_gate(monkeypatch, tmp_path: Path, entry: _Entry, *, content_hash: s
     pdf_path = tmp_path / "doc.pdf"
     pdf_path.write_bytes(b"%PDF-1.4 fixture content for the staleness-gate test\n")
 
-    result = index_pdf(
-        pdf_path, "testowner", t3,
-        collection_name=COLLECTION, embed_fn=_dummy_embed, force=False,
-        streaming="never",
-    )
+    # The mocked chunker returns nothing, which index_pdf now refuses with UnchunkableContentError
+    # (it used to return 0); reaching it is how this gate shows it did not skip.
+    try:
+        result = index_pdf(
+            pdf_path, "testowner", t3,
+            collection_name=COLLECTION, embed_fn=_dummy_embed, force=False,
+            streaming="never",
+        )
+    except UnchunkableContentError:
+        result = 0
     return result, pdf_chunks_mock, cat
 
 

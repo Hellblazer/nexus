@@ -49,8 +49,9 @@ def test_auto_is_quiet_on_stdout(ran) -> None:
     result = CliRunner().invoke(up.upgrade, ["--auto"])
     assert result.exit_code == 0
     assert "Step " not in result.stdout and "Summary:" not in result.stdout
-    # P0 (nexus-f3yqd): --auto never restarts the storage service, so the final restart is not run.
-    assert ran == ["_run_upgrade", "_converge_preconditions", "_run_ladder"]
+    # P0 (nexus-f3yqd): --auto never restarts the storage service, so the final restart is not run. It refreshes the
+    # generated agents (a local compare and write, 8.8.0 shakedown) and does not converge the plugins (a git fetch).
+    assert ran == ["_run_upgrade", "_converge_preconditions", "_run_ladder", "_refresh_generated_agents"]
 
 
 def test_a_failing_step_says_so_and_the_summary_still_prints(monkeypatch, ran) -> None:

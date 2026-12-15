@@ -258,10 +258,10 @@ def test_both_proof_commands_follow_the_three_step_form_of_rule_13(leg: str) -> 
     b = text.index("(b) ")
     c = text.index("(c) ")
     assert a < b < c
-    assert "lab-remote --host chas -c lab-s -- true" in text[a:b] and "clean worktree" in text[a:b] and "prints" in text[a:b]
+    assert "lab-remote --host chas! -c lab-s -- true" in text[a:b] and "clean worktree" in text[a:b] and "prints" in text[a:b]
     assert "ssh nxtest@chas" in text[b:c] and "scripts/build-gate-jar.sh --lab-run lab-m" in text[b:c]
     assert "lab-remote" not in text[b:c] and "lab-run -c" not in text[b:c].replace("--lab-run", "")
-    assert f"lab-remote --host chas -c lab-m --fetch {status}.json -- " in text[c:]
+    assert f"lab-remote --host chas! -c lab-m --fetch {status}.json -- " in text[c:]
     assert f"python3 scripts/watched_pytest.py --status {status}.json -- uv run pytest" in text[c:]
     assert "sh -c" not in text
 

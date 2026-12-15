@@ -4,15 +4,20 @@ COMPOSED from the sn template and the conexus developer, never hand-copied."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
+from functools import partial
 from pathlib import Path
 
 import click
 import pytest
+import structlog.testing
 from click.testing import CliRunner
 
 from nexus import health
 from nexus.commands import agents_cmd
+from nexus.commands import upgrade as up
 from nexus.commands.agents_cmd import agents_group, compose_worktree_developer, installed_plugin_dir, worktree_developer_drift, refresh_worktree_developer
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -231,3 +236,195 @@ class TestInstallHelp:
         assert "allow mcp__serena-wt__*" not in text
         assert "Name the mcp__serena-wt__ tools the agent needs individually" in text
         assert "jet_brains_debug" in text
+
+
+def test_the_session_start_auto_upgrade_regenerates_a_lagging_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """8.8.0 shakedown: a plugin Claude Code updated by itself (the CLI already current, so no lockstep upgrade) left
+    the agent composed from the previous release, because only an interactive `nx upgrade` refreshed it. The
+    session-start `nx upgrade --auto` now runs the refresh step too."""
+    from functools import partial
+
+    from nexus.commands import upgrade as up
+
+    dest = tmp_path / "agents" / "worktree-developer.md"
+    dest.parent.mkdir()
+    # a generated file (it carries the marker) from the previous release; an unmarked one is left alone when unattended
+    dest.write_text(compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR) + "\ncomposed from the previous release's plugins\n", encoding="utf-8")
+    monkeypatch.setattr(agents_cmd, "refresh_worktree_developer",
+                        partial(refresh_worktree_developer, dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR))
+    steps = up._upgrade_steps(dry_run=False, auto_mode=True, skip_t3=True, assume_yes=True, no_beads_prime=False)
+    refresh = [run for name, _detail, run in steps if name == "Refresh the generated agents"]
+    assert len(refresh) == 1, [name for name, _d, _r in steps]
+    refresh[0]()
+    assert dest.read_text(encoding="utf-8") == compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+
+
+def _auto_agent_step(dest: Path, monkeypatch: pytest.MonkeyPatch, *, auto_mode: bool = True):
+
+    monkeypatch.setattr(agents_cmd, "refresh_worktree_developer",
+                        partial(refresh_worktree_developer, dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR))
+    steps = up._upgrade_steps(dry_run=False, auto_mode=auto_mode, skip_t3=True, assume_yes=True, no_beads_prime=False)
+    return next(run for name, _detail, run in steps if name == "Refresh the generated agents")
+
+def test_the_session_start_refresh_says_nothing_on_stdout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    """8.8.0 shakedown confirmation review: `nx upgrade --auto` keeps stdout silent (the hook discards it and its
+    docstring promises so); the refresh line goes to stderr, which the session-start child's log keeps."""
+    dest = tmp_path / "agents" / "worktree-developer.md"
+    dest.parent.mkdir()
+    dest.write_text(compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR) + "\nstale from an older plugin\n", encoding="utf-8")
+    _auto_agent_step(dest, monkeypatch)()
+    out, err = capfd.readouterr()
+    assert out == "", out
+    assert "worktree-developer agent: regenerated" in err
+    # an interactive upgrade still talks on stdout
+    dest.write_text(dest.read_text(encoding="utf-8") + "\nstale again\n", encoding="utf-8")
+    _auto_agent_step(dest, monkeypatch, auto_mode=False)()
+    out, err = capfd.readouterr()
+    assert "worktree-developer agent: regenerated" in out and err == ""
+
+def test_the_session_start_could_not_check_line_goes_to_stderr_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+
+    def boom(**_kw):
+        raise RuntimeError("unreadable")
+
+    monkeypatch.setattr(agents_cmd, "refresh_worktree_developer", boom)
+    up._refresh_generated_agents(dry_run=False, auto_mode=True)
+    out, err = capfd.readouterr()
+    assert "could not check worktree-developer" in err and "could not check" not in out
+
+class TestUnattendedRefreshKeepsHandWrittenAgents:
+    """An unattended run (`--auto`, `--client-steps`) must not overwrite an agent file the user wrote or edited:
+    only a file that still carries the generated marker is the product's to rewrite."""
+
+    HAND = "---\nname: worktree-developer\n---\nMy own worktree developer; do not touch.\n"
+
+    def _kw(self, dest: Path) -> dict:
+        return dict(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+
+    def test_an_unmarked_file_is_reported_and_left_alone_when_unattended(self, tmp_path: Path) -> None:
+        dest = tmp_path / "worktree-developer.md"
+        dest.write_text(self.HAND, encoding="utf-8")
+        line = refresh_worktree_developer(**self._kw(dest), unattended=True)
+        assert line and "not marked as generated" in line and str(dest) in line
+        assert "nx agents install worktree-developer" in line
+        assert dest.read_text(encoding="utf-8") == self.HAND
+
+    def test_an_interactive_upgrade_still_replaces_it(self, tmp_path: Path) -> None:
+        dest = tmp_path / "worktree-developer.md"
+        dest.write_text(self.HAND, encoding="utf-8")
+        line = refresh_worktree_developer(**self._kw(dest))
+        assert line and "regenerated" in line
+        assert dest.read_text(encoding="utf-8") == compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+
+    def test_a_marked_stale_file_is_regenerated_when_unattended(self, tmp_path: Path) -> None:
+        dest = tmp_path / "worktree-developer.md"
+        current = compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        dest.write_text(current + "\nstale\n", encoding="utf-8")
+        line = refresh_worktree_developer(**self._kw(dest), unattended=True)
+        assert line and "regenerated" in line
+        assert dest.read_text(encoding="utf-8") == current
+
+    def test_the_marker_is_what_the_composer_writes(self, tmp_path: Path) -> None:
+        assert agents_cmd._GENERATED_MARK in compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+
+    def test_the_session_start_step_leaves_it_and_names_it_on_stderr(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+        dest = tmp_path / "worktree-developer.md"
+        dest.write_text(self.HAND, encoding="utf-8")
+        _auto_agent_step(dest, monkeypatch)()
+        out, err = capfd.readouterr()
+        assert out == "" and "not marked as generated" in err
+        assert dest.read_text(encoding="utf-8") == self.HAND
+
+class TestTheWriteIsAtomicAndItsFailureIsNamed:
+    def test_the_file_is_replaced_by_a_rename_not_rewritten_in_place(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        dest = tmp_path / "worktree-developer.md"
+        current = compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        dest.write_text(current + "\nstale\n", encoding="utf-8")
+        dest.chmod(0o640)
+        mode_before = dest.stat().st_mode & 0o777  # 0o640 on POSIX; Windows keeps only a read-only bit and reads 0o666
+        inode_before = dest.stat().st_ino
+        replaced: list[tuple[str, str]] = []
+        real_replace = os.replace
+        monkeypatch.setattr(os, "replace", lambda a, b: (replaced.append((str(a), str(b))), real_replace(a, b))[1])
+        refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        # Compared resolved: the write resolves the destination, and Windows resolve() can change the case of a
+        # path segment (pytest-of-sam -> pytest-of-Sam) on a case-insensitive filesystem.
+        assert replaced and Path(replaced[0][1]).resolve() == dest.resolve()
+        assert Path(replaced[0][0]).resolve().parent == dest.resolve().parent
+        assert dest.stat().st_ino != inode_before
+        assert dest.stat().st_mode & 0o777 == mode_before, "the replacement keeps the file's mode"
+        assert dest.read_text(encoding="utf-8") == current
+        assert [p.name for p in dest.parent.iterdir()] == [dest.name], "no temp file is left behind"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+    def test_a_symlinked_agent_is_written_through_and_the_link_stays(self, tmp_path: Path) -> None:
+        """A dotfiles checkout linked into ~/.claude/agents: replacing the link with a file would detach it."""
+        repo = tmp_path / "dotfiles"
+        repo.mkdir()
+        real = repo / "worktree-developer.md"
+        current = compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        real.write_text(current + "\nstale\n", encoding="utf-8")
+        agents = tmp_path / "agents"
+        agents.mkdir()
+        link = agents / "worktree-developer.md"
+        link.symlink_to(real)
+        line = refresh_worktree_developer(dest=link, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        assert line and "regenerated" in line
+        assert link.is_symlink() and link.resolve() == real.resolve(), "the link was replaced by a file"
+        assert real.read_text(encoding="utf-8") == current
+        assert sorted(p.name for p in repo.iterdir()) == ["worktree-developer.md"], "no temp file in the target directory"
+        assert [p.name for p in agents.iterdir()] == ["worktree-developer.md"]
+
+    def test_the_content_is_synced_before_the_rename(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        order: list[str] = []
+        real_fsync, real_replace = os.fsync, os.replace
+        monkeypatch.setattr(os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
+        monkeypatch.setattr(os, "replace", lambda a, b: (order.append("replace"), real_replace(a, b))[1])
+        dest = tmp_path / "worktree-developer.md"
+        dest.write_text(compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR) + "\nstale\n", encoding="utf-8")
+        refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        assert order == ["fsync", "replace"]
+
+    def test_a_failed_rename_leaves_the_old_file_whole_and_no_temp_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        dest = tmp_path / "worktree-developer.md"
+        old = compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR) + "\nstale\n"
+        dest.write_text(old, encoding="utf-8")
+
+        def fail(_a, _b):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(os, "replace", fail)
+        line = refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
+        assert line and "could not write" in line and str(dest) in line
+        assert dest.read_text(encoding="utf-8") == old
+        assert [p.name for p in dest.parent.iterdir()] == [dest.name]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory permissions")
+    def test_a_read_only_agents_dir_says_the_write_failed_naming_the_path_without_a_traceback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+    ) -> None:
+
+        if os.geteuid() == 0:
+            pytest.skip("root writes into a read-only directory")
+
+        agents = tmp_path / "agents"
+        agents.mkdir()
+        dest = agents / "worktree-developer.md"
+        dest.write_text(compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR) + "\nstale\n", encoding="utf-8")
+        agents.chmod(0o500)
+        try:
+            events: list[tuple] = []
+
+            with structlog.testing.capture_logs() as logs:
+                _auto_agent_step(dest, monkeypatch)()
+            events = logs
+        finally:
+            agents.chmod(0o700)
+        out, err = capfd.readouterr()
+        assert out == ""
+        assert "could not write" in err and str(dest) in err
+        assert "could not check" not in err, "the check succeeded; only the write failed"
+        assert not [e for e in events if e.get("exc_info")], events
+        assert [e for e in events if e.get("log_level") == "warning" and "write" in e.get("event", "")], events

@@ -305,3 +305,19 @@ def test_prose_without_tables_is_unchanged_by_table_rules() -> None:
     assert len(before) > 1
     # Overlap still applies to prose: consecutive chunks share text.
     assert before[1].metadata["chunk_start_char"] < before[0].metadata["chunk_end_char"]
+
+
+def test_pdf_chunker_post_pass_drops_blank_pieces_and_stays_dense(monkeypatch) -> None:
+    """The embedder rejects "" and whitespace. A byte-cap split that cuts a run
+    of whitespace into blank pieces must not emit them, and chunk_index (and its
+    metadata twin) stays dense after the drop."""
+    import nexus.pdf_chunker as pdf_mod
+    from nexus.db.limits import SAFE_CHUNK_BYTES
+
+    monkeypatch.setattr(
+        pdf_mod, "split_text_to_limits", lambda text, max_bytes, window=None: ["first", "  \n", "", "last"],
+    )
+    chunks = PDFChunker(chunk_chars=SAFE_CHUNK_BYTES * 2).chunk("a" * (SAFE_CHUNK_BYTES + 100), {})
+    assert [c.text for c in chunks] == ["first", "last"]
+    assert [c.chunk_index for c in chunks] == [0, 1]
+    assert [c.metadata["chunk_index"] for c in chunks] == [0, 1]

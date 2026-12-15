@@ -22,7 +22,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
 import click
@@ -176,10 +179,33 @@ def worktree_developer_drift(*, dest: Path = AGENTS_DIR / "worktree-developer.md
     return None
 
 
-def refresh_worktree_developer(*, dest: Path = AGENTS_DIR / "worktree-developer.md",
+def _write_atomically(dest: Path, text: str) -> None:
+    """Write *text* to *dest* through a temp file in the same directory and ``os.replace``, so a reader (a session
+    loading its agents) sees the old file or the new one, never half of it. The file keeps its mode. A failure
+    leaves the old file as it was and removes the temp file. A *dest* that is a symlink (a dotfiles checkout
+    linked into ``~/.claude/agents``) is written through: the file it points at is replaced and the link stays."""
+    dest = Path(os.path.realpath(dest))
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if dest.exists():
+            shutil.copymode(dest, tmp)
+        else:
+            tmp.chmod(0o644)
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def refresh_worktree_developer(*, dest: Path | None = None,
                                sn_dir: Path | None = None, conexus_dir: Path | None = None,
-                               manifest: Path = INSTALLED_PLUGINS,
-                               dry_run: bool = False) -> str | None:
+                               manifest: Path | None = None,
+                               dry_run: bool = False, unattended: bool = False) -> str | None:
     """Regenerate the opt-in worktree-developer agent when it lags the
     installed plugins (nexus-4a, 2026-09-16). ``None`` when the agent is
     absent (opt-in, nothing to do) or already current; otherwise one line
@@ -190,8 +216,15 @@ def refresh_worktree_developer(*, dest: Path = AGENTS_DIR / "worktree-developer.
     stale until someone read the doctor warning and ran
     ``nx agents install`` by hand (7.49.0: the drift was found by the
     post-release shakedown, not by the upgrade that caused it). Never
-    raises: a missing plugin is reported, not thrown.
+    raises for a missing plugin or a failed write: both are reported, not thrown.
+
+    *unattended* (``nx upgrade --auto``, the rollout's client steps): nobody reads each step, so a file without the
+    generated marker (a hand-written agent, or a hand-edited one whose marker line was removed) is reported and left
+    as it is; an edited file that keeps the marker is regenerated. The write is atomic
+    (temp file, then ``os.replace``); a write that fails says so, naming the path, and leaves the old file.
     """
+    dest = dest or AGENTS_DIR / "worktree-developer.md"
+    manifest = manifest or INSTALLED_PLUGINS
     if not dest.is_file():
         return None
     try:
@@ -201,11 +234,25 @@ def refresh_worktree_developer(*, dest: Path = AGENTS_DIR / "worktree-developer.
         )
     except click.ClickException as exc:
         return f"worktree-developer agent: cannot recompose {dest}: {exc.message}"
-    if dest.read_text(encoding="utf-8") == text:
+    current = dest.read_text(encoding="utf-8")
+    if current == text:
         return None
+    if unattended and _GENERATED_MARK not in current:
+        return (
+            f"worktree-developer agent: {dest} is not marked as generated (hand-written or hand-edited); "
+            "left as it is; run nx agents install worktree-developer to replace it"
+        )
     if dry_run:
         return f"worktree-developer agent: {dest} lags the installed plugins; would regenerate"
-    dest.write_text(text, encoding="utf-8")
+    try:
+        _write_atomically(dest, text)
+    except OSError as exc:
+        # No traceback: this repeats at every session start while the directory stays read-only.
+        _log.warning("agent_refresh_write_failed", agent="worktree-developer", dest=str(dest), error=str(exc))
+        return (
+            f"worktree-developer agent: could not write {dest} ({exc.strerror or exc}); "
+            "it lags the installed plugins and was left as it is"
+        )
     _log.info("agent_refreshed", agent="worktree-developer", dest=str(dest))
     return f"worktree-developer agent: regenerated {dest} from the installed plugins"
 

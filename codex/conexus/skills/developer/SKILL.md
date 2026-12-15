@@ -48,7 +48,7 @@ persistent notes and model calls.
 
 **Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`).
 
-Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search`, T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
+Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
 
 ## Usage Examples
 
@@ -74,7 +74,7 @@ If the relay's Input Artifacts section contains no T3 store titles and no T2 mem
 i.e., no prior knowledge has been assembled, search before starting:
 
 mcp__nexus__search(query="similar implementation patterns for {feature}", corpus="knowledge", limit=5
-mcp__nexus__search(query="{key class or interface}", corpus="code", limit=10
+mcp__nexus__search(query="{key class or interface}", corpus="knowledge", limit=5
 
 Skip this if the relay already includes nx store or nx memory artifacts. The relay is the
 primary source of context; this is a fallback for when none was assembled.

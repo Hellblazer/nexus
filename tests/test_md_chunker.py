@@ -487,3 +487,78 @@ def test_naive_chunking_emits_no_overlap_only_tail():
     short = "tiny doc " * 40
     chunks = SemanticMarkdownChunker()._naive_chunking(short, {})
     assert [len(c.text) for c in chunks] == [len(short.strip())], [len(c.text) for c in chunks]
+
+
+# ── no blank chunks (nexus-emptychunk-client) ────────────────────────────────
+
+def _assert_no_blank_contiguous(chunks):
+    assert chunks, "expected at least one chunk"
+    for c in chunks:
+        assert c.text.strip(), f"blank chunk emitted: {c.text!r}"
+    assert [c.chunk_index for c in chunks] == list(range(len(chunks)))
+    assert [c.metadata["chunk_index"] for c in chunks] == list(range(len(chunks)))
+
+
+def test_empty_heading_emits_no_blank_chunk():
+    """An empty heading (`### ` with no text or body) used to yield a "" chunk;
+    Voyage rejects empty strings with a 400 and the whole manifest write
+    failed, leaving the document with zero chunks."""
+    chunks = SemanticMarkdownChunker().chunk(
+        "## A\n\nx\n\n### \n\n#### B\n\ny", {}
+    )
+    _assert_no_blank_contiguous(chunks)
+    assert [c.text for c in chunks] == ["## A\n\nx", "#### B\n\ny"]
+
+
+@pytest.mark.parametrize("blank_section", [
+    "### \n",
+    "###    \n",
+    "### \n\n   \n",
+    "### \n\n> \n",
+    "### \n\n- \n",
+])
+def test_blank_section_emits_no_blank_chunk(blank_section):
+    text = f"# Top\n\nintro\n\n{blank_section}\n## Next\n\nbody\n"
+    chunks = SemanticMarkdownChunker().chunk(text, {})
+    _assert_no_blank_contiguous(chunks)
+    joined = "\n".join(c.text for c in chunks)
+    assert "intro" in joined and "body" in joined
+
+
+def test_oversized_split_emits_no_blank_pieces():
+    """The byte-cap post-pass cuts a fence kept whole; a run of newlines longer
+    than the cap used to produce whitespace-only middle pieces."""
+    from nexus.db.limits import SAFE_CHUNK_BYTES  # noqa: PLC0415 — test-local import, same idiom as this file's siblings
+
+    text = "# T\n\n```\na" + "\n" * (3 * SAFE_CHUNK_BYTES) + "b\n```\n"
+    chunks = SemanticMarkdownChunker().chunk(text, {})
+    _assert_no_blank_contiguous(chunks)
+    joined = "".join(c.text for c in chunks)
+    assert "a" in joined and "b" in joined
+
+
+@pytest.mark.parametrize("text", ["###\n", "### \n#### \n", "# \n\n## \n"])
+def test_document_of_only_blank_headings_chunks_to_nothing(text):
+    assert SemanticMarkdownChunker().chunk(text, {}) == []
+
+
+def test_no_blank_chunk_for_any_seeded_blank_heavy_document():
+    """Seeded fuzz over blank headings, empty list items and quotes, whitespace
+    runs and fences at tiny chunk sizes, so the section splitter's flush is
+    reached too. The one filter is ``_split_oversized_chunks``; without it the
+    chunker emits a blank chunk for hundreds of these seeds."""
+    import random  # noqa: PLC0415 — test-local import, same idiom as this file's siblings
+
+    frags = ["#", "##", "### ", "> ", "- ", "   ", "\n", "\n\n", "x", "word ", "```\n", "1. ", "| ", " \t"]
+    checked = 0
+    for seed in range(400):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(frags) for _ in range(rng.randint(1, 25)))
+        for size in (5, 10):
+            chunks = SemanticMarkdownChunker(chunk_size=size, chunk_overlap=0).chunk(text, {})
+            checked += 1
+            for c in chunks:
+                assert c.text.strip(), (seed, size, text, c.text)
+            assert [c.chunk_index for c in chunks] == list(range(len(chunks))), (seed, size)
+            assert [c.metadata["chunk_index"] for c in chunks] == list(range(len(chunks))), (seed, size)
+    assert checked == 800

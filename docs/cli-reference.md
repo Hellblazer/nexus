@@ -4241,10 +4241,12 @@ than silently under-reporting.
 
 A WARN (orphaned rows, or non-dimensional legacy rows) never flips the exit
 code on its own — only the FAIL-class conditions above do that. But the
-verdict line now names any WARN emitted in the same run (`All checks
-passed, with N warning(s).`) instead of printing an unqualified `All checks
-passed.` next to a WARN two lines above, which read as the block
-contradicting itself (nexus-eg5tw).
+verdict line names any WARN emitted in the same run (`Plan library: passed,
+with N warning(s).`) instead of an unqualified pass next to a WARN two lines
+above, which read as the block contradicting itself (nexus-eg5tw). It names
+the plan library because the default sweep prints this block among its
+supplementary checks, where a bare "All checks passed" read as the verdict of
+a sweep that had exited 1.
 
 `--check-t3-legacy-metadata` / `--strict-legacy-metadata` (nexus-1714) were
 DELETED at nexus-lgdel.l2: the check surveyed local Chroma T3 collections
@@ -5586,6 +5588,7 @@ nx upgrade                        # Converge: preconditions, then every pending 
 nx upgrade --dry-run              # Report what is pending, read-only — changes nothing
 nx upgrade --auto                 # Quiet mode for hook invocation (exit 0 always)
 nx upgrade --yes                  # Unattended: pre-approve a billed re-embed (=NX_ASSUME_YES=1); none is asked today
+nx upgrade --client-steps         # Only this machine's local client steps; never restarts a service (a rollout's step)
 ```
 
 | Flag | Description |
@@ -5595,6 +5598,7 @@ nx upgrade --yes                  # Unattended: pre-approve a billed re-embed (=
 | `--skip-t3` | Skips the precondition stage's engine install and process cycle (verdicts are still reported), the storage-service restart, the PDF stack carry-forward, the installer rebuild and the collection-name check. The old service keeps running until you run a plain `nx upgrade`. The data steps still run |
 | `--yes` | Pre-approve a billed re-embedding of your collections, for an unattended run (same as `NX_ASSUME_YES=1`). Not a blanket "say yes to everything": a vanished source still defers rather than guessing, and rollback is never automatic. Nothing in `nx upgrade` asks for this today, so the flag currently changes nothing |
 | `--no-beads-prime` | Skip installing/refreshing the user-level beads PRIME.md this run — see [`nx init`](#nx-init). For a standing opt-out use `nx config set beads_prime.manage false` instead |
+| `--client-steps` | Run only the local client steps of an interactive upgrade, in this order, and nothing that restarts or stops a service: refresh the nexus git hooks in registered repos, check for retired plugin installs, refresh the generated agents, install the beads PRIME file. No client migration, engine, PostgreSQL-bundle or PDF-stack convergence, no ladder rung, no plugin marketplace fetch, no storage-service, aspect-worker or MinerU restart; the version-transition pass that runs before every command only reports a stale aspect-worker or MinerU in this mode and restarts neither. It is the step a coordinated rollout (`scripts/claude-restart-sessions`, which reinstalls nx, updates the plugins and restarts the sessions itself) runs after its plugin update. Refuses `--auto`, `--dry-run` and `--skip-t3`. `--no-beads-prime` and `beads_prime.manage: false` are honoured; the PRIME step is left out when `NX_UPGRADE_UNATTENDED` is set (a file under the user's home is a person's step), and the agent refresh leaves an agent file that lacks the generated marker alone. It writes under the caller's own home (`~/.claude/agents`, `~/.config/beads`) and in the repositories registered with nexus, so run it as yourself |
 
 **The PostgreSQL bundle.** A local install keeps the bundle it was first set up with, and
 pg_background first shipped in the bundle at engine-service-v0.1.190 (conexus 8.2.1), so an install first set up

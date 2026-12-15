@@ -307,12 +307,16 @@ class PDFChunker:
         window = self.token_window
         capped: list[TextChunk] = []
         for c in chunks:
+            # The embedder rejects "" and whitespace, so a blank chunk or piece is not emitted.
+            if not c.text.strip():
+                continue
             if len(c.text.encode()) <= SAFE_CHUNK_BYTES and (window is None or window.fits(c.text)):
                 capped.append(c)
                 continue
             capped.extend(
                 TextChunk(text=piece, chunk_index=c.chunk_index, metadata=dict(c.metadata))
                 for piece in split_text_to_limits(c.text, SAFE_CHUNK_BYTES, window)
+                if piece.strip()
             )
         for i, c in enumerate(capped):
             c.chunk_index = i

@@ -63,18 +63,13 @@ engine and the bundle, so the driver sets the version stamp first; it waits for 
 rule (``engine_busy_reason``, boot work included) because the bundle leg defers while it works; and right before
 ``nx upgrade`` it checks that the engine is the pin and the bundle still lacks pg_background (else the leg is vacuous).
 
-The ceilings are per start and come from the first real-store runs (chas lab-m, 2026-11-10, the develop
-wheel, conexus 8.1.0 with engine 0.1.186; the f3yqd.1 seeder's 86,000 rows, 2.4 GB, and for 7.76.0 140,000
-rows in five collections, 2.6 GB). ``nx upgrade`` is 120 s from the newest release below the candidate
-(12.7 s measured from 8.0.0, a real engine change, 0.1.184 to 0.1.186) and from the last 7.x (12.6-14.2 s
-from 7.99.0), and 420 s from 7.76.0: twice the 209-211 s measured on chas lab-m with the rung-scan fix
-(nexus-mjmjl, conexus 8.1.1; 209.1 s on develop after 8.1.1, 211 s at e979863a6) for 140,000 rows in five
-collections, 2.6 GB. The 420 s is calibrated on chas lab-m. Twice, because the same upgrade varied about
-1.45 times between hosts (365 s on qwent, 531 s on chas before the fix), and no more, so the 460-662 s it
-took before the fix still fails. The silence limit is 10 s against a longest silent gap of 4.0-5.1 s
-measured (about twice; doctor showed 5.7 s on an older build). doctor (60 s, 7.5 s measured), search (30 s,
-2.8 s) and both nx upgrade ceilings from the newer starts sit at about 8 to 11 times the slowest measured;
-only the package upgrade (120 s against 0.4 s) is a pure floor against a hang, not a margin. All of them bound
+The ``nx upgrade`` ceiling is 1200 s for every start (Sam 2026-12-14, T2
+nexus/sam-ruling-880-6e-ceilings-and-swap-race-2026-12-14). The earlier per-start values (120 s from the newest release below
+the candidate and from the last 7.x, 420 s and then 600 s from 7.76.0) and the measurements behind them (chas lab-m, 2026-11-10,
+conexus 8.1.0 with engine 0.1.186; the f3yqd.1 seeder's 86,000 rows, 2.4 GB, and for 7.76.0 140,000 rows in five collections,
+2.6 GB; 209-211 s from 7.76.0 after the rung-scan fix, nexus-mjmjl) are in docs/agents/release-gates-history.md. The silence
+limit is 10 s against a longest silent gap of 4.0-5.1 s measured (about twice). doctor (60 s, 7.5 s measured) and search (30 s,
+2.8 s) sit at about 8 to 11 times the slowest measured; only the package upgrade (120 s against 0.4 s) is a pure floor against a hang, not a margin. All of them bound
 THIS fixture; a much larger store needs its own measurement. The 7.76.0 start also reads its pre-PCI rung (``nx upgrade``'s "Run the upgrade ladder's data steps", from the
 summary ``nx upgrade`` prints) and records it in ``verdict.json`` and the table, REPORT ONLY: it adds no finding
 and fails nothing. Its 420 s line was set by Sam on 2026-12-10 (twice the whole-upgrade 209-211 s) and stays report only,
@@ -142,15 +137,12 @@ from pathlib import Path
 
 
 
-def _load_seed_cache():
-    """The seed cache module beside this script (``scripts/upgrade_rehearsal_seed_cache.py``): loaded by
-    path, because this script is run, and imported by tests, without ``scripts/`` on ``sys.path``."""
-    name = "upgrade_rehearsal_seed_cache"
+def _load_sibling(name: str):
+    """A module beside this script (``scripts/<name>.py``), loaded by path: this script is run, and
+    imported by tests, without ``scripts/`` on ``sys.path``."""
     if name in sys.modules:
         return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(
-        name, Path(__file__).resolve().with_name(f"{name}.py")
-    )
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(f"{name}.py"))
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
@@ -158,7 +150,7 @@ def _load_seed_cache():
     return module
 
 
-seed_cache = _load_seed_cache()
+seed_cache = _load_sibling("upgrade_rehearsal_seed_cache")
 
 # --- named limits, from the 2026-11-10 real-store runs (slowest measured in brackets) ---------
 DEFAULT_SILENCE_LIMIT_S: float = (
@@ -856,14 +848,20 @@ def resolve_from_versions(
     finals = {v: _vkey(v) for v in published}
     finals = {v: k for v, k in finals.items() if k is not None}
     if spec != "both":
-        base, variant = split_start(spec)
-        old = _vkey(OLD_BUNDLE_VERSION)
-        if base not in published or (variant and (variant != ENGINE_FIRST or _vkey(base) is None or _vkey(base) > old)):
-            raise RehearsalError(
-                f"--from-version {spec} is not a published conexus version"
-                + (f" (a +{ENGINE_FIRST} start needs one up to {OLD_BUNDLE_VERSION}, whose bundle lacks pg_background)" if variant else "")
-            )
-        return [spec]
+        # one start, or a comma list of them: a part of the parallel gate (upgrade_rehearsal_merge.py)
+        picked: list[str] = []
+        for one in spec.split(","):
+            base, variant = split_start(one)
+            old = _vkey(OLD_BUNDLE_VERSION)
+            if base not in published or (variant and (variant != ENGINE_FIRST or _vkey(base) is None or _vkey(base) > old)):
+                raise RehearsalError(
+                    f"--from-version {one} is not a published conexus version"
+                    + (f" (a +{ENGINE_FIRST} start needs one up to {OLD_BUNDLE_VERSION}, whose bundle lacks pg_background)" if variant else "")
+                )
+            if one in picked:
+                raise RehearsalError(f"--from-version names {one} twice")
+            picked.append(one)
+        return picked
     ckey = _vkey(candidate)
     if ckey is None:
         raise RehearsalError(
@@ -3125,7 +3123,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--from-version",
         default="both",
         metavar="X.Y.Z[+engine-first]|both",
-        help="previous release to start from. 'both' (the release-gate default) runs the newest published "
+        help="previous release to start from, or a comma list of them (a part of the parallel gate: "
+        "upgrade_rehearsal_merge.py combines the parts). 'both' (the release-gate default) runs the newest published "
         f"version below the candidate, the last published 7.x, {PRE_PCI_VERSION} (the PCI keep check) and, for "
         f"a candidate above {OLD_BUNDLE_VERSION}, the two old-bundle starts ({OLD_BUNDLE_VERSION}, then "
         f"{OLD_BUNDLE_VERSION}+{ENGINE_FIRST}: install-binary of the candidate's pinned engine without its "
@@ -3224,6 +3223,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "its verdict; changes nothing that is judged, so it is not a non-default setting",
     )
     ap.add_argument(
+        "--run-id",
+        default=None,
+        help="the id the parallel script gives every part of one run; recorded in the verdict, "
+        "and the merge refuses parts of different runs (changes nothing that is judged)",
+    )
+    ap.add_argument(
         "--json-out",
         type=Path,
         help="combined verdict file (default WORK/verdict.json)",
@@ -3236,7 +3241,7 @@ def _build_parser() -> argparse.ArgumentParser:
 _NEUTRAL_DESTS = frozenset(
     {"work", "target_wheel", "target_release", "json_out", "keep_work", "help",
      # --expect-engine only adds a refusal and a check; it relaxes nothing
-     "expect_engine"}
+     "expect_engine", "run_id"}
 )
 
 
@@ -3312,6 +3317,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         say(f"{GATE_MARK} NOT RUN: {exc}", err=True)
         return EXIT_NOT_RUN
 
+    # what the parallel gate's merge compares across parts (upgrade_rehearsal_merge.py)
+    part = _load_sibling("upgrade_rehearsal_merge").part_record(
+        repo, args, candidate=candidate, engine_pin=expected_engine, published=published, versions=versions
+    )
     flags = non_default_flags(ap, args)
     if engine_jar and "--engine-jar" not in flags:
         flags.append("--engine-jar")  # NEXUS_SERVICE_JAR in the environment counts too
@@ -3396,6 +3405,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "exit_code": code,
             "non_default_flags": flags,
             "runs": verdicts,
+            "part": part,
         },
         args.json_out or cfg.work / "verdict.json",
     )

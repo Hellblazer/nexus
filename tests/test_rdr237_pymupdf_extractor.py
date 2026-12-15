@@ -31,6 +31,7 @@ from click.testing import CliRunner
 
 from nexus import config as nx_config
 from nexus import pdf_extractor as pdfx
+from nexus.errors import UnextractableContentError
 from nexus import pdf_stack
 from nexus.cli import main
 from nexus.errors import UnextractableContentError
@@ -1377,8 +1378,10 @@ def test_the_repo_pdf_indexer_hands_its_extractor_to_the_chunker(tmp_path, monke
     pdf = tmp_path / "a.pdf"
     pdf.write_bytes(b"%PDF-1.4 x")
 
-    indexer._index_pdf_file(
-        pdf, tmp_path, "docs__c__m__v1", "m", MagicMock(), MagicMock(), "k", "now", 1.0,
-        force=True, extractor="pymupdf",
-    )
+    # The stub chunks to nothing, which the repo walk now records as a per-file skip.
+    with pytest.raises(UnextractableContentError):
+        indexer._index_pdf_file(
+            pdf, tmp_path, "docs__c__m__v1", "m", MagicMock(), MagicMock(), "k", "now", 1.0,
+            force=True, extractor="pymupdf",
+        )
     assert [kw["extractor"] for kw in seen] == ["pymupdf"]

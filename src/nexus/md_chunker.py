@@ -182,17 +182,24 @@ class SemanticMarkdownChunker:
         return self._split_oversized_chunks(chunks)
 
     def _split_oversized_chunks(self, chunks: list[MarkdownChunk]) -> list[MarkdownChunk]:
-        """Post-pass: split any chunk over the storage byte cap or the
-        embedding model's token window, then renumber. It used to truncate,
+        """Post-pass, and the one place blank chunks are dropped: the embedder
+        rejects "" and whitespace, so a blank chunk (or split piece) never leaves
+        ``chunk()`` whichever path produced it. Splits any chunk over the storage
+        byte cap or the embedding model's token window, then renumbers
+        ``chunk_index`` and its metadata twin. It used to truncate,
         which dropped the end of a code block the section splitter had
         deliberately kept whole (nexus-2s91y); the window keeps every chunk
         inside what the embedder reads (nexus-spujb)."""
         window = self.token_window
         out: list[MarkdownChunk] = []
         for c in chunks:
+            if not c.text.strip():
+                continue
             if len(c.text.encode()) <= SAFE_CHUNK_BYTES and (window is None or window.fits(c.text)):
                 out.append(c)
                 continue
+            # A run of whitespace longer than the cap cuts into whitespace-only
+            # pieces; the embedder rejects those, so they are not emitted.
             out.extend(
                 MarkdownChunk(
                     text=piece,
@@ -201,6 +208,7 @@ class SemanticMarkdownChunker:
                     header_path=c.header_path,
                 )
                 for piece in split_text_to_limits(c.text, SAFE_CHUNK_BYTES, window)
+                if piece.strip()
             )
         for i, c in enumerate(out):
             c.chunk_index = i
@@ -334,6 +342,12 @@ class SemanticMarkdownChunker:
         chunk_index = 0
         for section in sections:
             section_text = self._section_text(section)
+            if not section_text.strip():
+                # An empty heading (`### ` with no text or body) has nothing
+                # to embed; Voyage rejects "" with a 400 and the whole
+                # manifest write fails. Dropping it keeps indexes contiguous
+                # because chunk_index only advances on an emitted chunk.
+                continue
             if len(section_text) / _CHARS_PER_TOKEN <= self.chunk_size:
                 chunks.append(
                     self._make_chunk(

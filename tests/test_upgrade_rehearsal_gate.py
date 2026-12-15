@@ -197,7 +197,13 @@ def test_every_option_outside_the_neutral_set_is_a_non_default_flag_when_set() -
         # --expect-engine only refuses a wrong pin and fails a start on a wrong engine: it relaxes
         # nothing (tests/test_upgrade_rehearsal_engine_identity.py holds both directions)
         "expect_engine",
+        # --run-id is a label the parallel script gives every part so the merge can refuse a stale file
+        # (nexus-6e-parallel): it changes nothing that is judged
+        "run_id",
     }
+    assert ur.non_default_flags(
+        ap, ap.parse_args(["--work", "w", "--target-release", "9.9.9", "--run-id", "r1"])
+    ) == [], "a run id does not turn the gate into NOT THE RELEASE GATE"
     assert (
         ur.non_default_flags(ap, ap.parse_args([*base, "--json-out", "x.json"])) == []
     ), "a neutral option is not a non-default flag"

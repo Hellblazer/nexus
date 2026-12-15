@@ -733,7 +733,9 @@ public final class VoyageEmbedder implements Embedder {
                             + body,
                             "TOO_MANY_TOKENS_IN_BATCH", model, batchSize, attemptNum);
                 }
-                return new RuntimeException(
+                // Typed, so a handler maps the upstream status (UpstreamStatusException#mappedHttpStatus)
+                // instead of answering a bare 500 with Voyage's reason dropped.
+                return new UpstreamStatusException(status,
                         "Voyage AI request failed: HTTP " + status + " body=" + body);
             }
 

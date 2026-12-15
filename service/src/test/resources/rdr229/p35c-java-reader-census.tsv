@@ -161,13 +161,13 @@ service/src/main/java/dev/nexus/service/db/CollectionTombstones.java	445	catalog
 service/src/main/java/dev/nexus/service/db/CollectionTombstones.java	491	catalog_collections	superseded_by	expr	jooq	-
 service/src/main/java/dev/nexus/service/db/CollectionTombstones.java	492	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/db/CollectionTombstones.java	521	catalog_collections	superseded_by	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	365	catalog_collections	name	expr	jooq	-
-service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	367	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	368	catalog_collections	name	distinct_on	jooq	-
-service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	371	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	373	catalog_collections	name	result	jooq	-
-service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	1090	chunks	collection	where	helper	-
-service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	1103	chunks	collection	where	helper	-
+service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	367	catalog_collections	name	expr	jooq	-
+service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	369	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	370	catalog_collections	name	distinct_on	jooq	-
+service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	373	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	375	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	1125	chunks	collection	where	helper	-
+service/src/main/java/dev/nexus/service/db/CombinedWriteService.java	1138	chunks	collection	where	helper	-
 service/src/main/java/dev/nexus/service/db/HighlightNameFallback.java	20	?	collection	expr	literal	0 candidate tables in the statement
 service/src/main/java/dev/nexus/service/db/IdOnlyReads.java	43	catalog_collections	name	select	alias	-
 service/src/main/java/dev/nexus/service/db/IndexRunCensusReads.java	233	catalog_documents	physical_collection	select	alias	-
@@ -266,27 +266,27 @@ service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	202	catalog_col
 service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	203	catalog_collections	superseded_by	select	jooq	-
 service/src/main/java/dev/nexus/service/vectors/PciLeafCounting.java	97	chunks	collection	where	helper	-
 service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	177	?	collection	expr	literal	0 candidate tables in the statement
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5075	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5082	catalog_collections	name	order_by	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5838	collection_vector_stats	collection	select	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5850	catalog_collections	name	join_on	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5850	collection_vector_stats	collection	join_on	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5852	collection_vector_stats	collection	order_by	jooq	not in p31-checks
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5953	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5963	catalog_collections	name	order_by	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6262	catalog_documents	physical_collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6280	catalog_document_chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6280	chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6327	catalog_document_chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6327	chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6333	chunks	collection	where	sql	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7418	gc_audit	collection	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7448	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7578	chunks	metadata.origin_collection	accessor_def	metadata_key	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7579	chunks	metadata.origin_collection	expr	bound	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7748	catalog_collections	name	select	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7751	catalog_collections	name	where	jooq	-
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7757	catalog_collections	name	result	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5109	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5116	catalog_collections	name	order_by	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5878	collection_vector_stats	collection	select	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5890	catalog_collections	name	join_on	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5890	collection_vector_stats	collection	join_on	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5892	collection_vector_stats	collection	order_by	jooq	not in p31-checks
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5993	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6003	catalog_collections	name	order_by	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6302	catalog_documents	physical_collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6320	catalog_document_chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6320	chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6367	catalog_document_chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6367	chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6373	chunks	collection	where	sql	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7458	gc_audit	collection	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7488	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7618	chunks	metadata.origin_collection	accessor_def	metadata_key	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7619	chunks	metadata.origin_collection	expr	bound	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7788	catalog_collections	name	select	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7791	catalog_collections	name	where	jooq	-
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7797	catalog_collections	name	result	jooq	-
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	82	catalog_collections	name	where	sql	-
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	82	catalog_collections	superseded_by	where	sql	-
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	83	catalog_collections	superseded_by	where	sql	-

@@ -2674,7 +2674,9 @@ def _pdf_chunks(
         if chunk_chars is not None
         else PDFChunker(token_window=window)
     )
-    chunks = chunker.chunk(result.text, result.metadata)
+    # Boundary filter: the embedder rejects "" and whitespace, so a blank chunk never reaches it,
+    # whatever the chunker produced.
+    chunks = [c for c in chunker.chunk(result.text, result.metadata) if c.text.strip()]
     if not chunks:
         if result.text.strip():
             # nexus-aold: text was extracted but the chunker produced zero chunks.
@@ -2754,13 +2756,15 @@ def _markdown_chunks(
     extraction_source: str = "file",
     collection_name: str = "",
     row_model: str | None = None,
+    chunked_to_nothing: list[bool] | None = None,
 ) -> list[tuple[str, str, dict, dict]]:
     """Chunk a Markdown file and return (id, text, metadata, positions) tuples.
 
     *positions* is the chunk's position fields as a dict of their own; see :func:`_pdf_chunks`. The metadata
     is the chunk row, the CHUNK keys only (RDR-236 Phase 4 Step 1): *extraction_source* and the title and
     author of the frontmatter are the catalog document's (``_catalog_markdown_hook``), not written here.
-    *collection_name* decides the token window; see :func:`_pdf_chunks`.
+    *collection_name* decides the token window; see :func:`_pdf_chunks`. *chunked_to_nothing* is an out-parameter:
+    a ``True`` is appended when the file has no chunk left after the blank ones are dropped.
 
     Chunks carry no git provenance (RDR-101 Phase 5c), so no subprocess runs (nexus-ru672).
     """
@@ -2782,10 +2786,17 @@ def _markdown_chunks(
     base_meta: dict = {
         "corpus": corpus,
     }
-    chunks = SemanticMarkdownChunker(
-        token_window=window_for_collection(collection_name, target_model, row_model=row_model),  # nexus-spujb, nexus-25wlq
-    ).chunk(body, base_meta)
+    # Boundary filter: the embedder rejects "" and whitespace, so a blank chunk never reaches it,
+    # whatever the chunker produced.
+    chunks = [
+        c for c in SemanticMarkdownChunker(
+            token_window=window_for_collection(collection_name, target_model, row_model=row_model),  # nexus-spujb, nexus-25wlq
+        ).chunk(body, base_meta)
+        if c.text.strip()
+    ]
     if not chunks:
+        if chunked_to_nothing is not None:
+            chunked_to_nothing.append(True)  # out-param: index_markdown rolls back and raises
         return []
 
     from nexus.metadata_schema import make_chunk_metadata, position_fields  # noqa: PLC0415 — circular-dep avoidance (nexus.metadata_schema)
@@ -3520,12 +3531,21 @@ def index_pdf(
         collection_name=col_name,
         **({"sensitive": True} if ext_sensitive else {}),
     )
-    prepared = chunk_fn(
-        pdf_path, content_hash, target_model, now_iso, corpus,
-        row_model=None if local_target_model is not None else target_model,
-    )
+    try:
+        prepared = chunk_fn(
+            pdf_path, content_hash, target_model, now_iso, corpus,
+            row_model=None if local_target_model is not None else target_model,
+        )
+    except Exception as exc:
+        _rollback_if_freshly_minted(exc)
+        raise
     if not prepared:
-        return _empty_meta if return_metadata else 0
+        if dry_run:
+            return _empty_meta if return_metadata else 0
+        # No chunk to write: a fresh registration would stay a chunk_count=0 phantom (nexus-rqsh1).
+        _unchunkable = UnchunkableContentError(f"{pdf_path} has no chunkable text and cannot be chunked")
+        _rollback_if_freshly_minted(_unchunkable)
+        raise _unchunkable
 
     # Route: incremental for large documents, original path for small ones
     if len(prepared) > _INCREMENTAL_THRESHOLD:
@@ -4294,15 +4314,21 @@ def index_markdown(
             from nexus.catalog.store_hook import rollback_minted_catalog_entry  # noqa: PLC0415 — circular-dep avoidance (nexus.catalog.store_hook)
             rollback_minted_catalog_entry(doc_id, original_error=str(exc))
         raise
+    # A file that has content but chunks to nothing (blank headings only, frontmatter only) is
+    # unchunkable like the zero-byte and whitespace-only files refused above, but only the chunker
+    # can tell. ``_markdown_chunks`` reports it through this list, so a document THIS call just
+    # minted is not left as a chunk_count=0 phantom (nexus-rqsh1, nexus-5j8fp).
+    _chunked_to_nothing: list[bool] = []
     chunk_fn = partial(
         _markdown_chunks,
         base_path=base_path,
         doc_id=doc_id,
         extraction_source=extraction_source,
         collection_name=col_name,
+        chunked_to_nothing=_chunked_to_nothing,
     ) if base_path else partial(
         _markdown_chunks, doc_id=doc_id, extraction_source=extraction_source,
-        collection_name=col_name,
+        collection_name=col_name, chunked_to_nothing=_chunked_to_nothing,
     )
     # The hook chain keys the aspect queue on this path, so it is the catalog's own spelling of the
     # document (nexus-b0y6w class e); only a base_path caller pays the catalog read.
@@ -4323,6 +4349,15 @@ def index_markdown(
         content_type="markdown",
         chunk_row_model=True,
     )
+    if _chunked_to_nothing:
+        _unchunkable = UnchunkableContentError(
+            f"{md_path} has content but no chunkable text (empty headings or frontmatter only) "
+            "and cannot be chunked"
+        )
+        if _doc_just_created:
+            from nexus.catalog.store_hook import rollback_minted_catalog_entry  # noqa: PLC0415 — circular-dep avoidance (nexus.catalog.store_hook)
+            rollback_minted_catalog_entry(doc_id, original_error=str(_unchunkable))
+        raise _unchunkable
 
     def _stamp_last() -> None:
         """The stamp, LAST: a kill in the enrichment above leaves the fence 'indexing', so the next

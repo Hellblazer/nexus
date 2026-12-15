@@ -13,6 +13,8 @@ Moved from AGENTS.md on 2026-10-14 (nexus-2ziaz). AGENTS.md is loaded into every
 | Self-hosted runners and fork PRs | [self-hosted-runners.md](self-hosted-runners.md) | [`.claude/rules/ci-and-runners.md`](../../.claude/rules/ci-and-runners.md) |
 | Workflows § Release cadence policy | [release-cadence.md](release-cadence.md) | [`.claude/rules/releases-and-engine.md`](../../.claude/rules/releases-and-engine.md) |
 | Workflows § Plugin-only releases | [plugin-release-channel.md](plugin-release-channel.md) | [`.claude/rules/releases-and-engine.md`](../../.claude/rules/releases-and-engine.md) |
+| Workflows § Plugin-only fast lane (the steps) | [plugin-only-fast-lane.md](plugin-only-fast-lane.md) | [`.claude/skills/release/SKILL.md`](../../.claude/skills/release/SKILL.md) |
+| Release gates: history, incidents, measurements | [release-gates-history.md](release-gates-history.md) | [`.claude/skills/release/SKILL.md`](../../.claude/skills/release/SKILL.md) |
 | Workflows § Engine-service release (authority) | [engine-service-release.md](engine-service-release.md) | [`.claude/rules/releases-and-engine.md`](../../.claude/rules/releases-and-engine.md) |
 | Workflows § Cutting a release | [cutting-a-release.md](cutting-a-release.md) | [`.claude/rules/releases-and-engine.md`](../../.claude/rules/releases-and-engine.md) |
 | Worktrees: one session, one worktree | [worktrees.md](worktrees.md) | `AGENTS.md` |

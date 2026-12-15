@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: release
-# guards: nexus-rbmja.6; .claude/skills/release/SKILL.md
+# guards: nexus-rbmja.6; docs/agents/plugin-only-fast-lane.md; .claude/skills/release/SKILL.md
 # class: A
 """The release skill's "Plugin-only fast lane" section (nexus-rbmja.6).
 
-The section is the only place a reader learns how to cut a plugin-only release,
-so it must exist, name the machinery by real paths, and not name the retired
+The lane lives in docs/agents/plugin-only-fast-lane.md (moved out of the skill by
+nexus-release-skill-restructure; the skill keeps a pointer section). It is the only
+place a reader learns how to cut a plugin-only release, so it must exist, name the machinery by real paths, and not name the retired
 anchored channel (nexus-rbmja retires it). Design of record: T2
 nexus/design-plugin-only-fast-lane.md.
 """
@@ -22,6 +23,7 @@ pytestmark = pytest.mark.census
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL = REPO_ROOT / ".claude" / "skills" / "release" / "SKILL.md"
+LANE = REPO_ROOT / "docs" / "agents" / "plugin-only-fast-lane.md"
 HEADING = "Plugin-only fast lane"
 
 REQUIRED_TOKENS = (
@@ -42,10 +44,10 @@ _PATH_RE = re.compile(r"\b((?:scripts|tests/e2e)/[A-Za-z0-9_./-]*[A-Za-z0-9_])")
 
 
 def _section() -> str:
-    """Lines from the "Plugin-only fast lane" heading to the next heading of
+    """Lines of the lane document from the "Plugin-only fast lane" heading to the next heading of
     the same or a higher level (fenced code blocks may hold `#` comments, so
     fences are tracked)."""
-    lines = SKILL.read_text(encoding="utf-8").splitlines()
+    lines = LANE.read_text(encoding="utf-8").splitlines()
     start = level = None
     fenced = False
     body: list[str] = []
@@ -60,7 +62,7 @@ def _section() -> str:
         if heading and len(heading.group(1)) <= level:
             break
         body.append(line)
-    assert start, f'{SKILL}: no heading "{HEADING}"'
+    assert start, f'{LANE}: no heading "{HEADING}"'
     return "\n".join(body)
 
 
@@ -226,3 +228,12 @@ def test_skill_outside_the_section_does_not_point_at_the_retired_channel() -> No
     text = SKILL.read_text(encoding="utf-8")
     assert "plugin channel cut" not in text
     assert "anchored" not in text.lower()
+
+
+def test_the_skill_keeps_a_pointer_section_to_the_lane_document() -> None:
+    """The skill names the lane under its old heading and links the document that holds the steps;
+    the steps themselves are not duplicated there."""
+    text = SKILL.read_text(encoding="utf-8")
+    assert f"## {HEADING}" in text
+    assert "docs/agents/plugin-only-fast-lane.md" in text
+    assert "cherry-pick -x" not in text, "the lane's steps have crept back into the skill"

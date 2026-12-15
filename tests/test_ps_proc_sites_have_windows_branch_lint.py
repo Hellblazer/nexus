@@ -160,7 +160,7 @@ def test_the_scan_sees_the_modules_it_guards() -> None:
         "session.py",
         "daemon/service_registry.py",
         "daemon/aspect_worker_daemon.py",
-        "commands/doctor.py",
+        "orphan_trackers.py",  # was commands/doctor.py before the orphan row moved out
         "_install/census_core.py",
     ):
         assert expected in found, (expected, sorted(found))

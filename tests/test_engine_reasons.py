@@ -46,6 +46,15 @@ def test_the_quarantine_restore_busy_reason_equals_the_engines() -> None:
     assert match.group(1) == QUARANTINE_RESTORE_BUSY_REASON
 
 
+def test_the_search_statement_timeout_reason_equals_the_engines() -> None:
+    from nexus.db.engine_reasons import SEARCH_STATEMENT_TIMEOUT_REASON  # noqa: PLC0415 — test-local import
+
+    engine = _HTTP_UTIL.parent.parent / "vectors" / "SearchStatementTimeoutException.java"
+    match = re.search(r'SEARCH_STATEMENT_TIMEOUT_REASON\s*=\s*"([a-z_]+)"', engine.read_text())
+    assert match, "SearchStatementTimeoutException no longer declares SEARCH_STATEMENT_TIMEOUT_REASON"
+    assert match.group(1) == SEARCH_STATEMENT_TIMEOUT_REASON
+
+
 @pytest.mark.parametrize(
     "name",
     [

@@ -301,9 +301,6 @@ _AND_CHAIN_ALLOWED: dict[tuple[str, str], str] = {
     ("src/nexus/commands/hooks.py", "REPO_TOP=\"$(git rev-parse --show-toplevel)\""): (
         "the body of the git post-commit hook nexus writes; git runs it under sh"
     ),
-    ("src/nexus/commands/doctor.py", "awk '$2==1 && /multiprocessing/"): (
-        "an awk condition inside a POSIX ps | awk | xargs pipeline, not a command chain"
-    ),
     ("conexus/hooks/scripts/routing/subagent_git_write_requires_orchestrator.py", "(?:&&|"): (
         "a regex that splits a shell command line at its separators"
     ),

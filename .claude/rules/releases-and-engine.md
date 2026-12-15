@@ -41,7 +41,7 @@ Full text: [plugin-release-channel](../../docs/agents/plugin-release-channel.md)
 
 **Authority and the full incident archive: [engine-service-release](../../docs/agents/engine-service-release.md)** (the full text, not a summary). Invoke the `engine-release` skill as the executable checklist.
 
-- The Java engine-service binary is cut by an `engine-service-vX.Y.Z` tag, separate from the PyPI release and not gated by it. **Prep is AI, the tag push is human (Sam).** Version is tag-stamped; there is no manifest to bump.
+- The Java engine-service binary is cut by an `engine-service-vX.Y.Z` tag, separate from the PyPI release and not gated by it. **Prep is AI; Sam pushes the tag, or the AI does on Sam's go for the named release (the `engine-release` skill, Step 4).** Version is tag-stamped; there is no manifest to bump.
 - Build or test the engine only through `scripts/mvnw-leased.sh`, never a bare `./mvnw`/`mvn` (one builder at a time). On a lab pool host pass `--lab-run <class>` rather than wrapping it in `lab-run`: the lease comes before the grant, so a build waiting its turn holds no cores (nexus-iqmih).
 - **ONE engine identity per release:** bump `REQUIRED_ENGINE_VERSION` in `src/nexus/engine_version.py` unconditionally to the engine the release was built and gated with. It also derives `PINNED_SERVICE_TAG`. Local-mode installs get only what that constant names.
 - **Paired release:** cut the engine tag FIRST (a tag cut is never blocked); the client release bumps the pin in the same release; the deploy fires before or at client-tag push, never "eventually". `scripts/check_engine_release_floor.py --client-precondition engine-service-vX.Y.Z` gates the DEPLOY, never the tag cut.
@@ -50,7 +50,7 @@ Full text: [plugin-release-channel](../../docs/agents/plugin-release-channel.md)
 
 ## Cutting a release (version bump + tag-push to PyPI)
 
-**The `release` skill is the authority and the executable checklist.** Invoke it (`/conexus:release`, or `Skill` on `release`); this section is a pointer. `docs/contributing.md#release-process` is the long form for rollback and one-time setup. Full text: [cutting-a-release](../../docs/agents/cutting-a-release.md).
+**The `release` skill is the authority and the executable checklist.** Invoke it with `Skill` on `release`; this section is a pointer. `docs/contributing.md#release-process` is the long form for rollback and one-time setup. Full text: [cutting-a-release](../../docs/agents/cutting-a-release.md).
 
 **Step 0 stays here because other sections cite it.** The engine-freshness gate is BLOCKING and is a command, not a prose eyeball-check (nexus-i5c2u):
 

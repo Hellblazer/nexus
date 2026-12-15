@@ -76,6 +76,8 @@ see "Installs that predate Postgres" below.) Each rung detects, converges, and
 verifies before completion is recorded; the walk is idempotent and resumable. An
 install dormant since 5.x converges the same way a current one no-ops.
 
+A coordinated rollout that restarts the Claude sessions itself runs `nx upgrade --client-steps` instead: the git-hook refresh, the retired-plugin check, the generated-agent refresh and the beads PRIME file, with no migration, engine install, plugin fetch or service restart.
+
 ## Reporting before running
 
 - `nx doctor` — reports pending rungs read-only, plus era debt (legacy chunk
