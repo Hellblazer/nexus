@@ -18,8 +18,8 @@ RDR-268 Step 7 (nexus-c6t9v.2.11). Codex runs SessionStart on the first turn of 
 Project instructions are not loaded here: Codex loads ``AGENTS.md`` itself, and a hook that copied it would show it twice.
 
 None of the Claude start-of-session text is copied: it names ``claude -p``, SubagentStart and Claude tool names. The whole text is
-capped at :data:`SESSION_CONTEXT_MAX_BYTES`; the Codex hook entry sets ``additionalContextLimit`` above it so Codex does not spill
-it to disk. Scoped by the thread id (``session_id``) and its binding generation: a fork is a new thread and reads nothing of its parent's.
+capped at :data:`SESSION_CONTEXT_MAX_BYTES`; the Codex hook entry sets ``additionalContextLimit`` (a token count, 6000, not bytes; at 3 bytes a token it holds the cap) so
+Codex does not spill it to disk. Scoped by the thread id (``session_id``) and its binding generation: a fork is a new thread and reads nothing of its parent's.
 """
 from __future__ import annotations
 

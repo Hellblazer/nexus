@@ -41,8 +41,7 @@ before a compaction (a checkpoint that the next thread start restores), at stop 
 review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
 of flagged scratch, best effort). Codex runs a hook only after the user trusts it
 in `/hooks`, and skips an untrusted one without a message; `nx doctor` reports
-that. There is no hook at the start of a dispatched agent, so such an agent gets
-what its brief says.
+that. This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
@@ -66,7 +65,7 @@ Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__
 
 ## Relay Reception (MANDATORY)
 
-Validate the relay before starting. This package has no start hook for a dispatched agent to list the fields; [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md) defines them:
+Validate the relay before starting. This package registers no hook at the start of a dispatched agent to list the fields; [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md) defines them:
 
 1. [ ] Non-empty **Task** field (1-2 sentences)
 2. [ ] **Bead** field present (ID with status, a tracking id, or 'none')

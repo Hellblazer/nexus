@@ -25,11 +25,13 @@ their work. The Codex package provides no native agent profiles or hooks
 
 #### Gap 1: Session continuity depends on the conversation
 
-A fresh or resumed Codex thread needs the current project instructions and
-threads-board entry for its work. The threads board is the shared record of
-what each session is doing and waiting for. Today the skills tell Codex how to
-find that context when invoked. The package had no event handler to load it or
-recover it after context compaction; Step 7 adds them.
+A resumed, cleared, forked or compacted Codex thread needs its threads-board
+entry, and every thread needs the current project instructions. The threads board
+is the shared record of what each session is doing and waiting for. Today the
+skills tell Codex how to find that context when invoked. The package had no event
+handler to load the board entry or recover it after context compaction; Step 7
+adds them. A new thread has no identity yet, so it gets the Codex guidance only.
+Project instructions are Codex's own `AGENTS.md` load, which no hook repeats.
 
 #### Gap 2: Specialist procedures do not start independent reviews
 
@@ -80,9 +82,10 @@ work, and the Codex package provides no native agent profiles. It registers hook
 (the programs the host calls at specific points in a session) for session context,
 mail, compaction, review continuation and session end (Steps 4 and 7).
 
-Impact: a fresh or resumed thread needs the current project instructions and
-its threads-board entry, and the package had no event handler to load them
-(Gap 1; Step 7 adds them). A specialist skill read in the main thread cannot satisfy the
+Impact: a resumed, cleared, forked or compacted thread needs its threads-board
+entry, and the package had no event handler to load it (Gap 1; Step 7 adds it for
+those sources). A new thread gets guidance only, and project instructions come
+from Codex's own `AGENTS.md` load. A specialist skill read in the main thread cannot satisfy the
 requirement for separate reviews (Gap 2).
 
 Constraints: repository safeguards must still apply when work is delegated
@@ -95,7 +98,10 @@ generic read gives no owner-only guarantee (268-research-1).
   ChatGPT Desktop 26.1209.41427 (268-research-2). The same desktop-bundled
   binary ran the compaction and timeout fixture (268-research-4).
 - Local Codex requires trust for non-managed plugin hook definitions and skips an
-  untrusted or changed hook without a message (live, 0.177.4), and it
+  untrusted or changed hook without a message (by source: `hooks/src/engine/discovery.rs:955-975` registers a handler only when it is
+  trusted, and pushes no warning when it drops one; the install gate lists a fresh
+  home's hooks as untrusted, `scripts/codex/install_gate.py`; no live run of an
+  untrusted hook was made), and it
   loads custom agent profiles from project or user configuration
   (Investigation).
 - On the Nexus side, the existing local MCP server is reused through the
@@ -343,9 +349,10 @@ Register trusted `SessionStart` and compaction handlers to load or restore
 small amounts of project and threads-board context. Treat cleanup hooks as
 best effort and retain the engine's expiry and recovery paths. Scope work
 and cached state to the current thread and binding generation. SessionStart
-loads the thread's threads-board entry from the identity the engine indexes under
-the thread's session id (one read, 1.5 s, failing open to a line that says it could
-not be loaded); project instructions are Codex's own `AGENTS.md` load, which a
+loads the thread's threads-board entry on every source but `startup`: two engine
+requests (the identity index under the thread's session id, then the board search)
+under one 1.5 s deadline, failing open to a line that says it could not be loaded.
+A new thread gets guidance only. Project instructions are Codex's own `AGENTS.md` load, which a
 hook does not repeat. The compaction checkpoint is keyed by thread and generation
 and written under one 6 s deadline. A fork must
 resolve independently. `CODEX_THREAD_ID` is a shell-tool variable and is not in
@@ -399,7 +406,8 @@ deadline set below the hook timeout, so the gateway retry does not sleep
 past the hook. That follows from `_refreshable_client.py` and was not run;
 a hung read is not shown to be bounded by it. The deadline value is Open
 Question 8. A hung engine still costs each prompt up to the hook
-timeout, declared as 3 s (Codex timeouts are whole seconds; Sam's 2.5 s cannot
+timeout, declared as 3 s (Codex timeouts are whole seconds, `timeout_sec: Option<u64>`
+at `protocol/src/hooks.rs:159`, so the 2.5 s design budget of nexus-c6t9v.1.2 cannot
 be declared). A lapsed identity delivers nothing and, in the preview, says
 nothing (268-research-22). When the tool finds no usable token it should
 return a fixed notice that mail could not be checked, without a network
@@ -504,7 +512,8 @@ it must be tested against the real hook parser. Under Codex 0.177.4 the
 shared routing guards failed open: their deny carried a `reason` key Codex
 rejects, and the command ran (268-research-20). The Step 11 adapter passes that
 test against the real parser (a policy deny stops the command; a policy `ask`
-becomes a deny that says confirmation is needed, because Codex refuses `ask`), but
+becomes a deny that says confirmation is needed, because Codex refuses `ask`: `output_parser.rs:461-462` reports "unsupported
+permissionDecision:ask", and a failed hook lets the call run), but
 the Codex package registers no repository-write guard yet, so the sandbox is the only
 enforcement of repository writes in read-only and workspace-write parents. A full-access parent has only the repository commands that a
 command actually invokes, and a plain `git push` bypasses
@@ -800,12 +809,15 @@ Register the trusted `SessionStart` and compaction handlers, and the bounded
 continuation hook for a missing required review. Built (nexus-c6t9v.2.11, .2.12):
 SessionStart adds the Codex guidance and the thread's threads-board entry and, after
 a compaction, restores the checkpoint PreCompact wrote (Codex lets PreCompact add
-no context); Stop continues a turn that edited files without both reviews, at most
+no context: its output parser, `output_parser.rs:241-248`, reads no context field
+and the generated pre-compact output schema has none); Stop continues a turn that edited files without both reviews, at most
 twice per thread and turn, when `NX_CODEX_REQUIRE_REVIEWS=1` (an environment
-switch for now); SessionEnd flushes flagged T1 rows to T2 within 1.5 s. Their state
-is scoped to the current thread and binding generation, and a fork resolves its
-identity on its own. Test each handler through the real hook parser, and check that context
-loads on a new, resumed and compacted thread. The `compact` source is verified
+switch for now); SessionEnd flushes flagged T1 rows to T2 within 1.5 s. Only the
+checkpoint is scoped to the thread and its binding generation; the Stop counter is
+keyed by thread and turn, and SessionEnd keeps no state. A fork resolves its
+identity on its own. Test each handler through the real hook parser, and check that
+the board entry loads on a resumed, cleared, forked and compacted thread and that a
+new thread gets guidance only. The `compact` source is verified
 live at 0.177.4 (SessionStart runs again on the first turn after a compaction with
 `source` `compact`; `tests/test_codex_hook_parser_live.py`), and the identity a desktop thread supplies
 is verified by source and a live run but not on a desktop thread (API
@@ -1008,8 +1020,9 @@ decisions.
 - What timeout does the prompt hook get, and does it need a breaker? The three
   seconds is the research fixture's configured hook timeout
   (`evidence/rdr-268/run.py:409`; `evidence/rdr-268/outage.md:32`), not a Codex
-  limit. The package declares hook timeout 3 s (Codex timeouts are whole seconds;
-  Sam's 2.5 s cannot be declared). A hung engine costs every prompt the full budget, and the design has no
+  limit. The package declares hook timeout 3 s (Codex timeouts are whole seconds,
+  `protocol/src/hooks.rs:159`; the 2.5 s design budget of nexus-c6t9v.1.2 cannot be
+  declared). A hung engine costs every prompt the full budget, and the design has no
   breaker or backoff. A 502 injected at the HTTP transport outlived the hook by
   14 seconds because the spike set no deadline (268-research-21). The choices
   include a value taken from Step 2's measurement, the fixture's value, and a
@@ -1019,7 +1032,7 @@ decisions.
   deliver nothing silently: an untrusted or modified hook, a missing route, a
   lapsed lease, a timeout, a never-ready server and a dropped role (Failure
   Modes)? An untrusted or modified hook is reported by `nx doctor` and the Codex
-  `setup_status`; Codex shows no in-thread notice for it. The options are one "mail could not be checked" notice for all of
+  `setup_status`; no in-thread notice for it was seen (inferred, not read: discovery.rs pushes no warning when it drops the hook, and the host's own display was not checked). The options are one "mail could not be checked" notice for all of
   them, trying the engine before a notice, and a capability probe before the
   first read. RDR-253 has a precedent for the probe: `/version` carries
   `identity_self_seat_supported: true` on an engine that admits the data
@@ -1042,12 +1055,13 @@ decisions.
   **Verify**: First-prompt latency is recorded on a loaded machine and against a
   remote engine (Step 2).
 - **Scenario**: New thread in the desktop entry point, with a Claude peer
-  sending a message, and no manual poll. **Verify**: The thread loads project
-  context, receives the message on the next prompt, and replies through its own
+  sending a message, and no manual poll. **Verify**: The thread loads guidance and
+  Codex's own `AGENTS.md`, receives the message on the next prompt, and replies through its own
   mailbox. This is the MVV (Steps 3, 4 and 13).
 - **Scenario**: Session and continuation hooks. **Verify**: The context loads on
-  a new, resumed and compacted thread, the state is scoped to the thread and
-  generation, a hung engine costs a start at most 1.5 s, and each handler passes the
+  a resumed, cleared, forked and compacted thread (a new thread gets guidance only),
+  the checkpoint is scoped to the thread and generation (the Stop counter is keyed by
+  thread and turn, and SessionEnd keeps no state), a hung engine costs a start at most 1.5 s, and each handler passes the
   real hook parser; the install gate loads the hooks in a real Codex and compares
   the doctor's trust answer with Codex's (Step 7).
 - **Scenario**: Each generated role loads. **Verify**: Every generated profile

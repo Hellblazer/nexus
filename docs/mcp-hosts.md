@@ -111,13 +111,13 @@ errors, times out or is skipped leaves the thread running without it.
 
 | Hook | What it does | Timeout |
 |---|---|---|
-| SessionStart | Adds the Codex guidance and a few session notes. On a resumed, cleared, forked or compacted thread it also loads the thread's threads-board entry from the engine (one read, 1.5 s, a line saying so when the engine does not answer). After a compaction it restores the checkpoint PreCompact wrote. A new thread has no identity yet and makes no engine read. | 10 s |
+| SessionStart | Adds the Codex guidance and a few session notes. On a resumed, cleared, forked or compacted thread it also loads the thread's threads-board entry from the engine (two engine requests, the identity index then the board search, under one 1.5 s deadline, a line saying so when the engine does not answer). After a compaction it restores the checkpoint PreCompact wrote. A new thread has no identity yet and makes no engine read. | 10 s |
 | UserPromptSubmit | Calls the `mailbox_peek` tool of the `nexus` server and adds a notice naming the sender and message reference when mail waits. It never carries a body. | 3 s |
 | PreCompact | Writes a working-state checkpoint (branch, changed files, recent commits, beads in progress) for the thread and its binding generation, under one 6 s deadline. Codex lets PreCompact add no context, so SessionStart restores it. | 10 s |
 | Stop | With `NX_CODEX_REQUIRE_REVIEWS=1`, continues a turn that edited files and has not dispatched both a `code_review_expert_` and a `substantive_critic_` agent, at most twice per thread and turn. Off by default. | 10 s |
 | SessionEnd | Flushes the flagged T1 scratch rows of the thread's tree to T2 within 1.5 s. Best effort: the engine's own expiry still applies. | 3 s |
 
-Codex timeouts are whole seconds, so the 2.5 s the mail check would like is declared as 3 s. Project instructions are not
+Codex timeouts are whole seconds, so the 2.5 s design budget of the mail check is declared as 3 s. Project instructions are not
 loaded by a hook: Codex reads `AGENTS.md` itself.
 
 Codex runs a plugin hook only after you trust it, and it skips an untrusted
