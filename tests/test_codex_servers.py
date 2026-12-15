@@ -61,13 +61,13 @@ def test_the_block_names_the_plugin_servers_and_points_at_absolute_entry_points(
     result = sync(home)
     assert result.status == "written" and result.path == home / "config.toml"
     table = parsed(home)["mcp_servers"]
-    assert set(table) == {"nexus", "nexus-catalog", "sequential-thinking", "serena"}
+    assert set(table) == {"nexus", "nexus-catalog", "serena"}
     assert table["nexus"] == {"command": "/opt/nx/bin/nx-mcp-codex", "args": [], "tool_timeout_sec": 600,
                               "env": {"NX_MCP_HOST": "codex"}}
     assert table["nexus-catalog"] == {"command": "/opt/nx/bin/nx-mcp-catalog", "args": [], "env": {"NX_MCP_HOST": "codex"}}
-    seq = home / "plugins/cache/nexus-plugins/conexus/8.8.0/mcp/sequential_thinking.py"
-    assert table["sequential-thinking"] == {"command": "/opt/uv/bin/uv", "args": [
-        "run", "--no-config", "--no-project", "--python", ">=3.12", str(seq)]}
+    # sequential-thinking stays the plugin's: its cache path carries the plugin version, so a block entry would dangle
+    # after Codex upgrades the plugin by itself, and its spec fits the plugin budget once nexus and the catalog leave it
+    assert "sequential-thinking" not in table
     assert table["serena"] == {"command": "/opt/uv/bin/uvx", "args": SERENA_ARGS}
     # the plugin servers these replace are the same names, and the plugin settings are untouched
     assert parsed(home)["plugins"]["conexus@nexus-plugins"] == {"enabled": True}
@@ -148,7 +148,7 @@ def test_a_server_the_user_defined_outside_the_block_is_not_duplicated(tmp_path:
     result = sync(home)
     table = parsed(home)["mcp_servers"]
     assert table["nexus"] == {"command": "/mine/nx-mcp"}
-    assert set(table) == {"nexus", "nexus-catalog", "sequential-thinking", "serena"}
+    assert set(table) == {"nexus", "nexus-catalog", "serena"}
     assert any("nexus" in note and "yours" in note for note in result.notes)
 
 
@@ -165,7 +165,7 @@ def test_servers_that_need_a_missing_piece_are_skipped_with_a_note(tmp_path: Pat
     result = servers.sync_servers(home, which=lambda name: None if name in {"uv", "uvx"} else which(name))
     table = parsed(home)["mcp_servers"]
     assert set(table) == {"nexus", "nexus-catalog"}
-    assert any("sequential-thinking" in n for n in result.notes) and any("serena" in n for n in result.notes)
+    assert any("serena" in n for n in result.notes) and not any("sequential-thinking" in n for n in result.notes)
 
 
 def test_no_config_file_is_created_with_the_block_alone(tmp_path: Path) -> None:
@@ -228,7 +228,7 @@ def test_the_command_writes_to_the_home_it_is_given_and_reports_the_servers(tmp_
     out = CliRunner().invoke(main, ["codex", "install-servers", "--home", str(home)])
     assert out.exit_code == 0, out.output
     assert "nexus" in out.output and "tool_timeout_sec" not in out.output
-    assert set(parsed(home)["mcp_servers"]) == {"nexus", "nexus-catalog", "sequential-thinking", "serena"}
+    assert set(parsed(home)["mcp_servers"]) == {"nexus", "nexus-catalog", "serena"}
     bad = make_home(tmp_path, "model = \n", name="bad")
     refused = CliRunner().invoke(main, ["codex", "install-servers", "--home", str(bad)])
     assert refused.exit_code != 0 and "does not parse" in refused.output
@@ -266,3 +266,69 @@ def test_the_setup_skill_names_the_install_servers_fix_for_a_cli_that_works_in_a
 def test_the_setup_skill_says_the_step_writes_the_codex_config_and_codex_asks_for_approval() -> None:
     step = _setup_skill()[_setup_skill().index("## Step 4 (Codex)"):]
     assert "~/.codex/config.toml" in step and "approval" in step
+
+
+def test_a_symlinked_config_is_written_through_the_link(tmp_path: Path) -> None:
+    """A dotfiles user keeps config.toml in a repo and links it; replacing the link with a regular file moves their config."""
+    home = make_home(tmp_path)
+    real = tmp_path / "dotfiles" / "codex-config.toml"
+    real.parent.mkdir()
+    real.write_bytes((home / "config.toml").read_bytes())
+    (home / "config.toml").unlink()
+    (home / "config.toml").symlink_to(real)
+    result = sync(home)
+    assert result.status == "written"
+    assert (home / "config.toml").is_symlink() and (home / "config.toml").resolve() == real
+    assert servers.BEGIN in real.read_text(encoding="utf-8")
+    assert "nexus" in tomllib.loads(real.read_text(encoding="utf-8"))["mcp_servers"]
+    assert sync(home, remove=True).status == "removed" and (home / "config.toml").is_symlink()
+    assert servers.BEGIN not in real.read_text(encoding="utf-8")
+
+
+def test_only_the_newest_backups_are_kept(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    for n in range(8):
+        sync(home)
+        text = (home / "config.toml").read_text(encoding="utf-8")
+        (home / "config.toml").write_text(text.replace("/opt/nx/bin/nx-mcp-codex", f"/gone{n}/nx-mcp-codex"), encoding="utf-8")
+    sync(home)
+    backups = sorted(home.glob("config.toml.nexus-backup-*"))
+    assert len(backups) == servers.MAX_BACKUPS == 5
+    newest = backups[-1].read_text(encoding="utf-8")
+    assert "/gone7/nx-mcp-codex" in newest, "the kept backups are the newest, so the last pre-write file is among them"
+
+
+def test_an_entry_point_inside_an_activated_venv_is_replaced_by_the_tool_install_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    venv = tmp_path / "work" / ".venv"
+    tool_bin = tmp_path / "tools-bin"
+    tool_bin.mkdir()
+    for exe in ("nx-mcp-codex", "nx-mcp-catalog"):
+        (tool_bin / exe).write_text("#!/bin/sh\n")
+        (tool_bin / exe).chmod(0o755)
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(tool_bin))
+    in_venv = {"nx-mcp-codex": str(venv / "bin/nx-mcp-codex"), "nx-mcp-catalog": str(venv / "bin/nx-mcp-catalog")}
+    home = make_home(tmp_path, plugins=("conexus",))
+    result = servers.sync_servers(home, which=lambda name: in_venv.get(name) or which(name))
+    table = parsed(home)["mcp_servers"]
+    assert table["nexus"]["command"] == str(tool_bin / "nx-mcp-codex")
+    assert table["nexus-catalog"]["command"] == str(tool_bin / "nx-mcp-catalog")
+    assert any("virtual environment" in n for n in result.notes)
+
+
+def test_an_entry_point_only_in_an_activated_venv_is_refused_before_any_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    venv = tmp_path / "work" / ".venv"
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(tmp_path / "no-such-dir"))
+    home = make_home(tmp_path)
+    before = (home / "config.toml").read_bytes()
+    with pytest.raises(servers.CodexConfigError, match="virtual environment"):
+        servers.sync_servers(home, which=lambda name: str(venv / "bin" / name) if name.startswith("nx-mcp") else which(name))
+    assert (home / "config.toml").read_bytes() == before
+
+
+def test_an_entry_point_outside_the_venv_is_used_as_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "work" / ".venv"))
+    home = make_home(tmp_path)
+    sync(home)
+    assert parsed(home)["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"

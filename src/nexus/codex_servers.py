@@ -4,13 +4,18 @@
 Codex gives every agent-plugin MCP server one shared tool-spec budget (8,000 bytes a spec, 64,000 in all) and a 300 s
 tool timeout, and a plugin's ``mcp.json`` cannot raise either. A ``[mcp_servers.<name>]`` table of the same name in
 ``$CODEX_HOME/config.toml`` replaces the plugin's server and has neither limit. Setup writes those tables for the
-servers the conexus plugin starts (``nexus``, ``nexus-catalog``, ``sequential-thinking``) and, when the sn plugin is
-enabled, for ``serena``, with absolute paths so no ``PATH`` is needed at start. ``nx upgrade`` refreshes them, because the
-paths change when the tool is reinstalled.
+the two servers of the conexus plugin that outgrow the budget (``nexus``, ``nexus-catalog``) and, when the sn plugin is
+enabled, for ``serena``, with absolute paths so no ``PATH`` is needed at start. ``sequential-thinking`` stays the
+plugin's own: its cached path carries the plugin version, so a block entry would dangle after Codex upgrades the plugin
+by itself, and its spec fits the plugin budget once the two big servers leave it. ``nx upgrade`` refreshes the block,
+because the paths change when the tool is reinstalled.
 
 Everything lives between two marker lines. The rest of the file is never rewritten, a file that does not parse is
-refused, the file is backed up before a write and checked with ``tomllib`` after it, and a failed check restores it.
-A server the user already defines outside the block is left alone.
+refused, the file is backed up before a write (the newest :data:`MAX_BACKUPS` backups are kept) and checked with
+``tomllib`` after it, and a failed check restores it. A ``config.toml`` that is a symlink is written through the link.
+A server the user already defines outside the block is left alone. An entry point found inside an activated virtual
+environment (a development checkout) is not written into a global config: the tool install's copy is used, or the
+command refuses.
 """
 from __future__ import annotations
 
@@ -34,8 +39,8 @@ END = "# <<< conexus: Codex MCP servers <<<"
 #: Codex's default tool timeout is 300 s and nx_answer's tail runs to about 300 s.
 NEXUS_TOOL_TIMEOUT_S = 600
 HOST_ENV = {"NX_MCP_HOST": "codex"}
-#: How a marketplace names its plugins in config.toml: ``<plugin>@<marketplace>``.
-_UV_RUN = ["run", "--no-config", "--no-project", "--python", ">=3.12"]
+#: Backups of config.toml kept (``config.toml.nexus-backup-<stamp>``); a backup holds a copy of everything in the file.
+MAX_BACKUPS = 5
 
 Which = Callable[[str], "str | None"]
 
@@ -108,6 +113,30 @@ def _enabled(settings: dict[str, Any], plugin: str) -> bool:
                for key, item in settings.get("plugins", {}).items())
 
 
+def _tool_bin_dir() -> Path:
+    """Where ``uv tool install`` puts the entry points: ``UV_TOOL_BIN_DIR``, ``XDG_BIN_HOME``, else ``~/.local/bin``."""
+    for var in ("UV_TOOL_BIN_DIR", "XDG_BIN_HOME"):
+        if os.environ.get(var):
+            return Path(os.environ[var])
+    return Path.home() / ".local" / "bin"
+
+
+def _outside_venv(found: str, notes: list[str]) -> str:
+    """*found*, unless it lies inside the activated virtual environment: a development checkout's entry point is not a
+    path to put in the user's global config, so the tool install's copy stands in, or the command refuses."""
+    venv = os.environ.get("VIRTUAL_ENV")
+    if not venv or not Path(found).is_relative_to(Path(venv).absolute()):
+        return found
+    exe = Path(found).name
+    tool = _tool_bin_dir() / exe
+    if tool.is_file() and os.access(tool, os.X_OK):
+        notes.append(f"{exe} was found in the activated virtual environment {venv}; the tool install's {tool} was written instead")
+        return str(tool)
+    raise CodexConfigError(
+        f"{exe} was found only in the activated virtual environment {venv}, which is not a place for a global Codex config "
+        f"to point. Install the tool (uv tool install conexus), or deactivate the environment and run this again")
+
+
 def _entries(home: Path, settings: dict[str, Any], which: Which) -> tuple[list[dict[str, Any]], list[str]]:
     def find(name: str) -> str | None:
         found = which(name)
@@ -120,19 +149,11 @@ def _entries(home: Path, settings: dict[str, Any], which: Which) -> tuple[list[d
             raise CodexConfigError(f"{exe} was not found on PATH. Install or upgrade conexus (uv tool install conexus, "
                                    f"then nx upgrade) so the servers have a command to start, then run this again")
     assert server and catalog
+    server, catalog = _outside_venv(server, notes), _outside_venv(catalog, notes)
     entries: list[dict[str, Any]] = [
         {"name": "nexus", "command": server, "args": [], "tool_timeout_sec": NEXUS_TOOL_TIMEOUT_S, "env": HOST_ENV},
         {"name": "nexus-catalog", "command": catalog, "args": [], "env": HOST_ENV},
     ]
-    if _enabled(settings, "conexus"):
-        conexus, uv = _plugin_dir(home, settings, "conexus", "mcp/sequential_thinking.py"), find("uv")
-        if conexus and uv:
-            entries.append({"name": "sequential-thinking", "command": uv,
-                            "args": [*_UV_RUN, str(conexus / "mcp/sequential_thinking.py")]})
-        else:
-            notes.append("sequential-thinking was not written: " + (
-                "uv was not found on PATH" if not uv else "the conexus plugin's cached copy was not found") +
-                "; the plugin's own server keeps running")
     if _enabled(settings, "sn"):
         sn = _plugin_dir(home, settings, "sn", "mcp.json")
         spec = (json.loads((sn / "mcp.json").read_text(encoding="utf-8")).get("mcpServers", {}).get("serena")
@@ -209,13 +230,13 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
     backup = None
     if config.exists():
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        backup = config.with_name(f"{config.name}.nexus-backup-{stamp}")
-        n = 1
-        while backup.exists():
-            backup = config.with_name(f"{config.name}.nexus-backup-{stamp}-{n}")
-            n += 1
+        taken = [int(m[2] or 0) for path in config.parent.glob(f"{config.name}.nexus-backup-{stamp}*")
+                 if (m := _BACKUP.search(path.name))]
+        # one more than the highest taken, never a gap left by a pruned backup: the name order is the age order
+        backup = config.with_name(f"{config.name}.nexus-backup-{stamp}" + (f"-{max(taken) + 1}" if taken else ""))
         shutil.copy2(config, backup)
     _write(config, updated)
+    _prune_backups(config)
     try:
         written = tomllib.loads(_read(config))
         if missing := set(names) - set(written.get("mcp_servers", {})):
@@ -229,7 +250,22 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
     return SyncResult("removed" if remove else "written", config, backup, names, notes)
 
 
+_BACKUP = re.compile(r"\.nexus-backup-(\d{8}T\d{6}Z)(?:-(\d+))?$")
+
+
+def _prune_backups(config: Path) -> None:
+    """Keep the newest :data:`MAX_BACKUPS` of ``config.toml.nexus-backup-*``; the name's stamp orders them."""
+    found = []
+    for path in config.parent.glob(config.name + ".nexus-backup-*"):
+        if m := _BACKUP.search(path.name):
+            found.append(((m[1], int(m[2] or 0)), path))
+    for _, path in sorted(found)[:-MAX_BACKUPS]:
+        path.unlink(missing_ok=True)
+
+
 def _write(path: Path, text: str) -> None:
+    """Replace *path* (through a symlink: the link's target) with *text*, atomically."""
+    path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:

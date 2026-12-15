@@ -106,9 +106,9 @@ marketplace and installed copies. Start a new session after an upgrade.
 
 #### Servers in your own Codex config (`nx codex install-servers`)
 
-`nx codex install-servers` writes `[mcp_servers.nexus]`,
-`[mcp_servers."nexus-catalog"]` and `[mcp_servers."sequential-thinking"]`, and
-`[mcp_servers.serena]` when the sn plugin is enabled, into
+`nx codex install-servers` writes `[mcp_servers.nexus]` and
+`[mcp_servers."nexus-catalog"]`, and `[mcp_servers.serena]` when the sn plugin is
+enabled, into
 `$CODEX_HOME/config.toml` (default `~/.codex`) between two marker lines. They
 carry the plugin's server names, so each replaces the plugin's server and
 escapes the plugin tool budget described below. They use absolute paths to the
@@ -116,9 +116,16 @@ installed commands, set `NX_MCP_HOST=codex`, and give `nexus` a 600 second tool
 timeout, because `nx_answer` can run close to Codex's 300 second default.
 
 The command never changes a line outside the markers. It copies the file to
-`config.toml.nexus-backup-<time>` before it writes, parses the result with
-`tomllib`, and puts the copy back if the check fails. A file that does not
-parse is refused. A server you already define yourself is left alone and named.
+`config.toml.nexus-backup-<time>` before it writes (the newest five backups are
+kept; each holds a copy of the whole file), parses the result with `tomllib`,
+and puts the copy back if the check fails. A file that does not parse is
+refused. A `config.toml` that is a symlink is written through the link. An
+entry point found inside an activated virtual environment, such as a
+development checkout's, is not written into your global config: the tool
+install's copy under `~/.local/bin` is used, or the command stops and says so.
+`sequential-thinking` stays the plugin's own server, because its path inside the
+plugin cache carries the plugin version and would dangle when Codex upgrades
+the plugin. A server you already define yourself is left alone and named.
 `nx codex install-servers --dry-run` shows what would change and
 `--remove` takes the block out. `nx upgrade` refreshes an existing block, since
 the paths move when the tool is reinstalled; it never creates one. The `setup`

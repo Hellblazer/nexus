@@ -200,7 +200,7 @@ def test_upgrade_refreshes_the_server_block_after_the_plugins(tmp_path: Path) ->
 def test_upgrade_refreshes_the_block_even_when_the_marketplace_is_a_local_snapshot(tmp_path: Path) -> None:
     home = with_block(tmp_path, GIT_MARKET.replace("https://github.com/Hellblazer/nexus.git", "./snapshot"))
     text = (home / "config.toml").read_text(encoding="utf-8")
-    (home / "config.toml").write_text(text.replace("/opt/uv/bin/uv", "/old/uv"), encoding="utf-8")
+    (home / "config.toml").write_text(text.replace("/opt/nx/bin/nx-mcp-codex", "/old/nx-mcp-codex"), encoding="utf-8")
     notice = converge(home, pytest.fail, which=BIN.get)
     assert notice and "refreshed" in notice and "plugins" not in notice.lower().replace("codex servers", "")
 
@@ -217,7 +217,7 @@ def test_upgrade_never_creates_the_block_and_stays_quiet_when_it_is_current(tmp_
 
 def test_dry_run_says_the_block_would_be_refreshed_and_writes_nothing(tmp_path: Path) -> None:
     home = with_block(tmp_path)
-    text = (home / "config.toml").read_text(encoding="utf-8").replace("/opt/uv/bin/uv", "/old/uv")
+    text = (home / "config.toml").read_text(encoding="utf-8").replace("/opt/nx/bin/nx-mcp-codex", "/old/nx-mcp-codex")
     (home / "config.toml").write_text(text, encoding="utf-8")
     notice = converge(home, pytest.fail, dry_run=True, which=BIN.get)
     assert notice and "would be refreshed" in notice

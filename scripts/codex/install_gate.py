@@ -72,6 +72,8 @@ PLUGINS = ("conexus", "sn", "conexus-prose-edit")
 MARKETPLACE = "nexus-local"
 #: The plugin servers the gate must see start (sn's serena and context7 are measured when they can start).
 CORE_SERVERS = ("nexus", "nexus-catalog", "sequential-thinking")
+#: What install-servers writes for the conexus plugin; sequential-thinking stays the plugin's (its cached path carries the version).
+USER_SERVERS = ("nexus", "nexus-catalog")
 
 
 @dataclass
@@ -607,16 +609,20 @@ class Gate:
               and (transport.get("env") or {}).get("NX_MCP_HOST") == "codex" and "PLUGIN_ROOT" not in (transport.get("env") or {}),
               json.dumps({"command": transport.get("command"), "env": transport.get("env")}))
         r.add("user", "nexus has tool_timeout_sec 600", nexus.get("tool_timeout_sec") == 600, f"{nexus.get('tool_timeout_sec')}")
-        for name in ("nexus-catalog", "sequential-thinking"):
+        for name in USER_SERVERS[1:]:
             t = entries.get(name, {}).get("transport", {})
             r.add("user", f"{name} is now a user-level entry", "PLUGIN_ROOT" not in (t.get("env") or {}) and t.get("command")
                   not in {before[name]["transport"]["command"]} | {None}, f"{t.get('command')} {t.get('args', [])[-1:]}")
+        sequential = entries.get("sequential-thinking", {}).get("transport", {})
+        r.add("user", "sequential-thinking stays the plugin's entry (a block entry would dangle after a plugin upgrade)",
+              "PLUGIN_ROOT" in (sequential.get("env") or {}), f"{sequential.get('command')}")
         replaced = sorted(n for n, e in entries.items() if n in before and "PLUGIN_ROOT" not in (e["transport"].get("env") or {})
                           and "PLUGIN_ROOT" in (before[n]["transport"].get("env") or {}))
         r.add("user", "the user-level entries replace the plugin's (same names, no duplicates)",
-              sorted(entries) == sorted(before) and set(CORE_SERVERS) <= set(replaced), f"replaced {replaced}")
+              sorted(entries) == sorted(before) and set(USER_SERVERS) <= set(replaced) and "sequential-thinking" not in replaced,
+              f"replaced {replaced}")
         sizes = self.measure({n: e for n, e in entries.items() if n in replaced}, "user", plugin_only=False)
-        r.add("user", "the user-level servers start", set(CORE_SERVERS) <= set(sizes), f"{sorted(sizes)}")
+        r.add("user", "the user-level servers start", set(USER_SERVERS) <= set(sizes), f"{sorted(sizes)}")
         r.sizes["user"] = {s: [t.spec_bytes for t in tools] for s, tools in sizes.items()}
         again = self._run([nx, "codex", "install-servers", "--home", str(self.home)], env=self.env(), cwd=self.project, check=False)
         r.add("user", "a second install-servers changes nothing", again.returncode == 0 and "Already up to date" in again.stdout,

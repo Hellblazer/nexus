@@ -22,7 +22,7 @@ def codex_group() -> None:
 def install_servers_cmd(home: Path | None, dry_run: bool, remove: bool) -> None:
     """Write the Nexus MCP servers into Codex's user config.
 
-    Adds [mcp_servers.nexus], nexus-catalog and sequential-thinking (and serena when the sn
+    Adds [mcp_servers.nexus] and nexus-catalog (and serena when the sn
     plugin is enabled) between two marker lines in config.toml. Same names as the plugin's
     servers, so they replace it and escape Codex's 64,000-byte tool budget; nexus gets a
     600 s tool timeout. Nothing outside the markers changes, the file is backed up first, and
