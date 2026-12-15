@@ -175,8 +175,17 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
                  "that far is not known yet. ") if builds else ""
             )
             + "The engine log has the page: event=data_move_needs_operator (label, step, SQLSTATE and the bound that "
-            "step missed), and event=data_move_blocked has the full reason of each retry. Fix what it names (a lock "
-            "holder, a bound too short for the table); the next retry time above says whether to wait or act",
+            "step missed), and event=data_move_blocked has the full reason of each retry. "
+            + (
+                "This one is blocked by autovacuum: the completion has timed out behind an autovacuum of the chunk table "
+                "or a leaf for 30 minutes and no other lock holder was found (event=data_move_blocked_by_autovacuum names "
+                "the worker's pid and the leaf). The engine retries every minute, ends no index build for those retries, "
+                "and completes about a minute after the autovacuum ends; wait, or look at the worker in pg_stat_activity "
+                "(a vacuum of a large HNSW leaf can take hours). The next retry time above says whether to wait or act"
+                if _blocked_by_autovacuum(entry) else
+                "Fix what it names (a lock holder, a bound too short for the table); the next retry time above says "
+                "whether to wait or act"
+            ),
             (
                 "Resetting the retry count starts another attempt at once, and that attempt can end the in-flight "
                 "index builds again, so fix the cause first (raise the bound, or let the builds finish); then: " + reset
@@ -184,6 +193,11 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
             ),
         ],
     )
+
+
+def _blocked_by_autovacuum(entry: dict) -> bool:
+    """Whether the engine's public text for the move says its ``on_complete`` waited only on autovacuum (``MoveReasons.PUBLIC_BLOCKED_BY_AUTOVACUUM``)."""
+    return "blocked by autovacuum" in str(entry.get("what") or "")
 
 
 def _state(what: str) -> str:

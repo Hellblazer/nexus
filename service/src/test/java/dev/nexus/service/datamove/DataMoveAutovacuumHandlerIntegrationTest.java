@@ -8,6 +8,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.jooq.impl.DSL;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
@@ -31,11 +32,18 @@ class DataMoveAutovacuumHandlerIntegrationTest extends DataMoveIntegrationBase {
     private final AtomicReference<AutovacuumBlockers.Hold> holder = new AtomicReference<>(HOLD);
     private final AtomicReference<String> sqlstate = new AtomicReference<>("55P03");
 
+    /** The test instance is the class's (one per class): what an earlier test set on the double is put back. */
+    @BeforeEach
+    void resetTheFinisherDouble() {
+        holder.set(HOLD);
+        sqlstate.set("55P03");
+    }
+
     private MoveFinisher onComplete() {
         return c -> MoveFinisher.Result.report(new FailureHandler.Failure(c.move(), FailureHandler.Stage.ON_COMPLETE, null, "dm_test",
             "tenant_plain", null, 0, new SQLException("canceling statement due to lock timeout", sqlstate.get()),
             "on_complete of " + c.move().label() + " did not complete: sqlstate=" + sqlstate.get() + " canceling statement due to lock timeout",
-            c.admin(), true, sqlstate.get().equals("55P03") ? holder.get() : null));
+            c.admin(), true, holder.get()));   // the double reports the hold whatever the sqlstate: the handler is what decides it is not an autovacuum failure
     }
 
     private DataMoveWorker workerOn(MoveFinisher finisher) throws Exception {
@@ -52,7 +60,7 @@ class DataMoveAutovacuumHandlerIntegrationTest extends DataMoveIntegrationBase {
     }
 
     private void cycle(DataMoveWorker w) {
-        clock.advance(MoveRetryPolicy.backoff(retries(current)).plusSeconds(1));
+        clock.advance(MoveRetryPolicy.backoff(DataMoveRegistry.reload(ctx(), current).orElseThrow()).plusSeconds(1));
         assertThat(w.runCycle()).as("the move is due and worked").isPositive();
     }
 
@@ -88,7 +96,7 @@ class DataMoveAutovacuumHandlerIntegrationTest extends DataMoveIntegrationBase {
         List<String> events = events(() -> {
             assertThat(w.runCycle()).isEqualTo(1);
             for (int i = 0; i < 5; i++) {
-                cycle(w);   // 30 s, 1 min, 2, 4 and 8 minutes: 15.5 minutes in all, inside the ceiling
+                cycle(w);   // 60 s apart after the first: six minutes in all, inside the ceiling
             }
         });
 
@@ -140,19 +148,6 @@ class DataMoveAutovacuumHandlerIntegrationTest extends DataMoveIntegrationBase {
     }
 
     @Test
-    void aMixedHolderSetIsCountedLikeAnyOther() throws Exception {
-        register("av-mixed");
-        holder.set(null);   // the finisher reads a client session beside the autovacuum and reports no autovacuum-only hold
-        var w = workerOn(onComplete());
-        List<String> events = events(() -> {
-            assertThat(w.runCycle()).isEqualTo(1);
-            cycle(w);
-            cycle(w);
-        });
-        assertThat(count(events, "data_move_needs_operator")).isEqualTo(1);
-    }
-
-    @Test
     void aStatementTimeoutIsNeverAnAutovacuumFailure() throws Exception {
         register("av-57014");
         sqlstate.set("57014");
@@ -164,6 +159,54 @@ class DataMoveAutovacuumHandlerIntegrationTest extends DataMoveIntegrationBase {
         });
         assertThat(count(events, "data_move_needs_operator")).as("57014 counts, whatever the finisher carried").isEqualTo(1);
         assertThat(count(events, "data_move_blocked_by_autovacuum")).isZero();
+    }
+
+    @Test
+    void autovacuumRetriesAreSixtySecondsApart() throws Exception {
+        register("av-cadence");
+        var w = workerOn(onComplete());
+        assertThat(w.runCycle()).isEqualTo(1);
+        clock.advance(Duration.ofSeconds(59));
+        assertThat(w.runCycle()).as("59 s after an autovacuum-only failure: not yet due").isZero();
+        clock.advance(Duration.ofSeconds(2));
+        assertThat(w.runCycle()).as("61 s: due").isEqualTo(1);
+    }
+
+    @Test
+    void aRealStrikeKeepsTheLadder() throws Exception {
+        register("av-ladder");
+        holder.set(null);
+        var w2 = workerOn(onComplete());
+        assertThat(w2.runCycle()).as("the strike is worked at once").isPositive();
+        clock.advance(Duration.ofSeconds(29));
+        assertThat(w2.runCycle()).as("29 s after a real strike: the ladder's 30 s, not due").isZero();
+        clock.advance(Duration.ofSeconds(2));
+        assertThat(w2.runCycle()).as("31 s: due").isPositive();
+        clock.advance(Duration.ofSeconds(59));
+        assertThat(w2.runCycle()).as("the second strike waits 60 s, then the ladder doubles: still waiting at 59 s").isZero();
+    }
+
+    @Test
+    void theCadenceAndTheMarkComeFromTheRow_soARestartedWorkerKeepsThem() throws Exception {
+        register("av-restart");
+        assertThat(workerOn(onComplete()).runCycle()).isEqualTo(1);
+        assertThat(ctx().select(DSL.field(DSL.name("last_transient"), String.class)).from(table("nexus", "data_moves"))
+            .where(LABEL.eq("av-restart")).fetchOne(0, String.class)).contains(MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM);
+        var restarted = workerOn(onComplete());   // a worker that has never seen the move: no memory of the chain
+        clock.advance(Duration.ofSeconds(59));
+        assertThat(restarted.runCycle()).as("the row says autovacuum, the cadence is 60 s").isZero();
+        clock.advance(Duration.ofSeconds(2));
+        assertThat(restarted.runCycle()).isEqualTo(1);
+        assertThat(DataMoveRegistry.reload(ctx(), "av-restart").orElseThrow()).matches(MoveRetryPolicy::lastWasAutovacuum);
+    }
+
+    @Test
+    void thePublicTextOfABlockedMoveSaysAutovacuum_andNamesNeitherPidNorLeaf() throws Exception {
+        register("av-public");
+        var w = workerOn(onComplete());
+        assertThat(w.runCycle()).isEqualTo(1);
+        String text = MoveReasons.publicForm(w.states().state("av-public").orElseThrow().reason());
+        assertThat(text).contains("blocked by autovacuum").contains("on_complete did not complete").doesNotContain("4242").doesNotContain("chunks_bge_000");
     }
 
     @Test

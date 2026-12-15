@@ -1376,8 +1376,8 @@ public final class PgContainerHelper {
 
     /** The storage parameters {@link #setTableStorageParams} and {@link #resetTableStorageParams} accept. */
     private static final Set<String> STORAGE_PARAM_ALLOWLIST = Set.of(
-        "autovacuum_enabled", "autovacuum_vacuum_scale_factor", "autovacuum_vacuum_threshold",
-        "autovacuum_vacuum_insert_scale_factor", "autovacuum_analyze_scale_factor", "fillfactor");
+        "autovacuum_enabled", "autovacuum_vacuum_scale_factor", "autovacuum_vacuum_threshold", "autovacuum_vacuum_cost_delay",
+        "autovacuum_vacuum_insert_scale_factor", "autovacuum_analyze_scale_factor", "fillfactor", "autovacuum_vacuum_cost_limit");
 
     private static void requireStorageParamName(String name) {
         if (!STORAGE_PARAM_ALLOWLIST.contains(name)) {

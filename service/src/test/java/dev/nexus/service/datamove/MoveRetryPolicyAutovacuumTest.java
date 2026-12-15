@@ -37,8 +37,8 @@ class MoveRetryPolicyAutovacuumTest {
 
     @Test
     void manyAutovacuumFailures_neverLatchBeforeTheCeiling_andCountNothing() {
-        // the attempts a backoff of 30 s doubling to 15 min makes: 0, 0.5, 1.5, 3.5, 7.5, 15.5 min
-        long[] seconds = {0, 30, 90, 210, 450, 930};
+        // the ladder's attempts, which an autovacuum-only failure keeps off its own cadence of 60 s: any spacing inside the ceiling counts nothing
+        long[] seconds = {0, 60, 120, 180, 240, 300, 930};
         for (int i = 0; i < seconds.length; i++) {
             var step = autovacuum(i + 1, T0.plusSeconds(seconds[i]));
             assertThat(step.latched()).as("attempt %d at +%d s", i + 1, seconds[i]).isFalse();
@@ -112,11 +112,13 @@ class MoveRetryPolicyAutovacuumTest {
         assertThat(autovacuum(5, T0.plus(Duration.ofMinutes(45))).latched())
             .as("the count skipped: not seen in a row, so a fresh chain at 45 minutes").isFalse();
 
-        var restarted = new MoveRetryPolicy.OnCompleteRuns();   // a restart forgets the chain: its clock is in memory only
-        restarted.record("m", 1, true, false, true, T0);
+        // a restart forgets the chain: its clock is in memory only, so the 30 minutes start again at the first attempt after it
         var afterRestart = new MoveRetryPolicy.OnCompleteRuns();
-        assertThat(afterRestart.record("m", 2, true, false, true, T0.plus(Duration.ofMinutes(45))).latched())
-            .as("29 minutes waited, then a restart: another 30").isFalse();
+        assertThat(afterRestart.record("m", 9, true, false, true, T0.plus(Duration.ofMinutes(45))).latched())
+            .as("29 minutes waited before, then a restart").isFalse();
+        assertThat(afterRestart.record("m", 10, true, false, true, T0.plus(Duration.ofMinutes(74))).latched()).isFalse();
+        assertThat(afterRestart.record("m", 11, true, false, true, T0.plus(Duration.ofMinutes(75))).latched())
+            .as("30 minutes after the first attempt of the new process").isTrue();
     }
 
     @Test
@@ -151,5 +153,35 @@ class MoveRetryPolicyAutovacuumTest {
         String reason = MoveRetryPolicy.pageReason(7, true, MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM);
         assertThat(reason).startsWith("blocked_by_autovacuum").contains("30 minutes");
         assertThat(MoveRetryPolicy.pageReason(3, true, null)).isEqualTo(MoveRetryPolicy.pageReason(3, true));
+    }
+
+    // -- the retry cadence and the mark are read from the row --
+
+    private static DataMove row(int retries, Instant lastAt, String lastTransient) {
+        return new DataMove("m", "stamp-template", "nexus", "chunks", 50, 0, 700, "select 1", "select 1", null, null, null, retries,
+            lastAt == null ? null : java.time.OffsetDateTime.ofInstant(lastAt, java.time.ZoneOffset.UTC), lastTransient, 60_000);
+    }
+
+    @Test
+    void anAutovacuumOnlyFailureIsRetriedEverySixtySeconds_whateverTheCount() {
+        for (int retries : new int[] {1, 2, 6, 25}) {
+            var move = row(retries, T0, "sqlstate=55P03 lock timeout" + MoveRetryPolicy.AUTOVACUUM_MARK);
+            assertThat(MoveRetryPolicy.lastWasAutovacuum(move)).isTrue();
+            assertThat(MoveRetryPolicy.backoff(move)).as("retry %d", retries).isEqualTo(MoveRetryPolicy.AUTOVACUUM_RETRY).isEqualTo(Duration.ofSeconds(60));
+            assertThat(MoveRetryPolicy.due(move, T0.plusSeconds(59))).isFalse();
+            assertThat(MoveRetryPolicy.due(move, T0.plusSeconds(60))).isTrue();
+        }
+    }
+
+    @Test
+    void aRealStrikeKeepsTheLadder_andAFirstAttemptIsDue() {
+        var strike = row(4, T0, "sqlstate=55P03 lock timeout");
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(strike)).isFalse();
+        assertThat(MoveRetryPolicy.backoff(strike)).isEqualTo(MoveRetryPolicy.backoff(4)).isNotEqualTo(MoveRetryPolicy.AUTOVACUUM_RETRY);
+        assertThat(MoveRetryPolicy.due(strike, T0.plusSeconds(60))).isFalse();
+        assertThat(MoveRetryPolicy.due(row(0, null, null), T0)).isTrue();
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(row(0, null, null))).isFalse();
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(row(0, null, "left over" + MoveRetryPolicy.AUTOVACUUM_MARK)))
+            .as("a cleared count is a first attempt, whatever text a row kept").isFalse();
     }
 }

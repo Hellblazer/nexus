@@ -366,7 +366,7 @@ public final class MoveBootWork implements AutoCloseable {
             boolean seen = state.map(s -> s.step() != null).orElse(false);
             boolean builds = seen ? state.get().terminatesIndexBuilds() : m.onComplete() != null && ChunkFamily.endsIndexBuilds(m);
             out.add(new BootWorkRegistry.NeedsOperator(m.label(), m.transientRetries(), last,
-                last.plus(MoveRetryPolicy.backoff(m.transientRetries())), MoveReasons.sqlstateOf(m.lastTransient()),
+                last.plus(MoveRetryPolicy.backoff(m)), MoveReasons.sqlstateOf(m.lastTransient()),
                 m.statementTimeoutMs(), builds, seen ? state.get().step() : null,
                 seen ? state.get().boundMs() : FailureHandler.PageInfo.NO_BOUND,
                 state.map(s -> s.kind() == MoveStates.Kind.WORKING).orElse(false)));
@@ -387,8 +387,11 @@ public final class MoveBootWork implements AutoCloseable {
             var state = states.state(e.label());
             boolean workerAboutToLog = state.map(s -> s.step() != null && !s.needsOperator()).orElse(false);
             if (!workerAboutToLog && states.announce(e.label())) {
+                // the last blocked reason this process saw says whether the page is the autovacuum ceiling's
+                String cause = state.map(MoveStates.State::reason).filter(r -> r != null && r.contains(MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM))
+                    .isPresent() ? MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM : null;
                 MoveEvents.needsOperator(e.label(), e.step(), e.sqlstate(), e.boundMs(), e.retries(),
-                    e.terminatesIndexBuilds(), MoveRetryPolicy.pageReason(e.retries(), e.terminatesIndexBuilds()));
+                    e.terminatesIndexBuilds(), MoveRetryPolicy.pageReason(e.retries(), e.terminatesIndexBuilds(), cause));
             }
         }
         states.retainAnnounced(listed.stream().map(BootWorkRegistry.NeedsOperator::label).toList());

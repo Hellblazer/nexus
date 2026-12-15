@@ -599,6 +599,34 @@ def test_a_paged_move_that_is_also_waiting_for_a_build_is_the_red_needs_operator
     assert [r.label for r in _red(rows)] == [f"Data move {label}"]
 
 
+def test_a_move_paged_by_the_autovacuum_ceiling_says_autovacuum_and_not_a_bound_too_short():
+    """swap-autovacuum: the engine pages an on_complete that timed out behind autovacuum alone for 30 minutes (reason ``blocked_by_autovacuum``);
+    its public text says "blocked by autovacuum", and the doctor must not tell an operator to fix "a bound too short for the table"."""
+    label = "rdr229-swap-chunks"
+    what = "blocked: retry 31: on_complete did not complete sqlstate=55P03; blocked by autovacuum; needs an operator"
+    status = _needs_operator_status(
+        _paged(label, retries=31, sqlstate="55P03", bound=700, builds=False),
+        boot_work=[_entry(label, what)],
+    )
+
+    row = _by_label(check_data_moves(status))[f"Data move {label}"]
+
+    assert row.ok is False
+    text = " ".join(row.fix_suggestions)
+    assert "blocked by autovacuum" in text and "retries every minute" in text and "ends no index build" in text
+    assert "a bound too short for the table" not in text
+
+
+def test_a_paged_move_that_is_not_blocked_by_autovacuum_keeps_the_lock_holder_advice():
+    label = "rdr229-swap-chunks"
+    status = _needs_operator_status(_paged(label, retries=3, sqlstate="55P03", bound=700, builds=False),
+                                    boot_work=[_entry(label, "blocked: retry 3: on_complete did not complete sqlstate=55P03; needs an operator")])
+
+    row = _by_label(check_data_moves(status))[f"Data move {label}"]
+
+    assert "a bound too short for the table" in " ".join(row.fix_suggestions)
+
+
 # ---- the data-move library notes (nexus-azcro, LibraryUpgradeBootWork) ----------------------------------------------------
 
 def _note(note_id: str, what: str) -> dict:

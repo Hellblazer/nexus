@@ -444,8 +444,7 @@ public final class DataMoveWorker implements AutoCloseable {
 
     /** The row's backoff (nexus-f3yqd.2.15) has passed; a move with no retry on its row has none to wait out. */
     private boolean backedOff(DataMove move) {
-        return MoveRetryPolicy.due(move.lastTransientAt() == null ? null : move.lastTransientAt().toInstant(),
-            move.transientRetries(), clock.instant());
+        return MoveRetryPolicy.due(move, clock.instant());
     }
 
     private void workMove(DataMove listed) {

@@ -5,9 +5,18 @@ package dev.nexus.service.datamove;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.nexus.service.datamove.AutovacuumBlockers.Holder;
+import dev.nexus.service.vectors.LeafIndexPass;
+import dev.nexus.service.vectors.Rdr229ChunksFk;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.exception.DataAccessException;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
 
+import java.sql.SQLException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /**
  * swap-autovacuum: when the holders of a lock an {@code on_complete} timed out behind are ordinary autovacuum workers alone, and in every other case,
@@ -85,5 +94,89 @@ class AutovacuumBlockersTest {
     void noHolder_isCounted_theAutovacuumEndedBeforeTheRead() {
         assertThat(AutovacuumBlockers.autovacuumOnly(List.of())).isNull();
         assertThat(AutovacuumBlockers.autovacuumOnly(null)).isNull();
+    }
+
+    @Test
+    void aHolderWithNoActivityRow_hasNoBackendType_andCounts() {
+        // a prepared transaction has no pid, and a backend can take its lock after the activity snapshot: the LEFT JOIN keeps the row
+        assertThat(AutovacuumBlockers.autovacuumOnly(List.of(autovacuum(1, LEAF, null, false), new Holder(null, null, null, LEAF, false)))).isNull();
+        assertThat(AutovacuumBlockers.autovacuumOnly(List.of(new Holder(null, null, null, LEAF, false)))).isNull();
+    }
+
+    // -- which moves are read --
+
+    private static DataMove move(String label) {
+        return new DataMove(label, "stamp-template", "nexus", "chunks", 50, 0, 700, "select 1", "select 1", null, null, null, 0, null, null, 60_000);
+    }
+
+    private static DataMove moveOn(String label, String schema, String table) {
+        return new DataMove(label, "stamp-template", schema, table, 50, 0, 700, "select 1", "select 1", null, null, null, 0, null, null, 60_000);
+    }
+
+    @Test
+    void theChunkMovesAreLockTargets_andTheOthersAreNot() {
+        assertThat(AutovacuumBlockers.lockTarget(move(LeafIndexPass.swapLabel("chunks")))).isTrue();
+        assertThat(AutovacuumBlockers.lockTarget(move(Rdr229ChunksFk.ADOPT_LABEL))).isTrue();
+        assertThat(AutovacuumBlockers.lockTarget(move(Rdr229ChunksFk.LEAF_LABEL_PREFIX + "chunks_bge_000"))).isTrue();
+        assertThat(AutovacuumBlockers.lockTarget(moveOn("rdr229-p41-idnn-topic_assignments", "nexus", "topic_assignments"))).isFalse();
+        assertThat(AutovacuumBlockers.lockTarget(move(LeafIndexPass.swapLabel("topic_assignments")))).isFalse();
+    }
+
+    private static final DSLContext NO_SERVER = DSL.using(SQLDialect.POSTGRES);
+    private static final Holder AUTOVACUUM = autovacuum(4242, LEAF, null, false);
+
+    @Test
+    void aMoveThatIsNotALockTarget_isNeverRead_whateverAutovacuumHolds() {
+        var reads = new AtomicInteger();
+        Function<DSLContext, List<Holder>> reader = c -> {
+            reads.incrementAndGet();
+            return List.of(AUTOVACUUM);
+        };
+        assertThat(AutovacuumBlockers.read(NO_SERVER, moveOn("rdr229-p41-idnn-topic_assignments", "nexus", "topic_assignments"), reader))
+            .as("an autovacuum holds a chunks leaf, but this move did not wait on it").isNull();
+        assertThat(reads).hasValue(0);
+        assertThat(AutovacuumBlockers.read(NO_SERVER, move(LeafIndexPass.swapLabel("chunks")), reader)).isNotNull();
+        assertThat(reads).hasValue(1);
+    }
+
+    @Test
+    void aReadThatRaisesAnythingIsCounted_neverPropagated() {
+        var move = move(LeafIndexPass.swapLabel("chunks"));
+        assertThat(AutovacuumBlockers.read(NO_SERVER, move, c -> {
+            throw new DataAccessException("canceling statement due to statement timeout", new SQLException("x", "57014"));
+        })).as("the read's own bound").isNull();
+        assertThat(AutovacuumBlockers.read(NO_SERVER, move, c -> {
+            throw new IllegalStateException("a connection that closed");
+        })).as("anything else").isNull();
+    }
+
+    // -- the finisher's gates --
+
+    private static SQLException lockTimeout(String message) {
+        return new SQLException(message, "55P03");
+    }
+
+    @Test
+    void theFinisherReadsOnlyAfterALockTimeoutTheServerRaised() {
+        var finisher = new VerifyingFinisher();
+        var reads = new AtomicInteger();
+        finisher.holdersReader = c -> {
+            reads.incrementAndGet();
+            return List.of(AUTOVACUUM);
+        };
+        var move = move(LeafIndexPass.swapLabel("chunks"));
+
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, lockTimeout("canceling statement due to lock timeout"))).isNotNull();
+        assertThat(reads).hasValue(1);
+
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move,
+            lockTimeout("on_complete of m" + MoveRetryPolicy.MOVE_REFUSAL_MARKER + "a precondition the move's own text raised"))).as("the refusal marker").isNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, new SQLException("canceling statement due to statement timeout", "57014")))
+            .as("a statement timeout").isNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, new SQLException("deadlock detected", "40P01"))).isNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, move, null)).as("no SQL error").isNull();
+        assertThat(finisher.autovacuumHolders(NO_SERVER, moveOn("some-other-move", "nexus", "topic_assignments"),
+            lockTimeout("canceling statement due to lock timeout"))).as("a move that is not a lock target").isNull();
+        assertThat(reads).as("none of the refused ones read").hasValue(1);
     }
 }

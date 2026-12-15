@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.datamove;
 
+import dev.nexus.service.db.PgSession;
 import org.jooq.DSLContext;
 import org.jooq.Field;
-import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
@@ -16,30 +16,42 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
  * Who held the lock an {@code on_complete} that timed out (55P03) was waiting for, read after the failure and cancelling nothing
- * (swap-autovacuum, Sam's ruling 2026-12-14). An autovacuum of a {@code nexus.chunks} leaf holds SHARE UPDATE EXCLUSIVE for as long as the
- * leaf takes, and the completion's 700 ms lock bound is below {@code deadlock_timeout} (1 s), so PostgreSQL never cancels the autovacuum
- * for it: each attempt times out behind it, and three such attempts used to send the move to needs-an-operator for nothing an operator
- * can fix. This reads the holders; {@link DataMoveFailureHandler} does not count a failure whose every holder is an ordinary autovacuum
- * ({@link #autovacuumOnly}), subject to a ceiling ({@link MoveRetryPolicy#AUTOVACUUM_CEILING}).
+ * (swap-autovacuum, bead nexus-swap-autovacuum; Sam's ruling 2026-12-14, item 2, option 2: an {@code on_complete} 55P03 caused only by autovacuum does
+ * not count toward the three strikes). An autovacuum of a {@code nexus.chunks} leaf holds SHARE UPDATE EXCLUSIVE for as long as the leaf takes, and
+ * the completion's 700 ms lock bound is below {@code deadlock_timeout} (1 s), so PostgreSQL never cancels the autovacuum for it: each attempt times
+ * out behind it, and three such attempts used to send the move to needs-an-operator for nothing an operator can fix. This reads the holders;
+ * {@link DataMoveFailureHandler} does not count a failure whose every holder is an ordinary autovacuum worker ({@link #autovacuumOnly}), keeps a
+ * fixed {@link MoveRetryPolicy#AUTOVACUUM_RETRY} cadence for it, and holds it to a ceiling ({@link MoveRetryPolicy#AUTOVACUUM_CEILING}).
  *
- * <p>The read is the adoption's ({@link AdoptionBuilders}): the granted locks on {@code nexus.chunks} and its leaves in a mode that conflicts
- * with a write ({@code ROW EXCLUSIVE} and up, which includes the {@code SHARE UPDATE EXCLUSIVE} autovacuum holds), by a backend other than this
- * session, in this database. Nothing is cancelled: a non-superuser may not signal an autovacuum worker on PostgreSQL 17, and a
- * {@code deadlock_timeout} wait is out of bounds for the completion (M12, {@link VerifyingFinisher#WAITING_LOCK_TIMEOUT_CEILING_MS}).
+ * <p><b>Which moves.</b> Only a move whose {@code on_complete} locks the chunk table or its leaves ({@link #lockTarget}: the chunks swap, the
+ * adoption move and the per-leaf validation moves, named one by one). The read covers {@code nexus.chunks} and its leaves ({@code chunks_%}) and no
+ * other relation, so a move that waits on another table (a validation of {@code topic_assignments}, say) or on a row of {@code nexus.data_moves} never
+ * takes this path, whatever autovacuum is doing to a leaf at the time. For the moves it does take, a failure that waited on a registry-row lock
+ * while a leaf was being autovacuumed is read as autovacuum's; that misreading is bounded by the ceiling.
  *
- * <p><b>Wraparound.</b> A vacuum that prevents transaction-id wraparound is not a thing to wait out, so it counts. The worker's query text
- * says so ({@code to prevent wraparound}), but a role that is not a member of {@code pg_read_all_stats} sees {@code <insufficient privilege>}
- * for another role's query, and an autovacuum worker is not the engine's role. So the read also asks the catalog: a table whose
- * {@code age(relfrozenxid)} or {@code mxid_age(relminmxid)} is at or past the server's {@code autovacuum_freeze_max_age} or
- * {@code autovacuum_multixact_freeze_max_age} is vacuumed for wraparound whatever the text shows. Either signal makes the holder a
- * wraparound vacuum.
+ * <p>The read is the adoption's ({@link AdoptionBuilders}): the granted locks on those relations in a mode that conflicts with a write ({@code ROW
+ * EXCLUSIVE} and up, which includes the {@code SHARE UPDATE EXCLUSIVE} autovacuum holds), by a backend other than this session, in this database. It
+ * runs in a transaction of its own, read only, under a statement bound of {@value #READ_STATEMENT_TIMEOUT_MS} ms and a lock bound of
+ * {@value #READ_LOCK_TIMEOUT_MS} ms, and a holder with no activity row (a prepared transaction has no pid) is kept and counts. The read is made after the
+ * failed transaction rolled back, so it can miss a holder that left before it (the failure then counts, as a no-holder one does) and can see an
+ * autovacuum that started after the failure and took the leaf from another cause; the ceiling bounds that second case. Nothing is cancelled: a
+ * non-superuser may not signal an autovacuum worker on PostgreSQL 17, and a {@code deadlock_timeout} wait is out of bounds for the completion (M12,
+ * {@link VerifyingFinisher#WAITING_LOCK_TIMEOUT_CEILING_MS}).
  *
- * <p>Every doubt counts the failure as before: no holder (the autovacuum ended before the read), a holder that is not an autovacuum worker, a
- * wraparound vacuum, a read that failed ({@link #read} logs it).
+ * <p><b>Wraparound.</b> A vacuum that prevents transaction-id wraparound is not a thing to wait out, so it counts. The worker's query text says so
+ * ({@code to prevent wraparound}), but a role that is not a member of {@code pg_read_all_stats} sees {@code <insufficient privilege>} for another
+ * role's query, and an autovacuum worker is not the engine's role. So the read also asks the catalog: a table whose {@code age(relfrozenxid)} or
+ * {@code mxid_age(relminmxid)} is at or past the SERVER's {@code autovacuum_freeze_max_age} or {@code autovacuum_multixact_freeze_max_age} is vacuumed for
+ * wraparound whatever the text shows. A per-table reloption of those names, and the age of the table's toast relation, can differ from that and are
+ * not read: such a vacuum is read as ordinary, and the ceiling bounds it. Either signal makes the holder a wraparound vacuum.
+ *
+ * <p>Every doubt counts the failure as before: no holder (the autovacuum ended before the read), a holder that is not an autovacuum worker or has no
+ * backend type, a wraparound vacuum, a move that is not a {@link #lockTarget}, a read that failed or raised anything ({@link #read} logs it).
  */
 final class AutovacuumBlockers {
 
@@ -53,10 +65,27 @@ final class AutovacuumBlockers {
     private static final List<String> CONFLICTING = List.of("RowExclusiveLock", "ShareUpdateExclusiveLock", "ShareLock",
         "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock");
 
+    /** The read's own bounds: it holds nothing the completion needs, so it is cut short rather than waited for. */
+    static final int READ_STATEMENT_TIMEOUT_MS = 3_000;
+    static final int READ_LOCK_TIMEOUT_MS = 1_000;
+
     private AutovacuumBlockers() { /* static */ }
 
+    /**
+     * Whether {@code move}'s {@code on_complete} locks the chunk table or its leaves, so that a holder of a lock on them can be the cause of its lock
+     * timeout. Named by label, one by one, as {@link ChunkFamily#waitsForIndexBuilds} is: the chunks swap (SHARE ROW EXCLUSIVE on {@code nexus.chunks}
+     * and its leaves, through the child keys it adds), the adoption move (the same lock on chunks) and a per-leaf validation move (SHARE UPDATE
+     * EXCLUSIVE on its leaf). A move registered later is not one until a decision says so.
+     */
+    static boolean lockTarget(DataMove move) {
+        String label = move.label();
+        return label.equals(dev.nexus.service.vectors.LeafIndexPass.swapLabel("chunks"))
+            || label.equals(dev.nexus.service.vectors.Rdr229ChunksFk.ADOPT_LABEL)
+            || label.startsWith(dev.nexus.service.vectors.Rdr229ChunksFk.LEAF_LABEL_PREFIX);
+    }
+
     /** A lock a backend holds on the chunk table or a leaf: {@code agedForWraparound} is the catalog's answer, see the class note. */
-    record Holder(int pid, String backendType, String query, String relation, boolean agedForWraparound) { }
+    record Holder(Integer pid, String backendType, String query, String relation, boolean agedForWraparound) { }
 
     /** The autovacuum workers that held it: their pids and the relations they held, comma-joined (ascending pid, in the order read). */
     record Hold(String pids, String relations) { }
@@ -88,19 +117,37 @@ final class AutovacuumBlockers {
     }
 
     /**
-     * Reads who holds a conflicting lock on {@code nexus.chunks} or a leaf now, on the pass's admin session, and returns the
-     * {@link #autovacuumOnly} verdict; null when the failure is to be counted. A read that raised is logged and counts.
+     * Reads who holds a conflicting lock on {@code nexus.chunks} or a leaf now, on the pass's admin session, and returns the {@link #autovacuumOnly}
+     * verdict; null when the failure is to be counted: {@code move} is not a {@link #lockTarget}, or the read raised anything (logged, and counted).
      */
-    static Hold read(DSLContext admin) {
+    static Hold read(DSLContext admin, DataMove move) {
+        return read(admin, move, AutovacuumBlockers::holders);
+    }
+
+    /** {@link #read(DSLContext, DataMove)} with the holders' read given, so a test can make it return or raise what it chooses. */
+    static Hold read(DSLContext admin, DataMove move, Function<DSLContext, List<Holder>> reader) {
+        if (!lockTarget(move)) {
+            return null;
+        }
         try {
-            return autovacuumOnly(holders(admin));
-        } catch (DataAccessException e) {
-            log.warn("event=data_move_autovacuum_read_failed cause=\"{}\" (the failure is counted)", FailureHandler.oneLine(e.toString()));
+            return autovacuumOnly(reader.apply(admin));
+        } catch (RuntimeException e) {   // a DataAccessException, a timeout of the read's own bounds, anything: the failure counts and is still recorded
+            log.warn("event=data_move_autovacuum_read_failed label=\"{}\" cause=\"{}\" (the failure is counted)", MoveEvents.value(move.label()),
+                MoveEvents.value(FailureHandler.oneLine(e.toString())));
             return null;
         }
     }
 
     private static List<Holder> holders(DSLContext admin) {
+        return admin.transactionResult(cfg -> {
+            DSLContext tx = cfg.dsl();
+            tx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val("transaction_read_only"), DSL.val("on"), DSL.inline(true))).fetch();
+            PgSession.setStatementAndLockBounds(tx, READ_STATEMENT_TIMEOUT_MS, READ_LOCK_TIMEOUT_MS);
+            return query(tx);
+        });
+    }
+
+    private static List<Holder> query(DSLContext admin) {
         var l = DSL.table(DSL.name("pg_catalog", "pg_locks")).as("l");
         var c = DSL.table(DSL.name("pg_catalog", "pg_class")).as("c");
         var n = DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n");
@@ -128,13 +175,13 @@ final class AutovacuumBlockers {
             .from(l)
             .join(c).on(DSL.field(DSL.name("c", "oid")).eq(DSL.field(DSL.name("l", "relation"))))
             .join(n).on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
-            .join(a).on(DSL.field(DSL.name("a", "pid")).eq(DSL.field(DSL.name("l", "pid"))))
+            .leftJoin(a).on(DSL.field(DSL.name("a", "pid")).eq(DSL.field(DSL.name("l", "pid"))))
             .where(DSL.field(DSL.name("n", "nspname"), String.class).eq("nexus"))
             .and(thisDatabase)
             .and(relname.eq("chunks").or(relname.like("chunks\\_%", '\\')))
             .and(DSL.field(DSL.name("l", "granted"), Boolean.class).isTrue())
             .and(DSL.field(DSL.name("l", "mode"), String.class).in(CONFLICTING))
-            .and(pid.ne(DSL.function("pg_backend_pid", SQLDataType.INTEGER)))
+            .and(pid.isDistinctFrom(DSL.function("pg_backend_pid", SQLDataType.INTEGER)))   // a prepared transaction has no pid: kept
             .orderBy(pid, relname)
             .fetch(r -> new Holder(r.value1(), r.value2(), r.value3(), r.value4(), Boolean.TRUE.equals(r.value5())));
     }

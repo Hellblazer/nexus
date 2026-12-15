@@ -90,12 +90,19 @@ _WAITING_FOR_BUILDS = frozenset({"waiting_for_builds", "waiting_for_builds_overd
 _BUILD_PASS_IDS = frozenset({"leaf-index-pass", "id-unique-index-pass", "pci-reconcile"})
 #: A move listed in ``data_moves_need_operator_moves`` whose last failure missed a bound at its ``on_complete`` step: a lock wait (``55P03``) or
 #: a statement timeout (``57014``), the two SQLSTATEs the engine's ``MoveRetryPolicy.isTimeout`` treats alike. The finisher's lock bound
-#: (700 ms) is under PostgreSQL's ``deadlock_timeout``, so an autovacuum worker on the chunks leaf outlasts it, and the engine's third such
-#: failure in a row latches the move into this list in memory only. The engine keeps retrying (30 s doubling to 15 min) and the attempt
-#: after the vacuum ends succeeds, so this is a wait and not a failure. A null ``bound_ms`` is a precondition refusal of the move's own text
-#: (``MoveRetryPolicy.boundMs``): no bound was missed and waiting does not clear it, so it stays terminal.
+#: (700 ms) is under PostgreSQL's ``deadlock_timeout``, so a lock holder on the chunks leaf outlasts it and the engine's third such failure in a
+#: row latches the move into this list in memory only. The engine keeps retrying (30 s doubling to 15 min) and the attempt after the holder is
+#: gone succeeds, so this is a wait and not a failure. An autovacuum worker as the only holder does not count toward the three
+#: (``AutovacuumBlockers``, swap-autovacuum): that move stays a plain blocked move, retried every 60 s (``MoveRetryPolicy.AUTOVACUUM_RETRY``), and
+#: only after 30 minutes of it does the engine list it here with the reason ``blocked_by_autovacuum``; see :data:`_BLOCKED_BY_AUTOVACUUM`. A null
+#: ``bound_ms`` is a precondition refusal of the move's own text (``MoveRetryPolicy.boundMs``): no bound was missed and waiting does not clear it,
+#: so it stays terminal.
 _LOCK_WAIT_SQLSTATES = frozenset({"55P03", "57014"})
 _LOCK_WAIT_STEP = "on_complete"
+#: The words the engine's public text carries for a ``blocked:`` move whose ``on_complete`` waited only on autovacuum (``MoveReasons.PUBLIC_BLOCKED_BY_AUTOVACUUM``).
+#: The move's retry count moves every 60 s, inside :data:`STALL_S`, so the text alone keeps the wait alive; this exempts it from the stall rule as
+#: well, as a lock-wait entry is, for an engine whose cadence is not the 60 s one. The ceiling and the engine's own 30 minute page still bound it.
+_BLOCKED_BY_AUTOVACUUM = "blocked by autovacuum"
 #: How long past the engine's own ``next_retry_at`` a retrying move is still believed to be retrying (the worker's cycle and a slow read).
 RETRY_SLACK_S = 60.0
 #: The engine's unique-id index pass over the chunk leaves. It registers the swap moves only after its builds, and a restart that applies a
@@ -191,6 +198,11 @@ def _lock_wait_items(status: dict[str, Any]) -> dict[str, dict[str, Any]]:
         i["label"]: i for i in _need_operator_items(status)
         if i.get("sqlstate") in _LOCK_WAIT_SQLSTATES and i.get("step") == _LOCK_WAIT_STEP and _int(i.get("bound_ms")) is not None
     }
+
+
+def _autovacuum_blocked_ids(status: dict[str, Any]) -> set[str]:
+    """The ids of the ``blocked:`` moves whose public text says they wait on autovacuum (:data:`_BLOCKED_BY_AUTOVACUUM`)."""
+    return {e["id"] for e in _moves(status) if _state(e) == "blocked" and _BLOCKED_BY_AUTOVACUUM in str(e.get("what") or "")}
 
 
 def _lock_wait_labels(status: dict[str, Any]) -> set[str]:
@@ -408,11 +420,12 @@ def wait_for_engine_data_moves(
                 restarts += 1
                 last_sig, last_change, last_print = None, clock(), float("-inf")
                 continue
-            lock_ids = {_MOVE_PREFIX + label for label in lock_items}
+            autovacuum_ids = _autovacuum_blocked_ids(status)
+            lock_ids = {_MOVE_PREFIX + label for label in lock_items} | autovacuum_ids
             sig = _signature(status, missing, lock_ids)
             others_open = any(m["id"] not in lock_ids and _state(m) != "runs complete" for m in _moves(status))
             # A retrying lock-wait move is exempt for its own progress only: another open move that stands still still trips the rule, unless an index pass is running (that resets the clock for every move, as it always did).
-            if sig != last_sig or _only_waiting_for_builds(status) or (lock_items and not others_open):
+            if sig != last_sig or _only_waiting_for_builds(status) or ((lock_items or autovacuum_ids) and not others_open):
                 last_sig, last_change = sig, now
             elif now - last_change >= stall_s:
                 again = " The engine asked for a second restart." if restarts and _restart_asked(status, missing) else ""

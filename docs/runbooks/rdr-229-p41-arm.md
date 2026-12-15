@@ -274,6 +274,13 @@ The move's `on_complete` runs in one transaction and rolls back whole on any err
   `data_move_needs_operator` event name no bound (`bound_ms` is `-` in the log and null on `/v1/status`). A real lock timeout, a wait of 700 ms behind a lock holder that ran out,
   carries `bound_ms` 700 and no " refused: ". Read the message in the log or the table first: a timeout needs no precondition fixed, only the holder gone (a long transaction, a
   DDL), and it retries by itself.
+  A holder that is an autovacuum worker is the exception to the third-failure rule (swap-autovacuum). For the chunks swap, the adoption and the per-leaf validations, a lock timeout
+  whose only holders are ordinary autovacuum workers on `nexus.chunks` or a leaf does not count: the log has `event=data_move_blocked_by_autovacuum` (label, step, the worker pids, the
+  relations), the public text says "blocked by autovacuum", the retry comes every 60 s instead of on the ladder, a retry ends no in-flight index build, and the move completes within
+  about a minute of the autovacuum ending. After 30 minutes of it the move is flagged "needs an operator" with the reason `blocked_by_autovacuum` and keeps retrying; that is a long
+  vacuum, not a stuck move: look at the worker in `pg_stat_activity` (a vacuum of a large HNSW leaf can take hours) and wait, or end it yourself if you must. A vacuum that prevents wraparound,
+  a holder that is anything but an autovacuum worker, and a read that found nobody count as any other lock timeout. The ceiling's clock is in memory, so an engine restart starts the
+  30 minutes again.
 - **2BP01, an object depends on a name column.** An operator's view, rule or policy, a trigger whose column list or `WHEN` names the column, or a foreign key of another table that
   references it sits over `chunks.collection`, `catalog_document_chunks.collection`, `chunk_orphaned_at.collection` or `topic_assignments.source_collection`. The error names the
   object, and the move is flagged "needs an operator" on the first failure, because it will not go away by itself. A probe reads

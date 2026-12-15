@@ -38,14 +38,47 @@ final class MoveRetryPolicy {
     static final int NEEDS_OPERATOR_AT_ON_COMPLETE = 3;
     /**
      * How long on_complete may keep timing out behind autovacuum alone, from the first such attempt in an unbroken chain, before the move
-     * needs an operator with the reason {@link #BLOCKED_BY_AUTOVACUUM} (swap-autovacuum, Sam's ruling 2026-12-14). An autovacuum of one
-     * chunks leaf ends in minutes, and the window in which 6e met it was seconds to minutes around the restart of {@code nx upgrade}; past 30
-     * minutes something else is wrong (an autovacuum that never ends, one started again after each end), and the move must say so instead of
-     * looping silently. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}.
+     * needs an operator with the reason {@link #BLOCKED_BY_AUTOVACUUM}. <b>The ceiling, its length and the reason are the engine author's
+     * choice, not part of Sam's ruling</b> (2026-12-14, item 2, option 2: an autovacuum-only {@code on_complete} 55P03 does not count toward the three
+     * strikes); <b>30 minutes is a judgement, not a measurement.</b> docs/architecture.md says the vacuum of an HNSW leaf can outlast a period, so a
+     * vacuum longer than the ceiling is possible; the page then says what the move waits for ("blocked by autovacuum") and the move keeps retrying, and
+     * an operator decides. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}, and the row's count of them does not
+     * page the move either ({@link #pagedByCount}). The chain, and so the clock, is held in memory: an engine restart starts the 30 minutes again.
+     *
+     * <p><b>What the retries cost.</b> The retry is {@link #AUTOVACUUM_RETRY} apart, so up to about 30 attempts in the ceiling. An attempt that
+     * follows an autovacuum-only failure does not end the in-flight index builds ({@link #lastWasAutovacuum}; {@link VerifyingFinisher}); the
+     * first attempt, one that follows a real strike and one that follows a failure whose holders included a builder do, as before. If a builder
+     * starts during the gap, the retry meets 55P03, the read sees the builder among the holders, the failure counts as a strike, and the next
+     * retry ends builds as it always did.
      */
     static final Duration AUTOVACUUM_CEILING = Duration.ofMinutes(30);
+    /**
+     * The retry cadence after an autovacuum-only failure, in place of the ladder ({@link #backoff}): the public text of the move changes with every
+     * retry, and the 8.8.0 client ({@code upgrade_data_move_wait.py}) stops an {@code nx upgrade} whose text stood still for 150 s. A fixed 60 s keeps
+     * the retry count moving inside that window, and the move completes at most this long after the autovacuum ends. A real strike keeps the ladder.
+     */
+    static final Duration AUTOVACUUM_RETRY = Duration.ofSeconds(60);
     /** The reason an on_complete that only autovacuum blocked gives, and the reason class of the page when {@link #AUTOVACUUM_CEILING} passes. */
     static final String BLOCKED_BY_AUTOVACUUM = "blocked_by_autovacuum";
+    /** What the failure handler appends to {@code last_transient} for an autovacuum-only failure, so the next attempt and the next backoff read it from the row. */
+    static final String AUTOVACUUM_MARK = "; " + BLOCKED_BY_AUTOVACUUM;
+
+    /** Whether the move's last transient failure was an autovacuum-only one: read from the row, so a restart changes nothing. */
+    static boolean lastWasAutovacuum(DataMove move) {
+        return move.transientRetries() > 0 && move.lastTransient() != null && move.lastTransient().contains(BLOCKED_BY_AUTOVACUUM);
+    }
+
+    /** {@link #backoff(int)} for a move: {@link #AUTOVACUUM_RETRY} after an autovacuum-only failure, the ladder otherwise. */
+    static Duration backoff(DataMove move) {
+        return lastWasAutovacuum(move) ? AUTOVACUUM_RETRY : backoff(move.transientRetries());
+    }
+
+    /** {@link #due(Instant, int, Instant)} for a move. */
+    static boolean due(DataMove move, Instant now) {
+        Instant last = move.lastTransientAt() == null ? null : move.lastTransientAt().toInstant();
+        return last == null || !now.isBefore(last.plus(backoff(move)));
+    }
+
     /** The words a reason carries, before "needs an operator", when each retry ends in-flight index builds. */
     static final String INDEX_BUILDS_NOTE = "each retry ends in-flight index builds (PCI, leaf, id-unique)";
 
@@ -84,7 +117,8 @@ final class MoveRetryPolicy {
         if (autovacuum != null) {
             base += "; " + BLOCKED_BY_AUTOVACUUM + " pids=" + autovacuum.pids() + " relations=" + autovacuum.relations();
         }
-        boolean needs = needsOperator(retries, latched);
+        // for an autovacuum-only failure the caller passes the whole verdict as latched: the count of retries does not page it (see pagedByCount)
+        boolean needs = autovacuum != null ? latched : needsOperator(retries, latched);
         if (needs && indexBuilds) {
             base += "; " + INDEX_BUILDS_NOTE;
         }
@@ -127,6 +161,16 @@ final class MoveRetryPolicy {
      */
     static boolean needsOperator(int retries, boolean latched) {
         return retries >= NEEDS_OPERATOR_AT || latched;
+    }
+
+    /**
+     * Whether the row's count alone puts the move in the needs-an-operator state: {@link #NEEDS_OPERATOR_AT} transients, unless the last was an
+     * autovacuum-only one ({@link #lastWasAutovacuum}). Every autovacuum-only retry adds one to the row's count (the backoff, the mark and the retry text
+     * read the row), so at the 60 s cadence the 20th comes after 20 minutes, inside the {@link #AUTOVACUUM_CEILING} that is the rule for them; the
+     * count does not page them. A real failure after a run of them is counted from the row's whole count, so after about 19 of them it pages at once.
+     */
+    static boolean pagedByCount(DataMove move) {
+        return move.transientRetries() >= NEEDS_OPERATOR_AT && !lastWasAutovacuum(move);
     }
 
     /** Whether a failure making the counts {@code retries} and {@code latched} enters the state: held after it, not before. */
@@ -218,7 +262,7 @@ final class MoveRetryPolicy {
      * {@link MoveStates.State#needsOperator()} as well; this is the persisted half.
      */
     static boolean needsOperator(DataMove move) {
-        return !move.paused() && needsOperator(move.transientRetries(), false) && move.lastTransientAt() != null;
+        return !move.paused() && pagedByCount(move) && move.lastTransientAt() != null;
     }
 
     /** The step a failure arose in, as the event and the doctor name it: the stage in lower case ({@code on_complete}). */
