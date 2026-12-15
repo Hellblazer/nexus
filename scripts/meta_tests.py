@@ -790,7 +790,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
-_TMP_PATH = re.compile(r"/(?:dev/shm|tmp|private/var|var/folders)/[^\s'\"]*")
+#: A temporary root, with or without what follows it (a reason string is cut at 200 characters, mid-path).
+_TMP_PATH = re.compile(r"/(?:dev/shm|tmp|private/var|var/folders)(?![\w.-])(?:/[^\s'\"]*)?")
 
 
 def scrub_opaque(repo: Path, text: str) -> str:

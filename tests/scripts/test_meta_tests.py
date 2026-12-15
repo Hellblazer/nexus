@@ -309,6 +309,8 @@ def test_opaque_reasons_carry_no_host_path(repo: Path) -> None:
     text = f"{real}/.venv/bin/python {real}/scripts/x.py /dev/shm/nexus-tmp-1002/r57/p/pytest-0/t/bin/ -o /tmp/pytest-of-u/a"
     assert mt.scrub_opaque(repo, text) == "<repo>/.venv/bin/python <repo>/scripts/x.py <tmp> -o <tmp>"
     assert mt.scrub_opaque(repo, "bash -c true") == "bash -c true"
+    assert mt.scrub_opaque(repo, 'CC_DEBUG_FILE="/dev/shm') == 'CC_DEBUG_FILE="<tmp>'  # cut mid-path
+    assert mt.scrub_opaque(repo, "cat /tmpfile /tmp") == "cat /tmpfile <tmp>"
 
 
 @pytest.fixture
