@@ -18,7 +18,7 @@ These agents **MUST proactively search** for context before starting:
 
 **Search Sources in Order**:
 1. **Bead**: where the project has a `.beads/` directory, `bd show <id>` for task context, design field, dependencies
-2. **Project Infrastructure**: Codex runs no start hook, so a dispatched agent starts without injected T2 context: read it on demand with `nx brief <topic>` or the `brief` tool)
+2. **Project Infrastructure**: this package has no start hook for a dispatched agent, so it starts without injected T2 context: read it on demand with `nx brief <topic>` or the `brief` tool)
 3. **T3 store**: mcp__nexus__search( `query="[topic]", corpus="knowledge", limit=5`
 4. **Catalog link graph**: `mcp__nexus__query( question="[topic]", follow_links="implements" )` — the `query` tool automatically boosts results from documents with precise `implements` links
 5. **T2 memory**: mcp__nexus__memory_get( `project="{project}", title="ACTIVE_INDEX.md"`

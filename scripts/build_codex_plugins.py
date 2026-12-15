@@ -173,11 +173,11 @@ RULES: list[tuple[str, str, object]] = [
     ("tier-word-capital", r"\b(Opus|Sonnet|Haiku)\b(?! \d)",
      lambda m, roles: TIER_EFFORT[m[1].lower()].capitalize() + "-effort"),
     # -- Claude hooks that Codex does not run for these packages
-    ("hook-relay", r"The SubagentStart hook lists its fields and ", "Codex runs no start hook that lists the relay fields; "),
+    ("hook-relay", r"The SubagentStart hook lists its fields and ", "This package has no start hook for a dispatched agent to list the fields; "),
     ("hook-context",
      r"the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart prints only an index "
      r"\(read the rest on demand with",
-     "Codex runs no start hook, so a dispatched agent starts without injected T2 context: read it on demand with"),
+     "this package has no start hook for a dispatched agent, so it starts without injected T2 context: read it on demand with"),
     ("hook-not-injected", r"\(not injected by SubagentStart hook\)", "(not injected in Codex)"),
     ("hook-checklist-injection",
      r" \(the SubagentStart hook injects the first five of these questions into every implementer dispatch\)", ""),

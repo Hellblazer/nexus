@@ -112,3 +112,15 @@ def test_the_render_is_the_committed_tree(tmp_path: Path) -> None:
                    cwd=tmp_path, check=True)
     for rel in ("conexus/plugin.json", "conexus/hooks/hooks.json", "conexus/hooks/guidance.md"):
         assert (tmp_path / "codex" / rel).read_bytes() == (CODEX / rel).read_bytes(), rel
+
+
+def test_no_rendered_text_says_codex_runs_no_hook_that_the_package_registers() -> None:
+    """The package registers hooks, so the guidance in every skill cannot say hook events do not apply or that Codex runs no start
+    hook; it says what the five hooks do and that an untrusted one is skipped silently."""
+    stale = ("hook events, channels and automatic session cleanup do not apply", "Codex runs no start hook", "runs no start hook")
+    offenders = [str(p.relative_to(ROOT)) for p in (ROOT / "codex").rglob("*.md") if any(s in p.read_text(encoding="utf-8") for s in stale)]
+    assert offenders == []
+    guidance = (ROOT / "codex" / "conexus" / "hooks" / "guidance.md").read_text(encoding="utf-8")
+    for needle in ("five Codex hooks", "threads-board entry", "mail notice", "checkpoint", "NX_CODEX_REQUIRE_REVIEWS=1", "/hooks",
+                   "without a message", "nx doctor"):
+        assert needle in guidance, needle
