@@ -15,6 +15,8 @@ import pytest
 import structlog.testing
 from click.testing import CliRunner
 
+from tests._module_seam import setattr_in
+
 from nexus import health
 from nexus.commands import agents_cmd
 from nexus.commands import upgrade as up
@@ -346,7 +348,7 @@ class TestTheWriteIsAtomicAndItsFailureIsNamed:
         inode_before = dest.stat().st_ino
         replaced: list[tuple[str, str]] = []
         real_replace = os.replace
-        monkeypatch.setattr(os, "replace", lambda a, b: (replaced.append((str(a), str(b))), real_replace(a, b))[1])
+        setattr_in(monkeypatch, agents_cmd, "os.replace", lambda a, b: (replaced.append((str(a), str(b))), real_replace(a, b))[1])
         refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
         # Compared resolved: the write resolves the destination, and Windows resolve() can change the case of a
         # path segment (pytest-of-sam -> pytest-of-Sam) on a case-insensitive filesystem.
@@ -379,8 +381,8 @@ class TestTheWriteIsAtomicAndItsFailureIsNamed:
     def test_the_content_is_synced_before_the_rename(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         order: list[str] = []
         real_fsync, real_replace = os.fsync, os.replace
-        monkeypatch.setattr(os, "fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
-        monkeypatch.setattr(os, "replace", lambda a, b: (order.append("replace"), real_replace(a, b))[1])
+        setattr_in(monkeypatch, agents_cmd, "os.fsync", lambda fd: (order.append("fsync"), real_fsync(fd))[1])
+        setattr_in(monkeypatch, agents_cmd, "os.replace", lambda a, b: (order.append("replace"), real_replace(a, b))[1])
         dest = tmp_path / "worktree-developer.md"
         dest.write_text(compose_worktree_developer(sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR) + "\nstale\n", encoding="utf-8")
         refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
@@ -395,7 +397,7 @@ class TestTheWriteIsAtomicAndItsFailureIsNamed:
         def fail(_a, _b):
             raise OSError(28, "No space left on device")
 
-        monkeypatch.setattr(os, "replace", fail)
+        setattr_in(monkeypatch, agents_cmd, "os.replace", fail)
         line = refresh_worktree_developer(dest=dest, sn_dir=SN_DIR, conexus_dir=CONEXUS_DIR)
         assert line and "could not write" in line and str(dest) in line
         assert dest.read_text(encoding="utf-8") == old

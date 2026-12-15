@@ -286,6 +286,12 @@ ALLOWED: dict[tuple[str, str], str] = {
         "nexus._session_end_launcher imports subprocess inside the function, off the POSIX pre-fork path",
     ("tests/test_phase5_integration.py", "importlib.metadata.version"):
         "nexus.mcp_infra imports importlib.metadata.version inside the function",
+    ("tests/test_doctor_orphan_trackers_row.py", "subprocess.check_output"):
+        "nexus.orphan_trackers imports subprocess inside the function, to keep CLI startup fast",
+    ("tests/test_upgrade_client_steps.py", "os.kill"):
+        "records a signal sent from any module the upgrade reaches; the test is that none is sent",
+    ("tests/test_upgrade_client_steps.py", "subprocess.Popen.__init__"):
+        "records every process spawned from any module the upgrade reaches; the test is that none starts the service",
     ("tests/test_upgrade_finish.py", "importlib.metadata.distribution"):
         "nexus.upgrade_finish imports importlib.metadata inside the function",
     ("tests/upgrade/test_ladder_runner.py", "importlib.metadata.version"):
