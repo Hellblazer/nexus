@@ -79,7 +79,8 @@ reports the timeout. It does not prevent it.
 
 The code leaf has five PCIs (`code__1-87` 110,847 rows, `code__1-1` 100,154, `code__1-2` 45,525,
 `code__1-20` 29,355, `code__1-72` 27,893; same CSVs). A batched `/search` naming any of them beside
-other collections ignores them (`R:1745-1749`) and walks the 3.44 GB shared index instead.
+other collections ignores them (`R:1745-1749`) and walks the 3.44 GB shared index instead. The round-1
+critique counts 7 canary indexes on the leaf against these 5; that count was not re-read here.
 
 #### Gap 3: The only per-collection path is slower warm and needs a client opt-in
 
@@ -89,6 +90,15 @@ other collections ignores them (`R:1745-1749`) and walks the 3.44 GB shared inde
 stopped it as a default on 2026-11-11 (commit `9e738253ef`): 2.77 s against 1.42 s warm for batched,
 bound by 105 exact scans per request. For code it runs 62 exact arms. A fix there also needs a
 client release; released clients send batched `/search`.
+
+#### Gap 4: Recall is poor for queries from outside the group
+
+Today's walk returns recall@10 of 0.375 to 0.596 for queries from outside the group on fixture 2 (the
+table in Validation), against 0.79 to 0.88 for queries inside it. The walk stops at its page limit
+or its 200,000-tuple cap before it finds the true neighbours; that mechanism is this RDR's reading
+and was not re-verified in this round. The partition measured 0.94 to 0.99 (research-7 and
+research-8). This is a gap of its own: the timeouts of Gap 1 are a separate failure, and the recall
+criteria in Validation check this gap, not the timeout.
 
 ## Relationship to Prior RDRs
 
@@ -100,6 +110,7 @@ Searched `docs/rdr/` and T3 for "per-collection", "one statement per leaf", "rou
 | RDR-225 | Origin | One leaf and one HNSW graph per (model, tenant). That shared graph is what a multi-collection walk crosses. Its rationale (breadth is cheap) holds for small selections, which this RDR leaves alone. |
 | RDR-226 | Precedent, abandoned | Tried to collapse the per-collection fan-out into one statement per leaf (grouped exact, `LATERAL`). Abandoned 2026-10-09: grouping did no less database work and was slower in SQL than separate statements. This RDR goes the other way: it splits one walking statement into several bounded ones. |
 | RDR-227 | Origin of PCIs | Built PCIs and set T = 20,000. Its Gap 2 (large exact arms held permits so long that a request waited 6.5-7.2 s) is why no collection goes into an exact bin here. Its Gap 3 (cold first touch) is open; prewarm stays out of scope (T2 `nexus_rdr/227-prewarm-decision`, deferred by Sam 2026-10-09). |
+| RDR-247 | Related, open item 7 | RDR-247 has `Open item 7: many small collections`, with no measured rule for a multi-collection search over many small collections whose union is over the exact threshold (RDR-247:567-572). Its concurrency note names the pool and arm-permit defaults as the lever (RDR-247:732-734); the Arm gate section here sizes them. |
 
 ## Context
 
@@ -334,6 +345,29 @@ index the larger collections and bin the rest reached 319 ms at K=6 on G-mid aga
 walk, 2.6x (at least 2k rows), and 465 ms, 3.8x (at least 5k rows) (research-8). **Reason for
 rejection**: fails criterion 2 (within 2x and at most 150 ms slower) on G-mid at K=4 and K=6.
 
+### Alternative 4: Index only collections at or above the existing 20,000-row threshold
+
+**Description**: keep the threshold of 20,000 rows (`S:872`) and bin the smaller collections exactly.
+**Pros**: no new indexes for small collections, so index storage stays near today's. **Cons**: the
+smaller collections run exact bins. **Reason for rejection**: the exact-bin form fails criterion 2 on
+G-mid at K=4 and K=6 (research-7), and the 2k and 5k hybrids fail it at K=6 (research-8, Alternative 3).
+The index-everything form passes on G-mid (Decision Rationale).
+
+### Alternative 5: Infrastructure, more gp3 IOPS or more RAM
+
+**Description**: buy more read IOPS on the cloud's gp3 volume, or enough memory to hold the indexes
+(10.8 GB of indexes against 4 GB of `shared_buffers`, Gap 1). **Pros**: no engine change. **Cons**:
+the cost is not priced here, and the added IOPS would have to cover the burst's device operations
+(the wall rule, research-11 E8). **Reason for rejection**: Sam's ruling of 2026-12-15 rejected it
+(option c, "stop, buy IOPS or RAM"; T2 `nexus_rdr/270-criterion-2-ruling-2026-12-15`, research-12 R1).
+
+### Alternative 6: Walk first, partition as a fallback
+
+**Description**: run today's single walk, and partition only when it times out. **Pros**: no change on
+the success path. **Cons**: a warm call that does not time out keeps the walk's recall of 0.38 to 0.60
+for queries from outside the group (Gap 4). **Reason for rejection**: Sam's ruling of 2026-12-15
+rejected it (option b, "walk first, partition as fallback; keeps warm recall at 0.38-0.60"; research-12 R1).
+
 ### Briefly Rejected
 
 - **Route only `code__*`**: the cause is leaf size, not content type.
@@ -478,6 +512,24 @@ None.
 - **Scenario**: the request thread while arms run — **Verify**: holds no pooled connection.
 - **Scenario**: `chash_allow` or one collection — **Verify**: unchanged path.
 
+After-run scenarios, not measured in Phase 1. The fixture has no PCI over 100,000 rows and no large
+arm (Validation, known gaps).
+
+- **Scenario**: a PCI over 100,000 rows (production has 110,847 and 100,154) — **Verify**: a cold arm
+  inside its bound at K <= 6; build time and bytes recorded.
+- **Scenario**: a collection without a PCI over the walk bound — **Verify**: its own arm at `ef_search`
+  1000, inside its bound.
+- **Scenario**: a `where` or manifest filter, `exclude_sensitive`, a zero-row collection, equal
+  distances — **Verify**: each returns what the single exact statement returns for the same rule; the
+  tie order is `MERGE_ORDER`.
+- **Scenario**: a PCI arm that returns fewer than `n_results` rows — **Verify**: no exact fallback
+  scans the whole 110,000-row PCI without a bound. The round-1 critique names `exactOnUnderReturn` as
+  the path to check; it was not read in this round.
+- **Scenario**: a client disconnects while its arms run (6 of the 29 production timeouts ran on after
+  the client had gone, T2 58117) — **Verify**: the arms stop; not read in this round.
+- **Scenario**: warm p50 at K = 10 concurrent searches — **Verify**: recorded, not a pass criterion;
+  it measures the 10-permit arm gate (Technical Design, Arm gate).
+
 ## Validation
 
 ### Testing Strategy
@@ -496,7 +548,10 @@ Pass requires all of:
    503.
 2. Warm p50 within 2x of before at K <= 6 concurrent searches, and at most 150 ms slower absolute
    (Sam's ruling of 2026-12-15, T2 `nexus_rdr/270-criterion-2-ruling-2026-12-15`).
-3. recall@10 against brute-force exact at least before's.
+3. recall@10 against brute-force exact at least before's. The before figure is a low floor (0.375 to
+   0.596 for queries from outside the group, Gap 4). A floor for those queries, 0.94 (the lowest
+   partitioned figure on record, research-8 G-21), is proposed but not in the pass bar: it changes a
+   pre-declared criterion, so it needs Sam's go.
 4. Every partitioned search's arm count within the Technical Design bound, and logged.
 
 Non-vacuity: the before run must show at least one timeout at some K <= 6 cold. If it shows none,
@@ -533,9 +588,10 @@ the first fixture that passes non-vacuity.
 K <= 6 cold and under about 20,000 pages read per cold call in its lowest-selectivity group. Then
 the causal claim of Gap 1 (the walk alone times out) is unproven, and Phase 1 is not justified by
 timeouts. The Problem Statement is rewritten around recall (the filtered leaf-wide walk misses the
-true neighbours; the partition makes small-collection arms exact). Timeouts become an open question
+true neighbours; the partition gives each collection its own index). Timeouts become an open question
 for A6 and the read of the post-deploy burst, with pool or permit starvation and a cold start after
-restart as the candidates. The fixture is not tuned further to force a reproduction.
+restart as the candidates. The fixture is not tuned further to force a reproduction. Fixture 2 met non-vacuity (below), so this
+rule did not apply; recall is Gap 4 either way.
 
 **Before run, fixture 2 (2026-12-15, chas, same jar and defaults, `shared_buffers` 4 GB).** Every
 collection has its own 2 to 4 centroids; two thirds of the queries come from outside the group.
@@ -557,7 +613,8 @@ measurement without changing the fixture. If chas cannot cap IOPS, reading non-v
 projection would change a pre-declared criterion, which is Sam's decision. Recall of the filtered
 walk is the larger finding: for queries from outside the group it is 0.375 to 0.596, because the
 walk stops at the 200,000-tuple cap or the page limit before it finds the true neighbours. Exact
-bins answer those collections with recall 1.0.
+bins answered those collections with recall 1.0 (research-12 R4). The per-collection indexes give 0.94
+to 0.99 (Gap 4).
 
 **Before run, fixture 2 at 3,000 read IOPS (2026-12-15; meets non-vacuity).** The same store and
 cold method, with Postgres in a container capped at 3,000 read IOPS on the store's device
@@ -585,6 +642,11 @@ The arm and exact-bin costs behind the design are recorded in research-6 (exact 
 research-7 (G-small: PCI arms and exact bins) and research-8 (G-mid and G-21: PCI arms against the
 walk), at K = 1, 4 and 6. The psql caveat (about 7 ms an arm) and the shared chas host apply to them
 (research-11 E7).
+
+Known gaps of the evidence. No PCI over 100,000 rows and no large (L) arm was measured: the fixture's
+PCIs are about 45,000 and 28,000 rows, and production's are 110,847 and 100,154 (Gap 2). The G-21
+every-collection warm figures are not in the record yet (research-11 E7). These are after-run scenarios
+in the Test Plan.
 
 ### Performance Expectations
 
