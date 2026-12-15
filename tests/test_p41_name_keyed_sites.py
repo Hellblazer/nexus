@@ -75,7 +75,8 @@ def test_the_fanout_floor_census_counts_the_live_row_of_a_shared_label(monkeypat
     assert "no collections currently excluded" in out, out
 
 
-def test_the_search_probe_reads_the_content_type_of_the_live_row_of_a_shared_label():
+def test_the_search_probe_reads_the_content_type_of_the_live_row_of_a_shared_label(cloud_mode):
+    # Cloud posture, so the expected model is the Voyage canonical of the content type (GH #1702: a local bge install expects bge).
     from nexus.corpus import canonical_embedding_model  # noqa: PLC0415
     from nexus.doctor_search import _model_for_rows  # noqa: PLC0415
 

@@ -46,9 +46,9 @@ class _ListingT3:
         return _Col()
 
 
-def _check_search(monkeypatch, capsys, rows: list, meta: dict[str, str] | None = None):
-    """``run_check_search`` over *rows* with the real probe and a stubbed search: (the printed JSON's outcomes by name,
-    the exit code, the fake client). *meta* maps a name to the ``embedding_model`` its metadata reports."""
+def _check_search_raw(monkeypatch, capsys, rows: list, meta: dict[str, str] | None = None, *, json_out: bool = True):
+    """``run_check_search`` over *rows* with the real probe and a stubbed search: (the printed output, the exit code,
+    the fake client). *meta* maps a name to the ``embedding_model`` its metadata reports."""
     import nexus.doctor_search as ds
 
     t3 = _ListingT3(rows)
@@ -64,11 +64,16 @@ def _check_search(monkeypatch, capsys, rows: list, meta: dict[str, str] | None =
     )
     code = 0
     try:
-        ds.run_check_search(json_out=True)
+        ds.run_check_search(json_out=json_out)
     except SystemExit as exc:
         code = int(exc.code or 0)
-    payload = json.loads(capsys.readouterr().out)
-    retrieval = next(p for p in payload["probes"] if p["probe"] == "retrieval_quality")
+    return capsys.readouterr().out, code, t3
+
+
+def _check_search(monkeypatch, capsys, rows: list, meta: dict[str, str] | None = None):
+    """(the printed JSON's outcomes by name, the exit code, the fake client)."""
+    out, code, t3 = _check_search_raw(monkeypatch, capsys, rows, meta)
+    retrieval = next(p for p in json.loads(out)["probes"] if p["probe"] == "retrieval_quality")
     return {r["name"]: r["outcome"] for r in retrieval["results"]}, code, t3
 
 

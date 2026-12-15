@@ -25,20 +25,26 @@ query; classifies each as:
   neighbours fall past its threshold (nexus-rc45 class, silent
   threshold-drop). A WARNING, not an exit-2 failure; see below.
 - ``model_drift``    — a row-consistency check: the registered
-  ``embedding_model`` disagrees with the model the same catalog row's
-  ``content_type`` calls for on this install
-  (:func:`corpus.resolve_read_embedding_model`: bge-768 in local mode,
-  Voyage on the voyage profile and in cloud mode). The label is consulted
-  only for a collection whose row has no content type; a label that names
-  none either (a ``c<id>``) is not judged. It does not compare the
-  label's model token: once the one-row rename is live (8.5.6 and later,
-  after the engine's restart), a rename changes only the label (RDR-229), so a
-  label's model token is not authority. Regression.
+  ``embedding_model`` is none of the models the same catalog row's
+  ``content_type`` allows on this install: the one this install embeds with
+  (:func:`corpus.resolve_read_embedding_model`: bge-768 in local mode, Voyage
+  on the voyage profile and in cloud mode) or the other family's model for
+  that content type (the Voyage canonical, or the local bge token), because
+  RDR-210 lets bge and Voyage collections coexist and an existing collection
+  keeps its profile. A wrong model in either family (voyage-code-3 on a docs
+  row) is drift. The label is consulted only for a collection whose row has no
+  content type; a collection that names none either (a ``c<id>``) is
+  *unjudged*: counted and reported, never drift, and when every examined
+  collection is unjudged the model check did not run, which exits 2. It does
+  not compare the label's model token: once the one-row rename is live (8.5.6
+  and later, after the engine's restart), a rename changes only the label
+  (RDR-229), so a label's model token is not authority. Regression.
 - ``error``          — unexpected exception during search or
   metadata lookup.
 
 The CLI exits ``2`` when either probe produced any ``error`` /
-``model_drift`` outcome, ``0`` otherwise. A ``threshold_drop`` WARNS
+``model_drift`` outcome, or when collections were examined and none could be
+judged for model drift, ``0`` otherwise. A ``threshold_drop`` WARNS
 (Sam, 2026-09-28, nexus-dhvzx): its row names the nearest real-neighbour
 distance, the threshold, and the sample the verdict rests on, so a reader
 can judge it.
@@ -85,6 +91,9 @@ class ProbeResult:
     nearest_distance: float | None = None
     threshold: float | None = None
     probe_chunks: int | None = None
+    # Whether the model check had an expected model to compare (False: the collection is unjudged, GH #1702).
+    # None on a row that is not a probed collection (probe 3a, an enumeration error, a retired skip).
+    model_judged: bool | None = None
 
 
 def _retired_result(col: str, expected: str = "", actual: str = "") -> "ProbeResult":
@@ -155,21 +164,26 @@ _QUARANTINE_ORIGIN_TYPE: dict[str, str] = {
 }
 
 
-def _model_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
-    """``model_for`` for the retrieval probe: the expected model from the collection's catalog row, else from its label.
+def _canonical_type(content_type: str | None) -> str:
+    """*content_type* as one of the canonical four (a quarantine twin's lead means its origin's), ``""`` for any other."""
+    from nexus.corpus import CONTENT_TYPES  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
 
-    This makes ``model_drift`` a row-consistency check: the model this install embeds the row's ``content_type`` with
-    (:func:`nexus.corpus.resolve_read_embedding_model`: bge-768 in local mode, Voyage on the voyage profile and in cloud
-    mode, so a local bge install's own collections pass, GH #1702) against the
-    ``embedding_model`` the same row registers. It is not a name-versus-row compare, on purpose: once the one-row rename
-    is live (8.5.6 and later, after the engine's restart), a rename changes only the label (RDR-229), so a label's model
-    token is not authority. The label also names no content type for the engine-minted ``c<id>`` labels
-    every new knowledge subject gets, which the old label rule read as voyage-code-3 (nexus-p2m1x.48).
+    origin = _QUARANTINE_ORIGIN_TYPE.get(content_type or "", content_type or "")
+    return origin if origin in CONTENT_TYPES else ""
 
-    A quarantine twin's row carries its origin's content type; a content type that spells the ``quarantine-`` lead
-    (``quarantine-docs``) means its origin's type. A collection whose row has no content type, or one outside the
-    canonical four, is judged by its label; a label that names no content type either gets ``""``, which the probe reads
-    as no basis to judge, never as drift.
+
+def _label_content_type(col: str) -> str:
+    """The canonical content type *col*'s label names, ``""`` for a label that names none (an engine-minted ``c<id>``)."""
+    from nexus.corpus import candidate_content_type  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+
+    return _canonical_type(candidate_content_type(col))
+
+
+def _content_type_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
+    """The canonical content type of a collection: its catalog row's, else its label's, else ``""``.
+
+    A row that carries no content type, or one outside the canonical four (a fixture or legacy row), is judged by its
+    label; a label that names no content type either gives ``""``, which the probe reads as no basis to judge.
     """
     # RDR-229 P4.1 A8: a label reads its live row's content type, never a tombstone's that shares it
     from nexus.db.rows.registry_rows import label_rows_map  # noqa: PLC0415 — deferred, as the other imports in this module
@@ -178,17 +192,64 @@ def _model_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
         str(name): str(r["content_type"]) for name, r in label_rows_map(x for x in rows if x.get("name")).items() if r.get("content_type")
     }
 
-    def model_for(col: str) -> str:
-        ct = content_type.get(col)
-        if ct:
-            from nexus.corpus import CONTENT_TYPES, resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+    def type_of(col: str) -> str:
+        return _canonical_type(content_type.get(col)) or _label_content_type(col)
 
-            origin = _QUARANTINE_ORIGIN_TYPE.get(ct, ct)
-            if origin in CONTENT_TYPES:  # outside the canonical four (a fixture or legacy row): the label decides
-                return resolve_read_embedding_model(origin)
-        return _default_model_for(col)
+    return type_of
+
+
+def _model_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], str]:
+    """``model_for`` for the retrieval probe: the model this install embeds the collection's content type with, else ``""``.
+
+    This makes ``model_drift`` a row-consistency check: the model this install embeds the row's ``content_type`` with
+    (:func:`nexus.corpus.resolve_read_embedding_model`: bge-768 in local mode, Voyage on the voyage profile and in cloud
+    mode, so a local bge install's own collections pass, GH #1702) against the
+    ``embedding_model`` the same row registers. It is not a name-versus-row compare, on purpose: once the one-row rename
+    is live (8.5.6 and later, after the engine's restart), a rename changes only the label (RDR-229), so a label's model
+    token is not authority. The label also names no content type for the engine-minted ``c<id>`` labels
+    every new knowledge subject gets, which the old label rule read as voyage-code-3 (nexus-p2m1x.48); those get ``""``.
+
+    A quarantine twin's row carries its origin's content type; a content type that spells the ``quarantine-`` lead
+    (``quarantine-docs``) means its origin's type (:func:`_content_type_for_rows`).
+    """
+    from nexus.corpus import resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+
+    type_of = _content_type_for_rows(rows)
+
+    def model_for(col: str) -> str:
+        ct = type_of(col)
+        return resolve_read_embedding_model(ct) if ct else ""
 
     return model_for
+
+
+def _accepted_models(content_type: str) -> frozenset[str]:
+    """Every model a collection of *content_type* may be registered with on any install: the posture's own, the
+    Voyage canonical, and the local bge token.
+
+    RDR-210 lets bge and Voyage collections coexist (an existing collection keeps its profile), a profile switch needs
+    no engine restart, and a self-hosted service runs bge, so a collection of either family is consistent. Built from the
+    existing helpers: the posture's model (:func:`nexus.corpus.resolve_read_embedding_model`), the Voyage canonical
+    (:func:`nexus.corpus.canonical_embedding_model`) and bge's token (:func:`nexus.db.local_ef.local_model_token`).
+    """
+    from nexus.corpus import canonical_embedding_model, resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+    from nexus.db.local_ef import _TIER1_MODEL, local_model_token  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+
+    return frozenset({
+        resolve_read_embedding_model(content_type), canonical_embedding_model(content_type), local_model_token(_TIER1_MODEL),
+    })
+
+
+def _accepted_models_for_rows(rows: list[dict[str, Any]]) -> Callable[[str], frozenset[str]]:
+    """``accepted_for`` for the retrieval probe: :func:`_accepted_models` of the collection's content type, empty for a
+    collection that names none."""
+    type_of = _content_type_for_rows(rows)
+
+    def accepted_for(col: str) -> frozenset[str]:
+        ct = type_of(col)
+        return _accepted_models(ct) if ct else frozenset()
+
+    return accepted_for
 
 
 def _collection_metadata(t3, col: str) -> dict[str, Any]:
@@ -266,11 +327,10 @@ def _default_model_for(col: str) -> str:
     when the local profile is voyage and in cloud mode (RDR-210). ``""`` is "no basis to judge", for a label that names
     no content type (an engine-minted ``c<id>``) on a row that carries none either (GH #1702).
     """
-    from nexus.corpus import CONTENT_TYPES, candidate_content_type, resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
+    from nexus.corpus import resolve_read_embedding_model  # noqa: PLC0415 — deferred import; diagnostic dep only needed in this probe
 
-    content_type = candidate_content_type(col) or ""
-    content_type = _QUARANTINE_ORIGIN_TYPE.get(content_type, content_type)
-    return resolve_read_embedding_model(content_type) if content_type in CONTENT_TYPES else ""
+    content_type = _label_content_type(col)
+    return resolve_read_embedding_model(content_type) if content_type else ""
 
 
 #: Probe text drawn from a chunk is cut to this many characters. The whole
@@ -397,7 +457,7 @@ def _neighbour_probe(
     except Exception as exc:  # noqa: BLE001 — probe captures any failure as ProbeResult outcome=error (diagnostic)
         return ProbeResult(name=col, surface="retrieval_quality", outcome="error",
                            error=f"{type(exc).__name__}: {exc}",
-                           expected_model=expected, actual_model=actual)
+                           expected_model=expected, actual_model=actual, model_judged=bool(expected))
     median = statistics.median(nearest) if nearest else None
     if median is None:
         outcome = "empty"
@@ -408,7 +468,7 @@ def _neighbour_probe(
     return ProbeResult(
         name=col, surface="retrieval_quality", outcome=outcome,
         raw_count=seen, kept_count=kept if threshold is not None else seen,
-        expected_model=expected, actual_model=actual,
+        expected_model=expected, actual_model=actual, model_judged=bool(expected),
         nearest_distance=median, threshold=threshold, probe_chunks=len(samples),
     )
 
@@ -419,6 +479,7 @@ def run_retrieval_quality_probe(
     collections: list[str],
     search_fn: Callable[..., Any] = _default_search_fn,
     model_for: Callable[[str], str] = _default_model_for,
+    accepted_for: Callable[[str], frozenset[str]] | None = None,
     metadata_fn: Callable[[str], dict[str, Any]] | None = None,
     query: str = "example test probe",
     probe_for: Callable[[str], list[tuple[str, str]]] | None = None,
@@ -435,7 +496,11 @@ def run_retrieval_quality_probe(
         t3: T3Database client. Passed through to ``search_fn``.
         collections: collection names to probe (caller enumerates).
         search_fn: injectable ``search_cross_corpus`` stand-in for tests.
-        model_for: maps collection name → expected embedding_model.
+        model_for: maps collection name → expected embedding_model (``""``:
+            no basis to judge, the collection is counted as unjudged).
+        accepted_for: maps collection name → the other models that are
+            consistent with its row (the other embedding family, RDR-210);
+            ``None`` accepts the expected model only.
         metadata_fn: ``col_name -> metadata dict``. Defaults to
             ``t3.collection_metadata`` when *None*.
         query: canned probe query, used for a collection when
@@ -459,6 +524,7 @@ def run_retrieval_quality_probe(
         actual = ""
         try:
             expected = model_for(col)
+            accepted = {expected, *(accepted_for(col) if accepted_for is not None else ())}
             meta = metadata_fn(col) or {}
             actual = str(meta.get("embedding_model") or "")
         except RetiredNoSuccessorError:
@@ -477,7 +543,7 @@ def run_retrieval_quality_probe(
             )
             continue
 
-        if actual and expected and actual != expected:
+        if actual and expected and actual not in accepted:
             out.append(
                 ProbeResult(
                     name=col,
@@ -485,6 +551,7 @@ def run_retrieval_quality_probe(
                     outcome="model_drift",
                     expected_model=expected,
                     actual_model=actual,
+                    model_judged=True,
                 )
             )
             continue
@@ -519,6 +586,7 @@ def run_retrieval_quality_probe(
                     error=f"{type(exc).__name__}: {exc}",
                     expected_model=expected,
                     actual_model=actual,
+                    model_judged=bool(expected),
                 )
             )
             continue
@@ -532,6 +600,7 @@ def run_retrieval_quality_probe(
                     error="search_fn did not populate diagnostics_out",
                     expected_model=expected,
                     actual_model=actual,
+                    model_judged=bool(expected),
                 )
             )
             continue
@@ -562,6 +631,7 @@ def run_retrieval_quality_probe(
                 kept_count=kept,
                 expected_model=expected,
                 actual_model=actual,
+                model_judged=bool(expected),
                 nearest_distance=per_col[3] if len(per_col) > 3 else None,
                 threshold=per_col[2] if len(per_col) > 2 else None,
                 probe_chunks=0,
@@ -619,6 +689,27 @@ def _summary_counts(results: list[ProbeResult]) -> dict[str, int]:
     return counts
 
 
+def model_check_counts(results: list[ProbeResult]) -> dict[str, Any]:
+    """How the model check fared over the probed collections: ``judged`` had an expected model to compare, ``unjudged``
+    had none (no content type on the row and none in the label, GH #1702), and ``ran`` is False when collections were
+    examined and every one was unjudged, so a pass says nothing about their models."""
+    judged = sum(1 for r in results if r.model_judged is True)
+    unjudged = sum(1 for r in results if r.model_judged is False)
+    return {"judged": judged, "unjudged": unjudged, "ran": not (unjudged and not judged)}
+
+
+def _model_check_line(results: list[ProbeResult]) -> str | None:
+    counts = model_check_counts(results)
+    if not counts["unjudged"]:
+        return None
+    line = (f"Model check: {counts['judged']} judged, {counts['unjudged']} unjudged "
+            "(no content type on the row or in the label, so no model to expect).")
+    if not counts["ran"]:
+        line += (" NOT RUN: every examined collection was unjudged, so no model was compared "
+                 "and this is not a pass.")
+    return line
+
+
 def format_combined_human(
     name_results: list[ProbeResult],
     retrieval_results: list[ProbeResult],
@@ -643,6 +734,8 @@ def format_combined_human(
         f"{rq.get('retired_skipped', 0)} retired_skipped (not probed), "
         f"{rq.get('error', 0)} error."
     )
+    if (model_line := _model_check_line(retrieval_results)) is not None:
+        lines.append(model_line)
     return "\n".join(lines)
 
 
@@ -661,6 +754,7 @@ def format_combined_json(
                 "probe": "retrieval_quality",
                 "results": [asdict(r) for r in retrieval_results],
                 "summary": _summary_counts(retrieval_results),
+                "model_check": model_check_counts(retrieval_results),
             },
         ],
     }
@@ -671,7 +765,7 @@ def format_combined_json(
 
 
 def run_check_search(*, json_out: bool) -> None:
-    """Execute both probes and exit 2 when any regression signal is seen."""
+    """Execute both probes and exit 2 when any regression signal is seen, or when the model check judged nothing."""
     # Probe 3a.
     canaries = _load_canaries()
     name_results = run_name_resolution_probe(
@@ -715,6 +809,7 @@ def run_check_search(*, json_out: bool) -> None:
                     t3=t3,
                     collections=collections,
                     model_for=_model_for_rows(rows),
+                    accepted_for=_accepted_models_for_rows(rows),
                     probe_for=lambda col: _default_probe_for(t3, col),
                 )
                 retrieval_results.extend(probed)
@@ -731,3 +826,5 @@ def run_check_search(*, json_out: bool) -> None:
     combined = name_results + retrieval_results
     if any(r.outcome in _FAIL_OUTCOMES for r in combined):
         raise SystemExit(2)
+    if not model_check_counts(retrieval_results)["ran"]:
+        raise SystemExit(2)  # unverifiable is not a pass: nothing was judged
