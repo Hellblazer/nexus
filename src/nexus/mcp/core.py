@@ -12254,10 +12254,10 @@ def _nx_answer_session_project() -> str:
     project directory (``nexus.plans.active_project``), so under Claude Code this is the project's name; a host that
     starts it elsewhere gets that directory's name, and a saved plan then serves nothing there (it fails closed).
     """
-    from pathlib import Path as _Path  # noqa: PLC0415 — stdlib, branch-local
+    from nexus.mcp.client_workspace import project_dir as _project_dir  # noqa: PLC0415 — deferred; the thread's root under Codex
 
     try:
-        return _Path.cwd().name
+        return _project_dir().name
     except OSError:
         return ""
 
@@ -12273,7 +12273,9 @@ def _nx_answer_session_project_aliases() -> tuple[str, ...]:
     from nexus.plans.active_project import primary_checkout_name  # noqa: PLC0415 — deferred; matches this module's convention
 
     try:
-        name = primary_checkout_name(_os.getcwd())
+        from nexus.mcp.client_workspace import project_dir as _project_dir  # noqa: PLC0415 — deferred; the thread's root under Codex
+
+        name = primary_checkout_name(str(_project_dir()))
     except OSError:
         return ()
     return (name,) if name else ()
@@ -17188,6 +17190,9 @@ def main():
     from nexus.mcp.thread_identity import install_if_codex as _install_thread_identity  # noqa: PLC0415 — entry-point only
 
     _install_thread_identity(mcp)
+    from nexus.mcp.client_workspace import install_if_codex as _install_client_workspace  # noqa: PLC0415 — entry-point only
+
+    _install_client_workspace(mcp)
     # RDR-144 P5b: surface the embedder advisory to plugin/Desktop/Cowork-first
     # users who never run the Claude Code SessionStart hook. The MCP server
     # cannot print (stdout is JSON-RPC), so the notice rides the server
