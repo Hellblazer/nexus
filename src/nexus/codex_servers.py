@@ -253,7 +253,7 @@ def _outside_venv(found: str, notes: list[str]) -> str:
         return str(tool)
     raise CodexConfigError(
         f"{exe} was found only in the activated virtual environment {venv}, which is not a place for a global Codex config "
-        f"to point. Install conexus as a tool (uv tool install conexus, then nx self install), or update it (nx self "
+        f"to point. Install conexus as a tool (uv tool install conexus --python 3.12, then nx self install), or update it (nx self "
         f"install, then nx upgrade), or deactivate the environment and run this again")
 
 
@@ -266,7 +266,7 @@ def _entries(home: Path, settings: dict[str, Any], which: Which) -> tuple[list[d
     server, catalog = find("nx-mcp-codex"), find("nx-mcp-catalog")
     for exe, found in (("nx-mcp-codex", server), ("nx-mcp-catalog", catalog)):
         if not found:
-            raise CodexConfigError(f"{exe} was not found on PATH. Install conexus (uv tool install conexus, then nx self "
+            raise CodexConfigError(f"{exe} was not found on PATH. Install conexus (uv tool install conexus --python 3.12, then nx self "
                                    f"install), or update it (nx self install, then nx upgrade), so the servers have a "
                                    f"command to start, then run this again")
     assert server and catalog
