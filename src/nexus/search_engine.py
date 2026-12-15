@@ -41,6 +41,7 @@ from nexus.corpus import LOCAL_EMBEDDING_MODELS, candidate_content_type, resolve
 from nexus.db.http_vector_client import (
     HttpVectorClient,
     PerCollectionEnvelopeError,
+    SearchStatementTimeout,
     SensitivityExcludeUnavailable,
     VectorServiceError,
     per_collection_route_enabled,
@@ -1373,7 +1374,7 @@ def _is_permanent_poisoning_error(exc: VectorServiceError) -> bool:
     dimension mismatch as for other bad-request shapes, and ``code`` is
     ``None`` for every transport-level failure regardless of cause.
     """
-    return not isinstance(exc, RetiredNoSuccessorError) and "dim" in str(exc).lower()  # its text names a collection, which may contain "dim"
+    return not isinstance(exc, (RetiredNoSuccessorError, SearchStatementTimeout)) and "dim" in str(exc).lower()  # its text names a collection, which may contain "dim"
 
 
 def _failed_part(col: str, exc: VectorServiceError) -> dict:
@@ -1953,6 +1954,12 @@ def search_cross_corpus(
             # fan-out gave for free by construction. Fall back to isolated
             # per-collection calls for THIS batch only; the common
             # (no-failure) case never reaches here.
+            if isinstance(exc, SearchStatementTimeout):
+                # The engine's ONE statement over this whole batch ran past its bound. A per-collection call is another
+                # statement over the same tables, so the fan-out below would send up to eight more of them (and each may
+                # run to the bound too) while the engine is already struggling. The batch is reported failed, once; the
+                # error names the collection count and the remedy (a narrower search).
+                return [_failed_part(c, exc) for c in cols]
             if len(cols) == 1:
                 # critique round 2 Significant: only the permanent
                 # (dimension-mismatch/orphan) class is memoized -- a
