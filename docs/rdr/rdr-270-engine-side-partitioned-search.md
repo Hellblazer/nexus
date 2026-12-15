@@ -151,7 +151,7 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
 ### Critical Assumptions
 
 - [ ] **A1** The `hnsw@600` timeouts are cold random reads of the shared walk.
-  — **Status**: Unverified — **Method**: Spike (Phase 1 before run)
+  — **Status**: Unverified; fixture 1 read about 5,000 pages a cold call, far short of a timeout — **Method**: Spike (Phase 1 before run)
 - [ ] **A2** A PCI arm on a 28k-45k-row collection finishes cold far inside its bound (RDR-227
   measured a first touch of 86-189 ms with the OS cache intact; from disk is unmeasured).
   — **Status**: Unverified — **Method**: Spike
@@ -172,7 +172,8 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
   2026-11-30), so the engine may run the default 10 (5 permits) unless the arm-permit knob is set.
   — **Status**: Unverified — **Method**: Source Search of the deployed engine environment
 - [ ] **A7** The chas harness at production row counts reproduces the timeout cold.
-  — **Status**: Unverified — **Method**: Spike (non-vacuity check in Validation)
+  — **Status**: False for fixture 1 (no timeout in 1,170 calls; see Validation), fixture 2 running
+  — **Method**: Spike (non-vacuity check in Validation)
 
 ## Proposed Solution
 
@@ -405,14 +406,33 @@ Pass requires all of:
 Non-vacuity: the before run must show at least one timeout at some K <= 6 cold. If it shows none,
 the harness does not reproduce production and the gate stops for a new fixture (A7).
 
-**Before numbers (PENDING, not measured; filled by Step 1):**
+**Before run, fixture 1 (2026-12-14, chas, develop `617e19207a` gate jar; fails non-vacuity).**
+Engine defaults: pool 10, 5 arm permits, `ef_search` 600, 30 s statement timeout. Production row
+counts for the 39-collection code leaf (419,521 rows); the group is the 15 collections above
+(166,512 rows, 40% of the leaf). Rows are 64 centroids shared by every collection, plus noise.
+40 cold starts (5 cycles x K x with and without 40 parked waits); all 1,170 calls answered 200.
+Every logged route was `hnsw@600`. Wall times are chas NVMe; the gp3 column is median blocks read
+per round of K calls divided by 3,000. Warm is warm_fresh (same neighbourhoods, new vectors). With
+40 parked waits the figures move by under 10%.
 
-| K | cold p50 | cold p95 | cold max | timeouts | warm p50 | recall@10 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| 2 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| 4 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
-| 6 | PENDING | PENDING | PENDING | PENDING | PENDING | PENDING |
+| K | cold p50 | cold p95 | cold max | timeouts | blocks/round (gp3 s) | warm p50 | recall@10 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1,066 ms | 1,330 ms | 1,334 ms | 0 | 5,079 (1.7) | 116 ms | 0.939 overall |
+| 2 | 1,126 ms | 1,522 ms | 1,523 ms | 0 | 9,861 (3.3) | 89 ms | |
+| 4 | 1,271 ms | 1,635 ms | 1,636 ms | 0 | 19,742 (6.6) | 147 ms | |
+| 6 | 1,430 ms | 1,840 ms | 1,868 ms | 0 | 27,983 (9.3) | 158 ms | |
+
+No timeout, even projected to gp3, so fixture 1 does not reproduce production and A7 is false for
+it. A cold call reads about 5,000 pages, not the 90,000 that Gap 1 infers a timeout needs. The
+fixture is too easy for the walk: every collection shares the same centroids and the group is 40% of
+the leaf, so rows passing the filter turn up within a few hundred visits. Recall@10 against brute
+force is 0.897 for queries inside the group and 0.976 outside; one query scores 0.0 on all 42 calls
+(10 group rows returned, none of the true top 10), a recall defect of the filtered leaf-wide walk.
+Fixture 2 (running) gives each collection its own centroids, uses groups at about 5%, 10-15% and a
+21-collection mix with the two PCI collections, draws two thirds of the queries from outside the
+group, and sets `shared_buffers` to the cloud's 4 GB. The pass bar is unchanged; it is read against
+the first fixture that passes non-vacuity. Harness: `scripts/bench/rdr270/` on the local spike
+branch (not pushed: its size files carry production collection names).
 
 ### Performance Expectations
 
