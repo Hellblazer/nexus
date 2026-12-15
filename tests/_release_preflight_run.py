@@ -36,16 +36,17 @@ class PreflightRun:
         return hits[0]
 
 
-def run_release_preflight(tmp_path: Path, *, mineru_rc: int = 0, extra_env: dict[str, str] | None = None) -> PreflightRun:
+def run_release_preflight(tmp_path: Path, *, mineru_rc: int = 0, extra_env: dict[str, str] | None = None,
+                          args: tuple[str, ...] = (), git_stub: str = _GIT_STUB) -> PreflightRun:
     stubs = tmp_path / "stub-bin"
     stubs.mkdir()
-    for name, body in (("uv", _UV_STUB), ("git", _GIT_STUB)):
+    for name, body in (("uv", _UV_STUB), ("git", git_stub)):
         (stubs / name).write_text(body)
         (stubs / name).chmod(stubs.joinpath(name).stat().st_mode | stat.S_IXUSR)
     log = tmp_path / "uv-calls.log"
     env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}", "STUB_LOG": str(log),
            "STUB_MINERU_RC": str(mineru_rc), **(extra_env or {})}
     env.pop("RELEASE_PREFLIGHT_SOURCE_ONLY", None)
-    proc = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True, env=env, timeout=120, check=False)
+    proc = subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=120, check=False)
     calls = [tuple(line.split("\t", 1)) for line in log.read_text().splitlines()] if log.exists() else []
     return PreflightRun(proc, calls)  # type: ignore[arg-type]
