@@ -431,7 +431,15 @@ force is 0.897 for queries inside the group and 0.976 outside; one query scores 
 Fixture 2 (running) gives each collection its own centroids, uses groups at about 5%, 10-15% and a
 21-collection mix with the two PCI collections, draws two thirds of the queries from outside the
 group, and sets `shared_buffers` to the cloud's 4 GB. The pass bar is unchanged; it is read against
-the first fixture that passes non-vacuity. Harness: `scripts/bench/rdr270/` on the local spike
+the first fixture that passes non-vacuity.
+
+**If fixture 2 also misses (declared 2026-12-14, before its results).** A miss is no timeout at
+K <= 6 cold and under about 20,000 pages read per cold call in its lowest-selectivity group. Then
+the causal claim of Gap 1 (the walk alone times out) is unproven, and Phase 1 is not justified by
+timeouts. The Problem Statement is rewritten around recall (the filtered leaf-wide walk misses the
+true neighbours; the partition makes small-collection arms exact). Timeouts become an open question
+for A6 and the read of the post-deploy burst, with pool or permit starvation and a cold start after
+restart as the candidates. The fixture is not tuned further to force a reproduction. Harness: `scripts/bench/rdr270/` on the local spike
 branch (not pushed: its size files carry production collection names).
 
 ### Performance Expectations
