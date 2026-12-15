@@ -318,8 +318,9 @@ statement RDR-226 could not beat.
 The measured warm cost chose the index-everything form (research-7, research-8). On the 15-collection
 group G-mid, with every collection indexed and 10 arm permits, warm p50 was 162 ms at K=4 and 234 ms at
 K=6, against 156 ms and 124 ms for the single walk (1.04x and 1.9x). Exact bins on G-mid ran 3.9x to 7.4x
-the walk at K=4 and K=6 (research-7). The G-21 every-collection figures are not in the record yet
-(research-11, E7).
+the walk at K=4 and K=6 (research-7). On G-21, with every collection indexed and 10 permits, warm p50
+was 239 ms at K=4 and 321 ms at K=6, against 272 and 236 ms for the walk (0.9x and 1.4x; +85 ms at
+K=6), and recall@10 was 0.940 (research-13).
 
 ## Alternatives Considered
 
@@ -641,7 +642,8 @@ That branch is not pushed: its size files carry production collection names.
 Warm baseline for criterion 2 (fixture 2). The single walk, against which warm p50 is read: G-mid 212,
 156 and 124 ms at K = 1, 4 and 6; G-21 172, 272 and 236 ms; G-small 85 to 151 ms across K (research-8
 and research-7). The research-8 runs shared chas with CI (research-11 E7), so this baseline carries
-that load. The partitioned figures are in research-11 E6 and E7.
+that load. The partitioned figures are in research-11 E6 and E7, and the G-mid and G-21 figures at
+10 permits, with p95 and permit waits, are in research-13.
 
 The arm and exact-bin costs behind the design are recorded in research-6 (exact bins, cold and warm),
 research-7 (G-small: PCI arms and exact bins) and research-8 (G-mid and G-21: PCI arms against the
@@ -649,9 +651,8 @@ walk), at K = 1, 4 and 6. The psql caveat (about 7 ms an arm) and the shared cha
 (research-11 E7).
 
 Known gaps of the evidence. No PCI over 100,000 rows and no large (L) arm was measured: the fixture's
-PCIs are about 45,000 and 28,000 rows, and production's are 110,847 and 100,154 (Gap 2). The G-21
-every-collection warm figures are not in the record yet (research-11 E7). These are after-run scenarios
-in the Test Plan.
+PCIs are about 45,000 and 28,000 rows, and production's are 110,847 and 100,154 (Gap 2). These are
+after-run scenarios in the Test Plan.
 
 ### Performance Expectations
 
