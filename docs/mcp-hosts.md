@@ -224,7 +224,7 @@ The host label is for display only. No existing seat is claimed. Set
 - **Sender label.** The line says who the message claims to be from: `from i12` (the engine backs the claim), `unverified: the claimed name does not match the session the engine recorded` (a mismatch), `unverified: the engine could not be asked about the sender's binding` (unresolved), `unattested` (the engine has no session on record for the writer), or `agent mail`.
 - **Cursor.** Each thread (Codex) or session (Claude) is shown a reference once. The cursor lives in the server's memory, so after a restart pending mail is shown again once.
 - **Unchecked.** With no usable identity token (no network call is made), a refused or failed read, a read past the 1.5 s deadline, or an open breaker, the text is the one fixed line `Nexus: mail could not be checked.` and the message stays where it is. After three failures in a row the engine is not asked for 60 seconds; one success resets the count. An engine without the route (`mailbox_peek_supported` absent from `GET /version`; the route needs engine-service v0.1.213 or later) gets `Nexus: this engine cannot list mailbox references, so mail could not be checked.` once, then empty tool text; a 404 is never read as "too old".
-- **Budget.** The engine read has 1.5 s, the probe of `/version` included, inside the hook's 3 s timeout (Sam's 2.5 s cannot be declared in whole seconds), with at most 0.5 s more for sender lookups.
+- **Budget.** The engine read has 1.5 s, the probe of `/version` included, inside the hook's 3 s timeout (the 2.5 s design budget cannot be declared in whole seconds), with at most 0.5 s more for sender lookups.
 
 ### Direct MCP configuration
 

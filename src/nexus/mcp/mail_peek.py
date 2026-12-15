@@ -21,7 +21,7 @@ claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; readin
   ``mailbox_peek_supported`` in ``GET /version`` is "too old", said once per process, and the route is never called
   (OQ9, nexus-c6t9v.1.3; a 404 is not read as "too old").
 * **Time.** The engine read has :data:`READ_DEADLINE_S` (OQ5/8, nexus-c6t9v.1.2), probe included, and the sender lookups
-  at most half a second more, under the hook's 3 s timeout (Sam's 2.5 s cannot be declared: Codex hook timeouts are whole seconds). After :data:`BREAKER_FAILURES` consecutive failures the engine is
+  at most half a second more, under the hook's 3 s timeout (the 2.5 s design budget cannot be declared: Codex hook timeouts are whole seconds). After :data:`BREAKER_FAILURES` consecutive failures the engine is
   not asked for :data:`BREAKER_SKIP_S`; one success resets the count.
 """
 from __future__ import annotations
@@ -42,7 +42,7 @@ import structlog
 _log = structlog.get_logger(__name__)
 
 HOOK_EVENT = "UserPromptSubmit"
-#: The engine read, capability probe included (OQ5/8). The hook's declared timeout is 3 s (whole seconds only; 2.5 s was the intent).
+#: The engine read, capability probe included (OQ5/8). The hook's declared timeout is 3 s (whole seconds only; the design budget was 2.5 s).
 READ_DEADLINE_S: float = 1.5
 BREAKER_FAILURES: int = 3
 BREAKER_SKIP_S: float = 60.0
