@@ -307,3 +307,103 @@ def test_a_standalone_lapse_the_engine_refuses_to_restart_binds_a_new_identity(t
         assert heard == [first, None, lease.identity]
     finally:
         identity_lease.remove_identity_listener(heard.append)
+
+
+def _standalone(machine: Machine, *, client_factory=None) -> IdentityLease:
+    machine.procs.start(4001, T0, registry=False)
+    facts = ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="example", host=HOST, pid=4001,
+                           started_at=4_001_000, proc_start=T0)
+    return IdentityLease(client_factory=client_factory or (lambda: machine.engine), config_dir=machine.tmp / "config",
+                         process_session=facts, procs=machine.procs, clock=lambda: machine.now[0], client_version="1",
+                         sleep=lambda s: None)
+
+
+def test_a_thread_let_go_at_the_cap_is_closed_and_binds_a_new_identity_when_it_returns(machine: Machine, monkeypatch) -> None:
+    """At MAX_THREADS the least recently used lease is shut down. Its identity stays open for a process that resumes it
+    later, but this process still holds it, so the same thread coming back here is given a new one. The calls that are
+    still served keep their own identities throughout."""
+    monkeypatch.setattr(thread_identity, "MAX_THREADS", 2)
+    server = machine.process()
+    third = "019e0000-cccc-7000-8000-000000000003"
+    a = _who(server, THREAD_A)["identity"]
+    b = _who(server, THREAD_B)["identity"]
+    identities = thread_identity._IDENTITIES  # noqa: SLF001 — the registry the install made
+    lease_a = identities.lease(THREAD_A)
+    c = _who(server, third)["identity"]
+    assert identities.lease(THREAD_A) is None and identities.lease(THREAD_B) is not None, "A was the least recently used"
+    assert lease_a._closed and not lease_a.bound, "the evicted lease was shut down and no longer renews"  # noqa: SLF001
+    assert machine.engine.records[a]["state"] == "live", "its identity is left open for a resume, not ended"
+    assert len({a, b, c}) == 3
+    again = _who(server, THREAD_A)["identity"]
+    assert again not in (a, b, c), "this process still holds the old identity, so the thread gets a new one"
+    assert _who(server, third)["identity"] == c, "a thread that stayed in the cap keeps its identity"
+    assert identities.lease(THREAD_B) is None, "B became the least recently used when A returned"
+
+
+def test_a_lapsed_lease_that_was_superseded_is_not_recovered_by_a_heartbeat(tmp_path: Path) -> None:
+    """A lease another process took over stays dropped: starting it again would put two servers on one identity."""
+    machine = Machine(tmp_path)
+    lease = _standalone(machine)
+    lease.tick()
+    machine.now[0] += 4000  # the token lapsed
+    lease._token_lapsed = True  # noqa: SLF001 — the state a refresh that found the lapse leaves behind
+    lease.superseded = True
+    first = lease.identity
+    before = len(machine.engine.ids_called("bind"))
+    report = lease.tick()
+    assert not report.pending_bound and lease.superseded and lease.identity == first
+    assert len(machine.engine.ids_called("bind")) == before, "no start was sent for a superseded identity"
+
+
+def test_a_call_waits_no_more_than_once_per_backoff_for_an_engine_that_is_down(tmp_path: Path) -> None:
+    """With the engine down every call used to pay a connect attempt and queue behind the others on the tick lock."""
+    from nexus.identity.bind_client import IdentityUnavailableError  # noqa: PLC0415 — only this row needs it
+
+    machine = Machine(tmp_path)
+    attempts = [0]
+    down = [True]
+
+    def factory():
+        attempts[0] += 1
+        if down[0]:
+            raise IdentityUnavailableError("engine down")
+        return machine.engine
+
+    lease = _standalone(machine, client_factory=factory)
+    for _ in range(10):
+        lease.ensure_live()
+    assert attempts[0] == 1, "ten calls in one moment made one attempt"
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    lease.ensure_live()
+    assert attempts[0] == 2, "a later call tries again"
+    down[0] = False
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    lease.ensure_live()
+    assert lease.bound, "and binds as soon as the engine is back"
+    calls = attempts[0]
+    lease.ensure_live()
+    assert attempts[0] == calls, "a lease that is live makes no attempt at all"
+
+
+def test_calls_that_arrive_together_make_one_attempt_while_the_engine_is_down(tmp_path: Path) -> None:
+    import threading  # noqa: PLC0415
+
+    from nexus.identity.bind_client import IdentityUnavailableError  # noqa: PLC0415
+
+    machine = Machine(tmp_path)
+    attempts = [0]
+    gate = threading.Event()
+
+    def factory():
+        attempts[0] += 1
+        gate.wait(2)  # the first caller is slow to fail, so the others queue behind it
+        raise IdentityUnavailableError("engine down")
+
+    lease = _standalone(machine, client_factory=factory)
+    workers = [threading.Thread(target=lease.ensure_live) for _ in range(6)]
+    for worker in workers:
+        worker.start()
+    gate.set()
+    for worker in workers:
+        worker.join(5)
+    assert attempts[0] == 1

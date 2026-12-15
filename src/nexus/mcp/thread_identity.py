@@ -40,7 +40,9 @@ _log = structlog.get_logger(__name__)
 #: Fixed, so that a thread id maps to one session id across processes and releases.
 _NAMESPACE = uuid.UUID("5d0f3f0a-6c1e-5b53-9a61-0c0de7a1c0de")
 _THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{5,127}")
-#: Leases kept at once; the least recently used is let go (its identity stays open for a later resume).
+#: Leases kept at once; the least recently used is shut down. Its identity stays open for a later resume by another
+#: process; a thread that comes back to this process after it was let go binds a new identity, since this process
+#: still holds the old one.
 MAX_THREADS = 16
 POLL_S = 1.0
 

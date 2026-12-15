@@ -73,6 +73,9 @@ WAKE_JUMP_S: float = HEARTBEAT_S
 WAKE_GAP_S: float = 3 * HEARTBEAT_S
 #: The one log line for a token that cannot be refreshed any more (engine 0.1.198: a refresh or fork needs a live token).
 #: Refreshing stops until a SessionStart bind writes a fresh token into the file.
+#: Seconds a call that finds its lease unready leaves between its own attempts to ready it. A heartbeat keeps its own
+#: schedule; this bounds what a run of tool calls costs while the engine is down.
+ENSURE_RETRY_S = 5.0
 TOKEN_LAPSED_NOTICE = ("identity expired during sleep. A standalone or Codex MCP server takes an identity up again at its "
                        "next tool call; a session hosted by Claude Code restarts to bind a new one.")
 
@@ -163,6 +166,8 @@ class IdentityLease:
         self._client: Any = None
         self._lock = threading.RLock()
         self._tick_lock = threading.Lock()
+        self._ensure_lock = threading.Lock()      # calls that find the lease unready queue here, so one of them tries
+        self._ensure_retry_at = 0.0               # no call tries again before this (the clock's time)
         self.identity: str | None = None
         self.generation: int | None = None
         self.token: str | None = None
@@ -650,13 +655,21 @@ class IdentityLease:
             _notify_identity(identity)
         return not self._token_lapsed
 
+    def _ready(self) -> bool:
+        return not (self.identity is None or self._token_lapsed or self._live_token() is None)
+
     def ensure_live(self) -> None:
         """Make a process-owned lease ready for a call: bind one that is not bound, recover one whose token lapsed.
-        The work of a heartbeat, done now so a call after a sleep does not wait for the next one."""
-        if self._process_session is None or self.superseded or self._closed:
+        The work of a heartbeat, done now so a call after a sleep does not wait for the next one. A call that finds the
+        lease unready tries at most once per :data:`ENSURE_RETRY_S`, and calls that arrive together share one attempt,
+        so a run of calls against an engine that is down is not a run of connect attempts."""
+        if self._process_session is None or self.superseded or self._closed or self._ready():
             return
-        if self.identity is None or self._token_lapsed or self._live_token() is None:
+        with self._ensure_lock:
+            if self._closed or self._ready() or self._clock() < self._ensure_retry_at:
+                return
             self.tick()
+            self._ensure_retry_at = 0.0 if self._ready() else self._clock() + ENSURE_RETRY_S
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""
