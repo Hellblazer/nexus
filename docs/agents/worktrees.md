@@ -35,9 +35,8 @@ things to avoid carefully; they are impossible.
 
 4. **The release battery runs IN THE RELEASE WORKTREE, never the primary**
    (nexus-57cvk; this said "in the primary" until 2026-09-22). The battery
-   is three legs behind one preflight — the fresh-install MVV, the
-   package-upgrade MVV and the local-service gate — and each builds and
-   gates the checkout it runs in, so the tree must not move underneath an
+   is two legs, the fresh-install MVV and the plugin out-of-repo gate, and
+   each builds and gates the checkout it runs in, so the tree must not move underneath an
    hour-long run — and the primary moves by construction, because rule 9
    fast-forwards it on every push to `develop`. On 2026-09-22 that ended
    7.57.0's battery on its twelfth leg with a tree-identity mismatch

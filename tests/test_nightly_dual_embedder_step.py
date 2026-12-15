@@ -11,7 +11,9 @@ on main. The step shares the job's jar cache, bundle and ONNX model with the loc
 """
 from __future__ import annotations
 
-from tests._workflow_steps import find_step, load_workflow, step_index
+import pytest
+
+from tests._workflow_steps import evaluate_if, find_step, load_workflow, step_index
 
 NIGHTLY = load_workflow("local-service-gate-nightly.yml")
 JOB = NIGHTLY["jobs"]["gate"]
@@ -30,13 +32,22 @@ def test_the_dual_step_follows_the_local_service_gate_it_shares_a_jar_with() -> 
     assert dual > gate, "the dual gate reuses the gate jar and bundle the local-service gate step primed"
 
 
-def test_a_red_gate_step_does_not_hide_the_dual_gate_and_a_setup_failure_still_skips_it() -> None:
-    step = find_step(JOB, "dual-embedder-gate.sh")
-    condition = step.get("if", "")
-    assert "!cancelled()" in condition, "a red local-service gate must not skip the dual gate"
+@pytest.mark.parametrize(
+    ("lsg_conclusion", "cancelled", "runs"),
+    [
+        ("success", False, True),
+        ("failure", False, True),   # a red local-service gate must not hide the dual gate
+        ("skipped", False, False),  # a setup step failed before the gate: no jar to share
+        ("success", True, False),   # a cancelled run stops
+        ("failure", True, False),
+    ],
+)
+def test_the_dual_step_condition_evaluates_as_designed(lsg_conclusion: str, cancelled: bool, runs: bool) -> None:
     gate = find_step(JOB, "tests/e2e/local-service-gate.sh")
-    assert gate.get("id") and f"steps.{gate['id']}.conclusion != 'skipped'" in condition, \
-        "a setup step that failed before the gate means no jar to share: the dual step must not run then"
+    step = find_step(JOB, "dual-embedder-gate.sh")
+    assert gate.get("id") == "lsg", "the condition reads the gate step by id"
+    got = evaluate_if(step["if"], {"steps.lsg.conclusion": lsg_conclusion}, cancelled=cancelled)
+    assert got is runs
 
 
 def test_the_dual_step_is_a_blocking_step_of_the_nightly_not_a_swallowed_one() -> None:

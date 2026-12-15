@@ -100,7 +100,7 @@ diff that touches `src/` or `scripts/` is refused, so do not run
 its engine pairing as its first `engine-service-v` mention, for example `Pairs
 with engine-service-vA.B.C (REQUIRED_ENGINE_VERSION unchanged from X.Y.Z)`
 (A.B.C is the engine tag the base tag's own CHANGELOG section names),
-or the preflight's pin-tests fail (`tests/test_engine_version.py`, nexus-9gggv).
+or `tests/test_engine_version.py` fails in the release PR's CI (nexus-9gggv).
 Commit it all as one `chore(release): conexus X.Y.N` commit.
 
 **4. Eligibility and floor gates.** On the committed HEAD:
