@@ -17184,6 +17184,10 @@ def main():
     from nexus.mcp._sensitivity_posture import install_sensitivity_posture_hook  # noqa: PLC0415 — entry-point only
 
     install_sensitivity_posture_hook(mcp)
+    # RDR-268: under NX_MCP_HOST=codex each tools/call is served under the identity of its client thread (_meta.threadId).
+    from nexus.mcp.thread_identity import install_if_codex as _install_thread_identity  # noqa: PLC0415 — entry-point only
+
+    _install_thread_identity(mcp)
     # RDR-144 P5b: surface the embedder advisory to plugin/Desktop/Cowork-first
     # users who never run the Claude Code SessionStart hook. The MCP server
     # cannot print (stdout is JSON-RPC), so the notice rides the server

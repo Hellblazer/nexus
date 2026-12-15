@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-hxa24; src/nexus/mcp/thread_identity.py
+"""A Codex tool call binds the identity of its thread (RDR-268 Open Questions 2 and 3).
+
+Codex sends ``_meta.threadId`` on every ``tools/call`` and never puts the thread id in an MCP child's environment, so the
+server binds from the request. A real ``MCPServer`` is driven through the SDK's client path (middleware, dispatcher,
+handler), with the in-memory engine of ``tests/identity/fake_engine.py`` and a fixed process table: tenant-free. The engine
+rows of ``tests/identity/test_lease_wiring.py`` run the same behaviour against a real engine over stdio.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+from mcp.server.mcpserver import MCPServer
+
+from nexus.identity import token_header
+from nexus.identity.bind_client import IdentityApiError
+from nexus.mcp import identity_lease, subscriptions, thread_identity
+from nexus.mcp.identity_lease import IdentityLease, ProcessSession
+from tests._mcp_inproc import call_tool
+from tests.identity.fake_engine import FakeEngine
+from tests.identity.fakes import HOST, FakeProcesses
+
+T0 = "2026-11-17T08:00:00Z"
+THREAD_A = "019e0000-aaaa-7000-8000-000000000001"
+THREAD_B = "019e0000-bbbb-7000-8000-000000000002"
+
+
+class Machine:
+    """One engine and one process table; each ``process()`` is a server process with its own pid and its own lease table."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp = tmp_path
+        self.engine = FakeEngine()
+        self.procs = FakeProcesses(tmp_path / "sessions")
+        self.now = [time.time()]
+        self._pid = 4000
+
+    def process(self) -> MCPServer:
+        self._pid += 1
+        pid = self._pid
+        self.procs.start(pid, T0, started_at=pid * 1000, registry=False)
+        started = iter(range(pid * 1000, pid * 1000 + 100))
+
+        def build(thread_id: str) -> IdentityLease:
+            facts = ProcessSession(session_id=thread_identity.thread_session_id(thread_id), name=f"codex-{thread_id[:8]}",
+                                   host=HOST, pid=pid, started_at=next(started), proc_start=T0, resumable=True)
+            return IdentityLease(client_factory=lambda: self.engine, config_dir=self.tmp / "config", process_session=facts,
+                                 procs=self.procs, clock=lambda: self.now[0], client_version="1", sleep=lambda s: None)
+
+        server = MCPServer("probe")
+
+        @server.tool()
+        def whoami() -> str:
+            record = token_header.current()
+            return json.dumps({"identity": record.identity, "generation": record.generation, "token": record.token}
+                              if record else {"identity": None})
+
+        thread_identity.install(server, host="codex", build=build)
+        return server
+
+    def exit(self, pid: int | None = None) -> None:
+        """The process ends. A resumable lease leaves its identity open; the process table no longer has the pid."""
+        thread_identity.shutdown()
+        self.procs.stop(pid or self._pid)
+
+
+@pytest.fixture
+def machine(tmp_path: Path):
+    machine = Machine(tmp_path)
+    yield machine
+    thread_identity.shutdown()
+    token_header.reset_for_tests()
+
+
+def _who(server: MCPServer, thread: str | None) -> dict:
+    result = call_tool(server, "whoami", meta={"threadId": thread, "sessionId": thread} if thread else None)
+    assert not result.is_error, result.content
+    return json.loads(result.content[0].text)
+
+
+def test_a_thread_binds_its_own_identity_on_its_first_call_and_keeps_it(machine: Machine) -> None:
+    server = machine.process()
+    first = _who(server, THREAD_A)
+    assert first["identity"] and first["identity"].startswith("i")
+    assert _who(server, THREAD_A)["identity"] == first["identity"]
+    other = _who(server, THREAD_B)
+    assert other["identity"] not in (None, first["identity"])
+    assert _who(server, THREAD_A)["identity"] == first["identity"], "each call reads the identity of its own thread"
+    sessions = {sid: ident for sid, (ident, _) in machine.engine.sessions.items()}
+    assert sessions[thread_identity.thread_session_id(THREAD_A)] == first["identity"]
+    assert sessions[thread_identity.thread_session_id(THREAD_B)] == other["identity"]
+
+
+def test_a_call_with_no_thread_runs_under_the_launcher_lease_or_none(machine: Machine, monkeypatch) -> None:
+    server = machine.process()
+    assert _who(server, None) == {"identity": None}
+    launcher = IdentityLease(
+        client_factory=lambda: machine.engine, config_dir=machine.tmp / "config", procs=machine.procs,
+        clock=lambda: machine.now[0], client_version="1",
+        process_session=ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="codex-launcher", host=HOST,
+                                       pid=4001, started_at=4_001_999, proc_start=T0))
+    launcher.tick()
+    monkeypatch.setattr(identity_lease, "_LEASE", launcher)
+    server = machine.process()
+    mine = _who(server, THREAD_A)["identity"]
+    assert _who(server, None)["identity"] == launcher.identity != mine
+
+
+def test_a_bad_thread_id_is_no_thread(machine: Machine) -> None:
+    server = machine.process()
+    assert _who(server, "x") == {"identity": None}
+    assert _who(server, "a b/../c d e f g") == {"identity": None}
+    assert machine.engine.sessions == {}
+
+
+def test_the_same_thread_keeps_its_identity_and_mailbox_after_an_app_restart(machine: Machine) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    machine.exit()
+    assert machine.engine.records[before["identity"]]["state"] == "live", "the exit leaves the identity open"
+    restarted = machine.process()
+    after = _who(restarted, THREAD_A)
+    assert after["identity"] == before["identity"], "the thread's mailbox is the same address"
+    assert after["generation"] == before["generation"] + 1 and after["token"] != before["token"]
+    assert [c for c in machine.engine.ids_called("bind") if c[1] == "resume"], "taken up again, not created again"
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+
+
+def test_a_thread_whose_old_process_still_runs_gets_a_new_identity(machine: Machine) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)["identity"]
+    thread_identity._IDENTITIES = None  # the first process keeps running: it is not shut down, its pid stays alive
+    second = machine.process()
+    after = _who(second, THREAD_A)["identity"]
+    assert after not in (None, before)
+    assert machine.engine.records[before]["state"] == "live"
+
+
+def test_a_thread_whose_identity_ended_binds_a_new_one(machine: Machine) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)["identity"]
+    machine.exit()
+    machine.engine.records[before]["state"], machine.engine.records[before]["holder"] = "ended", None
+    after = _who(machine.process(), THREAD_A)["identity"]
+    assert after not in (None, before)
+
+
+def test_the_mailbox_listing_follows_the_thread_being_served(machine: Machine) -> None:
+    server = machine.process()
+    inbox = subscriptions.SubscriptionSet(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a")
+    identity_lease.add_identity_listener(inbox.set_identity)
+    try:
+        a = _who(server, THREAD_A)["identity"]
+        assert inbox.identity_mailbox == f"mailbox/{a}"
+        b = _who(server, THREAD_B)["identity"]
+        assert inbox.identity_mailbox == f"mailbox/{b}"
+        _who(server, THREAD_A)
+        assert inbox.identity_mailbox == f"mailbox/{a}"
+    finally:
+        identity_lease.remove_identity_listener(inbox.set_identity)
+
+
+def test_a_token_that_lapsed_during_a_sleep_is_taken_up_again_at_the_next_call(machine: Machine) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    machine.now[0] += 4000  # a sleep past the token's hour: no refresh was possible
+    after = _who(server, THREAD_A)
+    assert after["identity"] == before["identity"] and after["token"] != before["token"]
+    starts = [c for c in machine.engine.ids_called("bind") if c[1] == "start"]
+    assert len(starts) == 1 and starts[0][0] == before["identity"]
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+
+
+def test_a_lapsed_thread_whose_identity_was_taken_over_resumes_it_by_its_session_id(machine: Machine) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    machine.now[0] += 4000
+    machine.engine.records[before["identity"]]["generation"] += 1  # the start at the old generation is refused
+    after = _who(server, THREAD_A)
+    assert after["identity"] == before["identity"], "the thread's session id still names its identity"
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+
+
+def test_a_standalone_lease_recovers_from_a_lapse_without_a_thread(tmp_path: Path) -> None:
+    """The review's S5: a process-owned identity used to lapse for good after a sleep over the token's life."""
+    machine = Machine(tmp_path)
+    facts = ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="example", host=HOST, pid=4001,
+                           started_at=4_001_000, proc_start=T0)
+    machine.procs.start(4001, T0, registry=False)
+    lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", process_session=facts,
+                          procs=machine.procs, clock=lambda: machine.now[0], client_version="1")
+    heard: list[str | None] = []
+    identity_lease.add_identity_listener(heard.append)
+    try:
+        assert lease.tick().pending_bound
+        first = lease.identity
+        machine.now[0] += 4000
+        assert lease.tick().pending_bound, "the lapse is recovered on the heartbeat that finds it"
+        assert lease.bound and lease.identity == first and lease.process_record().token
+        assert heard == [first, None, first]
+    finally:
+        identity_lease.remove_identity_listener(heard.append)
+
+
+def test_a_lapse_the_engine_cannot_serve_is_retried_on_the_next_heartbeat(tmp_path: Path) -> None:
+    from nexus.identity.bind_client import IdentityUnavailableError  # noqa: PLC0415 — only this row needs it
+
+    machine = Machine(tmp_path)
+    machine.procs.start(4001, T0, registry=False)
+    facts = ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="example", host=HOST, pid=4001,
+                           started_at=4_001_000, proc_start=T0)
+    lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", process_session=facts,
+                          procs=machine.procs, clock=lambda: machine.now[0], client_version="1")
+    lease.tick()
+    machine.now[0] += 4000
+    machine.engine.refuse["bind"] = IdentityApiError(503, "down", "down", {})
+    real = machine.engine.bind
+
+    def flaky(*args, **kwargs):
+        if args[1] == "start":
+            raise IdentityUnavailableError("offline")
+        return real(*args, **kwargs)
+
+    machine.engine.bind = flaky  # type: ignore[method-assign]
+    lease.tick()
+    assert not lease.bound and lease.identity is not None, "kept for the retry, never a second identity beside it"
+    machine.engine.bind = real  # type: ignore[method-assign]
+    machine.now[0] += 60
+    assert lease.tick().pending_bound and lease.bound
+
+
+def test_a_standalone_lapse_the_engine_refuses_to_restart_binds_a_new_identity(tmp_path: Path) -> None:
+    machine = Machine(tmp_path)
+    machine.procs.start(4001, T0, registry=False)
+    facts = ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="example", host=HOST, pid=4001,
+                           started_at=4_001_000, proc_start=T0)
+    lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", process_session=facts,
+                          procs=machine.procs, clock=lambda: machine.now[0], client_version="1")
+    heard: list[str | None] = []
+    identity_lease.add_identity_listener(heard.append)
+    try:
+        lease.tick()
+        first = lease.identity
+        real = machine.engine.bind
+
+        def refuse_start(*args, **kwargs):
+            if args[1] == "start":
+                raise IdentityApiError(409, "not_held", "the identity is ended", {})
+            return real(*args, **kwargs)
+
+        machine.engine.bind = refuse_start  # type: ignore[method-assign]
+        machine.now[0] += 4000
+        assert lease.tick().pending_bound
+        assert lease.bound and lease.identity not in (None, first)
+        assert heard == [first, None, lease.identity]
+    finally:
+        identity_lease.remove_identity_listener(heard.append)

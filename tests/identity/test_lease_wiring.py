@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -204,8 +205,54 @@ def row_standalone_mcp_over_stdio(world: World) -> None:
     asyncio.run(exercise())
 
 
+def row_codex_threads_keep_their_identity_and_mailbox_across_a_restart(world: World) -> None:
+    """Codex sends ``_meta.threadId`` and no thread environment variable: a stdio server binds each thread's identity from the
+    request, and the next process serving the same thread takes the same identity (and mailbox) up again."""
+    from mcp import ClientSession  # noqa: PLC0415 — the transport is only needed for this row
+    from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: PLC0415
+
+    from nexus.mcp.thread_identity import thread_session_id  # noqa: PLC0415
+
+    thread_a, thread_b = str(uuid.uuid4()), str(uuid.uuid4())
+    launcher_sid = "5b7f3c0a-6c1e-4b53-9a61-0c0de7a1c0d1"
+    env = {key: value for key, value in os.environ.items() if key.startswith(("NX_", "NEXUS_"))}
+    for key in ("NX_T1_SESSION", "NX_T1_SESSION_ID", "NX_IDENTITY_TOKEN", "NX_IDENTITY_LEASE", "NX_IDENTITY_BIND"):
+        env.pop(key, None)
+    source = str(Path(__file__).resolve().parents[2] / "src")
+    env.update(PYTEST_CURRENT_TEST=os.environ["PYTEST_CURRENT_TEST"],
+               NX_SESSION_ID=launcher_sid, NX_MCP_HOST="codex", NEXUS_CONFIG_DIR=str(world.config_dir),
+               NX_ALLOW_PROD_WRITE="Codex thread identity journey writes only to the pytest loopback tenant",
+               PYTHONPATH=os.pathsep.join(filter(None, (source, os.environ.get("PYTHONPATH")))),
+               PYTHONDONTWRITEBYTECODE="1")
+    params = StdioServerParameters(command=sys.executable, args=["-c", "from nexus.mcp.core import main; main()"], env=env)
+
+    async def mailbox_of(client: ClientSession, thread: str) -> str:
+        result = await client.call_tool("tuple_subscriptions", {}, meta={"threadId": thread, "sessionId": thread})
+        assert not result.is_error, result.content
+        entries = [json.loads(block.text) for block in result.content]
+        assert entries, "the server advertised no inbox for the thread"
+        return entries[0]["subspace"]
+
+    async def serve(*threads: str) -> list[str]:
+        async with asyncio.timeout(60), stdio_client(params) as (read, write), ClientSession(read, write) as client:
+            await client.initialize()
+            return [await mailbox_of(client, thread) for thread in threads]
+
+    first = asyncio.run(serve(thread_a, thread_b, thread_a))
+    assert first[0] == first[2] != first[1], first
+    me_a = world.client.session(thread_session_id(thread_a))["identity"]
+    me_b = world.client.session(thread_session_id(thread_b))["identity"]
+    assert first[0] == f"mailbox/{me_a}" and first[1] == f"mailbox/{me_b}" and me_a != me_b
+    assert world.identity(me_a)["state"] in ("live", "lapsed"), "the exit left the thread's identity open"
+
+    second = asyncio.run(serve(thread_a))
+    assert second == [first[0]], "the same thread, a new process: the same address"
+    assert world.identity(me_a)["state"] == "live" and int(world.identity(me_a)["generation"]) >= 2
+
+
 ROWS = (
     row_the_lease_starts_from_cores_start_path_adopts_a_marker_through_the_handoff_tick_and_ends_at_exit,
     row_standalone_mcp_over_stdio,
     row_standalone_mcp_binds_and_exchanges_mail_with_claude,
+    row_codex_threads_keep_their_identity_and_mailbox_across_a_restart,
 )
