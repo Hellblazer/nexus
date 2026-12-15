@@ -97,6 +97,16 @@ def test_changes_job_outputs_contract_unchanged() -> None:
         "svc": "${{ steps.svc.outputs.svc }}",
         # RDR-258 Phase 4: whether the plugin surface changed, so plugin-ledger-gate takes a runner (scripts/plugin_surface.py).
         "plugin": "${{ steps.plugin.outputs.plugin }}",
+        # nexus-zzbtl.9: the release-PR carry's decisions, from its own step (scripts/release_pr_carry.py;
+        # tests/test_ci_release_carry_shape.py pins who reads them).
+        "carry": "${{ steps.carry.outputs.carry }}",
+        "carry_proof": "${{ steps.carry.outputs.carry_proof }}",
+        "carry_rerun": "${{ steps.carry.outputs.carry_rerun }}",
+        "test_run": "${{ steps.carry.outputs.test_run }}",
+        "test_exclude": "${{ steps.carry.outputs.test_exclude }}",
+        "test_include": "${{ steps.carry.outputs.test_include }}",
+        "lint_carry": "${{ steps.carry.outputs.lint_carry }}",
+        "integration_carry": "${{ steps.carry.outputs.integration_carry }}",
     }
 
 
@@ -141,8 +151,9 @@ def test_conservative_family_still_uses_dorny(job_name: str) -> None:
         # nexus-q99w4: service-jar also feeds the docs-reader leg on a doc-only diff.
         ("service-jar", "success() && (needs.changes.outputs.code == 'true' || needs.changes.outputs.code == 'false')"),
         ("test-docs-readers", "success() && needs.changes.outputs.code == 'false'"),
-        ("test", "success() && needs.changes.outputs.code == 'true'"),
-        ("test-lint", "success() && needs.changes.outputs.code == 'true'"),
+        # nexus-zzbtl.9: each also reads its release-PR carry flag (empty or anything but the skip value runs the job).
+        ("test", "success() && needs.changes.outputs.code == 'true' && needs.changes.outputs.test_run != 'false'"),
+        ("test-lint", "success() && needs.changes.outputs.code == 'true' && needs.changes.outputs.lint_carry != 'true'"),
     ],
 )
 def test_downstream_consumers_condition_unchanged(consumer_job: str, expected_condition: str) -> None:

@@ -7,7 +7,10 @@ proof that the previous head's same job concluded ``success``, and the kill swit
 """
 from __future__ import annotations
 
+import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -82,8 +85,7 @@ def test_the_test_matrix_keeps_its_six_shards_and_its_job_name():
 
 def test_the_kill_switch_is_read_and_off_means_todays_behaviour():
     step = _carry_step()
-    blob = yaml.safe_dump(step)
-    assert "vars.NX_RELEASE_PR_CARRY != 'off'" in blob, "unset means on, the string off means today's behaviour (NX_CI_POOL's convention)"
+    assert "vars.NX_RELEASE_PR_CARRY != 'off'" in step["run"], "unset means on, the string off means today's behaviour (NX_CI_POOL's convention)"
     assert "--enabled" in step["run"]
 
 
@@ -91,7 +93,7 @@ def test_the_carry_step_reads_before_and_head_and_the_event_shape():
     run = _carry_step()["run"]
     for needle in ("github.event.before", "github.event.pull_request.head.sha", "github.event.action", "github.base_ref",
                    "--event", "--action", "--base-ref", "--head", "--before", "--output"):
-        assert needle in run or needle in yaml.safe_dump(_carry_step()), needle
+        assert needle in run, needle
     assert _carry_step()["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert JOBS["changes"]["permissions"]["checks"] == "read"
 
@@ -146,7 +148,7 @@ def test_the_gate_reads_the_carry_proof_and_demands_success_on_the_previous_head
     assert "needs.changes.outputs.carry_proof" in step["env"]["NX_CARRY_PROOF"]
     assert "needs.changes.outputs.test_exclude" in step["env"]["NX_CARRY_EXCLUDE"]
     script = _gate_script()
-    assert 'conclusion") != "success"' in script or "conclusion'] != 'success'" in script or '!= "success"' in script
+    assert '.get("conclusion") != "success"' in script
     assert "carry" in script and "NX_CARRY_PROOF" in script
 
 
@@ -172,3 +174,65 @@ def test_the_gate_has_no_default_pass_for_a_carry_skip():
 def test_the_changes_job_header_names_the_owner_and_the_kill_switch():
     assert re.search(r"owner:? release", TEXT, re.I)
     assert "NX_RELEASE_PR_CARRY" in TEXT
+
+
+# --- the verdict step, executed -----------------------------------------------------------------------------
+
+def _run_gate(**over: str) -> tuple[int, str]:
+    """Run pytest-gate's verdict step under bash with its ``${{ }}`` references filled from ``vals``."""
+    legs = [{"shard": s, "python-version": py} for py in ("3.12", "3.13") for s in range(1, 7)]
+    names = [f"pytest (Python {leg['python-version']}, shard {leg['shard']}/6)" for leg in legs]
+    names += [f"pytest (lint markers, group {g}/2)" for g in (1, 2)]
+    names += [f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)] + ["integration release floor (all shards)"]
+    proof = {n: {"sha": "a" * 40, "conclusion": "success", "id": 1} for n in names}
+    vals = {
+        "needs.changes.result": "success", "needs.changes.outputs.code": "true", "needs.changes.outputs.carry": "true",
+        "needs.changes.outputs.test_run": "false", "needs.changes.outputs.lint_carry": "true",
+        "needs.changes.outputs.integration_carry": "true", "needs.changes.outputs.integration_any": "true",
+        "needs.changes.outputs.integration_shards": "[1,2,3]", "needs.changes.outputs.plugin": "false",
+        "needs.test.result": "skipped", "needs.test-lint.result": "skipped", "needs.test-docs-readers.result": "skipped",
+        "needs.release-ledger-gate.result": "success", "needs.test-integration-affected.result": "skipped",
+        "needs.integration-release-floor.result": "skipped", "needs.mcpb-resolve-gate.result": "success",
+        "needs.constraints-resolve-gate.result": "success", "needs.plugin-ledger-gate.result": "success",
+        "github.event_name": "pull_request", "github.base_ref": "main",
+    }
+    vals.update({k.replace("__", "."): v for k, v in over.items()})
+    script = re.sub(r"\$\{\{\s*([\w.\-]+)\s*\}\}", lambda m: vals[m.group(1)], _gate_script())
+    env = dict(os.environ, NX_CARRY_PROOF=json.dumps(proof), NX_CARRY_EXCLUDE=json.dumps(legs), NX_CARRY_LINT="true",
+               NX_CARRY_INTEGRATION="true")
+    env.update({k: v for k, v in over.items() if k.startswith("NX_")})
+    r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_the_gate_passes_a_release_pr_that_carried_everything_with_proof():
+    rc, out = _run_gate()
+    assert rc == 0, out
+    assert "carry proven: 18 skipped job(s)" in out
+
+
+def test_the_gate_fails_a_carry_whose_proof_is_missing_or_not_success():
+    rc, out = _run_gate(NX_CARRY_PROOF="{}")
+    assert rc == 1 and "carry claimed but not proven" in out
+    rc, out = _run_gate(NX_CARRY_PROOF=json.dumps({"pytest (lint markers, group 1/2)": {"sha": "a", "conclusion": "failure"}}))
+    assert rc == 1
+
+
+@pytest.mark.parametrize("over", [
+    {"needs__changes__outputs__carry": "false"},
+    {"needs__changes__outputs__test_run": "true"},
+    {"needs__changes__outputs__lint_carry": "false"},
+    {"needs__changes__outputs__integration_carry": "false"},
+], ids=["no-carry", "legs-should-have-run", "lint-not-carried", "integration-not-carried"])
+def test_the_gate_fails_a_skipped_job_that_no_carry_covers(over: dict):
+    rc, out = _run_gate(**over)
+    assert rc == 1, out
+
+
+def test_the_gate_still_demands_success_when_nothing_is_carried():
+    rc, out = _run_gate(**{"needs__changes__outputs__carry": "false", "needs__changes__outputs__test_run": "true",
+                          "needs__changes__outputs__lint_carry": "false", "needs__changes__outputs__integration_carry": "false",
+                          "needs__test__result": "success", "needs__test-lint__result": "success",
+                          "needs__test-integration-affected__result": "success",
+                          "needs__integration-release-floor__result": "success"})
+    assert rc == 0, out
