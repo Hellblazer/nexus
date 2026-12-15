@@ -10,11 +10,13 @@ rows of ``tests/identity/test_lease_wiring.py`` run the same behaviour against a
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from pathlib import Path
 
 import pytest
+from mcp import Client
 from mcp.server.mcpserver import MCPServer
 
 from nexus.identity import token_header
@@ -150,19 +152,64 @@ def test_a_thread_whose_identity_ended_binds_a_new_one(machine: Machine) -> None
     assert after not in (None, before)
 
 
-def test_the_mailbox_listing_follows_the_thread_being_served(machine: Machine) -> None:
+def _mailbox_server(machine: Machine, inbox: subscriptions.SubscriptionSet, hold: float = 0.0) -> MCPServer:
+    """A server whose ``mailbox`` tool lists the shared inbox after *hold* seconds, awaiting in the middle of the call."""
     server = machine.process()
-    inbox = subscriptions.SubscriptionSet(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a")
-    identity_lease.add_identity_listener(inbox.set_identity)
-    try:
-        a = _who(server, THREAD_A)["identity"]
-        assert inbox.identity_mailbox == f"mailbox/{a}"
-        b = _who(server, THREAD_B)["identity"]
-        assert inbox.identity_mailbox == f"mailbox/{b}"
-        _who(server, THREAD_A)
-        assert inbox.identity_mailbox == f"mailbox/{a}"
-    finally:
-        identity_lease.remove_identity_listener(inbox.set_identity)
+
+    @server.tool()
+    async def mailbox() -> str:
+        await asyncio.sleep(hold)
+        return json.dumps({"identity": token_header.current().identity, "mailbox": inbox.identity_mailbox})
+
+    return server
+
+
+async def _overlapping(server: MCPServer, *threads: str) -> list[dict]:
+    async with Client(server, mode="legacy") as client:
+        calls = [client.call_tool("mailbox", {}, meta={"threadId": t, "sessionId": t}) for t in threads]
+        return [json.loads(r.content[0].text) for r in await asyncio.gather(*calls)]
+
+
+@pytest.fixture
+def inbox():
+    shared = subscriptions.SubscriptionSet(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a")
+    identity_lease.add_identity_listener(shared.set_identity)  # what get_or_load registers for a real set
+    yield shared
+    identity_lease.remove_identity_listener(shared.set_identity)
+    subscriptions.set_call_identity(None)
+
+
+def test_the_mailbox_listing_follows_the_thread_being_served(machine: Machine, inbox) -> None:
+    server = _mailbox_server(machine, inbox)
+    a, b = (asyncio.run(_overlapping(server, t))[0] for t in (THREAD_A, THREAD_B))
+    assert a["mailbox"] == f"mailbox/{a['identity']}" and b["mailbox"] == f"mailbox/{b['identity']}"
+    assert a["identity"] != b["identity"]
+    assert asyncio.run(_overlapping(server, THREAD_A))[0] == a
+
+
+def test_two_overlapping_calls_each_see_the_mailbox_of_their_own_thread(machine: Machine, inbox) -> None:
+    """One server process, two threads in flight at once: the shared set must not hand either one the other's address."""
+    server = _mailbox_server(machine, inbox, hold=0.3)
+    first, second = asyncio.run(_overlapping(server, THREAD_A, THREAD_B))
+    assert first["identity"] != second["identity"]
+    assert first["mailbox"] == f"mailbox/{first['identity']}", "thread A listed another thread's mailbox"
+    assert second["mailbox"] == f"mailbox/{second['identity']}", "thread B listed another thread's mailbox"
+
+
+def test_a_lease_notification_for_another_thread_does_not_move_the_mailbox_of_the_next_call(machine: Machine, inbox) -> None:
+    """A recovery, an eviction or a shutdown of thread B's lease notifies process-wide; thread A's next call is still A's."""
+    server = _mailbox_server(machine, inbox)
+    asyncio.run(_overlapping(server, THREAD_B))
+    a = asyncio.run(_overlapping(server, THREAD_A))[0]  # A is now the thread served last
+    identity_lease._notify_identity(None)  # noqa: SLF001 — what a non-active lease's shutdown or lapse does
+    again = asyncio.run(_overlapping(server, THREAD_A))[0]
+    assert again["mailbox"] == a["mailbox"] == f"mailbox/{a['identity']}"
+
+
+def test_outside_a_thread_call_the_set_keeps_the_identity_it_was_told(machine: Machine, inbox) -> None:
+    _mailbox_server(machine, inbox)
+    inbox.set_identity("i7")
+    assert inbox.identity_mailbox == "mailbox/i7"
 
 
 def test_a_token_that_lapsed_during_a_sleep_is_taken_up_again_at_the_next_call(machine: Machine) -> None:

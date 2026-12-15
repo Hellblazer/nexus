@@ -12,7 +12,8 @@ from it, on the first call of each thread:
   a later process for the same thread takes that identity up again, with its mailbox, once the old process is gone;
   an exit leaves the identity open for it;
 * one lease per thread, so a server that several threads share keeps each thread's identity apart: the call's thread is
-  carried in a context variable, and the token header reads the identity of that thread.
+  carried in a context variable, and the token header and the mailbox listing (:func:`call_identity`) read the identity
+  of that thread. Lease notifications are process-wide and move no call's mailbox.
 
 A call with no ``_meta.threadId`` (another client) runs under the launcher's lease, when there is one. Nothing here runs
 for any other host. The lapse recovery (a sleep past the token's life) is the lease's own
@@ -63,6 +64,18 @@ def current_thread() -> str | None:
     return _THREAD.get()
 
 
+def call_identity() -> Any:
+    """The identity of the call's own thread for the mailbox listing: its lease's identity, None while that thread has
+    none, and :data:`subscriptions.NO_CALL` outside a thread call (the set's own identity then stands)."""
+    from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
+
+    thread_id, identities = _THREAD.get(), _IDENTITIES
+    if thread_id is None or identities is None:
+        return subscriptions.NO_CALL
+    lease = identities.lease(thread_id)
+    return lease.identity if lease is not None and lease.bound else None
+
+
 class ThreadIdentities:
     """One resumable lease per client thread. *build* makes the lease of a thread id (None when this process cannot hold
     one); a test passes its own."""
@@ -74,7 +87,6 @@ class ThreadIdentities:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._active: str | None = None
 
     def lease(self, thread_id: str) -> Any | None:
         with self._lock:
@@ -97,16 +109,6 @@ class ThreadIdentities:
             old.shutdown(wait_for_claude=False)
         lease.ensure_live()
         return lease
-
-    def activate(self, thread_id: str, lease: Any) -> None:
-        """Point the identity listeners (the mailbox subscription) at the identity of the thread now being served."""
-        if self._active == thread_id:
-            return
-        self._active = thread_id
-        from nexus.mcp import identity_lease  # noqa: PLC0415 — deferred: the identity chain is not paid at server load
-
-        if lease.bound:
-            identity_lease._notify_identity(lease.identity)  # noqa: SLF001 — the lease module's own notifier
 
     def record(self) -> Any | None:
         """The token-file record of the call's thread; None when the call has no thread or that thread has no live
@@ -191,8 +193,6 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
     except Exception as exc:  # noqa: BLE001 — identity is additive: a call goes on without one
         _log.warning("thread_identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
         lease = None
-    if lease is not None:
-        identities.activate(thread_id, lease)
     token = _THREAD.set(thread_id)
     try:
         return await call_next(ctx)
@@ -220,6 +220,9 @@ def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None
 
     launcher = identity_lease.current()
     token_header.set_lease_owner(True, process_record=dispatch(launcher.process_record if launcher else None))
+    from nexus.mcp import subscriptions  # noqa: PLC0415
+
+    subscriptions.set_call_identity(call_identity)
     return identities
 
 
@@ -246,5 +249,8 @@ def shutdown() -> None:
         return
     identities.shutdown()
     from nexus.identity import token_header  # noqa: PLC0415
+    from nexus.mcp import subscriptions  # noqa: PLC0415
+
+    subscriptions.set_call_identity(None)
 
     token_header.set_lease_owner(False)

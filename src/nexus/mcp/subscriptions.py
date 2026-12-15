@@ -180,6 +180,22 @@ def _take_enabled(templates: list[dict[str, Any]], subspace: str) -> bool:
     return bool(template.get("take", {}).get("enabled", True))
 
 
+#: What a call-identity provider returns for a call that carries no identity of its own (outside a request, or a request
+#: with no client thread): the set's own identity then stands.
+NO_CALL: Any = object()
+#: The provider of the call's identity, or None. Under Codex one server process serves several client threads, each
+#: with its own identity and mailbox, and the lease notifications that move :attr:`SubscriptionSet.identity` are
+#: process-wide: two overlapping calls would read each other's mailbox. The provider reads a context variable, so each
+#: call sees its own thread's identity (nexus-hxa24).
+_CALL_IDENTITY: Callable[[], str | None | Any] | None = None
+
+
+def set_call_identity(provider: Callable[[], str | None | Any] | None) -> None:
+    """Install (or, with None, remove) the per-call identity provider."""
+    global _CALL_IDENTITY
+    _CALL_IDENTITY = provider
+
+
 @dataclass
 class SubscriptionSet:
     """One session's subscription list.
@@ -219,7 +235,14 @@ class SubscriptionSet:
 
     @property
     def identity_mailbox(self) -> str | None:
-        return f"mailbox/{self.identity}" if self.identity else None
+        """``mailbox/<identity>`` of the call being served when the host serves several identities at once (Codex: one per
+        client thread, :func:`set_call_identity`), else of this session's own identity."""
+        identity = self.identity
+        if _CALL_IDENTITY is not None:
+            scoped = _CALL_IDENTITY()
+            if scoped is not NO_CALL:
+                identity = _valid_identity(scoped)
+        return f"mailbox/{identity}" if identity else None
 
     def set_identity(self, identity: str | None) -> None:
         """Deliver ``mailbox/<identity>`` (or stop, with None); the waiter re-reads :meth:`entries` on the bump."""
