@@ -229,10 +229,75 @@ class DataMoveAutovacuumHandlerIntegrationTest extends DataMoveIntegrationBase {
         assertThat(latched).anyMatch(e -> e.contains("event=data_move_needs_operator") && e.contains("reason=\"blocked_by_autovacuum: "));
         var state = w.states().state("av-ceiling").orElseThrow();
         assertThat(state.needsOperator()).isTrue();
-        assertThat(state.reason()).contains("blocked_by_autovacuum").endsWith("; needs an operator");
+        assertThat(state.reason()).contains("blocked_by_autovacuum").contains("autovacuum_ceiling=30m").endsWith("; needs an operator");
+        assertThat(MoveReasons.publicForm(state.reason())).as("what the doctor and the client read").contains("blocked by autovacuum for 30 minutes");
 
         List<String> again = events(() -> cycle(w));
         assertThat(count(again, "data_move_needs_operator")).as("once").isZero();
         assertThat(w.states().state("av-ceiling").orElseThrow().needsOperator()).isTrue();
+    }
+
+    @Test
+    void twentyFiveAutovacuumRetriesInTwentyFiveMinutes_pageNothing_andAreNotListed() throws Exception {
+        register("av-long");
+        var w = workerOn(onComplete());
+        List<String> events = events(() -> {
+            assertThat(w.runCycle()).isEqualTo(1);
+            for (int i = 0; i < 24; i++) {
+                cycle(w);   // 61 s apart: 24 minutes and a half
+            }
+        });
+
+        var row = DataMoveRegistry.reload(ctx(), "av-long").orElseThrow();
+        assertThat(row.transientRetries()).as("the row's count went up with each").isEqualTo(25);
+        assertThat(MoveRetryPolicy.avTotal(row)).isEqualTo(25);
+        assertThat(count(events, "data_move_needs_operator")).as("the 20 rule does not count them").isZero();
+        assertThat(w.states().state("av-long").orElseThrow().needsOperator()).isFalse();
+        assertThat(MoveRetryPolicy.needsOperator(row)).as("not listed by the registry-row rule either").isFalse();
+        assertThat(MoveRetryPolicy.backoff(row)).isEqualTo(MoveRetryPolicy.AUTOVACUUM_RETRY);
+    }
+
+    @Test
+    void aRealStrikeAfterTwentyFiveAutovacuumRetries_waitsTheFirstRung_isNotPaged_andThreeStrikesLatch() throws Exception {
+        register("av-then-strike");
+        var w = workerOn(onComplete());
+        assertThat(w.runCycle()).isEqualTo(1);
+        for (int i = 0; i < 24; i++) {
+            cycle(w);
+        }
+        holder.set(null);
+        List<String> first = events(() -> cycle(w));
+
+        var row = DataMoveRegistry.reload(ctx(), "av-then-strike").orElseThrow();
+        assertThat(row.transientRetries()).isEqualTo(26);
+        assertThat(MoveRetryPolicy.strikes(row)).as("one real failure in 26").isEqualTo(1);
+        assertThat(MoveRetryPolicy.backoff(row)).as("the first rung of the ladder").isEqualTo(Duration.ofSeconds(30));
+        assertThat(count(first, "data_move_needs_operator")).as("one strike does not page, whatever the row's count").isZero();
+        assertThat(MoveRetryPolicy.needsOperator(row)).isFalse();
+        assertThat(w.states().state("av-then-strike").orElseThrow().needsOperator()).isFalse();
+        assertThat(MoveReasons.publicForm(w.states().state("av-then-strike").orElseThrow().reason())).startsWith("retry 26: ").doesNotContain("autovacuum");
+
+        List<String> later = events(() -> {
+            cycle(w);
+            cycle(w);
+        });
+        assertThat(count(later, "data_move_needs_operator")).as("the third real strike latches it as ever").isEqualTo(1);
+    }
+
+    @Test
+    void anAutovacuumFailureAfterAPageFromStrikes_isNotSaidToBeTheCeiling() throws Exception {
+        register("av-after-page");
+        holder.set(null);
+        var w = workerOn(onComplete());
+        assertThat(w.runCycle()).isEqualTo(1);
+        cycle(w);
+        cycle(w);   // three strikes: latched
+        assertThat(w.states().state("av-after-page").orElseThrow().needsOperator()).isTrue();
+        holder.set(HOLD);
+        cycle(w);
+
+        var state = w.states().state("av-after-page").orElseThrow();
+        assertThat(state.needsOperator()).as("the page stands").isTrue();
+        assertThat(MoveReasons.publicForm(state.reason())).contains("blocked by autovacuum").doesNotContain(" for 30 minutes");
     }
 }

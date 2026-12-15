@@ -3116,6 +3116,8 @@ class RawSqlGateTest {
         "superuser-login-role", "create-policy", "drop-policy", "table-row-security",
         "hnsw-index-collection-concurrently", "hnsw-index-builder-concurrently", "reindex-index-concurrently",
         "vacuum-table", "auto-explain-reset",
+        // swap-autovacuum: ALTER SYSTEM SET/RESET of an allowlisted server setting, behind PgContainerHelper.alterSystemSet and alterSystemReset
+        "alter-system",
         // nexus-p2m1x.34 (RDR-229 P4.0 stage B): PgContainerHelper#createBuilderHnswIdIndexConcurrently validates index, schema, table,
         // column; the id and the two build numbers are positive integers
         "hnsw-index-builder-by-id-concurrently",

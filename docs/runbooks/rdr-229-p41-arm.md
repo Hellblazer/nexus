@@ -276,9 +276,9 @@ The move's `on_complete` runs in one transaction and rolls back whole on any err
   DDL), and it retries by itself.
   A holder that is an autovacuum worker is the exception to the third-failure rule (swap-autovacuum). For the chunks swap, the adoption and the per-leaf validations, a lock timeout
   whose only holders are ordinary autovacuum workers on `nexus.chunks` or a leaf does not count: the log has `event=data_move_blocked_by_autovacuum` (label, step, the worker pids, the
-  relations), the public text says "blocked by autovacuum", the retry comes every 60 s instead of on the ladder, a retry ends no in-flight index build, and the move completes within
+  relations), the public text says "blocked by autovacuum", the retry comes every 60 s instead of on the ladder, a swap or per-leaf validation retry ends no in-flight index build (the adoption ends builders itself once it holds its lock), and the move completes within
   about a minute of the autovacuum ending. After 30 minutes of it the move is flagged "needs an operator" with the reason `blocked_by_autovacuum` and keeps retrying; that is a long
-  vacuum, not a stuck move: look at the worker in `pg_stat_activity` (a vacuum of a large HNSW leaf can take hours) and wait, or end it yourself if you must. A vacuum that prevents wraparound,
+  vacuum, not a stuck move: look at the worker in `pg_stat_activity` (a vacuum longer than 30 minutes is possible, `docs/architecture.md` on bloat per leaf; the one measurement on file is 145 s for the busiest production leaf, RDR-230) and wait, or end it yourself if you must. Resetting the retry count in that state lets the next attempt end in-flight builds, as a first attempt does. The 20-retries rule and the ladder count the failures that were not autovacuum's only. A vacuum that prevents wraparound,
   a holder that is anything but an autovacuum worker, and a read that found nobody count as any other lock timeout. The ceiling's clock is in memory, so an engine restart starts the
   30 minutes again.
 - **2BP01, an object depends on a name column.** An operator's view, rule or policy, a trigger whose column list or `WHEN` names the column, or a foreign key of another table that

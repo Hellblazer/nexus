@@ -37,6 +37,7 @@ and the restart are injected for tests.
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -101,8 +102,14 @@ _LOCK_WAIT_SQLSTATES = frozenset({"55P03", "57014"})
 _LOCK_WAIT_STEP = "on_complete"
 #: The words the engine's public text carries for a ``blocked:`` move whose ``on_complete`` waited only on autovacuum (``MoveReasons.PUBLIC_BLOCKED_BY_AUTOVACUUM``).
 #: The move's retry count moves every 60 s, inside :data:`STALL_S`, so the text alone keeps the wait alive; this exempts it from the stall rule as
-#: well, as a lock-wait entry is, for an engine whose cadence is not the 60 s one. The ceiling and the engine's own 30 minute page still bound it.
+#: well, as a lock-wait entry is, for an engine whose cadence is not the 60 s one. The exemption lasts only while the text's ``retry N`` goes on
+#: advancing: a count that stands still for :data:`_AUTOVACUUM_FROZEN_S` ends it (the engine's cadence is 60 s, so that is ten attempts missed), and the
+#: stall rule then applies as it does to any blocked move, :data:`STALL_S` later. What bounds the
+#: wait after that is the stall rule and the ceiling of the wait; the engine's own 30 minute page needs a live worker, so a worker that has stopped
+#: gives no page.
 _BLOCKED_BY_AUTOVACUUM = "blocked by autovacuum"
+_AUTOVACUUM_FROZEN_S = 600.0
+_RETRY_COUNT = re.compile(r"\bretry (\d+)\b")
 #: How long past the engine's own ``next_retry_at`` a retrying move is still believed to be retrying (the worker's cycle and a slow read).
 RETRY_SLACK_S = 60.0
 #: The engine's unique-id index pass over the chunk leaves. It registers the swap moves only after its builds, and a restart that applies a
@@ -203,6 +210,16 @@ def _lock_wait_items(status: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _autovacuum_blocked_ids(status: dict[str, Any]) -> set[str]:
     """The ids of the ``blocked:`` moves whose public text says they wait on autovacuum (:data:`_BLOCKED_BY_AUTOVACUUM`)."""
     return {e["id"] for e in _moves(status) if _state(e) == "blocked" and _BLOCKED_BY_AUTOVACUUM in str(e.get("what") or "")}
+
+
+def _autovacuum_retry_counts(status: dict[str, Any], ids: set[str]) -> dict[str, int | None]:
+    """The ``retry N`` count at the head of each of ``ids``' public text (``None`` when the text has none)."""
+    out: dict[str, int | None] = {}
+    for e in _moves(status):
+        if e["id"] in ids:
+            m = _RETRY_COUNT.search(str(e.get("what") or ""))
+            out[e["id"]] = int(m.group(1)) if m else None
+    return out
 
 
 def _lock_wait_labels(status: dict[str, Any]) -> set[str]:
@@ -348,6 +365,8 @@ def wait_for_engine_data_moves(
     last_change = start
     last_print = float("-inf")
     last_sig: tuple | None = None
+    # per autovacuum-blocked move: its last seen retry count and when that count last changed (the exemption below lapses when it stands still)
+    av_seen: dict[str, tuple[int | None, float]] = {}
     last_desc = ""
     watch = _RetryWatch(stall_s)
     engaged = False          # the floor has been seen closed for a cause a wait lifts
@@ -421,6 +440,15 @@ def wait_for_engine_data_moves(
                 last_sig, last_change, last_print = None, clock(), float("-inf")
                 continue
             autovacuum_ids = _autovacuum_blocked_ids(status)
+            counts = _autovacuum_retry_counts(status, autovacuum_ids)
+            for mid in list(av_seen):
+                if mid not in autovacuum_ids:
+                    del av_seen[mid]
+            for mid, n in counts.items():
+                if mid not in av_seen or av_seen[mid][0] != n:
+                    av_seen[mid] = (n, now)
+            # a move whose count has stood still for _AUTOVACUUM_FROZEN_S is not waiting, whatever its text says
+            autovacuum_ids = {mid for mid in autovacuum_ids if now - av_seen[mid][1] < _AUTOVACUUM_FROZEN_S}
             lock_ids = {_MOVE_PREFIX + label for label in lock_items} | autovacuum_ids
             sig = _signature(status, missing, lock_ids)
             others_open = any(m["id"] not in lock_ids and _state(m) != "runs complete" for m in _moves(status))

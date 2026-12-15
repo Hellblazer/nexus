@@ -244,6 +244,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("VerifyingFinisher.inFlight", "the backend pid of the validation in flight (a move with no statement bound runs its "
             + "on_complete before its claim) and the engine's own admin values, kept so a stop can cancel it; no per-tenant state, "
             + "cleared when the statement ends");
+        notKeyed.put("VerifyingFinisher.holdersReader", "a test seam: the function that reads the holders of a lock timeout, null in production; "
+            + "no per-tenant state");
         notKeyed.put("LeafCatalog.TenantLeaf.tenant", PRINCIPAL);
         notKeyed.put("MoveTenants.TENANT_ID", JOOQ_COLUMN);
         notKeyed.put("FailureHandler.Failure.tenant", PRINCIPAL);

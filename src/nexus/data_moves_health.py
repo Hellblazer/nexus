@@ -85,6 +85,10 @@ _RETRY_NOW = (
     "UPDATE nexus.data_moves SET transient_retries = 0, last_transient_at = NULL, last_transient = NULL "
     "WHERE label = '{label}'; (as nexus_admin) makes the next pass run at once"
 )
+_RETRY_NOW_AUTOVACUUM = (
+    _RETRY_NOW + ". Only when the autovacuum is gone: the next attempt, as the first of a run, ends in-flight index builds "
+    "(PCI, leaf, id-unique) as a first attempt does"
+)
 _RESUME = "UPDATE nexus.data_moves SET paused_at = NULL, paused_by = NULL WHERE label = '{label}'; (as nexus_admin)"
 
 
@@ -140,7 +144,10 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
     sqlstate = info.get("sqlstate") if isinstance(info.get("sqlstate"), str) else None
     step = info.get("step") if isinstance(info.get("step"), str) and info.get("step") else None
     builds = info.get("terminates_index_builds") is True
-    parts = [f"needs an operator: {label} has failed {retries if retries is not None else 'many'} times in a row"]
+    av = _blocked_by_autovacuum(entry)
+    count = retries if retries is not None else "many"
+    parts = [f"needs an operator: {label} has been retried {count} times, most of them behind autovacuum" if av
+             else f"needs an operator: {label} has failed {count} times in a row"]
     if step and sqlstate in _TIMEOUT_SQLSTATES and bound is not None:
         parts.append(f"step {step} missed its {bound} ms bound (SQLSTATE {sqlstate})")
     elif step and sqlstate:
@@ -162,6 +169,8 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
         parts.append("each attempt ends in-flight index builds" if seen
                      else "an attempt may end in-flight index builds (this engine has not seen the move fail yet)")
     reset = _RETRY_NOW.format(label=label)
+    if av:
+        reset = _RETRY_NOW_AUTOVACUUM.format(label=label)
     return HealthResult(
         label=f"Data move {label}", ok=False, detail="; ".join(parts) + _counts(entry),
         fix_suggestions=[
@@ -177,12 +186,8 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
             + "The engine log has the page: event=data_move_needs_operator (label, step, SQLSTATE and the bound that "
             "step missed), and event=data_move_blocked has the full reason of each retry. "
             + (
-                "This one is blocked by autovacuum: the completion has timed out behind an autovacuum of the chunk table "
-                "or a leaf for 30 minutes and no other lock holder was found (event=data_move_blocked_by_autovacuum names "
-                "the worker's pid and the leaf). The engine retries every minute, ends no index build for those retries, "
-                "and completes about a minute after the autovacuum ends; wait, or look at the worker in pg_stat_activity "
-                "(a vacuum of a large HNSW leaf can take hours). The next retry time above says whether to wait or act"
-                if _blocked_by_autovacuum(entry) else
+                _autovacuum_advice(entry)
+                if av else
                 "Fix what it names (a lock holder, a bound too short for the table); the next retry time above says "
                 "whether to wait or act"
             ),
@@ -193,6 +198,24 @@ def _needs_operator_row(label: str, info: dict[str, Any], entry: dict[str, Any])
             ),
         ],
     )
+
+
+#: The ceiling the engine puts on a run of autovacuum-only retries (``MoveRetryPolicy.AUTOVACUUM_CEILING``, 30 minutes): the status text
+#: itself carries the minutes on a page that came from it ("blocked by autovacuum for 30 minutes"), and this row reads them from there.
+_CEILING_MINUTES = re.compile(r"blocked by autovacuum for (\d+) minutes")
+
+
+def _autovacuum_advice(entry: dict) -> str:
+    """The advice for a needs-an-operator move whose retries were blocked by autovacuum, worded from what paged it: the ceiling (the text says
+    how long) or real failures that came after (it does not)."""
+    m = _CEILING_MINUTES.search(str(entry.get("what") or ""))
+    head = (f"This one is blocked by autovacuum: the completion has timed out behind an autovacuum of the chunk table or a leaf "
+            f"for {m.group(1)} minutes and no other lock holder was found" if m else
+            "This one was blocked by autovacuum and then failed for other reasons: the engine log has the reason of each retry")
+    return (head + " (event=data_move_blocked_by_autovacuum names the worker's pid and the leaf). The engine retries every minute and ends "
+            "no index build for the retries that autovacuum alone blocked; it completes about a minute after the autovacuum ends. Wait, "
+            "or look at the worker in pg_stat_activity: a vacuum longer than 30 minutes is possible (docs/architecture.md), and the one "
+            "measurement on file is 145 s for the busiest production leaf. The next retry time above says whether to wait or act")
 
 
 def _blocked_by_autovacuum(entry: dict) -> bool:
@@ -361,12 +384,18 @@ def check_data_moves(engine_status: object = _ENGINE_STATUS_UNSET) -> list[Healt
                 ],
             ))
         elif state == "blocked":
+            av = _blocked_by_autovacuum(entry)
             rows.append(HealthResult(
                 label=row_label, ok=False, detail=f"blocked: {text}{_counts(entry)}",
                 fix_suggestions=[
-                    "The engine retries a blocked move by itself; fix what the reason names. The status carries no run, "
-                    "tenant or server text: the full reason is in the engine log (event=data_move_blocked)",
-                    _RETRY_NOW.format(label=label),
+                    ("The completion is waiting behind an autovacuum of the chunk table or a leaf (the engine log has "
+                     "event=data_move_blocked_by_autovacuum with the worker's pid and the leaf). The engine retries every minute, ends no "
+                     "index build for those retries and completes soon after the autovacuum ends; there is nothing to fix, and it pages "
+                     "this row red if the wait passes 30 minutes"
+                     if av else
+                     "The engine retries a blocked move by itself; fix what the reason names. The status carries no run, "
+                     "tenant or server text: the full reason is in the engine log (event=data_move_blocked)"),
+                    (_RETRY_NOW_AUTOVACUUM if av else _RETRY_NOW).format(label=label),
                 ],
             ))
         elif state == "failed":

@@ -184,4 +184,75 @@ class MoveRetryPolicyAutovacuumTest {
         assertThat(MoveRetryPolicy.lastWasAutovacuum(row(0, null, "left over" + MoveRetryPolicy.AUTOVACUUM_MARK)))
             .as("a cleared count is a first attempt, whatever text a row kept").isFalse();
     }
+
+    // -- the ladder and the 20 rule count the failures that were not autovacuum-only --
+
+    @Test
+    void afterALongAutovacuumChain_aRealStrikeWaitsTheFirstRung_andDoesNotPage() {
+        var strike = row(21, T0, "sqlstate=55P03 lock timeout" + MoveRetryPolicy.AV_TOTAL_PREFIX + 20);
+        assertThat(MoveRetryPolicy.avTotal(strike)).isEqualTo(20);
+        assertThat(MoveRetryPolicy.strikes(strike)).isEqualTo(1);
+        assertThat(MoveRetryPolicy.lastWasAutovacuum(strike)).isFalse();
+        assertThat(MoveRetryPolicy.backoff(strike)).as("the first rung, not the 15 min the row's count of 21 would give").isEqualTo(Duration.ofSeconds(30));
+        assertThat(MoveRetryPolicy.pagedByCount(strike)).isFalse();
+        assertThat(MoveRetryPolicy.needsOperator(strike)).isFalse();
+    }
+
+    @Test
+    void twentyRealStrikesPage_whateverTheAutovacuumRetriesAmongThem() {
+        var paged = row(45, T0, "sqlstate=55P03 lock timeout" + MoveRetryPolicy.AV_TOTAL_PREFIX + 25);
+        assertThat(MoveRetryPolicy.strikes(paged)).isEqualTo(20);
+        assertThat(MoveRetryPolicy.pagedByCount(paged)).isTrue();
+        assertThat(MoveRetryPolicy.needsOperator(paged)).isTrue();
+        var lastAutovacuum = row(45, T0, "x" + MoveRetryPolicy.AUTOVACUUM_MARK + MoveRetryPolicy.AV_TOTAL_PREFIX + 25);
+        assertThat(MoveRetryPolicy.pagedByCount(lastAutovacuum)).as("the last being autovacuum's does not undo the twenty before it").isTrue();
+        assertThat(MoveRetryPolicy.backoff(lastAutovacuum)).isEqualTo(MoveRetryPolicy.AUTOVACUUM_RETRY);
+    }
+
+    @Test
+    void anAutovacuumChainAloneNeverPagesByCount() {
+        var chain = row(40, T0, "x" + MoveRetryPolicy.AUTOVACUUM_MARK + MoveRetryPolicy.AV_TOTAL_PREFIX + 40);
+        assertThat(MoveRetryPolicy.strikes(chain)).isZero();
+        assertThat(MoveRetryPolicy.pagedByCount(chain)).isFalse();
+        assertThat(MoveRetryPolicy.needsOperator(chain)).isFalse();
+    }
+
+    @Test
+    void theRecordedTextCarriesTheMarkOfTheLastFailure_andTheRunningTotal() {
+        var first = row(0, null, null);
+        String av1 = MoveRetryPolicy.recordedText("e", first, true);
+        assertThat(av1).isEqualTo("e" + MoveRetryPolicy.AUTOVACUUM_MARK + MoveRetryPolicy.AV_TOTAL_PREFIX + 1);
+        var afterAv1 = row(1, T0, av1);
+        String av2 = MoveRetryPolicy.recordedText("e", afterAv1, true);
+        assertThat(MoveRetryPolicy.avTotal(row(2, T0, av2))).isEqualTo(2);
+        String real = MoveRetryPolicy.recordedText("e", row(2, T0, av2), false);
+        assertThat(real).as("a real failure drops the mark and keeps the total").isEqualTo("e" + MoveRetryPolicy.AV_TOTAL_PREFIX + 2);
+        assertThat(MoveRetryPolicy.recordedText("e", row(3, T0, real), false)).as("and goes on keeping it").isEqualTo(real);
+        assertThat(MoveRetryPolicy.recordedText("e", first, false)).as("a move that never had one carries nothing").isEqualTo("e");
+        assertThat(MoveRetryPolicy.avTotal(row(0, null, "left over" + MoveRetryPolicy.AV_TOTAL_PREFIX + 9))).as("a cleared count starts again").isZero();
+    }
+
+    @Test
+    void theCeilingLatchIsRemembered_untilAFailureThatIsNotAutovacuumsEndsTheChain() {
+        autovacuum(1, T0);
+        var at = autovacuum(2, T0.plus(Duration.ofMinutes(30)));
+        assertThat(at.ceilingLatched()).isTrue();
+        assertThat(autovacuum(3, T0.plus(Duration.ofMinutes(31))).ceilingLatched()).as("kept while the chain goes on").isTrue();
+        assertThat(strike(4, T0.plus(Duration.ofMinutes(32))).ceilingLatched()).as("a real failure is not the ceiling's").isFalse();
+        autovacuum(1, T0);
+        assertThat(strike(2, T0.plusSeconds(60)).ceilingLatched()).isFalse();
+        assertThat(runs.record("m", 3, true, false, false, T0.plusSeconds(120)).latched()).isFalse();
+        var third = runs.record("m", 4, true, false, false, T0.plusSeconds(180));
+        assertThat(third.latched()).as("three bounds").isTrue();
+        assertThat(third.ceilingLatched()).as("latched by strikes, not by the ceiling").isFalse();
+        assertThat(autovacuum(5, T0.plusSeconds(240)).ceilingLatched()).as("autovacuum after a strikes latch is not the ceiling's").isFalse();
+    }
+
+    @Test
+    void theBlockedReasonSaysTheCeilingOnlyWhenTheCeilingLatchedIt() {
+        String ceiling = MoveRetryPolicy.blockedReason(31, true, false, T0, "e", HOLD, true);
+        assertThat(ceiling).contains("autovacuum_ceiling=30m").endsWith("; needs an operator");
+        assertThat(MoveRetryPolicy.blockedReason(31, true, false, T0, "e", HOLD, false)).doesNotContain("autovacuum_ceiling");
+        assertThat(MoveRetryPolicy.blockedReason(31, false, false, T0, "e", HOLD, false)).as("the caller's verdict, not the row's count of 31").doesNotContain("needs an operator");
+    }
 }

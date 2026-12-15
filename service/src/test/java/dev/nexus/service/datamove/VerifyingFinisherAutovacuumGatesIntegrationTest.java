@@ -93,6 +93,42 @@ class VerifyingFinisherAutovacuumGatesIntegrationTest extends Rdr229SwapMovesFix
     }
 
     @Test
+    void aLockTimeoutOfTheRegistryRow_isNotReadForAutovacuum_whateverHoldsALeaf() throws Exception {
+        seed("gate-registry");
+        registerSwaps();
+        client = pg.createConnection("");
+        client.setAutoCommit(false);
+        // an open transaction that updated the move's registry row: the completion's own UPDATE of that row waits on it, and times out before on_complete runs
+        DSL.using(client, org.jooq.SQLDialect.POSTGRES).update(table("nexus", "data_moves")).set(DSL.field(DSL.name("sleep_ms"), Integer.class),
+            DSL.field(DSL.name("sleep_ms"), Integer.class)).where(LABEL.eq(CHUNKS_SWAP)).execute();
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var finisher = new VerifyingFinisher();
+        finisher.holdersReader = c -> {
+            reads.incrementAndGet();
+            return List.of(AUTOVACUUM);   // an autovacuum holds a leaf, as far as the reader says
+        };
+
+        runSwaps(finisher);
+
+        assertThat(reads).as("the read ran only for a timeout of the move's own on_complete: this one is not").hasValue(0);
+        // the open transaction holds the row, so the failure's own record waits on it too and may not be written: the read count is the assertion
+        assertThat(String.valueOf(lastTransient(CHUNKS_SWAP))).as("never marked as autovacuum's").doesNotContain(MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM);
+    }
+
+    @Test
+    void theProbeRunsInATransactionOfItsOwn_readOnly_underItsOwnBounds() {
+        var seen = AutovacuumBlockers.inProbe(ctx(), tx -> List.of(
+            tx.select(DSL.function("current_setting", String.class, DSL.val("transaction_read_only"))).fetchOne(0, String.class),
+            tx.select(DSL.function("current_setting", String.class, DSL.val("statement_timeout"))).fetchOne(0, String.class),
+            tx.select(DSL.function("current_setting", String.class, DSL.val("lock_timeout"))).fetchOne(0, String.class)));
+
+        // PostgreSQL prints a whole number of seconds as "3s"
+        assertThat(seen).containsExactly("on", AutovacuumBlockers.READ_STATEMENT_TIMEOUT_MS / 1000 + "s", AutovacuumBlockers.READ_LOCK_TIMEOUT_MS / 1000 + "s");
+        assertThat(ctx().select(DSL.function("current_setting", String.class, DSL.val("transaction_read_only"))).fetchOne(0, String.class))
+            .as("and the setting ended with the probe's transaction").isEqualTo("off");
+    }
+
+    @Test
     void aTimeoutWithNoHolderRead_isRecordedAsAnOrdinaryTransient() throws Exception {
         seed("gate-none");
         registerSwaps();

@@ -347,6 +347,9 @@ final class VerifyingFinisher implements MoveFinisher {
         boolean completed;
         // set once terminateOrThrow has run in this transaction: a failure after it reports that the builds are already ended
         boolean[] buildsEnded = {false};
+        // set immediately before the move's own on_complete text runs: a lock timeout raised earlier (the registry row, the re-check) waited on
+        // something other than the chunk table's locks, and is not read for autovacuum
+        boolean[] onCompleteStarted = {false};
         try {
             completed = admin.transactionResult(cfg -> {
                 DSLContext tx = cfg.dsl();
@@ -390,6 +393,7 @@ final class VerifyingFinisher implements MoveFinisher {
                         }
                     }
                     P41DropBuilds.grant(tx, move, builds);
+                    onCompleteStarted[0] = true;
                     tx.connection(c -> MoveSql.runOnComplete(c, onComplete));
                 }
                 return true;
@@ -424,7 +428,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingSchema(), move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, buildsEnded[0], autovacuumHolders(admin, move, raised)));
+                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised) : null));
         }
         if (!completed) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
@@ -499,6 +503,7 @@ final class VerifyingFinisher implements MoveFinisher {
         }
         MoveReporter reporter = context.reporter();
         CompletionWatch[] watch = new CompletionWatch[1];
+        boolean[] onCompleteStarted = {false};   // see the bounded path: only a lock timeout of the move's own on_complete text is read for autovacuum
         try {
             boolean[] stoppedBefore = new boolean[1];
             admin.transaction(cfg -> {
@@ -526,6 +531,7 @@ final class VerifyingFinisher implements MoveFinisher {
                     return;
                 }
                 P41DropBuilds.grant(tx, move, builds);
+                onCompleteStarted[0] = true;
                 tx.connection(c -> MoveSql.runOnComplete(c, move.onComplete()));
             });
             if (stoppedBefore[0]) {
@@ -545,7 +551,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, false, autovacuumHolders(admin, move, raised)));
+                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised) : null));
         } finally {
             if (watch[0] != null) {
                 watch[0].close();

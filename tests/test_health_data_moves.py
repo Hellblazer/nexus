@@ -617,6 +617,36 @@ def test_a_move_paged_by_the_autovacuum_ceiling_says_autovacuum_and_not_a_bound_
     assert "a bound too short for the table" not in text
 
 
+def test_the_ceiling_page_says_how_long_and_a_page_from_real_strikes_does_not():
+    label = "rdr229-swap-chunks"
+    ceiling = "blocked: retry 31: on_complete did not complete sqlstate=55P03; blocked by autovacuum for 30 minutes; needs an operator"
+    strikes = "blocked: retry 31: on_complete did not complete sqlstate=55P03; blocked by autovacuum; needs an operator"
+
+    rows = {}
+    for name, what in (("ceiling", ceiling), ("strikes", strikes)):
+        status = _needs_operator_status(_paged(label, retries=31, sqlstate="55P03", bound=700, builds=False), boot_work=[_entry(label, what)])
+        rows[name] = _by_label(check_data_moves(status))[f"Data move {label}"]
+
+    assert "for 30 minutes" in " ".join(rows["ceiling"].fix_suggestions)
+    assert "for 30 minutes" not in " ".join(rows["strikes"].fix_suggestions)
+    assert "failed for other reasons" in " ".join(rows["strikes"].fix_suggestions)
+    for row in rows.values():
+        assert "times in a row" not in row.detail, "autovacuum retries are not failures in a row"
+        assert "hours" not in " ".join(row.fix_suggestions), "no unsourced duration"
+        assert any("ends in-flight index builds" in s and "transient_retries = 0" in s for s in row.fix_suggestions), "the reset warns"
+
+
+def test_a_blocked_move_whose_text_says_autovacuum_gets_the_autovacuum_advice_not_fix_what_it_names():
+    label = "rdr229-swap-chunks"
+    what = "blocked: retry 4: on_complete did not complete sqlstate=55P03; blocked by autovacuum"
+    row = _by_label(check_data_moves({"boot_work": [_entry(label, what)]}))[f"Data move {label}"]
+
+    text = " ".join(row.fix_suggestions)
+    assert "waiting behind an autovacuum" in text and "nothing to fix" in text
+    assert "fix what the reason names" not in text
+    assert "ends in-flight index builds" in text, "the reset warns"
+
+
 def test_a_paged_move_that_is_not_blocked_by_autovacuum_keeps_the_lock_holder_advice():
     label = "rdr229-swap-chunks"
     status = _needs_operator_status(_paged(label, retries=3, sqlstate="55P03", bound=700, builds=False),

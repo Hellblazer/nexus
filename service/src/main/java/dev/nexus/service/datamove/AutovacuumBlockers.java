@@ -139,11 +139,16 @@ final class AutovacuumBlockers {
     }
 
     private static List<Holder> holders(DSLContext admin) {
+        return inProbe(admin, AutovacuumBlockers::query);
+    }
+
+    /** {@code body} in the probe's transaction: its own, read only, under {@link #READ_STATEMENT_TIMEOUT_MS} and {@link #READ_LOCK_TIMEOUT_MS}. */
+    static <T> T inProbe(DSLContext admin, Function<DSLContext, T> body) {
         return admin.transactionResult(cfg -> {
             DSLContext tx = cfg.dsl();
             tx.select(DSL.function("set_config", SQLDataType.VARCHAR, DSL.val("transaction_read_only"), DSL.val("on"), DSL.inline(true))).fetch();
             PgSession.setStatementAndLockBounds(tx, READ_STATEMENT_TIMEOUT_MS, READ_LOCK_TIMEOUT_MS);
-            return query(tx);
+            return body.apply(tx);
         });
     }
 

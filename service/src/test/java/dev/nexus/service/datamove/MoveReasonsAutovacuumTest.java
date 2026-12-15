@@ -43,4 +43,27 @@ class MoveReasonsAutovacuumTest {
     void aMoveNotBlockedByAutovacuum_saysNothingOfIt() {
         assertThat(MoveReasons.publicForm(MoveRetryPolicy.blockedReason(3, false, false, AT, ERROR, null))).doesNotContain("autovacuum");
     }
+
+    @Test
+    void theCeilingPageSaysHowLongAutovacuumHeldIt_andARealStrikesPageDoesNot() {
+        String ceiling = MoveReasons.publicForm(MoveRetryPolicy.blockedReason(31, true, false, AT, ERROR, HOLD, true));
+        assertThat(ceiling).contains("; blocked by autovacuum for 30 minutes").endsWith("; needs an operator");
+        String strikes = MoveReasons.publicForm(MoveRetryPolicy.blockedReason(31, true, false, AT, ERROR, HOLD, false));
+        assertThat(strikes).contains("; blocked by autovacuum").doesNotContain(" for 30 minutes").endsWith("; needs an operator");
+    }
+
+    @Test
+    void theIndexBuildsNoteSurvivesAfterTheAutovacuumWords() {
+        String text = MoveReasons.publicForm(MoveRetryPolicy.blockedReason(5, true, true, AT, ERROR, HOLD, false));
+        assertThat(text).contains("blocked by autovacuum").contains(MoveRetryPolicy.INDEX_BUILDS_NOTE).endsWith("; needs an operator");
+        assertThat(text).as("relations=... does not swallow the note after it").doesNotContain("chunks_bge");
+    }
+
+    @Test
+    void theRunningTotalOfAutovacuumRetriesIsNeverPublic() {
+        String text = MoveReasons.publicForm("retry 4, last " + AT + ": " + ERROR + MoveRetryPolicy.AUTOVACUUM_MARK + MoveRetryPolicy.AV_TOTAL_PREFIX + 4);
+        assertThat(text).doesNotContain("av_total");
+        String real = MoveReasons.publicForm("retry 5, last " + AT + ": " + ERROR + MoveRetryPolicy.AV_TOTAL_PREFIX + 4);
+        assertThat(real).doesNotContain("av_total").doesNotContain("autovacuum");
+    }
 }
