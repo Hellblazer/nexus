@@ -4032,7 +4032,7 @@ def _run_check_resources() -> None:
       fails with Errno 28 when the namespace is exhausted.
     * Orphan multiprocessing tracker pids via
       :func:`_orphan_tracker_pids`. Any orphan is a warning that names
-      the pids and the reap command; 1000 and up is urgent. Bead
+      the pids and a kill line for the caller's own; 1000 and up is urgent. Bead
       nexus-9h1s.
     """
     import sys as _sys  # noqa: PLC0415 — deferred to keep CLI startup fast

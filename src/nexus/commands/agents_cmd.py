@@ -219,7 +219,8 @@ def refresh_worktree_developer(*, dest: Path | None = None,
     raises for a missing plugin or a failed write: both are reported, not thrown.
 
     *unattended* (``nx upgrade --auto``, the rollout's client steps): nobody reads each step, so a file without the
-    generated marker, a hand-written or hand-edited agent, is reported and left as it is. The write is atomic
+    generated marker (a hand-written agent, or a hand-edited one whose marker line was removed) is reported and left
+    as it is; an edited file that keeps the marker is regenerated. The write is atomic
     (temp file, then ``os.replace``); a write that fails says so, naming the path, and leaves the old file.
     """
     dest = dest or AGENTS_DIR / "worktree-developer.md"
