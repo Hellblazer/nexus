@@ -101,12 +101,9 @@ def test_changes_job_outputs_contract_unchanged() -> None:
         # tests/test_ci_release_carry_shape.py pins who reads them).
         "carry": "${{ steps.carry.outputs.carry }}",
         "carry_proof": "${{ steps.carry.outputs.carry_proof }}",
+        "carry_units": "${{ steps.carry.outputs.carry_units }}",
         "carry_rerun": "${{ steps.carry.outputs.carry_rerun }}",
-        "test_run": "${{ steps.carry.outputs.test_run }}",
-        "test_exclude": "${{ steps.carry.outputs.test_exclude }}",
-        "test_include": "${{ steps.carry.outputs.test_include }}",
-        "lint_carry": "${{ steps.carry.outputs.lint_carry }}",
-        "integration_carry": "${{ steps.carry.outputs.integration_carry }}",
+        "test_changed_files": "${{ steps.carry.outputs.test_changed_files }}",
     }
 
 
@@ -151,9 +148,8 @@ def test_conservative_family_still_uses_dorny(job_name: str) -> None:
         # nexus-q99w4: service-jar also feeds the docs-reader leg on a doc-only diff.
         ("service-jar", "success() && (needs.changes.outputs.code == 'true' || needs.changes.outputs.code == 'false')"),
         ("test-docs-readers", "success() && needs.changes.outputs.code == 'false'"),
-        # nexus-zzbtl.9: each also reads its release-PR carry flag (empty or anything but the skip value runs the job).
-        ("test", "success() && needs.changes.outputs.code == 'true' && needs.changes.outputs.test_run != 'false'"),
-        ("test-lint", "success() && needs.changes.outputs.code == 'true' && needs.changes.outputs.lint_carry != 'true'"),
+        ("test", "success() && needs.changes.outputs.code == 'true'"),
+        ("test-lint", "success() && needs.changes.outputs.code == 'true'"),
     ],
 )
 def test_downstream_consumers_condition_unchanged(consumer_job: str, expected_condition: str) -> None:

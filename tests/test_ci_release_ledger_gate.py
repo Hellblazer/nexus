@@ -195,11 +195,10 @@ _BASE_VALUES = {
     # RDR-258 Phase 4: the plugin ledger job runs only when the plugin surface changed (or on a PR into main).
     "needs.plugin-ledger-gate.result": "skipped",
     "needs.changes.outputs.plugin": "false",
-    # nexus-zzbtl.9: no release-PR carry, so every job runs and none is accepted as skipped.
+    # nexus-zzbtl.9: no release-PR carry, so the changed-files job is skipped.
     "needs.changes.outputs.carry": "false",
-    "needs.changes.outputs.test_run": "true",
-    "needs.changes.outputs.lint_carry": "false",
-    "needs.changes.outputs.integration_carry": "false",
+    "needs.changes.outputs.test_changed_files": "",
+    "needs.test-carry-changed.result": "skipped",
     "github.event_name": "push",
     "github.base_ref": "",
 }

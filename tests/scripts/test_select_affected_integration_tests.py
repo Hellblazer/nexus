@@ -532,7 +532,8 @@ def test_the_run_step_is_skipped_for_an_empty_shard() -> None:
     doc = yaml.safe_load(CI_YML.read_text())
     (step,) = [s for s in doc["jobs"]["test-integration-affected"]["steps"]
                if s.get("name", "").startswith("Run the affected")]
-    assert step.get("if") == "steps.collect.outputs.empty != 'true'"
+    # nexus-zzbtl.9: a carried shard (release-PR carry) skips this step too.
+    assert step.get("if") == "steps.collect.outputs.empty != 'true' && steps.carry.outputs.carried != 'true'"
 
 
 def _seed_selection(tmp: pathlib.Path) -> None:

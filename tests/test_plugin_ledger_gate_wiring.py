@@ -42,7 +42,8 @@ def test_the_lint_leg_collects_xdist_report_lines_in_a_file_and_prints_it() -> N
     lint = CI["jobs"]["test-lint"]
     assert lint["env"]["NX_LEDGER_REPORT_FILE"] == "${{ github.workspace }}/ledger-report.txt"
     step = next(s for s in lint["steps"] if s.get("name") == "Ledger findings (report mode)")
-    assert step["if"] == "always()" and 'cat "${{ github.workspace }}/ledger-report.txt"' in step["run"]
+    # nexus-zzbtl.9: a carried lint group skips every step after its lookup, this one included.
+    assert step["if"] == "always() && steps.carry.outputs.carried != 'true'" and 'cat "${{ github.workspace }}/ledger-report.txt"' in step["run"]
 
 
 def test_the_release_pr_runs_the_missing_fragment_detector_in_report_mode_first() -> None:
