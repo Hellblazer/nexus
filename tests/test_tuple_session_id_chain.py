@@ -315,6 +315,38 @@ class TestTheWaiterStartsWhenADeferredMintSucceeds:
         mcp_core._retry_deferred_t1_mint()
         assert mcp_core._start_channel_waiter in scheduled
 
+    def test_the_waiter_is_scheduled_in_an_empty_context_not_the_calling_threads(self, monkeypatch) -> None:
+        """The first T1 call that completes the mint runs for one Codex thread. The waiter serves the process, and a task
+        copies the context it starts in, so the loop must be handed an empty context, not the call's."""
+        import contextvars
+
+        import nexus.db.t1 as t1_mod
+        from nexus import mcp_infra
+        from nexus.mcp import thread_identity
+
+        sid = str(uuid.uuid4())
+        contexts: list[contextvars.Context | None] = []
+
+        class _Loop:
+            def call_soon_threadsafe(self, fn, *args, context=None):
+                if fn is mcp_core._start_channel_waiter:
+                    contexts.append(context)
+
+        monkeypatch.setenv("NX_T1_SESSION", "placeholder")
+        monkeypatch.setenv("NX_T1_SESSION_ID", sid)
+        monkeypatch.setattr(t1_mod, "_lock_guarded_mint_or_borrow", lambda s, c: ("token", False, None))
+        monkeypatch.setattr(mcp_core, "_note_t1_borrowed", lambda *a, **k: None)
+        monkeypatch.setattr(mcp_infra, "set_t1_pre_init_hook", lambda hook: None)
+        monkeypatch.setattr(mcp_core, "_DEFERRED_T1_MINT", {"session_id": sid, "config_dir": None, "loop": _Loop()})
+        token = thread_identity._THREAD.set("019e0000-0001-7000-8000-000000000001")  # noqa: SLF001
+        try:
+            assert thread_identity.current_thread() is not None  # the call's thread is set, as under a Codex call
+            mcp_core._retry_deferred_t1_mint()
+        finally:
+            thread_identity._THREAD.reset(token)  # noqa: SLF001
+        assert len(contexts) == 1 and isinstance(contexts[0], contextvars.Context)
+        assert len(contexts[0]) == 0, "the waiter would inherit the thread's variables"
+
     def test_a_failed_deferred_mint_schedules_nothing(self, monkeypatch) -> None:
         import nexus.db.t1 as t1_mod
 
