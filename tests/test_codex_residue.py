@@ -41,6 +41,9 @@ DENYLIST: dict[str, tuple[str, str]] = {
     "claude-code": (r"\bClaude Code\b", "start Claude Code"),
     "claude-isolation": (r"isolation: ?\"worktree\"", 'isolation: "worktree"'),
     "claude-skill-flag": (r"disable-model-invocation", "disable-model-invocation: true"),
+    "slash-command": (r"\bslash commands?\b", "run the slash command"),
+    "ccr": (r"\bCCR\b|claude-code-action", "scheduled remote CCR, GitHub Actions via claude-code-action@v1"),
+    "arguments-token": (r"\$ARGUMENTS", "Research \"$ARGUMENTS\" across all sources"),
     "claude-plugin-names": (r"CLAUDE_PLUGIN_ROOT|mcp__plugin_", "mcp__plugin_conexus_nexus__search"),
 }
 
@@ -56,6 +59,8 @@ ALLOW: list[tuple[str, str, str, str]] = [
      "a code comment on why the server writes nothing to stderr; true or harmless on any host"),
     ("conexus/mcp/sequential_thinking.py", "claude-code", r"Claude Code (?:still connects|records every stderr)",
      "code comments on the initialize call and on stderr; not shown to the model"),
+    ("conexus/skills/nexus/reference.md", "slash-command", r"retain slash commands",
+     "a search phrase quoted in an example of document search; it names no Claude construct"),
     ("conexus/skills/orchestration/reference.md", "claude-model-tier", r"Opus 5\.5",
      "a dated measurement that names the Claude model it ran on; a fact, not an instruction"),
 ]
@@ -118,9 +123,23 @@ def test_every_allowlist_entry_gives_a_reason() -> None:
     ("cron runs `claude -p '/conexus:rdr-audit x'`", "cron runs `codex exec '$conexus:rdr-audit x'`"),
     ("falls through to an inline `claude -p` planner", "falls through to an inline headless LLM planner"),
     ("Start Claude Code in the repo", "Start Codex in the repo"),
+    ("Safe from any session: interactive, headless `codex exec`, CCR remote agent", "Safe from any session: interactive, headless `codex exec`"),
+    ("(interactive Codex, headless `codex exec`, scheduled remote CCR, GitHub Actions)",
+     "(interactive Codex, headless `codex exec`, scheduled runs, GitHub Actions)"),
+    ("including scheduled remote sessions (CCR via the `schedule` skill), GitHub Actions via `anthropics/claude-code-action@v1`, and interactive sessions",
+     "including scheduled sessions, CI jobs, and interactive sessions"),
+    ("Standalone slash commands that don't delegate; a slash command", "Standalone command skills that don't delegate; a command skill"),
+    ('a search for "retain slash commands" works', 'a search for "retain slash commands" works'),
 ])
 def test_translation_table_rewrites(source: str, expected: str) -> None:
     assert builder.translate(source, ROLES) == expected
+
+
+def test_arguments_become_the_users_request_text() -> None:
+    adapted = builder._adapt("## Research Topic\n\n$ARGUMENTS\n\n**Task**: Research \"$ARGUMENTS\" across all sources; parse `$ARGUMENTS`.\n")
+    assert "$ARGUMENTS" not in adapted
+    assert adapted == ("## Research Topic\n\n" + builder.ARGUMENTS_BLOCK + "\n\n**Task**: Research the user's request text across all sources; "
+                       "parse `the user's request text`.\n")
 
 
 def test_translation_is_a_fixed_point() -> None:

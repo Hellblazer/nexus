@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -32,7 +32,7 @@ persistent notes and model calls.
 
 # Prose cut
 
-Arguments: the user's arguments
+Arguments: the user's request text
 
 The cut-only half of prose-edit, for a caller that is a model and not an author: the site-page review gate. It proposes cuts and nothing else. It never changes the document except through `REVIEW apply`, which the decide run below calls. It asks no question: the caller decides, in a second run.
 

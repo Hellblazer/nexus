@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -36,11 +36,11 @@ Run `nx rdr preamble rdr-fix` to gather context.
 
 ## RDR to Fix
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
-**Targeted load**: parse the **numeric ID** from `the user's arguments` and run, via the
+**Targeted load**: parse the **numeric ID** from `the user's request text` and run, via the
 Bash tool, `nx rdr preamble rdr-fix -- <ID>` (literal argv token). Never splice
-raw `the user's arguments` into a shell-quoted line.
+raw `the user's request text` into a shell-quoted line.
 
 ## Action
 

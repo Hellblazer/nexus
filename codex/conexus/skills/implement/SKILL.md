@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -42,7 +42,7 @@ Gather project context using MCP tools:
 
 ## Task to Implement
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ## Action
 
@@ -53,7 +53,7 @@ Dispatch the **developer** agent: call `spawn_agent` with `fork_turns` set to `"
 ```markdown
 ## Relay: developer
 
-**Task**: Implement "the user's arguments" using TDD methodology
+**Task**: Implement the user's request text using TDD methodology
 **Bead**: [fill from active in_progress bead above]
 
 ### Input Artifacts
@@ -63,7 +63,7 @@ Dispatch the **developer** agent: call `spawn_agent` with `fork_turns` set to `"
 [fill from approved mcp__nexus__nx_plan_audit output]
 
 ### Requirements
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ### Deliverable
 Working implementation with passing tests, following TDD red-green-refactor cycle.

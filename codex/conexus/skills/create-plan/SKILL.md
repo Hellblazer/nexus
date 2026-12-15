@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -42,7 +42,7 @@ Gather project context using MCP tools:
 
 ## Feature/Task to Plan
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ## Action
 
@@ -51,14 +51,14 @@ Invoke the **strategic-planning** skill with the following relay. Fill in dynami
 ```markdown
 ## Relay: strategic-planner
 
-**Task**: Create comprehensive implementation plan for: the user's arguments
+**Task**: Create comprehensive implementation plan for: the user's request text
 **Bead**: [fill from the active epic bead above (create one where the project has `.beads/`), or "none"]
 
 ### Input Artifacts
 - Files: [fill from relevant existing code for context]
 
 ### Requirements
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ### Deliverable
 Phased plan with dependency graph, per-phase success criteria and test strategy, and, where the project has `.beads/`, beads for all trackable items; elsewhere skip the `bd` steps and put the task breakdown in your hand-back and, where the conexus nexus tools are available, in the T2 plan record `plan-{name}.md`.

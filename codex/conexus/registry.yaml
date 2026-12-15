@@ -13,7 +13,7 @@ generated_docs:
 # =============================================================================
 # AGENTS
 # =============================================================================
-# Each agent maps to a skill directory and slash command.
+# Each agent maps to a skill directory and command skill.
 # Reasoning effort options: high (complex reasoning), medium (balanced), low (fast/cheap)
 # predecessors/successors: workflow routing hints (NOT automatic dispatch).
 # Agents output "Recommended Next Step" blocks; the caller orchestrates dispatch.
@@ -221,7 +221,7 @@ agents:
 
 rdr_skills:
   # nexus-cnzei.6: rdr-gate/rdr-fix/rdr-accept/rdr-audit are a deliberately-
-  # kept dual surface — a command (real bash-injected preamble + the user's arguments
+  # kept dual surface — a command (real bash-injected preamble + the user's request text
   # parsing, invoked as `/rdr-gate <id>`) and a skill carrying the same
   # checklist content (rdr-audit had its own dedicated test_rdr_audit_skill.py
   # requiring the command to exist; that file was deleted in RDR-258 Phase 6,
@@ -619,7 +619,7 @@ pipelines:
 # =============================================================================
 # NAMING ALIASES
 # =============================================================================
-# Document intentional mismatches between slash commands and skill directories
+# Document intentional mismatches between command skills and skill directories
 # These are NOT bugs - they're deliberate choices for usability
 
 naming_aliases:
@@ -660,7 +660,7 @@ effort_summary:
 # =============================================================================
 # UTILITY COMMANDS
 # =============================================================================
-# Standalone slash commands that don't delegate to agents.
+# Standalone command skills that don't delegate to agents.
 # These are pure bash + model output commands (no agent invocation required).
 
 utility_commands:

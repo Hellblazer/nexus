@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -42,7 +42,7 @@ Gather project context using MCP tools:
 
 ## Focus Areas
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ## Action
 
@@ -66,7 +66,7 @@ Structured code review with severity-rated findings, grouped by category (correc
 - [ ] Actionable fix recommendations for each finding
 
 ### Focus Areas
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 ```
 
 For full relay structure and optional fields, see [RELAY_TEMPLATE.md](${PLUGIN_ROOT}/resources/agent-shared/RELAY_TEMPLATE.md).

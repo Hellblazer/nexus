@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -42,7 +42,7 @@ Gather project context using MCP tools:
 
 ## Analysis Scope
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ## Action
 
@@ -58,7 +58,7 @@ Invoke the **codebase-analysis** skill with the following relay. Fill in dynamic
 - Files: [fill from key entry points in project structure above]
 
 ### Analysis Scope
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ### Deliverable
 Comprehensive architecture analysis: module structure map, identified design patterns, dependency graph, entry points, coding conventions, and technical debt assessment.

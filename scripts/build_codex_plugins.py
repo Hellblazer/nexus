@@ -28,6 +28,11 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
+ARGUMENTS_PHRASE: str = "the user's request text"
+ARGUMENTS_BLOCK: str = ("The user's request text: the words that follow the skill name in the user's message "
+                        "(ask for them when there are none).")
+
+
 def _adapt(text: str, roles: dict[str, tuple[str, str]] | None = None) -> str:
     """Rewrite names and paths; with roles, also translate Claude-only constructs (see RULES)."""
     text = re.sub(r"mcp__plugin_(?:conexus|sn)_([a-zA-Z0-9-]+)",
@@ -36,7 +41,9 @@ def _adapt(text: str, roles: dict[str, tuple[str, str]] | None = None) -> str:
                   r"${PLUGIN_ROOT}/skills/\1/SKILL.md", text)
     text = re.sub(r"\$\{?CLAUDE_PLUGIN_ROOT\}?", "${PLUGIN_ROOT}", text)
     text = re.sub(r"^!(`nx [^`]+`)$", r"Run \1 to gather context.", text, flags=re.M)
-    text = text.replace("$ARGUMENTS", "the user's arguments")
+    # A Codex skill takes no arguments: the model reads what follows the skill name in the user's message.
+    text = re.sub(r"^\$ARGUMENTS$", ARGUMENTS_BLOCK, text, flags=re.M)
+    text = text.replace('"$ARGUMENTS"', ARGUMENTS_PHRASE).replace("$ARGUMENTS", ARGUMENTS_PHRASE)
     text = "\n".join(line.rstrip() for line in text.rstrip().splitlines()) + "\n"
     return translate(text, roles) if roles is not None else text
 
@@ -245,6 +252,14 @@ RULES: list[tuple[str, str, object]] = [
     ("claude-code-in-claude-code", r"in Claude Code its full name is `([^`]+)`", r"its full name is `\1`"),
     ("claude-code-mcp", r"in Claude Code look at `/mcp`", "look at `/mcp`"),
     ("claude-code", r"Claude Code", "Codex"),
+    # -- Claude's scheduled-session and CI vocabulary, and the word "slash command" for a command skill
+    ("ccr-agent-list", r", CCR remote agent", ""),
+    ("ccr-scheduled", r"scheduled remote CCR", "scheduled runs"),
+    ("ccr-schedule-skill",
+     r"scheduled remote sessions \(CCR via the `schedule` skill\), GitHub Actions via `anthropics/claude-code-action@v1`,",
+     "scheduled sessions, CI jobs,"),
+    # the lookbehind leaves a search phrase quoted in a Nexus reference ("retain slash commands") alone
+    ("slash-command", r"(?<!retain )\bslash command(s)?\b", r"command skill\1"),
     ("disable-model-invocation",
      r"\(`disable-model-invocation: true`\), so it is out of the model's skill listing;",
      "(`allow_implicit_invocation: false`), so the model does not pick it by itself;"),

@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -36,7 +36,7 @@ Run `nx command-context plan-audit` to gather context.
 
 ## Plan to Audit
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ## Action
 
@@ -51,7 +51,7 @@ mcp__nexus__nx_plan_audit(
 )
 ```
 
-Fill `plan_json` from the plan to validate (`the user's arguments` or strategic-planner output). Fill `context` from key files referenced in the plan. Track `round_number` yourself — the tool is stateless and cannot.
+Fill `plan_json` from the plan to validate (`the user's request text` or strategic-planner output). Fill `context` from key files referenced in the plan. Track `round_number` yourself — the tool is stateless and cannot.
 
 Deliverable: validation report with go/no-go decision — assumption verification, dependency confirmation, build/test command validation, risk assessment.
 

@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -178,7 +178,7 @@ If a write fails, retry once, then say in the response which writes succeeded an
 
 ## Output Format
 
-**You MUST emit your critique using EXACTLY these section headings, in this order, at the top level (`##`), outside any code fence.** The headings are load-bearing for downstream parser compatibility across all invocation contexts (interactive Codex, headless `codex exec`, scheduled remote CCR, GitHub Actions). Do not substitute `Findings` for `Issues`, do not merge sections, do not reorder, do not invent new section names. If a section has no content, emit the heading and write `None.` on the next line, **do not omit any section**.
+**You MUST emit your critique using EXACTLY these section headings, in this order, at the top level (`##`), outside any code fence.** The headings are load-bearing for downstream parser compatibility across all invocation contexts (interactive Codex, headless `codex exec`, scheduled runs, GitHub Actions). Do not substitute `Findings` for `Issues`, do not merge sections, do not reorder, do not invent new section names. If a section has no content, emit the heading and write `None.` on the next line, **do not omit any section**.
 
 This directive applies regardless of the subject RDR's state (draft, accepted, closed). Even critiquing a closed RDR that has only minor drift, the canonical section structure must be present: `## Critical Issues` with `None.` is valid output; omitting the section is not.
 
@@ -237,7 +237,7 @@ The canonical structure (in emission order):
 
 **You MUST emit this block literally, at the end of your critique, outside any code fence, using bullet-dash markdown.** The RDR close-flow parser greps for the exact line `- **outcome**:`, alternative phrasings (`outcome: FAILED`, plain-text key-value pairs, code-block emission) force the parser onto the fallback path and degrade CA-2.
 
-**This directive applies in all invocation contexts**, including headless (`codex exec '$conexus:substantive-critique <id>'`), scheduled remote sessions (CCR via the `schedule` skill), GitHub Actions via `anthropics/claude-code-action@v1`, and interactive sessions. The headless context is not exempt from the canonical format. In a documented 2026-04-11 incident, a headless invocation of this skill produced section headings `## Significant Findings` / `## Minor Findings` / `## Summary` with no `## Critical Issues`, no `## Verification Performed`, and no `## Verdict` block, improvising an entirely different output structure. This directive exists to prevent that class of drift.
+**This directive applies in all invocation contexts**, including headless (`codex exec '$conexus:substantive-critique <id>'`), scheduled sessions, CI jobs, and interactive sessions. The headless context is not exempt from the canonical format. In a documented 2026-04-11 incident, a headless invocation of this skill produced section headings `## Significant Findings` / `## Minor Findings` / `## Summary` with no `## Critical Issues`, no `## Verification Performed`, and no `## Verdict` block, improvising an entirely different output structure. This directive exists to prevent that class of drift.
 
 The outcome field MUST be one of exactly three literal strings, `justified`, `partial`, or `not-justified`. Do not substitute `PASS`, `FAIL`, `FAILED`, `BLOCKED`, `APPROVED`, or any other alternative vocabulary. The parser maps only the three canonical values.
 

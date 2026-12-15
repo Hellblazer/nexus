@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -42,7 +42,7 @@ Gather project context using MCP tools:
 
 ## Research Topic
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ## Action
 
@@ -51,14 +51,14 @@ Invoke the **research-synthesis** skill with the following relay. Fill in dynami
 ```markdown
 ## Relay: deep-research-synthesizer
 
-**Task**: Research "the user's arguments" across all available sources
+**Task**: Research the user's request text across all available sources
 **Bead**: [fill from active bead above or 'none']
 
 ### Input Artifacts
 - Files: [fill from relevant code if applicable, or 'none']
 
 ### Research Question
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ### Deliverable
 Comprehensive research synthesis that integrates findings from nx store, web, and codebase. Includes executive summary, detailed findings with source citations, contradiction resolution, and prioritized actionable recommendations.

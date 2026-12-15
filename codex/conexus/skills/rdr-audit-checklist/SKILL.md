@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -138,7 +138,7 @@ Three management subcommands let users and agents inspect scheduled audits from 
 ### Safety Split (core user-protection invariant)
 
 All three subcommands are **read-only**: `list`, `status`, `history`
-- Safe to invoke from any session — interactive, headless `codex exec`, CCR remote agent
+- Safe to invoke from any session — interactive, headless `codex exec`
 - The skill body **must not modify OS state** — no file writes, no process spawns, no `launchctl load`, no `crontab -e`
 - The skill body **must not modify T2 state** — no `memory_put`, no `memory_delete`, no mutation of any T2 record
 - Invariant verification approach: a session snapshot of OS state (`launchctl list` + `crontab -l`) and T2 state (`memory_get(project="rdr_process", title="")`, which lists all entries) taken before and after a read-only invocation should be byte-identical

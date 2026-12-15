@@ -13,7 +13,7 @@ before running commands. The shell may have no such environment variable.
 
 Use the available Codex tools for files, shell commands and questions. Ask the
 user with the `request_user_input_async` tool. Resolve MCP names against the
-connected servers. Treat slash commands and agent roles as sibling skills, and
+connected servers. Treat references to commands and agent roles as sibling skills, and
 name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
 when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
 set to `"none"` (the default forks your whole conversation, so the child would
@@ -36,10 +36,10 @@ Run `nx rdr preamble rdr-list` to gather context.
 
 ## Filters
 
-the user's arguments
+The user's request text: the words that follow the skill name in the user's message (ask for them when there are none).
 
 ## Action
 
 The table above is the command's own gathered data when the `!` preamble ran; if it is missing or empty, run `nx rdr preamble rdr-list` (or read `docs/rdr/README.md`) rather than reporting an empty index.
 
-Format the pre-gathered data as a clean index table. Apply any filters from `the user's arguments` (e.g. `--status=draft`, `--type=feature`) to the table. The data source is shown (T2 or files fallback). T2 is the process authority; nothing reconciles it with the files automatically, and `nx rdr preamble rdr-audit` prints a `DRIFT:` line per disagreement.
+Format the pre-gathered data as a clean index table. Apply any filters from `the user's request text` (e.g. `--status=draft`, `--type=feature`) to the table. The data source is shown (T2 or files fallback). T2 is the process authority; nothing reconciles it with the files automatically, and `nx rdr preamble rdr-audit` prints a `DRIFT:` line per disagreement.
