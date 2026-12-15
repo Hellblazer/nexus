@@ -175,7 +175,8 @@ class IdentityMailboxPeekTest extends IdentityFenceHarness {
         Seat a = bindSeat("peek-tenant", 313);
         send(a, "t-" + UUID.randomUUID());
         Resp other = call(OTHER_TENANT_TOKEN, a.token(), null, "POST", PEEK, Map.of());
-        assertThat(other.status()).as(other.raw()).isGreaterThanOrEqualTo(400);
+        assertThat(other.status()).as(other.raw()).isEqualTo(401);
+        assertThat(other.error()).as("another tenant's identity token is as good as unknown: the filter's own 401").isEqualTo("unauthorized");
         assertThat(other.raw()).doesNotContain("messages");
         assertThat(call(TENANT_TOKEN, a.token(), null, "GET", PEEK, null).status()).isEqualTo(405);
     }
