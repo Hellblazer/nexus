@@ -33,10 +33,14 @@ Steps (each reports its checks):
 
 6. mail    only with ``--live-mail`` (or ``NX_CODEX_GATE_LIVE_MAIL=1``), because it spends two model turns. A second throwaway
            home holds the installed conexus plugin with only its ``UserPromptSubmit`` hook trusted (the ``mcp_tool`` hook that
-           calls ``mailbox_peek``), a user-level ``nexus`` server that is the real ``nx-mcp-codex`` with the engine's mailbox
-           read replaced by a file of synthetic references (``mail_hook_launcher.py``), and the signed-in credentials
-           *linked* in, never copied. Turn one has an empty mailbox and the turn must carry no mail message; turn two has one
-           synthetic reference and the model must be shown its line. The link is checked afterwards and removed.
+           calls ``mailbox_peek``), a user-level ``nexus`` server that is the real ``nx-mcp-codex`` with the engine side of ``mail_peek`` (identity
+           token, capability flag, mailbox read and sender lookup) replaced by a file of synthetic references
+           (``mail_hook_launcher.py``), and the signed-in credentials *linked* in just before the turns, never copied, with
+           ``cli_auth_credentials_store = "file"`` pinned. Turn one has an empty mailbox and the turn must carry no mail
+           message; turn two has one synthetic reference and the model must be shown its line. The step records the real
+           file's digest and mtime first and fails unless the digest is unchanged and the link is still a link to it; a
+           link Codex replaced with a file is never deleted (its bytes are moved over the real file when that is unchanged,
+           or kept beside it), and the link is removed. The step does not run when an earlier check has failed.
 
 What it cannot check: a running engine (``tools/call``) and the engine's own mailbox route (the identity tests cover it),
 that a skill is followed, and a server that needs the network to start (context7 is HTTP; serena starts only when uv has it
@@ -505,9 +509,81 @@ def prompt_skills(prompt_input: list[dict[str, Any]]) -> tuple[str, list[str]]:
     raise GateAbort("the prompt input has no <skills_instructions> block")
 
 
+@dataclass(frozen=True)
+class AuthSnapshot:
+    """What the gate records of the real credentials file before step 6: its bytes' digest, its mtime and its mode."""
+
+    digest: str
+    mtime_ns: int
+    mode: int
+
+
+def snapshot_auth(path: Path) -> AuthSnapshot:
+    info = path.stat()
+    return AuthSnapshot(hashlib.sha256(path.read_bytes()).hexdigest(), info.st_mtime_ns, info.st_mode & 0o777)
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """Create *path* (never over an existing file) with mode 600 and *data*, flushed to disk."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def settle_credentials(link: Path, real: Path, before: AuthSnapshot, *, linked: bool) -> tuple[bool, str]:
+    """After step 6: whether the real credentials file came through untouched, and what was done when it did not.
+
+    It passes only when the real file's digest is the recorded one and, if the link was made, the link is still a link to
+    the real file (the link is then removed, never its target). Codex may rotate a token while the home is linked. When it
+    replaces the link with a regular file, that file is never deleted, since it may hold the only copy of the new token:
+    if the real file still has the recorded digest the new file's bytes are moved over it (mode 600, atomically, in the real
+    file's own directory) so the sign-in survives, otherwise they are written to a 600 file beside the real one. A write
+    through the link changes the real file in place; that is reported and left as Codex wrote it. Each case fails the step."""
+    notes: list[str] = []
+    ok = True
+    now = snapshot_auth(real) if real.is_file() else None
+    if now is None:
+        return False, f"the real credentials file {real} is gone; the throwaway home's {link.name} was not touched"
+    if linked:
+        if link.is_symlink():
+            target = os.readlink(link)
+            if target != str(real):
+                ok = False
+                notes.append(f"the link now points to {target}, not to {real}")
+            link.unlink()  # a link only, never its target
+        elif link.exists():
+            ok = False
+            data = link.read_bytes()
+            if now.digest == before.digest:
+                scratch = real.with_name(f".{real.name}.nx-gate-{os.getpid()}")
+                _write_private(scratch, data)
+                os.replace(scratch, real)
+                notes.append(f"Codex replaced the link with a regular file; its bytes were moved over {real} (mode 600) so the sign-in survives, "
+                             f"and the file is left in place at {link}")
+                now = snapshot_auth(real)
+            else:
+                beside = real.with_name(f"{real.name}.nx-gate-{time.strftime('%Y%m%dT%H%M%S')}")
+                _write_private(beside, data)
+                notes.append(f"Codex replaced the link with a regular file and the real file changed as well; the new bytes are in {beside} (mode 600) "
+                             f"and the file is left in place at {link}; nothing was moved over the real file")
+        else:
+            ok = False
+            notes.append(f"the link {link} is gone and nothing replaced it")
+    if now.digest != before.digest and not any("moved over" in n for n in notes):
+        ok = False
+        notes.append(f"the real file's digest changed ({before.digest[:12]} to {now.digest[:12]}): Codex wrote through the link, so it holds "
+                     "Codex's refreshed bytes and was not reverted")
+    detail = f"digest {before.digest[:12]}, mtime {before.mtime_ns}, mode {oct(before.mode)}" + ("; " + "; ".join(notes) if notes else "")
+    return ok, detail
+
+
 class Gate:
-    def __init__(self, workdir: Path, codex: Path, report: Report, *, root: Path = ROOT, live_mail: bool = False) -> None:
+    def __init__(self, workdir: Path, codex: Path, report: Report, *, root: Path = ROOT, live_mail: bool = False,
+                 auth: Path | None = None) -> None:
         self.live_mail = live_mail
+        self.auth = auth
         self.work = workdir.resolve()
         self.codex = codex
         self.root = root
@@ -937,21 +1013,29 @@ class Gate:
 
     def step_mail_hook(self) -> None:
         """Step 6: Codex's own ``mcp_tool`` hook, installed from the plugin and trusted alone, calls ``mailbox_peek`` on the real
-        ``nx-mcp-codex`` (its engine side replaced by a file) before each prompt, and a model turn shows what that adds."""
+        ``nx-mcp-codex`` (the engine side of ``mail_peek`` replaced by a file) before each prompt, and a model turn shows what that adds."""
         r = self.report
         if not self.live_mail:
             r.skipped.append(f"mail hook: two model turns not asked for (--live-mail or {LIVE_MAIL_ENV}=1)")
             return
-        auth = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".codex" / "auth.json"
+        if failed := [c for c in r.checks if not c.ok]:
+            r.skipped.append(f"mail hook: not run, {len(failed)} earlier check(s) failed, so no credentials were linked")
+            return
+        auth = self.auth or Path(pwd.getpwuid(os.getuid()).pw_dir) / ".codex" / "auth.json"
         if not r.add("mail", "the signed-in credentials exist, to be linked and never copied", auth.is_file(), str(auth)):
             return
+        before = snapshot_auth(auth)
         model = os.environ.get(LIVE_MODEL_ENV) or LIVE_MODEL
         home = self.work / "live-home"
         home.mkdir()
         link = home / "auth.json"
-        link.symlink_to(auth)  # a link only: the credentials are never copied
+        config = home / "config.toml"
+        # Pinned before Codex runs in this home: where the key was read from is the binary's own config field and sample, not a live
+        # keyring run. With "file", a sign-in is read from CODEX_HOME/auth.json (the link) and not from the OS keyring.
+        config.write_text(f'cli_auth_credentials_store = "file"\nmodel = {json.dumps(model)}\nmodel_reasoning_effort = "low"\n', encoding="utf-8")
         env = {**self.env(), "CODEX_HOME": str(home)}
         refs, calls = self.work / "mail-refs.json", self.work / "mail-calls.log"
+        linked = False
         try:
             self._run([str(self.codex), "plugin", "marketplace", "add", str(self.market), "--json"], env=env, cwd=self.project)
             self._run([str(self.codex), "plugin", "add", f"conexus@{MARKETPLACE}", "--json"], env=env, cwd=self.project)
@@ -962,15 +1046,16 @@ class Gate:
                          f"{len(hooks)} hooks"):
                 raise GateAbort("no mail hook in the live home")
             self._trust(mail, home)
-            config = home / "config.toml"
             python = self.tool_dir / "conexus" / "bin" / "python"
             server_env = {"NX_GATE_MAIL_REFS": str(refs), "NX_GATE_MAIL_CALLS": str(calls), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": "1",
                           "NX_SERVICE_TOKEN": "install-gate-token", "NEXUS_CONFIG_DIR": str(self.config_dir), "HOME": str(self.fake_home)}
             config.write_text(
-                f'model = {json.dumps(model)}\nmodel_reasoning_effort = "low"\n' + config.read_text(encoding="utf-8")
+                config.read_text(encoding="utf-8")
                 + f'\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'
                 + f'[mcp_servers.nexus]\ncommand = {json.dumps(str(python))}\nargs = [{json.dumps(str(LAUNCHER))}]\n[mcp_servers.nexus.env]\n'
                 + "".join(f"{k} = {json.dumps(v)}\n" for k, v in server_env.items()), encoding="utf-8")
+            r.add("mail", 'the throwaway config pins cli_auth_credentials_store = "file", so the sign-in is the linked auth.json',
+                  'cli_auth_credentials_store = "file"' in config.read_text(encoding="utf-8"))
             after = hooks_listing(self.codex, self.project, 30.0, env)
             status = {h["eventName"]: h["trustStatus"] for h in ((after or {"data": [{"hooks": []}]})["data"][0]["hooks"])
                       if str(h.get("pluginId", "")).startswith("conexus@")}
@@ -985,6 +1070,8 @@ class Gate:
             ask = ("Answer in one line. This turn you may have been given a notice that says Nexus mailbox reference followed by a 64-character "
                    "hex id. If you were, reply with exactly that hex id and nothing else. If you were given no such notice, reply exactly NONE. "
                    "Do not use any tool.")
+            link.symlink_to(auth)  # a link only, and only now that the model turns are next: the credentials are never copied
+            linked = True
             for label, body in (("no mail", NO_MAIL), ("one reference", SYNTHETIC_MAIL)):
                 refs.write_text(json.dumps(body), encoding="utf-8")
                 calls.write_text("", encoding="utf-8")
@@ -1004,12 +1091,10 @@ class Gate:
                     r.add("mail", "one reference: Codex adds one hook message carrying the reference line, and the model reports its id",
                           len(added) == 1 and line in added[0] and answer == SYNTHETIC_REF, f"{len(added)} hook message(s); answer {answer!r}")
         finally:
-            kept = link.is_symlink() and os.readlink(link) == str(auth)
-            r.add("mail", "the credentials link in the throwaway home is still a link to the real file (Codex did not replace it)", kept,
-                  "a refreshed token went to a copy if this fails: the account may need to sign in again")
-            if link.is_symlink() or link.exists():
-                link.unlink()  # removes the link, never its target
-            r.add("mail", "the link is removed from the throwaway home", not link.exists() and not link.is_symlink())
+            settled, detail = settle_credentials(link, auth, before, linked=linked)
+            r.add("mail", "the real credentials file is unchanged and the link was still a link to it (a replaced or rewritten sign-in fails the step)",
+                  settled, detail)
+            r.add("mail", "no credentials symlink is left in the throwaway home", not link.is_symlink())
 
     def codex_json_env(self, env: Mapping[str, str], *args: str) -> Any:
         done = self._run([str(self.codex), *args], env=env, cwd=self.project)

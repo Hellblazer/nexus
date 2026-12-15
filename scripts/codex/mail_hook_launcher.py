@@ -3,8 +3,8 @@
 """The install gate's stand-in for the engine behind ``mailbox_peek`` (RDR-268 Step 4, nexus-c6t9v.1.9).
 
 It starts the real ``nx-mcp-codex`` server, with the tool the plugin's ``UserPromptSubmit`` hook calls left as it is, and
-replaces only what ``nexus.mcp.mail_peek`` reads from the world: the identity token, the engine's capability flag and the
-engine's mailbox read. The read answers with the body of the JSON file named by ``NX_GATE_MAIL_REFS``, an engine answer
+replaces what ``nexus.mcp.mail_peek`` reads from the world: the identity token, the engine's capability flag, the engine's
+mailbox read and the sender lookup (``identity_of``). The read answers with the body of the JSON file named by ``NX_GATE_MAIL_REFS``, an engine answer
 (``{"messages": []}`` is a mailbox with no mail). Run with the interpreter of the throwaway tool environment, so it imports the
 wheel's ``nexus``. It talks to no engine and reads no real mailbox. Each read appends one line to the file named by
 ``NX_GATE_MAIL_CALLS``, so the gate can tell that Codex's hook did call the tool (an empty answer leaves no other trace).
