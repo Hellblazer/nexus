@@ -63,3 +63,8 @@ tag is synthetic. This covers packaging without publishing or calling models.
 After publishing, verify the real Git marketplace from clean profiles,
 including a live Nexus handshake, mailbox reply and an upgrade from the
 prior release when available. Keep local conversions until those checks pass.
+
+A release that carries the Codex packages also runs the Codex install gate by hand before the tag; the command, the CLI it
+uses and what to paste into the release record are in the `release` skill, Step 3. It installs the rendered plugins into a
+clean `CODEX_HOME` and fails on a tool spec over 8,000 bytes or a plugin over 64,000. CI hosts have no Codex CLI, so the
+test skips there.
