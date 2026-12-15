@@ -217,12 +217,12 @@ on, count over T), the engine splits the selection into **arms** (one statement 
 on the fan-out machinery) instead of running the one walking statement. Every collection of a leaf
 gets a PCI (the build threshold drops from 20,000 rows to 1, and the per-leaf cap rises to the leaf's collection count), so each arm walks its own index:
 
-1. Each collection with a valid PCI is its own arm, and the arm walks its own index whatever its row count. The arm skips the router probe (a new `forceHnsw` argument to `runPlainSearchStatement`). Today a one-collection statement goes exact when it has at most 20,000 rows (`PgVectorRepository.java:1787-1791`), so a small PCI would never be walked. A PCI the recall canary (a check of each index's recall against exact answers)
+1. Each collection with a valid PCI is its own arm. An arm without an exact-route anchor walks its own index whatever its row count: it skips the router probe (a new `forceHnsw` argument to `runPlainSearchStatement`). Today a one-collection statement goes exact when it has at most 20,000 rows (`PgVectorRepository.java:1787-1791`), so a small PCI would never be walked. A PCI the recall canary (a check of each index's recall against exact answers)
    holds red is still valid and is used, as the one-collection path uses it today (the search path
    has no `red_unfixed` check (that name is absent from `PgVectorRepository.java`); a red index with an anchor takes an exact route up to its own bound,
-   `PgVectorRepository.java:1741-1744`). Whether a red arm forces the walk, which bypasses that exact route,
-   is open and is settled before Phase 1; its arm inherits that index's
-   lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red (the canary's failing state) at m=16 (graph links per node),
+   `PgVectorRepository.java:1741-1744`). An arm whose collection carries such an anchor does not force the walk:
+   it keeps today's route, exact up to the anchor's bound and its PCI above it (research-26). A red arm without an
+   anchor walks its PCI and inherits that index's lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red (the canary's failing state) at m=16 (graph links per node),
    ef_construction=64 (the build-time search width; T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
    would fix them is a separate engine defect, outside this RDR.
 2. The partition runs only when every collection of the leaf has a valid PCI. Otherwise the search
@@ -256,7 +256,7 @@ invalid after planning (Risks), which walk the shared index; the leaf gate makes
 
 **Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3340-3391`), each calling
 `runPlainSearchStatement` with the selector restricted to its collection (`allSel.only(col)`, as
-at `R:3377`), and with `forceHnsw` set when the collection has a valid PCI, so the statement skips the router and walks that index. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
+at `R:3377`), and with `forceHnsw` set when the collection has a valid PCI and no exact-route anchor (research-26), so the statement skips the router and walks that index. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
 `DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2205`). The proposed cloud value is 25,000 ms (Day 2 Operations), because cold arms at K=6 reach 23.6 s (research-13).
 `ArmPhases` (permit wait, setup, probe, statement, route) are logged per arm.
 
@@ -303,7 +303,7 @@ sealed interface Arm permits PciArm, LargeArm
 | --- | --- | --- |
 | Arm execution, permits, budgets | `searchPerCollectionUnlabelled` worker loop, `acquireArmSlot`, `armBound` | Reuse: extract the loop so both routes share it |
 | Merge | `FanoutMerger`, `MERGE_ORDER` (`R:2348`, `R:2360`) | Reuse with no thresholds and limit `n_results` |
-| Per-arm statement | `runPlainSearchStatement` (`R:1716`) | Reuse, with one new argument, `forceHnsw`, that skips the router probe |
+| Per-arm statement | `runPlainSearchStatement` (`R:1716`) | Reuse, with one new argument, `forceHnsw`, that skips the router probe (unset for a collection with an exact-route anchor) |
 | Build threshold and per-leaf cap | `DEFAULT_SEARCH_PCI_BUILD_MIN_ROWS` (`S:872`), `DEFAULT_SEARCH_PCI_MAX_PER_LEAF` (`S:882`) | Change: threshold 1; cap raised to the leaf's collection count (39 for the code leaf) |
 | Typed 503 | `SearchStatementTimeoutException` | Extend: name a set of failed collections |
 
@@ -391,7 +391,7 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   bounded by that collection's own index.
 - Positive: no client release for the success path.
 - Negative: a partitioned search takes one arm permit per collection it names, from the gate it shares
-  with `/search-per-collection`. No count statement runs per arm (A4 retired): a PCI arm skips the router.
+  with `/search-per-collection`. No count statement runs per arm (A4 retired): a PCI arm without an exact-route anchor skips the router.
   The whole-selection probe that decides the trigger stays.
 - Negative: its wall budget is 20 s by default and 25 s in the cloud (proposed), not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
   (up to 600 s; research-10 E1).
@@ -515,6 +515,8 @@ None.
   arm per collection, arm count equal to N and logged.
 - **Scenario**: a partitioned search over several collections, each with a valid PCI and at most 20,000 rows,
   over T in total — **Verify**: each arm walks its own index (its phases record a walk, not an exact route).
+- **Scenario**: the same search where one collection's PCI carries an exact-route anchor and has fewer rows than
+  the anchor's bound — **Verify**: that arm takes the exact route; every other arm walks its index (research-26).
 - **Scenario**: a collection without a PCI — **Verify**: its own arm at `ef_search` 1000.
 - **Scenario**: every arm exact, in a test-only mode (a proposal; not in the engine today) —
   **Verify**: page identical, rows and order, to one exact statement over the union (A5).
