@@ -174,6 +174,75 @@ jobs:
           NX_LEDGER_MODE: report
         run: python3 scripts/changelog_coverage.py --base "${{ github.event.pull_request.base.sha }}" --head HEAD
 
+  release-preflight-unique:
+    # nexus-zzbtl.14 (release process deep cut): the two legs of the 0c hand preflight (tests/e2e/release-preflight.sh)
+    # that nothing else covers, run where a release PR can see them. The rest of 0c is covered by stage-0 --release
+    # and the PR checks above; this is what is left: wire-ledger-shipped (a release tree must have moved every
+    # ## Unshipped wire-ledger entry to ## Shipped) and mineru-weights-published (the pinned MinerU weights tag serves
+    # the client's MANIFEST.tsv and every asset; one GET and a HEAD per asset against the public download URL).
+    #
+    # REPORT MODE, owner: release (AGENTS.md hot rule on a new check). It is not a required check: it is not in
+    # pytest-gate's `needs:` and not in REQUIRED_CHECK_CONTEXTS, so a red cannot block the merge. Two mechanisms say so:
+    # the report step turns a red or unverified leg into a ::warning:: and a job summary and exits 0, and the job
+    # carries `continue-on-error: true` so that even a broken step (the step does exit 1 when it examined fewer than the
+    # two legs, the "report over nothing" case) leaves the run green. Promotion to a required check is a later release-owner
+    # decision, made after it has run clean over several release PRs.
+    #
+    # Same trigger as release-ledger-gate: a job-level `if` on a PR whose base is main, so every other PR skips with
+    # no checkout cost and no job runs on a develop push. Hosted ubuntu-latest, no matrix, and the workflow-level
+    # concurrency group cancels a superseded PR run (CI Cost Discipline).
+    name: release preflight, unique legs (report, nexus-zzbtl.14)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
+        with:
+          fetch-depth: 0  # wire-ledger-shipped reads tags and ancestry
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
+        with:
+          python-version: "3.12"
+          enable-cache: false
+
+      - name: Cache uv wheel cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5
+        with:
+          path: ${{ runner.temp }}/setup-uv-cache
+          key: uv-${{ runner.os }}-3.12-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-3.12-
+
+      - name: Install project
+        run: uv sync
+
+      - name: Run the two unique preflight legs (report mode)
+        shell: bash  # explicit shell (-eo pipefail); the step turns -e off itself, a red is a warning here
+        run: |
+          set +e
+          out="$(tests/e2e/release-preflight.sh --only wire-ledger-shipped,mineru-weights-published 2>&1)"
+          rc=$?
+          printf '%s\n' "$out"
+          {
+            echo '### release preflight, unique legs (report mode, owner: release)'
+            echo '```'
+            printf '%s\n' "$out"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          # Non-vacuity: a report over nothing must not read as green. Both legs must have printed a verdict line.
+          legs="$(grep -cE '^ +\[(PASS|FAIL|SKIP)\] (wire-ledger-shipped|mineru-weights-published)' <<<"$out")"
+          if [ "$legs" != 2 ]; then
+            echo "::error::release-preflight.sh --only reported $legs of the 2 legs (exit $rc): the check did not run, so this report says nothing"
+            exit 1
+          fi
+          if [ "$rc" != 0 ]; then
+            echo "::warning title=release-preflight-unique::a unique preflight leg is not green (exit $rc; 1 = failed, 2 = unverified); report mode, the merge is not blocked. See the job summary."
+          fi
+          exit 0
+
   changes:
     # nexus-h18n5: computes docs_only DIRECTLY from git diff in this job's own
     # shell -- no dorny/paths-filter, no GitHub PR-files API. Incident (PR
