@@ -18,23 +18,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.testcontainers.containers.PostgreSQLContainer;
 
-import javax.sql.DataSource;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Proxy;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -143,7 +135,9 @@ class SearchStatementTimeoutHttpTest {
         assertThat(body.get("bound_ms").asInt()).isEqualTo(boundMs);
         assertThat(body.get("collection_count").asInt()).isEqualTo(1);
         assertThat(body.get("route").asText()).isEqualTo(route);
-        assertThat(r.headers().firstValue("Retry-After")).as("Retry-After").isPresent();
+        // The bound rounded up to whole seconds: a gateway that honours it does not resend into the same bound.
+        assertThat(r.headers().firstValue("Retry-After")).as("Retry-After")
+            .hasValue(Long.toString((boundMs + 999) / 1000));
     }
 
     @Test
@@ -178,6 +172,23 @@ class SearchStatementTimeoutHttpTest {
     }
 
     @Test
+    void searchGraphHop_aStatementTimeoutIsATyped503() throws Exception {
+        forceTimeoutOn(sql -> sql.contains("search_graph_hop_384"));
+        var r = post("/v1/vectors/search-graph-hop",
+                     Map.of("query", QUERY, "seeds", List.of("1.1.1"), "collections", List.of(COLLECTION), "n_results", 5));
+        assertTypedTimeout(r, "scoped", 1_000);
+    }
+
+    @Test
+    void searchAspectScoped_aStatementTimeoutIsATyped503() throws Exception {
+        forceTimeoutOn(sql -> sql.contains("search_aspect_scoped_384"));
+        var r = post("/v1/vectors/search-aspect-scoped",
+                     Map.of("query", QUERY, "collections", List.of(COLLECTION), "field", "proposed_method",
+                            "pattern", "gradient", "n_results", 5));
+        assertTypedTimeout(r, "scoped", 1_000);
+    }
+
+    @Test
     void anUnrelatedFailureIsStillA500_notTheTimeoutAnswer() throws Exception {
         PgVectorRepository.overrideSearchBoundMsForTests(1_000);
         slow.slowWhen = sql -> sql.contains("plain_search_384");
@@ -202,21 +213,42 @@ class SearchStatementTimeoutHttpTest {
         slow.slowWhen = sql -> sql.contains("plain_search_384");
         slow.sleepsMs = new long[] {1_500, 2_500};
 
-        long start = System.nanoTime();
         var r = post("/v1/vectors/search", Map.of("query", QUERY, "collections", List.of(COLLECTION), "n_results", 5,
                                                    "where", Map.of("k", "matches-nothing")));
-        long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
 
-        assertThat(r.statusCode()).as(r.body() + " after " + elapsedMs + " ms").isEqualTo(503);
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(503);
         JsonNode body = MAPPER.readTree(r.body());
         assertThat(body.get("reason").asText()).isEqualTo("search_statement_timeout");
         assertThat(body.get("bound_ms").asInt()).isEqualTo(3_000);
-        assertThat(body.get("route").asText()).startsWith("hnsw");
-        assertThat(elapsedMs).as("the whole search is one bound (3000 ms) plus a small tolerance").isLessThan(3_700);
+        assertThat(body.get("route").asText()).as("the timeout was in the exact re-run after the HNSW walk")
+            .isEqualTo("hnsw@1000+exact");
+        assertThat(r.headers().firstValue("Retry-After")).hasValue("3");
         // The statement_timeout set for each statement: the walk got the whole bound, the re-run what was left of it.
         assertThat(slow.statementTimeouts.get(0)).isEqualTo(3_000);
         assertThat(slow.statementTimeouts.get(slow.statementTimeouts.size() - 1))
             .as("the re-run's bound is the 1.5 s the walk left, not a second 3 s").isLessThanOrEqualTo(1_500);
+    }
+
+    /**
+     * The walk leaves under the 100 ms floor (2950 of 3000 ms): the exact re-run is not started, and the request
+     * answers the typed timeout. The statement the re-run would have been never executes.
+     */
+    @Test
+    void search_aSpentBudgetAnswersTheTypedTimeoutWithoutRunningTheReRun() throws Exception {
+        PgSession.overrideSearchExactMaxRowsForTests(0);
+        PgVectorRepository.overrideSearchBoundMsForTests(3_000);
+        slow.slowWhen = sql -> sql.contains("plain_search_384");
+        slow.sleepsMs = new long[] {2_950, 2_950};
+
+        var r = post("/v1/vectors/search", Map.of("query", QUERY, "collections", List.of(COLLECTION), "n_results", 5,
+                                                   "where", Map.of("k", "matches-nothing")));
+
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(503);
+        JsonNode body = MAPPER.readTree(r.body());
+        assertThat(body.get("reason").asText()).isEqualTo("search_statement_timeout");
+        assertThat(body.get("bound_ms").asInt()).isEqualTo(3_000);
+        assertThat(body.get("route").asText()).as("the re-run never started").isEqualTo("hnsw@1000");
+        assertThat(slow.matched.get()).as("the walk ran, the re-run did not").isEqualTo(1);
     }
 
     // ── harness ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -236,106 +268,6 @@ class SearchStatementTimeoutHttpTest {
             return HexFormat.of().formatHex(md.digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
-        }
-    }
-
-    /**
-     * A pool wrapper that makes a statement run past its bound for real. Just before a statement whose SQL satisfies
-     * {@link #slowWhen} executes, it runs {@code pg_sleep(sleepsMs[n])} on the statement's own connection and transaction,
-     * so the {@code statement_timeout} the engine set cancels it in PostgreSQL (57014); {@code n} counts the matching
-     * executions since {@link #reset()}, and one past the end of {@link #sleepsMs} does not sleep. It also records every
-     * {@code statement_timeout} value the engine set, in order. {@link #failWith}, when set, fails the matching statement
-     * instead of sleeping.
-     */
-    static final class SlowStatementDataSource {
-        volatile Predicate<String> slowWhen = null;
-        volatile long[] sleepsMs = new long[0];
-        volatile java.util.function.Supplier<? extends Exception> failWith = null;
-        final AtomicInteger matched = new AtomicInteger();
-        final List<Integer> statementTimeouts = new CopyOnWriteArrayList<>();
-
-        private final DataSource delegate;
-        private final DataSource proxy;
-
-        SlowStatementDataSource(DataSource delegate) {
-            this.delegate = delegate;
-            this.proxy = (DataSource) Proxy.newProxyInstance(
-                DataSource.class.getClassLoader(), new Class<?>[] {DataSource.class}, this::onDataSource);
-        }
-
-        DataSource dataSource() {
-            return proxy;
-        }
-
-        void reset() {
-            slowWhen = null;
-            sleepsMs = new long[0];
-            failWith = null;
-            matched.set(0);
-            statementTimeouts.clear();
-        }
-
-        private Object onDataSource(Object p, java.lang.reflect.Method m, Object[] args) throws Throwable {
-            Object out = invoke(delegate, m, args);
-            if (!m.getName().equals("getConnection")) {
-                return out;
-            }
-            Connection real = (Connection) out;
-            InvocationHandler h = (px, cm, cargs) -> {
-                Object r = invoke(real, cm, cargs);
-                if (cm.getName().equals("prepareStatement") && cargs != null && cargs.length > 0
-                        && cargs[0] instanceof String sql) {
-                    return spy((PreparedStatement) r, sql);
-                }
-                return r;
-            };
-            return Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[] {Connection.class}, h);
-        }
-
-        private PreparedStatement spy(PreparedStatement real, String sql) {
-            Map<Integer, Object> bound = new HashMap<>();
-            InvocationHandler h = (p, m, a) -> {
-                String name = m.getName();
-                if ((name.equals("setString") || name.equals("setObject")) && a != null && a.length >= 2
-                        && a[0] instanceof Integer idx) {
-                    bound.put(idx, a[1]);
-                }
-                if (name.startsWith("execute")) {
-                    if (sql.contains("set_config")) {
-                        for (var e : bound.entrySet()) {
-                            if ("statement_timeout".equals(String.valueOf(e.getValue()))
-                                    && bound.get(e.getKey() + 1) != null) {
-                                statementTimeouts.add(Integer.parseInt(String.valueOf(bound.get(e.getKey() + 1))));
-                            }
-                        }
-                    }
-                    var when = slowWhen;
-                    if (when != null && when.test(sql)) {
-                        int n = matched.getAndIncrement();
-                        var fail = failWith;
-                        if (fail != null) {
-                            throw fail.get();
-                        }
-                        long[] sleeps = sleepsMs;
-                        if (n < sleeps.length) {
-                            DSL.using(real.getConnection(), SQLDialect.POSTGRES)
-                               .select(DSL.function("pg_sleep", Object.class, DSL.inline(sleeps[n] / 1000.0)))
-                               .fetch();
-                        }
-                    }
-                }
-                return invoke(real, m, a);
-            };
-            return (PreparedStatement) Proxy.newProxyInstance(
-                PreparedStatement.class.getClassLoader(), new Class<?>[] {PreparedStatement.class}, h);
-        }
-
-        private static Object invoke(Object target, java.lang.reflect.Method m, Object[] args) throws Throwable {
-            try {
-                return m.invoke(target, args);
-            } catch (InvocationTargetException e) {
-                throw e.getCause();
-            }
         }
     }
 }

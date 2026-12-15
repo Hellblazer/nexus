@@ -27,6 +27,20 @@ class SearchStatementBudgetTest {
     }
 
     @Test
+    void theRepairIsMarkedStartedOnlyWhenABoundWasGiven() {
+        var clock = new AtomicLong(0L);
+        var budget = new SearchStatementBudget(3_000, clock::get);
+        budget.getAsInt();
+        assertThat(budget.repairStarted()).as("the first call is the walk's own bound").isFalse();
+        clock.addAndGet(2_950 * MS);
+        assertThatThrownBy(budget::getAsInt).isInstanceOf(SearchStatementBudget.SpentException.class);
+        assertThat(budget.repairStarted()).as("a refused repair never started").isFalse();
+        clock.set(1_000 * MS);
+        budget.getAsInt();
+        assertThat(budget.repairStarted()).isTrue();
+    }
+
+    @Test
     void underTheFloorTheReRunIsRefused_notBoundedToAFewMilliseconds() {
         var clock = new AtomicLong(0L);
         var budget = new SearchStatementBudget(3_000, clock::get);

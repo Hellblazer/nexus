@@ -17,18 +17,44 @@ import java.util.function.Supplier;
 public final class SearchStatementTimeoutException extends RuntimeException {
 
     /** Names listed on the log line before it falls back to a count. */
-    private static final int LOG_MAX_NAMES = 5;
+    private static final int LOG_MAX_NAMES = 25;
 
+    /** The {@code reason} on the 503 body. Part of the wire contract: the client's {@code SearchStatementTimeout} keys on it. */
+    public static final String SEARCH_STATEMENT_TIMEOUT_REASON = "search_statement_timeout";
+
+    private final String tenant;
+    private final int nResults;
     private final int boundMs;
     private final List<String> collections;
     private final String route;
 
-    SearchStatementTimeoutException(int boundMs, List<String> collections, String route, Throwable cause) {
+    SearchStatementTimeoutException(String tenant, int nResults, int boundMs, List<String> collections, String route,
+                                    Throwable cause) {
         super("the search statement hit its " + boundMs + " ms time bound; narrow the search "
               + "(fewer collections, a filter, a smaller n_results)", cause);
+        this.tenant = tenant;
+        this.nResults = nResults;
         this.boundMs = boundMs;
         this.collections = List.copyOf(collections);
         this.route = route;
+    }
+
+    /** The tenant that searched. */
+    public String tenant() {
+        return tenant;
+    }
+
+    /** The {@code n_results} the search asked for. */
+    public int nResults() {
+        return nResults;
+    }
+
+    /**
+     * The {@code Retry-After} seconds: the bound rounded up. Sending the same search again runs the same statement to the
+     * same bound, so a gateway that honours the header waits at least one bound before it does.
+     */
+    public long retryAfterSeconds() {
+        return (boundMs + 999L) / 1000L;
     }
 
     /** The {@code statement_timeout} in force for the search, in milliseconds. */
@@ -70,14 +96,15 @@ public final class SearchStatementTimeoutException extends RuntimeException {
      * Run {@code body}; a statement timeout out of it is thrown as this type, with the bound, the collections and the
      * route (read after the failure, so it names the route the statement took). Any other failure is not touched.
      */
-    static <T> T mapping(int boundMs, List<String> collections, Supplier<String> route, Supplier<T> body) {
+    static <T> T mapping(String tenant, int nResults, int boundMs, List<String> collections, Supplier<String> route,
+                         Supplier<T> body) {
         try {
             return body.get();
         } catch (SearchStatementTimeoutException e) {
             throw e;
         } catch (RuntimeException e) {
             if (isStatementTimeout(e)) {
-                throw new SearchStatementTimeoutException(boundMs, collections, route.get(), e);
+                throw new SearchStatementTimeoutException(tenant, nResults, boundMs, collections, route.get(), e);
             }
             throw e;
         }

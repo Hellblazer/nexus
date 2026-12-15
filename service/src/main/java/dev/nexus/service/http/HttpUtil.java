@@ -1362,13 +1362,6 @@ public final class HttpUtil {
      *  Part of the wire contract. */
     static final String QUARANTINE_RESTORE_BUSY_REASON = "quarantine_restore_busy";
 
-    /** The {@code reason} value on the typed 503 of the single-statement search routes ({@code /v1/vectors/search},
-     *  {@code /hybrid-search} and the scoped routes) when the search statement hit its time bound (SQLSTATE 57014,
-     *  or no time left for the exact re-run; search-503). The body also carries {@code bound_ms},
-     *  {@code collection_count} and {@code route}, and the response a {@code Retry-After}. Part of the wire contract:
-     *  the client's {@code SearchStatementTimeout} keys on it. */
-    static final String SEARCH_STATEMENT_TIMEOUT_REASON = "search_statement_timeout";
-
     /** PostgreSQL SQLSTATE for a plain {@code RAISE EXCEPTION} with no explicit
      *  {@code ERRCODE} (the {@code raise_exception} default class). */
     private static final String SQLSTATE_RAISE_EXCEPTION = "P0001";
