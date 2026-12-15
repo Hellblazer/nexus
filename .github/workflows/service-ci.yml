@@ -30,6 +30,14 @@ on:
       - '.github/actions/maven-cache/**'
   pull_request:
     branches: [main, develop]
+  # The engine cut's run (nexus-zzbtl.4, Sam 2026-12-15 rule 4): the cutter dispatches Service CI on the frozen TAG_SHA, so
+  # a develop push landing after the freeze cannot cancel the run that is the cut's gate. See the concurrency block.
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'The commit this run must test (TAG_SHA). The run fails at once if the ref it was dispatched on is not at this commit.'
+        required: true
+        type: string
 
 # Explicit least privilege (the repo default is read, but the setting lives
 # outside this file). contents: read is what checkout needs; pull-requests: read
@@ -40,9 +48,29 @@ permissions:
   # nexus-jh1f2 cut 6: the release-tag step reads the Java check-run on the tag's tree.
   checks: read
 
+# CONCURRENCY (nexus-zzbtl.4, Sam 2026-12-15 rule 4: the cut's Service CI never queues behind an older develop run).
+#
+# Who cancels, and who never does:
+#   pull_request                    cancels a superseded run (the 2026-07-06 CI-cost rule, unchanged).
+#   push to develop                 cancels a superseded run, unless the repository variable NX_SERVICE_CI_DEVELOP_CANCEL is
+#                                   'off' (the kill switch: set it and develop is back to no cancel). A run that queued
+#                                   behind a superseded develop run cost the 0.1.212 cut 48 minutes. This workflow's push
+#                                   trigger has a paths filter (service/**), so the continuous-push livelock that made
+#                                   ci.yml stop cancelling on develop has far less to feed on here. A livelock alarm
+#                                   (nexus.ci_service_verdict.livelock, report mode, owner release) reports 4 h of develop
+#                                   with no completed verdict. ci.yml keeps its no-cancel develop slots.
+#   push to main, any other ref     never cancelled. A main run or a tag's run is a verdict someone will read; nothing here
+#                                   may cancel it. (Tags and release branches do not trigger this workflow; the expression
+#                                   would still not cancel them.)
+#   workflow_dispatch               never cancels and is never cancelled by a develop push: its group is per sha
+#                                   (service-ci-cut-<sha>), apart from the develop group. The cutter dispatches Service CI on
+#                                   TAG_SHA after the freeze; a develop push that lands later cancels develop's own run, never
+#                                   this one. A second dispatch on the same sha queues behind the first.
+# The cancel expression is pinned, and evaluated for a push, a dispatch and a later push, in
+# tests/test_service_ci_concurrency_shape.py.
 concurrency:
-  group: service-ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('service-ci-cut-{0}', github.sha) || format('service-ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.NX_SERVICE_CI_DEVELOP_CANCEL != 'off') }}
 
 jobs:
   changes:
@@ -59,6 +87,21 @@ jobs:
       # already passed the true/false case check, not the raw dorny output.
       service: ${{ steps.decide.outputs.service }}
     steps:
+      # A dispatch runs on a ref's tip, and the cut needs the run to be about TAG_SHA exactly. The ref is a branch pinned to
+      # TAG_SHA, and this makes the sha the cutter named the thing the run checks: a ref that moved fails the run here, before
+      # any test runs, and the run is red, never a green on another tree.
+      - name: A dispatched run must be at the sha it was asked for
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECT: ${{ inputs.sha }}
+          ACTUAL: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EXPECT" != "$ACTUAL" ]; then
+            echo "::error::dispatched for ${EXPECT:-<no sha>} but the ref is at ${ACTUAL}; dispatch on a ref pinned to the commit"
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         with:
           # Full history so dorny/paths-filter resolves the merge-base without
@@ -71,7 +114,10 @@ jobs:
       # tag compromised to always emit 'false' would skip the entire engine suite
       # while the check still reported green. Pin copied from ci.yml so the two
       # workflows cannot drift onto different versions of the same decider.
+      # Not on a dispatch: the filter needs a base to diff against, and a dispatched run (the cut's gate) must test the tree
+      # whatever changed last. The `decide` step turns that into service=true.
       - id: filter
+        if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d  # v4.0.3
         with:
           filters: |
@@ -160,6 +206,11 @@ jobs:
           set -euo pipefail
           service="${{ steps.filter.outputs.service }}"
           same="${{ steps.release_tag.outputs.same }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            # nexus-zzbtl.4: a dispatched run is the cut's gate on the whole tree; the paths filter did not run.
+            echo "workflow_dispatch: the whole tree is tested, the paths filter is not consulted."
+            service=true
+          fi
           case "$same" in
             true|false) ;;
             *)
