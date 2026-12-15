@@ -50,10 +50,11 @@ _log = structlog.get_logger()
     "client_steps",
     is_flag=True,
     default=False,
-    help="Run only this machine's local client steps and nothing that restarts or stops a service: refresh the nexus "
-    "git hooks in registered repos, check for retired plugin installs, refresh the generated agents, install the "
-    "beads PRIME file. No migrations, engine install, data steps, plugin fetch or service restart. For a coordinated "
-    "rollout that restarts the sessions itself. Not with --auto, --dry-run or --skip-t3.",
+    help="Run only this machine's local client steps: refresh the nexus git hooks in registered repos, check for "
+    "retired plugin installs, refresh the generated agents (an agent file without the generated marker is left "
+    "alone), install the beads PRIME file. No migrations, engine install, data steps or plugin fetch, and it never "
+    "restarts or stops the storage service or any other daemon, not even the stale ones the version-change pass "
+    "names. For a coordinated rollout that restarts the sessions itself. Not with --auto, --dry-run or --skip-t3.",
 )
 def upgrade(
     dry_run: bool, auto_mode: bool, skip_t3: bool, assume_yes: bool, no_beads_prime: bool, client_steps: bool = False,

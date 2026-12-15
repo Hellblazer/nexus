@@ -74,8 +74,8 @@ from nexus.daemon.service_registry import (
 #: not exercise this behavior).
 from nexus.daemon.service_registry import pid_alive as _pid_alive
 from nexus.engine_version import REQUIRED_ENGINE_VERSION, parse_engine_version
-from nexus.upgrade_finish_heartbeat import FinishHeartbeat as _FinishHeartbeat
-from nexus.upgrade_finish_heartbeat import announce_finish_pass as _announce_finish_pass
+from nexus.finish_pass_progress import FinishHeartbeat as _FinishHeartbeat
+from nexus.finish_pass_progress import announce_finish_pass as _announce_finish_pass
 from nexus.util.nx_argv import nx_argv
 
 if TYPE_CHECKING:

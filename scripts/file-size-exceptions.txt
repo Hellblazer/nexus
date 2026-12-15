@@ -76,7 +76,7 @@ src/nexus/commands/catalog_cmds/reconcile_stale.py 1514
 src/nexus/commands/collection.py 3031
 src/nexus/commands/command_context.py 1600
 src/nexus/commands/daemon.py 2519
-src/nexus/commands/doctor.py 4817
+src/nexus/commands/doctor.py 4783
 src/nexus/commands/dt.py 2484
 src/nexus/commands/enrich.py 4184
 src/nexus/commands/index.py 4299
@@ -114,7 +114,7 @@ src/nexus/plans/primary_evidence.py 1881
 src/nexus/plans/request_coverage.py 1599
 src/nexus/plans/runner.py 5509
 src/nexus/search_engine.py 3649
-src/nexus/upgrade_finish.py 3929
+src/nexus/upgrade_finish.py 3877
 tests/_engine_substrate.py 3812
 tests/_storage_touch_guard.py 1633
 tests/catalog/test_http_catalog_client.py 3276
