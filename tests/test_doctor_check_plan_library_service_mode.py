@@ -79,7 +79,7 @@ def test_healthy_library_reports_counts_and_passes():
         printed, exit_code = _run()
 
     assert exit_code is None
-    assert "All checks passed" in printed
+    assert "Plan library: passed" in printed
     assert f"global-tier builtin count: {n_builtins}" in printed
     assert re.search(rf"authored:\s+{n_builtins + 1}\b", printed)
     assert re.search(r"backfilled:\s+1\b", printed)
@@ -103,8 +103,23 @@ def test_warning_is_reflected_in_the_verdict_line_not_masked():
     # The bare, unqualified verdict line must not appear alongside a WARN —
     # that exact coexistence is the bug. A qualified verdict (e.g. "passed
     # ... with 1 warning") is fine; the literal bare line is not.
-    assert "All checks passed.\n" not in printed
-    assert re.search(r"warning", printed, re.IGNORECASE)
+    assert "Plan library: passed.\n" not in printed
+    assert "Plan library: passed, with 1 warning(s).\n" in printed
+
+
+def test_the_verdict_names_the_plan_library_not_the_whole_sweep():
+    """8.8.0 shakedown (group A finding 5): the default sweep prints this block among its supplementary checks, and
+    its closing "All checks passed, with 1 warning(s)." sat inside a sweep that exited 1 on other rows. The line is
+    about this block only, so it says which block, and never the unscoped "All checks passed" a reader takes for the
+    sweep's verdict."""
+    rows = _builtin_rows(_MIN_GLOBAL_BUILTIN_COUNT) + [_row(dimensions=None, tags="", project="personal")]
+    with patch("nexus.db.t2.http_plan_library.HttpPlanLibrary") as lib:
+        lib.return_value.list_plans.return_value = rows
+        printed, _ = _run()
+
+    assert "All checks passed" not in printed
+    verdict = [line for line in printed.splitlines() if "passed" in line]
+    assert verdict == ["Plan library: passed, with 1 warning(s)."]
 
 
 def test_below_floor_exits_1_names_reseed_fix():

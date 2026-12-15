@@ -948,10 +948,12 @@ def _run_check_plan_library() -> None:
     # line must say so: printing an unqualified "All checks passed." next
     # to a WARN emitted two lines above is a self-contradiction within the
     # same block, not two independent facts.
+    # The line names its own scope: the default sweep prints this block among its supplementary checks, and an
+    # unscoped "All checks passed" there sat inside a sweep that exited 1 (8.8.0 shakedown, group A finding 5).
     if warnings:
-        click.echo(f"All checks passed, with {warnings} warning(s).")
+        click.echo(f"Plan library: passed, with {warnings} warning(s).")
     else:
-        click.echo("All checks passed.")
+        click.echo("Plan library: passed.")
 
 
 def _run_trim_telemetry(days: int, dry_run: bool = False) -> None:
