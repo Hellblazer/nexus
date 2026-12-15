@@ -787,7 +787,10 @@ from __future__ import annotations
 #: fix behind nx doctor's gate3_latch mark. Paired: the cloud deploy waits on
 #: the non-additive step-5 entry, so conexus confirms a staged redeploy before
 #: the client tag.
-REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 209)
+#: 0.1.211 (conexus 8.8.0): pairs with engine-service-v0.1.211, which also carries the
+#: 0.1.210 engine work. Its release run's bundle canary measured 3160 migration DDL
+#: statements, the ceiling in tests/ddl_ceiling.toml.
+REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 211)
 
 #: nexus-5uoxu: the first engine version whose telemetry trim honors the
 #: ``dry_run`` field (the 3-arg ``trimSearchTelemetry`` overload, re-landed

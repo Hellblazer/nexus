@@ -43,27 +43,8 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.7.1)
+## Awaiting the next release (pinned: v8.8.0)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
-
-- `conexus/agents/developer.md`: the caller owns close behind the stacked-review gate, and the agent commits only when its brief says to; the Monitor bullet loses its incident date (prompt audit 2026-12-09)
-- `conexus/agents/strategic-planner.md`: an incident date becomes "In one observed run" in the round-count passage; the rule is unchanged (prompt audit 2026-12-09)
-- `conexus/commands/continuation.md`: the example handoff path is a generic placeholder (prompt audit 2026-12-09)
-- `conexus/hooks/scripts/_audience.py`: reads the `session_state_post` user setting, default off; the Windows profile lookup moves to `_audience_profile.py` (nexus-9hs8z.6)
-- `conexus/hooks/scripts/_audience_profile.py`: new; the Windows profile-directory lookup moved out of `_audience.py` and imported lazily (nexus-9hs8z.6)
-- `conexus/hooks/scripts/_endpoint_resolve.py`: `pinned_endpoint` takes the account's config directory from its caller and a `lease_margin`, so the session-state helper resolves its endpoint and credential as the telemetry senders do (nexus-9hs8z.12)
-- `conexus/hooks/scripts/session_state_post.py`: new; the detached helper that posts a session's state to `session/state` with replace and bounded retries, its endpoint pinned to the account config; inert until the `session_state_post` setting is on (nexus-9hs8z.7, nexus-9hs8z.12)
-- `conexus/skills/catalog/SKILL.md`: `implements-heuristic` is described as a legacy type that no current code writes, and existing edges remain (prompt audit 2026-12-09)
-- `conexus/skills/orchestration/SKILL.md`: incident ids and dates removed from the false-loss, VERIFY, debugger and ratchet passages; the rules are unchanged (prompt audit 2026-12-09)
-- `conexus/hooks/scripts/routing/_lib.py`: the routing poster opens through its bearer opener and no longer calls `install_opener`. No change for users (the poster runs in a one-shot child); an in-process post in tests no longer leaves urllib's process-wide opener refusing redirects (binary-download fallback 302 leak, 2026-12-10)
-- `conexus/skills/tutorial/SKILL.md`: loop step (b) starts a stopped local service with `nx daemon service start` once and re-runs `nx doctor` when doctor prints `T3 mode: local` and every ✗ row is a service-down row, instead of stopping before any lesson can teach the start; any other failure still stops (nexus-c3y18)
-- `conexus/launch/nx_setup.py`: the credentials page answers a refused POST (404, 403, 400, 413), then reads out the body the peer still sends for at most one second and 256 KiB before it closes, so a Windows browser sees the refusal and not a connection abort (windows-pg-bundle-rehearsal setup-page flake)
-- `conexus/hooks/scripts/stop_wake_guard.py`: when the closing text would block and the transcript shows a task notification this turn queued and nothing consumed yet, the block says a background task has finished and asks for its result to be read, instead of saying nothing is armed; the block log line ends in `queued=<n>` (wake-guard false alarm, colophon 2026-12-12)
-- `conexus/hooks/scripts/routing/_git_target.py`: row A judges a `clone` or `init` run outside the main checkout by the path it writes, and follows an alias the command defines through other aliases and quotes to the verb it runs; a body it cannot read denies (nexus-h0krx.1)
-- `conexus/hooks/scripts/routing/_git_target_tables.py`: the clone and init flag tables for that rule: the flags a clone or init may carry in the main checkout, the boolean flags that hide no path, and `--template` and abbreviated flags read by their value (nexus-h0krx.1)
-- `conexus/skills/rdr-close/SKILL.md`: the override record carries a `kind:` (`fixed-not-rerun`, `accepted-gap` or `critic-wrong`), the partial branch asks for it, and the 20% advisory-mode sentence is replaced by the audit's tuning flag on real overrides
-- `conexus/skills/rdr-gate-checklist/SKILL.md`: a round opened to review a design change the user ruled is marked with `rdr-verdict --ruling <ref>`, which writes `ruling: <ref>` on the gate record and restarts the round count
-- `conexus/skills/upgrade/SKILL.md`: from 8.8.0 `nx upgrade` on a local install waits for the RDR-229 stamp moves and restarts the engine once, and the local supervisor starts a local engine with `NX_DATA_MOVE_SLEEP_MS=0` (a value the user set is kept), so the moves no longer take about 38 hours (nexus-880-upgrade-floor-wait)
 
 ## Deferred to the next client release
