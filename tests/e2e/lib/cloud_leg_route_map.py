@@ -34,6 +34,10 @@ def build(Step: Any, _routes: Any) -> dict[str, Any]:
                                     identity=True, needs=["identity"], expect_route="/v1/tuples/out"),
         "POST /v1/tuples/ack": Step("route-tuples-ack", "py", ["-c", _routes.TUPLE_ACK], identity=True, needs=["identity"],
                                     expect_route="/v1/tuples/ack"),
+        # RDR-268 Step 3 (nexus-c6t9v.1.8): the owner-only mailbox read; the probe is the owner's own read and a refused aim at another mailbox.
+        "POST /v1/tuples/mailbox_peek": Step("route-tuples-mailbox-peek", "py", ["-c", _routes.MAILBOX_PEEK], identity=True,
+                                             needs=["identity"], expect_stdout="subspace in the body refused 400",
+                                             expect_route="/v1/tuples/mailbox_peek"),
         # RDR-252 (nexus-igea9.4): the registry listing names a template's retention_by_suffix (board-ci's --owner, 35 days).
         "GET /v1/tuples/registry": Step("route-tuples-registry", "nx", ["tuple", "templates"],
                                         expect_route="/v1/tuples/registry"),

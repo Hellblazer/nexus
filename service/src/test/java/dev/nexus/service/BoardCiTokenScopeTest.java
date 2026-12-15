@@ -247,6 +247,9 @@ class BoardCiTokenScopeTest {
         assertThat(get(boardCiRaw, "/v1/tuples/subspace_stats?subspace=board/ci/"
                 + "nexus-scope-guard-probe").statusCode()).isEqualTo(403);
         assertThat(get(boardCiRaw, "/v1/tuples/park_stats").statusCode()).isEqualTo(403);
+        // RDR-268 Step 3: the owner-only mailbox read is not a board-ci route either.
+        assertThat(sendAs(boardCiRaw, "POST", "/v1/tuples/mailbox_peek", Map.of()).statusCode()).isEqualTo(403);
+        assertThat(get(boardCiRaw, "/v1/tuples/mailbox_peek").statusCode()).isEqualTo(403);
     }
 
     @Test
