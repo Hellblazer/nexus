@@ -27,6 +27,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * canary ({@link PciCanary}, the same EXPLAIN check production runs) reads it at ef 600, and the index is dropped. Output is
  * {@code ENEW7-PLANNER} lines: rows, dimensions, (m, ef_construction), build seconds, the canary's reading.
  *
+ * <p>With {@code enew7.planner.leaf.rows} above the largest size the index is partial over a share of the leaf, and the run asserts
+ * the shipped remedy's choice (nexus-pci-partial): 32/200 reads {@code index_not_used}, 16/200 is used with a mean recall at least
+ * 16/64's. A whole-leaf run asserts nothing.
+ *
  * <p>Data is {@link PciRedFixtureData} seed 7 (the shape of {@link PciRedRemedyMeasurementTest}). Run on the lab host:
  * {@code scripts/mvnw-leased.sh --lab-run lab-m test -Dtest.excluded.groups= -Dgroups=measurement
  * -Dtest=PciRedRemedyPlannerMeasurementTest -Dnexus.test.fork.timeout=0}.
@@ -41,7 +45,6 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
     static final int EF = 600;
     static final int QUERIES = 32;
     static final String SIZES = System.getProperty("enew7.planner.sizes", "20000,50000,110000");
-    static final String PARAMS = System.getProperty("enew7.planner.params", "16:64,32:200");
     static final String DIMS = System.getProperty("enew7.planner.dims", "768,1024");
     /**
      * Rows in the whole leaf, 0 for the harness's one collection per leaf. Above the largest size, other collections of the
@@ -51,6 +54,8 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
     static final int LEAF_ROWS = Integer.getInteger("enew7.planner.leaf.rows", 0);
     /** Rows in one filler collection. */
     static final int FILLER_ROWS = Integer.getInteger("enew7.planner.filler.rows", 115_000);
+    /** With a partial index the pairs are the ones the shipped remedy chose between (16,200 over 32,200), asserted below. */
+    static final String PARAMS = System.getProperty("enew7.planner.params", LEAF_ROWS > 0 ? "16:64,16:200,32:200" : "16:64,32:200");
     static final PciSettings ON = new PciSettings(true, B, EF, 16);
 
     @Override
@@ -141,6 +146,7 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
             }
             out("rows=%d dim=%d model=%s leaf_rows=%d share=%.3f insert=%.1fs", size, dim, model, size + filler,
                 (double) size / (size + filler), secs(t0));
+            var readings = new java.util.LinkedHashMap<String, PciCanary.Result>();
             for (String pair : PARAMS.split(",")) {
                 int m = Integer.parseInt(pair.split(":")[0]);
                 int efc = Integer.parseInt(pair.split(":")[1]);
@@ -155,12 +161,33 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
                 var canary = new PciCanary((tg, c) -> ring, repo.canaryStatements(PciRedRemedyIntegrationTest.LATCHED));
                 var reading = canary.run(new PciCanary.Target("nexus." + leaf, tenant, model, collection, index, collectionId), "probe");
                 out("rows=%d dim=%d m=%d efc=%d build=%.1fs ef=%d %s", size, dim, m, efc, build, EF, PciCanary.line(reading));
+                readings.put(pair.trim(), reading);
                 PciRedRemedyIntegrationTest.dropIndexNamed(this, index);
                 sweep.refresh();
+            }
+            if (filler > 0 && readings.keySet().containsAll(List.of("16:64", "16:200", "32:200"))) {
+                assertPartialIndexChoice(readings, size, dim);
             }
         }
         PgSession.resetEfSearchFloorForTests();
         PgSession.resetSearchExactMaxRowsForTests();
+    }
+
+    /**
+     * The shipped remedy's pair (nexus-pci-partial): with the index partial over a share of its leaf, the planner skips (32,200) and
+     * uses (16,200), whose mean recall is no lower than (16,64)'s.
+     */
+    private static void assertPartialIndexChoice(java.util.Map<String, PciCanary.Result> readings, int size, int dim) {
+        var skipped = readings.get("32:200");
+        var chosen = readings.get("16:200");
+        var base = readings.get("16:64");
+        String at = "rows=" + size + " dim=" + dim;
+        org.assertj.core.api.Assertions.assertThat(skipped.state() == PciCanary.State.UNMEASURED
+            && PciCanary.INDEX_NOT_USED.equals(skipped.reason())).as("32/200 reads index_not_used, " + at + ": " + PciCanary.line(skipped)).isTrue();
+        org.assertj.core.api.Assertions.assertThat(chosen.meanRecall()).as("16/200 is used, " + at + ": " + PciCanary.line(chosen)).isNotNull();
+        org.assertj.core.api.Assertions.assertThat(base.meanRecall()).as("16/64 is used, " + at + ": " + PciCanary.line(base)).isNotNull();
+        org.assertj.core.api.Assertions.assertThat(chosen.meanRecall()).as("16/200 mean recall against 16/64, " + at)
+            .isGreaterThanOrEqualTo(base.meanRecall());
     }
 
     private void insert(PciRedFixtureData data, int dim, String tenant, String collection, String model, int from, int to)

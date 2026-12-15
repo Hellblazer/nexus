@@ -279,6 +279,7 @@ final class PciReindexPhase {
      * ({@link PciRedRemedy#DEFAULTS}; the anchor holds no earlier {@code build} to restore, since the rebuild's anchor replaced it) and
      * re-measure. Green is cured; red is held as the first rollback would have held it; anything else records nothing, and the index
      * is no longer at the remedy's numbers, so this trigger does not fire again.
+     * The hold's reason names the pair the anchor records (the one the planner skipped), which may be a pair the policy has left.
      *
      * @return whether the rollback's REINDEX finished
      */
@@ -294,7 +295,10 @@ final class PciReindexPhase {
                 + "label for the id, so the rollback could not be re-measured; it is tried again a day on\"", name);
             return false;
         }
-        PciCatalog.BuildParams tried = PciRedRemedyPolicy.current().rebuildAt();
+        // the pair the planner skipped is the one the anchor records (the rebuild wrote it), which the policy may have left since
+        PciCatalog.Anchor standing = marks.anchor(leaf, name);
+        PciCatalog.BuildParams tried = standing != null && standing.buildParams() != null
+            ? standing.buildParams() : PciRedRemedyPolicy.current().rebuildAt();
         log.info("event=pci_red_remedy_rollback_retry index={} leaf={} collection={} detail=\"an earlier rollback did not land; the "
             + "index is still at the remedy's numbers, which the planner does not use\"", name, PciReconciler.leafId(leaf),
             r.collection());

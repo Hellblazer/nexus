@@ -207,7 +207,8 @@ final class PciReindexPolicy {
     }
 
     /**
-     * The remedy's rebuild stands (the anchor's {@code build} is the policy's target) and the canary reads the index unused
+     * The remedy's rebuild stands (the anchor records a {@code build} above the build's own pair, {@link PciRedRemedy#DEFAULTS}: the
+     * policy's pair, or one an earlier policy rebuilt at and a rollback that did not land left) and the canary reads the index unused
      * ({@code unmeasured index_not_used}): the rollback the remedy ran after that rebuild did not land (a lock timeout, a lost
      * connection, an ended pass, or the engine restarted between the two), so every search over the collection scans. The
      * rollback is tried again, under the red-canary trigger's own limits: a day since the anchor's {@code built_at} and since the
@@ -215,14 +216,14 @@ final class PciReindexPolicy {
      * No hold is read: a failed rollback may have written none (an ended pass writes nothing), and one it wrote does not matter. An
      * index with an {@code exact_route} is unmeasured for that reason, not this one, and neither is one the router sends exact
      * under {@code NX_SEARCH_EXACT_MAX_ROWS} (the canary reads {@code index_not_used} with detail {@code routed_exact}): its
-     * (32,200) graph is healthy and only unwalked, and a rollback would throw it away.
+     * rebuilt graph is healthy and only unwalked, and a rollback would throw it away.
      */
     static boolean rollbackOwed(Candidate c, Instant now) {
         PciRedRemedyPolicy.Choice choice = PciRedRemedyPolicy.current();
         if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD || c.canary() != PciCanary.State.UNMEASURED
             || !PciCanary.INDEX_NOT_USED.equals(c.canaryReason()) || PciCanary.ROUTED_EXACT.equals(c.canaryDetail())
             || c.anchor().exactRoute() != null
-            || !choice.rebuildAt().equals(c.anchor().buildParams())) {
+            || c.anchor().buildParams() == null || c.anchor().buildParams().atOrBelow(PciRedRemedy.DEFAULTS)) {
             return false;
         }
         if (now.isBefore(c.anchor().builtAt().plus(RED_REINDEX_MIN_INTERVAL))) {
@@ -242,7 +243,8 @@ final class PciReindexPolicy {
      * newest ten queries moves with every new search, so the red set can shrink (the oldest red query left it) while the
      * graph is the same: that keeps the hold. A red query the field does not list is a new cause and lifts it, except under
      * the reason {@link PciRedRemedy#ROLLED_BACK}: that hold says the planner does not use the remedy's index at this size, which
-     * a new red query does not change, so only growth (or a rebuild) lifts it.
+     * a new red query does not change, so only growth (or a rebuild) lifts it, or a hold at a pair other
+     * than the one the REBUILD remedy now targets ({@link #staleRolledBack}).
      * Growth is read from {@code rows}, the uncapped count the deletes rule also divides by ({@code PciReconciler}'s
      * reading: retaken at least every 24 h, and sooner on a delete, an update or a size that could change a verdict),
      * against the count recorded at the red. A rebuild, a new red query or that growth lifts it; a green run clears it.
@@ -255,6 +257,7 @@ final class PciReindexPolicy {
         return red != null && anchor.relfilenode() != null && anchor.relfilenode() == red.relfilenode()
             && redQueries != null && !redQueries.isEmpty()
             && (red.queries().containsAll(redQueries) || plannerSkipsRemedy(red))
+            && !staleRolledBack(anchor, red)
             && rows * 100 < red.rows() * (100 + RED_UNFIXED_GROWTH_PERCENT);
     }
 
@@ -262,6 +265,32 @@ final class PciReindexPolicy {
     private static boolean plannerSkipsRemedy(PciCatalog.RedUnfixed red) {
         return red.reason() != null && red.reason().startsWith(PciRedRemedy.ROLLED_BACK);
     }
+
+    /**
+     * A rollback hold names the pair the planner skipped ({@code rebuild_unused_rolled_back m=<M> ef_construction=<E>}), and the REBUILD
+     * remedy would try another pair for this index ({@link PciRedRemedy#decide}): an engine cut moved the pair after the hold was written, so the hold says nothing about
+     * the new one and does not hold. The remedy runs once more, and its outcome writes a new hold. Only the exact reason is read:
+     * the {@code _unmeasured} variant records the pair it restored, not the one it tried, a {@code rebuild_unused_rollback_} reason is
+     * {@link #rollbackOwed}'s, and a reason that does not parse keeps the rule above.
+     */
+    private static boolean staleRolledBack(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
+        PciRedRemedyPolicy.Choice choice = PciRedRemedyPolicy.current();
+        if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD || red.reason() == null) {
+            return false;
+        }
+        var m = ROLLED_BACK_REASON.matcher(red.reason());
+        if (!m.matches()) {
+            return false;
+        }
+        // the pair the remedy would try for this index (PciRedRemedy.decide): never weaker than what the anchor records, so an index
+        // already above the policy's pair is not judged stale by a pair it can never be rebuilt to
+        PciCatalog.BuildParams has = anchor.buildParams();
+        PciCatalog.BuildParams target = (has == null ? PciRedRemedy.DEFAULTS : has).max(choice.rebuildAt());
+        return Integer.parseInt(m.group(1)) != target.m() || Integer.parseInt(m.group(2)) != target.efConstruction();
+    }
+
+    private static final java.util.regex.Pattern ROLLED_BACK_REASON =
+        java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(PciRedRemedy.ROLLED_BACK) + " m=(\\d{1,9}) ef_construction=(\\d{1,9})");
 
     /**
      * A remedy is configured ({@link PciRedRemedyPolicy}) and the index's {@code red_unfixed} predates it: the anchor records no
