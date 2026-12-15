@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+"""The ``codex-session-start`` hook verb: what a Codex thread is told when it starts, resumes, is cleared, forks or compacts.
+
+RDR-268 Step 7 (nexus-c6t9v.2.11). Codex runs SessionStart on the first turn of a thread with ``source`` ``startup``,
+``resume``, ``clear`` or ``fork``, and again on the first turn after a compaction with ``source`` ``compact`` (verified against
+0.177.4 in tests/test_codex_hook_parser_live.py). The text is:
+
+* the Codex guidance the skills of the package already carry (``scripts/codex/guidance.md``, shipped as
+  ``${PLUGIN_ROOT}/hooks/guidance.md``) minus the one sentence about where a SKILL.md sits, which means nothing here;
+* a few fixed lines on what a Codex thread has (per-tree T1, the mail notice at each prompt, ``nx brief``);
+* for ``compact`` only, the checkpoint PreCompact wrote for this thread (:mod:`nexus.hooks.codex_checkpoint`), once.
+
+None of the Claude start-of-session text is copied: it names ``claude -p``, SubagentStart and Claude tool names. The whole text is
+capped at :data:`SESSION_CONTEXT_MAX_BYTES`; the Codex hook entry sets ``additionalContextLimit`` above it so Codex does not spill
+it to disk. Scoped by the thread id (``session_id``): a fork is a new thread and reads nothing of its parent's.
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from nexus._hook_runtime._io import HookResult, additional_context_utf8
+
+#: The most this hook adds to a thread's context at one start (guidance, fixed lines and checkpoint together), in bytes of UTF-8.
+SESSION_CONTEXT_MAX_BYTES: int = 16_000
+TRUNCATION_MARKER: str = "\n[conexus: session context cut at the size bound]"
+
+_SKILL_SENTENCE = re.compile(r"Resolve `\$\{PLUGIN_ROOT\}` from the location of this SKILL\.md.*?no such environment variable\.\s*",
+                             re.DOTALL)
+
+_FIXED_LINES: str = """
+## Conexus session notes (from the session-start hook)
+
+- Mail: a mail notice naming the sender and a message reference appears at the start of a prompt when mail is waiting
+  (the `mailbox_peek` hook); it never carries a body. Read, claim and acknowledge through the mailbox skill and `mcp__nexus__tuple_in`.
+- T1 scratch is shared by every thread of this conversation tree; put what a sub-agent needs there and name the id in its brief.
+- `nx brief <topic>` (or the `brief` tool) loads reference on demand: beads, memory, map, caps, rdr, me.
+- This hook adds a start-of-thread note only. It does not enforce anything: a missing hook, an untrusted hook or a hook that
+  fails leaves the session running without it.
+"""
+
+
+def plugin_root() -> Path | None:
+    """The installed plugin: Codex sets ``PLUGIN_ROOT`` (and ``CLAUDE_PLUGIN_ROOT``) in a plugin hook's environment."""
+    for name in ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return Path(value)
+    return None
+
+
+def guidance_text(root: Path | None) -> str:
+    if root is None:
+        return ""
+    try:
+        text = (root / "hooks" / "guidance.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return _SKILL_SENTENCE.sub("", text).strip()
+
+
+def fit(text: str) -> str:
+    """*text* whole when it is within the bound, else cut at a character boundary with a marker, still within the bound."""
+    data = text.encode("utf-8")
+    if len(data) <= SESSION_CONTEXT_MAX_BYTES:
+        return text
+    room = SESSION_CONTEXT_MAX_BYTES - len(TRUNCATION_MARKER.encode("utf-8"))
+    return data[:room].decode("utf-8", errors="ignore") + TRUNCATION_MARKER
+
+
+def session_text(payload: dict | None) -> str:
+    data = payload if isinstance(payload, dict) else {}
+    session_id = data.get("session_id")
+    parts = [guidance_text(plugin_root()), _FIXED_LINES.strip()]
+    if data.get("source") == "compact":
+        from nexus.hooks import codex_checkpoint  # noqa: PLC0415 -- only a compact start reads the checkpoint directory
+
+        restored = codex_checkpoint.inject_text(session_id)
+        parts.append(restored or "No checkpoint was found for this thread. Re-read git status, `bd list --status=in_progress` and "
+                                 "this thread's threads-board entry before going on.")
+    return fit("\n\n".join(part for part in parts if part))
+
+
+def run(payload: dict | None) -> HookResult:
+    return HookResult(stdout=additional_context_utf8("SessionStart", session_text(payload)))
+
+
+__all__ = ["SESSION_CONTEXT_MAX_BYTES", "TRUNCATION_MARKER", "fit", "guidance_text", "plugin_root", "run", "session_text"]

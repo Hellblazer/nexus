@@ -19,7 +19,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-import jsonschema
 import pytest
 
 from nexus._hook_runtime import _io
@@ -33,18 +32,9 @@ from nexus._hook_runtime.codex_adapter import (
     event_of,
 )
 
+from tests._codex_hook_oracle import EVENT_SCHEMA, SCHEMAS, parser_verdict
+
 ROOT = Path(__file__).resolve().parents[1]
-SCHEMAS = ROOT / "tests/fixtures/codex_hooks"
-EVENT_SCHEMA = {
-    "PreToolUse": "pre-tool-use", "PermissionRequest": "permission-request", "PostToolUse": "post-tool-use",
-    "PreCompact": "pre-compact", "PostCompact": "post-compact", "SessionStart": "session-start",
-    "UserPromptSubmit": "user-prompt-submit", "SubagentStart": "subagent-start", "SubagentStop": "subagent-stop",
-    "Stop": "stop", "Interrupt": "interrupt",
-}
-
-
-def _schema(event: str) -> dict[str, Any]:
-    return json.loads((SCHEMAS / f"{EVENT_SCHEMA[event]}.command.output.schema.json").read_text())
 
 
 def _lib() -> Any:
@@ -57,76 +47,8 @@ def _lib() -> Any:
     return module
 
 
-def _parser_verdict(event: str, stdout: str | None) -> str | None:
-    """A port of the semantic rules of ``output_parser.rs`` (0.177.4): the reason Codex would call the output invalid, else None.
-
-    The generated schema is checked first (unknown fields, wrong types), as serde does.
-    """
-    if stdout is None or not stdout.strip():
-        return None
-    try:
-        value = json.loads(stdout.strip())
-    except ValueError:
-        return "not JSON"
-    if not isinstance(value, dict):
-        return "not an object"
-    try:
-        jsonschema.validate(value, _schema(event))
-    except jsonschema.ValidationError as exc:
-        return f"schema: {exc.message}"
-    universal_continue = value.get("continue", True)
-    specific = value.get("hookSpecificOutput") or {}
-    if event == "PreToolUse":
-        if universal_continue is False or "stopReason" in value or value.get("suppressOutput"):
-            return "PreToolUse unsupported universal field"
-        uses_specific = any(k in specific for k in ("permissionDecision", "permissionDecisionReason", "updatedInput"))
-        if uses_specific:
-            decision = specific.get("permissionDecision")
-            if "updatedInput" in specific and decision != "allow":
-                return "updatedInput without allow"
-            if decision == "allow" and "updatedInput" not in specific:
-                return "unsupported allow"
-            if decision == "ask":
-                return "unsupported ask"
-            if decision == "deny" and not str(specific.get("permissionDecisionReason", "")).strip():
-                return "deny without reason"
-            if decision is None and "permissionDecisionReason" in specific:
-                return "reason without decision"
-        else:
-            legacy = value.get("decision")
-            if legacy == "approve":
-                return "unsupported approve"
-            if legacy == "block" and not str(value.get("reason", "")).strip():
-                return "block without reason"
-            if legacy is None and "reason" in value:
-                return "reason without decision"
-    elif event == "PermissionRequest":
-        if universal_continue is False or "stopReason" in value or value.get("suppressOutput"):
-            return "PermissionRequest unsupported universal field"
-        decision = specific.get("decision") or {}
-        if any(k in decision for k in ("updatedInput", "updatedPermissions")) or decision.get("interrupt"):
-            return "PermissionRequest unsupported decision field"
-    elif event == "PostToolUse":
-        if value.get("suppressOutput"):
-            return "PostToolUse unsupported suppressOutput"
-        if "updatedMCPToolOutput" in specific:
-            return "unsupported updatedMCPToolOutput"
-        blocks = value.get("decision") == "block"
-        if blocks and not str(value.get("reason", "")).strip():
-            return "block without reason"
-        if not blocks and universal_continue and "reason" in value:
-            return "reason without decision"
-    elif event in {"Stop", "SubagentStop"}:
-        if value.get("decision") == "block" and universal_continue and not str(value.get("reason", "")).strip():
-            return "block without reason"
-    elif event == "UserPromptSubmit":
-        if value.get("decision") == "block" and universal_continue and not str(value.get("reason", "")).strip():
-            return "block without reason"
-    return None
-
-
 def _assert_accepted(event: str, response: CodexResponse) -> None:
-    verdict = _parser_verdict(event, response.stdout)
+    verdict = parser_verdict(event, response.stdout)
     assert verdict is None, (event, verdict, response.stdout)
 
 
@@ -135,7 +57,7 @@ def _assert_accepted(event: str, response: CodexResponse) -> None:
 
 def test_the_shared_deny_envelope_is_the_failing_input_and_the_adapter_makes_it_a_deny() -> None:
     raw = _lib().deny_envelope("git push is refused here", "push refused")
-    assert _parser_verdict("PreToolUse", raw) is not None, "the Claude envelope must remain invalid for Codex"
+    assert parser_verdict("PreToolUse", raw) is not None, "the Claude envelope must remain invalid for Codex"
     response = adapt_stdout("PreToolUse", raw)
     _assert_accepted("PreToolUse", response)
     specific = json.loads(response.stdout)["hookSpecificOutput"]
@@ -280,7 +202,7 @@ def test_garbage_input_never_raises_and_never_emits_something_codex_refuses() ->
     for event in sorted(EVENTS):
         for item in garbage:
             response = adapt(event, item) if not isinstance(item, str) else adapt_stdout(event, item)
-            assert _parser_verdict(event, response.stdout) is None, (event, item, response.stdout)
+            assert parser_verdict(event, response.stdout) is None, (event, item, response.stdout)
 
 
 def test_unknown_event_emits_nothing() -> None:

@@ -211,6 +211,12 @@ VERB_TABLE: dict[str, str] = {
     # transcript shows no T1 put. A warning, not a verdict: the envelope is
     # additionalContext and carries no decision key.
     "subagent-stop-t1-nudge": "nexus.hooks.subagent_stop_t1_nudge",
+    # The Codex package's hooks (RDR-268 Step 7, nexus-c6t9v.2.11). Each is named in
+    # codex/conexus/hooks/hooks.json with ``--codex`` after the verb, never in the Claude plugin's hooks.json.
+    "codex-session-start": "nexus.hooks.codex_session_start",
+    "codex-compact": "nexus.hooks.codex_compact_verb",
+    "codex-session-end": "nexus.hooks.codex_session_end",
+    "codex-stop-review": "nexus.hooks.codex_stop_review",
 }
 
 #: Test-only dispatch override, read solely by
@@ -265,6 +271,19 @@ def _write_utf8(stream, text: str) -> None:
     buffer.write(text.encode("utf-8"))
     buffer.flush()
 
+def _codex_response(payload: object, stdout: str) -> str | None:
+    """*stdout* as the response Codex accepts for the payload's event; None when there is nothing it would accept."""
+    from nexus._hook_runtime.codex_adapter import adapt_stdout, event_of  # noqa: PLC0415 — deferred: only a --codex dispatch pays this
+
+    event = event_of(payload, None)
+    if event is None:
+        try:
+            event = event_of(None, json.loads(stdout))
+        except ValueError:
+            event = None
+    return adapt_stdout(event, stdout).stdout if event else None
+
+
 def main() -> None:
     """Dispatch ``sys.argv[1]`` to its verb's ``run()``.
 
@@ -288,6 +307,10 @@ def main() -> None:
         sys.stderr.write("nx-hook: missing verb argument\n")
         sys.exit(2)
     verb = argv[0]
+    # ``--codex`` after the verb: the hook runs for Codex, so its output goes through the response adapter
+    # (nexus._hook_runtime.codex_adapter) and anything Codex would refuse is dropped. Without it the Claude
+    # envelope is written untouched.
+    codex = "--codex" in argv[1:]
     module_path = _resolve_verb_module(verb)
     if module_path is None:
         # A plugin ahead of this installed CLI is expected to name a verb
@@ -438,8 +461,11 @@ def main() -> None:
             os.dup2(saved_stdout_fd, guarded_fd)
             os.close(saved_stdout_fd)
 
-    if result.stdout is not None:
-        _write_utf8(real_stdout, result.stdout + "\n")
+    out = result.stdout
+    if codex and out is not None:
+        out = _codex_response(read.get("payload"), out)
+    if out is not None:
+        _write_utf8(real_stdout, out + "\n")
 
     # Every verb is forced to 0: a crash IS the hook choosing to say nothing,
     # which is failing open.

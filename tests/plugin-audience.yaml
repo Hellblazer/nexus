@@ -579,6 +579,14 @@ modules:
     predicates:
     - t1_nudge_enabled
     - telemetry_enabled
+  nexus.hooks.codex_session_start:
+    wrapper: none
+    predicates: []
+  nexus.hooks.codex_stop_review:
+    wrapper: none
+    predicates: []
+    not_injected:
+      _PASSTHROUGH: a rollout field name the hook reads; never injected
 constants:
 - id: nexus.hooks.subagent_start:_RELAY
   audience: EVERY-USER
@@ -922,6 +930,18 @@ constants:
   audience: EVERY-USER
   gate: none
   evidence: 'RDR-260 row A: the git guard tells every user''s subagent the clone or init shape that passes when it denies one; names no nexus path or host'
+  target_state: as is
+  phase: '3'
+- id: nexus.hooks.codex_session_start:_FIXED_LINES
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: what a Codex thread has (mail notice, shared T1, nx brief); the Codex package registers the hook in codex/conexus/hooks/hooks.json, which the Claude plugin does not read'
+  target_state: as is
+  phase: '3'
+- id: nexus.hooks.codex_session_start:TRUNCATION_MARKER
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Step 7: the marker printed when the session context hit its size bound'
   target_state: as is
   phase: '3'
 rules:
