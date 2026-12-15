@@ -10,7 +10,9 @@ plugin's own: its cached path carries the plugin version, so a block entry would
 by itself, and its spec fits the plugin budget once the two big servers leave it. ``nx upgrade`` refreshes the block,
 because the paths change when the tool is reinstalled.
 
-Everything lives between two marker lines. The rest of the file is never rewritten, a file that does not parse is
+Everything lives between two marker lines. The rest of the file is never rewritten (Codex edits the file with ``toml_edit``,
+which adds a new table, such as a project's trust, just above the END comment; a refresh or removal keeps every table in the
+block that is not one of the installer's and moves it after the block), a file that does not parse is
 refused, the file is backed up before a write (the newest :data:`MAX_BACKUPS` backups are kept) and checked with
 ``tomllib`` after it, and a failed check restores it. A ``config.toml`` that is a symlink is written through the link.
 A server the user already defines outside the block is left alone. An entry point found inside an activated virtual
@@ -39,6 +41,8 @@ END = "# <<< conexus: Codex MCP servers <<<"
 #: Codex's default tool timeout is 300 s and nx_answer's tail runs to about 300 s.
 NEXUS_TOOL_TIMEOUT_S = 600
 HOST_ENV = {"NX_MCP_HOST": "codex"}
+#: The servers the installer writes; a table in the block under one of these names is the installer's, any other is not.
+MANAGED = frozenset({"nexus", "nexus-catalog", "serena"})
 #: Backups of config.toml kept (``config.toml.nexus-backup-<stamp>``); a backup holds a copy of everything in the file.
 MAX_BACKUPS = 5
 
@@ -93,6 +97,52 @@ def _span(lines: list[str]) -> tuple[int, int] | None:
             "the Nexus block in config.toml has a damaged marker pair (a missing, repeated or reversed marker line); "
             "fix or delete the lines between the markers by hand, then run the command again")
     return begins[0], ends[0]
+
+
+def _header_path(line: str) -> tuple[str, ...] | None:
+    """The key path of a ``[table]`` or ``[[array]]`` header line, None for any other line (a key, a comment, a continuation
+    line of an array that starts with a bracket)."""
+    if not line.lstrip().startswith("["):
+        return None
+    try:
+        node: Any = tomllib.loads(line.strip() + "\n")
+    except tomllib.TOMLDecodeError:
+        return None
+    path: list[str] = []
+    while isinstance(node, dict) and len(node) == 1:
+        (key, node), = node.items()
+        path.append(key)
+        if isinstance(node, list) and node:
+            node = node[-1]
+    return tuple(path)
+
+
+def _foreign_tables(inside: list[str]) -> list[tuple[tuple[str, ...], list[str]]]:
+    """The tables of the block's lines that are not the installer's: Codex edits ``config.toml`` with ``toml_edit``, which
+    adds a new table (a project's trust, a server of the user's) just above the trailing END comment, inside the block. Each
+    is returned as its key path and its own lines, with the comment lines directly above its header; the installer's own tables go.
+    A line before the first header that is not a comment is a key of no table of ours: the block cannot be told from a
+    hand edit, so it is refused."""
+    heads = [i for i, line in enumerate(inside) if _header_path(line.rstrip("\r\n")) is not None]
+    for line in inside[:heads[0] if heads else len(inside)]:
+        if line.strip() and not line.lstrip().startswith("#"):
+            raise CodexConfigError(f"the Nexus block in config.toml holds a line outside any table ({line.strip()!r}); move it "
+                                   f"out of the block by hand, then run the command again")
+    starts = []
+    for i in heads:
+        while i > 0 and inside[i - 1].lstrip().startswith("#"):
+            i -= 1
+        starts.append(i)
+    foreign = []
+    for n, head in enumerate(heads):
+        path = _header_path(inside[head].rstrip("\r\n")) or ()
+        if len(path) >= 2 and path[0] == "mcp_servers" and path[1] in MANAGED:
+            continue
+        body = inside[starts[n]:(starts[n + 1] if n + 1 < len(starts) else len(inside))]
+        while body and not body[-1].strip():
+            body = body[:-1]
+        foreign.append((path, body))
+    return foreign
 
 
 def _plugin_dir(home: Path, settings: dict[str, Any], plugin: str, wanted: str) -> Path | None:
@@ -160,6 +210,11 @@ def _entries(home: Path, settings: dict[str, Any], which: Which) -> tuple[list[d
                 if sn else None)
         command = find(spec["command"]) if spec else None
         if spec and command:
+            try:
+                command = _outside_venv(command, notes)
+            except CodexConfigError as exc:
+                notes.append(f"serena was not written: {exc}; the plugin's own server keeps running")
+                return entries, notes
             entries.append({"name": "serena", "command": command,
                             "args": [a.replace("${PLUGIN_ROOT}", str(sn)) for a in spec.get("args", [])]})
         else:
@@ -178,12 +233,14 @@ def _read(path: Path) -> str:
         raise CodexConfigError(f"{path} is not UTF-8 ({exc}); nothing was changed") from exc
 
 
-def _splice(text: str, block: str | None) -> str:
-    """*text* with its marked block replaced by *block* (None removes it); a missing block is appended."""
+def _splice(text: str, block: str | None, foreign: list[tuple[tuple[str, ...], list[str]]] | None = None) -> str:
+    """*text* with its marked block replaced by *block* (None removes it); a missing block is appended. The *foreign*
+    tables (:func:`_foreign_tables`) follow the block, or stand where it was when it is removed."""
     eol = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
     span = _span([line.rstrip("\r\n") for line in lines])
     body = block.replace("\n", eol) if block else None
+    tables = [eol.join(line.rstrip("\r\n") for line in table) + eol for _path, table in foreign or []]
     if span is None:
         if body is None:
             return text
@@ -192,9 +249,11 @@ def _splice(text: str, block: str | None) -> str:
         return (text if text.endswith("\n") else text + eol) + eol + body
     first, last = span
     before = lines[:first]
-    if body is None and before and not before[-1].strip():
+    after = lines[last + 1:]
+    if body is None and not tables and before and not before[-1].strip():
         before = before[:-1]  # the blank line that set the block off from the file's own content
-    return "".join(before) + (body or "") + "".join(lines[last + 1:])
+    middle = (body or "") + "".join((eol if n or body else "") + table for n, table in enumerate(tables))
+    return "".join(before) + middle + "".join(after)
 
 
 def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_run: bool = False,
@@ -205,24 +264,27 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
     text = _read(config)
     lines = text.splitlines()
     span = _span(lines)
-    outside = "\n".join(lines[:span[0]] + lines[span[1] + 1:]) if span else text
+    foreign = _foreign_tables(lines[span[0] + 1:span[1]]) if span else []
+    outside = "\n".join(lines[:span[0]] + lines[span[1] + 1:] + [line for _path, table in foreign for line in ["", *table]]) if span else text
     try:
         settings = tomllib.loads(outside)
     except tomllib.TOMLDecodeError as exc:
         raise CodexConfigError(f"{config} does not parse as TOML ({exc}); nothing was changed. "
                                f"Fix the file, then run this again") from exc
-    notes: list[str] = []
+    notes: list[str] = [f"[{'.'.join(path)}] was added inside the block (Codex does that); it is kept and moved after the block"
+                        for path, _table in foreign]
     names: tuple[str, ...] = ()
     block: str | None = None
     if not remove:
-        entries, notes = _entries(home, settings, which or which_off_cwd)
+        entries, entry_notes = _entries(home, settings, which or which_off_cwd)
+        notes += entry_notes
         yours = set(settings.get("mcp_servers", {}))
         notes += [f"{e['name']} is defined outside the block (yours), so it was left alone" for e in entries
                   if e["name"] in yours]
         entries = [e for e in entries if e["name"] not in yours]
         names = tuple(e["name"] for e in entries)
         block = render_block(entries) if entries else None
-    updated = _splice(text, block)
+    updated = _splice(text, block, foreign)
     if updated == text:
         return SyncResult("unchanged", config, None, names, notes)
     if dry_run:

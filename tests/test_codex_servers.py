@@ -345,3 +345,119 @@ def test_an_entry_point_outside_the_venv_is_used_as_found(tmp_path: Path, monkey
     home = make_home(tmp_path)
     sync(home)
     assert parsed(home)["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
+
+
+TRUST = '[projects."/Users/example/git/some repo"]\ntrust_level = "trusted"\n'
+EXAMPLE = '[mcp_servers.example]\ncommand = "/usr/bin/example"\nargs = ["--flag"]\n'
+
+
+def _codex_inserts(home: Path, *tables: str) -> None:
+    """What Codex's toml_edit does when it adds a table to a file whose last item is our block: the table lands before the
+    END marker, which is a trailing comment of the document."""
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    end = text.index(servers.END)
+    (home / "config.toml").write_text(text[:end] + "\n".join(tables) + "\n" + text[end:], encoding="utf-8")
+
+
+def _stale(home: Path) -> None:
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    (home / "config.toml").write_text(text.replace("/opt/nx/bin/nx-mcp-codex", "/gone/nx-mcp-codex"), encoding="utf-8")
+
+
+def _block_text(home: Path) -> str:
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    return text[text.index(servers.BEGIN):text.index(servers.END)]
+
+
+def test_a_table_codex_added_inside_the_block_survives_a_refresh_and_moves_out_of_it(tmp_path: Path) -> None:
+    home = make_home(tmp_path, 'model = "gpt-5"\n')
+    sync(home)
+    _codex_inserts(home, TRUST, EXAMPLE)
+    _stale(home)
+    note = servers.refresh_servers(home, which=which)
+    assert note and "refreshed" in note
+    table = parsed(home)
+    assert table["projects"]["/Users/example/git/some repo"] == {"trust_level": "trusted"}
+    assert table["mcp_servers"]["example"] == {"command": "/usr/bin/example", "args": ["--flag"]}
+    assert table["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
+    assert "[projects" not in _block_text(home) and "[mcp_servers.example]" not in _block_text(home), "the block holds only the installer's tables"
+    assert sync(home).status == "unchanged", "the moved tables stay where they are on the next run"
+
+
+def test_a_table_codex_added_inside_the_block_survives_remove(tmp_path: Path) -> None:
+    home = make_home(tmp_path, 'model = "gpt-5"\n')
+    sync(home)
+    _codex_inserts(home, TRUST, EXAMPLE)
+    result = sync(home, remove=True)
+    assert result.status == "removed"
+    table = parsed(home)
+    assert table["projects"]["/Users/example/git/some repo"] == {"trust_level": "trusted"}
+    assert table["mcp_servers"] == {"example": {"command": "/usr/bin/example", "args": ["--flag"]}}
+    assert servers.BEGIN not in (home / "config.toml").read_text(encoding="utf-8")
+
+
+def test_dry_run_names_the_tables_it_would_move_and_changes_nothing(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _codex_inserts(home, TRUST)
+    before = (home / "config.toml").read_bytes()
+    result = sync(home, dry_run=True)
+    assert result.status == "would-write"
+    assert any("projects" in n and "some repo" in n for n in result.notes), result.notes
+    assert (home / "config.toml").read_bytes() == before
+
+
+def test_a_foreign_table_that_shares_a_managed_servers_name_prefix_is_not_taken_for_one(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _codex_inserts(home, '[mcp_servers.nexus-extra]\ncommand = "x"\n')
+    sync(home, remove=True)
+    assert parsed(home)["mcp_servers"] == {"nexus-extra": {"command": "x"}}
+
+
+def test_a_comment_above_a_foreign_table_moves_with_it(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _codex_inserts(home, "# added by codex\n" + TRUST)
+    sync(home, remove=True)
+    text = (home / "config.toml").read_text(encoding="utf-8")
+    assert "# added by codex\n[projects." in text
+
+
+def test_a_foreign_table_with_crlf_endings_is_kept(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    text = (home / "config.toml").read_text(encoding="utf-8").replace("\n", "\r\n")
+    (home / "config.toml").write_bytes(text.encode())
+    _codex_inserts(home, TRUST.replace("\n", "\r\n").rstrip("\r\n"))
+    sync(home, remove=True)
+    assert parsed(home)["projects"]["/Users/example/git/some repo"] == {"trust_level": "trusted"}
+
+
+def _venv_which(venv: Path):
+    return lambda name: str(venv / "bin" / name) if name == "uvx" else which(name)
+
+
+def test_serena_launcher_inside_an_activated_venv_is_replaced_by_the_tool_install_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    venv, tool_bin = tmp_path / "work" / ".venv", tmp_path / "tools-bin"
+    tool_bin.mkdir()
+    (tool_bin / "uvx").write_text("#!/bin/sh\n")
+    (tool_bin / "uvx").chmod(0o755)
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(tool_bin))
+    home = make_home(tmp_path)
+    result = servers.sync_servers(home, which=_venv_which(venv))
+    assert parsed(home)["mcp_servers"]["serena"]["command"] == str(tool_bin / "uvx")
+    assert any("virtual environment" in n for n in result.notes)
+
+
+def test_serena_launcher_found_only_inside_an_activated_venv_is_not_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    venv = tmp_path / "work" / ".venv"
+    monkeypatch.setenv("VIRTUAL_ENV", str(venv))
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(tmp_path / "no-such-dir"))
+    home = make_home(tmp_path)
+    result = servers.sync_servers(home, which=_venv_which(venv))
+    written = parsed(home)["mcp_servers"]
+    assert "serena" not in written and "nexus" in written, "the Nexus servers are still written"
+    assert str(venv) not in (home / "config.toml").read_text(encoding="utf-8")
+    assert any("serena was not written" in n and "virtual environment" in n for n in result.notes), result.notes
