@@ -152,6 +152,12 @@ RENAME_REFUSED_REASON: str = "rename_refused"
 #: so it records no shared hold. ``nx doctor`` shows where the floor stands (``GET /v1/status`` ``boot_floor``).
 BOOT_FLOOR_REASON: str = "boot_floor"
 
+#: A search statement ran past the engine's per-statement bound (``NX_SEARCH_STATEMENT_TIMEOUT_MS``, 30 s by default; PostgreSQL
+#: 57014) over many collections (HTTP 503 with ``Retry-After``). Also carries ``bound_ms``, ``collection_count`` and ``route``.
+#: It is about this request, not the edge, so it records no shared hold, and the client does not resend it: the same statement
+#: runs to the same bound again. The typed client error is ``SearchStatementTimeout``; narrowing the search is the remedy.
+SEARCH_STATEMENT_TIMEOUT_REASON: str = "search_statement_timeout"
+
 
 def error_reason(body: Any) -> str | None:
     """The ``reason`` of a decoded error body, or None when it has none.
