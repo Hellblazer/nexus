@@ -485,8 +485,15 @@ def test_no_thread_scope_is_installed_off_the_codex_host(monkeypatch) -> None:
 
 def _record_resets(monkeypatch) -> list[str | None]:
     resets: list[str | None] = []
-    monkeypatch.setattr(subscriptions, "reset_cache", lambda session_id=None: resets.append(session_id))
+    monkeypatch.setattr(subscriptions, "reset_cache", lambda session_id=None, only=None: resets.append(session_id))
     return resets
+
+
+def _seed(monkeypatch, *threads: str) -> None:
+    """Give each thread a cached subscription set, as a served call does; the cache is the test's own."""
+    monkeypatch.setattr(subscriptions, "_CACHE", {})
+    for thread in threads:
+        subscriptions._CACHE[sid(thread)] = subscriptions.SubscriptionSet(session_id=sid(thread))  # noqa: SLF001
 
 
 def test_the_drains_start_before_the_lease_shutdowns_so_a_slow_lease_does_not_eat_their_time(machine: Machine, monkeypatch) -> None:
@@ -531,6 +538,7 @@ def test_a_drain_that_hangs_is_waited_for_less_than_the_identity_exit_budget(mon
 def test_a_lease_let_go_at_the_cap_drops_the_threads_subscription_set(machine: Machine, monkeypatch) -> None:
     monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
     resets = _record_resets(monkeypatch)
+    _seed(monkeypatch, THREAD_A, THREAD_B)
     server = machine.process()
     _scope(server, THREAD_A, THREAD_A)
     assert resets == []
@@ -553,6 +561,7 @@ def test_a_thread_that_holds_no_lease_still_has_its_subscription_set_dropped(bui
     terms: when the thread is let go at the cap, and at shutdown."""
     monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
     resets = _record_resets(monkeypatch)
+    _seed(monkeypatch, THREAD_A)
     identities = thread_identity.ThreadIdentities(build, host="codex")
     assert identities.ensure(THREAD_A) is None
     assert identities.ensure(THREAD_A) is None and resets == [], "the same thread again drops nothing"
