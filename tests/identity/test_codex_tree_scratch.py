@@ -181,21 +181,25 @@ def test_a_threads_lease_let_go_does_not_close_the_store_its_tree_still_uses(mac
 def test_a_call_in_flight_keeps_its_store_until_it_ends(machine: Machine, monkeypatch) -> None:
     monkeypatch.setattr(thread_identity, "MAX_TREES", 1)
     server = machine.process()
+    started, release_call = asyncio.Event(), asyncio.Event()
 
     @server.tool()
     async def slow() -> str:
         from nexus import mcp_infra  # noqa: PLC0415
 
         store, _ = mcp_infra.get_t1()
-        await asyncio.sleep(0.4)
+        started.set()
+        await asyncio.wait_for(release_call.wait(), 10)  # held until the other tree's call has come and gone over the cap
         return json.dumps({"closed_while_in_use": store.closed})
 
     async def go() -> dict:
         async with Client(server, mode="legacy") as client:
             held = asyncio.create_task(client.call_tool("slow", {}, meta=_meta(THREAD_A, THREAD_A)))
-            await asyncio.sleep(0.15)
+            await asyncio.wait_for(started.wait(), 10)
             other = await client.call_tool("scratch_scope", {}, meta=_meta(THREAD_B, THREAD_B))
             assert not other.is_error
+            await asyncio.to_thread(_registry().wait_drains)  # any store the cap let go is closed by now
+            release_call.set()
             return json.loads((await held).content[0].text)
 
     assert asyncio.run(go()) == {"closed_while_in_use": False}
