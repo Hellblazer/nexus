@@ -1,22 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""nexus-zzbtl.4 (Sam, 2026-12-15, rule 4): Service CI for the cut never queues behind an older develop run, and a develop
-push after the engine freeze cannot cancel the cut's run.
+"""nexus-zzbtl.4 (Sam, 2026-12-15, rule 4): Service CI for the cut never queues behind an older develop run.
+
+Halcyon's ruling of 2026-12-15 (round 3): no develop cancel switch. Service CI cancels a superseded run for pull requests only,
+exactly as before. At the engine freeze the cutter cancels the develop runs on strict ancestors of ``TAG_SHA`` with
+``ci_service_verdict.cancel_superseded`` (tests/test_ci_service_cancel.py), and a ``TAG_SHA`` with no run of its own (a commit
+that touches no ``service/`` file) gets a dispatched run.
 
 What this pins, in ``.github/workflows/service-ci.yml``:
 
-* the exact ``cancel-in-progress`` expression: a pull request cancels, a develop push cancels only when the repository variable
-  ``NX_SERVICE_CI_DEVELOP_CANCEL`` is ``on`` (unset, or anything else, keeps develop's no-cancel: GitHub fires a dispatch only
-  when the workflow file on the default branch declares it, so the switch stays off until this change is on main), and nothing
-  else does (main pushes, any other ref, a dispatched run);
-* a ``workflow_dispatch`` run has its own per-sha group, distinct from the develop group, and never cancels. The cut
-  dispatches Service CI on ``TAG_SHA``; develop pushes landing after the freeze cannot reach that run;
-* a dispatched run tests the tree (the paths filter is not consulted) and refuses to run on a sha other than the one it
-  was asked for;
+* ``cancel-in-progress`` is exactly ``github.event_name == 'pull_request'``: nothing else cancels (a develop push, main, a tag,
+  a dispatched run), and no kill-switch variable is read anywhere;
+* a ``workflow_dispatch`` run has its own per-sha group, distinct from the develop group, and never cancels;
+* a dispatched run tests the tree (the paths filter is not consulted) and refuses to run on a sha other than the one it was
+  asked for;
 * ``ci.yml`` keeps its develop slots with no cancel (cancelling on develop livelocked it under continuous pushes).
 
 The group and cancel expressions are evaluated by a small Actions-expression evaluator below (the grammar these two
-expressions use: ``&&``, ``||``, ``==``, ``!=``, ``!``, string literals, ``format``, ``endsWith``, context reads), so the
-test shows what Actions would decide for a push, a dispatch and a later push, not only what the text says.
+expressions use: ``&&``, ``||``, ``==``, ``!=``, ``!``, string literals, ``format``, ``endsWith``, context reads), so the test
+shows what Actions would decide, not only what the text says. The cancel expression's text is pinned too, because the bead's
+acceptance names it; the group expression's text is not (its behaviour is what the evaluator cases check).
 """
 from __future__ import annotations
 
@@ -33,10 +35,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE_CI = ROOT / ".github" / "workflows" / "service-ci.yml"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 
-CANCEL = ("${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop' "
-          "&& vars.NX_SERVICE_CI_DEVELOP_CANCEL == 'on') }}")
-GROUP = ("${{ github.event_name == 'workflow_dispatch' && format('service-ci-cut-{0}', github.sha) "
-         "|| format('service-ci-{0}', github.ref) }}")
+CANCEL = "${{ github.event_name == 'pull_request' }}"
+SWITCH = "NX_SERVICE_CI_DEVELOP_CANCEL"
 
 
 # ---- a small evaluator of GitHub Actions expressions -------------------------------------------------------------------
@@ -166,59 +166,54 @@ def svc() -> dict[str, Any]:
     return _workflow(SERVICE_CI)
 
 
-def test_the_cancel_expression_is_pinned_with_its_kill_switch(svc: dict[str, Any]) -> None:
+def test_the_cancel_expression_is_pinned(svc: dict[str, Any]) -> None:
     assert svc["concurrency"]["cancel-in-progress"] == CANCEL
-    assert "NX_SERVICE_CI_DEVELOP_CANCEL" in CANCEL and "== 'on'" in CANCEL and "!= 'off'" not in CANCEL
 
 
-def test_the_group_expression_is_pinned(svc: dict[str, Any]) -> None:
-    assert svc["concurrency"]["group"] == GROUP
+def test_no_develop_cancel_switch_remains_anywhere() -> None:
+    """Halcyon's round-3 ruling removed the kill switch: no file may still read or document the variable."""
+    for rel in (".github/workflows/service-ci.yml", ".claude/rules/ci-and-runners.md", "docs/agents/ci-cost-discipline.md",
+                ".claude/skills/engine-release/SKILL.md", "src/nexus/ci_service_verdict.py"):
+        assert SWITCH not in (ROOT / rel).read_text(), rel
 
 
-@pytest.mark.parametrize(("event", "ref", "variables", "cancels"), [
-    ("pull_request", "refs/pull/12/merge", {}, True),
-    ("pull_request", "refs/pull/12/merge", {"NX_SERVICE_CI_DEVELOP_CANCEL": "off"}, True),   # the switch is a develop switch only
-    ("push", "refs/heads/develop", {}, False),         # unset: develop keeps its no-cancel (the default)
-    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": ""}, False),
-    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "off"}, False),
-    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "true"}, False),         # only the word `on` turns it on
-    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, True),
-    ("push", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "ON"}, True),            # Actions compares strings without case
-    ("push", "refs/heads/main", {}, False),            # a main push is never cancelled
-    ("push", "refs/heads/main", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
-    ("push", "refs/tags/engine-service-v0.1.213", {}, False),   # a tag run is never cancelled
-    ("push", "refs/tags/engine-service-v0.1.213", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
-    ("push", "refs/heads/release/8.9.1", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),   # nor is a release-branch run
-    ("workflow_dispatch", "refs/heads/develop", {}, False),
-    ("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
-    ("workflow_dispatch", "refs/heads/develop", {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}, False),
+@pytest.mark.parametrize(("event", "ref", "cancels"), [
+    ("pull_request", "refs/pull/12/merge", True),
+    ("push", "refs/heads/develop", False),          # a develop push never cancels a run
+    ("push", "refs/heads/main", False),             # a main push is never cancelled
+    ("push", "refs/tags/engine-service-v0.1.213", False),   # a tag run is never cancelled
+    ("push", "refs/heads/release/8.9.1", False),    # nor is a release-branch run
+    ("workflow_dispatch", "refs/heads/develop", False),
+    ("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", False),
 ])
-def test_what_cancels_what(svc: dict[str, Any], event: str, ref: str, variables: dict[str, str], cancels: bool) -> None:
-    got = evaluate(svc["concurrency"]["cancel-in-progress"], **_ctx(event, ref, "s" * 40, **variables))
+def test_what_cancels_what(svc: dict[str, Any], event: str, ref: str, cancels: bool) -> None:
+    got = evaluate(svc["concurrency"]["cancel-in-progress"], **_ctx(event, ref, "s" * 40))
     assert got is cancels
 
 
-def test_a_develop_push_after_the_freeze_cannot_cancel_the_cut_run(svc: dict[str, Any]) -> None:
+def test_a_develop_push_after_the_freeze_cannot_touch_the_cut_run(svc: dict[str, Any]) -> None:
     """Three runs: develop push at sha A, the cut's dispatch on the frozen sha T, a later develop push at sha B."""
     group, cancel = svc["concurrency"]["group"], svc["concurrency"]["cancel-in-progress"]
-    on = {"NX_SERVICE_CI_DEVELOP_CANCEL": "on"}   # the worst case: develop cancels
-    a = _ctx("push", "refs/heads/develop", "a" * 40, **on)
-    t = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", "t" * 40, **on)
-    b = _ctx("push", "refs/heads/develop", "b" * 40, **on)
+    a = _ctx("push", "refs/heads/develop", "a" * 40)
+    t = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.213", "t" * 40)
+    b = _ctx("push", "refs/heads/develop", "b" * 40)
     g_a, g_t, g_b = (evaluate(group, **c) for c in (a, t, b))
-    assert g_a == g_b, "develop pushes still share one group, so a newer push supersedes an older one"
-    assert g_t != g_b and g_t != g_a, "the cut's run is in no develop group: B's run cannot cancel it"
+    assert g_a == g_b, "develop pushes share one group"
+    assert evaluate(cancel, **b) is False, "and the later push cancels nothing in it"
+    assert g_t != g_b and g_t != g_a, "the cut's run is in no develop group"
     assert g_t == "service-ci-cut-" + "t" * 40, "the cut's group is per sha"
-    assert evaluate(cancel, **t) is False, "and a dispatched run never cancels anything in its own group"
-    assert evaluate(cancel, **b) is True and g_b == g_a, "B does cancel A, which is the point of the change"
-    other = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.214", "u" * 40, **on)
+    assert evaluate(cancel, **t) is False
+    other = _ctx("workflow_dispatch", "refs/heads/cut/engine-service-v0.1.214", "u" * 40)
     assert evaluate(group, **other) != g_t, "two cuts never share a group"
 
 
-def test_a_dispatch_on_the_same_sha_twice_queues_it_never_cancels_it(svc: dict[str, Any]) -> None:
+def test_a_second_dispatch_on_a_sha_shares_its_group_and_never_cancels_the_running_one(svc: dict[str, Any]) -> None:
+    """Same group, no cancel: the second waits behind the first, and a third replaces the pending second (Actions keeps one
+    running and one pending run per group). The workflow comment says so."""
     t = _ctx("workflow_dispatch", "refs/heads/cut/x", "t" * 40)
     assert evaluate(svc["concurrency"]["group"], **t) == evaluate(svc["concurrency"]["group"], **t)
     assert evaluate(svc["concurrency"]["cancel-in-progress"], **t) is False
+    assert "a third replaces the pending second" in SERVICE_CI.read_text()
 
 
 def test_the_other_refs_keep_the_old_group_text(svc: dict[str, Any]) -> None:

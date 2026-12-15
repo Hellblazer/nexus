@@ -30,8 +30,10 @@ on:
       - '.github/actions/maven-cache/**'
   pull_request:
     branches: [main, develop]
-  # The engine cut's run (nexus-zzbtl.4, Sam 2026-12-15 rule 4): the cutter dispatches Service CI on the frozen TAG_SHA, so
-  # a develop push landing after the freeze cannot cancel the run that is the cut's gate. See the concurrency block.
+  # The engine cut's run (nexus-zzbtl.4, Sam 2026-12-15 rule 4): when TAG_SHA touches no service/ file the push trigger gives
+  # it no run, so the cutter dispatches Service CI on a branch pinned to TAG_SHA. See the concurrency block. Whether GitHub
+  # fires a dispatch for this file before it is on the default branch is unverified until a real dispatch runs; the cut
+  # tries the dispatch and falls back when GitHub refuses it (engine-release Step 2).
   workflow_dispatch:
     inputs:
       sha:
@@ -52,31 +54,23 @@ permissions:
 #
 # Who cancels, and who never does:
 #   pull_request                    cancels a superseded run (the 2026-07-06 CI-cost rule, unchanged).
-#   push to develop                 cancels a superseded run only when the repository variable
-#                                   NX_SERVICE_CI_DEVELOP_CANCEL is 'on' (Actions compares strings without case, so 'ON'
-#                                   also turns it on). Unset, or any other value, keeps develop's no-cancel. It ships OFF:
-#                                   GitHub fires a workflow_dispatch only when the workflow file on the DEFAULT branch
-#                                   (main) declares it, so the cut's immune run below cannot exist until a release merges
-#                                   this file to main, and cancelling develop runs before then would let a develop push
-#                                   cancel the cut's own push run with nothing to replace it. Turning it on is Sam's
-#                                   decision once this change is on main. The reason for it: a run that queued behind a
-#                                   superseded develop run cost the 0.1.212 cut 48 minutes. This workflow's push trigger has
-#                                   a paths filter (service/**), so the continuous-push livelock that made ci.yml stop
-#                                   cancelling on develop has far less to feed on here. A livelock alarm
-#                                   (nexus.ci_service_verdict.livelock, report mode, owner release) reports 4 h of develop
-#                                   with no completed verdict. ci.yml keeps its no-cancel develop slots.
-#   push to main, any other ref     never cancelled. A main run or a tag's run is a verdict someone will read; nothing here
-#                                   may cancel it. (Tags and release branches do not trigger this workflow; the expression
-#                                   would still not cancel them.)
-#   workflow_dispatch               never cancels and is never cancelled by a develop push: its group is per sha
-#                                   (service-ci-cut-<sha>), apart from the develop group. The cutter dispatches Service CI on
-#                                   TAG_SHA after the freeze; a develop push that lands later cancels develop's own run, never
-#                                   this one. A second dispatch on the same sha queues behind the first.
+#   push to develop                 never cancels, as before: this workflow's push runs are the evidence a cut reads, and a
+#                                   cancelling develop would let a later push cancel the run on the frozen TAG_SHA. The cut
+#                                   removes the older develop runs itself at the freeze instead: `python -m
+#                                   nexus.ci_service_verdict cancel <TAG_SHA>` cancels the runs in progress or pending on a
+#                                   strict ancestor of TAG_SHA, and nothing else (engine-release Step 2).
+#   push to main, any other ref     never cancelled.
+#   workflow_dispatch               never cancels. The cut dispatches Service CI on a branch pinned to TAG_SHA when TAG_SHA
+#                                   has no run of its own (a commit that touches no service/ file: the push trigger below
+#                                   has a paths filter). Its group is per sha (service-ci-cut-<sha>), apart from every
+#                                   develop run's group. A second dispatch on the same sha queues behind the first;
+#                                   a third replaces the pending second (one running and one pending run per group).
 # The cancel expression is pinned, and evaluated for a push, a dispatch and a later push, in
-# tests/test_service_ci_concurrency_shape.py.
+# tests/test_service_ci_concurrency_shape.py. A livelock alarm (nexus.ci_service_verdict.livelock, report mode, owner
+# release) reports a develop run that waited 4 h for a verdict.
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && format('service-ci-cut-{0}', github.sha) || format('service-ci-{0}', github.ref) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/develop' && vars.NX_SERVICE_CI_DEVELOP_CANCEL == 'on') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:

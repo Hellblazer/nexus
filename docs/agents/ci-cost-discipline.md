@@ -25,23 +25,25 @@ PRs #1375/#1376):
   self-hosted runners on owned hardware carry no per-minute charge and are the
   exception; see § Self-hosted runners and fork PRs.
 - **Every workflow has a concurrency group; superseded runs cancel.**
-  Service CI may cancel on develop pushes too (Sam, 2026-12-15), behind the
-  repository variable `NX_SERVICE_CI_DEVELOP_CANCEL`, which ships off: only `on`
-  (any case) turns it on, and unset or anything else keeps develop's no-cancel.
-  The reason is a cut's run that queued behind a superseded develop run for 48
-  minutes. GitHub fires a `workflow_dispatch` only when the workflow file on the
-  default branch (main) declares it, so the cut's immune run cannot exist until a
-  release merges this change to main; turning the switch on is Sam's decision
-  after that. This is the exception to the develop no-cancel rule, and only for
-  `service-ci.yml`: its push trigger has a `service/**` paths filter, and `ci.yml`
-  keeps its no-cancel develop slots (cancelling there livelocked under continuous
-  pushes). A main or tag run is never cancelled. The cut dispatches Service CI on
-  `TAG_SHA` (`workflow_dispatch`, group `service-ci-cut-<sha>`, never cancelled and
-  never cancelled by a develop push) and accepts only that run's verdict; while
-  main lacks the trigger it accepts the develop push run of `TAG_SHA`. A cancelled
-  run is no verdict, neither red nor green. Livelock alarm, report mode, owner
-  release: no completed develop Service CI verdict for 4 hours while runs wanted
-  one, printed by stage-0 (`nexus.ci_service_verdict.livelock_line`).
+- **Service CI keeps develop's no-cancel and has its own cut protocol (Sam,
+  2026-12-15).** A cut's run that queued behind a superseded develop run cost 48
+  minutes on 0.1.212. `service-ci.yml` stays `cancel-in-progress` for pull requests
+  only, so a later develop push can never cancel the run on the frozen `TAG_SHA`.
+  At the freeze the cutter cancels Service CI's develop runs that are in progress or
+  pending on a strict ancestor of `TAG_SHA` (`python -m nexus.ci_service_verdict
+  cancel <TAG_SHA>`, `--dry-run` first), never `ci.yml`'s. A `TAG_SHA` that touches
+  no `service/` file has no run of its own (the push trigger has a paths filter), so
+  the cutter dispatches Service CI on a branch pinned to it (`workflow_dispatch`,
+  group `service-ci-cut-<sha>`, never cancelled); whether GitHub fires a dispatch for
+  a workflow file not yet on the default branch is unverified until a real dispatch
+  runs. The verdict is `ci_service_verdict.java_green_for_tree`: a completed develop
+  push or dispatched run on a commit with the same `service/` tree whose `Java tests
+  + jOOQ codegen drift guard` job concluded success. A cancelled run is no verdict,
+  neither red nor green. A pending run on `TAG_SHA` can still be replaced by a newer
+  pending develop push, which delays the cut and never gives a wrong verdict.
+  Livelock alarm, report mode, owner release: a develop push run waited 4 hours for
+  a verdict (`ci_service_verdict.livelock_line`; stage-0 will print it once
+  the stage-0 bead wires it in).
 - **Full matrix breadth only at merge boundaries.** PRs run the full
   matrix; interior branch pushes run the minimal representative.
 - **Tag cadence is a cost decision.** Batch related work into one cut.
