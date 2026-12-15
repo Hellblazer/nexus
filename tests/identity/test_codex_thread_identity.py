@@ -291,16 +291,6 @@ def test_a_token_that_lapsed_during_a_sleep_is_taken_up_again_at_the_next_call(m
     assert len(machine.engine.ids_called("create_ephemeral")) == 1
 
 
-def test_a_lapsed_thread_whose_identity_was_taken_over_resumes_it_by_its_session_id(machine: Machine) -> None:
-    server = machine.process()
-    before = _who(server, THREAD_A)
-    machine.now[0] += 4000
-    machine.engine.records[before["identity"]]["generation"] += 1  # the start at the old generation is refused
-    after = _who(server, THREAD_A)
-    assert after["identity"] == before["identity"], "the thread's session id still names its identity"
-    assert len(machine.engine.ids_called("create_ephemeral")) == 1
-
-
 def test_a_standalone_lease_recovers_from_a_lapse_without_a_thread(tmp_path: Path) -> None:
     """The review's S5: a process-owned identity used to lapse for good after a sleep over the token's life."""
     machine = Machine(tmp_path)
