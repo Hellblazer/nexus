@@ -33,7 +33,7 @@ as a message.
 has answered. After you ask a question with it, end your turn and wait: the answer
 arrives as the user's next message. Do not go on as if you had an answer.
 
-At most four children run at once. Preserve independent review requirements
+Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
 and report missing capabilities. Claude permissions, Claude model names,
 hook events, channels and automatic session cleanup do not apply here.
 
