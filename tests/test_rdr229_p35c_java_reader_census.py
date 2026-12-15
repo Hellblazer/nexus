@@ -12,6 +12,7 @@ UNRESOLVED line in its output; the test pins that the two agree, so none is drop
 """
 from __future__ import annotations
 
+import collections
 import subprocess
 import sys
 from pathlib import Path
@@ -84,9 +85,11 @@ def test_the_two_upserts_name_no_typed_name_column_in_their_conflict_target():
 
 
 def test_every_unresolved_occurrence_is_a_row_and_a_printed_line():
-    printed = {tuple(ln.split()[1:5]) for ln in _run().stdout.splitlines() if ln.startswith("UNRESOLVED ")}
-    in_file = {(r[0], r[1], r[3], r[4]) for r in _rows() if r[2] == "?"}
-    assert printed == in_file, f"printed only: {sorted(printed - in_file)[:5]}; in the file only: {sorted(in_file - printed)[:5]}"
+    # By (file, name_column, op) with a count, never by line: a committed line goes stale when an unrelated edit moves the site (nexus-zzbtl.2)
+    printed = collections.Counter((p[1], p[3], p[4]) for p in
+                                  {tuple(ln.split()[:5]) for ln in _run().stdout.splitlines() if ln.startswith("UNRESOLVED ")})
+    in_file = collections.Counter((r[0], r[3], r[4]) for r in _rows() if r[2] == "?")
+    assert printed == in_file, f"printed only: {sorted((printed - in_file).elements())[:5]}; in the file only: {sorted((in_file - printed).elements())[:5]}"
     assert printed, "a run with no unresolved occurrence at all means the resolver stopped asking (the census holds dynamic tables)"
 
 
@@ -284,13 +287,14 @@ def test_the_sidecar_agrees_with_a_source_scan_of_the_accessor_calls():
     import re
     accessor = re.compile(r"jsonbGetAttribute(?:AsText)?\(")
     literal_key = re.compile(r"jsonbGetAttribute(?:AsText)?\([^()]*(?:\([^()]*\))*[^()]*,\s*(?:\"[^\"]*\"|[A-Z][A-Z0-9_.]*)\s*\)")
-    found = set()
+    # Counted per file, never by line: the sidecar's committed line goes stale when an unrelated edit moves a site (nexus-zzbtl.2)
+    found: collections.Counter[str] = collections.Counter()
     for p in sorted((_REPO / "service/src/main/java").rglob("*.java")):
-        for i, ln in enumerate(p.read_text().splitlines(), 1):
+        for ln in p.read_text().splitlines():
             if ln.strip().startswith(("//", "*", "/*")):
                 continue
             if accessor.search(ln) and not literal_key.search(ln):
-                found.add((p.relative_to(_REPO).as_posix(), i))
-    listed = {(r[0], int(r[1])) for r in _excluded() if r[3].startswith("jsonbGetAttribute")}
-    assert found == listed, f"scan only: {sorted(found - listed)}; sidecar only: {sorted(listed - found)}"
-    assert len(found) >= 10
+                found[p.relative_to(_REPO).as_posix()] += 1
+    listed = collections.Counter(r[0] for r in _excluded() if r[3].startswith("jsonbGetAttribute"))
+    assert found == listed, f"scan only: {sorted((found - listed).elements())}; sidecar only: {sorted((listed - found).elements())}"
+    assert sum(found.values()) >= 10
