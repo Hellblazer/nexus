@@ -13,6 +13,7 @@ and is never written, pruned or removed. Every test writes into a temporary ``CO
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -263,3 +264,100 @@ def test_upgrade_refreshes_installed_agents_after_the_servers(tmp_path: Path, mo
     assert notice and "agent profiles" in notice and re.search(r"refreshed", notice)
     assert (home / "agents/nexus-debugger.toml").read_text(encoding="utf-8").startswith(agents.MARKER + ", generated from")
     assert os.path.isdir(home / "agents")
+
+
+# --- project copies (critique 3): nx upgrade refreshes the ones install-agents --project recorded ---------------------------
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "nexus-config"
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(path))
+    return path
+
+
+def _stale(directory: Path) -> Path:
+    stale = directory / "nexus-debugger.toml"
+    stale.write_text(f"{agents.MARKER}, stale\nname = \"nexus-debugger\"\n", encoding="utf-8")
+    return stale
+
+
+def test_a_project_install_is_recorded_and_a_remove_forgets_it(tmp_path: Path, config_dir: Path) -> None:
+    home, project = make_home(tmp_path), tmp_path / "proj"
+    project.mkdir()
+    agents.sync_agents(home, project=project, dry_run=True)
+    assert not (config_dir / agents.PROJECTS_FILE).exists(), "a dry run records nothing"
+    agents.sync_agents(home, project=project)
+    assert json.loads((config_dir / agents.PROJECTS_FILE).read_text(encoding="utf-8")) == [str(project.resolve())]
+    agents.sync_agents(home, project=project)  # unchanged still records once
+    assert agents._projects() == [str(project.resolve())]
+    agents.sync_agents(home, project=project, remove=True)
+    assert agents._projects() == []
+    agents.sync_agents(home)
+    assert agents._projects() == [], "a user-level install records no project"
+
+
+def test_nx_upgrade_refreshes_a_recorded_project_copy_and_skips_one_that_is_gone(tmp_path: Path, config_dir: Path) -> None:
+    home = make_home(tmp_path)
+    live, gone = tmp_path / "live", tmp_path / "gone"
+    live.mkdir()
+    gone.mkdir()
+    agents.sync_agents(home, project=live)
+    agents.sync_agents(home, project=gone)
+    stale = _stale(live / ".codex/agents")
+    shutil.rmtree(gone)
+    notice = agents.refresh_agents(home, dry_run=True)
+    assert notice and str(live / ".codex/agents") in notice and "would be refreshed" in notice
+    assert stale.read_text(encoding="utf-8").endswith("name = \"nexus-debugger\"\n"), "a dry run writes nothing"
+    assert str(gone.resolve()) in agents._projects(), "a dry run does not edit the record"
+    notice = agents.refresh_agents(home)
+    assert notice and str(live / ".codex/agents") in notice and "refreshed" in notice and str(gone) not in notice
+    assert stale.read_text(encoding="utf-8").startswith(agents.MARKER + ", generated from")
+    assert agents._projects() == [str(live.resolve())], "the vanished project was dropped"
+    assert agents.refresh_agents(home) is None
+
+
+def test_a_project_nobody_recorded_is_not_touched_by_upgrade(tmp_path: Path, config_dir: Path) -> None:
+    home, project = make_home(tmp_path), tmp_path / "unrecorded"
+    (project / ".codex/agents").mkdir(parents=True)
+    stale = _stale(project / ".codex/agents")
+    before = stale.read_text(encoding="utf-8")
+    assert agents.refresh_agents(home) is None and stale.read_text(encoding="utf-8") == before
+
+
+def test_upgrade_reports_user_and_project_refreshes_together(tmp_path: Path, config_dir: Path) -> None:
+    home, project = make_home(tmp_path), tmp_path / "proj"
+    project.mkdir()
+    agents.sync_agents(home)
+    agents.sync_agents(home, project=project)
+    _stale(home / "agents")
+    _stale(project / ".codex/agents")
+    lines = (agents.refresh_agents(home) or "").splitlines()
+    assert len(lines) == 2 and str(home / "agents") in lines[0] and str(project / ".codex/agents") in lines[1]
+
+
+def test_a_config_directory_that_cannot_be_written_does_not_fail_an_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(blocker / "sub"))
+    home, project = make_home(tmp_path), tmp_path / "proj"
+    project.mkdir()
+    assert agents.sync_agents(home, project=project).status == "written"
+    assert agents.refresh_agents(home) is None
+
+
+def test_the_marker_line_claims_only_what_install_agents_and_upgrade_do() -> None:
+    first = (GENERATED["conexus"] / "nexus-developer.toml").read_text(encoding="utf-8").splitlines()[0]
+    assert "nx codex install-agents" in first and "nx upgrade" in first and "install-servers" not in first
+
+
+def test_nx_upgrade_itself_reaches_a_recorded_project_copy(tmp_path: Path, config_dir: Path) -> None:
+    from nexus import plugin_lockstep as plugins  # noqa: PLC0415
+
+    home, project = make_home(tmp_path), tmp_path / "proj"
+    project.mkdir()
+    agents.sync_agents(home, project=project)
+    stale = _stale(project / ".codex/agents")
+    notice = plugins.converge_codex(dry_run=False, home=home, which=BIN.get)
+    assert notice and str(project / ".codex/agents") in notice
+    assert stale.read_text(encoding="utf-8").startswith(agents.MARKER + ", generated from")
