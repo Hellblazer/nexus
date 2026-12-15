@@ -211,6 +211,9 @@ def test_client_steps_leave_a_running_stale_service_untouched(box, service, monk
     the process whose pid the registry holds must be the same live process afterwards."""
     pid = service["proc"].pid
     entered = _forbid_the_rest(monkeypatch)
+    # The hooks step reads the registered repos from the catalog, which needs a tenant this in-process test does not
+    # set up; the subprocess test below runs that step for real.
+    monkeypatch.setattr(up, "_refresh_all_git_hooks", lambda: None)
     signals: list[tuple[int, int]] = []
     real_kill = os.kill
 

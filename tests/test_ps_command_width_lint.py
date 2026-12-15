@@ -81,7 +81,9 @@ def test_the_scan_sees_the_calls_it_guards() -> None:
         # dispatch to it without importing nexus. This assert is what noticed
         # -- the scan kept passing while its subject had left the file.
         "src/nexus/_install/census_core.py",
-        "src/nexus/commands/doctor.py",
+        # Moved from src/nexus/commands/doctor.py when the orphan-tracker
+        # row got its own module (the 8.8.0 shakedown follow-up).
+        "src/nexus/orphan_trackers.py",
     ):
         assert any(loc.startswith(expected + ":") for loc in locations), expected
 
