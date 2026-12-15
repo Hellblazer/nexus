@@ -35,6 +35,7 @@ Usage::
     scripts/meta_tests.py select --base origin/develop      # what would run, and why
     scripts/meta_tests.py run --base origin/develop         # run the Python ones
     scripts/meta_tests.py build                             # rewrite the manifest (a lab run)
+    scripts/meta_tests.py staleness [--json]                # manifest age and the run-all count (report mode)
 """
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ import tempfile
 import time
 import warnings
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 #: Gzipped: a binary file, so the repo-wide text censuses it records (route names, retired
@@ -78,6 +80,16 @@ NOT_COVERED = (
     " hand, Sam 2026-11-23), census-style tests that carry neither mark, and the Java source walkers (printed above"
     " when selected)"
 )
+
+
+#: Manifest staleness (nexus-zzbtl.3), a report-mode check owned by release. The incident it answers: the manifest
+#: went unbuilt from 2026-11-18 for four weeks and selection degraded to run-all for 267 tests, so a push ran far
+#: more meta-tests than its diff reached and nobody saw why. It never fails a run. Alarm lines (RDR-258 rule (h)):
+#: more than this many tests falling to run-all, or a manifest older than this many days. Only Sam's alarm
+#: lines move; promotion out of report mode is a later owner decision.
+STALE_RUN_ALL_LINE = 30
+STALE_AGE_DAYS_LINE = 14
+STALENESS_OWNER = "release"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -456,6 +468,125 @@ def java_command(sel: Selection) -> str | None:
     )
 
 
+# ── staleness (report mode) ─────────────────────────────────────────────────
+
+
+def built_at_now() -> str:
+    """The build stamp: when the manifest was written, as an aware ISO-8601 UTC time."""
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+@dataclass(frozen=True)
+class Staleness:
+    """How far the manifest has fallen behind: its age and the tests selection runs whatever the diff."""
+    built_from: str | None
+    built_at: datetime | None
+    age_days: float | None  # None: no manifest, or no way to date it
+    known: int
+    run_all_tests: dict[str, str]  # test file -> why it runs whatever the diff
+    over_run_all: bool
+    over_age: bool
+
+    @property
+    def run_all(self) -> int:
+        return len(self.run_all_tests)
+
+    @property
+    def alarm(self) -> bool:
+        return self.over_run_all or self.over_age
+
+    def line(self) -> str:
+        """The one report line. Names the count of tests falling to run-all and the manifest age."""
+        if self.age_days is None:
+            age = "built at an unknown time (no manifest, or no build date to read)"
+        else:
+            age = f"built {self.built_at:%Y-%m-%d} ({self.age_days:.1f} days ago"
+            age += f", from {self.built_from[:10]})" if self.built_from else ")"
+        head = f"meta-surfaces staleness (report mode, owner {STALENESS_OWNER}): "
+        body = f"manifest {age}; {self.run_all} of {self.known} meta-tests fall to run-all"
+        lines = f"alarm lines: more than {STALE_RUN_ALL_LINE} tests or {STALE_AGE_DAYS_LINE} days"
+        if not self.alarm:
+            return f"{head}{body}; {lines}; ok"
+        why = []
+        if self.over_run_all:
+            why.append(f"{self.run_all} tests fall to run-all")
+        if self.over_age:
+            why.append("age unknown" if self.age_days is None else f"{self.age_days:.1f} days old")
+        return (f"{head}{body}; {lines}; ALARM ({', '.join(why)}): rebuild with"
+                " `scripts/meta_tests.py build` on a lab host (a report, it does not fail the run)")
+
+    def as_json(self) -> dict:
+        return {
+            "built_from": self.built_from,
+            "built_at": self.built_at.isoformat() if self.built_at else None,
+            "age_days": self.age_days,
+            "known": self.known,
+            "run_all": self.run_all,
+            "run_all_tests": self.run_all_tests,
+            "over_run_all": self.over_run_all,
+            "over_age": self.over_age,
+            "alarm": self.alarm,
+            "alarm_lines": {"run_all": STALE_RUN_ALL_LINE, "age_days": STALE_AGE_DAYS_LINE},
+            "owner": STALENESS_OWNER,
+            "mode": "report",
+        }
+
+
+def _built_at(repo: Path, manifest: dict) -> datetime | None:
+    """When the manifest was built: its own ``built_at`` stamp; else (a manifest older than the
+    stamp) the commit date of the commit it was built from; else the date of the last commit that
+    touched the manifest file (a build on a lab copy records a sha the repo may never hold)."""
+    raw = manifest.get("built_at")
+    for args in (("show", "-s", "--format=%cI", manifest.get("built_from") or ""),
+                 ("log", "-1", "--format=%cI", "--", MANIFEST)):
+        if raw:
+            break
+        if args[-1] == "":
+            continue
+        try:
+            raw = git(repo, *args).strip()
+        except subprocess.CalledProcessError:
+            raw = ""
+    try:
+        when = datetime.fromisoformat(raw or "")
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = None) -> Staleness:
+    """Manifest age and the tests that fall to run-all, against the alarm lines. Public so the
+    stage-0 runner (nexus-zzbtl.1) prints it. ``now`` is injectable; the age is None for a missing
+    manifest or one that cannot be dated, which counts as over the age line."""
+    if manifest is None:
+        mpath = repo / MANIFEST
+        manifest = load_manifest(mpath) if mpath.is_file() else {}
+    now = now or datetime.now(timezone.utc)
+    # An empty diff reaches no test, so what remains in ``always`` is every test that runs whatever the diff.
+    sel = select(repo, [], "", manifest)
+    built_at = _built_at(repo, manifest) if manifest else None
+    age = max((now - built_at).total_seconds() / 86400, 0.0) if built_at else None
+    return Staleness(
+        built_from=manifest.get("built_from"),
+        built_at=built_at,
+        age_days=age,
+        known=len(sel.known),
+        run_all_tests=dict(sel.always),
+        over_run_all=len(sel.always) > STALE_RUN_ALL_LINE,
+        over_age=age is None or age > STALE_AGE_DAYS_LINE,
+    )
+
+
+def cmd_staleness(args: argparse.Namespace) -> int:
+    s = staleness(Path(args.repo).resolve())
+    if args.json:
+        json.dump(s.as_json(), sys.stdout, indent=1, sort_keys=True)
+        print()
+    else:
+        print(s.line())
+    return 0  # report mode: an alarm is printed, never failed on
+
+
 # ── commands ─────────────────────────────────────────────────────────────────
 
 
@@ -478,6 +609,7 @@ def cmd_select(args: argparse.Namespace) -> int:
     else:
         report(sel)
         print(f"selection took {time.monotonic() - t0:.1f}s")
+        print(staleness(repo).line())
         cmd = java_command(sel)
         if cmd:
             print(cmd)
@@ -494,6 +626,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     picked = sorted(set(sel.selected) | set(sel.always))
     files = [f for f in picked if (repo / f).is_file()]
     print(f"selection took {t_select:.1f}s")
+    print(staleness(repo).line())
     rc = 0
     runs = []
     if files:
@@ -596,6 +729,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     manifest = {
         "about": "Generated by scripts/meta_tests.py build; do not edit. What each meta-test read, per file.",
         "built_from": git(repo, "rev-parse", "HEAD").strip(),
+        "built_at": built_at_now(),
         "tests": tests,
     }
     write_manifest(repo / MANIFEST, manifest)
@@ -649,8 +783,11 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--repo", default=".")
     b.add_argument("--jobs", type=int, default=0, help="files traced at once (default: the grant's or host's cores)")
     b.add_argument("pytest_args", nargs="*", help="extra pytest arguments, e.g. -n auto")
+    st = sub.add_parser("staleness", help="manifest age and the run-all count against the alarm lines (report mode)")
+    st.add_argument("--repo", default=".")
+    st.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    return {"select": cmd_select, "run": cmd_run, "build": cmd_build}[args.cmd](args)
+    return {"select": cmd_select, "run": cmd_run, "build": cmd_build, "staleness": cmd_staleness}[args.cmd](args)
 
 
 if __name__ == "__main__":
