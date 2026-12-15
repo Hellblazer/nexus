@@ -121,6 +121,53 @@ class Report:
         return "\n".join(lines)
 
 
+
+def hooks_listing(codex: Path, cwd: Path, timeout: float, env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The ``hooks/list`` answer of a short-lived ``codex app-server`` for *cwd*, or None when it did not come in time. It starts
+    app-server, which syncs plugins and creates databases in ``CODEX_HOME``: *env* must name a throwaway home. The shipped doctor
+    never does this; the gate uses it as the reference the doctor's own trust computation is checked against."""
+    proc = subprocess.Popen([str(codex), "app-server", "--listen", "stdio://"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1, env=dict(env))
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    try:
+        assert proc.stdin is not None
+        for message in ({"id": 1, "method": "initialize",
+                         "params": {"clientInfo": {"name": "nx-gate", "version": "1"}, "capabilities": {"experimentalApi": True}}},
+                        {"method": "initialized"},
+                        {"id": 2, "method": "hooks/list", "params": {"cwds": [str(cwd)]}}):
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                line = lines.get(timeout=max(0.01, end - time.monotonic()))
+            except queue.Empty:
+                return None
+            if line is None:
+                return None
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(reply, dict) and reply.get("id") == 2:
+                result = reply.get("result")
+                return result if isinstance(result, dict) else None
+    finally:
+        try:
+            proc.stdin.close()  # type: ignore[union-attr]
+            proc.wait(timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            proc.kill()
+
+
 class GateAbort(Exception):
     """A step cannot go on (a command failed, a file is missing); the later steps are skipped."""
 
@@ -548,12 +595,12 @@ class Gate:
     def step_hooks(self) -> None:
         r = self.report
         sys.path.insert(0, str(self.root / "src"))
-        from nexus import codex_doctor  # noqa: PLC0415 -- the tree under test, for its hooks/list client
+        from nexus import codex_doctor  # noqa: PLC0415 -- the tree under test, for its trust computation
 
         installed = self.installed["conexus"]
         manifest = json.loads((installed / "plugin.json").read_text(encoding="utf-8"))
         hooks_file = json.loads((installed / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-        answer = codex_doctor._hooks_listing(self.codex, self.project, 30.0, env=self.env())  # noqa: SLF001
+        answer = hooks_listing(self.codex, self.project, 30.0, self.env())
         if not r.add("hooks", "codex app-server answers hooks/list", answer is not None):
             raise GateAbort("no hooks/list answer")
         group = answer["data"][0]
@@ -566,16 +613,44 @@ class Gate:
         r.add("hooks", "a fresh home leaves every hook untrusted (Codex skips them until the user trusts)",
               {h["trustStatus"] for h in listed} == {"untrusted"}, f"{Counter(h['trustStatus'] for h in listed)}")
         r.count("hooks listed", len(listed))
+        self._doctor_vs_codex(codex_doctor, installed, listed, "untrusted")
         self._trust(listed)
-        trusted = codex_doctor._hooks_listing(self.codex, self.project, 30.0, env=self.env())  # noqa: SLF001
+        trusted = hooks_listing(self.codex, self.project, 30.0, self.env())
         after = [h for h in (trusted or {"data": [{"hooks": []}]})["data"][0]["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
         r.add("hooks", "trusting each listed hash makes every hook trusted", len(after) == len(listed) and
               {h["trustStatus"] for h in after} == {"trusted"}, f"{Counter(h['trustStatus'] for h in after)}")
-        rows = codex_doctor.check(codex=self.codex, cwd=self.project, listing=lambda c, d, t: codex_doctor._hooks_listing(  # noqa: SLF001
-            c, d, t, env=self.env()), run=lambda argv, t: self._run(argv, env=self.env(), check=False, timeout=t).stdout)
+        self._doctor_vs_codex(codex_doctor, installed, after, "trusted")
+        rows = codex_doctor.check(codex=self.codex, home=self.home, run=lambda argv, t: self._run(argv, env=self.env(), check=False,
+                                                                                               timeout=t).stdout)
         r.add("hooks", "the doctor row reads the same trust and the version floor", any("conexus hooks trusted" in x.text for x in rows)
               and rows[0].level == "ok", "; ".join(x.text for x in rows)[:200])
+        guidance = installed / "hooks" / "guidance.md"
+        original = guidance.read_text(encoding="utf-8")
+        guidance.write_text(original + "\nchanged\n", encoding="utf-8")
+        try:
+            changed = hooks_listing(self.codex, self.project, 30.0, self.env())
+            moved = [h for h in (changed or {"data": [{"hooks": []}]})["data"][0]["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
+            r.add("hooks", "a changed plugin file makes Codex call every trusted hook modified",
+                  len(moved) == len(listed) and {h["trustStatus"] for h in moved} == {"modified"}, f"{Counter(h['trustStatus'] for h in moved)}")
+            self._doctor_vs_codex(codex_doctor, installed, moved, "modified")
+        finally:
+            guidance.write_text(original, encoding="utf-8")
         self._run_hook_scripts(hooks_file, installed)
+
+    def _doctor_vs_codex(self, codex_doctor: Any, installed: Path, listed: list[dict[str, Any]], expected: str) -> bool:
+        """The doctor's own computation (reads ``config.toml`` and the installed plugin, starts no Codex) against the ``trustStatus`` of
+        the real Codex listing, hook by hook: the one proof its re-implementation of Codex's two hashes is the same as Codex's."""
+        r = self.report
+        found = codex_doctor.hook_trust(self.home, time.monotonic() + 30.0)
+        mine = sorted((t.event, t.status) for t in (found[1] if found else []))
+        theirs = sorted((str(h["eventName"]), {"managed": "trusted"}.get(str(h["trustStatus"]), str(h["trustStatus"]))) for h in listed)
+        # Codex names events in camel case in the listing, the doctor in the hooks file's own spelling.
+        norm = lambda pairs: sorted((e[:1].lower() + e[1:], s) for e, s in pairs)  # noqa: E731
+        same = norm(mine) == norm(theirs) and {s for _, s in mine} == {expected}
+        r.add("hooks", f"the doctor's trust computation agrees with Codex's hooks/list ({expected})", same,
+              f"doctor {Counter(s for _, s in mine)}; codex {Counter(s for _, s in theirs)}")
+        r.count("doctor trust answers compared to codex", len(mine))
+        return same
 
     def _trust(self, listed: list[dict[str, Any]]) -> None:
         """What the user does when they trust the hooks: one ``hooks.state`` table per hook with its hashes (plugin hooks carry

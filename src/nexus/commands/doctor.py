@@ -2747,12 +2747,10 @@ _SUPPLEMENTARY_CHECK_NAMES: tuple[str, ...] = (
 
 
 def _run_check_codex() -> None:
-    """RDR-268 Step 4: Codex's version against the floor, the conexus hooks' trust and context7's login, when Codex is on this
-    machine; says nothing otherwise. Read-only (:mod:`nexus.codex_doctor`); never gates."""
+    """RDR-268 Step 4: Codex's version and the conexus hooks' trust, read-only (:mod:`nexus.codex_doctor`); never gates."""
     from nexus import codex_doctor as cd  # noqa: PLC0415 — deferred, keeps CLI startup fast
 
-    rows = cd.check(codex=cd.find_codex())
-    click.echo(cd.render(rows) if rows else "  no Codex CLI on this machine; nothing to check")
+    cd.print_check(click.echo)
 
 
 def _run_check_sensitive_in_aspect_eligible() -> None:

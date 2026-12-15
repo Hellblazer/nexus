@@ -2,61 +2,73 @@
 # owner: plugin
 # guards: nexus-c6t9v.1.9; src/nexus/codex_doctor.py
 # class: U
-"""What ``nx doctor`` and ``setup_status`` say about Codex: its version against the floor, the conexus hooks' trust, context7's login.
+"""What ``nx doctor`` and ``setup_status`` say about Codex: its version against the floor and the conexus hooks' trust.
 
-Codex runs a hook only after the user trusts its hash, and a trusted hook that changes is distrusted again (``trustStatus`` is
-``untrusted``, ``modified``, ``trusted`` or ``managed`` in the ``hooks/list`` answer of ``codex app-server``;
-``codex-rs/hooks/src/engine/plugin_trust.rs``), so a package that declares hooks Codex then skips looks installed and does nothing.
-The login of an HTTP server is ``auth_status`` in ``codex mcp list --json``. The report only reads: nothing here trusts a hook or
-logs in.
+Codex runs a plugin hook only when the user trusts it, and it distrusts a trusted hook whose declaration or plugin files changed
+(``codex-rs/hooks/src/engine/plugin_trust.rs``, rust-v0.177.4). The doctor recomputes the two hashes from ``config.toml`` and the
+installed plugin, and never starts ``codex app-server`` (which syncs plugins and creates databases in the home it runs against):
+``test_no_code_path_runs_codex_beyond_version`` is that behaviour, and the install gate compares the computation with a real Codex.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import stat
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from nexus import codex_doctor as cd
 
+ROOT = Path(__file__).resolve().parents[1]
 FLOOR = "0.177.4"
+PLUGIN_ID = "conexus@nexus-local"
 
 
-def _hook(event: str, status: str, plugin: str = "conexus@nexus-plugins") -> dict:
-    return {"key": f"{plugin}:hooks/hooks.json:{event}:0:0", "eventName": event, "trustStatus": status, "pluginId": plugin,
-            "source": "plugin"}
+def _install(home: Path, *, version: str = "8.8.0") -> Path:
+    """The rendered conexus package where ``codex plugin add`` caches it."""
+    target = home / "plugins" / "cache" / "nexus-local" / "conexus" / version
+    shutil.copytree(ROOT / "codex" / "conexus", target)
+    return target
 
 
-class Fake:
-    """Stands in for the Codex binary: answers by command, and records what was asked."""
-
-    def __init__(self, version: str = "codex-cli 0.177.4", hooks: list[dict] | None = None, mcp: list[dict] | None = None,
-                 errors: list[str] | None = None, listing_fails: bool = False, mcp_fails: bool = False) -> None:
-        self.version, self.hooks, self.mcp = version, hooks or [], mcp or []
-        self.errors, self.listing_fails, self.mcp_fails = errors or [], listing_fails, mcp_fails
-        self.asked: list[tuple[str, ...]] = []
-
-    def run(self, argv: list[str], timeout: float) -> str | None:
-        self.asked.append(tuple(argv[1:]))
-        if argv[1:] == ["--version"]:
-            return self.version
-        if argv[1:3] == ["mcp", "list"]:
-            return None if self.mcp_fails else json.dumps(self.mcp)
-        return None
-
-    def listing(self, codex: Path, cwd: Path, timeout: float) -> dict | None:
-        self.asked.append(("hooks/list",))
-        return None if self.listing_fails else {"data": [{"cwd": str(cwd), "hooks": self.hooks, "warnings": [], "errors": self.errors}]}
+def _config(home: Path, installed: Path, *, trust: set[str] | None = None, skip: set[str] = frozenset(),  # type: ignore[assignment]
+            content: str | None = None, enabled: bool = True, extra: str = "") -> None:
+    """``config.toml`` with the plugin enabled and the named events trusted (all of them when *trust* is None)."""
+    lines = [f'[plugins."{PLUGIN_ID}"]', f"enabled = {str(enabled).lower()}", ""]
+    declared = json.loads((installed / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    digest = content or cd.content_hash(installed, 1e18)
+    for event, groups in declared.items():
+        if event in skip or (trust is not None and event not in trust):
+            continue
+        for g, group in enumerate(groups):
+            for h, handler in enumerate(group["hooks"]):
+                lines += [f'[hooks.state."{cd.hook_key(PLUGIN_ID, event, g, h)}"]',
+                          f'trusted_hash = "{cd.declaration_hash(event, group, handler)}"', f'trusted_content_hash = "{digest}"', ""]
+    (home / "config.toml").write_text("\n".join(lines) + extra, encoding="utf-8")
 
 
-def _check(fake: Fake, *, tmp_path: Path) -> list[cd.Row]:
-    return cd.check(codex=tmp_path / "codex", run=fake.run, listing=fake.listing, cwd=tmp_path)
+def _run(version: str = "codex-cli 0.177.4"):
+    def run(argv: list[str], timeout: float) -> str | None:
+        return version if argv[1:] == ["--version"] else None
+    return run
+
+
+def _check(home: Path, tmp_path: Path, version: str = "codex-cli 0.177.4") -> list[cd.Row]:
+    return cd.check(codex=tmp_path / "codex", run=_run(version), home=home)
 
 
 def _texts(rows: list[cd.Row], level: str | None = None) -> str:
     return "\n".join(r.text for r in rows if level is None or r.level == level)
+
+
+@pytest.fixture
+def home(tmp_path: Path) -> tuple[Path, Path]:
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    return codex_home, _install(codex_home)
 
 
 def test_the_floor_is_the_version_the_package_was_verified_on() -> None:
@@ -72,72 +84,207 @@ def test_a_version_is_read_from_the_cli_line(text: str, parsed: tuple | None) ->
 @pytest.mark.parametrize(("version", "level"), [("codex-cli 0.177.4", "ok"), ("codex-cli 0.178.0", "ok"), ("codex-cli 0.177.3", "warn"),
                                                 ("codex-cli 0.100.0", "warn"), ("garbled", "warn")])
 def test_a_version_below_the_floor_warns_and_names_the_floor(tmp_path: Path, version: str, level: str) -> None:
-    rows = _check(Fake(version=version), tmp_path=tmp_path)
-    first = rows[0]
-    assert first.level == level
+    rows = _check(tmp_path / "empty-home", tmp_path, version)
+    assert rows[0].level == level
     if level == "warn":
-        assert FLOOR in first.text
+        assert FLOOR in rows[0].text
 
 
 def test_no_codex_says_nothing(tmp_path: Path) -> None:
-    assert cd.check(codex=None, cwd=tmp_path) == []
+    assert cd.check(codex=None, home=tmp_path) == []
 
 
-def test_untrusted_and_modified_hooks_warn_with_their_events(tmp_path: Path) -> None:
-    fake = Fake(hooks=[_hook("sessionStart", "trusted"), _hook("stop", "untrusted"), _hook("preCompact", "modified"),
-                       _hook("sessionEnd", "untrusted"), _hook("userPromptSubmit", "managed")])
-    rows = _check(fake, tmp_path=tmp_path)
-    warned = _texts(rows, "warn")
-    assert "2 untrusted" in warned and "stop" in warned and "sessionEnd" in warned
-    assert "1 changed since trusted" in warned and "preCompact" in warned
-    assert "skips" in warned, "the row says what an untrusted hook costs"
+# --- trust, from config.toml and the installed plugin -------------------------------------------------------------------------
 
 
-def test_all_hooks_trusted_is_one_ok_row(tmp_path: Path) -> None:
-    fake = Fake(hooks=[_hook(e, "trusted") for e in ("sessionStart", "stop")])
-    rows = _check(fake, tmp_path=tmp_path)
-    assert "2 conexus hooks trusted" in _texts(rows, "ok") and not [r for r in rows if r.level == "warn"]
-
-
-def test_other_plugins_and_other_sources_are_not_counted(tmp_path: Path) -> None:
-    other = _hook("stop", "untrusted", plugin="someone@else")
-    user = {"key": "k", "eventName": "stop", "trustStatus": "untrusted", "source": "user"}
-    rows = _check(Fake(hooks=[other, user, _hook("stop", "trusted")]), tmp_path=tmp_path)
+def test_every_hook_trusted_is_one_ok_row(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    rows = _check(codex_home, tmp_path)
+    assert "5 conexus hooks trusted" in _texts(rows, "ok")
     assert not [r for r in rows if r.level == "warn"]
 
 
-def test_no_conexus_hooks_loaded_is_reported_as_such(tmp_path: Path) -> None:
-    rows = _check(Fake(hooks=[]), tmp_path=tmp_path)
-    assert "no conexus hooks" in _texts(rows).lower()
+def test_a_fresh_home_leaves_every_hook_untrusted_and_says_what_that_costs(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed, trust=set())
+    rows = _check(codex_home, tmp_path)
+    warned = _texts(rows, "warn")
+    assert "5 untrusted" in warned and "SessionStart" in warned and "Stop" in warned and "without a message" in warned
+    assert "/hooks" in warned
+    assert not [r for r in rows[1:] if r.level == "ok" and "hooks trusted" in r.text], "an all-untrusted listing reports no ok hook row"
 
 
-def test_a_hooks_error_from_codex_is_shown(tmp_path: Path) -> None:
-    rows = _check(Fake(hooks=[_hook("stop", "trusted")], errors=["bad hooks file"]), tmp_path=tmp_path)
-    assert "bad hooks file" in _texts(rows, "warn")
+def test_some_untrusted_names_them_and_counts_the_trusted(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed, skip={"Stop", "SessionEnd"})
+    rows = _check(codex_home, tmp_path)
+    assert "2 untrusted (SessionEnd, Stop)" in _texts(rows, "warn")
+    assert "3 of 5 conexus hooks trusted" in _texts(rows, "ok")
 
 
-def test_a_listing_that_fails_is_a_warning_not_a_crash(tmp_path: Path) -> None:
-    rows = _check(Fake(listing_fails=True), tmp_path=tmp_path)
-    assert "could not read" in _texts(rows, "warn")
+def test_a_changed_plugin_file_distrusts_every_hook(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks" / "guidance.md").write_text("changed\n", encoding="utf-8")
+    rows = _check(codex_home, tmp_path)
+    assert "5 changed since trusted" in _texts(rows, "warn")
+    assert "hooks trusted" not in _texts(rows, "ok")
 
 
-def test_context7_not_logged_in_is_reported_with_the_command_and_never_run(tmp_path: Path) -> None:
-    mcp = [{"name": "context7", "auth_status": "not_logged_in"}, {"name": "nexus", "auth_status": "unsupported"}]
-    fake = Fake(mcp=mcp)
-    rows = _check(fake, tmp_path=tmp_path)
-    assert "context7" in _texts(rows, "warn") and "codex mcp login context7" in _texts(rows, "warn")
-    assert not [a for a in fake.asked if "login" in a], "the report never logs in"
+def test_a_changed_declaration_distrusts_that_hook_only(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    path = installed / "hooks" / "hooks.json"
+    declared = json.loads(path.read_text(encoding="utf-8"))
+    declared["hooks"]["Stop"][0]["hooks"][0]["timeout"] += 1
+    path.write_text(json.dumps(declared), encoding="utf-8")
+    current = cd.content_hash(installed, 1e18)
+    text = (codex_home / "config.toml").read_text(encoding="utf-8")
+    # keep the content approval current so only the declaration differs
+    (codex_home / "config.toml").write_text(re.sub(r'trusted_content_hash = "[^"]+"', f'trusted_content_hash = "{current}"', text),
+                                            encoding="utf-8")
+    rows = _check(codex_home, tmp_path)
+    assert "1 changed since trusted (Stop)" in _texts(rows, "warn") and "4 of 5" in _texts(rows, "ok")
 
 
-def test_context7_logged_in_or_absent(tmp_path: Path) -> None:
-    ok = _check(Fake(mcp=[{"name": "context7", "auth_status": "o_auth"}]), tmp_path=tmp_path)
-    assert "context7" in _texts(ok, "ok")
-    absent = _check(Fake(mcp=[{"name": "nexus", "auth_status": "unsupported"}]), tmp_path=tmp_path)
-    assert "context7" not in _texts(absent), "no sn plugin, nothing to say"
+def test_an_approval_without_a_content_hash_is_not_claimed_trusted(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    text = (codex_home / "config.toml").read_text(encoding="utf-8")
+    (codex_home / "config.toml").write_text("\n".join(x for x in text.splitlines() if not x.startswith("trusted_content_hash")),
+                                            encoding="utf-8")
+    rows = _check(codex_home, tmp_path)
+    assert "older Codex" in _texts(rows, "warn") and "/hooks" in _texts(rows, "warn")
+    assert "hooks trusted" not in _texts(rows, "ok")
 
 
-def test_the_checks_are_bounded_by_a_total_deadline(tmp_path: Path) -> None:
-    assert cd.TOTAL_DEADLINE_S <= 20
+def test_a_hook_the_user_disabled_is_named(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed, skip={"Stop"}, extra=f'\n[hooks.state."{cd.hook_key(PLUGIN_ID, "Stop", 0, 0)}"]\nenabled = false\n')
+    text = (codex_home / "config.toml").read_text(encoding="utf-8")
+    assert "disabled (Stop)" in _texts(_check(codex_home, tmp_path), "warn"), text
+
+
+def test_a_plugin_that_is_not_enabled_or_not_cached_is_said_plainly(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    assert "not enabled" in _texts(_check(tmp_path / "nowhere", tmp_path))
+    _config(codex_home, installed, enabled=False)
+    assert "not enabled" in _texts(_check(codex_home, tmp_path))
+    _config(codex_home, installed)
+    shutil.rmtree(codex_home / "plugins")
+    assert "no installed copy" in _texts(_check(codex_home, tmp_path))
+
+
+def test_an_unreadable_config_is_a_warning_not_a_crash(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, _ = home
+    (codex_home / "config.toml").write_text("[[[ not toml", encoding="utf-8")
+    assert "check /hooks in Codex" in _texts(_check(codex_home, tmp_path), "warn")
+
+
+def test_a_fingerprint_over_the_deadline_is_a_warning(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    monkeypatch.setattr(cd, "TOTAL_DEADLINE_S", -1.0)
+    assert "could not read their trust" in _texts(_check(codex_home, tmp_path), "warn")
+
+
+def test_the_check_is_bounded_at_three_seconds() -> None:
+    assert cd.TOTAL_DEADLINE_S <= 3.0
+
+
+# --- the behaviour: no Codex process but --version ---------------------------------------------------------------------------
+
+
+def _fake_codex(tmp_path: Path) -> tuple[Path, Path]:
+    """A ``codex`` that logs its argv and, for anything but ``--version``, writes what app-server writes into ``$CODEX_HOME``."""
+    log = tmp_path / "spawned.log"
+    script = tmp_path / "bin" / "codex"
+    script.parent.mkdir()
+    script.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n'
+                      'if [ "$1" = "--version" ]; then echo "codex-cli 0.177.4"; exit 0; fi\n'
+                      'mkdir -p "$CODEX_HOME/plugins/.tmp"; : > "$CODEX_HOME/state_5.sqlite"; echo "{}"\n', encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script, log
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake codex is a shell script")
+def test_no_code_path_runs_codex_beyond_version(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The doctor and the Codex ``setup_status`` answer run only ``codex --version`` against the real ``CODEX_HOME``: no app-server,
+    no ``mcp list``, and nothing created in the home (at 0.177.4 an app-server start creates databases there and syncs plugins)."""
+    from nexus.mcp import _first_run  # noqa: PLC0415 -- the second caller
+
+    codex_home, installed = home
+    _config(codex_home, installed)
+    before = sorted(str(p.relative_to(codex_home)) for p in codex_home.rglob("*"))
+    script, log = _fake_codex(tmp_path)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv(cd.CODEX_BIN_ENV, str(script))
+    monkeypatch.setattr("nexus.mcp.codex_profile.is_codex_host", lambda: True)
+    rows = cd.check(codex=cd.find_codex())
+    answer = _first_run.codex_status_answer("status")
+    emitted: list[str] = []
+    cd.print_check(emitted.append)
+    assert rows and "Codex 0.177.4" in answer and emitted
+    assert log.read_text(encoding="utf-8").split("\n")[:-1] == ["--version"] * 3, "three callers, each a version read and nothing else"
+    assert sorted(str(p.relative_to(codex_home)) for p in codex_home.rglob("*")) == before, "the real home is left as it was"
+
+
+def test_the_shipped_module_has_no_way_to_start_app_server() -> None:
+    assert not hasattr(cd, "_hooks_listing")
+
+
+# --- the hashes ------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_hook_key_is_the_plugin_the_file_the_event_and_the_indexes() -> None:
+    assert cd.hook_key("conexus@m", "SessionStart", 0, 0) == "conexus@m:hooks/hooks.json:session_start:0:0"
+    assert cd.hook_key("conexus@m", "UserPromptSubmit", 1, 2) == "conexus@m:hooks/hooks.json:user_prompt_submit:1:2"
+
+
+def test_a_command_handler_hashes_as_async_false_and_an_mcp_tool_as_written() -> None:
+    command = {"type": "command", "command": "x", "timeout": 3}
+    assert cd.declaration_hash("Stop", {"hooks": [command]}, command) == cd.declaration_hash(
+        "Stop", {"hooks": [command]}, {**command, "async": False})
+    tool = {"type": "mcp_tool", "server": "s", "tool": "t", "input": {}, "timeout": 3}
+    assert cd.declaration_hash("UserPromptSubmit", {}, tool) != cd.declaration_hash("UserPromptSubmit", {}, {**tool, "async": False})
+
+
+def test_a_matcher_changes_the_declaration_and_none_does_not() -> None:
+    handler = {"type": "command", "command": "x"}
+    assert cd.declaration_hash("Stop", {"matcher": None}, handler) == cd.declaration_hash("Stop", {}, handler)
+    assert cd.declaration_hash("Stop", {"matcher": "Bash"}, handler) != cd.declaration_hash("Stop", {}, handler)
+
+
+def _tree(root: Path, files: dict[str, bytes]) -> Path:
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return root
+
+
+def test_the_content_hash_ignores_what_codex_ignores_and_sees_everything_else(tmp_path: Path) -> None:
+    base = {"a.txt": b"one", "sub/b.txt": b"two"}
+    reference = cd.content_hash(_tree(tmp_path / "r", base), 1e18)
+    noisy = cd.content_hash(_tree(tmp_path / "n", {**base, "__pycache__/x.pyc": b"z", "m.pyc": b"z", "pkg.egg-info/PKG": b"z",
+                                                  ".venv/bin/python": b"z"}), 1e18)
+    assert noisy == reference
+    assert cd.content_hash(_tree(tmp_path / "e1", {**base, "a.txt": b"One"}), 1e18) != reference
+    assert cd.content_hash(_tree(tmp_path / "e2", {**base, "c.txt": b""}), 1e18) != reference
+    assert cd.content_hash(_tree(tmp_path / "e3", {"a.txt": b"one", "sub/c.txt": b"two"}), 1e18) != reference
+    (tmp_path / "e4").mkdir()
+    _tree(tmp_path / "e4", base)
+    (tmp_path / "e4" / "empty-dir").mkdir()
+    assert cd.content_hash(tmp_path / "e4", 1e18) != reference
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_a_symlink_in_the_plugin_is_refused_as_codex_refuses_it(tmp_path: Path) -> None:
+    root = _tree(tmp_path / "p", {"a.txt": b"one"})
+    (root / "link").symlink_to(root / "a.txt")
+    with pytest.raises(OSError, match="unsupported"):
+        cd.content_hash(root, 1e18)
 
 
 def test_find_codex_prefers_the_environment_then_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -157,6 +304,8 @@ def test_the_rows_render_as_doctor_lines() -> None:
     assert text.splitlines() == ["[✓] fine", "[!] bad"]
 
 
+
+
 # --- the real binary ------------------------------------------------------------------------------------------------------
 
 
@@ -168,18 +317,19 @@ def _real_codex() -> Path | None:
 
 
 @pytest.mark.skipif(_real_codex() is None, reason="no Codex CLI")
-def test_the_real_codex_answers_version_mcp_list_and_hooks_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_real_codex_answers_its_version_row(tmp_path: Path) -> None:
     codex = _real_codex()
     assert codex is not None
-    home = tmp_path / "codex-home"
-    home.mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(home))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    work = tmp_path / "work"
-    work.mkdir()
-    version = cd.parse_version(cd._run([str(codex), "--version"], 15) or "")
-    assert version is not None
-    listing: Any = cd._hooks_listing(codex, work, 20)
-    assert listing is not None and listing["data"][0]["hooks"] == [], "an empty home has no hooks"
-    rows = cd.check(codex=codex, cwd=work)
+    rows = cd.check(codex=codex, home=tmp_path / "empty-home")
     assert rows and rows[0].text.startswith("Codex ")
+    assert not (tmp_path / "empty-home").exists(), "reading a home that does not exist does not create it"
+
+
+def test_the_declaration_hash_is_what_a_real_codex_reported() -> None:
+    """``tests/fixtures/codex_hooks/trust_golden.json`` holds each hook's declaration and the hash ``codex 0.177.4`` listed for it
+    (``hooks/list`` ``currentHash``, the part before the slash), so the doctor's re-implementation is checked against a value it did
+    not compute. The install gate repeats the comparison live, with the content hash, on every run."""
+    golden = json.loads((ROOT / "tests" / "fixtures" / "codex_hooks" / "trust_golden.json").read_text(encoding="utf-8"))["hooks"]
+    assert len(golden) == 5
+    for event, entry in golden.items():
+        assert cd.declaration_hash(event, entry["group"], entry["group"]["hooks"][0]) == entry["hash"], event
