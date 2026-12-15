@@ -1,5 +1,24 @@
 # Changelog
 
+## [8.9.0] - 2026-12-15
+
+Plugin version aligned with conexus 8.9.0. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `conexus/agents/architect-planner.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/code-review-expert.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/codebase-deep-analyzer.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/debugger.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/deep-analyst.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/deep-research-synthesizer.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/developer.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/strategic-planner.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/substantive-critic.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/agents/test-validator.md` -- the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
+- `conexus/hooks/scripts/_tuple_sender.py` -- checks current engine bindings for senders without local files (nexus-didxm)
+- `conexus/hooks/scripts/mailbox_drain.py` -- resolves standalone senders within the drain budget (nexus-didxm)
+- `conexus/skills/upgrade/SKILL.md` -- documents `nx upgrade --client-steps`
+- `.agents/plugins/marketplace.json` and `codex/conexus`, `codex/sn`, `codex/conexus-prose-edit` -- new: the Codex marketplace and the three Codex packages, rendered from the Claude plugin sources and pinned to v8.9.0 (nexus-hxa24)
+
 ## [8.8.0] - 2026-12-14
 
 Plugin version aligned with conexus 8.8.0. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.
