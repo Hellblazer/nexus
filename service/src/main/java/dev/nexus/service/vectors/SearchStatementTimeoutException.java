@@ -72,7 +72,7 @@ public final class SearchStatementTimeoutException extends RuntimeException {
         return route;
     }
 
-    /** The collections for the log line: up to five names, then a count of the rest. */
+    /** The collections for the log line: up to LOG_MAX_NAMES (25) names, then a count of the rest. */
     public String collectionsLabel() {
         if (collections.size() <= LOG_MAX_NAMES) {
             return String.join(",", collections);
