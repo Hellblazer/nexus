@@ -20,6 +20,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from tests._settle import settle
 
 if os.name == "nt":  # the harness drives POSIX Codex homes (pwd, process groups, ps)
     pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
@@ -115,6 +116,7 @@ def _good_trace(*, half_open: bool = False) -> list[PromptObservation]:
     trace = [_obs(0, 0.4, engine="ok", notice=False),  # warm, healthy
              _obs(5), _obs(10), _obs(15),  # three hung reads: each ends at the deadline with the notice
              _skipped(20), _skipped(25, "ok", mail_pending=True),  # inside the window; the engine is back, the mail stays pending
+             _skipped(70, "ok", mail_pending=True),  # 5 s before the window's end (opened at 15, 60 s): still skipped
              _obs(80)]  # past the window: a hung read
     if half_open:
         trace += [_skipped(85), _obs(145, 0.05, engine="ok", mail_pending=True, delivered=True, notice=False)]
@@ -160,6 +162,28 @@ class TestBreakerTrace:
         trace[2] = _obs(10, 2.4)
         ok, why = model.verify_breaker_trace(trace)
         assert not ok and "1.5 s read deadline" in why
+
+    def test_a_hung_read_that_returns_after_2_2_s_fails_on_a_1_5_s_deadline_and_1_9_s_passes(self) -> None:
+        trace = _good_trace()
+        trace[2] = _obs(10, 2.2)
+        ok, why = model.verify_breaker_trace(trace)
+        assert not ok and "took 2.20 s against a 1.5 s read deadline" in why
+        trace[2] = _obs(10, 1.9)
+        assert model.verify_breaker_trace(trace)[0]
+
+    def test_a_late_skipped_prompt_pins_the_window_and_a_trace_without_one_cannot(self) -> None:
+        ok, why = model.verify_breaker_trace(_good_trace(), pin_within_s=6.0)  # window ends at 75; the skip at 70 is within 6 s of it
+        assert ok, why
+        early_only = [o for o in _good_trace() if o.at_s != 70]
+        ok, why = model.verify_breaker_trace(early_only, pin_within_s=6.0)
+        assert not ok and "no skipped prompt fell in the last 6 s of the 60 s window" in why
+        assert model.verify_breaker_trace(early_only)[0]  # the pin is opt-in: the older traces still pass without it
+
+    def test_a_window_shorter_than_the_decided_one_fails_at_the_late_probe(self) -> None:
+        trace = _good_trace()
+        trace[6] = _obs(70, 0.05, engine="ok", mail_pending=True, delivered=True, notice=False)  # the hook read at 55 s into a 60 s window
+        ok, why = model.verify_breaker_trace(trace, pin_within_s=6.0)
+        assert not ok and "breaker is open, yet the engine saw 1 connection" in why
 
     def test_an_attempt_after_the_read_deadline_fails(self) -> None:
         trace = _good_trace()
@@ -295,9 +319,7 @@ class TestEngineModes:
         import socket  # noqa: PLC0415
         with engine_mod.SilentListener() as listener:
             with socket.create_connection(("127.0.0.1", listener.port), timeout=2):
-                deadline = time.monotonic() + 3
-                while not listener.accepted and time.monotonic() < deadline:
-                    time.sleep(0.05)
+                settle(lambda: not listener.accepted, 3.0, interval=0.05, what="the accepted connection")
         assert len(listener.accepted) == 1
 
 
@@ -533,9 +555,7 @@ class TestLapsedLeaseCheck:
             with ctx.start_mcp(ctx.engine_server_env(engine)) as mcp:
                 mcp.initialize()
                 mcp.call_async("tuple_subscriptions", meta=runs.THREAD_META)
-                deadline = time.monotonic() + 8
-                while not engine.requests and time.monotonic() < deadline:
-                    time.sleep(0.1)
+                settle(lambda: not engine.requests, 8.0, interval=0.1, what="the server's request to the engine")
                 answered = mcp.request("tools/list", timeout=5)  # still responsive while the call is stuck
         assert engine.requests and engine.requests[0].method in ("GET", "POST") and answered["tools"]
 

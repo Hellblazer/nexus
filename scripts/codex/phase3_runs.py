@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, codex_identity, expect_delivery, fmt_s, new_thread,
-                        nexus_server_config, ok, only_identity, plugin_hooks, trust_block, verdict)
+                        nexus_server_config, ok, only_identity, plugin_hooks, prompt_event, trust_block, verdict)
 from phase3_fixture import FixtureModel
 from phase3_engine import SilentListener, StubIdentityEngine
 from phase3_home import BuildSource, Sandbox, declared_hooks, skip_reason_for_hook
@@ -162,7 +162,7 @@ def check_mcp_reload(ctx: Ctx) -> None:
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine:
             box.write_config(nexus_server_config(cmd, ctx.engine_server_env(engine)))
             with ctx.app(box) as app:
-                thread = new_thread(app, box, ctx.sandbox_for(bead), ctx.approval_policy)
+                thread, policy = ctx.thread(app, box, ctx.sandbox_for(bead), "mcp-reload")
                 wait_for(ctx, lambda: {s["name"]: len(s.get("tools") or {}) for s in app.rpc("mcpServerStatus/list", {})["data"]}.get("nexus"), 20)
                 before = call_ok(first := tool_call(app, thread, "mailbox_send", {"to": "i999", "body": "reload probe 1"}))
                 pids_before = nx_pids(app)
@@ -174,7 +174,8 @@ def check_mcp_reload(ctx: Ctx) -> None:
         kept = len(pids_before & pids_after)
         good = before and after and kept == len(pids_before) > 0 and len(identities) == 1 and len(engine.mail) == 2
         return verdict(good, f"the reload was accepted; {kept} of {len(pids_before)} nx-mcp process(es) kept (268-research-22: not restarted); "
-                       f"explicit sends before and after both reached the engine as {sorted(identities)[0]}",
+                       f"explicit sends before and after both reached the engine as {sorted(identities)[0]} (the thread ran under sandbox "
+                       f"{policy['applied_sandbox']} with approval {policy['applied_approval']}, read back from thread/start)",
                        f"sends ok {before}/{after}; processes kept {kept} of {len(pids_before)}; identities {sorted(identities)}; "
                        f"mail {len(engine.mail)}; first {str(first)[:80]!r}; second {str(second)[:80]!r}")
 
@@ -197,10 +198,15 @@ def check_mcp_reload(ctx: Ctx) -> None:
                 expect_delivery(engine, s.prompt("check mail after the reload"), second, "after the reload", unrouted_before=mark)
                 reads = only_identity(engine, who, window, "after the reload")
                 kept = len(pids & nx_pids(s.app))
+                unconsumed = second in {m.id for m in engine.pending(who)}
+        if not unconsumed:
+            return Status.FAIL, f"after the reload the peer's message {second[:12]} was shown and also consumed: a peek must leave it pending"
         return verdict(kept == len(pids) > 0,
                        f"after an unchanged-config reload {kept}/{len(pids)} servers were kept, {reads} mailbox read(s) carried the Codex "
-                       f"thread's own identity {who}, and the next prompt still showed a peer's message ({second[:12]}) "
-                       f"(sandbox {ctx.sandbox_for(bead)})", f"kept {kept}/{len(pids)}")
+                       f"thread's own identity {who}, and the next prompt showed a peer's message ({second[:12]}) that stayed pending "
+                       f"(unconsumed) on the engine; the thread ran under sandbox {s.policy['applied_sandbox']} with approval "
+                       f"{s.policy['applied_approval']}, read back from thread/start. Not examined: the sender label in the reference and "
+                       f"the identity's generation; the input was observed through {s.observed_via}", f"kept {kept}/{len(pids)}")
 
     ctx.part("mcp-reload", bead, Tier.PARTIAL, reload)
     ctx.part("mcp-reload:turn", bead, Tier.BEAD, delivery)
@@ -225,6 +231,27 @@ def check_restart(ctx: Ctx) -> None:
 
 # ---------------------------------------------------------------------------------------------------------------------
 # .3.7  resume, compaction and fork (Step 16)
+
+
+def compaction_evidence(s: TurnSession, done: dict[str, Any], seen: int, requests: int, remote: int) -> str:
+    """The compaction turn completed, and a compaction ran: Codex reported a ``contextCompaction`` item completed on the thread
+    and, when the fixture model's requests are visible, the model was asked for it (a plain request or the remote-compaction
+    route). Raises ``AssertionError`` otherwise: a prompt read after a turn that compacted nothing proves nothing about
+    compaction."""
+    status = str(done["params"].get("turn", {}).get("status"))
+    if status != "completed":
+        raise AssertionError(f"the compaction turn ended {status}: {str(done['params'].get('turn', {}).get('error'))[:160]}")
+    items = [e for e in s.app.events[seen:] if e["method"] == "item/completed" and e["params"].get("threadId") == s.thread
+             and e["params"].get("item", {}).get("type") == "contextCompaction"]
+    if not items:
+        raise AssertionError("the compaction turn completed but Codex reported no contextCompaction item: nothing was compacted")
+    if s.ctx.observation == "model":
+        asked, remote_asked = len(s.model) - requests, s.model.compactions - remote
+        if asked + remote_asked < 1:
+            raise AssertionError("Codex reported a compaction, but the fixture model saw no request for it")
+        return (f"the compaction turn completed, Codex reported a contextCompaction item, and the fixture model saw {asked} request(s) "
+                f"and {remote_asked} remote-compaction call(s) for it")
+    return "the compaction turn completed and Codex reported a contextCompaction item (a real model's requests are not visible)"
 
 
 def check_resume(ctx: Ctx) -> None:
@@ -254,14 +281,17 @@ def check_resume(ctx: Ctx) -> None:
                 before = peer.send(who, "phase3 marker before")  # sent first: an argument is evaluated before the call that uses it
                 mark = len(engine.unrouted)
                 expect_delivery(engine, s.prompt("check mail before"), before, "before compaction", unrouted_before=mark)
+                seen, requests, remote = len(s.app.events), len(s.model), s.model.compactions
                 s.app.rpc("thread/compact/start", {"threadId": s.thread})
-                s.app.until(lambda m: m.get("method") == "turn/completed" and m.get("params", {}).get("threadId") == s.thread, 60)
+                is_done = lambda m: m.get("method") == "turn/completed" and m.get("params", {}).get("threadId") == s.thread  # noqa: E731
+                done = next((e for e in s.app.events[seen:] if is_done(e)), None) or s.app.until(is_done, 60)
+                how = compaction_evidence(s, done, seen, requests, remote)
                 window = ctx.clock()
                 after = peer.send(who, "phase3 marker after")
                 mark = len(engine.unrouted)
                 expect_delivery(engine, s.prompt("check mail after compaction"), after, "after compaction", unrouted_before=mark)
                 reads = only_identity(engine, who, window, "after compaction")
-        return ok(f"after a manual compaction the prompt read still delivered a new message ({after[:12]}), and {reads} mailbox read(s) "
+        return ok(f"{how}; after it the prompt read still delivered a new message ({after[:12]}), and {reads} mailbox read(s) "
                   f"carried the Codex thread's own identity {who}")
 
     def todo(what: str) -> tuple[Status, str]:
@@ -396,13 +426,15 @@ def check_cold_start(ctx: Ctx) -> None:
 
     def turn() -> tuple[Status, str]:
         """No Step 2 figures exist yet (nexus-c6t9v.1.6 and .1.18), so this part measures the first prompt's hook latency in a
-        fresh home itself: the server starts cold inside the first hook."""
+        fresh home itself. It is NOT a cold start of the server: Codex starts MCP servers when the thread starts, so on the
+        fixture the server is already warm when the first hook runs (the hook reads about 0 s). The cold figure is the
+        ``cold-start`` part's initialize time and Codex's reported ready time."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("cold-turn", engine=engine) as s:
             p = s.prompt("first prompt of a fresh thread")
         good = p.hook_ran and p.latency_s is not None and p.latency_s <= ctx.hook_timeout_s
-        return verdict(good, f"the first prompt's hook {p.hook_status} in {fmt_s(p.latency_s)} against a cold server (timeout "
-                       f"{ctx.hook_timeout_s} s; measured here because the Step 2 figures do not exist yet)",
+        return verdict(good, f"the first prompt's hook {p.hook_status} in {fmt_s(p.latency_s)} (timeout {ctx.hook_timeout_s} s); the "
+                       "server was already started with the thread, so this is the first-prompt latency, not a cold start (see cold-start)",
                        f"first-prompt hook {p.hook_status}, duration {fmt_s(p.latency_s)}: it did not complete inside {ctx.hook_timeout_s} s")
 
     ctx.part("cold-start", bead, Tier.PARTIAL, cold)
@@ -472,8 +504,33 @@ def write_fixture_marketplace(root: Path) -> Path:
     return root
 
 
-def trust_lifecycle(ctx: Ctx, sb: Sandbox, plugin_root: Path, edit: Any) -> str:
-    """untrusted -> trusted (by exact hash) -> modified after ``edit``; returns a description or raises AssertionError."""
+def prompt_hook_entry(listed: list[dict[str, Any]]) -> dict[str, Any]:
+    """The listed hook a prompt's mailbox read runs through: the ``UserPromptSubmit`` hook that calls ``mailbox_peek`` (the first
+    by display order, when a build declares it twice), else the only prompt hook. A build with several prompt hooks and none that
+    calls ``mailbox_peek`` raises: which one to edit would be a guess."""
+    prompt = sorted((h for h in listed if prompt_event(h)), key=lambda h: int(h.get("displayOrder", 0)))
+    chosen = [h for h in prompt if h.get("tool") == "mailbox_peek"] or (prompt if len(prompt) == 1 else [])
+    if not chosen:
+        raise AssertionError(f"no UserPromptSubmit hook calls mailbox_peek and the build lists {len(prompt)} prompt hook(s): the hook "
+                             "to edit is ambiguous")
+    return chosen[0]
+
+
+def same_hook(listed: list[dict[str, Any]], target: dict[str, Any]) -> dict[str, Any]:
+    """``target`` in a later listing: by its key (plugin, file, event, group, index), else by file and display order."""
+    for h in listed:
+        if h.get("key") == target.get("key"):
+            return h
+    for h in listed:
+        if (h.get("sourcePath"), h.get("displayOrder")) == (target.get("sourcePath"), target.get("displayOrder")):
+            return h
+    raise AssertionError(f"the hook {target.get('key')!r} is no longer listed after the edit")
+
+
+def trust_lifecycle(ctx: Ctx, sb: Sandbox, edit: Any) -> str:
+    """untrusted -> trusted (by exact hash) -> modified after ``edit`` of the prompt hook; returns a description or raises
+    ``AssertionError``. The edited hook's own trust must read ``modified``. The other hooks of the plugin are reported, not
+    asserted: Codex hashes a plugin's contents as a whole, so an edit may lapse its other hooks too, and no check rests on that."""
     def listing() -> list[dict[str, Any]]:
         with ctx.app(sb) as app:
             return plugin_hooks(app, sb)
@@ -483,45 +540,43 @@ def trust_lifecycle(ctx: Ctx, sb: Sandbox, plugin_root: Path, edit: Any) -> str:
     sb.write_config(trust_block(first))
     trusted = listing()
     assert all(h["trustStatus"] == "trusted" for h in trusted), f"exact trust did not enable: {[h['trustStatus'] for h in trusted]}"
-    what = edit(plugin_root)
+    target = prompt_hook_entry(trusted)
+    what = edit(target)
     after = listing()
-    assert all(h["trustStatus"] == "modified" for h in after), f"{what} left trust at {[h['trustStatus'] for h in after]}"
-    return what
+    mine = same_hook(after, target)
+    assert mine["trustStatus"] == "modified", (f"{what} left the hook {target['key']} at {mine['trustStatus']} "
+                                               f"(all hooks: {[(h['key'], h['trustStatus']) for h in after]})")
+    others = sorted({h["trustStatus"] for h in after if h is not mine})
+    return f"{what} ({len(after) - 1} other hook(s) of the build{', now ' + '/'.join(others) if others else ''})"
 
 
-def hook_script(root: Path) -> Path | None:
-    """The script a declared command hook runs: the ``.sh`` file its command names, when it is inside the plugin."""
-    for hooks in declared_hooks(root).values():
-        for hook in hooks:
-            for word in str(hook.get("command", "")).replace('"', " ").split():
-                name = word.replace("${PLUGIN_ROOT}", "").replace("${CLAUDE_PLUGIN_ROOT}", "").lstrip("/")
-                if name.endswith(".sh") and (root / name).is_file():
-                    return root / name
-    return None
+def plugin_root_of(path: Path) -> Path:
+    """The plugin directory that holds ``path``: the nearest parent with a ``plugin.json``."""
+    return next((p for p in path.parents if (p / "plugin.json").is_file()), path.parent.parent)
 
 
-def edit_script(root: Path) -> str:
-    script = hook_script(root)
-    assert script is not None, "no declared command hook runs a script inside the plugin"
-    script.write_text(script.read_text(encoding="utf-8") + "# edited by phase3 checks\n", encoding="utf-8")
-    return f"editing {script.name}"
-
-
-def edit_definition(root: Path) -> str:
-    path = next(p for p in root.rglob("hooks.json"))
+def edit_prompt_hook(entry: dict[str, Any]) -> str:
+    """Edit the one hook ``entry`` names (its key says which group and position of its event in ``hooks.json``): the script it
+    runs when that is a command hook running a file in the plugin, else its own timeout. No other hook is touched, so on a build
+    with several hooks it is THIS hook whose trust the check then reads."""
+    path = Path(str(entry["sourcePath"]))
     data = json.loads(path.read_text(encoding="utf-8"))
-    for groups in data["hooks"].values():
-        for hook in groups[0]["hooks"]:
-            hook["timeout"] = int(hook.get("timeout", 3)) + 1
-            break
-        break
+    found = re.search(r":(\d+):(\d+)$", str(entry.get("key", "")))
+    assert found, f"the hook key {entry.get('key')!r} names no group and position"
+    event = next((e for e in data["hooks"] if e.lower() == str(entry.get("eventName", "")).lower()), None)
+    assert event, f"{path.name} declares no {entry.get('eventName')} hook"
+    hook = data["hooks"][event][int(found[1])]["hooks"][int(found[2])]
+    assert hook.get("tool") == entry.get("tool") and hook.get("type") == {"mcpTool": "mcp_tool", "command": "command"}.get(
+        str(entry.get("handlerType")), hook.get("type")), f"{path.name} {event}[{found[1]}][{found[2]}] is not the hook {entry['key']}: {hook}"
+    root = str(plugin_root_of(path))
+    command = str(entry.get("command") or hook.get("command") or "").replace("${PLUGIN_ROOT}", root).replace("${CLAUDE_PLUGIN_ROOT}", root)
+    script = next((Path(w) for w in command.replace('"', " ").split() if w.endswith(".sh") and Path(w).is_file()), None)
+    if script is not None:
+        script.write_text(script.read_text(encoding="utf-8") + "# edited by phase3 checks\n", encoding="utf-8")
+        return f"editing {script.name}, the script of the {entry['key']} hook"
+    hook["timeout"] = int(hook.get("timeout", 3)) + 1
     path.write_text(json.dumps(data), encoding="utf-8")
-    return f"editing the timeout in {path.name}"
-
-
-def edit_either(root: Path) -> str:
-    """Edit the hook's own script when a declared command hook runs one, else the hook's definition (an MCP tool hook has no script)."""
-    return edit_script(root) if hook_script(root) else edit_definition(root)
+    return f"editing the timeout of the {entry['key']} hook in {path.name}"
 
 
 def check_modified_hook(ctx: Ctx) -> None:
@@ -530,44 +585,50 @@ def check_modified_hook(ctx: Ctx) -> None:
     def control() -> tuple[Status, str]:
         # An empty home: the build's own plugins would add their hooks to the listing.
         only = ctx.sb.variant("modified-hook-control", empty=True)
-        roots = only.install(marketplace_of(write_fixture_marketplace(only.work / "fixture-market")), plugins=["probe"])
-        what = trust_lifecycle(ctx, only, roots["probe"], edit_script)
+        only.install(marketplace_of(write_fixture_marketplace(only.work / "fixture-market")), plugins=["probe"])
+        what = trust_lifecycle(ctx, only, edit_prompt_hook)
         return ok(f"a fixture plugin hook goes untrusted -> trusted -> modified after {what} (268-research-2 on this codex)")
 
     def build() -> tuple[Status, str]:
         if why := skip_reason_for_hook(ctx.caps, "UserPromptSubmit"):
             raise Skip(why)
-        box, roots = ctx.fresh_home("modified-hook-build")
-        owner = next(r for r in roots.values() if declared_hooks(r))
-        what = trust_lifecycle(ctx, box, owner, edit_either)
-        return ok(f"the build's hook goes untrusted -> trusted -> modified after {what}")
+        box, _ = ctx.fresh_home("modified-hook-build")
+        what = trust_lifecycle(ctx, box, edit_prompt_hook)
+        return ok(f"the build's prompt hook goes untrusted -> trusted -> modified after {what}")
 
     def turn() -> tuple[Status, str]:
-        """After the installed hook is edited (its trust lapses) a prompt must still complete, the hook must not run (Codex 0.178
-        reports it ``failed`` with a zero duration and "hook approval required", or nothing at all; ``completed`` is a run), the
-        engine must see no mailbox read, and neither a notice nor a message reference the hook would have shown reaches the model."""
+        """After the installed prompt hook (the ``mailbox_peek`` one) is edited its trust lapses: a prompt must still complete, the
+        hook must not run (Codex 0.178 reports it ``failed`` with a zero duration and "hook approval required", or nothing at all;
+        ``completed`` is a run), the engine must see no mailbox read, and neither a notice nor the reference of a message addressed
+        to the new thread's own identity reaches the model."""
         ctx.turn_gate()
         with FixtureModel() as model, StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine:
             box, roots = ctx.prepared_home("modified-turn", model, engine=engine)
             with ctx.app(box) as app:
-                warm = TurnSession(ctx, box, app, model, new_thread(app, box, ctx.thread_sandbox, ctx.approval_policy), roots,
-                                   "modified-warm").prompt("warm: the hook runs while it is trusted")
+                thread, policy = ctx.thread(app, box, None, "modified-warm")
+                warm = TurnSession(ctx, box, app, model, thread, roots, "modified-warm", policy).prompt("warm: the hook runs while it is trusted")
+                target = prompt_hook_entry(plugin_hooks(app, box))
             if not warm.hook_ran:
                 return Status.FAIL, "the trusted hook did not run on the warm prompt, so a later silence would prove nothing"
-            who = codex_identity(engine)
-            with MailPeer(ctx, engine) as peer:
-                mail = peer.send(who, "phase3 marker for a hook that will not run")
-            what = edit_either(next(r for r in roots.values() if declared_hooks(r)))
+            what = edit_prompt_hook(target)
             edited_at = ctx.clock()
             with ctx.app(box) as app:
-                after = TurnSession(ctx, box, app, model, new_thread(app, box, ctx.thread_sandbox, ctx.approval_policy), roots,
-                                    "modified-after").prompt("prompt after the hook was edited")
-                states = {h["trustStatus"] for h in plugin_hooks(app, box)}
+                thread, policy = ctx.thread(app, box, None, "modified-after")
+                session = TurnSession(ctx, box, app, model, thread, roots, "modified-after", policy)
+                # Bind the new thread's identity by an explicit send, so the mail below is addressed to an identity that a running
+                # hook WOULD read: a message to the old thread's identity could never show up, hook or no hook.
+                if not call_ok(tool_call(app, thread, "mailbox_send", {"to": "i999", "body": "phase3 bind"})):
+                    return Status.FAIL, "an explicit mailbox_send from the new thread failed, so it has no identity to mail"
+                who = str(engine.mail[-1].sender)
+                with MailPeer(ctx, engine) as peer:
+                    mail = peer.send(who, "phase3 marker for a hook that will not run")
+                after = session.prompt("prompt after the hook was edited")
+                mine = same_hook(plugin_hooks(app, box), target)
             reads = engine.peeks_since(edited_at)
             entries = "; ".join(str(e.get("text", e)) for e in (after.hook or {}).get("entries", []))[:100]
         bad = []
-        if states != {"modified"}:
-            bad.append(f"trust is {sorted(states)}, not modified")
+        if mine["trustStatus"] != "modified":
+            bad.append(f"the edited hook's trust is {mine['trustStatus']}, not modified")
         if after.hook_ran:
             bad.append("Codex reports the hook completed: it ran")
         if reads:
@@ -576,8 +637,9 @@ def check_modified_hook(ctx: Ctx) -> None:
             bad.append("the pending message's reference reached the model")
         if after.notices:
             bad.append(f"{after.notices} notice(s) reached the model")
-        return verdict(not bad, f"after {what} the hook is modified and did not run (Codex: {after.hook_status}, {fmt_s(after.latency_s)}"
-                       f"{', ' + repr(entries) if entries else ''}); the engine saw no read, nothing reached the model, and the prompt completed",
+        return verdict(not bad, f"after {what} that hook is modified and did not run (Codex: {after.hook_status}, {fmt_s(after.latency_s)}"
+                       f"{', ' + repr(entries) if entries else ''}); the engine saw no read, a message waiting for the new thread's own "
+                       f"identity {who} stayed unshown, and the prompt completed (observed through {session.observed_via})",
                        f"after {what}: " + "; ".join(bad))
 
     ctx.part("modified-hook:codex-control", bead, Tier.CONTROL, control)

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from phase3_appserver import hook_entries
-from phase3_ctx import BEAD, Ctx, new_thread, nexus_server_config, ok, verdict
+from phase3_ctx import BEAD, Ctx, nexus_server_config, ok, verdict
 from phase3_engine import StubIdentityEngine
 from phase3_fixture import FIVE_SKILLS
 from phase3_home import HomeError, Sandbox, assert_throwaway_home, skip_reason_for_hook
@@ -176,7 +176,7 @@ def check_hooks_disabled(ctx: Ctx) -> None:
             read = ""
             for label, extra in (("on", ()), ("off", ("--disable", "hooks"))):
                 with ctx.app(box, *extra) as app:
-                    thread = new_thread(app, box, ctx.thread_sandbox, ctx.approval_policy)
+                    thread, _ = ctx.thread(app, box, None, f"hooks-disabled-build-{label}")
                     wait_for(ctx, lambda: {s["name"]: len(s.get("tools") or {}) for s in app.rpc("mcpServerStatus/list", {})["data"]}.get("nexus"), 20)
                     sent = call_ok(tool_call(app, thread, "mailbox_send", {"to": "i999", "body": f"phase3 hooks {label}"}))
                     seen[label] = {"hooks": hook_count(app, box), "skills": skill_names(app, box), "sent": sent}

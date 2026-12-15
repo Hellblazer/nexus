@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests._module_seam import setattr_in
 
 if os.name == "nt":  # the harness drives POSIX Codex homes (pwd, process groups, ps)
     pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
@@ -241,7 +242,7 @@ class TestAuth:
             opened.append((str(path), flags, mode))
             return real_open(path, flags, mode, **kw)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(home.os, "open", spy)
+        setattr_in(monkeypatch, home, "os.open", spy)  # the harness module's own os, not the process-wide one
         old = os.umask(0o000)  # a permissive umask: a copy-then-chmod would leave a window at 0666
         try:
             sb.copy_auth(source)

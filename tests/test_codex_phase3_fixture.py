@@ -17,12 +17,14 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests._settle import settle
 
 if os.name == "nt":  # the harness drives POSIX Codex homes (pwd, process groups, ps)
     pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
@@ -210,8 +212,10 @@ class TestFixtureServer:
                 assert "could not be checked" in _context(_peek(server))
             asked = len(engine.requests)
             assert "could not be checked" in _context(_peek(server)) and len(engine.requests) == asked  # skipped
-            time.sleep(0.7)
-            _peek(server)
+            def window_over() -> bool:
+                _peek(server)  # a prompt that finds the window still open is skipped and asks the engine nothing
+                return len(engine.requests) <= asked
+            settle(window_over, 5.0, interval=0.1, what="the 0.6 s skip window")
             assert len(engine.requests) > asked  # the window is over
 
     def test_a_broken_breaker_that_never_opens_keeps_asking(self, tmp_path: Path) -> None:
@@ -243,7 +247,10 @@ class TestFixtureServer:
                 engine.mode = "hang"
                 _peek(server)
                 before = len(engine.requests)
-                time.sleep(1.5)
+                gone = threading.Event()  # nothing to wait on: the defect is a request that must NOT come, so wait out the window
+                end = time.monotonic() + 1.5
+                while len(engine.requests) == before and time.monotonic() < end:
+                    gone.wait(0.02)  # a straggler ends the wait at once
                 return len(engine.requests) - before
 
         assert requests_after_a_hung_peek() == 0
@@ -462,6 +469,71 @@ class TestRunGuards:
         report = cli.error_report(caught.value, args)
         assert report["auth"]["used"] is True and report["auth_refreshed"] is False  # read from the ledger, not assumed
 
+    def _credential_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy_error: BaseException,
+                        ledger: Any) -> tuple[Any, list[bool]]:
+        """A run whose sandbox copies the credential, then fails with ``copy_error``: the ledger is what ``ledger`` answers."""
+        codex = tmp_path / "codex"
+        codex.write_text("#!/bin/sh\n")
+        codex.chmod(0o755)
+        cleaned: list[bool] = []
+
+        class Ledger:
+            def report(self) -> dict[str, Any]:
+                if isinstance(ledger, BaseException):
+                    raise ledger
+                return ledger
+
+        class Box:
+            def __init__(self) -> None:
+                self.ledger = Ledger()
+
+            def copy_auth(self, path: Path) -> None:
+                raise copy_error
+
+            def cleanup(self) -> None:
+                cleaned.append(True)
+        monkeypatch.setattr(cli.Sandbox, "create", staticmethod(lambda *a, **k: Box()))
+        monkeypatch.setattr(cli, "detect_source", lambda path: home.BuildSource("marketplace", tmp_path))
+        auth = tmp_path / "auth.json"
+        auth.write_text("{}")
+        return cli.parse_args(["--build", str(tmp_path), "--codex-bin", str(codex), "--auth-file", str(auth), "--real-model"]), cleaned
+
+    def test_an_interrupt_reads_the_ledger_before_the_copies_are_removed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        args, cleaned = self._credential_run(tmp_path, monkeypatch, KeyboardInterrupt(), {"refreshed": True, "origin_changed": False})
+        with pytest.raises(KeyboardInterrupt) as caught:
+            cli.run(args)
+        assert caught.value.phase3_auth["auth_refreshed"] is True and cleaned == [True]  # type: ignore[attr-defined]
+        assert cli.error_report(caught.value, args)["auth_refreshed"] is True
+
+    def test_main_leaves_a_json_record_and_exits_130_on_an_interrupt(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def interrupted(args: Any) -> Any:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(cli, "run", interrupted)
+        target = tmp_path / "out" / "r.json"
+        assert cli.main(["--build", str(tmp_path), "--json", str(target)]) == 130
+        record = json.loads(target.read_text())
+        assert record["error"]["type"] == "KeyboardInterrupt" and record["summary"]["overall"] == "fail"
+
+    def test_an_unreadable_ledger_does_not_replace_the_error_that_ended_the_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        args, cleaned = self._credential_run(tmp_path, monkeypatch, RuntimeError("the install failed"), OSError("copy unreadable"))
+        with pytest.raises(RuntimeError, match="the install failed") as caught:
+            cli.run(args)
+        report = cli.error_report(caught.value, args)
+        assert report["error"]["message"] == "the install failed" and report["auth_refreshed"] is None and cleaned == [True]
+        assert "could not be read" in report["warnings"][0] and "OSError" in report["warnings"][0]
+
+    def test_a_run_rejected_before_any_copy_says_no_copy_was_made(self, tmp_path: Path) -> None:
+        auth = tmp_path / "auth.json"
+        auth.write_text("{}")
+        args = cli.parse_args(["--build", str(tmp_path), "--auth-file", str(auth), "--real-model"])
+        args.real_model = False
+        with pytest.raises(home.HomeError) as caught:
+            cli.run(args)
+        report = cli.error_report(caught.value, args)
+        assert report["auth"]["used"] is False and report["auth"]["copies"] == 0 and report["auth_refreshed"] is False
+        assert "no credential was copied" in report["warnings"][0] and "unknown" not in report["warnings"][0]
+
     def test_a_dry_run_makes_no_primary_directory_and_the_part_skips_with_the_reason(self, tmp_path: Path) -> None:
         parent = tmp_path / "output"
         sb = home.Sandbox(work=tmp_path / "work", codex=None)
@@ -481,15 +553,250 @@ class TestRunGuards:
     def test_the_hook_edit_changes_the_hooks_own_script_not_an_unrelated_one(self, tmp_path: Path) -> None:
         root = runs.write_fixture_marketplace(tmp_path / "fx") / "probe"
         (root / "a-unrelated.sh").write_text("#!/bin/sh\n")
-        assert runs.hook_script(root) == root / "hooks/probe.sh"
-        runs.edit_either(root)
+        entry = _entry(root, "user_prompt_submit", 0, 0, command=f'sh "{root}/hooks/probe.sh"')
+        runs.edit_prompt_hook(entry)
         assert "edited" in (root / "hooks/probe.sh").read_text() and (root / "a-unrelated.sh").read_text() == "#!/bin/sh\n"
 
-    def test_an_mcp_tool_hook_has_no_script_so_its_definition_is_edited(self, tmp_path: Path) -> None:
+    def test_an_mcp_tool_hook_has_no_script_so_its_own_timeout_is_edited(self, tmp_path: Path) -> None:
         root = fixture.write_peek_marketplace(tmp_path / "pk", STUB) / "probe"
-        assert runs.hook_script(root) is None
+        before = json.loads((root / "hooks/hooks.json").read_text())
+        what = runs.edit_prompt_hook(_entry(root, "user_prompt_submit", 0, 0, tool="mailbox_peek"))
+        after = json.loads((root / "hooks/hooks.json").read_text())
+        assert "timeout" in what and after != before
+        assert after["hooks"]["UserPromptSubmit"][0]["hooks"][0]["timeout"] == before["hooks"]["UserPromptSubmit"][0]["hooks"][0]["timeout"] + 1
+
+
+def _entry(root: Path, event: str, group: int, position: int, *, tool: str | None = None, command: str | None = None) -> dict[str, Any]:
+    """A ``hooks/list`` entry as Codex 0.178 writes it: the key carries the event, the group and the position in ``hooks.json``."""
+    return {"key": f"probe@p3-peek:hooks/hooks.json:{event}:{group}:{position}", "eventName": "".join(
+        w.capitalize() if i else w for i, w in enumerate(event.split("_"))), "handlerType": "mcpTool" if tool else "command", "tool": tool,
+        "command": command, "sourcePath": str(root / "hooks/hooks.json"), "source": "plugin", "displayOrder": group + position}
+
+
+class TestMultiHookBuild:
+    """A build with more than one hook (RDR-268 Steps 7 and 11 add SessionStart and PreToolUse hooks): the edit and the trust
+    assertion belong to the ``mailbox_peek`` prompt hook, not to whichever hook comes first."""
+
+    def _plugin(self, tmp_path: Path) -> Path:
+        return fixture.write_peek_marketplace(tmp_path / "mk", STUB, extra_hooks=True) / "probe"
+
+    def _listed(self, root: Path) -> list[dict[str, Any]]:
+        script = f'sh "{root}/hooks/other.sh"'
+        return [_entry(root, "session_start", 0, 0, command=script), _entry(root, "user_prompt_submit", 0, 0, command=script),
+                _entry(root, "user_prompt_submit", 0, 1, tool="mailbox_peek")]
+
+    def test_the_prompt_hook_is_the_one_that_calls_mailbox_peek_not_the_first_prompt_hook(self, tmp_path: Path) -> None:
+        listed = self._listed(self._plugin(tmp_path))
+        assert runs.prompt_hook_entry(listed)["tool"] == "mailbox_peek"
+        assert runs.prompt_hook_entry([listed[0], listed[1]])["key"].endswith("user_prompt_submit:0:0")  # one prompt hook: that one
+
+    def test_two_prompt_hooks_and_none_calls_mailbox_peek_is_ambiguous_not_a_guess(self, tmp_path: Path) -> None:
+        root = self._plugin(tmp_path)
+        other = _entry(root, "user_prompt_submit", 0, 1, command="sh x")
+        with pytest.raises(AssertionError, match="ambiguous"):
+            runs.prompt_hook_entry([self._listed(root)[1], other])
+
+    def test_the_edit_changes_the_peek_hooks_own_definition_and_no_other_hook_or_script(self, tmp_path: Path) -> None:
+        root = self._plugin(tmp_path)
+        before = json.loads((root / "hooks/hooks.json").read_text())
+        script = (root / "hooks/other.sh").read_text()
+        runs.edit_prompt_hook(runs.prompt_hook_entry(self._listed(root)))
+        after = json.loads((root / "hooks/hooks.json").read_text())
+        assert after["hooks"]["UserPromptSubmit"][0]["hooks"][1]["timeout"] == before["hooks"]["UserPromptSubmit"][0]["hooks"][1]["timeout"] + 1
+        assert after["hooks"]["UserPromptSubmit"][0]["hooks"][0] == before["hooks"]["UserPromptSubmit"][0]["hooks"][0]
+        assert after["hooks"]["SessionStart"] == before["hooks"]["SessionStart"] and (root / "hooks/other.sh").read_text() == script
+
+    def test_an_edit_of_an_earlier_command_hook_edits_that_hooks_script_only(self, tmp_path: Path) -> None:
+        root = self._plugin(tmp_path)
         before = (root / "hooks/hooks.json").read_text()
-        assert "hooks.json" in runs.edit_either(root) and (root / "hooks/hooks.json").read_text() != before
+        runs.edit_prompt_hook(self._listed(root)[1])
+        assert "edited" in (root / "hooks/other.sh").read_text() and (root / "hooks/hooks.json").read_text() == before
+
+    def test_a_key_that_points_at_another_kind_of_hook_is_refused(self, tmp_path: Path) -> None:
+        root = self._plugin(tmp_path)
+        wrong = _entry(root, "user_prompt_submit", 0, 0, tool="mailbox_peek")  # position 0 is the command hook
+        with pytest.raises(AssertionError, match="is not the hook"):
+            runs.edit_prompt_hook(wrong)
+
+    def test_the_hook_is_found_again_by_key_and_by_file_and_order(self, tmp_path: Path) -> None:
+        listed = self._listed(self._plugin(tmp_path))
+        target = listed[2]
+        assert runs.same_hook(listed, target) is listed[2]
+        moved = [{**h, "key": "renamed:" + h["key"]} for h in listed]
+        assert runs.same_hook(moved, target) is moved[2]
+        with pytest.raises(AssertionError, match="no longer listed"):
+            runs.same_hook([], target)
+
+
+class TestObservation:
+    """What ``--real-model`` observes: the real model's request body is not visible to the harness, so a prompt's input is what
+    Codex reports each prompt hook injected (the ``context`` entries of ``hook/completed``)."""
+
+    @staticmethod
+    def _completed(entries: list[dict[str, Any]], event: str = "userPromptSubmit", status: str = "completed") -> dict[str, Any]:
+        return {"method": "hook/completed", "_at": 1.0, "params": {"run": {"eventName": event, "status": status, "durationMs": 3, "entries": entries}}}
+
+    def test_context_entries_of_prompt_hooks_are_the_input_and_errors_and_other_events_are_not(self) -> None:
+        seen = ctxm.hook_context([
+            self._completed([{"kind": "context", "text": "Nexus: mail could not be checked."}]),
+            self._completed([{"kind": "error", "text": "plugin contents changed; hook approval required"}], status="failed"),
+            self._completed([{"kind": "context", "text": "from a session hook"}], event="sessionStart"),
+            self._completed([{"kind": "context", "text": "second prompt hook"}]), {"method": "turn/completed", "params": {}}])
+        assert ctxm.Prompt("t", 0, "completed", None, None, None, seen).notices == 1
+        assert "second prompt hook" in seen and "approval required" not in seen and "session hook" not in seen
+        assert ctxm.hook_context([self._completed([])]) == ""
+
+    def _session(self, tmp_path: Path, ctx_kw: dict[str, Any], entries: list[dict[str, Any]]) -> tuple[ctxm.TurnSession, fixture.FixtureModel]:
+        class FakeApp:
+            def __init__(self) -> None:
+                self.events: list[dict[str, Any]] = []
+
+            def rpc(self, method: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+                if method == "hooks/list":
+                    return {"data": []}
+                self.events.append(TestObservation._completed(entries))
+                return {}
+
+            def until(self, match: Any, seconds: float | None = None) -> dict[str, Any]:
+                return {"method": "turn/completed", "params": {"threadId": "T", "turn": {"status": "completed"}}}
+
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        model = fixture.FixtureModel()
+        model.items, model.captured = [['{"fixture": "request"}']], ["x"]
+        ctx = ctxm.Ctx(sb=sb, caps=home.Capabilities(), roots={}, **ctx_kw)
+        return ctxm.TurnSession(ctx, sb, FakeApp(), model, "T", {}, "n"), model  # type: ignore[arg-type]
+
+    def test_a_real_model_run_reads_the_hook_reports_and_ignores_the_fixture_requests_it_never_made(self, tmp_path: Path) -> None:
+        session, model = self._session(tmp_path, {"real_model": True}, [{"kind": "context", "text": "Nexus mailbox reference " + "a" * 64}])
+        prompt = session.prompt("hi")
+        assert "a" * 64 in prompt.model_input and "fixture" not in prompt.model_input
+        assert "Codex reported" in prompt.observed_via and "not visible" in session.observed_via
+
+    def test_the_fixture_model_run_reads_the_model_request_and_not_the_hook_report(self, tmp_path: Path) -> None:
+        session, _ = self._session(tmp_path, {}, [{"kind": "context", "text": "only the hook says this"}])
+        prompt = session.prompt("hi")
+        assert "only the hook says this" not in prompt.model_input and prompt.observed_via == "the fixture model's request"
+
+    def test_the_source_can_be_forced_and_a_bad_setting_is_an_error(self, tmp_path: Path) -> None:
+        session, _ = self._session(tmp_path, {"model_input_from": "hook"}, [{"kind": "context", "text": "forced"}])
+        assert "forced" in session.prompt("hi").model_input and session.ctx.observation == "hook"
+        with pytest.raises(ValueError, match="model_input_from"):
+            ctxm.Ctx(sb=session.sb, caps=home.Capabilities(), roots={}, model_input_from="both").observation  # noqa: B018
+
+    def test_the_report_says_what_a_real_model_run_observes(self, tmp_path: Path) -> None:
+        market = tmp_path / "m"
+        real = cli.parameters(cli.parse_args(["--build", str(market), "--real-model"]))["model_input_observed_from"]
+        fix = cli.parameters(cli.parse_args(["--build", str(market)]))["model_input_observed_from"]
+        assert "hook/completed" in real and "not visible" in real and "request log" in fix
+
+
+class TestThreadPolicy:
+    class App:
+        def __init__(self, answer: dict[str, Any]) -> None:
+            self.answer, self.sent = answer, []
+
+        def rpc(self, method: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+            self.sent.append((method, params))
+            return self.answer
+
+    SB = type("SB", (), {"project": Path("/p")})()
+
+    def test_the_applied_policy_is_read_back_and_a_matching_request_returns_the_thread(self) -> None:
+        app = self.App({"thread": {"id": "T1"}, "sandbox": {"type": "workspaceWrite", "networkAccess": False}, "approvalPolicy": "never"})
+        thread, policy = ctxm.start_thread(app, self.SB, "workspace-write", "never")  # type: ignore[arg-type]
+        assert thread == "T1" and policy == {"requested_sandbox": "workspace-write", "requested_approval": "never",
+                                              "applied_sandbox": "workspaceWrite", "applied_approval": "never"}
+        assert app.sent[0][1]["sandbox"] == "workspace-write"
+
+    def test_a_wider_sandbox_than_requested_fails_the_part(self) -> None:
+        app = self.App({"thread": {"id": "T1"}, "sandbox": {"type": "workspaceWrite"}, "approvalPolicy": "never"})
+        with pytest.raises(AssertionError, match="asked for sandbox read-only .* applied sandbox workspaceWrite"):
+            ctxm.start_thread(app, self.SB, "read-only", "never")  # type: ignore[arg-type]
+
+    def test_a_different_approval_policy_fails_too(self) -> None:
+        app = self.App({"thread": {"id": "T1"}, "sandbox": {"type": "readOnly"}, "approvalPolicy": "on-request"})
+        with pytest.raises(AssertionError, match="approval on-request"):
+            ctxm.start_thread(app, self.SB, "read-only", "never")  # type: ignore[arg-type]
+
+    def test_an_answer_that_reports_no_policy_is_an_error_and_not_a_pass(self) -> None:
+        with pytest.raises(AssertionError, match="did not report the policy"):
+            ctxm.start_thread(self.App({"thread": {"id": "T1"}}), self.SB, "read-only", "never")  # type: ignore[arg-type]
+
+    def test_the_context_records_every_thread_it_started(self, tmp_path: Path) -> None:
+        sb = home.Sandbox(work=tmp_path / "w", codex=None)
+        ctx = ctxm.Ctx(sb=sb, caps=home.Capabilities(), roots={})
+        ctx.thread(self.App({"thread": {"id": "T1"}, "sandbox": {"type": "readOnly"}, "approvalPolicy": "never"}), sb, None, "x")  # type: ignore[arg-type]
+        assert ctx.policies == [{"thread": "x", "requested_sandbox": "read-only", "requested_approval": "never",
+                                 "applied_sandbox": "readOnly", "applied_approval": "never"}]
+
+
+class TestCompactionEvidence:
+    class Model:
+        def __init__(self, requests: int, remote: int) -> None:
+            self.requests, self.compactions = requests, remote
+
+        def __len__(self) -> int:
+            return self.requests
+
+    def _session(self, observation: str, events: list[dict[str, Any]], requests: int = 1, remote: int = 0) -> Any:
+        import types  # noqa: PLC0415
+        return types.SimpleNamespace(app=types.SimpleNamespace(events=events), thread="T", model=self.Model(requests, remote),
+                                     ctx=types.SimpleNamespace(observation=observation))
+
+    DONE = {"params": {"turn": {"status": "completed"}}}
+    ITEM = {"method": "item/completed", "params": {"threadId": "T", "item": {"type": "contextCompaction"}}}
+
+    def test_a_completed_turn_with_a_compaction_item_and_a_model_request_is_evidence(self) -> None:
+        text = runs.compaction_evidence(self._session("model", [self.ITEM], requests=2), self.DONE, 0, 1, 0)
+        assert "contextCompaction" in text and "1 request(s)" in text
+
+    def test_a_remote_compaction_call_counts_as_the_model_being_asked(self) -> None:
+        assert "1 remote-compaction" in runs.compaction_evidence(self._session("model", [self.ITEM], requests=1, remote=1), self.DONE, 0, 1, 0)
+
+    def test_a_turn_that_did_not_complete_is_a_failure(self) -> None:
+        with pytest.raises(AssertionError, match="ended failed"):
+            runs.compaction_evidence(self._session("model", [self.ITEM]), {"params": {"turn": {"status": "failed", "error": "x"}}}, 0, 0, 0)
+
+    def test_a_completed_turn_that_compacted_nothing_is_a_failure(self) -> None:
+        with pytest.raises(AssertionError, match="no contextCompaction item"):
+            runs.compaction_evidence(self._session("model", [], requests=2), self.DONE, 0, 1, 0)
+        late = [self.ITEM]
+        with pytest.raises(AssertionError, match="no contextCompaction item"):  # an item from before the compaction began does not count
+            runs.compaction_evidence(self._session("model", late), self.DONE, 1, 0, 0)
+
+    def test_a_reported_compaction_the_model_was_never_asked_for_is_a_failure(self) -> None:
+        with pytest.raises(AssertionError, match="saw no request"):
+            runs.compaction_evidence(self._session("model", [self.ITEM], requests=1), self.DONE, 0, 1, 0)
+
+    def test_a_real_model_run_rests_on_the_item_alone_and_says_so(self) -> None:
+        assert "not visible" in runs.compaction_evidence(self._session("hook", [self.ITEM]), self.DONE, 0, 0, 0)
+
+
+class TestStubServerState:
+    def test_a_created_at_that_is_not_the_wire_shape_is_refused_like_mail_peek_does(self) -> None:
+        import phase3_stub_server as stub  # noqa: PLC0415
+        good = {"id": "a" * 64, "created_at": "2026-12-15T12:00:01.000000+00:00", "from": "i102", "sender_session": None}
+        assert stub.valid({"messages": [good]}) == [good]
+        for bad in ("", "yesterday", "x" * 41, 7, None):
+            with pytest.raises(ValueError, match="reference shape"):
+                stub.valid({"messages": [{**good, "created_at": bad}]})
+
+    def test_counters_survive_concurrent_tool_calls(self) -> None:
+        import threading  # noqa: PLC0415
+
+        import phase3_stub_server as stub  # noqa: PLC0415
+        server = stub.Server({"STUB_BREAKER_FAILURES": "10000"})
+
+        def hammer() -> None:
+            for _ in range(300):
+                server.peek(None)
+                server.failed(RuntimeError("x"))
+        threads = [threading.Thread(target=hammer) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert server.peeks == 2400 and server.failures == 2400
 
 
 # -- real Codex against the fixture server ------------------------------------------------------------------------------
@@ -508,8 +815,9 @@ def _codex() -> Path | None:
         return None
 
 
-def run_checks(base: Path, market: Path, checks: tuple[Any, ...], **env: str) -> dict[str, Any]:
-    """Install the fixture plugin in a throwaway home, probe it like the CLI does, and run ``checks`` against the fixture server."""
+def run_checks(base: Path, market: Path, checks: tuple[Any, ...], ctx_kw: dict[str, Any] | None = None, **env: str) -> dict[str, Any]:
+    """Install the fixture plugin in a throwaway home, probe it like the CLI does, and run ``checks`` against the fixture server.
+    ``ctx_kw`` sets context fields (``model_input_from``); ``env`` the fixture server's ``STUB_*`` settings."""
     sb = home.Sandbox.create(_codex(), base=base)
     try:
         source = home.BuildSource("marketplace", market)
@@ -518,14 +826,15 @@ def run_checks(base: Path, market: Path, checks: tuple[Any, ...], **env: str) ->
 
         def make() -> ctxm.Ctx:
             return ctxm.Ctx(sb=sb, caps=home.Capabilities(), roots=roots, source=source, server_cmd=(sys.executable, str(STUB)),
-                            server_env_extra=settings, breaker_skip_s=8.0, straggler_wait_s=2.5, repo_root=ROOT, table=catalog.PART_TABLE)
+                            server_env_extra=settings, breaker_skip_s=8.0, straggler_wait_s=2.5, window_probe_margin_s=2.0, repo_root=ROOT,
+                            table=catalog.PART_TABLE, **(ctx_kw or {}))
 
         ctx = make()
         ctx.caps = cli.probe(sb, roots, make)
         assert ctx.caps.hooks.get("UserPromptSubmit") and "mailbox_peek" in ctx.caps.tools, "the fixture build must declare the hook and the tool"
         for check in checks:
             check(ctx)
-        return {"results": {r.id: r for r in ctx.results}, "latency": ctxm.latency_table(ctx.latencies)}
+        return {"results": {r.id: r for r in ctx.results}, "latency": ctxm.latency_table(ctx.latencies), "policies": ctx.policies}
     finally:
         sb.cleanup()
 
@@ -557,6 +866,8 @@ class TestTurnPartsAgainstTheFixture:
     @pytest.mark.parametrize("env, part, why", [
         ({"STUB_BREAKER": "never"}, "hook-timeout:breaker", "breaker is open, yet the engine saw"),
         ({"STUB_STRAGGLER": "1"}, "hook-timeout:breaker", "began after the 1.5 s read deadline"),
+        ({"STUB_SKIP_S": "4"}, "hook-timeout:breaker", "breaker is open, yet the engine saw"),  # a 4 s window against the decided 8 s
+        ({"STUB_READ_DEADLINE": "2.2"}, "hook-timeout:breaker", "against a 1.5 s read deadline"),
         ({"STUB_REMINT_AFTER": "2"}, "mcp-reload:turn", "after the reload"),  # the warm and the control peek are fine; the server then loses its identity
     ])
     def test_a_deliberately_broken_fixture_fails(self, tmp_path: Path, peek_market: Path, env: dict[str, str], part: str, why: str) -> None:
@@ -566,6 +877,35 @@ class TestTurnPartsAgainstTheFixture:
 
     def test_a_hook_that_still_runs_after_the_edit_fails_the_modified_hook_part(self, tmp_path: Path, peek_market: Path,
                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(runs, "edit_either", lambda root: "an edit that changed nothing")  # Codex keeps trusting the hook
+        monkeypatch.setattr(runs, "edit_prompt_hook", lambda entry: "an edit that changed nothing")  # Codex keeps trusting the hook
         result = run_checks(tmp_path, peek_market, (runs.check_modified_hook,))["results"]["modified-hook:turn"]
         assert result.status == Status.FAIL and "hook completed" in result.reason, result.reason
+
+
+    def test_the_turn_parts_that_read_the_models_input_pass_when_it_is_read_from_the_hook_reports(self, tmp_path: Path, peek_market: Path) -> None:
+        """What ``--real-model`` observes, run against the fixture model: the input is read from the hook's own ``context`` entries
+        and the fixture model's request log is ignored. Every delivery, notice and not-delivered assertion must still hold."""
+        checks = (runs.check_mcp_reload, runs.check_resume, runs.check_nexus_unavailable, runs.check_modified_hook, hook_runs.check_hook_timeout)
+        out = run_checks(tmp_path, peek_market, checks, ctx_kw={"model_input_from": "hook"})["results"]
+        for part in ("mcp-reload:turn", "resume-compact-fork:compaction", "nexus-unavailable:turn", "modified-hook:turn", "hook-timeout:breaker"):
+            assert out[part].status == Status.PASS, f"{part}: {out[part].status.value}: {out[part].reason}"
+        assert "context entries Codex reported" in out["mcp-reload:turn"].reason
+        assert "not visible" in out["resume-compact-fork:compaction"].reason  # the compaction rests on Codex's item alone
+
+    def test_a_build_with_several_hooks_edits_and_reads_the_peek_hook(self, tmp_path: Path) -> None:
+        market = fixture.write_peek_marketplace(tmp_path / "multi" / "market", STUB, extra_hooks=True)
+        (tmp_path / "run").mkdir()
+        out = run_checks(tmp_path / "run", market, (runs.check_modified_hook,))["results"]
+        for part in ("modified-hook:codex-control", "modified-hook", "modified-hook:turn"):
+            assert out[part].status == Status.PASS, f"{part}: {out[part].status.value}: {out[part].reason}"
+        assert "user_prompt_submit:0:1" in out["modified-hook"].reason and "2 other hook(s)" in out["modified-hook"].reason
+        assert "user_prompt_submit:0:1" in out["modified-hook:turn"].reason and "did not run" in out["modified-hook:turn"].reason
+
+    def test_the_applied_sandbox_is_read_back_and_the_reload_runs_workspace_write(self, fixture_run: dict[str, Any]) -> None:
+        by_thread = {p["thread"]: p for p in fixture_run["policies"]}
+        assert by_thread["mcp-reload"]["requested_sandbox"] == "workspace-write"
+        assert by_thread["mcp-reload"]["applied_sandbox"] == "workspaceWrite" and by_thread["mcp-reload"]["applied_approval"] == "never"
+        assert by_thread["reload-turn"]["applied_sandbox"] == "workspaceWrite" and by_thread["breaker"]["applied_sandbox"] == "readOnly"
+        assert "workspaceWrite" in fixture_run["results"]["mcp-reload"].reason and "workspaceWrite" in fixture_run["results"]["mcp-reload:turn"].reason
+        turn = fixture_run["results"]["mcp-reload:turn"].reason
+        assert "stayed pending" in turn and "Not examined: the sender label" in turn and "generation" in turn

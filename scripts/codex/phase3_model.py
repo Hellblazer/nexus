@@ -22,8 +22,9 @@ BREAKER_FAILURES = 3
 BREAKER_SKIP_S = 60.0
 #: A prompt whose read is skipped must return this fast (the hook returns the fixed notice without a read).
 SKIPPED_LATENCY_S = 0.5
-#: Slack past the read deadline for Codex's scheduling and the tool's return.
-READ_MARGIN_S = 0.75
+#: Slack past the read deadline for Codex's scheduling and the tool's return. Half a second: a hook that waits 2.2 s on a 1.5 s
+#: deadline is a defect, not scheduling.
+READ_MARGIN_S = 0.5
 #: The fixed notice the tool returns when it could not check the mail (Sam, bead nexus-c6t9v.1.2: "mail could not be checked").
 NOTICE_PATTERN = r"could not be checked"
 NOTICE_RE = re.compile(NOTICE_PATTERN, re.I)
@@ -210,8 +211,8 @@ class _Stepper:
             yield obs
 
 
-def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float) -> tuple[bool, str]:
-    reads = skips = after_window = 0
+def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float, pin_within_s: float | None = None) -> tuple[bool, str]:
+    reads = skips = after_window = late_skips = 0
     for i, obs in enumerate(trace):
         tag = f"prompt {i} at {obs.at_s:.1f} s"
         if not obs.ran:
@@ -241,6 +242,7 @@ def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float) -> tuple[
                 breaker.record(True)
         else:
             skips += 1
+            late_skips += pin_within_s is not None and obs.at_s >= breaker.opened[-1] + breaker.skip_s - pin_within_s
             if obs.attempts:
                 return False, f"{tag}: the breaker is open, yet the engine saw {obs.attempts} connection(s)"
             if obs.latency_s > SKIPPED_LATENCY_S:
@@ -253,26 +255,32 @@ def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float) -> tuple[
         return False, f"the breaker never opened in {len(trace)} prompts ({reads} reads); expected {breaker.failures} failures then a skip"
     if skips == 0:
         return False, "no prompt fell inside the skip window"
+    if pin_within_s is not None and late_skips == 0:
+        return False, (f"no skipped prompt fell in the last {pin_within_s:g} s of the {breaker.skip_s:g} s window, so a window shorter "
+                       "than the decided one would pass")
     if after_window == 0:
         return False, f"no prompt came after the {breaker.skip_s:g} s window, so the end of the window was not examined"
     return True, f"{reads} reads and {skips} skipped prompts match the rule ({breaker.failures} failures, then {breaker.skip_s:g} s)"
 
 
 def verify_breaker_trace(trace: Sequence[PromptObservation], *, read_deadline_s: float = READ_DEADLINE_S,
-                         failures: int = BREAKER_FAILURES, skip_s: float = BREAKER_SKIP_S) -> tuple[bool, str]:
+                         failures: int = BREAKER_FAILURES, skip_s: float = BREAKER_SKIP_S,
+                         pin_within_s: float | None = None) -> tuple[bool, str]:
     """Replay a trace of prompts through the breaker rule and compare. Returns (ok, reason). The reason names the reading of
     "the count after the window" that matched (it accepts both; see :class:`Breaker`).
 
     Closed breaker: the hook reads (the engine sees a connection), every attempt starts before the read deadline, the hook
     completes at the deadline with the fixed notice when the engine hangs, and delivers pending mail when it is healthy.
     Open breaker: no connection, a fast hook, the notice, and no delivery. A trace with no hook run, with no attempt, or that
-    never opens the breaker or never reaches the end of the window fails. Prompts must be ordered by ``at_s``.
+    never opens the breaker or never reaches the end of the window fails. Prompts must be ordered by ``at_s``. With
+    ``pin_within_s`` a trace must also hold a skipped prompt in the last ``pin_within_s`` seconds of the window (measured from
+    the failing prompt's submit time): without one, a window shorter than the decided one is indistinguishable from it.
     """
     now = [0.0]
     first_failure = ""
     for half_open in (False, True):
         breaker = Breaker(clock=lambda: now[0], failures=failures, skip_s=skip_s, half_open=half_open)
-        ok, why = _replay(_Stepper(trace, now), breaker, read_deadline_s)
+        ok, why = _replay(_Stepper(trace, now), breaker, read_deadline_s, pin_within_s)
         if ok:
             reading = ("one failing read after the window opens it again (half-open)" if half_open
                        else "the failure count resets when the window ends")

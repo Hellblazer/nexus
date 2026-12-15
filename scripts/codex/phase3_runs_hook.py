@@ -63,7 +63,9 @@ def check_hook_timeout(ctx: Ctx) -> None:
         the next prompt; after the last hung prompt of each series the check stays silent ``ctx.straggler_wait_s`` to catch a
         retry that starts after the deadline), skipped prompts with the engine hung and then healthy (mail stays pending), a
         prompt after the window with the engine hung, a probe for what the window's end does to the count, and a healthy prompt
-        that delivers the mail (one success resets). The wait for the window's end is anchored to the end of the failing hook."""
+        that delivers the mail (one success resets). The wait for the window's end is anchored to the end of the failing hook. A
+        prompt ``ctx.window_probe_margin_s`` before the decided end must still be skipped, so a window shorter than the decided one
+        fails; a hook that waits longer than the read deadline plus ``READ_MARGIN_S`` for a hung engine fails too."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock, hold_s=ctx.read_deadline_s * 40) as engine, \
                 ctx.turn_session("breaker", engine=engine) as s:
@@ -91,6 +93,11 @@ def check_hook_timeout(ctx: Ctx) -> None:
                 """When the breaker that opened at the end of that prompt's hook has closed again, with the slack."""
                 return ends[prompt_index] - origin + ctx.breaker_skip_s + WINDOW_SLACK_S
 
+            def late_in_window_at(prompt_index: int) -> float:
+                """When, ``ctx.window_probe_margin_s`` before the decided end of that breaker's window, a prompt must still find the
+                read skipped: a window shorter than the decided one would have closed by then."""
+                return ends[prompt_index] - origin + ctx.breaker_skip_s - ctx.window_probe_margin_s
+
             step("warm: bind the thread and start the server", "ok")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
@@ -103,6 +110,8 @@ def check_hook_timeout(ctx: Ctx) -> None:
             if mail not in {m.id for m in engine.pending(who)}:
                 return Status.FAIL, f"the peer's message {mail} was consumed while the engine was hung"
             step("inside the window, engine back", "ok", pending=mail)
+            ctx.sleep(max(0.0, late_in_window_at(opened) - (ctx.clock() - origin)))
+            step("late in the window, engine back", "ok", pending=mail)
             ctx.sleep(max(0.0, window_over_at(opened) - (ctx.clock() - origin)))
             step("first prompt after the window, engine hung", "hang")
             step("second prompt after the window, engine hung", "hang")
@@ -110,14 +119,17 @@ def check_hook_timeout(ctx: Ctx) -> None:
             ctx.sleep(ctx.straggler_wait_s)
             if skipped:  # a failure after the window reopened it: wait out the second window before the healthy read
                 ctx.sleep(max(0.0, window_over_at(len(trace) - 2) - (ctx.clock() - origin)))
+            mark = len(engine.unrouted)
             final = step("healthy prompt after the window", "ok", pending=mail)
-            if mail not in final.model_input and engine.unrouted:
-                raise NotImplementedPart(f"the hook's read went to {sorted(set(engine.unrouted))}, which the stand-in does not serve")
+            if mail not in final.model_input and (stray := engine.unrouted_since(mark)):
+                raise NotImplementedPart(f"the hook's read went to {sorted(set(stray))}, which the stand-in does not serve")
             if mail not in {m.id for m in engine.pending(who)}:
                 return Status.FAIL, f"the peer's message {mail} is not pending on the engine after delivery (a peek must not consume)"
         good, why = verify_breaker_trace(trace, read_deadline_s=ctx.read_deadline_s, failures=ctx.breaker_failures,
-                                         skip_s=ctx.breaker_skip_s)
-        return verdict(good, f"{why}; the message stayed pending through the outage and was delivered by the healthy prompt after it", why)
+                                         skip_s=ctx.breaker_skip_s, pin_within_s=ctx.window_probe_margin_s + 1.0)
+        return verdict(good, f"{why}; a prompt {ctx.window_probe_margin_s:g} s before the window's end was still skipped (so the window is at "
+                       "least that long); the message stayed pending through the outage and was delivered by the healthy prompt after it",
+                       why)
 
     ctx.part("hook-timeout", bead, Tier.PARTIAL, declared)
     ctx.part("hook-timeout:breaker", bead, Tier.BEAD, breaker)

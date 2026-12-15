@@ -117,6 +117,10 @@ def parameters(args: argparse.Namespace) -> dict[str, Any]:
             "breaker_failures": args.breaker_failures, "breaker_skip_s": args.breaker_skip_s, "lease_life_s": args.lease_life,
             "notice_pattern": NOTICE_PATTERN, "decided_by": "nexus-c6t9v.1.2 (Sam 2026-12-15; declared 3 s approved the same day)",
             "model": "real (copied auth)" if args.real_model else "local fixture (no credential)", "dry_run": args.dry_run,
+            "model_input_observed_from": ("the context entries Codex reports on each prompt hook run (hook/completed): the real "
+                                          "model's request body is not visible, so a message or notice counts as having reached the "
+                                          "model when the hook reports injecting it") if args.real_model
+            else "the fixture model's own request log (what the model received, per prompt)",
             "mailbox_read_route": READ_ROUTE.pattern, "codex_pinned": PINNED_CODEX,
             "thread_sandbox": {"default": "read-only", **SANDBOX_OF}, "approval_policy": "never"}
 
@@ -133,6 +137,19 @@ def auth_fields(sb: Sandbox) -> dict[str, Any]:
     return {"auth": auth, "auth_refreshed": auth["refreshed"], "warnings": warnings}
 
 
+def no_copy_fields(why: str) -> dict[str, Any]:
+    """The credential's fate in a run that was rejected before any copy was made: nothing was copied, so nothing can have refreshed."""
+    return {"auth": {"used": False, "refreshed": False, "origin_changed": None, "copies": 0, "digest_at_copy": None, "refreshed_copies": []},
+            "auth_refreshed": False, "warnings": [f"no credential was copied: {why}"]}
+
+
+def unread_fields(why: BaseException) -> dict[str, Any]:
+    """The credential's fate when the ledger itself could not be read (a copy unreadable at the moment of failure)."""
+    return {"auth": {"used": True, "refreshed": None}, "auth_refreshed": None,
+            "warnings": [f"the credential ledger could not be read ({type(why).__name__}: {str(why)[:120]}): whether Codex refreshed the "
+                         "copied token is unknown"]}
+
+
 def run_warnings(caps: Capabilities) -> list[str]:
     """What a reader of the report must know before trusting it: another Codex than the evidence's, a server that is not the build's."""
     found: list[str] = []
@@ -146,6 +163,15 @@ def run_warnings(caps: Capabilities) -> list[str]:
 
 
 def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic) -> tuple[dict[str, Any], int]:
+    try:
+        return _run(args, clock)
+    except BaseException as exc:
+        if not hasattr(exc, "phase3_auth"):  # nothing was copied before this: the run never reached the auth file
+            exc.phase3_auth = no_copy_fields(f"the run stopped before the auth file was read ({type(exc).__name__})")  # type: ignore[attr-defined]
+        raise
+
+
+def _run(args: argparse.Namespace, clock: Callable[[], float]) -> tuple[dict[str, Any], int]:
     if args.auth_file and not args.real_model:
         raise HomeError("--auth-file is copied only with --real-model: a fixture-model run needs no credential")
     codex = locate_codex(args.codex_bin)
@@ -174,12 +200,16 @@ def run(args: argparse.Namespace, *, clock: Callable[[], float] = time.monotonic
             check(ctx)
         auth = auth_fields(sb)
         extra = {"parameters": parameters(args), "hook_events_probed": list(HOOK_EVENTS), "notes": [STEP15.strip()], **ctx.extras,
-                 "hook_latency": latency_table(ctx.latencies), **auth, "warnings": [*auth["warnings"], *run_warnings(caps)]}
+                 "hook_latency": latency_table(ctx.latencies), "thread_policies": ctx.policies, **auth,
+                 "warnings": [*auth["warnings"], *run_warnings(caps)]}
         out = report(ctx.results, build=build_identity(source, caps, codex), catalog=CATALOG, dry_run=args.dry_run, beads=BEADS,
                      extra=extra)
         return out, exit_code(out["summary"])
-    except Exception as exc:
-        exc.phase3_auth = auth_fields(sb)  # type: ignore[attr-defined]  # the ledger is read before the finally clause removes the copies
+    except BaseException as exc:  # noqa: BLE001  (an interrupt too: the ledger is read before the finally clause removes the copies)
+        try:
+            exc.phase3_auth = auth_fields(sb)  # type: ignore[attr-defined]
+        except Exception as unreadable:  # noqa: BLE001  (a ledger that cannot be read must not replace the error that ended the run)
+            exc.phase3_auth = unread_fields(unreadable)  # type: ignore[attr-defined]
         raise
     finally:
         if not args.keep:
@@ -216,6 +246,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"phase3_checks: {exc}\n")
         emit(error_report(exc, args), args.json_path)
         return 2
+    except KeyboardInterrupt as exc:  # the ledger was read where the interrupt landed; leave the record before exiting
+        sys.stderr.write("phase3_checks: interrupted\n")
+        emit(error_report(exc, args), args.json_path)
+        return 130
     except Exception as exc:  # noqa: BLE001  (every exit leaves a JSON record)
         sys.stderr.write(f"phase3_checks: {type(exc).__name__}: {exc}\n")
         emit(error_report(exc, args), args.json_path)

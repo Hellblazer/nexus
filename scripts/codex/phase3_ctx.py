@@ -7,9 +7,10 @@ engine. Prompts run through it and come back as :class:`Prompt` records.
 """
 from __future__ import annotations
 
-import tomllib
 import json
+import re
 import time
+import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -41,6 +42,8 @@ PROBE_THREAD = "019b0000-aaaa-7bbb-8ccc-000000000001"
 PEER_THREAD = "019b0000-aaaa-7bbb-8ccc-000000000002"
 #: Seconds of silence the breaker check waits after its last hung prompt: a retry that begins after the read deadline lands there.
 STRAGGLER_WAIT_S = 20.0
+#: The breaker check's late probe: a prompt this long before the end of the skip window must still find the read skipped.
+WINDOW_PROBE_MARGIN_S = 5.0
 Part = Callable[[], tuple[Status, str]]
 
 
@@ -69,6 +72,8 @@ class Prompt:
     #: What THIS prompt added to the model's conversation. Every request replays the whole history, so reading the whole input
     #: would find an earlier prompt's notice or reference; only the items the prompt added count.
     model_input: str
+    #: Where ``model_input`` came from: the fixture model's request, or (a real model) what the hook reported injecting.
+    observed_via: str = "the fixture model's request"
 
     @property
     def notices(self) -> int:
@@ -126,6 +131,13 @@ class Ctx:
     #: The sandbox policy of a thread, by part group; recorded in the report so a result says what it ran under.
     thread_sandbox: str = "read-only"
     approval_policy: str = "never"
+    #: What ``Prompt.model_input`` is read from: ``model`` (the fixture model's request), ``hook`` (the context entries Codex
+    #: reports on the hook run) or ``auto``: ``hook`` with ``--real-model``, whose request the harness never sees, else ``model``.
+    model_input_from: str = "auto"
+    #: How long before the end of the skip window the breaker check probes for a read that must still be skipped.
+    window_probe_margin_s: float = WINDOW_PROBE_MARGIN_S
+    #: Requested and applied sandbox and approval policy of every thread the checks started (read back from ``thread/start``).
+    policies: list[dict[str, str]] = field(default_factory=list)
     #: Every prompt's hook, for the latency table of the report.
     latencies: list[dict[str, Any]] = field(default_factory=list)
     #: id -> (bead, tier) of every legal part; when set, a part outside it is a harness bug and raises.
@@ -178,6 +190,20 @@ class Ctx:
         """The environment of a Nexus server that talks to a harness-started stand-in engine. ``NX_ALLOW_PROD_WRITE`` is set
         here and only here, and :func:`allow_write_env` refuses anything that is not a running stand-in."""
         return self.server_env("stub", engine.port, **allow_write_env(engine), **extra)
+
+    @property
+    def observation(self) -> str:
+        """``model`` or ``hook``: what a prompt's ``model_input`` is read from (see :attr:`model_input_from`)."""
+        if self.model_input_from not in ("auto", "model", "hook"):
+            raise ValueError(f"model_input_from is {self.model_input_from!r}")
+        return ("hook" if self.real_model else "model") if self.model_input_from == "auto" else self.model_input_from
+
+    def thread(self, app: AppServer, box: Sandbox, sandbox: str | None = None, label: str = "") -> tuple[str, dict[str, str]]:
+        """Start a thread, read back the sandbox and approval policy Codex applied, and record both. A policy that differs from
+        the request raises (the part fails): a thread that ran under a wider sandbox than asked proves nothing about the sandbox."""
+        thread, policy = start_thread(app, box, sandbox or self.thread_sandbox, self.approval_policy)
+        self.policies.append({"thread": label, **policy})
+        return thread, policy
 
     def sandbox_for(self, bead: str) -> str:
         return SANDBOX_OF.get(bead, self.thread_sandbox)
@@ -236,7 +262,8 @@ class Ctx:
         with FixtureModel() as model:
             box, roots = self.prepared_home(name, model, engine=engine, trust=trust, server_config=server_config)
             with self.app(box, *extra_args) as app:
-                yield TurnSession(self, box, app, model, new_thread(app, box, sandbox or self.thread_sandbox, self.approval_policy), roots, name)
+                thread, policy = self.thread(app, box, sandbox, name)
+                yield TurnSession(self, box, app, model, thread, roots, name, policy)
 
 
 @dataclass
@@ -248,6 +275,14 @@ class TurnSession:
     thread: str
     roots: dict[str, Path]
     name: str = ""
+    #: The sandbox and approval policy Codex reported applying to this thread.
+    policy: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def observed_via(self) -> str:
+        """What this session's ``model_input`` is read from, in words for a result's text."""
+        return ("the context entries Codex reported on the hook runs (the real model's request is not visible)"
+                if self.ctx.observation == "hook" else "the fixture model's request")
 
     def hook_keys(self) -> set[tuple[str, int]]:
         """``(source path, display order)`` of the build's prompt hook: the one whose run a prompt reports. ``mailbox_peek``'s hook
@@ -275,8 +310,10 @@ class TurnSession:
 
         hooks = [e for e in fresh if e["method"] == "hook/completed" and ours(e)]
         starts = [e for e in fresh if e["method"] == "hook/started" and ours(e)]
+        seen = hook_context(fresh) if self.ctx.observation == "hook" else self.model.new_since(inputs)
+        via = self.observed_via
         out = Prompt(text, at, status, hooks[0]["params"]["run"] if hooks else None,
-                     starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, self.model.new_since(inputs))
+                     starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via)
         self.ctx.latencies.append({"session": self.name, "prompt": text[:48], "hook": out.hook_status, "latency_s": out.latency_s})
         return out
 
@@ -285,8 +322,44 @@ def prompt_event(run: dict[str, Any]) -> bool:
     return str(run.get("eventName", "")).lower() == "userpromptsubmit"
 
 
+def hook_context(events: list[dict[str, Any]]) -> str:
+    """What every prompt hook that completed in ``events`` says it injected: the ``context`` entries of ``hook/completed`` (Codex
+    0.178 lists them in the run's ``entries``). With a real model the harness sees no request, so this is the nearest view of
+    what reached the model: what Codex itself reports adding. An ``error`` entry (a refused hook) is not context."""
+    texts = [str(entry.get("text", "")) for e in events if e["method"] == "hook/completed" and prompt_event(e["params"].get("run", {}))
+             for entry in e["params"]["run"].get("entries") or [] if entry.get("kind") == "context"]
+    return "\n".join(texts)
+
+
+def _words(value: Any) -> str:
+    return re.sub(r"[^a-z]", "", str(value).lower())
+
+
+def applied_policy(response: dict[str, Any]) -> dict[str, str]:
+    """The sandbox and approval policy a ``thread/start`` response says Codex applied (``{"type": "workspaceWrite"}`` and
+    ``"never"`` on 0.178); an answer without them is an error, not a pass."""
+    sandbox = response.get("sandbox")
+    kind = sandbox.get("type") if isinstance(sandbox, dict) else sandbox
+    approval = response.get("approvalPolicy")
+    if not kind or approval is None:
+        raise AssertionError(f"thread/start did not report the policy it applied (sandbox {sandbox!r}, approvalPolicy {approval!r})")
+    return {"sandbox": str(kind), "approval": str(approval)}
+
+
+def start_thread(app: AppServer, sb: Sandbox, sandbox: str = "read-only", approval: str = "never") -> tuple[str, dict[str, str]]:
+    """``thread/start`` with a sandbox and approval policy; returns the thread id and the policy read back from the answer.
+    Raises when Codex applied a different policy from the one requested."""
+    answer = app.rpc("thread/start", {"cwd": str(sb.project), "sandbox": sandbox, "approvalPolicy": approval})
+    got = applied_policy(answer)
+    if _words(got["sandbox"]) != _words(sandbox) or _words(got["approval"]) != _words(approval):
+        raise AssertionError(f"asked for sandbox {sandbox} with approval {approval}, but Codex applied sandbox {got['sandbox']} "
+                             f"with approval {got['approval']}")
+    return answer["thread"]["id"], {"requested_sandbox": sandbox, "requested_approval": approval,
+                                    "applied_sandbox": got["sandbox"], "applied_approval": got["approval"]}
+
+
 def new_thread(app: AppServer, sb: Sandbox, sandbox: str = "read-only", approval: str = "never") -> str:
-    return app.rpc("thread/start", {"cwd": str(sb.project), "sandbox": sandbox, "approvalPolicy": approval})["thread"]["id"]
+    return start_thread(app, sb, sandbox, approval)[0]
 
 
 def latency_table(rows: list[dict[str, Any]]) -> dict[str, Any]:

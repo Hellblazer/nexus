@@ -34,6 +34,7 @@ NOTICE_ENGINE_OLD = "Nexus: this engine cannot list mailbox references, so mail 
 HEADER = "Nexus mailbox: {n} message reference{s} pending. Message bodies are not shown here: read and acknowledge them with tuple_in and tuple_ack."
 REF_KEYS = {"id", "created_at", "from", "sender_session"}
 HEX64 = re.compile(r"[a-f0-9]{64}")
+CREATED_AT = re.compile(r"[0-9T:.+\-Z]{10,40}")  # mail_peek._CREATED_AT
 TOOLS = {
     "mailbox_peek": {"type": "object", "properties": {}},
     "mailbox_send": {"type": "object", "properties": {"to": {"type": "string"}, "body": {"type": "string"}}, "required": ["to", "body"]},
@@ -64,7 +65,8 @@ class Server:
         self.open_until = 0.0
         self.capability: bool | None = None
         self.old_said = False
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()  # guards ``threads`` (bind)
+        self.state = threading.Lock()  # guards the counters, the breaker and the cursors: tool calls run on their own threads
 
     # -- the engine -----------------------------------------------------------------------------------------------------
 
@@ -85,7 +87,9 @@ class Server:
         """The identity and token of ``thread``: minted on its first call (a new one every time with ``STUB_REMINT``)."""
         with self.lock:
             known = self.threads.get(thread)
-        if known and not (self.remint or (self.remint_after and self.peeks > self.remint_after)):
+        with self.state:
+            lost = self.remint or (self.remint_after and self.peeks > self.remint_after)
+        if known and not lost:
             return known
         view = self.call("POST", "/v1/identity", {"thread": thread, "event": "start"}, None, timeout)
         bound = (str(view["id"]), str(view["identity_token"]))
@@ -97,38 +101,47 @@ class Server:
 
     def peek(self, thread: str | None) -> str:
         started = time.monotonic()
-        self.peeks += 1
-        if self.open_until > started:
+        with self.state:
+            self.peeks += 1
+            skipping = self.open_until > started
+            cursor = self.cursors.get(thread) if thread else None
+        if skipping:
             return response(NOTICE_UNCHECKED)
         if not thread:
             return response(NOTICE_UNCHECKED)
         try:
             identity, token = self.bind(thread, self.deadline)
-            supported = self.capability
+            with self.state:
+                supported = self.capability
             if supported is None:
                 supported = bool(self.call("GET", "/version", None, None, self.deadline - (time.monotonic() - started)).get("mailbox_peek_supported") is True)
-                self.capability = supported
+                with self.state:
+                    self.capability = supported
             if not supported:
-                first, self.old_said = not self.old_said, True
+                with self.state:
+                    first, self.old_said = not self.old_said, True
                 return response(NOTICE_ENGINE_OLD if first else "")
             payload: dict[str, Any] = {}
-            if thread in self.cursors:
-                payload["since"] = {"created_at": self.cursors[thread][0], "id": self.cursors[thread][1]}
+            if cursor:
+                payload["since"] = {"created_at": cursor[0], "id": cursor[1]}
             answer = self.call("POST", "/v1/tuples/mailbox_peek", payload, token, self.deadline - (time.monotonic() - started))
             refs = valid(answer)
         except Exception as exc:  # noqa: BLE001 -- the prompt stays usable, whatever went wrong here
             self.failed(exc)
             return response(NOTICE_UNCHECKED)
-        self.failures, self.open_until = 0, 0.0
-        if refs:
-            self.cursors[thread] = (refs[-1]["created_at"], refs[-1]["id"])
+        with self.state:
+            self.failures, self.open_until = 0, 0.0
+            if refs:
+                self.cursors[thread] = (refs[-1]["created_at"], refs[-1]["id"])
         return response(render(refs, identity))
 
     def failed(self, exc: Exception) -> None:
-        self.failures += 1
-        if self.failures >= self.failures_to_open and not self.never_opens:
-            self.open_until = time.monotonic() + self.skip_s
-        self.note({"event": "peek_failed", "why": type(exc).__name__, "failures": self.failures})
+        with self.state:
+            self.failures += 1
+            count = self.failures
+            if count >= self.failures_to_open and not self.never_opens:
+                self.open_until = time.monotonic() + self.skip_s
+        self.note({"event": "peek_failed", "why": type(exc).__name__, "failures": count})
         if self.straggler:  # the deliberate defect: a retry that starts after the read deadline
             threading.Timer(self.deadline + 0.6, self.straggle).start()
 
@@ -176,7 +189,8 @@ def valid(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, dict) or set(raw) != {"messages"} or not isinstance(raw["messages"], list) or len(raw["messages"]) > 8:
         raise ValueError("unexpected answer shape")
     for ref in raw["messages"]:
-        if not isinstance(ref, dict) or set(ref) != REF_KEYS or not HEX64.fullmatch(str(ref["id"])):
+        if (not isinstance(ref, dict) or set(ref) != REF_KEYS or not HEX64.fullmatch(str(ref["id"]))
+                or not isinstance(ref["created_at"], str) or not CREATED_AT.fullmatch(ref["created_at"])):
             raise ValueError("unexpected reference shape")
     return raw["messages"]
 

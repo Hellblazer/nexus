@@ -22,7 +22,8 @@ import structlog
 
 log = structlog.get_logger(__name__)
 
-NOTIFICATIONS = ("hook/started", "hook/completed", "mcpServer/startupStatus/updated", "turn/completed")
+#: ``item/completed`` is kept for the compaction item (``contextCompaction``), the one Codex-side record that a compaction ran.
+NOTIFICATIONS = ("hook/started", "hook/completed", "mcpServer/startupStatus/updated", "turn/completed", "item/completed")
 
 
 class AppServerError(Exception):

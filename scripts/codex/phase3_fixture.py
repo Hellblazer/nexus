@@ -29,6 +29,7 @@ class FixtureModel:
     def __init__(self) -> None:
         self.captured: list[str] = []
         self.items: list[list[str]] = []  # the input items of each request, one JSON string per item
+        self.compactions = 0  # requests to the remote-compaction route (Codex may also compact through a plain request)
         self._lock = threading.Lock()
 
     def config(self) -> str:
@@ -71,6 +72,8 @@ class FixtureModel:
                 route = self.path.split("?")[0]
                 payload: dict[str, Any] = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 if route == "/v1/responses/compact":
+                    with model._lock:
+                        model.compactions += 1
                     self._json({"id": "cmp_fixture", "object": "response.compaction", "created_at": 0,
                                 "output": [{"id": "cmp_item_fixture", "type": "compaction", "encrypted_content": "fixture"}],
                                 "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3}})
@@ -117,11 +120,13 @@ class FixtureModel:
 # A plugin that declares what RDR-268 declares, served by the fixture server
 
 
-def write_peek_marketplace(root: Path, stub: Path, *, python: str | None = None, timeout_s: int = 3) -> Path:
+def write_peek_marketplace(root: Path, stub: Path, *, python: str | None = None, timeout_s: int = 3, extra_hooks: bool = False) -> Path:
     """A one-plugin marketplace (``probe``): a ``UserPromptSubmit`` hook that calls the ``mailbox_peek`` tool of the MCP server
     ``nexus``, as the conexus Codex package declares it, and an ``mcp.json`` that declares that server as the fixture ``stub``.
     The turn parts install it the way they install a build and put their own ``[mcp_servers.nexus]`` over the plugin's. (Codex
-    lists a plugin server only when its command is a bare name, so the command is ``sh`` and the stub is its argument.)"""
+    lists a plugin server only when its command is a bare name, so the command is ``sh`` and the stub is its argument.)
+    With ``extra_hooks`` the plugin also declares a ``SessionStart`` command hook and a second ``UserPromptSubmit`` command hook
+    ahead of the peek hook, as a build with more than one hook does (RDR-268 Steps 7 and 11 add more)."""
     import shlex  # noqa: PLC0415
     import sys  # noqa: PLC0415
 
@@ -140,6 +145,11 @@ def write_peek_marketplace(root: Path, stub: Path, *, python: str | None = None,
     for name in FIVE_SKILLS:
         (plugin / "skills" / name).mkdir(parents=True)
         (plugin / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Phase 3 fixture skill {name}.\n---\n\n{name}\n")
-    (plugin / "hooks/hooks.json").write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [
-        {"type": "mcp_tool", "server": "nexus", "tool": "mailbox_peek", "input": {}, "timeout": timeout_s}]}]}}))
+    peek = {"type": "mcp_tool", "server": "nexus", "tool": "mailbox_peek", "input": {}, "timeout": timeout_s}
+    hooks: dict[str, Any] = {"UserPromptSubmit": [{"hooks": [peek]}]}
+    if extra_hooks:
+        (plugin / "hooks/other.sh").write_text("#!/bin/sh\necho '{}'\n")
+        other = {"type": "command", "command": 'sh "${PLUGIN_ROOT}/hooks/other.sh"', "timeout": 3}
+        hooks = {"SessionStart": [{"hooks": [dict(other)]}], "UserPromptSubmit": [{"hooks": [dict(other), peek]}]}
+    (plugin / "hooks/hooks.json").write_text(json.dumps({"hooks": hooks}))
     return root
