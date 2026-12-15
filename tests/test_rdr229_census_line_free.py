@@ -354,16 +354,20 @@ def test_p35c_an_anchors_file_and_a_census_that_disagree_on_a_key_exit_one(tmp_p
     _p35c_written(tmp_path)
     census = tmp_path / (_RES + "p35c-java-reader-census.tsv")
     anchors = tmp_path / (_RES + "p35c-java-reader-census-anchors.tsv")
-    # both files, read on their own, are fresh runs once lines are blanked; only the pair's agreement tells them apart
-    lines = census.read_text().splitlines(keepends=True)
-    row = next(i for i, ln in enumerate(lines) if ln.startswith("service/"))
-    cells = lines[row].split("\t")
-    cells[1] = str(int(cells[1]) + 40)
-    lines[row] = "\t".join(cells)
-    census.write_text("".join(lines))
+    clean = _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check")
+    assert clean.returncode == 0 and "CENSUS_ANCHORS_DISAGREE" not in clean.stdout
+    # each file read on its own is a fresh run once lines are blanked; only the pair's agreement on the line tells them apart
+    first = next(ln.split("\t")[1] for ln in census.read_text().splitlines() if ln.startswith("service/"))
+    moved = str(int(first) + 40)
+    census.write_text(census.read_text().replace("\t" + first + "\t", "\t" + moved + "\t", 1))
     proc = _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check")
     assert proc.returncode == 1 and "CENSUS_ANCHORS_DISAGREE" in proc.stdout, proc.stdout
-    assert anchors.exists()
+    # the other way round: the census restored, the anchors file carries the moved line
+    census.write_text(census.read_text().replace("\t" + moved + "\t", "\t" + first + "\t", 1))
+    assert _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check").returncode == 0
+    anchors.write_text(anchors.read_text().replace("\t" + first + "\t", "\t" + moved + "\t", 1))
+    proc = _run("rdr229_p35c_java_reader_census.py", tmp_path, "--check")
+    assert proc.returncode == 1 and "CENSUS_ANCHORS_DISAGREE" in proc.stdout, proc.stdout
 
 
 # ---- rdr229_p35b_reader_census.py ----------------------------------------------------------------------------------------------

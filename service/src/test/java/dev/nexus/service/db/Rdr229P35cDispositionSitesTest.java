@@ -29,7 +29,8 @@ import java.util.TreeSet;
  * stale and passes. The site is found again by its source text, kept beside the census in {@code p35c-java-reader-census-anchors.tsv} and compared in the
  * source after the same normalisation as the script's ({@link #normalise}). Rows are paired with the source by ordinal, never by distance: the rows of one
  * file that share a text, their distinct committed lines taken in order, are paired in order with the lines of the fresh source that carry that text. A
- * group whose count of occurrences differs from its count of committed lines (a twin added, removed or edited) is unlocated, and an unlocated id-group
+ * group whose count of occurrences differs from its count of committed lines (a twin added, removed or edited), or whose rows carry more than one
+ * (table, column, op) on more than one committed line (order cannot say which site is which), is unlocated, and an unlocated id-group
  * site fails here with the instruction to regenerate the census, instead of being judged on whatever now sits at its old line.
  */
 class Rdr229P35cDispositionSitesTest {
@@ -111,6 +112,7 @@ class Rdr229P35cDispositionSitesTest {
         // the rows of the named files, and their distinct committed lines by (file, anchor): the group whose occurrences are paired with them in order
         List<String[]> rows = new ArrayList<>();
         Map<String, TreeSet<Integer>> committed = new HashMap<>();
+        Map<String, Set<String>> keys = new HashMap<>();   // the distinct (table, column, op) of each group's rows
         for (String l : Files.readAllLines(res.resolve("p35c-java-reader-census.tsv"))) {
             if (!l.startsWith("service/")) continue;
             String[] c = l.split("\t");
@@ -119,6 +121,7 @@ class Rdr229P35cDispositionSitesTest {
             assertThat(anchor).as("an anchor for the census row (regenerate with scripts/rdr229_p35c_java_reader_census.py . --write): " + l).isNotNull();
             rows.add(c);
             committed.computeIfAbsent(c[0] + "\t" + anchor, k -> new TreeSet<>()).add(Integer.parseInt(c[1]));
+            keys.computeIfAbsent(c[0] + "\t" + anchor, k -> new java.util.HashSet<>()).add(c[2] + " " + c[3] + " " + c[4]);
         }
         Map<String, List<String>> sources = new HashMap<>();
         Map<String, Map<Integer, Integer>> paired = new HashMap<>();
@@ -145,6 +148,9 @@ class Rdr229P35cDispositionSitesTest {
                 List<Integer> fresh = occurrences(lines, anchor);
                 Map<Integer, Integer> out = new HashMap<>();
                 if (fresh.size() != committed.get(g).size()) return out;   // a twin added, removed or edited: nothing in this group can be paired
+                // Rows of different (table, column, op) that share a text and sit on more than one committed line cannot be told apart by order: a move
+                // that reorders them would judge a row at another group's site and never judge its own. Such a group is unlocated and fails loud.
+                if (committed.get(g).size() > 1 && keys.get(g).size() > 1) return out;
                 int i = 0;
                 for (int line : committed.get(g)) out.put(line, fresh.get(i++));
                 return out;
@@ -194,26 +200,42 @@ class Rdr229P35cDispositionSitesTest {
     private static final String GATED = "        return ctx.select(CHUNKS.COLLECTION).from(CHUNKS).where(gate3.byId(id)).fetch();";
     private static final String ROW = "service/src/main/java/dev/nexus/service/db/Planted.java";
 
-    /** A planted res and src tree: Planted.java with the given lines, one census row per committed line of {@code anchor}, all in an id group. */
-    private static Sweep plantedSweep(Path dir, List<String> source, String anchor, int[] committedLines, List<String> retired) throws IOException {
+    /** One planted census row: its committed line, its table, and its disposition. */
+    record Planted(int line, String table, String disposition) { }
+
+    /** A planted res and src tree: Planted.java with the given lines, the census rows given, all with the one anchor, id groups named for the id ones. */
+    private static Sweep plantedSweep(Path dir, List<String> source, String anchor, List<Planted> planted, List<String> retired) throws IOException {
         Path res = Files.createDirectories(dir.resolve("res"));
         Path db = Files.createDirectories(dir.resolve("src").resolve("db"));
         Files.write(db.resolve("Planted.java"), source);
-        List<String> census = new ArrayList<>(List.of("file	line	table	name_column	op	via	note"));
-        List<String> anchors = new ArrayList<>(List.of("file	line	table	name_column	op	anchor"));
-        for (int line : committedLines) {
-            census.add(ROW + "	" + line + "	chunks	collection	where	jooq constant	-");
-            anchors.add(ROW + "	" + line + "	chunks	collection	where	" + anchor);
+        List<String> census = new ArrayList<>(List.of("file\tline\ttable\tname_column\top\tvia\tnote"));
+        List<String> anchors = new ArrayList<>(List.of("file\tline\ttable\tname_column\top\tanchor"));
+        List<String> dispositions = new ArrayList<>(List.of("kind\tobject\tname_column\tdisposition\treason"));
+        List<String> groups = new ArrayList<>(List.of("object\tname_column"));
+        for (Planted r : planted) {
+            census.add(ROW + "\t" + r.line() + "\t" + r.table() + "\tcollection\twhere\tjooq constant\t-");
+            anchors.add(ROW + "\t" + r.line() + "\t" + r.table() + "\tcollection\twhere\t" + anchor);
+            String disposition = "java\tdb/Planted.java " + r.table() + " where\tcollection\t" + r.disposition() + "\t";
+            if (!dispositions.contains(disposition)) {
+                dispositions.add(disposition);
+                if (r.disposition().equals("id")) groups.add("db/Planted.java " + r.table() + " where\tcollection");
+            }
         }
         Files.write(res.resolve("p35c-java-reader-census.tsv"), census);
         Files.write(res.resolve("p35c-java-reader-census-anchors.tsv"), anchors);
-        Files.write(res.resolve("p35c-java-reader-dispositions.tsv"), List.of("kind	object	name_column	disposition	reason",
-            "java	db/Planted.java chunks where	collection	id	"));
-        Files.write(res.resolve("p35c-id-groups-gate-checked.tsv"), List.of("object	name_column", "db/Planted.java chunks where	collection"));
-        List<String> retiredFile = new ArrayList<>(List.of("file	anchor	table	name_column	op	reason"));
+        Files.write(res.resolve("p35c-java-reader-dispositions.tsv"), dispositions);
+        Files.write(res.resolve("p35c-id-groups-gate-checked.tsv"), groups);
+        List<String> retiredFile = new ArrayList<>(List.of("file\tanchor\ttable\tname_column\top\treason"));
         retiredFile.addAll(retired);
         Files.write(res.resolve("p40-stageB-gate-retired-sites.tsv"), retiredFile);
         return sweep(res, dir.resolve("src"), Set.of("Planted"));
+    }
+
+    /** The same, with every row an id row of table chunks, at the given committed lines. */
+    private static Sweep plantedSweep(Path dir, List<String> source, String anchor, int[] committedLines, List<String> retired) throws IOException {
+        List<Planted> rows = new ArrayList<>();
+        for (int line : committedLines) rows.add(new Planted(line, "chunks", "id"));
+        return plantedSweep(dir, source, anchor, rows, retired);
     }
 
     private static List<String> padded(int blanks, String... body) {
@@ -277,20 +299,54 @@ class Rdr229P35cDispositionSitesTest {
     @Test
     void aRetiredSiteIsMatchedByItsTextAndSkippedNotJudged(@TempDir Path dir) throws IOException {
         List<String> source = padded(7, "class A {", BARE, "}");
-        String retired = "Planted	" + normalise(BARE) + "	chunks	collection	where	id-only whatever the gate";
+        String retired = "Planted\t" + normalise(BARE) + "\tchunks\tcollection\twhere\tid-only whatever the gate";
         Sweep s = plantedSweep(dir, source, normalise(BARE), new int[] {2}, List.of(retired));
         assertThat(s.unlocated()).isEmpty();
         assertThat(s.unswitched()).isEmpty();
         assertThat(s.retiredSeen()).isEqualTo(s.retiredSites()).hasSize(1);
         // a retired row that matches no census site is seen as a difference, which the live assertion turns into a failure
         Sweep none = plantedSweep(dir.resolve("none"), source, normalise(BARE), new int[] {2},
-            List.of("Planted	" + normalise(GATED) + "	chunks	collection	where	stale row"));
+            List.of("Planted\t" + normalise(GATED) + "\tchunks\tcollection\twhere\tstale row"));
         assertThat(none.retiredSeen()).isNotEqualTo(none.retiredSites());
         assertThat(none.unswitched()).containsExactly("Planted:9 chunks collection where");
     }
 
     @Test
+    void sameTextRowsOfDifferentTablesOnDifferentLinesAreUnlocatedBecauseOrderCannotTellThemApart(@TempDir Path dir) throws IOException {
+        // an id row of chunks at committed line 10 and a catalog_documents row (not id) at 33 carry the same text. A move swapped their order in the file
+        // (the gated twin now sits second): paired by order, the chunks row would be judged at the other group's site. The group is unlocated instead.
+        List<String> source = new ArrayList<>(java.util.Collections.nCopies(50, ""));
+        source.set(21, BARE);
+        source.set(43, "        // gate3.byId(id) is beside the second twin");
+        source.set(44, BARE);
+        Sweep s = plantedSweep(dir, source, normalise(BARE),
+            List.of(new Planted(10, "chunks", "id"), new Planted(33, "catalog_documents", "both")), List.of());
+        assertThat(s.unlocated()).containsExactly("Planted:" + normalise(BARE) + " chunks collection where");
+        assertThat(s.unswitched()).isEmpty();
+        // a retired row of the same group is not skipped on a guess either: it is unlocated, and the retired set is not seen
+        Sweep r = plantedSweep(dir.resolve("retired"), source, normalise(BARE),
+            List.of(new Planted(10, "chunks", "id"), new Planted(33, "catalog_documents", "both")),
+            List.of("Planted\t" + normalise(BARE) + "\tchunks\tcollection\twhere\tid-only whatever the gate"));
+        assertThat(r.unlocated()).hasSize(1);
+        assertThat(r.retiredSeen()).isEmpty();
+    }
+
+    @Test
+    void sameTextRowsOfDifferentTablesOnOneSharedLineStillPairAndAreJudged(@TempDir Path dir) throws IOException {
+        // two rows on one committed line are one site: the count of committed lines is 1 and the one occurrence pairs with it, so no false red
+        List<Planted> rows = List.of(new Planted(10, "chunks", "id"), new Planted(10, "catalog_documents", "both"));
+        List<String> gated = padded(15, "class A {", "        // gate3.byId(id)", BARE, "}");
+        Sweep s = plantedSweep(dir, gated, normalise(BARE), rows, List.of());
+        assertThat(s.unlocated()).isEmpty();
+        assertThat(s.unswitched()).isEmpty();
+        List<String> bare = padded(15, "class A {", BARE, "}");
+        Sweep t = plantedSweep(dir.resolve("bare"), bare, normalise(BARE), rows, List.of());
+        assertThat(t.unlocated()).isEmpty();
+        assertThat(t.unswitched()).containsExactly("Planted:17 chunks collection where");
+    }
+
+    @Test
     void theCensusAnchorsAreNormalisedAsTheScriptDoes() {
-        assertThat(normalise("		  foo(  a,	 b )  ;  ")).isEqualTo("foo( a, b ) ;");
+        assertThat(normalise("\t\t  foo(  a,\t b )  ;  ")).isEqualTo("foo( a, b ) ;");
     }
 }
