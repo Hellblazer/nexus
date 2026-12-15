@@ -45,8 +45,16 @@ REQUIRE_ENV: str = "NX_CODEX_REQUIRE_REVIEWS"
 EDIT_TOOLS: tuple[str, ...] = ("apply_patch",)
 REVIEW_ROLES: tuple[str, ...] = ("code_review_expert_", "substantive_critic_")
 SPAWN_TOOL: str = "spawn_agent"
+#: Code mode's tool; its script may call either tool above.
+CODE_TOOL: str = "exec"
 STATE_MAX_AGE_S: float = 2 * 24 * 3600
 
+#: Code mode (the ``exec`` tool, the default of the current catalog models) records one ``custom_tool_call`` named ``exec`` whose
+#: ``input`` is JavaScript; a tool the script calls appears as ``tools.<name>(...)`` inside it (observed against 0.177.4).
+_CODE_EDIT = re.compile(r"\btools\.apply_patch\s*\(")
+_CODE_SPAWN = re.compile(r"\btools\.spawn_agent\s*\(")
+_TASK_NAME = re.compile(r"""\btask_name["']?\s*:\s*["']([A-Za-z0-9_]+)["']""")
+_SPAWN_WINDOW = 2_000
 _THREAD = re.compile(r"[0-9a-fA-F][0-9a-fA-F-]{7,63}")
 _PASSTHROUGH = "internal_chat_message_metadata_passthrough"
 
@@ -88,14 +96,22 @@ def turn_calls(path: Path, turn_id: str) -> tuple[bool, set[str]]:
         if payload.get("type") not in ("function_call", "custom_tool_call"):
             continue
         name = str(payload.get("name", "")).rsplit(".", 1)[-1]
+        tasks: list[str] = []
         if name in EDIT_TOOLS:
             edited = True
         elif name == SPAWN_TOOL:
             try:
-                task = json.loads(payload.get("arguments") or "{}").get("task_name", "")
+                tasks.append(json.loads(payload.get("arguments") or "{}").get("task_name", ""))
             except (ValueError, AttributeError):
                 continue
-            dispatched.update(role for role in REVIEW_ROLES if isinstance(task, str) and task.startswith(role))
+        elif name == CODE_TOOL and isinstance(payload.get("input"), str):
+            text = payload["input"]
+            edited = edited or bool(_CODE_EDIT.search(text))
+            for call in _CODE_SPAWN.finditer(text):
+                found = _TASK_NAME.search(text[call.end():call.end() + _SPAWN_WINDOW])
+                if found:
+                    tasks.append(found[1])
+        dispatched.update(role for role in REVIEW_ROLES for task in tasks if isinstance(task, str) and task.startswith(role))
     return edited, dispatched
 
 

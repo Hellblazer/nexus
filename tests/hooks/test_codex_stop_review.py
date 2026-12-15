@@ -45,6 +45,11 @@ def _spawn(task: str, turn: str = TURN) -> dict:
     return _item(turn, "function_call", "spawn_agent", arguments=json.dumps({"task_name": task, "message": "m", "fork_turns": "none"}))
 
 
+def _code(script: str, turn: str = TURN) -> dict:
+    """Code mode: one ``exec`` call whose JavaScript calls the tools (the shape recorded by Codex 0.177.4 for a current model)."""
+    return _item(turn, "custom_tool_call", "exec", input=script)
+
+
 def _rollout(tmp_path: Path, *records: dict, name: str = "rollout.jsonl") -> Path:
     path = tmp_path / name
     path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
@@ -177,3 +182,17 @@ def test_through_nx_hook_with_the_codex_flag_the_continuation_is_what_codex_acce
                           input=json.dumps(_payload(path)), capture_output=True, text=True, env=env, timeout=60, cwd=tmp_path)
     assert done.returncode == 0, done.stderr
     assert parser_verdict("Stop", done.stdout) is None and json.loads(done.stdout)["decision"] == "block"
+
+
+def test_code_mode_edits_and_dispatches_are_read_from_the_exec_script(tmp_path: Path) -> None:
+    edit = _code('text(await tools.apply_patch("*** Begin Patch\\n*** Add File: a.txt\\n+hello\\n*** End Patch"))\n')
+    assert _blocks(stop.run(_payload(_rollout(tmp_path, edit)))), "an apply_patch inside an exec script is an edit"
+    one = _code('await tools.spawn_agent({task_name: "code_review_expert_r1", message: "m", fork_turns: "none"})')
+    both = _code('await tools.spawn_agent({"task_name": "substantive_critic_r1", "message": "m"});')
+    reason = json.loads(stop.run(_payload(_rollout(tmp_path, edit, one, name="b.jsonl"), thread=FORK)).stdout)["reason"]
+    assert "substantive_critic_" in reason and "code_review_expert_" not in reason
+    assert stop.run(_payload(_rollout(tmp_path, edit, one, both, name="c.jsonl"), thread=FORK, turn=TURN)).stdout is None
+
+
+def test_an_exec_script_that_only_reads_is_not_an_edit(tmp_path: Path) -> None:
+    assert stop.run(_payload(_rollout(tmp_path, _code('text(await tools.exec_command({cmd: "ls"}))')))).stdout is None
