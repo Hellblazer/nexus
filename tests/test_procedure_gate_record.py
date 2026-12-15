@@ -66,8 +66,8 @@ def test_the_header_parses_and_the_static_check_passes_with_no_grants() -> None:
     h = hd.parse(SOURCE, name="gate_record")
     assert [(a.name, a.type, a.optional) for a in h.args] == [
         ("kind", "string", False), ("bead", "string", False), ("rdr", "integer", True), ("sha", "string", False),
-        ("outcome", "string", False), ("body", "string", False), ("round", "integer", True), ("now", "string", False),
-        ("repo", "string", False)]
+        ("outcome", "string", False), ("body", "string", False), ("round", "integer", True), ("role", "string", True),
+        ("now", "string", False), ("repo", "string", False)]
     assert h.grants == frozenset()
     assert sc.check(SOURCE, h.grants) == frozenset()
 
@@ -149,6 +149,11 @@ def test_the_body_comes_back_verbatim_after_the_fields() -> None:
     ("rdr", 10000, "rdr must be a positive integer up to 9999"),
     ("round", 0, "round must be"),
     ("round", 100, "round must be"),
+    ("role", "Code Reviewer", "role must be"),
+    ("role", "code-review-expert,x", "role must be"),
+    ("role", "-critic", "role must be"),
+    ("role", "r2", "role must be"),
+    ("role", "", "role must be"),
     ("body", "  \n ", "body must not be empty"),
     ("now", "yesterday", "now must be"),
 ])
@@ -243,3 +248,60 @@ def test_a_disagreeing_last_verdict_line_is_refused(body: str) -> None:
     with pytest.raises(lua54.LuaError) as e:
         _run(**{**ARGS, "outcome": "partial", "body": body})
     assert "disagrees" in str(e.value)
+
+
+# ---- gh1706: two reviewer roles confirm one commit and must not share a title ----
+
+CONFIRM = {**ARGS, "kind": "confirm", "round": 2, "outcome": "justified",
+           "body": "CONFIRMED-CLOSED\n\n- **outcome**: justified\n"}
+REVIEWER = "code-review-expert"
+CRITIC = "substantive-critic"
+
+
+def test_two_roles_confirming_one_commit_get_two_titles() -> None:
+    reviewer = _run(**{**CONFIRM, "role": REVIEWER})
+    critic = _run(**{**CONFIRM, "role": CRITIC})
+    assert reviewer["title"] != critic["title"]
+    # What memory_put does with the pair: one row per title, the later write replacing the earlier.
+    rows = {r["title"]: r["content"] for r in (reviewer, critic)}
+    assert len(rows) == 2
+    assert rows[reviewer["title"]] is reviewer["content"] and rows[critic["title"]] is critic["content"]
+
+
+def test_the_same_role_confirming_twice_keeps_one_title() -> None:
+    first = _run(**{**CONFIRM, "role": REVIEWER})
+    again = _run(**{**CONFIRM, "role": REVIEWER, "body": "CONFIRMED-CLOSED, reworded\n"})
+    assert first["title"] == again["title"]
+
+
+def test_the_confirm_title_still_leads_with_its_kind_and_carries_the_round_and_role() -> None:
+    title = _run(**{**CONFIRM, "role": CRITIC})["title"]
+    assert title == f"confirm-9687b6cd8-nexus-qo7ie.34-2026-11-08-r2-{CRITIC}"
+
+
+def test_the_role_is_a_header_field_of_the_record() -> None:
+    out = _run(**{**CONFIRM, "role": CRITIC})
+    assert "role: substantive-critic" in out["content"].split("\n\n", 1)[0].splitlines()
+    assert rdr_cmd._preamble_parse_t2_field(out["content"], "role") == CRITIC
+
+
+def test_a_confirm_without_a_role_is_refused_since_it_would_share_a_title() -> None:
+    with pytest.raises(lua54.LuaError) as e:
+        _run(**CONFIRM)
+    assert "role is required for kind confirm" in str(e.value)
+
+
+@pytest.mark.parametrize("kind", ["review", "critique", "fix-check"])
+def test_a_kind_that_does_not_collide_needs_no_role_and_keeps_its_title(kind: str) -> None:
+    assert _run(**{**ARGS, "kind": kind})["title"] == f"{kind}-9687b6cd8-nexus-qo7ie.34-2026-11-08"
+
+
+def test_the_rollup_reads_the_round_and_both_confirmations_from_the_role_titles() -> None:
+    from nexus.memory_curate import gate_ttl
+
+    recs = [_run(**{**CONFIRM, "role": r}) for r in (REVIEWER, CRITIC)]
+    entries = [{"title": r["title"], "bead": "nexus-qo7ie.34", "verdict": "justified", "id": i}
+               for i, r in enumerate(recs, 1)]
+    assert [gate_ttl._explicit_round(e) for e in entries] == [2, 2]
+    _, newest = gate_ttl.chain(entries, {r["title"]: r["content"] for r in recs})
+    assert sorted(e["title"] for e in newest) == sorted(r["title"] for r in recs)
