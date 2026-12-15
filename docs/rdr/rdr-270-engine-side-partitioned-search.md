@@ -265,14 +265,11 @@ two typed 503s, because the client treats them differently.
 - The arm-permit wait or the fan-out budget (`DEFAULT_FANOUT_BUDGET_MS`, 20 s, settable by
   `NX_SEARCH_FANOUT_BUDGET_MS`) runs out before an arm starts: a new reason, `search_fanout_exhausted`,
   naming the collections not yet run, with the same `route`. It is retryable, because permits free up
-  as other requests finish. The client must learn to retry it, which is a client change.
+  as other requests finish. The released client already resends a 503 of this kind (`http_vector_client.py:1686-1687`), but it records a shared gateway hold for a reason it does not know (`gateway_hold.py:440-441`). Adding the reason to `ENGINE_BUSY_REASONS` removes that hold; the change is part of the client release below.
 
-Any other failure answers the error the single statement would have raised. The new reason and the
-`route` value are not additive on the wire (an old client cannot take them unchanged), so they need their own entry beside `fb4297acd8` in
-`docs/wire-contract-pending.md` (engine branch). The engine tag carrying this RDR waits on the client
-release that reads the new reason. The earlier draft said released clients resend any 503. The client
-source quoted above says it does not resend `search_statement_timeout`; how released clients handle
-the other reasons was not read (inferred, not read).
+Any other failure answers the error the single statement would have raised. The new reason is not
+additive on the wire (an old client cannot take it unchanged), so it needs its own entry beside `fb4297acd8` in
+`docs/wire-contract-pending.md` (engine branch). The engine tag carrying this RDR waits on the client release, named here once: the release that carries `fb4297acd8` and the `search_fanout_exhausted` entry in `ENGINE_BUSY_REASONS`. The `route` value needs no client change, because the client reads it as an opaque string (`vector_errors.py:93`). A released client resends a 503 of any reason in the retry set (`gateway_backoff.py:33`), except `search_statement_timeout`, which it raises at once (`http_vector_client.py:1673-1674`).
 
 **Arm gate (S3).** The default route now runs its arms through the arm gate that
 `/search-per-collection` uses. That gate was sized for the opt-in route: `max(1, pool / 2)` permits,
@@ -471,7 +468,7 @@ the Test Plan.
 
 #### Step 3: Planner, arms, merge, typed 503
 
-As in Technical Design; extend the wire-contract ledger note.
+As in Technical Design; add the wire-contract entry for the new reason.
 
 #### Step 4: After numbers and the gate
 
@@ -479,7 +476,7 @@ Same harness and fixture. Ship only if every D4 line passes.
 
 ### Phase 2: Operational Activation
 
-Engine deploy, after the client release carrying `fb4297acd8` (the ledger's ack condition). Then
+Engine deploy, after the client release named in Technical Design. Then
 compare 24 hours of `search_statement_timeout` and `search_partitioned` log lines with the 2026-12-14
 steady-state timeouts (the 10 outside the restart window). Minutes after each engine restart are left
 out of both days, using a proposed 30-minute window, so the restart cohort does not decide the
@@ -666,8 +663,8 @@ None beyond the pass bar; criterion 2 checks the warm cost.
 ### Contradiction Check
 
 Two tensions. "An engine deploy alone fixes released clients" holds for the success path, but D1's
-503 is not additive, so the deploy waits on the client release carrying `fb4297acd8`; released
-clients then see fewer timeouts, each a 503 they resend. A3 concerns the 3 of 23 production timeouts
+new reason is not additive, so the deploy waits on the client release. Released clients then resend
+`search_fanout_exhausted` without a shared hold, and do not resend `search_statement_timeout`. A3 concerns the 3 of 23 production timeouts
 that ran exact (cause not yet read); exact scans still run for selections at or under T.
 
 ### Assumption Verification
