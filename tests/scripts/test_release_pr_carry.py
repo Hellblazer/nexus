@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -266,7 +267,7 @@ def test_two_carries_in_a_row_walk_back_to_the_last_real_run():
     w = World({B0: _carry_run(), B1: full_run()}, [B0, B1, B2],
               {(B0, HEAD): ["CHANGELOG.md"], (B1, HEAD): ["CHANGELOG.md", "tests/test_a.py"]})
     d = decide(w)
-    assert d.carry is True and d.rerun == ()
+    assert d.carry is True and d.rerun == tuple(LINT), "only the lint family reruns: a test file changed since the real run"
     assert len(d.test_exclude) == 12
     assert {v["sha"] for v in d.proof.values()} == {B1}
     # the changed files are counted from the real run, so H1's own test edits run again
@@ -419,3 +420,29 @@ def test_the_cli_with_no_token_is_a_full_run_not_a_crash(tmp_path: Path, monkeyp
                      "--head", HEAD, "--before", B0, "--enabled", "true", "--output", str(out)])
     assert rc == 0
     assert "carry=false" in out.read_text().splitlines()
+
+
+# --- the git side, against a real repository ---------------------------------------------------------------
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_git_helpers_read_the_range_the_parent_and_refuse_an_unknown_sha(tmp_path: Path):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    shas = []
+    for path in ("README.md", "tests/test_a.py", "CHANGELOG.md"):
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(path)
+        _git(repo, "add", path)
+        _git(repo, "commit", "-q", "-m", path)
+        shas.append(_git(repo, "rev-parse", "HEAD"))
+    changed = carry.git_changed_between(repo)
+    assert changed(shas[0], shas[2]) == ["CHANGELOG.md", "tests/test_a.py"]
+    assert changed(shas[0], "f" * 40) is None
+    assert changed(carry.ZERO_SHA, shas[2]) is None
+    parent = carry.git_parent_of(repo)
+    assert parent(shas[2]) == shas[1] and parent(shas[0]) is None

@@ -344,6 +344,13 @@ ci_step = "Does the native-build trip-wire run? (suite audit item 8)"
 reason = "The decision script that gates the native trip-wire job (does the diff reach its inputs). It checks no lane work; its verdict is whether the job runs."
 
 [[excluded]]
+script = "scripts/release_pr_carry.py"
+ci_workflow = "ci.yml"
+ci_job = "changes"
+ci_step = "Release-PR carry (nexus-zzbtl.9; owner release; kill switch vars.NX_RELEASE_PR_CARRY=off)"
+reason = "The decision script that says which jobs of a release-PR push are carried from the previous head (it reads GitHub check runs). It checks no lane work; its verdict is which CI jobs run."
+
+[[excluded]]
 script = "scripts/changelog_coverage.py"
 ci_workflow = "ci.yml"
 ci_job = "release-ledger-gate"
