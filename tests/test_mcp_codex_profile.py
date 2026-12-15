@@ -112,7 +112,8 @@ def test_a_codex_tool_keeps_its_arguments_and_the_start_of_its_description(codex
             where = f"{server}/{tool['name']}"
             assert set(tool["inputSchema"].get("properties", {})) == set(original["inputSchema"].get("properties", {})), where
             assert tool["inputSchema"].get("required") == original["inputSchema"].get("required"), where
-            assert tool["description"].split("\n\n")[0][:60] == original["description"].split("\n\n")[0][:60], where
+            assert (tool["description"].split("\n\n")[0][:60]
+                    == codex_profile.codex_text(original["description"]).split("\n\n")[0][:60]), where
             assert tool["description"].strip(), where
 
 

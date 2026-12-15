@@ -60,6 +60,19 @@ _log = structlog.get_logger(__name__)
 # ── RDR-144 P5b: user-visible embedder notice ─────────────────────────────────
 
 
+def _notice_rides_instructions() -> bool:
+    """Whether a startup notice may be written into the server ``instructions``.
+
+    Codex copies a server's instructions into the namespace description of every tool and counts the copy in each
+    tool's spec against its 64,000-byte agent-plugin budget, so an 800-byte notice on 45 tools takes the nexus server
+    past the budget and Codex hides tools (found by the install gate, nexus-hxa24). The ``setup`` and ``setup_status``
+    tool descriptions carry the setup sentence themselves, so a Codex host loses nothing it needs.
+    """
+    from nexus.mcp.codex_profile import is_codex_host  # noqa: PLC0415 — the profile module is cheap and imports nothing of nexus
+
+    return not is_codex_host()
+
+
 def embedder_startup_notice() -> str | None:
     """Return a one-line notice for a local-mode user whose active embedder is
     not what they (would) want, or ``None`` when nothing needs saying.
@@ -124,6 +137,8 @@ def apply_embedder_notice(server: object) -> bool:
     is logged at debug and returns ``False``.
     """
     try:
+        if not _notice_rides_instructions():
+            return False
         notice = embedder_startup_notice()
         if notice is None:
             return False
@@ -192,6 +207,8 @@ def apply_setup_notice(server: object) -> bool:
     ``False``, and the server still starts.
     """
     try:
+        if not _notice_rides_instructions():
+            return False
         from nexus.mcp.setup_tools import no_service_notice  # noqa: PLC0415 — deferred to entry-point invocation, keeps module import cheap
 
         notice = no_service_notice()

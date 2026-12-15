@@ -61,6 +61,21 @@ def is_codex_host() -> bool:
     return os.environ.get("NX_MCP_HOST", "").strip().lower() == CODEX_HOST
 
 
+#: Wording a Claude host reads and a Codex host cannot act on, in the tool descriptions the server serves: the slash
+#: command that starts setup (Codex runs the skill) and the hook the brief tool stands in for (the Codex package has none).
+CODEX_TEXT_RULES: tuple[tuple[str, str], ...] = (
+    ("/conexus:setup", "the conexus:setup skill"),
+    ("SessionStart no longer injects", "the session does not load for you"),
+)
+
+
+def codex_text(text: str) -> str:
+    """*text* with the wording a Codex host cannot act on replaced (:data:`CODEX_TEXT_RULES`)."""
+    for old, new in CODEX_TEXT_RULES:
+        text = text.replace(old, new)
+    return text
+
+
 def compact_description(text: str, limit: int = DESCRIPTION_LIMIT) -> str:
     """The first paragraph of *text*, then each following paragraph while the whole stays within *limit*."""
     paragraphs = [p.strip() for p in inspect.cleandoc(text).split("\n\n") if p.strip()]
@@ -131,7 +146,7 @@ def apply_codex_profile(server: Any) -> None:
         if tool.name in DROPPED_TOOLS:
             manager.remove_tool(tool.name)
     for tool in manager.list_tools():
-        tool.description = compact_description(tool.description or "")
+        tool.description = codex_text(compact_description(tool.description or ""))
         tool.parameters = compact_schema(tool.parameters, KEEP_FULL_ARGUMENTS.get(tool.name, frozenset()))
 
 
