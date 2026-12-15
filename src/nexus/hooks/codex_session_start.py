@@ -9,11 +9,17 @@ RDR-268 Step 7 (nexus-c6t9v.2.11). Codex runs SessionStart on the first turn of 
 * the Codex guidance the skills of the package already carry (``scripts/codex/guidance.md``, shipped as
   ``${PLUGIN_ROOT}/hooks/guidance.md``) minus the one sentence about where a SKILL.md sits, which means nothing here;
 * a few fixed lines on what a Codex thread has (per-tree T1, the mail notice at each prompt, ``nx brief``);
-* for ``compact`` only, the checkpoint PreCompact wrote for this thread (:mod:`nexus.hooks.codex_checkpoint`), once.
+* for every source but ``startup`` (a new thread has no identity yet), the thread's threads-board entry, read from the engine by the
+  identity indexed under the thread's session id (:mod:`nexus.hooks.codex_binding`), within :data:`codex_binding.STATE_DEADLINE_S`
+  and failing open to a line that says it could not be loaded;
+* for ``compact`` only, the checkpoint PreCompact wrote for this thread and its binding generation
+  (:mod:`nexus.hooks.codex_checkpoint`), once.
+
+Project instructions are not loaded here: Codex loads ``AGENTS.md`` itself, and a hook that copied it would show it twice.
 
 None of the Claude start-of-session text is copied: it names ``claude -p``, SubagentStart and Claude tool names. The whole text is
 capped at :data:`SESSION_CONTEXT_MAX_BYTES`; the Codex hook entry sets ``additionalContextLimit`` above it so Codex does not spill
-it to disk. Scoped by the thread id (``session_id``): a fork is a new thread and reads nothing of its parent's.
+it to disk. Scoped by the thread id (``session_id``) and its binding generation: a fork is a new thread and reads nothing of its parent's.
 """
 from __future__ import annotations
 
@@ -22,6 +28,7 @@ import re
 from pathlib import Path
 
 from nexus._hook_runtime._io import HookResult, additional_context_utf8
+from nexus.hooks import codex_binding, codex_checkpoint
 
 #: The most this hook adds to a thread's context at one start (guidance, fixed lines and checkpoint together), in bytes of UTF-8.
 SESSION_CONTEXT_MAX_BYTES: int = 16_000
@@ -73,13 +80,18 @@ def fit(text: str) -> str:
 def session_text(payload: dict | None) -> str:
     data = payload if isinstance(payload, dict) else {}
     session_id = data.get("session_id")
+    source = data.get("source")
     parts = [guidance_text(plugin_root()), _FIXED_LINES.strip()]
-    if data.get("source") == "compact":
-        from nexus.hooks import codex_checkpoint  # noqa: PLC0415 -- only a compact start reads the checkpoint directory
-
-        restored = codex_checkpoint.inject_text(session_id)
-        parts.append(restored or "No checkpoint was found for this thread. Re-read git status, `bd list --status=in_progress` and "
-                                 "this thread's threads-board entry before going on.")
+    # A thread that starts fresh has made no nexus call, so it has no identity, entry or checkpoint: no engine read.
+    if source != "startup" and isinstance(session_id, str) and session_id:
+        state = codex_binding.thread_state(session_id)
+        parts.append(codex_binding.render_board(state.entries, state.binding))
+        if source == "compact":
+            restored = codex_checkpoint.inject_text(session_id, binding=state.binding)
+            parts.append(restored or "No checkpoint was found for this thread and its binding generation. Re-read git status and "
+                                     "`bd list --status=in_progress` before going on.")
+    elif source == "compact":
+        parts.append("No checkpoint was found for this thread. Re-read git status and `bd list --status=in_progress` before going on.")
     return fit("\n\n".join(part for part in parts if part))
 
 

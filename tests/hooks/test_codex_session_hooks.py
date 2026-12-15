@@ -16,11 +16,13 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from nexus.hooks import codex_binding as cb
 from nexus.hooks import codex_checkpoint as cp
 from nexus.hooks import codex_session_start as start
 from tests._codex_hook_oracle import parser_verdict
@@ -45,6 +47,17 @@ GIT = _probe({
     ("git", "log", "-5", "--format=%h %s"): "abc1234 one\ndef5678 two\n",
     ("bd", "list", "--status=in_progress"): "nexus-1 in progress thing\n",
 })
+
+
+@pytest.fixture(autouse=True)
+def _no_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests are about the file handling and the text, not the engine: the hook finds none (tests/hooks/test_codex_board_context.py
+    has the engine's answers, and a hung one)."""
+    def refuse(timeout: float) -> object:
+        raise OSError("no engine in this test")
+
+    monkeypatch.setattr(cb, "identity_client", refuse)
+    monkeypatch.setattr(cb, "memory_store", refuse)
 
 
 @pytest.fixture
@@ -80,6 +93,27 @@ def test_pre_writes_a_private_checkpoint_with_the_working_state(home: Path, tmp_
         assert needle in text, needle
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_hanging_probe_cannot_hold_the_write_past_its_deadline(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Five probes of up to PROBE_TIMEOUT_S each would outlast PreCompact's timeout. They share one deadline, and the file is written
+    with what was gathered and a line saying where it stopped."""
+    monkeypatch.setattr(cp, "WRITE_DEADLINE_S", 0.6)
+    monkeypatch.setattr(cp, "PROBE_TIMEOUT_S", 0.5)
+    asked: list[float] = []
+
+    def hang(argv: list[str], cwd: Path, timeout: float) -> str | None:
+        asked.append(timeout)
+        time.sleep(timeout)  # a probe that uses everything it is given, as a hung git does
+        return "main\n" if argv[:2] == ["git", "rev-parse"] else None
+
+    began = time.monotonic()
+    path = cp.write({"session_id": THREAD, "cwd": str(tmp_path)}, now=NOW, probe=hang, binding=cb.Binding("none", generation="none"))
+    took = time.monotonic() - began
+    assert path is not None and took < 1.2, took  # without the shared deadline: 5 probes of 0.5 s
+    text = path.read_text()
+    assert "branch: main" in text and cp.DEADLINE_NOTE in text
+    assert max(asked) <= 0.5 and len(asked) < 5, asked
 
 
 def test_pre_survives_missing_tools_and_a_bad_session_id(home: Path, tmp_path: Path) -> None:
@@ -119,7 +153,7 @@ def test_a_fork_does_not_read_its_parents_checkpoint(home: Path, tmp_path: Path)
 def test_inject_is_bounded_and_ignores_a_stale_checkpoint(home: Path, tmp_path: Path) -> None:
     cp.write({"session_id": THREAD, "cwd": str(tmp_path)}, now=NOW, probe=GIT)
     assert cp.inject_text(THREAD, now=NOW + timedelta(days=8)) is None, "older than seven days is not restored"
-    path = home / "codex-compact-checkpoints" / f"{THREAD}.md"
+    path = home / "codex-compact-checkpoints" / f"{THREAD}.gunknown.md"
     path.write_text("written: 2026-12-15T13:00:00Z\n" + "x" * 50_000)
     text = cp.inject_text(THREAD, now=NOW)
     assert text is not None and len(text.encode()) <= cp.CHECKPOINT_MAX_BYTES + 1_000
@@ -132,8 +166,11 @@ def test_old_checkpoints_are_pruned_by_a_write(home: Path, tmp_path: Path) -> No
     old = directory / "019b0000-0000-7000-8000-000000000001.md"
     old.write_text("written: 2026-11-01T00:00:00Z\n")
     os.utime(old, (0, 0))
+    leftover = directory / f".{FORK}.abc123.tmp"  # what a write killed between create and rename leaves behind
+    leftover.write_text("partial")
+    os.utime(leftover, (0, 0))
     cp.write({"session_id": THREAD, "cwd": str(tmp_path)}, now=NOW, probe=GIT)
-    assert not old.exists()
+    assert not old.exists() and not leftover.exists()
 
 
 # --- SessionStart ----------------------------------------------------------------------------------------------------------
@@ -203,7 +240,8 @@ def test_malformed_payloads_do_not_raise(home: Path) -> None:
 
 
 def _nx_hook(verb: str, payload: dict, tmp_path: Path, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "NEXUS_CONFIG_DIR": str(tmp_path / "nx"), "HOME": str(tmp_path / "home"), "NX_LOCAL": "1"}
+    env = {**os.environ, "NEXUS_CONFIG_DIR": str(tmp_path / "nx"), "HOME": str(tmp_path / "home"), "NX_LOCAL": "1",
+           "NX_SERVICE_URL": "http://127.0.0.1:9", "NX_SERVICE_TOKEN": "none"}  # a closed port: the engine reads fail at once
     env.pop("PLUGIN_ROOT", None)
     env.update(extra_env or {})
     return subprocess.run([sys.executable, "-m", "nexus._hook_runtime.entry", verb, "--codex"], input=json.dumps(payload),
@@ -233,7 +271,7 @@ def test_nx_hook_codex_compaction_cycle_end_to_end(tmp_path: Path) -> None:
                "transcript_path": None, "turn_id": "t"}
     pre = _nx_hook("codex-compact", payload, tmp_path)
     assert pre.returncode == 0 and pre.stdout.strip() == "", pre.stderr
-    assert (tmp_path / "nx/codex-compact-checkpoints" / f"{THREAD}.md").exists()
+    assert (tmp_path / "nx/codex-compact-checkpoints" / f"{THREAD}.gunknown.md").exists()
     restored = _nx_hook("codex-session-start", {"session_id": THREAD, "source": "compact", "hook_event_name": "SessionStart"},
                         tmp_path, {"PLUGIN_ROOT": str(_plugin(tmp_path))})
     assert parser_verdict("SessionStart", restored.stdout) is None

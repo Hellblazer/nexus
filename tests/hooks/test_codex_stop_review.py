@@ -171,8 +171,11 @@ def test_old_state_files_are_pruned(tmp_path: Path) -> None:
     old = directory / "019b0000-0000-7000-8000-000000000001.json"
     old.write_text("{}")
     os.utime(old, (0, 0))
+    leftover = directory / ".state.q1w2e3.tmp"  # a write killed between create and rename
+    leftover.write_text("{")
+    os.utime(leftover, (0, 0))
     stop.run(_payload(_rollout(tmp_path, _edit())))
-    assert not old.exists()
+    assert not old.exists() and not leftover.exists()
 
 
 def test_through_nx_hook_with_the_codex_flag_the_continuation_is_what_codex_accepts(tmp_path: Path) -> None:

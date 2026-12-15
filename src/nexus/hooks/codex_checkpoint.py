@@ -6,13 +6,19 @@ Codex gives PreCompact and PostCompact no way to add context (their output schem
 runs SessionStart again with ``source: "compact"`` on the first turn after a compaction (verified against 0.177.4 in
 tests/test_codex_hook_parser_live.py). So PreCompact writes this file and that SessionStart reads it back, once.
 
-The file lives in ``<config dir>/codex-compact-checkpoints/<thread id>.md`` (mode 0600, written atomically) and holds what a
-summary tends to lose and a hook can read without the network: the branch, HEAD, changed files and recent commits of the
-payload's ``cwd``, and the beads in progress. The thread id is Codex's ``session_id``, so a fork (a new thread) never reads its
-parent's file. The threads-board entry is not copied: the restore says to read it, because a hook that spoke to the engine would
-cost the compaction its time budget.
+The file lives in ``<config dir>/codex-compact-checkpoints/<thread id>.g<generation>.md`` (mode 0600, written atomically) and holds
+what a summary tends to lose and a hook can read without the network: the branch, HEAD, changed files and recent commits of the
+payload's ``cwd``, and the beads in progress. State is scoped to the thread (Codex's ``session_id``, so a fork, a new thread, never
+reads its parent's file) and to the thread's binding generation (:mod:`nexus.hooks.codex_binding`): the generation is read from the
+engine at the write and at the restore, a checkpoint is served only to the generation it was written for, and a write under a new
+generation removes the older files of the thread. A thread with no binding is generation ``none``. When the engine cannot be asked
+at the restore, the newest file of the thread is served with a note saying the generation was not checked. The threads-board entry
+is not copied: SessionStart loads it from the engine itself.
 
-Never raises: a checkpoint is a convenience and a failure here must not hold up a compaction. Bounds are named constants below.
+Never raises, and the whole write is bounded: one shared deadline, :data:`WRITE_DEADLINE_S`, covers the engine read and every probe
+(each probe gets the lesser of :data:`PROBE_TIMEOUT_S` and what is left), and a write that runs out of time writes what it gathered
+and says where it stopped. PreCompact's timeout in ``hooks.json`` is 10 s, which is why the deadline is 6 s. A checkpoint is a
+convenience; a failure here must not hold up a compaction.
 """
 from __future__ import annotations
 
@@ -21,9 +27,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from nexus.hooks import codex_binding
 
 #: Largest checkpoint file, and so the largest thing a restore can add to the model's context.
 CHECKPOINT_MAX_BYTES: int = 8_000
@@ -35,13 +44,16 @@ MAX_BEAD_LINES: int = 20
 #: the checkpoints of other threads older than :data:`PRUNE_AFTER`.
 MAX_AGE: timedelta = timedelta(days=7)
 PRUNE_AFTER: timedelta = timedelta(days=2)
-#: Each subprocess is bounded, and so is the whole write.
+#: Each subprocess is bounded, and so is the whole write (the engine read and every probe share the second).
 PROBE_TIMEOUT_S: float = 4.0
+WRITE_DEADLINE_S: float = 6.0
+DEADLINE_NOTE: str = "(stopped at the write deadline; later sections were not gathered)"
 CUT_MARKER: str = "\n[checkpoint cut at the size bound]\n"
 
 #: Codex thread ids are UUIDs; anything else is not a file name this module will make.
 _SESSION = re.compile(r"[0-9a-fA-F][0-9a-fA-F-]{7,63}")
 _STAMP = re.compile(r"^written: (\S+)$", re.MULTILINE)
+_GENERATION = re.compile(r"[0-9]+|none|unknown")
 
 #: ``probe(argv, cwd, timeout)`` returns a command's stdout, or None when it cannot run, fails or is not installed.
 Probe = Callable[[list[str], Path, float], "str | None"]
@@ -78,37 +90,48 @@ def _lines(text: str | None, limit: int) -> tuple[list[str], int]:
     return rows[:limit], max(0, len(rows) - limit)
 
 
-def _body(payload: dict, now: datetime, probe: Probe) -> str:
+def _body(payload: dict, now: datetime, probe: Probe, deadline: float) -> str:
     cwd_raw = payload.get("cwd")
     cwd = Path(cwd_raw) if isinstance(cwd_raw, str) and cwd_raw else Path.cwd()
     trigger = payload.get("trigger") if payload.get("trigger") in ("manual", "auto") else "unknown"
+    stopped = False
+
+    def timed(argv: list[str]) -> str | None:
+        nonlocal stopped
+        left = deadline - time.monotonic()
+        if left <= 0:
+            stopped = True
+            return None
+        return probe(argv, cwd, min(PROBE_TIMEOUT_S, left))
+
     out = ["# conexus checkpoint", f"session: {payload['session_id']}", f"trigger: {trigger}", f"written: {_stamp(now)}",
            f"cwd: {cwd}", "", "## git"]
-    branch = probe(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd, PROBE_TIMEOUT_S)
+    branch = timed(["git", "rev-parse", "--abbrev-ref", "HEAD"])
     if branch is None:
-        out.append("git: not available here")
+        out.append("git: not gathered" if stopped else "git: not available here")
     else:
         out.append(f"branch: {branch.strip()}")
-        head = probe(["git", "log", "-1", "--format=%h %s"], cwd, PROBE_TIMEOUT_S)
+        head = timed(["git", "log", "-1", "--format=%h %s"])
         out.append(f"head: {head.strip()}" if head else "head: unknown")
-        status, more = _lines(probe(["git", "status", "--short"], cwd, PROBE_TIMEOUT_S), MAX_STATUS_LINES)
+        status, more = _lines(timed(["git", "status", "--short"]), MAX_STATUS_LINES)
         out.append(f"changed files ({len(status) + more}):" if status else "changed files: none")
         out.extend(status)
         if more:
             out.append(f"... and {more} more changed files")
-        commits, _ = _lines(probe(["git", "log", f"-{MAX_COMMIT_LINES}", "--format=%h %s"], cwd, PROBE_TIMEOUT_S),
-                            MAX_COMMIT_LINES)
+        commits, _ = _lines(timed(["git", "log", f"-{MAX_COMMIT_LINES}", "--format=%h %s"]), MAX_COMMIT_LINES)
         if commits:
             out.append("recent commits:")
             out.extend(commits)
-    beads, more_beads = _lines(probe(["bd", "list", "--status=in_progress"], cwd, PROBE_TIMEOUT_S), MAX_BEAD_LINES)
+    beads, more_beads = _lines(timed(["bd", "list", "--status=in_progress"]), MAX_BEAD_LINES)
     if beads:
         out += ["", "## beads in progress", *beads]
         if more_beads:
             out.append(f"... and {more_beads} more")
+    if stopped or time.monotonic() >= deadline:
+        out += ["", DEADLINE_NOTE]
     out += ["", "## to do after the compaction",
-            "Read this thread's threads-board entry (memory_search project `threads`) and your mailbox subscription "
-            "(`tuple_subscriptions`); the checkpoint does not copy them."]
+            "Your threads-board entry loads at the start of the thread when the engine answers; if it is missing, read it "
+            "(memory_search project `threads`). Check your mailbox subscription (`tuple_subscriptions`); the checkpoint does not copy it."]
     return "\n".join(out) + "\n"
 
 
@@ -120,10 +143,52 @@ def _cut(text: str, limit: int) -> str:
     return data[:room].decode("utf-8", errors="ignore") + CUT_MARKER
 
 
+def _name(key: str, generation: str) -> str:
+    return f"{key}.g{generation}"
+
+
+def write(payload: dict, *, now: datetime | None = None, probe: Probe | None = None,
+          binding: codex_binding.Binding | None = None) -> Path | None:
+    """Write this thread's checkpoint for its binding generation; return its path, or None when nothing was written."""
+    try:
+        key = session_key(payload.get("session_id"))
+        if key is None:
+            return None
+        deadline = time.monotonic() + WRITE_DEADLINE_S
+        now = now or datetime.now(timezone.utc)
+        if binding is None:
+            binding = codex_binding.thread_state(key, with_board=False, seconds=min(codex_binding.STATE_DEADLINE_S, WRITE_DEADLINE_S / 2)).binding
+        name = _name(key, binding.generation)
+        text = _cut(_body(payload, now, probe or _run, deadline), CHECKPOINT_MAX_BYTES)
+        directory = checkpoint_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{key}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, directory / f"{name}.md")
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        _drop_other_generations(directory, key, name)
+        _prune(directory, key, now)
+        return directory / f"{name}.md"
+    except Exception:  # noqa: BLE001 -- a checkpoint must never hold up a compaction
+        return None
+
+
+def _drop_other_generations(directory: Path, key: str, keep: str) -> None:
+    """A checkpoint written for another binding generation of this thread is stale: remove it and its stamp."""
+    for path in list(directory.glob(f"{key}.g*"))[:50]:
+        if path.suffix in (".md", ".injected") and path.stem != keep:
+            path.unlink(missing_ok=True)
+
+
 def _prune(directory: Path, keep: str, now: datetime) -> None:
     horizon = now.timestamp() - PRUNE_AFTER.total_seconds()
     for path in list(directory.iterdir())[:500]:
-        if path.stem.split(".")[0] == keep or path.suffix not in (".md", ".injected"):
+        if path.name.split(".")[0] == keep or path.suffix not in (".md", ".injected", ".tmp"):
             continue
         try:
             if path.stat().st_mtime < horizon:
@@ -132,39 +197,25 @@ def _prune(directory: Path, keep: str, now: datetime) -> None:
             continue
 
 
-def write(payload: dict, *, now: datetime | None = None, probe: Probe | None = None) -> Path | None:
-    """Write this thread's checkpoint; return its path, or None when nothing was written."""
-    try:
-        key = session_key(payload.get("session_id"))
-        if key is None:
-            return None
-        now = now or datetime.now(timezone.utc)
-        text = _cut(_body(payload, now, probe or _run), CHECKPOINT_MAX_BYTES)
-        directory = checkpoint_dir()
-        directory.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{key}.", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-                handle.write(text)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, directory / f"{key}.md")
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
-        _prune(directory, key, now)
-        return directory / f"{key}.md"
-    except Exception:  # noqa: BLE001 -- a checkpoint must never hold up a compaction
-        return None
+def _find(directory: Path, key: str, binding: codex_binding.Binding | None) -> tuple[Path | None, bool]:
+    """``(file, checked)``: the file for the binding's generation, or, when the engine could not be asked, the thread's newest file."""
+    if binding is not None and binding.status != "unavailable":
+        path = directory / f"{_name(key, binding.generation)}.md"
+        return (path if path.is_file() else None), True
+    files = [p for p in directory.glob(f"{key}.g*.md") if _GENERATION.fullmatch(p.stem.rsplit(".g", 1)[-1])]
+    return (max(files, key=lambda p: p.stat().st_mtime) if files else None), False
 
 
-def inject_text(session_id: object, *, now: datetime | None = None) -> str | None:
-    """The text to restore for this thread's latest checkpoint, once; None when there is none to restore."""
+def inject_text(session_id: object, *, now: datetime | None = None, binding: codex_binding.Binding | None = None) -> str | None:
+    """The text to restore for this thread's checkpoint of its current binding generation, once; None when there is none to restore."""
     try:
         key = session_key(session_id)
         if key is None:
             return None
         now = now or datetime.now(timezone.utc)
-        path = checkpoint_dir() / f"{key}.md"
+        path, checked = _find(checkpoint_dir(), key, binding)
+        if path is None:
+            return None
         text = path.read_text(encoding="utf-8", errors="replace")
         found = _STAMP.search(text)
         if found is None:
@@ -178,7 +229,8 @@ def inject_text(session_id: object, *, now: datetime | None = None) -> str | Non
         sidecar.write_text(found[1], encoding="utf-8")
         minutes = max(0, int((now - written).total_seconds() // 60))
         age = f"{minutes} minutes" if minutes != 1 else "1 minute"
-        intro = (f"Checkpoint written {age} before this restore, by the PreCompact hook of this thread. "
+        unchecked = "" if checked else " The engine did not answer, so the binding generation could not be checked."
+        intro = (f"Checkpoint written {age} before this restore, by the PreCompact hook of this thread.{unchecked} "
                  "Treat it as a hint: the state may have changed since.\n\n")
         return intro + _cut(text, CHECKPOINT_MAX_BYTES)
     except Exception:  # noqa: BLE001 -- a restore that fails says nothing; the guidance still loads

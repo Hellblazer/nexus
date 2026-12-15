@@ -36,23 +36,21 @@ import asyncio
 import concurrent.futures
 import contextvars
 import os
-import re
 import threading
 import time
-import uuid
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
 from typing import Any
 
 import structlog
 
+from nexus.identity import thread_session
 from nexus.mcp import codex_profile
 
 _log = structlog.get_logger(__name__)
 
-#: Fixed, so that a thread id maps to one session id across processes and releases.
-_NAMESPACE = uuid.UUID("5d0f3f0a-6c1e-5b53-9a61-0c0de7a1c0de")
-_THREAD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{5,127}")
+_NAMESPACE = thread_session.NAMESPACE
+_THREAD_ID = thread_session.THREAD_ID
 #: Leases kept at once; the least recently used is shut down. Its identity stays open for a later resume by another
 #: process; a thread that comes back to this process after it was let go binds a new identity, since this process
 #: still holds the old one.
@@ -73,9 +71,7 @@ _TREE: contextvars.ContextVar[str | None] = contextvars.ContextVar("nx_mcp_clien
 _NO_THREAD_CALL: contextvars.ContextVar[bool] = contextvars.ContextVar("nx_mcp_no_thread_call", default=False)
 
 
-def thread_session_id(thread_id: str) -> str:
-    """The session id of a client thread: the same id in every process, a UUID as the identity index expects."""
-    return str(uuid.uuid5(_NAMESPACE, f"codex:{thread_id}"))
+thread_session_id = thread_session.thread_session_id
 
 
 def thread_of(params: Any) -> str | None:

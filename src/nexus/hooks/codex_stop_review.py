@@ -143,7 +143,7 @@ def _save(path: Path, turn_id: str, count: int) -> None:
         Path(tmp).unlink(missing_ok=True)
         raise
     horizon = time.time() - STATE_MAX_AGE_S
-    for other in list(path.parent.glob("*.json"))[:500]:
+    for other in [*path.parent.glob("*.json"), *path.parent.glob(".state.*.tmp")][:500]:  # the temp files a killed write left
         try:
             if other != path and other.stat().st_mtime < horizon:
                 other.unlink()
