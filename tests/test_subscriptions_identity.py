@@ -83,3 +83,50 @@ def test_reset_cache_removes_the_identity_listener_the_set_registered(monkeypatc
         assert subs.identity is None, "and a late identity does not reach it"
     finally:
         subscriptions.reset_cache()
+
+
+class _T1Rows:
+    """A T1 holding subscription entries: id -> (content, tags)."""
+
+    def __init__(self, rows: dict[str, tuple[str, str]]) -> None:
+        self.rows = dict(rows)
+        self.put_calls: list[str] = []
+
+    def list_entries(self) -> list[dict]:
+        return [{"id": key, "content": content, "tags": tags} for key, (content, tags) in self.rows.items()]
+
+    def delete(self, entry_id: str) -> None:
+        del self.rows[entry_id]
+
+    def put(self, *, content: str, tags: str) -> None:
+        self.put_calls.append(content)
+        self.rows[f"new{len(self.put_calls)}"] = (content, tags)
+
+
+def test_persist_replaces_this_sessions_entry_and_an_unreadable_one_and_leaves_another_sessions() -> None:
+    from nexus.mcp import subscriptions  # noqa: PLC0415
+
+    ours, theirs = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    t1 = _T1Rows({
+        "mine": (json.dumps({"session_id": ours, "subscriptions": []}), subscriptions._TAG),  # noqa: SLF001
+        "theirs": (json.dumps({"session_id": theirs, "subscriptions": []}), subscriptions._TAG),  # noqa: SLF001
+        "junk": ("not json", subscriptions._TAG),  # noqa: SLF001
+        "unrelated": (json.dumps({"session_id": ours}), "something-else"),
+    })
+    subscriptions.persist(t1, subscriptions.SubscriptionSet(ours))
+    assert set(t1.rows) == {"theirs", "unrelated", "new1"}, "this session's entry and the unreadable one go; the rest stay"
+
+
+def test_reset_cache_with_a_set_drops_the_entry_only_while_it_is_still_that_set() -> None:
+    from nexus.mcp import subscriptions  # noqa: PLC0415
+
+    sid = "33333333-3333-4333-8333-333333333333"
+    old, newer = subscriptions.SubscriptionSet(sid), subscriptions.SubscriptionSet(sid)
+    try:
+        subscriptions._CACHE[sid] = newer  # noqa: SLF001 — a set loaded since the old one was detached
+        subscriptions.reset_cache(sid, only=old)
+        assert subscriptions._CACHE.get(sid) is newer, "the later call's set stays"  # noqa: SLF001
+        subscriptions.reset_cache(sid, only=newer)
+        assert sid not in subscriptions._CACHE  # noqa: SLF001
+    finally:
+        subscriptions._CACHE.pop(sid, None)  # noqa: SLF001
