@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 
 #: Integration files that execute nothing in this job. A file not listed
 #: here that skips every test fails the job: that is the silent coverage loss
-#: this job exists to catch. Both entries are runner limits. A test no gate
+#: this job exists to catch. Every entry is a runner limit. A test no gate
 #: arms yet gets an entry naming its bead; remove the entry when the bead
 #: lands.
 ALL_SKIP_ALLOWED: dict[str, str] = {
@@ -38,6 +38,10 @@ ALL_SKIP_ALLOWED: dict[str, str] = {
     ),
     "tests/integration/test_llm_live.py": (
         "runner limit: spends money against a paid LLM API; hand-run with NX_LIVE_LLM=1 and a key"
+    ),
+    "tests/test_codex_install_gate.py": (
+        "runner limit: no Codex CLI on CI runners; hand-run on the laptop under release Step 3"
+        " with NX_CODEX_GATE_REQUIRED=1"
     ),
 }
 

@@ -302,6 +302,11 @@ def budget_verdict(sizes: Mapping[str, list[ToolSize]]) -> tuple[bool, str]:
 # A stdio MCP client (newline-delimited JSON-RPC, as Codex speaks it)
 
 
+#: How long the client waits for the stderr reader to drain after the server's stdout
+#: ends, and at close. Bounded because a grandchild can keep the stderr pipe open.
+STDERR_DRAIN_S: float = 2.0
+
+
 class StdioServer:
     def __init__(self, command: list[str], env: Mapping[str, str], cwd: str | None, *, timeout: float = 90.0) -> None:
         self.timeout = timeout
@@ -310,7 +315,8 @@ class StdioServer:
         self._out: queue.Queue[str | None] = queue.Queue()
         self._err: list[str] = []
         threading.Thread(target=self._pump_out, daemon=True).start()
-        threading.Thread(target=self._pump_err, daemon=True).start()
+        self._err_thread = threading.Thread(target=self._pump_err, daemon=True)
+        self._err_thread.start()
         self._next = 0
 
     def _pump_out(self) -> None:
@@ -329,10 +335,22 @@ class StdioServer:
     def stderr_tail(self) -> str:
         return "".join(self._err)[-1500:]
 
+    def _exited(self, method: str) -> GateAbort:
+        # The server is gone, but the stderr reader may not have drained its last words
+        # yet. Wait for it, bounded: a grandchild that inherited stderr can hold the pipe
+        # open after the server has exited.
+        self._err_thread.join(timeout=STDERR_DRAIN_S)
+        return GateAbort(f"the server exited before it answered {method}; stderr: {self.stderr_tail}")
+
     def _send(self, message: dict[str, Any]) -> None:
         assert self.proc.stdin
-        self.proc.stdin.write(json.dumps(message) + "\n")
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(json.dumps(message) + "\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            # A server that exited before reading its stdin closes the pipe under us
+            # (ValueError: a write on a pipe already closed by a previous failure).
+            raise self._exited(str(message.get("method"))) from None
 
     def request(self, method: str, params: dict[str, Any] | None = None) -> Any:
         self._next += 1
@@ -345,7 +363,7 @@ class StdioServer:
             except queue.Empty:
                 raise GateAbort(f"no answer to {method} in {self.timeout:.0f} s; stderr: {self.stderr_tail}") from None
             if line is None:
-                raise GateAbort(f"the server exited before it answered {method}; stderr: {self.stderr_tail}")
+                raise self._exited(method)
             try:
                 message = json.loads(line)
             except json.JSONDecodeError:
@@ -387,6 +405,7 @@ class StdioServer:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
+        self._err_thread.join(timeout=STDERR_DRAIN_S)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

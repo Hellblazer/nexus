@@ -43,24 +43,14 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.8.0)
+## Awaiting the next release (pinned: v8.9.0)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-- `conexus/hooks/scripts/_tuple_sender.py`: check current engine bindings for senders without local files (nexus-didxm)
-- `conexus/hooks/scripts/mailbox_drain.py`: resolve standalone senders within the drain budget (nexus-didxm)
-- `.agents/plugins/marketplace.json`: nexus-hxa24
-- `conexus/skills/nexus/reference.md`: the tool count line says 50 agent tools plus 3 hook tools (nexus-c6t9v)
 - `codex/conexus-prose-edit/agents/nexus-line-editor.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
-- `codex/conexus-prose-edit/plugin.json`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/line-editor/SKILL.md`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/prose-cut/SKILL.md`: nexus-hxa24
 - `codex/conexus-prose-edit/skills/prose-edit/SKILL.md`: nexus-hxa24
-- `codex/conexus-prose-edit/skills/prose-edit/markup-route.md`: nexus-hxa24
-- `codex/conexus-prose-edit/skills/prose-edit/scripts/brief.py`: nexus-hxa24
-- `codex/conexus-prose-edit/skills/prose-edit/scripts/memory.py`: nexus-hxa24
-- `codex/conexus-prose-edit/skills/prose-edit/scripts/review.py`: nexus-hxa24
-- `codex/conexus-prose-edit/skills/prose-edit/scripts/suggest.py`: nexus-hxa24
 - `codex/conexus/agents/nexus-architect-planner.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
 - `codex/conexus/agents/nexus-code-review-expert.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
 - `codex/conexus/agents/nexus-codebase-deep-analyzer.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
@@ -73,24 +63,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/agents/nexus-test-validator.toml`: the Codex agent profile, installed by `nx codex install-agents` (nexus-c6t9v.2.6)
 - `codex/conexus/hooks/guidance.md`: the session guidance the Codex SessionStart hook adds (nexus-c6t9v.2.4)
 - `codex/conexus/hooks/hooks.json`: the five Codex hooks, including the UserPromptSubmit mcp_tool hook that calls mailbox_peek (nexus-c6t9v.2.4, nexus-c6t9v.1.9)
-- `codex/conexus/launch/_stdio_loop.py`: nexus-hxa24
-- `codex/conexus/mcp.json`: nexus-hxa24
-- `codex/conexus/mcp/sequential_thinking.py`: nexus-hxa24
 - `codex/conexus/plugin.json`: nexus-hxa24
-- `codex/conexus/registry.yaml`: nexus-hxa24
 - `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: nexus-hxa24
-- `codex/conexus/resources/agent-shared/ERROR_HANDLING.md`: nexus-hxa24
-- `codex/conexus/resources/agent-shared/MAINTENANCE.md`: nexus-hxa24
-- `codex/conexus/resources/agent-shared/README.md`: nexus-hxa24
-- `codex/conexus/resources/agent-shared/RELAY_TEMPLATE.md`: nexus-hxa24
-- `codex/conexus/resources/pdf-process/after-indexing.md`: nexus-hxa24
-- `codex/conexus/resources/rdr/README-TEMPLATE.md`: nexus-hxa24
-- `codex/conexus/resources/rdr/REGISTER.md`: nexus-hxa24
-- `codex/conexus/resources/rdr/TEMPLATE.md`: nexus-hxa24
-- `codex/conexus/resources/rdr/post-mortem/TEMPLATE.md`: nexus-hxa24
-- `codex/conexus/resources/rdr_process/AUDIT-PROMPT.md`: nexus-hxa24
-- `codex/conexus/resources/rdr_process/INCIDENT-TEMPLATE.md`: nexus-hxa24
-- `codex/conexus/resources/tier-discipline.md`: nexus-hxa24
 - `codex/conexus/skills/analyze-code/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/analyze/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/architect-planner/SKILL.md`: nexus-hxa24
@@ -125,7 +99,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/nexus/reference.md`: nexus-hxa24
 - `codex/conexus/skills/nx-preflight/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/orchestration/SKILL.md`: nexus-hxa24
-- `codex/conexus/skills/orchestration/reference.md`: nexus-hxa24
 - `codex/conexus/skills/pdf-process/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/peer-messaging/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/phase-review-gate/SKILL.md`: nexus-hxa24
@@ -159,59 +132,9 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/test-validator/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/tumbler-footnotes/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/tutorial/SKILL.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/01-setup-and-tiers.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/02-memory-in-practice.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/03-agents-and-a-shared-brief.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/04-a-second-session-and-mail.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/05-the-board-and-asks.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/06-guardrails.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/07-review-discipline.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/lessons/08-team-lessons.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/01a-bootstrap.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/01b-the-practice-repository.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/02-research.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/03-the-gate.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/04-fix-the-findings.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/05-fix-check-and-regate.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/06-accept.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/07-close-and-cleanup.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/TRACK.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/critique-001-r1.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/critique-001-r2.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/critique-002-r1.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/draft-001.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/fixture-002.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/greet`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/lesson2-key-discoveries.md`: nexus-hxa24
-- `codex/conexus/skills/tutorial/rdr/fixtures/vendor/split_lines`: nexus-hxa24
 - `codex/conexus/skills/upgrade/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/why-was-this-written/SKILL.md`: nexus-hxa24
 - `codex/conexus/skills/writing-nx-skills/SKILL.md`: nexus-hxa24
-- `codex/conexus/skills/writing-nx-skills/promotion.md`: nexus-hxa24
-- `codex/sn/mcp.json`: nexus-hxa24
-- `codex/sn/plugin.json`: nexus-hxa24
-- `codex/sn/skills/symbol-and-docs/SKILL.md`: nexus-hxa24
-- `conexus/agents/architect-planner.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/code-review-expert.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/codebase-deep-analyzer.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/debugger.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/deep-analyst.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/deep-research-synthesizer.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/developer.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/strategic-planner.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/substantive-critic.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `conexus/agents/test-validator.md`: the start-of-work T3 read names corpus="knowledge" (prior work; code: Read, Grep), so a dispatched agent no longer searches every code__ collection (search-503)
-- `codex/conexus-prose-edit/skills/prose-edit/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/analyze-code/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/create-plan/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/debug/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/implement/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/nx-preflight/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/plan-audit/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/rdr-list/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/research/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/review-code/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `codex/conexus/skills/test-validate/agents/openai.yaml`: the Codex skill's interface metadata, rendered from the package source (nexus-hxa24)
-- `conexus/skills/upgrade/SKILL.md`: documents nx upgrade --client-steps (develop cf60b11124; its bead is not named in the commit)
+- `conexus/skills/nexus/reference.md`: the tool count line says 50 agent tools plus 3 hook tools (nexus-c6t9v)
 
 ## Deferred to the next client release
