@@ -20,11 +20,13 @@ every entry point at once — the same one-constant discipline as
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import pathlib
 import subprocess
 import sys
+import threading
 import tomllib
 from importlib.metadata import version as _dist_version
 from pathlib import Path
@@ -385,6 +387,57 @@ class TestWiring:
     )
 
     @staticmethod
+    def _serve_until_answered(argv: list[str], requests: str, env: dict[str, str], stderr_path: Path,
+                              last_id: int) -> tuple[dict[int, dict], str]:
+        """Write *requests* to the server, keep its stdin open until the reply to *last_id* is read, then close it.
+
+        Closing stdin with a request still in flight loses that request: at EOF the SDK's JSON-RPC dispatcher cancels
+        the handlers it has not finished (``mcp.shared.jsonrpc_dispatcher.JSONRPCDispatcher.run``); only
+        ``initialize`` is answered inline, before the next read. On a loaded runner ``tools/list`` lost that race
+        (develop 910b6c4715, nexus-hxa24). A real Codex client holds stdin open the same way. Returns the replies by id
+        and the raw stdout."""
+        answered = threading.Event()
+        lines: list[str] = []
+        with stderr_path.open("w", encoding="utf-8") as err:
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, env=env,
+                                    text=True, encoding="utf-8")
+
+            def read() -> None:
+                assert proc.stdout is not None
+                try:
+                    for line in proc.stdout:
+                        lines.append(line)
+                        with contextlib.suppress(ValueError, AttributeError):
+                            if json.loads(line).get("id") == last_id:
+                                answered.set()
+                finally:
+                    answered.set()  # stdout closed: the server is gone, so stop waiting for a reply
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            try:
+                assert proc.stdin is not None
+                with contextlib.suppress(BrokenPipeError):
+                    proc.stdin.write(requests)
+                    proc.stdin.flush()
+                answered.wait(120)
+                with contextlib.suppress(BrokenPipeError):
+                    proc.stdin.close()
+                proc.wait(timeout=60)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=30)
+            reader.join(30)
+        replies: dict[int, dict] = {}
+        for line in lines:
+            if line.startswith("{"):
+                reply = json.loads(line)
+                if "id" in reply:
+                    replies[reply["id"]] = reply
+        return replies, "".join(lines)
+
+    @staticmethod
     def _console_scripts() -> dict[str, str]:
         pyproject = tomllib.loads((_SRC_ROOT.parent.parent / "pyproject.toml").read_text())
         scripts: dict[str, str] = pyproject["project"]["scripts"]
@@ -434,11 +487,10 @@ class TestWiring:
         if self._DRIVERS[target] == "mcp-codex":
             requests = initialize + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n" + json.dumps(
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
-            proc = subprocess.run([sys.executable, "-I", str(driver), target], input=requests,
-                                  capture_output=True, text=True, env=env, timeout=120, check=False)
-            replies = {r["id"]: r for r in (json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{"))
-                       if "id" in r}
-            assert 2 in replies, (proc.stdout[-1000:], proc.stderr[-2000:])
+            stderr_path = tmp_path / "server.stderr"
+            replies, stdout = self._serve_until_answered(
+                [sys.executable, "-I", str(driver), target], requests, env, stderr_path, last_id=2)
+            assert 2 in replies, (stdout[-1000:], stderr_path.read_text(encoding="utf-8")[-2000:])
             assert not replies[1]["result"].get("instructions"), "Codex repeats the instructions in every tool spec"
             status = next(t for t in replies[2]["result"]["tools"] if t["name"] == "setup_status")
             assert "stranded install was found" in status["description"], status["description"]
