@@ -51,6 +51,10 @@ lints all of ``src/`` as CI does, because CI lints all of it under the new rules
 ``warning: Failed to lint <file>`` (a dangling symlink named ``*.py``): that refuses. After ``warning: No Python files found`` (every named
 file excluded by the pushed config) it passes, and the note says the config excluded them, never that they were linted.
 
+stress-new-tests (nexus-zzbtl.8) is REPORT MODE only and is not in ORDER (so it has no ``--skip`` key: nothing in it refuses): a push that
+adds or changes ``test_*.py`` files with no ``--proof`` from ``scripts/stress_new_tests.py`` for the tip's tree prints
+``PUSH_CHECK_REPORT stress-new-tests ...`` with the lab-remote command that makes one, and ``reported=stress-new-tests`` (``scripts/_push_check_stress.py``).
+
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
 only when its tree is the tip's tree, the run was clean, its command is the leg's command (every selected file, the
@@ -129,6 +133,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+import _push_check_stress
 import ledger_mode
 import stage0_handover
 
@@ -1260,6 +1265,8 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
                 print(f"  fix: {spec.fix}", file=out)
             print(f"  override, on the record: --skip-{name} '<reason>'", file=out)
         loaded_proofs = _load_proofs(proofs)
+        if _push_check_stress.report(repo, base, tip, tree_sha, loaded_proofs, out, err):      # report mode, never a refusal
+            reported.append(_push_check_stress.LEG)
         for name in proof_legs:
             if name in skips:
                 skipped.append(name)

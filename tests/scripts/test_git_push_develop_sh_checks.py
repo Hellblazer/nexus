@@ -49,7 +49,7 @@ REPO_ROOT = _rec.REPO_ROOT
 _git, _env, _calls, _records, _opt = _rec._git, _rec._env, _rec._calls, _rec._records, _rec._opt
 
 REAL_SCRIPTS = ("file_size_ratchet.py", "changelog_fold.py", "changelog_coverage.py", "check_wire_contract_pairing.py", "select_docs_reader_tests.py",
-                "context_budgets.py", "ledger_mode.py")
+                "context_budgets.py", "ledger_mode.py", "_push_check_stress.py", "stress_new_tests.py")
 NEXUS_SKILL = "conexus/skills/nexus/SKILL.md"
 SCRIPT = REPO_ROOT / "scripts" / "git-push-develop.sh"
 EMPTY_LEDGER = "## Unshipped\n\n(none)\n\n## Shipped\n"
@@ -967,3 +967,26 @@ def test_pg_cluster_can_be_skipped_by_flag_on_the_record(armed, fake_nx) -> None
     assert proc.returncode == 0 and "PUSH_CHECK_SKIPPED pg-cluster reason=census updated in the next push" in proc.stdout.splitlines()
     (record,) = _records(fake_nx[1])
     assert _opt(record, "--skip") == ["pg-cluster=census updated in the next push"]
+
+
+# ── stress-new-tests: report mode only (nexus-zzbtl.8) ──
+
+def test_a_push_that_adds_a_test_file_reports_the_missing_stress_proof_and_goes_on(armed, fake_nx) -> None:
+    origin, work = armed
+    sha = _commit_paths(work, "a test", {"tests/test_z.py": "def test_z():\n    pass\n"})
+    proc = _push(work, fake_nx, sha)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PUSH_CHECK_REPORT stress-new-tests: 1 added or changed test file(s) (tests/test_z.py)" in proc.stdout
+    assert "lab-remote -c lab-4c8g --fetch stress.json" in proc.stdout and "reported=" in proc.stderr and "stress-new-tests" in proc.stderr
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
+
+
+def test_a_stress_proof_for_the_tip_s_tree_silences_the_report(armed, fake_nx, tmp_path) -> None:
+    _origin, work = armed
+    sha = _commit_paths(work, "a test", {"tests/test_z.py": "def test_z():\n    pass\n"})
+    proof = tmp_path / "stress.json"
+    proof.write_text(json.dumps({"kind": "stress-new-tests", "state": "passed", "tree": _tip_tree(work, sha), "tree_dirty": False, "runs": 25,
+                                 "burners": 16, "fence": "fail", "failures": 0, "files": ["tests/test_z.py"], "ci_shape": {"state": "skipped"}}))
+    proc = _push(work, fake_nx, "--proof", str(proof), sha)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PUSH_CHECK_REPORT stress-new-tests" not in proc.stdout and "PUSH_CHECK_NOTE stress-new-tests proof stress.json accepted" in proc.stderr
