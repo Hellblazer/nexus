@@ -217,7 +217,7 @@ on, count over T), the engine splits the selection into **arms** (one statement 
 on the fan-out machinery) instead of running the one walking statement. Every collection of a leaf
 gets a PCI (the build threshold drops from 20,000 rows to 0), so each arm walks its own index:
 
-1. Each collection with a valid PCI is its own arm and walks its own index. A PCI the recall canary (a check of each index's recall against exact answers)
+1. Each collection with a valid PCI is its own arm, and the arm walks its own index whatever its row count. The arm skips the router probe (a new `forceHnsw` argument to `runPlainSearchStatement`). Today a one-collection statement goes exact when it has at most 20,000 rows (`PgVectorRepository.java:1787-1791`), so a small PCI would never be walked. A PCI the recall canary (a check of each index's recall against exact answers)
    holds red is still valid and is used, as the one-collection path uses it today (the search path
    never reads `red_unfixed`, `PgVectorRepository.java:1736-1744`); its arm inherits that index's
    lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red (the canary's failing state) at m=16 (graph links per node),
@@ -252,7 +252,7 @@ one walk the shared index filtered to them. Every partitioned search logs P, L a
 
 **Arms.** `ArmTask`s through the existing worker loop and arm gate (`R:3351-3420`), each calling
 `runPlainSearchStatement` with the selector restricted to its collection (`allSel.restrictedTo`, as
-at `R:3372`). Each arm's bound is `runArm`'s three-way minimum; the wall budget is
+at `R:3372`), and with `forceHnsw` set when the collection has a valid PCI, so the statement skips the router and walks that index. Each arm's bound is `runArm`'s three-way minimum; the wall budget is
 `DEFAULT_FANOUT_BUDGET_MS` (20 s, settable by `NX_SEARCH_FANOUT_BUDGET_MS`, `R:2235`).
 `ArmPhases` (permit wait, setup, probe, statement, route) are logged per arm.
 
@@ -303,7 +303,7 @@ sealed interface Arm permits PciArm, LargeArm
 | --- | --- | --- |
 | Arm execution, permits, budgets | `searchPerCollectionUnlabelled` worker loop, `acquireArmSlot`, `armBound` | Reuse: extract the loop so both routes share it |
 | Merge | `FanoutMerger`, `MERGE_ORDER` (`R:2377-2497`) | Reuse with no thresholds and limit `n_results` |
-| Per-arm statement | `runPlainSearchStatement` (`R:1725`) | Reuse unchanged |
+| Per-arm statement | `runPlainSearchStatement` (`R:1725`) | Reuse, with one new argument, `forceHnsw`, that skips the router probe |
 | Build threshold and per-leaf cap | `DEFAULT_SEARCH_PCI_BUILD_MIN_ROWS` (`S:872`), `DEFAULT_SEARCH_PCI_MAX_PER_LEAF` (`S:882`) | Change: threshold 0; cap raised to the leaf's collection count (39 for the code leaf) |
 | Typed 503 | `SearchStatementTimeoutException` | Extend: name a set of failed collections |
 
@@ -391,7 +391,8 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   bounded by that collection's own index.
 - Positive: no client release for the success path.
 - Negative: a partitioned search takes one arm permit per collection it names, from the gate it shares
-  with `/search-per-collection`. The count statement is gone (A4 retired).
+  with `/search-per-collection`. No count statement runs per arm (A4 retired): a PCI arm skips the router.
+  The whole-selection probe that decides the trigger stays.
 - Negative: its wall budget is 20 s, not 30 s. The budget is settable by `NX_SEARCH_FANOUT_BUDGET_MS`
   (up to 600 s; research-10 E1).
 - Negative: index storage. research-8 measured 8,195 bytes a row. Applied to the code leaf's 419,521
@@ -499,6 +500,8 @@ None.
 - **Scenario**: two collections, at most T rows — **Verify**: one exact statement, no partition.
 - **Scenario**: a selection of several collections with PCIs, over T in total — **Verify**: one PCI
   arm per collection, arm count equal to N and logged.
+- **Scenario**: a partitioned search over several collections, each with a valid PCI and at most 20,000 rows,
+  over T in total — **Verify**: each arm walks its own index (its phases record a walk, not an exact route).
 - **Scenario**: a collection without a PCI — **Verify**: its own arm at `ef_search` 1000.
 - **Scenario**: every arm exact, in a test-only mode (a proposal; not in the engine today) —
   **Verify**: page identical, rows and order, to one exact statement over the union (A5).
