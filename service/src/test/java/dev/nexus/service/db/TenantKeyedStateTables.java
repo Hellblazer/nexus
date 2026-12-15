@@ -399,6 +399,8 @@ final class TenantKeyedStateTables {
             + "the label reuse guard): the registry ids of the retired rows of the refused label, copied (List.copyOf) from that request's read");
         notKeyed.put("CollectionSupersededException.tenant", "payload of an exception thrown to one caller (nexus-mp8ys)");
         notKeyed.put("UnknownCollectionIdException.tenant", "payload of an exception thrown to one caller (RDR-229 P3.5a)");
+        notKeyed.put("BlankChunkTextException.blanks", "payload of an exception thrown to one caller (nexus-emptychunk-engine)");
+        notKeyed.put("CombinedWriteService.ChunkSplit.srcIdx", "request positions of one write's chunks, a record built per call (nexus-emptychunk-engine)");
         notKeyed.put("CollectionSelectorFilter.Resolver.tenant", "the tenant of one request: the resolver is built per request and dies with it (RDR-229 P3.5a)");
         notKeyed.put("CollectionSelectorFilter.Resolver.expected", "the ids one request named, by label: the resolver is built per request and dies with it (RDR-229 P3.5a)");
         notKeyed.put("CollectionSelectorFilter.afterResolve", TEST_HOOK);
