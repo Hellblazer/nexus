@@ -32,8 +32,9 @@ import dev.nexus.service.db.PgSession;
  *       {@code rebuild_unused_rolled_back}. A green read after the rollback is most likely build variance (a fresh graph at the same
  *       numbers), not the earlier numbers curing it. That hold lifts on the collection's growth (10%) or a rebuild, not on a new red
  *       query, so the remedy is not tried again at the same size; a hold of any other reason also lifts on a new red query. A rollback hold
- *       that names a pair other than the policy's (an engine cut moved the pair) is stale and does not hold: the remedy is tried once at
- *       the policy's pair ({@link PciReindexPolicy#redUnfixedHolds}). A rollback that cannot run
+ *       that names a pair other than the pair the remedy would now try for this index (the stronger of the anchor's build and the policy's
+ *       on each number; an engine cut moved the policy's) is stale and does not hold: the remedy is tried once at that pair, at the next
+ *       red-canary pass after the 24 hour floor if the canary still reads red ({@link PciReindexPolicy#redUnfixedHolds}). A rollback that cannot run
  *       (a lock timeout, a lost connection, an ended pass) leaves the index unused and unmeasured, so {@link PciReindexPolicy}'s
  *       {@code REBUILD_ROLLBACK} trigger retries it a day later and then once a day per engine run, with no REINDEX first. The retry passes
  *       no prior build (the rebuild's anchor holds none), so it restores 16/64. The trigger fires for any recorded build above the build's own
@@ -56,18 +57,22 @@ import dev.nexus.service.db.PgSession;
  *       8000 rows; the tests of the rollback mechanism pin (32,200) through {@link #overrideForTests}, a pair the planner skips on that
  *       fixture (a rollback to 16/64, which usually reads green there and was red in one of the runs observed; a red read is held, which
  *       the tests accept); the tests that assert a cure rebuild at 16/100.</li>
- *   <li><b>Why 16/200 and not 32/200.</b> {@code PciRedRemedyPlannerMeasurementTest} with the index partial over a share of its leaf
- *       (the partial index covers 24% of the leaf, 110k rows in 455k, at 1024 dimensions, and 7.8%, 29k in 374k), the canary's own
- *       EXPLAIN check at ef 600, synthetic data: (32,200) reads {@code index_not_used} at both shares; (24,200) is unused at 24%; every
- *       m=16 pair is used. The earlier whole-leaf runs (32,200 used at 50,000 rows and at 110,000 rows at 1024 dimensions) did not
- *       carry over to production's shape, where the planner prices the index against a leaf four times its size. At 24% (110k rows) 16/200
- *       reads recall min 0.975 to 1.0 against 16/64 in one synthetic run, where 16/64 was already green: that is one observation of a
- *       gain, not a cure of production's off-manifold ring, which is unmeasured at any pair. (T2 {@code nexus/pci-partial-index-planner-measurement-2026-12-15}.)
- *       The rollback therefore can still fire at a size or share not measured; it is the safety for a pair the planner skips.</li>
- *   <li>Planner use at 32/200 with the index over the whole leaf (ef 600, synthetic data): used at 50,000 rows at 768 and 1024
- *       dimensions and at 110,000 rows at 1024; not used at 20,000 rows at either dimension nor at 110,000 rows at 768. 16/64 is used
- *       at all six. The 110 thousand row measurement timed {@code CREATE INDEX}, not {@code ALTER INDEX} and {@code REINDEX}, through
- *       the test helper, which sets no {@code maintenance_work_mem}, so the builder's {@code PciBuildMemory} value was not in play.</li>
+ *   <li><b>Why 16/200 and not 32/200.</b> {@code PciRedRemedyPlannerMeasurementTest} with the measured index partial over a share of
+ *       its leaf: 110,000 rows in a 455,000 row leaf (24%) and 29,000 rows in a 374,000 row leaf (7.8%), 1024 dimensions, one run,
+ *       synthetic data, the canary's own EXPLAIN check at ef 600. (32,200) reads {@code index_not_used} in both cells; (24,200) reads
+ *       it at 24% and is used at 7.8%; the three m=16 pairs run (16/64, 16/100, 16/200) are used in both. The cells differ in target
+ *       rows and leaf rows as well as in share, so the share is not separated as the cause, and the mechanism is not measured (that
+ *       pgvector's cost model prices a higher m or a larger ef_search above a scan on a partial index is a hypothesis nothing here
+ *       checked). At 24% 16/200 read recall min 1.0 and mean 1.0 against min 0.975 and mean 0.9972 at 16/64, where 16/64 was already
+ *       green: one observation, not evidence that 16/200 clears production's off-manifold ring, which is unmeasured at any pair. It
+ *       built in 252.9 s against 157.3 s for 16/64. (T2 {@code nexus/pci-partial-index-planner-measurement-2026-12-15}.) The rollback
+ *       can still fire at a size or share not measured; it is the safety for a pair the planner skips. A rebuild the planner uses
+ *       that still reads red is held as {@code rebuild_exhausted}, below.</li>
+ *   <li>History, for a pair no longer shipped: planner use at 32/200 with the index over the whole leaf (ef 600, synthetic data): used
+ *       at 50,000 rows at 768 and 1024 dimensions and at 110,000 rows at 1024; not used at 20,000 rows at either dimension nor at
+ *       110,000 rows at 768. 16/64 is used at all six. These whole-leaf runs did not carry over to the partial index. The 110
+ *       thousand row measurement timed {@code CREATE INDEX}, not {@code ALTER INDEX} and {@code REINDEX}, through the test helper,
+ *       which sets no {@code maintenance_work_mem}, so the builder's {@code PciBuildMemory} value was not in play.</li>
  *   <li>The 50,000 row bound is extrapolated from 110,000 rows. A routed collection's router probe counts up to the bound plus one
  *       rows on every search (not measured), and its canary reads unmeasured from then on. With {@code NX_SEARCH_EXACT_MAX_ROWS=0} a
  *       routed collection still routes. At 110,000 rows {@link Remedy#EXACT_ROUTE} always ends {@code too_large_for_exact}.</li>
@@ -91,13 +96,12 @@ final class PciRedRemedyPolicy {
 
     /**
      * The HNSW {@code m} of the rebuild (the build's is {@link PciBuilderSession#BUILD_M}), so the rebuild raises only
-     * {@code ef_construction}. Measured on a partial index over a share of a larger leaf (see the class comment): the planner skips
-     * m=32 and m=24 there and uses every m=16 pair, so 16/200 is the strongest measured pair the planner uses at the production shape.
-     * Over a whole leaf of 110,000 rows at 1024 dimensions, ef 600, seed 7 ({@code PciRedRemedyMeasurementTest}, qwent lab-m) the
-     * (32,200) index was used and read recall 1.0000 against 0.9968 at (16,64), with no size cost (every pair is 859.4 MiB, one 8 KiB
-     * page per element at 1024 dimensions) and a build 2.8 times today's; (16,200) built in 168.0 s with recall 1.0000. A higher
-     * {@code ef_construction} improves the graph's connectivity for queries off the document manifold, which is what the production red
-     * shows; whether it cures the production ring is unmeasured.
+     * {@code ef_construction}. The planner used every m=16 pair measured on a partial index (see the class comment) and skipped
+     * (32,200) in both cells and (24,200) in one, so 16/200 is the strongest of the three m=16 pairs run (16/64, 16/100, 16/200),
+     * not the strongest pair the planner could use. Whether a higher {@code ef_construction} helps production's ring is unmeasured:
+     * 16/64 already read green on the synthetic data. 16/200 built in 252.9 s on the 110,000 row partial index against 157.3 s for
+     * 16/64. Over a whole leaf of 110,000 rows at 1024 dimensions (history, {@code PciRedRemedyMeasurementTest}, qwent lab-m) (16,200)
+     * built in 168.0 s and no pair cost index size (every pair is 859.4 MiB, one 8 KiB page per element at 1024 dimensions).
      */
     static final int REBUILD_M = 16;
 

@@ -109,6 +109,9 @@ def _held_lines(held: list[tuple[dict, dict]]) -> list[str]:
 _LIFTS_ANY_HOLD = "a green canary run, a rebuild of the index or 10% growth of the collection"
 #: PciRedRemedy.ROLLED_BACK: the planner does not use the remedy's index at this size, so a new red query changes nothing.
 _ROLLED_BACK = "rebuild_unused_rolled_back"
+#: PciReindexPolicy.redUnfixedHolds: such a hold names the pair the planner skipped; when the remedy would now try another pair
+#: (an engine cut moved it) the hold is stale and the index is retried once, at the next red-canary pass after the 24 hour floor.
+_STALE_PAIR = "a hold naming a pair other than the one the remedy would now try is retried once"
 
 
 def _lift_text(held: list[tuple[dict, dict]], shown_all: bool) -> str:
@@ -118,7 +121,7 @@ def _lift_text(held: list[tuple[dict, dict]], shown_all: bool) -> str:
     head = "The red-canary REINDEX skips a held index until "
     tail = ". The 0.99 red line is unchanged"
     generic = (f"{head}{_LIFTS_ANY_HOLD} lifts the hold (most holds also lift on a red query the hold does not list; "
-               f"one whose reason is {_ROLLED_BACK} does not){tail}")
+               f"one whose reason is {_ROLLED_BACK} does not, but {_STALE_PAIR}){tail}")
     if not held or not shown_all:
         return generic
     rolled = [str(e.get("index", "?")) for e, ru in held
@@ -127,9 +130,9 @@ def _lift_text(held: list[tuple[dict, dict]], shown_all: bool) -> str:
         return f"{head}{_LIFTS_ANY_HOLD} or a red query the hold does not list lifts the hold{tail}"
     if len(rolled) == len(held):
         return (f"{head}{_LIFTS_ANY_HOLD} lifts the hold: a new red query does not lift a {_ROLLED_BACK} hold, "
-                f"because the planner does not use the rebuilt index at this size{tail}")
+                f"because the planner does not use the rebuilt index at this size; {_STALE_PAIR}{tail}")
     return (f"{head}{_LIFTS_ANY_HOLD} lifts the hold; a red query the hold does not list also lifts it, except for the "
-            f"{_ROLLED_BACK} holds ({', '.join(rolled)}), which a new red query does not lift{tail}")
+            f"{_ROLLED_BACK} holds ({', '.join(rolled)}), which a new red query does not lift ({_STALE_PAIR}){tail}")
 
 
 def _held_row(held: int, red: int, counts: str, when: str, standby: str) -> list[HealthResult]:

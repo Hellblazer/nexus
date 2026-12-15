@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 package dev.nexus.service.vectors;
 
+import java.util.Optional;
+import java.util.regex.Pattern;
+
 /**
  * The decision of the remedy for an index whose red-canary REINDEX re-measured still red (nexus-enew7 step 2), a pure
  * function; {@link PciReindexPhase} carries it out and {@link PciRedRemedyPolicy} says which remedy is in force.
@@ -31,6 +34,34 @@ final class PciRedRemedy {
 
     /** The reason a rollback that landed leaves in {@code red_unfixed}, followed by the numbers the rebuild tried. */
     static final String ROLLED_BACK = "rebuild_unused_rolled_back";
+
+    private static final Pattern ROLLED_BACK_REASON = Pattern.compile(
+        Pattern.quote(ROLLED_BACK) + " m=(\\d{1,9}) ef_construction=(\\d{1,9})");
+
+    /** The hold reason of a rollback that landed: {@link #ROLLED_BACK} and the pair the planner skipped. {@link #triedPair} reads it back. */
+    static String rolledBackReason(PciCatalog.BuildParams tried) {
+        return ROLLED_BACK + " m=" + tried.m() + " ef_construction=" + tried.efConstruction();
+    }
+
+    /**
+     * The pair a {@link #rolledBackReason} names, or empty for any other reason: the {@code _unmeasured} variant (which records the pair
+     * it restored, not the one it tried), a {@link #ROLLBACK_FAILED} reason, a reason that does not match exactly, or a pair pgvector
+     * refuses.
+     */
+    static Optional<PciCatalog.BuildParams> triedPair(String reason) {
+        if (reason == null) {
+            return Optional.empty();
+        }
+        var m = ROLLED_BACK_REASON.matcher(reason);
+        if (!m.matches()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(new PciCatalog.BuildParams(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
 
     /** The reason of a rollback that could not run, followed by the outcome (for example {@code busy}). */
     static final String ROLLBACK_FAILED = "rebuild_unused_rollback_";

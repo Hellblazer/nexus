@@ -27,13 +27,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * canary ({@link PciCanary}, the same EXPLAIN check production runs) reads it at ef 600, and the index is dropped. Output is
  * {@code ENEW7-PLANNER} lines: rows, dimensions, (m, ef_construction), build seconds, the canary's reading.
  *
- * <p>With {@code enew7.planner.leaf.rows} above the largest size the index is partial over a share of the leaf, and the run asserts
- * the shipped remedy's choice (nexus-pci-partial): 32/200 reads {@code index_not_used}, 16/200 is used with a mean recall at least
- * 16/64's. A whole-leaf run asserts nothing.
- *
- * <p>Data is {@link PciRedFixtureData} seed 7 (the shape of {@link PciRedRemedyMeasurementTest}). Run on the lab host:
- * {@code scripts/mvnw-leased.sh --lab-run lab-m test -Dtest.excluded.groups= -Dgroups=measurement
- * -Dtest=PciRedRemedyPlannerMeasurementTest -Dnexus.test.fork.timeout=0}.
+ * <p>With {@code enew7.planner.leaf.rows} above the largest size the index is partial over a share of the leaf, and at 1024
+ * dimensions, where the two shares were measured (24% and 7.8%, nexus/pci-partial-index-planner-measurement-2026-12-15), the run
+ * asserts planner use as the shipped remedy relies on it (pci-held-red): 32/200 reads {@code index_not_used}, and 16/64 and 16/200 are
+ * used. Recall is printed, not asserted: it is one run of synthetic data. A whole-leaf run, or one at 768 dimensions, asserts nothing.
  */
 @Tag("measurement")
 class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
@@ -165,7 +162,7 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
                 PciRedRemedyIntegrationTest.dropIndexNamed(this, index);
                 sweep.refresh();
             }
-            if (filler > 0 && readings.keySet().containsAll(List.of("16:64", "16:200", "32:200"))) {
+            if (filler > 0 && dim == 1024 && readings.keySet().containsAll(List.of("16:64", "16:200", "32:200"))) {
                 assertPartialIndexChoice(readings, size, dim);
             }
         }
@@ -173,21 +170,16 @@ class PciRedRemedyPlannerMeasurementTest extends PciIdIndexSupport {
         PgSession.resetSearchExactMaxRowsForTests();
     }
 
-    /**
-     * The shipped remedy's pair (nexus-pci-partial): with the index partial over a share of its leaf, the planner skips (32,200) and
-     * uses (16,200), whose mean recall is no lower than (16,64)'s.
-     */
+    /** Planner use at the shipped remedy's pair (pci-held-red): the planner skips (32,200) and uses (16,64) and (16,200). */
     private static void assertPartialIndexChoice(java.util.Map<String, PciCanary.Result> readings, int size, int dim) {
         var skipped = readings.get("32:200");
-        var chosen = readings.get("16:200");
-        var base = readings.get("16:64");
         String at = "rows=" + size + " dim=" + dim;
         org.assertj.core.api.Assertions.assertThat(skipped.state() == PciCanary.State.UNMEASURED
             && PciCanary.INDEX_NOT_USED.equals(skipped.reason())).as("32/200 reads index_not_used, " + at + ": " + PciCanary.line(skipped)).isTrue();
-        org.assertj.core.api.Assertions.assertThat(chosen.meanRecall()).as("16/200 is used, " + at + ": " + PciCanary.line(chosen)).isNotNull();
-        org.assertj.core.api.Assertions.assertThat(base.meanRecall()).as("16/64 is used, " + at + ": " + PciCanary.line(base)).isNotNull();
-        org.assertj.core.api.Assertions.assertThat(chosen.meanRecall()).as("16/200 mean recall against 16/64, " + at)
-            .isGreaterThanOrEqualTo(base.meanRecall());
+        for (String used : List.of("16:64", "16:200")) {
+            var r = readings.get(used);
+            org.assertj.core.api.Assertions.assertThat(r.meanRecall()).as(used + " is used, " + at + ": " + PciCanary.line(r)).isNotNull();
+        }
     }
 
     private void insert(PciRedFixtureData data, int dim, String tenant, String collection, String model, int from, int to)

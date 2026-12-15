@@ -295,6 +295,8 @@ final class PciReindexPhase {
                 + "label for the id, so the rollback could not be re-measured; it is tried again a day on\"", name);
             return false;
         }
+        // This restores 16/64 (the rebuild's anchor held no earlier build), not the policy's pair. If the hold it writes names a pair other
+        // than the one the remedy would now try, that hold is stale and the remedy retries at the policy's pair a day later.
         // the pair the planner skipped is the one the anchor records (the rebuild wrote it), which the policy may have left since
         PciCatalog.Anchor standing = marks.anchor(leaf, name);
         PciCatalog.BuildParams tried = standing != null && standing.buildParams() != null
@@ -507,7 +509,7 @@ final class PciReindexPhase {
         Leaf leaf = subject.leaf();
         String name = r.name();
         PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.DEFAULTS;
-        String reason = PciRedRemedy.ROLLED_BACK + " m=" + tried.m() + " ef_construction=" + tried.efConstruction();
+        String reason = PciRedRemedy.rolledBackReason(tried);
         log.warn("event=pci_red_remedy_rollback index={} leaf={} collection={} tried_m={} tried_ef_construction={} m={} "
             + "ef_construction={} detail=\"the planner does not use the rebuilt index; restoring the earlier parameters\"", name,
             PciReconciler.leafId(leaf), r.collection(), tried.m(), tried.efConstruction(), back.m(), back.efConstruction());

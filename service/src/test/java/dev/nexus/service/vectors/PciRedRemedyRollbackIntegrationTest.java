@@ -24,7 +24,7 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
 
     /**
      * The pair the planner skips on this fixture's 8000 rows (see {@link #STRONG}): the rollback tests pin it, because the rollback only
-     * runs when the planner does not use the rebuilt index. It is the pair the policy shipped before nexus-pci-partial, and the one a
+     * runs when the planner does not use the rebuilt index. It is the pair the policy shipped before pci-held-red, and the one a
      * partial index over a quarter of a larger leaf skips as well.
      */
     static final PciRedRemedyPolicy.Choice SKIPPED_PAIR =
@@ -335,5 +335,10 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
 
         assertThat(seen).as("the stale hold lifted: one more rebuild").hasSize(4);
         assertThat(seen.get(3)).as("at the policy's pair").isEqualTo(new PciCatalog.BuildParams(16, 200));
+
+        fx.dayOn();
+        fx.dayOn();
+
+        assertThat(seen).as("it ends: a further day brings no further rebuild").hasSize(4);
     }
 }

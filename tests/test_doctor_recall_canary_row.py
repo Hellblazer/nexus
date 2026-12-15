@@ -367,6 +367,7 @@ def test_a_hold_with_an_ordinary_reason_is_also_lifted_by_a_red_query_it_does_no
     text = _fixes([_HELD_ENTRY])
     assert _BASE_LIFT in text and "a red query the hold does not list" in text
     assert "rebuild_unused_rolled_back" not in text
+    assert "naming a pair" not in text, "an ordinary hold has no pair to go stale"
 
 
 def test_a_rolled_back_hold_is_not_lifted_by_a_new_red_query_and_the_text_says_so() -> None:
@@ -374,6 +375,7 @@ def test_a_rolled_back_hold_is_not_lifted_by_a_new_red_query_and_the_text_says_s
     assert _BASE_LIFT in text
     assert "a red query the hold does not list lifts" not in text and "or a red query" not in text
     assert "a new red query does not lift" in text and "rebuild_unused_rolled_back" in text
+    assert "naming a pair other than the one the remedy would now try is retried once" in text
 
 
 def test_mixed_holds_name_the_rolled_back_ones_as_the_exception() -> None:
@@ -381,12 +383,14 @@ def test_mixed_holds_name_the_rolled_back_ones_as_the_exception() -> None:
     other = {**_HELD_ENTRY, "index": "pci_" + "c" * 24}
     text = _fixes([_HELD_ENTRY, {**_ROLLED_BACK, "index": other["index"]}], body)
     assert "a red query the hold does not list" in text and "except" in text and other["index"] in text
+    assert "naming a pair other than the one the remedy would now try is retried once" in text
 
 
 def test_without_the_reasons_the_text_does_not_claim_one_set_of_conditions_for_every_hold() -> None:
     text = _fixes(None)
     assert _BASE_LIFT in text and "most holds also lift on a red query the hold does not list" in text
     assert "rebuild_unused_rolled_back" in text
+    assert "naming a pair other than the one the remedy would now try is retried once" in text
 
 
 def test_a_partial_listing_does_not_claim_the_conditions_of_the_holds_it_did_not_show() -> None:

@@ -268,29 +268,24 @@ final class PciReindexPolicy {
 
     /**
      * A rollback hold names the pair the planner skipped ({@code rebuild_unused_rolled_back m=<M> ef_construction=<E>}), and the REBUILD
-     * remedy would try another pair for this index ({@link PciRedRemedy#decide}): an engine cut moved the pair after the hold was written, so the hold says nothing about
-     * the new one and does not hold. The remedy runs once more, and its outcome writes a new hold. Only the exact reason is read:
+     * remedy would try another pair for this index ({@link PciRedRemedy#decide}: the stronger of the anchor's build and the policy's on each
+     * number): an engine cut moved the pair after the hold was written, so the hold says nothing about the new one and does not hold. The remedy runs once more, and its outcome writes a new hold. Only the exact reason is read:
      * the {@code _unmeasured} variant records the pair it restored, not the one it tried, a {@code rebuild_unused_rollback_} reason is
-     * {@link #rollbackOwed}'s, and a reason that does not parse keeps the rule above.
+     * {@link #rollbackOwed}'s, and a reason that does not parse keeps the rule above
+     * ({@link PciRedRemedy#triedPair}). The lift is read by the red-canary trigger, so the retry runs at the next red-canary pass after
+     * the 24 hour floor, and only if the canary still reads red.
      */
     private static boolean staleRolledBack(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
         PciRedRemedyPolicy.Choice choice = PciRedRemedyPolicy.current();
-        if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD || red.reason() == null) {
-            return false;
-        }
-        var m = ROLLED_BACK_REASON.matcher(red.reason());
-        if (!m.matches()) {
+        if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD) {
             return false;
         }
         // the pair the remedy would try for this index (PciRedRemedy.decide): never weaker than what the anchor records, so an index
         // already above the policy's pair is not judged stale by a pair it can never be rebuilt to
         PciCatalog.BuildParams has = anchor.buildParams();
         PciCatalog.BuildParams target = (has == null ? PciRedRemedy.DEFAULTS : has).max(choice.rebuildAt());
-        return Integer.parseInt(m.group(1)) != target.m() || Integer.parseInt(m.group(2)) != target.efConstruction();
+        return PciRedRemedy.triedPair(red.reason()).filter(tried -> !tried.equals(target)).isPresent();
     }
-
-    private static final java.util.regex.Pattern ROLLED_BACK_REASON =
-        java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(PciRedRemedy.ROLLED_BACK) + " m=(\\d{1,9}) ef_construction=(\\d{1,9})");
 
     /**
      * A remedy is configured ({@link PciRedRemedyPolicy}) and the index's {@code red_unfixed} predates it: the anchor records no

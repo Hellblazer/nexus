@@ -37,8 +37,8 @@ class PciRedRemedyTest {
      * Sam chose option 1 of ask canary-remedy-pick: a read-only production read decides the remedy. The read (T2
      * conexus/canary-1-87-pci-read-2026-12-06) found code__1-87's leaf at (16,64) with ring recall 0.954 at ef 600 and 0.966 at
      * ef 1000, document-vector recall 1.0, and exact routing at 565 ms p50 warm (14.3 s for the cold first query). REBUILD ships; its
-     * numbers moved from (32,200) to (16,200) after the partial-index planner measurement (nexus-pci-partial): the planner skips
-     * (32,200) on a leaf where the index covers a quarter of the rows, and uses (16,200).
+     * numbers moved from (32,200) to (16,200) after the partial-index planner measurement (pci-held-red): the planner skips
+     * (32,200) on a partial index in a leaf of 455,000 rows (110,000 of them the index's), and uses (16,200).
      */
     @Test
     void theChoicePoint_shipsRebuildAt16And200_byDefault() {
@@ -371,18 +371,18 @@ class PciRedRemedyTest {
         assertThat(PciReindexPolicy.redUnfixedHolds(above, List.of(QID), 110_000)).isTrue();
     }
 
-    /**
-     * The stale hold's lift is a retry: with the hold gone and the rollback's anchor recording no build (the rollback noted the prior
-     * one), the remedy decides a rebuild at the policy's pair.
-     */
+    /** The hold's reason is written and read by one formatter: what the rollback writes, the staleness rule parses back. */
     @Test
-    void afterAStaleHoldLifts_theRemedyDecidesTheRebuildAtThePoliciesPair() {
-        PciRedRemedyPolicy.overrideForTests(SIXTEEN_200);
-        var anchor = heldWith("rebuild_unused_rolled_back m=32 ef_construction=200");
-        assertThat(anchor.buildParams()).isNull();
-        Decision d = PciRedRemedy.decide(PciRedRemedyPolicy.current(), anchor);
-        assertThat(d.kind()).isEqualTo(Decision.Kind.REBUILD);
-        assertThat(d.params()).isEqualTo(new PciCatalog.BuildParams(16, 200));
+    void theRolledBackReason_roundTrips_andOtherReasonsDoNotParse() {
+        for (var pair : List.of(new PciCatalog.BuildParams(16, 200), new PciCatalog.BuildParams(32, 200), new PciCatalog.BuildParams(100, 1000))) {
+            assertThat(PciRedRemedy.triedPair(PciRedRemedy.rolledBackReason(pair))).as(pair.toString()).contains(pair);
+        }
+        assertThat(PciRedRemedy.rolledBackReason(new PciCatalog.BuildParams(32, 200))).isEqualTo("rebuild_unused_rolled_back m=32 ef_construction=200");
+        for (String other : new String[] {null, "", "rebuild_exhausted m=16 ef_construction=200", "rebuild_unused_rollback_busy",
+            "rebuild_unused_rolled_back_unmeasured m=16 ef_construction=64", "rebuild_unused_rolled_back",
+            "rebuild_unused_rolled_back m=1 ef_construction=200", "rebuild_unused_rolled_back m=16 ef_construction=200 "}) {
+            assertThat(PciRedRemedy.triedPair(other)).as(String.valueOf(other)).isEmpty();
+        }
     }
 
     /**
