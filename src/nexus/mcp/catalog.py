@@ -1035,6 +1035,11 @@ def catalog_link_bulk(
         writer.close()
 
 
+from nexus.mcp.codex_profile import apply_if_codex as _apply_codex_profile  # noqa: E402 — after every tool is registered
+
+_apply_codex_profile(mcp)  # NX_MCP_HOST=codex: spec sizes Codex's agent-plugin budget allows
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 

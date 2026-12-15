@@ -17054,6 +17054,9 @@ def _apply_always_load(server: MCPServer, names: frozenset[str]) -> None:
 
 
 _apply_always_load(mcp, ALWAYS_LOAD_TOOLS)
+from nexus.mcp.codex_profile import apply_if_codex as _apply_codex_profile  # noqa: E402 — after every tool is registered
+
+_apply_codex_profile(mcp)  # NX_MCP_HOST=codex: the tool set and spec sizes Codex's agent-plugin budget allows
 
 
 def main():
