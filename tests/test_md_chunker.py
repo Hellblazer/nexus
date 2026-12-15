@@ -514,7 +514,8 @@ def test_empty_heading_emits_no_blank_chunk():
     "### \n",
     "###    \n",
     "### \n\n   \n",
-    "### \n\n```\n   \n```\n",
+    "### \n\n> \n",
+    "### \n\n- \n",
 ])
 def test_blank_section_emits_no_blank_chunk(blank_section):
     text = f"# Top\n\nintro\n\n{blank_section}\n## Next\n\nbody\n"
@@ -534,3 +535,30 @@ def test_oversized_split_emits_no_blank_pieces():
     _assert_no_blank_contiguous(chunks)
     joined = "".join(c.text for c in chunks)
     assert "a" in joined and "b" in joined
+
+
+@pytest.mark.parametrize("text", ["###\n", "### \n#### \n", "# \n\n## \n"])
+def test_document_of_only_blank_headings_chunks_to_nothing(text):
+    assert SemanticMarkdownChunker().chunk(text, {}) == []
+
+
+def test_no_blank_chunk_for_any_seeded_blank_heavy_document():
+    """Seeded fuzz over blank headings, empty list items and quotes, whitespace
+    runs and fences at tiny chunk sizes, so the section splitter's flush is
+    reached too. The unfiltered chunker emits a blank chunk for hundreds of
+    these seeds."""
+    import random  # noqa: PLC0415 — test-local import, same idiom as this file's siblings
+
+    frags = ["#", "##", "### ", "> ", "- ", "   ", "\n", "\n\n", "x", "word ", "```\n", "1. ", "| ", " \t"]
+    checked = 0
+    for seed in range(400):
+        rng = random.Random(seed)
+        text = "".join(rng.choice(frags) for _ in range(rng.randint(1, 25)))
+        for size in (5, 10):
+            chunks = SemanticMarkdownChunker(chunk_size=size, chunk_overlap=0).chunk(text, {})
+            checked += 1
+            for c in chunks:
+                assert c.text.strip(), (seed, size, text, c.text)
+            assert [c.chunk_index for c in chunks] == list(range(len(chunks))), (seed, size)
+            assert [c.metadata["chunk_index"] for c in chunks] == list(range(len(chunks))), (seed, size)
+    assert checked == 800

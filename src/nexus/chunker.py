@@ -503,6 +503,6 @@ def chunk_file(
             }
         )
     result = _merge_short_chunks(result)
-    if token_window is not None:
-        return _enforce_byte_cap(result, token_window=token_window)
-    return result
+    # Unconditional: besides the token window, this pass drops blank chunks and renumbers, and a
+    # run of blank lines can chunk to whitespace whether or not a window is set.
+    return _enforce_byte_cap(result, token_window=token_window)

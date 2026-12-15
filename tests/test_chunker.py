@@ -347,3 +347,17 @@ def test_enforce_byte_cap_drops_blank_passthrough_chunks():
     assert [(c["line_start"], c["line_end"]) for c in result] == [(1, 1), (5, 5)]
     assert [c["chunk_index"] for c in result] == [0, 1]
     assert [c["chunk_count"] for c in result] == [2, 2]
+
+
+def test_chunk_file_line_fallback_emits_no_blank_chunk_without_a_token_window(tmp_path: Path):
+    """With no token window the line fallback skipped the cap pass, so a run of
+    blank lines longer than a chunk came out as a whitespace-only chunk."""
+    f = tmp_path / "x.txt"
+    content = "a\n" + "\n" * 400 + "b\n"
+    f.write_text(content)
+    chunks = chunk_file(f, content)
+    assert chunks, "expected the a and b chunks"
+    assert all(c["text"].strip() for c in chunks), [c["text"][:10] for c in chunks]
+    assert "a" in chunks[0]["text"] and "b" in chunks[-1]["text"]
+    assert [c["chunk_index"] for c in chunks] == list(range(len(chunks)))
+    assert {c["chunk_count"] for c in chunks} == {len(chunks)}

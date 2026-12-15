@@ -179,7 +179,19 @@ class SemanticMarkdownChunker:
                 chunks = self._naive_chunking(text, metadata)
         else:
             chunks = self._naive_chunking(text, metadata)
-        return self._split_oversized_chunks(chunks)
+        return self._drop_blank(self._split_oversized_chunks(chunks))
+
+    @staticmethod
+    def _drop_blank(chunks: list[MarkdownChunk]) -> list[MarkdownChunk]:
+        """The one exit filter: the embedder rejects "" and whitespace, so no blank
+        chunk leaves ``chunk()``, whichever path produced it (an empty heading,
+        ``_split_large_section``'s flush, a split piece). Renumbers
+        ``chunk_index`` and its metadata twin so indexes stay contiguous."""
+        kept = [c for c in chunks if c.text.strip()]
+        for i, c in enumerate(kept):
+            c.chunk_index = i
+            c.metadata["chunk_index"] = i
+        return kept
 
     def _split_oversized_chunks(self, chunks: list[MarkdownChunk]) -> list[MarkdownChunk]:
         """Post-pass: split any chunk over the storage byte cap or the
@@ -190,6 +202,8 @@ class SemanticMarkdownChunker:
         window = self.token_window
         out: list[MarkdownChunk] = []
         for c in chunks:
+            if not c.text.strip():
+                continue
             if len(c.text.encode()) <= SAFE_CHUNK_BYTES and (window is None or window.fits(c.text)):
                 out.append(c)
                 continue
