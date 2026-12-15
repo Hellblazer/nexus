@@ -19,6 +19,7 @@ import pytest
 from click.testing import CliRunner
 
 from nexus import codex_servers as servers
+from tests._module_seam import setattr_in
 from nexus.cli import main
 
 BIN = {"nx-mcp-codex": "/opt/nx/bin/nx-mcp-codex", "nx-mcp-catalog": "/opt/nx/bin/nx-mcp-catalog",
@@ -743,7 +744,7 @@ def test_a_write_that_cannot_replace_the_file_leaves_it_and_no_temp_file(tmp_pat
     def refuse(src, dst):
         raise PermissionError("read-only")
 
-    monkeypatch.setattr(os, "replace", refuse)
+    setattr_in(monkeypatch, servers, "os.replace", refuse)
     with pytest.raises(PermissionError):
         sync(home)
     monkeypatch.undo()
