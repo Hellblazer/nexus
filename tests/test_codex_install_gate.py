@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_seam import setattr_in
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import install_gate as gate  # noqa: E402
@@ -525,7 +527,7 @@ def test_a_name_collision_beside_the_real_file_picks_a_new_name_and_never_raises
     link.parent.mkdir()
     link.write_text("new-token", encoding="utf-8")
     before = gate.AuthSnapshot(digest="0" * 64, mtime_ns=1, mode=0o600)
-    monkeypatch.setattr(gate.time, "strftime", lambda fmt: "T")
+    setattr_in(monkeypatch, gate, "time.strftime", lambda fmt: "T")
     (tmp_path / "auth.json.nx-gate-T").write_text("squatter", encoding="utf-8")
     ok, detail = gate.settle_credentials(link, real, before, linked=True)
     assert not ok and "auth.json.nx-gate-T-1" in detail, detail
