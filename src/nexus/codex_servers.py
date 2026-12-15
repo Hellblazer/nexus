@@ -186,6 +186,34 @@ def _managed(inside: list[str]) -> frozenset[str]:
     return frozenset(ours)
 
 
+def _holds(actual: Any, expected: Any) -> bool:
+    """Whether *actual* contains everything in *expected*: tables key by key, arrays item by item, anything else equal."""
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(k in actual and _holds(actual[k], v) for k, v in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and all(any(_holds(a, item) for a in actual) for item in expected)
+    return actual == expected
+
+
+def _check_foreign_kept(inside: list[str], managed: frozenset[str], updated: str) -> None:
+    """Refuse a rewrite that changed what is in the block and is not the installer's. The tables are told apart by their
+    header lines, and a line that looks like a header inside a multi-line string or array is not one; so the tables the
+    block held, parsed as TOML, must all be in the file about to be written, or nothing is written."""
+    try:
+        held = tomllib.loads("\n".join(inside))
+        written = tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as exc:
+        raise CodexConfigError(f"the Nexus block in config.toml could not be rewritten safely ({exc}); nothing was changed. Move "
+                               f"what is not ours out of the block by hand, then run the command again") from exc
+    servers = {k: v for k, v in held.get("mcp_servers", {}).items() if k not in managed}
+    expected = {k: v for k, v in held.items() if k != "mcp_servers"} | ({"mcp_servers": servers} if servers else {})
+    if not _holds(written, expected):
+        raise CodexConfigError(
+            "a table inside the Nexus block in config.toml would change when it is moved out (a line in it looks like a table "
+            "header, as one does inside a multi-line string or array); nothing was changed. Move what is not ours out of the "
+            "block by hand, then run the command again")
+
+
 def _plugin_dir(home: Path, settings: dict[str, Any], plugin: str, wanted: str) -> Path | None:
     """Newest cached version of an enabled *plugin* that holds *wanted*, or None."""
     for key, item in settings.get("plugins", {}).items():
@@ -306,7 +334,8 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
     lines = text.splitlines()
     span = _span(lines)
     inside = lines[span[0] + 1:span[1]] if span else []
-    foreign = _foreign_tables(inside, _managed(inside)) if span else []
+    managed = _managed(inside)
+    foreign = _foreign_tables(inside, managed) if span else []
     outside = "\n".join(lines[:span[0]] + lines[span[1] + 1:] + [line for _path, table in foreign for line in ["", *table]]) if span else text
     try:
         settings = tomllib.loads(outside)
@@ -327,6 +356,8 @@ def sync_servers(home: Path | None = None, *, which: Which | None = None, dry_ru
         names = tuple(e["name"] for e in entries)
         block = render_block(entries) if entries else None
     updated = _splice(text, block, foreign)
+    if span:
+        _check_foreign_kept(inside, managed, updated)
     if updated == text:
         return SyncResult("unchanged", config, None, names, notes)
     if dry_run:

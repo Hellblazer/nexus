@@ -542,3 +542,49 @@ def test_an_older_block_with_a_table_that_is_not_the_installers_is_refused_and_l
             sync(home, **kw)
     assert servers.refresh_servers(home, which=which).startswith("Codex servers in")  # reported, not raised
     assert (home / "config.toml").read_bytes() == before
+
+
+# -- what a table inside the block can hold ----------------------------------------------------------------------------
+
+SN_ENABLED = '[plugins."sn@nexus-plugins"]\nenabled = true\n'
+
+
+def test_a_plugin_enable_table_codex_added_inside_the_block_still_counts_when_deciding_what_to_write(tmp_path: Path) -> None:
+    """Codex adds the table that enables a plugin just above END as it adds any other. Reading the config without it would
+    take sn for disabled, and a refresh would take serena out of the block."""
+    home = make_home(tmp_path, plugins=("conexus", "sn"))
+    assert "serena" in sync(home).servers
+    outside = (home / "config.toml").read_text(encoding="utf-8").replace(SN_ENABLED, "")
+    assert 'sn@nexus-plugins' not in outside
+    (home / "config.toml").write_text(outside, encoding="utf-8")
+    _codex_inserts(home, SN_ENABLED)
+    _stale(home)
+    result = sync(home)
+    assert result.status == "written" and "serena" in result.servers, result
+    assert "serena" in parsed(home)["mcp_servers"]
+    assert parsed(home)["plugins"]["sn@nexus-plugins"] == {"enabled": True}
+    assert "sn@nexus-plugins" not in _block_text(home)
+
+
+MULTILINE = '[projects."/x/y"]\nnote = """\nfirst\n[b]\nlast\n"""\ntrust_level = "trusted"\n'
+
+
+def test_a_table_with_a_header_like_line_inside_a_multi_line_string_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _codex_inserts(home, MULTILINE)
+    _stale(home)
+    before = (home / "config.toml").read_bytes()
+    for kw in ({}, {"dry_run": True}, {"remove": True}):
+        with pytest.raises(servers.CodexConfigError, match=r"would change when it is moved out"):
+            sync(home, **kw)
+    assert (home / "config.toml").read_bytes() == before
+    assert servers.refresh_servers(home, which=which).startswith("Codex servers in")
+
+
+def test_a_table_with_a_multi_line_string_and_no_header_like_line_is_moved_unchanged(tmp_path: Path) -> None:
+    home = make_home(tmp_path)
+    sync(home)
+    _codex_inserts(home, '[projects."/x/y"]\nnote = """\nfirst\n\nlast\n"""\ntrust_level = "trusted"\n')
+    sync(home, remove=True)
+    assert parsed(home)["projects"]["/x/y"] == {"note": "first\n\nlast\n", "trust_level": "trusted"}
