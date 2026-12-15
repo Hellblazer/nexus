@@ -13,7 +13,11 @@ from it, on the first call of each thread:
   an exit leaves the identity open for it;
 * one lease per thread, so a server that several threads share keeps each thread's identity apart: the call's thread is
   carried in a context variable, and the token header and the mailbox listing (:func:`call_identity`) read the identity
-  of that thread. Lease notifications are process-wide and move no call's mailbox.
+  of that thread. Lease notifications are process-wide and move no call's mailbox;
+* each thread has its own session scope: :func:`call_session_id` is the thread's session id, which the subscription
+  tools scope their set by, and :func:`call_scratch` is a T1 store minted for that session id, which
+  ``mcp_infra.get_t1`` hands a thread call in place of the process's store. Codex starts the server with no
+  ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to, and one thread must never read another's.
 
 A call with no ``_meta.threadId`` (another client) runs under the launcher's lease, when there is one. Nothing here runs
 for any other host. The lapse recovery (a sleep past the token's life) is the lease's own
@@ -89,11 +93,15 @@ class ThreadIdentities:
     """One resumable lease per client thread. *build* makes the lease of a thread id (None when this process cannot hold
     one); a test passes its own."""
 
-    def __init__(self, build: Callable[[str], Any], *, host: str) -> None:
+    def __init__(self, build: Callable[[str], Any], *, host: str,
+                 build_scratch: Callable[[str], Any] | None = None) -> None:
         self._build = build
+        self._build_scratch = build_scratch or _build_scratch
         self.host = host
         self._leases: OrderedDict[str, Any] = OrderedDict()
+        self._scratch: dict[str, Any] = {}
         self._lock = threading.Lock()
+        self._scratch_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -116,8 +124,35 @@ class ThreadIdentities:
             dropped = [self._leases.popitem(last=False)[1] for _ in range(max(0, len(self._leases) - MAX_THREADS))]
         for old in dropped:
             old.shutdown(wait_for_claude=False)
+        with self._lock:
+            held = set(self._leases)
+        self._drop_scratch(lambda thread_id: thread_id not in held)
         lease.ensure_live()
         return lease
+
+    def scratch(self, thread_id: str) -> Any:
+        """The T1 store of *thread_id*'s session, made on first use. A store that cannot be made raises for this call
+        and is tried again on the next; nothing is cached."""
+        with self._scratch_lock:
+            store = self._scratch.get(thread_id)
+            if store is None:
+                store = self._build_scratch(thread_session_id(thread_id))
+                self._scratch[thread_id] = store
+            return store
+
+    def _drop_scratch(self, drop: Callable[[str], bool]) -> None:
+        """Close the scratch stores of the threads *drop* names (their session stays on the engine for a resume)."""
+        from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred: the subscription module is not paid at server load
+
+        with self._scratch_lock:
+            gone = [thread_id for thread_id in self._scratch if drop(thread_id)]
+            stores = [self._scratch.pop(thread_id) for thread_id in gone]
+        for thread_id in gone:
+            subscriptions.reset_cache(thread_session_id(thread_id))
+        for store in stores:
+            close = getattr(store, "close", None)
+            if callable(close):
+                close()
 
     def record(self) -> Any | None:
         """The token-file record of the call's thread; None when the call has no thread or that thread has no live
@@ -147,9 +182,52 @@ class ThreadIdentities:
             leases, self._leases = list(self._leases.values()), OrderedDict()
         for lease in leases:
             lease.shutdown(wait_for_claude=False)
+        self._drop_scratch(lambda _thread_id: True)
 
 
 _IDENTITIES: ThreadIdentities | None = None
+
+
+def call_session_id() -> str | None:
+    """The session id of the call's own thread; None for a call that names no thread, outside a call, and when thread
+    identities are not installed (any host but Codex)."""
+    thread_id = _THREAD.get()
+    if _NO_THREAD_CALL.get() or thread_id is None or _IDENTITIES is None:
+        return None
+    return thread_session_id(thread_id)
+
+
+def call_scratch() -> Any | None:
+    """The T1 store of the call's own thread (``mcp_infra.get_t1``'s per-call provider); None when the call has no
+    thread, so the process's store stands. Raises when the thread's store cannot be made."""
+    identities, thread_id = _IDENTITIES, _THREAD.get()
+    if _NO_THREAD_CALL.get() or thread_id is None or identities is None:
+        return None
+    return identities.scratch(thread_id)
+
+
+_SCRATCH_MINT_CONTEXT = "Codex thread session token mint"
+
+
+def _mint_scratch_token(session_id: str) -> str:
+    from nexus.db.t1 import mint_t1_session_token  # noqa: PLC0415 — deferred: server start cost
+
+    token = mint_t1_session_token(session_id, context=_SCRATCH_MINT_CONTEXT).get("session_token")
+    if not token:
+        raise RuntimeError(f"T1 {_SCRATCH_MINT_CONTEXT} returned no session token for session {session_id!r}")
+    return str(token)
+
+
+def _build_scratch(session_id: str) -> Any:
+    """A T1 store bound to a thread's session: its own minted token, re-minted when the engine refuses it (a token that
+    expired, or one another process serving the same thread minted over). It never writes the process's T1 environment:
+    the session is the thread's, not the process's."""
+    from nexus.db.http_scratch_store import HttpScratchStore  # noqa: PLC0415 — deferred: server start cost
+
+    store = HttpScratchStore(session_id=session_id, _session_token=_mint_scratch_token(session_id),
+                             export_adopted_token=False)
+    store.session_recovery = lambda sid, _dead: _mint_scratch_token(sid)
+    return store
 
 
 def dispatch(fallback: Callable[[], Any] | None) -> Callable[[], Any] | None:
@@ -213,14 +291,18 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
         _THREAD.reset(token)
 
 
-def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None) -> ThreadIdentities:
-    """Bind the identity of each client thread for *server*'s tool calls: one middleware entry, and the token header's
-    record provider. Returns the registry (a test keeps it to read the leases)."""
+def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None,
+            build_scratch: Callable[[str], Any] | None = None) -> ThreadIdentities:
+    """Bind the identity and the T1 scope of each client thread for *server*'s tool calls: one middleware entry, the token
+    header's record provider and ``mcp_infra``'s T1 provider. Returns the registry (a test keeps it to read the
+    leases). *build* makes a thread's lease and *build_scratch* a session's T1 store; a test passes its own."""
     global _IDENTITIES
+    from nexus import mcp_infra  # noqa: PLC0415 — deferred: server start cost
     from nexus.identity import token_header  # noqa: PLC0415 — deferred: server start cost
 
-    identities = ThreadIdentities(build or _build_lease(host), host=host)
+    identities = ThreadIdentities(build or _build_lease(host), host=host, build_scratch=build_scratch)
     _IDENTITIES = identities
+    mcp_infra.set_t1_call_provider(call_scratch)
 
     async def _thread_identity(ctx: Any, call_next: Any) -> Any:
         if ctx.method != "tools/call":
@@ -260,6 +342,9 @@ def shutdown() -> None:
     identities, _IDENTITIES = _IDENTITIES, None
     if identities is None:
         return
+    from nexus import mcp_infra  # noqa: PLC0415
+
+    mcp_infra.set_t1_call_provider(None)
     identities.shutdown()
     from nexus.identity import token_header  # noqa: PLC0415
     from nexus.mcp import subscriptions  # noqa: PLC0415

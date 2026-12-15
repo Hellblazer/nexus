@@ -3188,7 +3188,9 @@ def _record_tier_write(
         from nexus.mcp_infra import t2_ctx  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
         from nexus.session import resolve_session_id  # noqa: PLC0415 — circular-dep avoidance (lifecycle module imports mcp at top)
 
-        session_id = resolve_session_id() or "unknown"
+        from nexus.mcp.thread_identity import call_session_id  # noqa: PLC0415 — a Codex thread's own session
+
+        session_id = call_session_id() or resolve_session_id() or "unknown"
         ts = datetime.now(timezone.utc).isoformat()
         with t2_ctx() as t2:
             # nexus-pyzk7: route through the telemetry store, which persists
@@ -9770,8 +9772,12 @@ def _current_subscription_session_id() -> str:
     wins whenever T1 came up. Raises `DirectoryResolutionError` for an
     `NX_SESSION_ID` that is not a UUID; the three tools surface it as their
     error, and the lifespan's waiter goes through `_waiter_session_id`.
+    Under Codex a thread's call is scoped by that thread's session id
+    (`thread_identity.call_session_id`; the server has no `NX_SESSION_ID`).
     """
-    return resolve_env_session_id()
+    from nexus.mcp.thread_identity import call_session_id  # noqa: PLC0415 — deferred, matches the tools' lazy imports
+
+    return call_session_id() or resolve_env_session_id()
 
 
 @mcp.tool(
