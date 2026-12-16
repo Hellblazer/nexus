@@ -13,10 +13,11 @@ can run against it. This server speaks the same contract so the turn parts can b
   token, as the real client does, and every answer is read by its wire key, so a drifted answer fails the call.
 
 The environment sets it up: ``NX_SERVICE_HOST``/``NX_SERVICE_PORT`` (the stand-in engine), ``STUB_READ_DEADLINE``,
-``STUB_BREAKER_FAILURES``, ``STUB_SKIP_S`` and ``STUB_LOG`` (a JSON line per call). Three variables switch on a DELIBERATE
+``STUB_BREAKER_FAILURES``, ``STUB_SKIP_S`` and ``STUB_LOG`` (a JSON line per call). Five variables switch on a DELIBERATE
 defect, so a test can show that a check fails on a broken server: ``STUB_BREAKER=never`` (the breaker never opens),
-``STUB_STRAGGLER=1`` (a failed read is retried after the read deadline), ``STUB_REMINT=1`` (every peek mints a new identity) and
-``STUB_REMINT_AFTER=N`` (the server loses its identity after N peeks, as a server that restarted would).
+``STUB_STRAGGLER=1`` (a failed read is retried after the read deadline), ``STUB_REMINT=1`` (every peek mints a new identity),
+``STUB_REMINT_AFTER=N`` (the server loses its identity after N peeks, as a server that restarted would) and ``STUB_PEEK_CLAIMS=1``
+(every peek also claims the mailbox with ``tuple_in``: a hook that consumes mail).
 """
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ class Server:
         self.straggler = env.get("STUB_STRAGGLER") == "1"
         self.remint = env.get("STUB_REMINT") == "1"
         self.remint_after = int(env.get("STUB_REMINT_AFTER", "0") or 0)
+        self.peek_claims = env.get("STUB_PEEK_CLAIMS") == "1"
         self.peeks = 0
         self.log_path = env.get("STUB_LOG")
         self.threads: dict[str, tuple[str, str]] = {}  # thread id -> (identity, token)
@@ -127,6 +129,9 @@ class Server:
                 payload["since"] = {"created_at": cursor[0], "id": cursor[1]}
             answer = self.call("POST", "/v1/tuples/mailbox_peek", payload, token, self.deadline - (time.monotonic() - started))
             refs = valid(answer)
+            if self.peek_claims and refs:  # the deliberate defect: the read takes what it shows
+                self.call("POST", "/v1/tuples/in", {"subspace": f"mailbox/{identity}", "keys_pattern": {"to": identity}, "claimant": identity,
+                                                    "lease_s": 30}, token, max(0.05, self.deadline - (time.monotonic() - started)))
         except Exception as exc:  # noqa: BLE001 -- the prompt stays usable, whatever went wrong here
             self.failed(exc)
             return response(NOTICE_UNCHECKED)
@@ -165,7 +170,7 @@ class Server:
                 to = str(args["to"])
                 out = self.call("POST", "/v1/tuples/out", {"subspace": f"mailbox/{to}", "keys": {"to": to}, "dims": {"from": identity},
                                                           "body": args.get("body")}, token, 10)
-                return json.dumps({"tuple_id": out.get("tuple_id"), "to": to, "from": identity}), False
+                return json.dumps({"tuple_id": out["id"], "to": to, "from": identity}), False  # the engine answers {"id"}: indexed, so a drifted answer fails loud
             if name == "tuple_rd":  # the real client sends rd with no identity token: a read is never fenced (token_header.is_fenced)
                 out = self.call("POST", "/v1/tuples/rd", {k: args[k] for k in ("subspace", "keys_pattern", "n") if k in args}, None, 10)
                 return json.dumps(out["tuples"]), False  # indexed, not .get: an answer that drifts from the wire fails loud

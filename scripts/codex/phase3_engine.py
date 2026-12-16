@@ -14,7 +14,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -48,6 +48,16 @@ READ_MAX = 300
 _EPOCH = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
 
 
+@dataclass(frozen=True)
+class Touch:
+    """One request that took, held, handed back or consumed a message (``in``, ``inp``, ``ack``, ``nack``, ``renew``,
+    ``release``), as the engine answered it. A read (``rd``, ``rdp``, the mailbox peek) changes nothing and is never a touch."""
+
+    route: str
+    at_s: float
+    claimant: str | None
+
+
 @dataclass
 class Mail:
     """One message a peer sent through ``tuples/out``: who to, who from, and whether a claim or an ack took it.
@@ -66,6 +76,7 @@ class Mail:
     state: str = "pending"
     claim_id: str | None = None
     claimant: str | None = None
+    touches: list[Touch] = field(default_factory=list)
 
     @property
     def consumed(self) -> bool:
@@ -113,7 +124,7 @@ class StubIdentityEngine:
     404 and is listed in :attr:`unrouted`. Like the engine it answers 401 ``unauthorized`` to a request that carries an expired or
     unknown identity token, except on the identity ``bind`` and ``renew`` routes, where ``AuthFilter`` ignores the token.
 
-    ``mode`` is ``ok``, ``down`` (identity, tuple and version routes answer 503), ``hang`` (the request is recorded, held open
+    ``mode`` is ``ok``, ``down`` (identity, tuple, session, T1 and version routes answer 503), ``hang`` (the request is recorded, held open
     and never answered; leaving hang mode releases the held requests) or ``slow502`` (held ``slow_s`` seconds, then 502).
     Every request is recorded (:attr:`requests`), every token issued (:attr:`issued`) and every message sent (:attr:`mail`).
     The clock is injected so a test steps it.
@@ -123,8 +134,16 @@ class StubIdentityEngine:
     ``sender_session``, after the ``since`` cursor when the body has one, and only the unacked messages of the token's identity
     (a message a claim holds is still shown: only an ack consumes). A request with no token is 403 and a body key other than
     ``since`` is 400. ``in``, ``inp``, ``ack``, ``nack``, ``renew`` and ``release`` on a mailbox are fenced as ``IdentityFence``
-    does. ``GET /version`` answers ``mailbox_peek_supported`` as :attr:`peek_supported` says. Not modelled: a parked read
-    (``timeout_s``), lease expiry, an ``ack`` reply, and the ``unleased`` seat.
+    does. ``GET /version`` answers ``mailbox_peek_supported`` as :attr:`peek_supported` says. ``POST /v1/t1/list`` answers an empty
+    entry list for a session id (no route that puts an entry is served, so the other T1 routes are unrouted). Every request that
+    took, held, handed back or consumed a message is kept on the message (:attr:`Mail.touches`).
+
+    Not modelled: a parked read or claim (``timeout_s``); lease expiry (a claim's lease never runs out, so a lapsed claim is never
+    re-taken and nothing checks ``lease_s`` for required, positive or above the mailbox's 900 s maximum); an ``ack`` reply; the
+    ``unleased`` seat; ``nack`` with ``retry_after_s`` or ``dead``; the 409 refusals ``generation_superseded`` and
+    ``identity_not_held``; ``bind`` and ``renew`` of an identity ignoring ``expected_generation`` and ``generation``; subspaces
+    that no template registers (a send to any subspace is held as mail for the tail of its subspace); the session id of a minted
+    session token against the body's (``/v1/t1/list`` takes any); and a send's ``ttl_seconds``, ``delay_s`` and ``nonce``.
     """
 
     def __init__(self, *, life_s: float, clock: Callable[[], float] = time.monotonic, identity: str = "i101",
@@ -180,7 +199,7 @@ class StubIdentityEngine:
                 return HELD, {}
             if self._mode == "slow502":
                 return SLOW_BAD_GATEWAY, {}
-            if self._mode == "down" and route.startswith(("/v1/identity", "/v1/tuples", "/v1/sessions", "/version")):
+            if self._mode == "down" and route.startswith(("/v1/identity", "/v1/tuples", "/v1/sessions", "/v1/t1", "/version")):
                 return 503, {"error": "engine_down"}
             if method == "GET" and route == "/version":
                 return 200, {"version": "phase3-stand-in", "mailbox_peek_supported": self.peek_supported}
@@ -193,6 +212,8 @@ class StubIdentityEngine:
                     return 401, {"error": "unauthorized"}
             if route.startswith("/v1/sessions/"):
                 return self._session(method, route, body or {})
+            if route == "/v1/t1/list":
+                return self._t1_list(method, body or {})
             if route.startswith("/v1/identity/sessions/"):
                 return 404, {"error": "unknown_session"}
             bound = IDENTITY_BIND_ROUTE.fullmatch(route)
@@ -206,7 +227,7 @@ class StubIdentityEngine:
             if method == "POST" and READ_ROUTE.fullmatch(route):
                 return self._peek(owner, body or {})
             if method == "POST" and route in READ_ONLY_ROUTES + CLAIM_ROUTES + CLAIM_ID_ROUTES:
-                return self._tuple_verb(route, owner, body or {})
+                return self._tuple_verb(now, route, owner, body or {})
             self.unrouted.append(f"{method} {route}")
             return 404, {"error": "unrouted"}
 
@@ -214,7 +235,7 @@ class StubIdentityEngine:
         to = recipient_of(body)
         ident = tuple_id(len(self.mail) + 1, to)
         self.mail.append(Mail(ident, to, owner, body, now, created_at(len(self.mail) + 1)))
-        return {"id": ident, "tuple_id": ident}
+        return {"id": ident}
 
     def _session(self, method: str, route: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """``SessionTokenHandler``: ``start`` mints a per-session token (answers ``session_token``, ``session_id`` and
@@ -279,7 +300,53 @@ class StubIdentityEngine:
                          "identity": address, "token_identity": owner}
         return None
 
-    def _tuple_verb(self, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+    def _t1_list(self, method: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``ScratchHandler.handleList``: ``POST /v1/t1/list`` with a ``session_id`` answers ``{"entries": [...]}``. No route that
+        puts an entry is served, so a session has none and the list is empty; ``put``, ``get``, ``search`` and the rest are unrouted."""
+        if method != "POST":
+            return 405, {"error": "method not allowed"}
+        session = body.get("session_id")
+        if session is None or not str(session).strip():  # the engine's requireString is on toString(), so a number passes
+            return 400, {"error": "missing required field: session_id"}
+        return 200, {"entries": []}
+
+    @staticmethod
+    def _required(body: Mapping[str, Any], *fields: str) -> tuple[int, dict[str, Any]] | None:
+        """``TupleHandler.requireString``: each field must be a non-blank string, or the answer is 400 ``<field> required``."""
+        for name in fields:
+            value = body.get(name)
+            if not isinstance(value, str) or not value.strip():
+                return 400, {"error": f"{name} required"}
+        return None
+
+    def _touch(self, mail: Mail, now: float, route: str, claimant: str | None) -> None:
+        mail.touches.append(Touch(route, now, claimant))
+
+    def _claim(self, now: float, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``TupleHandler.handleIn``/``handleInp`` and ``TupleRepository.claimOnce``, in the engine's order: the subspace and the
+        claimant are required, the fence runs, a pattern without the pinned key ``to`` is a 400 SchemaViolation, and the same
+        claimant (its lease is live: none runs out here) gets its own claim back before any new row is taken."""
+        if refused := self._required(body, "subspace", "claimant"):
+            return refused
+        address = MAILBOX_SUBSPACE.fullmatch(str(body["subspace"]))
+        if address and (refused := self._fence(owner, address[1])):
+            return refused
+        pattern = body.get("keys_pattern")
+        pinned = pattern.get("to") if isinstance(pattern, Mapping) else None
+        if pinned is None or not str(pinned).strip():
+            return 400, {"error": "SchemaViolation", "detail": "field 'to': missing pinned key for in/inp match"}
+        claimant = str(body["claimant"])
+        rows = self._selected(body)
+        mine = next((m for m in rows if m.state == "claimed" and m.claimant == claimant), None)
+        taken = mine or next((m for m in rows if m.state == "pending"), None)
+        if taken is None:
+            return 200, {"tuple": None, "claim_id": None}
+        if mine is None:
+            taken.state, taken.claim_id, taken.claimant = "claimed", f"claim-{taken.id[:12]}", claimant
+        self._touch(taken, now, route, claimant)
+        return 200, {"tuple": self._row(taken), "claim_id": taken.claim_id}
+
+    def _tuple_verb(self, now: float, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """The engine's tuple wire (``TupleHandler``): ``rd`` answers ``{"tuples": [...]}`` (a descending read also echoes ``order``
         and ``limit``, the limit the read ran with), ``in`` answers ``{"tuple": row | null, "claim_id": id | null}``, ``ack`` answers
         ``{"acked": true, "reply_id": null}``. ``timeout_s`` (a parked read or claim) is not modelled: every read answers at once."""
@@ -290,28 +357,30 @@ class StubIdentityEngine:
             if desc:
                 rows = rows[::-1]
             return 200, {"tuples": [self._row(m) for m in rows[:limit]], **({"order": "desc", "limit": limit} if desc else {})}
-        claim_id = str(body.get("claim_id", ""))
-        live = next((m for m in self.mail if m.state == "claimed" and m.claim_id == claim_id), None)
         if route in CLAIM_ROUTES:
-            address = MAILBOX_SUBSPACE.fullmatch(str(body.get("subspace", "")))
-            if address and (refused := self._fence(owner, address[1])):
-                return refused
-            rows = [m for m in self._selected(body) if m.state == "pending"]
-            if not rows:
-                return 200, {"tuple": None, "claim_id": None}
-            rows[0].state, rows[0].claim_id, rows[0].claimant = "claimed", f"claim-{rows[0].id[:12]}", str(body.get("claimant", ""))
-            return 200, {"tuple": self._row(rows[0]), "claim_id": rows[0].claim_id}
-        if live is not None and (refused := self._fence(owner, live.to)):  # a claim that is no longer live has no subspace to fence
+            return self._claim(now, route, owner, body)
+        # ack, nack, renew and release name a claim id. ack reads the claim id and the claimant before the fence; the others read the
+        # claim id for the fence and the claimant after it (renew then reads lease_s), as the handlers do.
+        if refused := self._required(body, "claim_id", *(("claimant",) if route.endswith("/ack") else ())):
             return refused
+        claim_id = str(body["claim_id"])
+        live = next((m for m in self.mail if m.state == "claimed" and m.claim_id == claim_id), None)
+        if live is not None and MAILBOX_SUBSPACE.fullmatch(f"mailbox/{live.to}") and (refused := self._fence(owner, live.to)):
+            return refused  # a claim that is no longer live has no subspace to fence; only an identity's mailbox is fenced
+        if refused := self._required(body, "claimant"):
+            return refused
+        if route.endswith("/renew") and body.get("lease_s") is None:
+            return 400, {"error": "lease_s required"}
         if live is None:
             return 404, {"error": "ClaimNotFound", "detail": f"no live claim with id '{claim_id}'"}
         if live.claimant != body.get("claimant"):
             return 403, {"error": "ClaimOwnership", "detail": f"claim '{claim_id}' is not held by claimant '{body.get('claimant')}'"}
+        self._touch(live, now, route, live.claimant)
         if route == "/v1/tuples/ack":
             live.state = "acked"
             return 200, {"acked": True, "reply_id": None}
-        if route == "/v1/tuples/renew":  # no lease runs out in this stand-in; the answer is a deadline as the engine's is
-            return 200, {"lease_until": (_EPOCH + timedelta(seconds=int(body.get("lease_s") or 0))).isoformat(timespec="microseconds")}
+        if route == "/v1/tuples/renew":  # no lease runs out in this stand-in; the answer is a deadline, from the injected clock
+            return 200, {"lease_until": (_EPOCH + timedelta(seconds=now + int(body["lease_s"]))).isoformat(timespec="microseconds")}
         live.state, live.claim_id, live.claimant = "pending", None, None  # nack and release hand the message back
         return 200, {"nacked": True} if route == "/v1/tuples/nack" else {"released": True}
 
@@ -330,6 +399,12 @@ class StubIdentityEngine:
         list does not, so an assertion that a peek took nothing is ``mail in pending``."""
         with self._lock:
             return [m for m in self.mail if m.to == to and m.state == "pending"]
+
+    def touches_since(self, since_s: float = 0.0) -> list[tuple[str, Touch]]:
+        """Every request at or after ``since_s`` that took, held, handed back or consumed a message, as ``(message id, touch)``, oldest
+        first: what the engine saw that changed a message (a read changes none, so none is here)."""
+        with self._lock:
+            return sorted(((m.id, t) for m in self.mail for t in m.touches if t.at_s >= since_s), key=lambda pair: pair[1].at_s)
 
     def unrouted_since(self, count: int) -> list[str]:
         """The routes the stand-in did not serve after the first ``count`` (take ``len(engine.unrouted)`` before a window)."""

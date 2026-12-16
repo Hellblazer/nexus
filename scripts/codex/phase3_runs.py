@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, codex_identity, expect_delivery, fmt_s, new_thread,
-                        nexus_server_config, ok, only_identity, plugin_hooks, prompt_event, trust_block, verdict)
+                        nexus_server_config, ok, only_identity, plugin_hooks, prompt_event, trust_block, verdict,
+                        who_handled)
 from phase3_fixture import FixtureModel
 from phase3_engine import SilentListener, StubIdentityEngine
 from phase3_home import BuildSource, Sandbox, declared_hooks, skip_reason_for_hook
@@ -181,6 +182,7 @@ def check_mcp_reload(ctx: Ctx) -> None:
 
     def delivery() -> tuple[Status, str]:
         ctx.turn_gate()
+        started = ctx.clock()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, \
                 ctx.turn_session("reload-turn", engine=engine, sandbox=ctx.sandbox_for(bead)) as s:
             s.prompt("warm: bind the thread")
@@ -198,13 +200,20 @@ def check_mcp_reload(ctx: Ctx) -> None:
                 expect_delivery(engine, s.prompt("check mail after the reload"), second, "after the reload", unrouted_before=mark)
                 reads = only_identity(engine, who, window, "after the reload")
                 kept = len(pids & nx_pids(s.app))
-                unconsumed = second in {m.id for m in engine.pending(who)}
-        if not unconsumed:
-            return Status.FAIL, f"after the reload the peer's message {second[:12]} was shown and also consumed: a peek must leave it pending"
+                handled = who_handled(engine, s.tool_calls)
+                state = next((m.state for m in engine.mail if m.id == second), "missing")
+        if not handled.ok:
+            return Status.FAIL, (f"after the reload the peer's message {second[:12]} was shown, and mail was taken by a request that no "
+                                 f"model tool call explains, so the hook (or the server it runs) took it: a peek must leave it "
+                                 f"pending ({handled.describe(started)})")
+        if state != "pending" and second not in {m for m, _ in handled.touched}:
+            return Status.FAIL, f"after the reload the peer's message {second[:12]} is {state} on the engine and no request took it"
+        taken = (f"the hook's read left it pending, and the model then took it itself ({handled.describe(started)})"
+                 if handled.touched else f"stayed pending (unconsumed) on the engine: {handled.describe(started)}")
         return verdict(kept == len(pids) > 0,
                        f"after an unchanged-config reload {kept}/{len(pids)} servers were kept, {reads} mailbox read(s) carried the Codex "
-                       f"thread's own identity {who}, and the next prompt showed a peer's message ({second[:12]}) that stayed pending "
-                       f"(unconsumed) on the engine; the thread ran under sandbox {s.policy['applied_sandbox']} with approval "
+                       f"thread's own identity {who}, and the next prompt showed a peer's message ({second[:12]}) that {taken}; "
+                       f"the thread ran under sandbox {s.policy['applied_sandbox']} with approval "
                        f"{s.policy['applied_approval']}, read back from thread/start. Not examined: the sender label in the reference and "
                        f"the identity's generation; the input was observed through {s.observed_via}", f"kept {kept}/{len(pids)}")
 

@@ -16,6 +16,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -129,11 +130,26 @@ class TestReadsSeeClaimedRows:
         assert _post(engine, "rd", None, {**BOX, "n": 5})[1] == {"tuples": []}
         assert _post(engine, "mailbox_peek", owner["identity_token"], {})[1] == {"messages": []}
 
-    def test_a_second_claim_does_not_take_a_message_that_is_already_claimed(self) -> None:
+    def test_a_second_claim_by_another_claimant_does_not_take_a_message_that_is_already_claimed(self) -> None:
         engine, owner, _ = _two()
         _claimed(engine, owner)
-        assert _post(engine, "in", owner["identity_token"], {**BOX, "claimant": "i101", "lease_s": 30})[1] == {
-            "tuple": None, "claim_id": None}
+        for op in ("in", "inp"):
+            assert _post(engine, op, owner["identity_token"], {**BOX, "claimant": "i101-other", "lease_s": 30})[1] == {
+                "tuple": None, "claim_id": None}
+        assert engine.mail[0].claimant == "i101"
+
+    @pytest.mark.parametrize("op", ["in", "inp"])
+    def test_the_same_claimant_retaking_gets_its_own_claim_back_not_a_new_one(self, op: str) -> None:
+        """``TupleRepository.claimOnce``: a retry after a lost response recovers the SAME tuple and claim id while the lease is live."""
+        engine, owner, _ = _two()
+        msg, claim_id = _claimed(engine, owner)
+        engine.deliver("i101", "i900", "a second message")
+        code, again = _post(engine, op, owner["identity_token"], {**BOX, "claimant": "i101", "lease_s": 30})
+        assert code == 200 and again["tuple"]["id"] == msg and again["claim_id"] == claim_id
+        assert [m.state for m in engine.mail] == ["claimed", "pending"]  # it did not go on to claim the second message
+        assert _post(engine, "ack", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101"})[0] == 200
+        taken = _post(engine, op, owner["identity_token"], {**BOX, "claimant": "i101", "lease_s": 30})[1]
+        assert taken["tuple"]["id"] == engine.mail[1].id and taken["claim_id"] != claim_id  # the acked claim is gone: a fresh take
 
     def test_the_harness_pending_list_counts_only_messages_nothing_has_touched(self) -> None:
         engine, owner, _ = _two()
@@ -155,7 +171,7 @@ def _claim_body(op: str, claim_id: str) -> dict[str, Any]:
 class TestFence:
     @pytest.mark.parametrize("op", ["in", "inp"])
     def test_a_tokenless_claim_of_a_mailbox_is_403_identity_token_required(self, op: str) -> None:
-        engine, owner, _ = _two()
+        engine, _, _ = _two()
         engine.deliver("i101", "i900", "x")
         code, body = _post(engine, op, None, _claim_body(op, ""))
         assert code == 403 and body["error"] == "identity_token_required" and body["identity"] == "i101"
@@ -302,10 +318,128 @@ class TestExpiredToken:
         assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "unauthorized"})
         assert engine.handle("POST", "/v1/identity/i101/renew", "never-issued", {})[0] == 200
 
-    def test_the_renew_route_of_the_tuples_is_not_the_renew_route_of_an_identity(self) -> None:
+    def test_the_two_renew_routes_answer_their_own_shapes(self) -> None:
+        clock = FakeClock()
+        engine = _engine(clock)
+        owner = _mint(engine)
+        _, claim_id = _claimed(engine, owner)
+        clock.step(100)
+        code, renewed = _post(engine, "renew", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101", "lease_s": 30})
+        assert code == 200 and renewed == {"lease_until": (engine_mod._EPOCH + timedelta(seconds=130)).isoformat(timespec="microseconds")}
+        assert engine.handle("POST", "/v1/identity/i101/renew", owner["identity_token"], {}) == (200, {"ok": True})
+
+
+# -- 8. what the engine fences, requires and refuses (IdentityFence.mailboxOwner, TupleHandler.requireString, claimOnce) --------
+
+
+class TestFenceScope:
+    def test_only_a_mailbox_of_an_identity_is_fenced_not_any_address(self) -> None:
+        """``IdentityFence.mailboxOwner`` is ``mailbox/i<digits>`` and nothing else: a claim id of any other mailbox needs no token."""
+        engine, _, _ = _two()
+        engine.deliver("alice", "i900", "to a name, not an identity")
+        taken = _post(engine, "in", None, {"subspace": "mailbox/alice", "keys_pattern": {"to": "alice"}, "claimant": "c1", "lease_s": 30})[1]
+        assert taken["tuple"]["subspace"] == "mailbox/alice"
+        for op in ("renew", "ack"):
+            code, body = _post(engine, op, None, {"claim_id": taken["claim_id"], "claimant": "c1", "lease_s": 30})
+            assert code == 200, (op, body)
+        assert engine.mail[0].state == "acked"
+
+    @pytest.mark.parametrize("address", ["i7x", "I7", "i", "i7/extra", "agent-i7"])
+    def test_an_address_that_is_not_i_and_digits_is_no_identity_either(self, address: str) -> None:
+        engine, _, _ = _two()
+        engine.deliver(address, "i900", "x")
+        taken = _post(engine, "in", None, {"subspace": f"mailbox/{address}", "keys_pattern": {"to": address}, "claimant": "c1", "lease_s": 30})[1]
+        assert taken["claim_id"] and _post(engine, "ack", None, {"claim_id": taken["claim_id"], "claimant": "c1"})[0] == 200
+
+
+class TestRequiredFields:
+    @pytest.mark.parametrize("body, missing", [
+        ({}, "claim_id"), ({"claim_id": ""}, "claim_id"), ({"claim_id": "  "}, "claim_id"), ({"claim_id": 7}, "claim_id"),
+        ({"claim_id": "c"}, "claimant"), ({"claim_id": "c", "claimant": ""}, "claimant"), ({"claim_id": "c", "claimant": " "}, "claimant"),
+        ({"claim_id": "c", "claimant": None}, "claimant"), ({"claim_id": "c", "claimant": 3}, "claimant"),
+    ])
+    @pytest.mark.parametrize("op", ["ack", "nack", "renew", "release"])
+    def test_a_missing_or_blank_claim_id_or_claimant_is_400_naming_the_field(self, op: str, body: dict[str, Any], missing: str) -> None:
+        engine, _, _ = _two()
+        assert _post(engine, op, None, {**body, "lease_s": 30}) == (400, {"error": f"{missing} required"})
+
+    def test_ack_judges_both_fields_before_the_fence_and_the_others_judge_the_claimant_after_it(self) -> None:
         engine, owner, _ = _two()
         _, claim_id = _claimed(engine, owner)
-        assert _post(engine, "renew", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101", "lease_s": 5})[1] != {"ok": True}
+        assert _post(engine, "ack", None, {"claim_id": claim_id})[1] == {"error": "claimant required"}
+        for op in ("nack", "renew", "release"):  # the claim id is read for the fence; the claimant only after it
+            assert _post(engine, op, None, {"claim_id": claim_id})[1]["error"] == "identity_token_required"
+            assert _post(engine, op, owner["identity_token"], {"claim_id": claim_id}) == (400, {"error": "claimant required"})
+        assert _post(engine, "renew", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101"}) == (400, {"error": "lease_s required"})
+        assert engine.mail[0].state == "claimed"
+
+    @pytest.mark.parametrize("op", ["in", "inp"])
+    @pytest.mark.parametrize("body, missing", [
+        ({"keys_pattern": {"to": "i101"}, "claimant": "i101"}, "subspace"), ({"subspace": " ", "claimant": "i101"}, "subspace"),
+        ({"subspace": "mailbox/i101"}, "claimant"), ({"subspace": "mailbox/i101", "claimant": ""}, "claimant"),
+        ({"subspace": "mailbox/i101", "claimant": 5}, "claimant"),
+    ])
+    def test_a_claim_without_a_subspace_or_a_claimant_is_400_before_the_fence(self, op: str, body: dict[str, Any], missing: str) -> None:
+        engine, _, _ = _two()
+        engine.deliver("i101", "i900", "x")
+        assert _post(engine, op, None, body) == (400, {"error": f"{missing} required"})  # no token, yet 400 and not 403: judged first
+        assert engine.mail[0].state == "pending"
+
+
+class TestPinnedKey:
+    @pytest.mark.parametrize("op", ["in", "inp"])
+    @pytest.mark.parametrize("pattern", [{}, None, {"to": ""}, {"to": "  "}, {"topic": "any"}, {"to": None}])
+    def test_a_claim_whose_pattern_lacks_the_pinned_key_is_a_400_schema_violation(self, op: str, pattern: dict[str, Any] | None) -> None:
+        engine, owner, _ = _two()
+        engine.deliver("i101", "i900", "x")
+        body = {"subspace": "mailbox/i101", "claimant": "i101", "lease_s": 30, **({} if pattern is None else {"keys_pattern": pattern})}
+        assert _post(engine, op, owner["identity_token"], body) == (
+            400, {"error": "SchemaViolation", "detail": "field 'to': missing pinned key for in/inp match"})
+        assert engine.mail[0].state == "pending"
+
+    def test_the_fence_comes_first_and_a_read_needs_no_pinned_key(self) -> None:
+        engine, owner, other = _two()
+        engine.deliver("i101", "i900", "x")
+        body = {"subspace": "mailbox/i101", "keys_pattern": {}, "claimant": "i101", "lease_s": 30}
+        assert _post(engine, "in", other["identity_token"], body)[1]["error"] == "not_owner"
+        assert _post(engine, "in", None, body)[1]["error"] == "identity_token_required"
+        assert len(_post(engine, "rd", None, {"subspace": "mailbox/i101", "keys_pattern": {}})[1]["tuples"]) == 1
+
+
+class TestSendAnswer:
+    def test_an_out_answers_only_the_id_as_the_engine_does(self) -> None:
+        engine, owner, _ = _two()
+        code, body = _post(engine, "out", owner["identity_token"], {"subspace": "mailbox/i102", "keys": {"to": "i102"}, "body": "hi"})
+        assert (code, body) == (200, {"id": engine.mail[0].id})
+
+
+# -- 9. the T1 list route (ScratchHandler.handleList) -------------------------------------------------------------------
+
+
+class TestT1List:
+    def test_a_list_of_a_session_answers_its_entries_and_a_session_with_none_answers_an_empty_list(self) -> None:
+        engine = _engine()
+        assert engine.handle("POST", "/v1/t1/list", None, {"session_id": "s-1"}) == (200, {"entries": []})
+        assert engine.requests[-1].path == "/v1/t1/list" and engine.requests[-1].body == {"session_id": "s-1"} and not engine.unrouted
+
+    @pytest.mark.parametrize("body", [{}, {"session_id": ""}, {"session_id": "  "}, {"session_id": None}])
+    def test_a_missing_or_blank_session_id_is_400(self, body: dict[str, Any]) -> None:
+        assert _engine().handle("POST", "/v1/t1/list", None, body) == (400, {"error": "missing required field: session_id"})
+
+    def test_a_get_is_405_and_another_t1_route_is_still_not_served_and_is_listed(self) -> None:
+        engine = _engine()
+        assert engine.handle("GET", "/v1/t1/list", None) == (405, {"error": "method not allowed"})
+        assert engine.handle("POST", "/v1/t1/put", None, {"id": "x", "session_id": "s", "content": "c"})[0] == 404
+        assert engine.unrouted == ["POST /v1/t1/put"]
+
+    def test_the_route_answers_503_when_the_engine_is_down_and_401_for_an_expired_token(self) -> None:
+        clock = FakeClock()
+        engine = _engine(clock)
+        token = _mint(engine)["identity_token"]
+        clock.step(LIFE)
+        assert engine.handle("POST", "/v1/t1/list", token, {"session_id": "s"}) == (401, {"error": "unauthorized"})
+        engine.down = True
+        assert engine.handle("POST", "/v1/t1/list", None, {"session_id": "s"})[0] == 503
 
 
 # -- 6. the fixture server's own calls ----------------------------------------------------------------------------------
@@ -373,3 +507,12 @@ class TestFixtureServerCalls:
             with pytest.raises(urllib.error.HTTPError) as caught:
                 urllib.request.urlopen(request, timeout=5)
             assert caught.value.code == 403 and b"identity_token_required" in caught.value.read()
+
+    def test_a_send_reports_the_id_the_engine_answers_and_an_answer_without_one_fails_loud(self, tmp_path: Path) -> None:
+        with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            sent = json.loads(mcp_mod.tool_text(_call(server, "mailbox_send", to="i555", body="x")))
+            assert sent["tuple_id"] == engine.mail[0].id
+            real = engine.handle
+            engine.handle = lambda m, p, t, b=None: (200, {"tuple_id": "t-1"}) if p == "/v1/tuples/out" else real(m, p, t, b)  # type: ignore[method-assign]
+            drifted = _call(server, "mailbox_send", to="i555", body="y")
+            assert drifted["isError"] and "KeyError" in mcp_mod.tool_text(drifted)
