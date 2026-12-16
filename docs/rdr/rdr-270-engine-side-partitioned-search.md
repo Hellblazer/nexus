@@ -752,3 +752,4 @@ Short by request. Hybrid and scoped routes, and prewarm, get their own record if
 
 - 2026-12-14: drafted.
 - 2026-12-15: Gate round 1 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `e4b191ecdd59`; critique `nexus_rdr/270-gate-critique-2026-12-15-r2`.
+- 2026-12-15: Accepted by Sam (all four accept rulings; ~15:35 PST, confirmed in session ~15:40). Residual dispositions: leaf gate over the planner's set -> 1dc42fdabf + 41910ff6161b (fix checks `nexus_rdr/270-fix-check-2a35dc24fcb1` FAIL, `nexus_rdr/270-fix-check-967ae4a7e2a2` PASS); client step -> same commits and checks; Step 4 configuration -> nexus-w47y6.1; search_statement_timeout per arm -> nexus-w47y6.2; Test Plan no-PCI scenarios -> nexus-w47y6.3; 256 fallback per route -> nexus-w47y6.4; client refan exemption -> nexus-w47y6.5; forceHnsw vs arm-time re-check -> nexus-w47y6.6.
