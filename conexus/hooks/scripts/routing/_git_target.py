@@ -268,7 +268,7 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
     if verb in T.STRICT_WORD_VERBS:
         args = []
         for a in call.args:
-            lit = P.expand(a, cmd.known) if P.has_expansion(a) else a
+            lit = P.expand(a, {**cmd.maybe, **cmd.known} if verb in T.MAYBE_UNSET_OK else cmd.known) if P.has_expansion(a) else a
             if lit is None or lit == "" or any(c.isspace() for c in lit):
                 return "a word the shell fills in"
             args.append(lit)
@@ -356,7 +356,7 @@ def _git_env(ctx: Ctx, call: P.GitCall) -> "str | None":
     ``GIT_`` variable the command sets (a git dir, an index, an object store, a template, a program to run)."""
     if call.git_dirs or call.work_trees:
         return "--git-dir or --work-tree"
-    return next((name + "=" for name in sorted(ctx.assigned) if name.upper().startswith("GIT_")), None)
+    return next((name + "=" for name in sorted(ctx.assigned) if name.upper().startswith("GIT_") and name.upper() not in T.GIT_IDENTITY_VARS), None)
 
 
 _ALIAS_DEPTH = 8  # aliases followed one into the next: a chain of 8 is read to its end, a 9th alias in it is read as leading to clone or init
@@ -413,7 +413,7 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
                    and not P.expand(a, cmd.known).startswith("-") for a in call.args):
             return "a word the shell fills in"
         for name in sorted(ctx.assigned):
-            if name.upper().startswith("GIT_") and any(
+            if name.upper().startswith("GIT_") and name.upper() not in T.GIT_IDENTITY_VARS and any(
                     P.expand(v, cmd.known) is None or _place(ctx, b, v, cmd.known) == "primary" for v in ctx.assigned[name] for b in bases):
                 return name + "= aimed at the main checkout"
         words = T.new_repo_paths(verb, call.args)

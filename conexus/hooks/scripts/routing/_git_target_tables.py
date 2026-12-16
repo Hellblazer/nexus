@@ -292,6 +292,11 @@ def _positionals(args: list[str], spec: Spec) -> list[str]:
 STRICT_WORD_VERBS: frozenset[str] = frozenset({"apply", "merge-file", "merge-tree", "reflog", "bundle", "hash-object"})
 
 
+#: Of those, the verbs whose words are all files or revisions: a name that holds a value only when the chain before it ran is its value
+#: or nothing, and nothing leaves the verb without that operand. (``bundle`` and ``merge-file`` take their operands by place.)
+MAYBE_UNSET_OK: frozenset[str] = frozenset({"apply", "hash-object", "merge-tree", "reflog"})
+
+
 def help_only(verb: str, args: list[str]) -> bool:
     """``git <builtin> -h`` and ``git <builtin> --help``, and nothing after them: git prints the usage, or runs ``git help``
     on the verb, before the command does anything (git.c). With a word after it, ``-h`` may be a flag of the verb."""
@@ -455,6 +460,10 @@ NEW_REPO_BOOL = {
                        ipv4 ipv6""".split()),
     "init": frozenset("quiet bare shared".split()),
 }
+#: ``GIT_`` variables that say who a commit is by and nothing else: a ``clone`` or ``init`` that sets them still writes only its destination.
+GIT_IDENTITY_VARS: frozenset[str] = frozenset({
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+})
 #: ``--separate-git-dir`` is the one flag whose value must resolve. ``--template`` is read too, as a value that need not.
 NEW_REPO_PATH_FLAGS = frozenset(("separate-git-dir",))
 #: What a refused ``clone`` or ``init`` in the primary is told it may be.
