@@ -28,9 +28,11 @@ def test_the_relay_text_asks_for_the_image_smoke_with_the_production_mode() -> N
 
 
 def test_the_size_ceilings_are_named_as_blocking_at_promotion() -> None:
-    section = SKILL.split("### 5c.")[1].split("### 6.")[0]
+    """Step 5c's post-publish re-read is gone (Sam 2026-12-15); the blocking check at promotion stays in Step 5."""
+    assert "### 5c." not in SKILL
+    section = SKILL.split("### 5.")[1].split("### 5b.")[0]
     assert "promote_engine_release.sh" in section
-    assert "BLOCKING" in section
+    assert "DRAFT" in section
 
 
 # --------------------------------------------------------------------------- #
@@ -225,9 +227,10 @@ def _leg_parts(leg: str) -> tuple[list[str], list[str], dict[str, str | None]]:
 _BOUND = "67108864"  # 64 MiB, Sam 2026-11-10 (halcyon)
 
 
-def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
+def test_step_3h_has_exactly_legs_a_and_c_each_with_its_own_bound() -> None:
+    """Leg B was deleted (Sam 2026-12-15): its graceful restart rule is the release skill's 6e 7.76.0 keep check."""
     legs = _legs()
-    assert sorted(legs) == ["A", "B", "C"], f"Step 3h legs: {sorted(legs)}"
+    assert sorted(legs) == ["A", "C"], f"Step 3h legs: {sorted(legs)}"
     old = {
         "--prev-client": "7.76.0",
         "--new-jar-commit": "$TAG",
@@ -248,7 +251,6 @@ def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
             "--ceiling-reboot": _BOUND,
             "--json": "output/gate/A.json",
         },
-        "B": {**old, "--restart-mode": "graceful", "--json": "output/gate/B.json"},
         "C": {**old, "--restart-mode": "kill", "--json": "output/gate/C.json"},
     }
     for name, leg in legs.items():
@@ -267,11 +269,12 @@ def test_step_3h_scopes_the_bounds_and_names_what_it_does_not_cover() -> None:
     s = _step_3h()
     assert "64 MiB" in s and "UPGRADE boot only" in s
     assert "not gated" in s and "kept build" in s, "say why later boots are reported, not gated"
-    assert "do not tag" in s and "Exit 2" in s, "red stops the tag; a harness failure is rerun, never tagged on"
+    assert "do not deploy" in s and "do not tag the client release" in s and "Exit 2" in s, "red stops the deploy and the client tag"
+    assert "engine tag is\nnot held" in s or "engine tag is not held" in s, "3h is a deploy gate (Sam 2026-12-15): a red does not hold the engine tag"
     assert "TAG_TREE" in s and "engine tree equals the tag commit's" in s and "new_jar_identity" in s
 
 
-@pytest.mark.parametrize("leg_name", ["A", "B", "C"])
+@pytest.mark.parametrize("leg_name", ["A", "C"])
 def test_each_step_3h_leg_parses_under_the_harnesss_own_argument_parser(leg_name: str, tmp_path: Path) -> None:
     """Run each leg's harness options through scripts/upgrade_boot_writes.py itself, with a jar that does not exist.
 

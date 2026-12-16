@@ -3,7 +3,7 @@
 
 The seed runs under the previous release's client. Since client 8.5.6 a new knowledge subject is registered
 under an engine-minted ``c<id>`` label, so the ``knowledge__<subject>__`` prefix finds nothing and the label
-carries no model token; 7.76.0 (Legs B and C) still names it ``knowledge__<subject>__<model>__v1``.
+carries no model token; 7.76.0 (Leg C) still names it ``knowledge__<subject>__<model>__v1``.
 """
 from __future__ import annotations
 
