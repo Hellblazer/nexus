@@ -727,16 +727,21 @@ def test_the_step_9_command_and_its_flags_exist_in_the_floor_script_and_agree_wi
     assert _ADDITIVE_COMMAND in engine and _ADDITIVE_COMMAND.replace("`", "") in _flat(_text()), "both skills give the same command"
 
 
-def test_the_release_pr_ledger_only_check_is_said_to_judge_this_releases_shipped_entries() -> None:
+def test_the_release_pr_ledger_only_check_judges_unshipped_only_and_step_9_judges_this_releases_entries() -> None:
     flat = _flat(_text())
-    assert "judges nothing about this release's own entries" not in flat, "the old Unshipped-only reading is gone"
-    assert "On a release tree (pyproject newer than the newest `v*` tag) `--ledger-only` also judges the `## Shipped` entries tagged `shipped in` pyproject's version" in flat
-    assert "on any other PR into main it reads `## Unshipped` only" in flat
-    assert "Step 9's `--client-precondition` command with `--release` reads the same entries again" in flat
-    source = (ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
-    assert re.search(r"if args\.ledger_only:\n\s+ledger_rc = check_ledger_only\(\)\n", source), "--ledger-only runs the release-tree-aware check"
-    body = source[source.index("def check_ledger_only"):][:4000]
-    assert "release_tree_verdict" in body, "the release-tree reading is the one wire-ledger-shipped uses"
+    assert "`--ledger-only` also judges the `## Shipped` entries" not in flat, "the release-tree Shipped reading on the PR gate deadlocked a non-additive paired cut"
+    assert "`--ledger-only` judges `## Unshipped` only, on every tree" in flat
+    assert "`0 Unshipped examined; N Shipped for vX.Y.Z, judged at Step 9`" in flat
+    assert "the client half shipping, which is the expected state, not a fault" in flat
+    assert "Step 9's `--client-precondition` command with `--release` is the one check that judges those entries" in flat
+
+
+def test_a_slipped_cut_records_the_attestation_in_the_engine_checkout() -> None:
+    rule2 = _flat(_text()).split("2. A cut is paired when a client release will pin this tag", 1)[1][:2500]
+    slip = rule2[rule2.index("If the client release slips"):][:900]
+    assert "records and commits the relay attestation in the engine checkout" in slip
+    assert slip.index("DATA EFFECTS paste") < slip.index("before `--client-precondition`"), "recorded after the paste, before the check that reads it"
+
 
 
 def test_step_0_says_what_a_paired_cut_past_72_hours_does() -> None:
