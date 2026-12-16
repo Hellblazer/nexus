@@ -58,7 +58,11 @@ fired; the post-tag bare re-run of this script is the human VERIFY, and it is
 required.
 
 **Ledger-only mode** (``--ledger-only``, nexus-55r6o): just the tree-static
-ledger read, for release-branch PR CI.
+ledger read, for release-branch PR CI. In a release tree (pyproject's version newer than the newest ``v*`` tag, the test of
+``check_wire_contract_pairing.release_tree_verdict``) the client's Step 4b has moved that release's entries to
+``## Shipped``, so the read also judges the entries tagged ``shipped in `v<pyproject version>```, prints how many it
+examined and refuses on tagged lines the parser did not read (:func:`check_ledger_only`, nexus-zzbtl.22). On any other tree
+the read is ``## Unshipped`` only. The version comes from pyproject, never from the branch name.
 
 **Note-URI floor** (RDR-231, nexus-bivz3.15/.16): ``--ledger-only`` and the bare/auto-paired forms
 also fail when ``REQUIRED_ENGINE_VERSION`` is below ``NOTE_URI_MIN_ENGINE_VERSION``
@@ -698,6 +702,37 @@ def check_client_lag_ledger(release: str | None = None) -> int:
         ),
     )
     return 0
+
+
+def check_ledger_only(repo_root: pathlib.Path | None = None) -> int:
+    """The ``--ledger-only`` ledger read (nexus-zzbtl.22): ``## Unshipped`` alone on any tree but a release tree.
+
+    A release tree is the one ``check_wire_contract_pairing.release_tree_verdict`` names (pyproject's version newer than
+    the newest ``v*`` tag): there the client's Step 4b has emptied ``## Unshipped`` into ``## Shipped``, so the read
+    judges the entries tagged ``shipped in `v<pyproject version>``` too (:func:`check_client_lag_ledger`). The version is
+    pyproject's, not the branch name's, so a hand-named release branch is read like any other. Returns ``2`` when git
+    cannot establish whether this is a release tree (no readable tag or pyproject version): the Unshipped-only
+    reading is never the fallback, since it is the vacuous one.
+    """
+    verdict = _wire_ledger.release_tree_verdict(repo_root=repo_root)
+    if verdict is _wire_ledger.GIT_UNAVAILABLE:
+        print(
+            "LEDGER READ REFUSED: could not establish whether this is a release tree (need a readable pyproject version "
+            "and at least one v* tag; a shallow checkout needs its tags). On a release tree the ## Unshipped section is "
+            "empty and the entries to judge are in ## Shipped, so the read cannot go on without knowing.",
+            file=sys.stderr,
+        )
+        return 2
+    assert isinstance(verdict, _wire_ledger.ReleaseTreeVerdict)
+    if not verdict.applicable:
+        print(f"ledger-only: not a release tree ({verdict.reason}); reading ## Unshipped only")
+        return check_client_lag_ledger()
+    release = _release_tag(_wire_ledger.pyproject_version(repo_root) or "")
+    print(
+        f"ledger-only: release tree ({verdict.reason}); reading ## Unshipped plus the ## Shipped entries "
+        f"tagged shipped in `{release}`"
+    )
+    return check_client_lag_ledger(release)
 
 
 def _check_release_tree_ledger(ledger: _wire_ledger.Ledger, release: str) -> int:
@@ -1705,7 +1740,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         return check_client_precondition(args.client_precondition or _pinned_engine_tag(), args.release)
     if args.ledger_only:
-        ledger_rc = check_client_lag_ledger()
+        ledger_rc = check_ledger_only()
         floor_rc = check_feature_floors_vs_pin()
         return ledger_rc or floor_rc
     # RDR-231: tree-static and local, so it runs before the network probe (a failure here is actionable alone).

@@ -164,9 +164,12 @@ def test_release_is_refused_outside_client_precondition_or_when_malformed(argv, 
     assert exc.value.code == 2
 
 
-def test_other_modes_never_pass_a_release_to_the_ledger_check() -> None:
-    """--ledger-only and the paired battery keep today's Unshipped-only reading."""
-    with patch.object(gate, "check_client_lag_ledger", return_value=0) as ledger, \
+def test_ledger_only_reads_unshipped_alone_unless_the_tree_is_a_release_tree() -> None:
+    """--ledger-only keeps the Unshipped-only reading off a release tree (nexus-zzbtl.22 gives a release tree its own
+    reading, pinned in test_check_engine_release_floor_ledger_only_release_tree.py)."""
+    not_release = gate._wire_ledger.ReleaseTreeVerdict(applicable=False, reason="pinned for this test")
+    with patch.object(gate._wire_ledger, "release_tree_verdict", return_value=not_release), \
+         patch.object(gate, "check_client_lag_ledger", return_value=0) as ledger, \
          patch.object(gate, "check_feature_floors_vs_pin", return_value=0):
         gate.main(["--ledger-only"])
     ledger.assert_called_once_with()
