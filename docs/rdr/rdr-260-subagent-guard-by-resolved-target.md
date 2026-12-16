@@ -597,10 +597,19 @@ where it sits), `merge-tree` in its three-argument form, `reflog` read forms
 `list-heads` (the output file is judged by where it sits), a lone `-h` or
 `--help` on a built-in that is not a seatbelt verb (`git stash --help` is
 denied by the seatbelt, which runs first, as row S), and `git log -F`/`-E`. Kept denied, each with its reason:
-`hash-object -w`, `write-tree`, `stash create` and `merge-tree --write-tree`
-write objects; `bundle unbundle` writes objects and refs. Sam's zero-reach bar
-is the tree, the index and HEAD, so he may relax the object-only writers; the
-list stays closed until he does. For `apply`, `merge-file`, `merge-tree`,
+`write-tree` writes a tree object the index names, and `bundle unbundle` writes
+objects and refs. Relaxed 2026-12-16 (nexus-h0krx.19, Sam's ruling on ask
+`rdr260-object-writers`, option 1): the object-only writers pass from the
+primary, since each adds unreferenced objects to the object store and never the
+tree, the index, HEAD or a ref: `hash-object -w`, `merge-tree --write-tree` and
+the two-operand `merge-tree` (flags `--name-only`, `-z`, `--[no-]messages`,
+`--quiet`, `--allow-unrelated-histories`, `--merge-base`, `-X`/`--strategy-option`
+and `--stdin`, over two operands or none with `--stdin`), and `stash create
+[<message>]` (no flag; a dash-led word denies). Every other writing form stays
+denied: `write-tree`, `stash store` and `stash`/`stash push` (`refs/stash`),
+`update-ref`, `commit-tree`, `mktree`, `read-tree`, `update-index`; a command
+that makes an object reachable is judged as its own command, so `hash-object -w
+f && git update-ref refs/heads/x HEAD` denies on the `update-ref`. For `apply`, `merge-file`, `merge-tree`,
 `reflog`, `bundle` and `hash-object` a word the shell fills in denies, since
 `git reflog ${x}expire` would otherwise pass. The `GIT_AUTHOR_*` and
 `GIT_COMMITTER_*` variables no longer send a `clone` or `init` somewhere
@@ -1706,3 +1715,9 @@ temporary log.
   (nexus-h0krx.20, Sam's ruling of the same day): RDR-268 harness repos under
   `/private/tmp/rdr268.*` (and `/tmp/rdr268.*`) are left out of the 10-a-day
   bar and the sample, and the soak report lists them on their own line.
+- 2026-12-16: Sam ruled on ask `rdr260-object-writers` (T2
+  `nexus/sam-ruling-rdr260-asks-and-stress-cost-2026-12-16`, option 1) that
+  `hash-object -w`, `merge-tree --write-tree` (and the two-operand form) and
+  `stash create` pass from the primary, because they write only unreferenced
+  objects; `write-tree` and every other writing form stay denied, each with a
+  deny twin in the case table (nexus-h0krx.19).

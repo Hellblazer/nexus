@@ -306,6 +306,9 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
         return None
     if verb == "stash":
         sub = args[0] if args else ""  # git reads the subcommand from the first word: `stash -m list` is a push with the message `list`
+        if sub == "create":  # an unreferenced commit object: no refs/stash, no tree, no index (nexus-h0krx.19)
+            ok, why = T.stash_create_ok(args[1:])
+            return None if ok else why
         if sub not in ("list", "show"):
             return "stash " + sub
         ok, why = T.read_only_ok("stash", args[1:])

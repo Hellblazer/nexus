@@ -334,7 +334,8 @@ A("git commit -m x", "primary", "main-session", agent=False)
 A("git reset --hard", "primary", "main-session", agent=False)
 
 # nexus-h0krx.5: inert verbs, decided by what each writes. A verb that writes into the repository's objects, refs, index or config
-# stays on the primary's deny side (hash-object -w, write-tree, stash create, merge-tree --write-tree, bundle unbundle, ...).
+# stays on the primary's deny side (write-tree, stash store, bundle unbundle, ...); the object-only writers (hash-object -w, merge-tree --write-tree,
+# stash create) pass since nexus-h0krx.19 (tests/_git_target_cases_objwriters.py).
 for cmd, verb in (
     ("git hash-object f.txt", "hash-object"), ("git hash-object --stdin", "hash-object"), ("git hash-object -t blob --no-filters f.txt", "hash-object"),
     ("git hash-object --stdin-paths", "hash-object"), ("git hash-object --path=x.py f.txt", "hash-object"),
@@ -361,17 +362,14 @@ for cmd, verb in (
     A(cmd, "primary", "inert:" + verb)
 for cmd, verb in (
     # what is written to the repository's objects, refs, index, config or tree
-    ("git hash-object -w f.txt", "hash-object"), ("git hash-object --stdin -w", "hash-object"), ("git hash-object -tblob -w f.txt", "hash-object"),
-    ("git hash-object --literally -w f.txt", "hash-object"), ("git hash-object --stdin-paths -w", "hash-object"),
+    ("git hash-object --filters f.txt", "hash-object"),
     ("git apply p.diff", "apply"), ("git apply --index p.diff", "apply"), ("git apply --cached p.diff", "apply"), ("git apply --check --apply p.diff", "apply"),
     ("git apply --stat --apply p.diff", "apply"), ("git apply --reject p.diff", "apply"), ("git apply --3way --check p.diff", "apply"),
     ("git apply --check --output=x p.diff", "apply"),
     ("git merge-file a.txt b.txt c.txt", "merge-file"), ("git merge-file -q a.txt b.txt c.txt", "merge-file"),
     ("git merge-file <primary>/a.txt <scratch>/b.txt <scratch>/c.txt", "merge-file"), ("git merge-file -L x $MF b c", "merge-file"),
     ("git merge-file --object-id -p a b c", "merge-file"), ("git merge-file -p a.txt b.txt", "merge-file"),
-    ("git merge-tree --write-tree a b", "merge-tree"), ("git merge-tree --write-tree --name-only a b", "merge-tree"), ("git merge-tree a b", "merge-tree"),
-    ("git write-tree", "write-tree"), ("git write-tree --missing-ok", "write-tree"), ("git stash create", "stash-create"), ("git stash create wip", "stash-create"),
-    ("git stash store abc", "stash-store"),
+    ("git write-tree", "write-tree"), ("git write-tree --missing-ok", "write-tree"), ("git stash store abc", "stash-store"),
     ("git reflog drop --all", "reflog"), ("git reflog --expire=now", "reflog"), ("git reflog --stale-fix", "reflog"),
     ("git config --file <scratch>/c.cfg a.b c", "config-file"), ("git config --file <scratch>/c.cfg --unset a.b", "config-file"),
     ("git config --file <scratch>/c.cfg --add a.b c", "config-file"),
@@ -388,7 +386,7 @@ A("P=p.diff; git apply --check \"$P\"", "primary", "inert:apply")
 A("B=<scratch>/b.bundle; git bundle create \"$B\" HEAD", "primary", "inert:bundle")
 A("F=f.txt; git hash-object $F", "primary", "inert:hash-object")
 for cmd in ("git apply --check $P", "git apply --check $(ls *.diff)", "X=--apply; git apply --check $X p.diff", "X='--check --apply'; git apply $X p.diff",
-            "git apply --check {a,b}.diff", "git hash-object ${X}", "X=-w; git hash-object $X f.txt", "git hash-object $(echo -w) f.txt",
+            "git apply --check {a,b}.diff", "git hash-object ${X}", "X=--bogus; git hash-object $X f.txt", "git hash-object $(echo -w) f.txt",
             "git reflog ${x}expire --all", "x=expire; git reflog $x --all", "git reflog $R", "git merge-tree --write-tree $A $B",
             "git merge-file $P $Q $R", "git bundle ${S} <scratch>/b.bundle HEAD"):
     D("A", cmd, "primary", "inert-deny:filled-in")
@@ -545,7 +543,7 @@ D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S/<primary-fwd>/r",
 D("A", f"cd <sibling> && S=x; git clone {_URL} $S", "nested", "var:conditional")
 A("cd <nested> && F=f.txt; git hash-object $F", "primary", "var:conditional")
 D("A", "cd <nested> && X=--apply; git apply --check $X p.diff", "primary", "var:conditional")
-D("A", "cd <nested> && X=-w; git hash-object $X f.txt", "primary", "var:conditional")
+D("A", "cd <nested> && X=--bogus; git hash-object $X f.txt", "primary", "var:conditional")
 D("A", "cd <nested> && B=<scratch>/b.bundle; git bundle create $B HEAD", "primary", "var:conditional")
 D("A", "cd <nested> && X=expire; git reflog $X --all", "primary", "var:conditional")
 # a name made by `mktemp -d` is its value or empty (a failed mktemp, or a TMPDIR the guard cannot see), so it is never a place: withdrawn in the
@@ -761,3 +759,4 @@ D("FAIL", "git status", "scratch", "fail:dubious", env="dubious", windows="posix
 
 # The rows of review rounds 3 to 5 live in their own module (the test-file size cap); they append to CASES after the rows above.
 from tests import _git_target_cases_rounds  # noqa: E402,F401
+from tests import _git_target_cases_objwriters  # noqa: E402,F401
