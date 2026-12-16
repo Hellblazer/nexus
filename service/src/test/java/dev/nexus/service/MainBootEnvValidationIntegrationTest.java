@@ -183,6 +183,31 @@ class MainBootEnvValidationIntegrationTest {
         assertRefusedAtValidation(boot("NX_SEARCH_PCI", "yes"), "NX_SEARCH_PCI must be 1");
     }
 
+    /**
+     * RDR-270 (nexus-w47y6.14): the partitioned search's kill switch is {@code on} or {@code off}. A value the sibling knobs would refuse
+     * ({@code false}, {@code 0}, a typo) refuses here too, instead of leaving the switch silently on.
+     */
+    @Test
+    void aMalformedNxSearchPartition_exitsOne_andTheLogNamesTheVariable() throws Exception {
+        assertRefusedAtValidation(boot("NX_SEARCH_PARTITION", "false"), "NX_SEARCH_PARTITION must be on or off");
+        assertRefusedAtValidation(boot("NX_SEARCH_PARTITION", "disabled"), "NX_SEARCH_PARTITION must be on or off");
+    }
+
+    /** The boot logs the switch in force: on when unset (the control's own line), off when set. */
+    @Test
+    void theBootLogsTheValueOfTheNxSearchPartitionSwitch() throws Exception {
+        Boot unset = boot(null, null);
+        Boot off = boot("NX_SEARCH_PARTITION", "off");
+        Boot on = boot("NX_SEARCH_PARTITION", "ON");
+
+        assertThat(unset.output()).contains("event=search_partition enabled=true env=NX_SEARCH_PARTITION");
+        assertThat(off.reachedMigration()).as(off.output()).isTrue();
+        assertThat(off.output()).contains("event=search_partition enabled=false env=NX_SEARCH_PARTITION")
+            .doesNotContain("event=pg_session_env_invalid");
+        assertThat(on.reachedMigration()).as(on.output()).isTrue();
+        assertThat(on.output()).contains("event=search_partition enabled=true env=NX_SEARCH_PARTITION");
+    }
+
     /** nexus-h7kw2: 0 would disable the short-page count's bound, so it is refused at boot, not at the first page. */
     @Test
     void aZeroShortPageCountBudget_exitsOne_andTheLogNamesTheVariable() throws Exception {

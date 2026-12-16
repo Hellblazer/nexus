@@ -222,6 +222,10 @@ public final class Main {
             // nexus-tu8wp.6: same fail-fast for the cardinality router's NX_SEARCH_EXACT_MAX_ROWS.
             log.info("event=search_exact_router max_rows={}",
                      dev.nexus.service.db.PgSession.startupSearchExactMaxRows());
+            // RDR-270 (nexus-w47y6.14): same fail-fast for the partitioned search's kill switch; only on or off parses.
+            log.info("event=search_partition enabled={} env={}",
+                     dev.nexus.service.vectors.SearchPartitionSettings.startupEnabled(),
+                     dev.nexus.service.vectors.SearchPartitionSettings.ENV);
             // nexus-43ulx.10 (RDR-227): same fail-fast for the four NX_SEARCH_PCI* settings; logs
             // event=pci_settings, plus a WARN when B > T (T > 0).
             dev.nexus.service.db.PgSession.logPciBootSettings(
