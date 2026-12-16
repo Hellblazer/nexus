@@ -264,8 +264,8 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
         key = pair.split("=", 1)[0].lower()
         if not (key.startswith(T.BENIGN_C_PREFIXES) or key in T.BENIGN_C_KEYS):
             return "-c " + key
-    for name in ("PAGER", "EDITOR"):
-        if name in ctx.assigned:
+    for name in sorted(ctx.assigned):  # a variable that makes git run a program or read a config file the agent wrote (nexus-h0krx.21)
+        if T.is_program_env(name):
             return name + "="
     if call.verb is None:
         return None if all(g in ("--version", "-v") for g in call.globals_seen) and call.globals_seen else "no verb"

@@ -58,6 +58,8 @@ REQUIRED |= {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_INDEX_FILE-away"
 REQUIRED |= {"A:exec:" + t for t in ("-c", "--output", "-O", "--upload-pack", "PAGER", "EDITOR", "--config-env", "--exec-path", "-p",
                                       "abbreviation", "--textconv", "--open-files-in-pager", "--ext-diff")}
 REQUIRED |= {"A:exec-form"}
+REQUIRED |= {"A:progenv:" + n for n in sorted((_T.PROGRAM_ENV | {"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}) - {"PAGER", "EDITOR"})}  # nexus-h0krx.21
+REQUIRED |= {"A:progenv-" + t for t in ("export", "env", "assign", "C", "cd", "worktree", "unrelated", "index", "case", "example")}
 # failure paths
 REQUIRED |= {"fail:" + t for t in ("unclosed", "later-line", "git-missing", "git-hangs")}
 # the false-denial classes

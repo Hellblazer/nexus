@@ -239,6 +239,25 @@ EXEC_FLAGS: tuple[str, ...] = ("--output", "--open-files-in-pager", "--ext-diff"
 #: ``-c`` keys that are benign for a read.
 BENIGN_C_PREFIXES: tuple[str, ...] = ("color.", "advice.")
 BENIGN_C_KEYS: frozenset[str] = frozenset({"core.quotepath", "log.decorate", "diff.noprefix"})
+#: Environment variables that make git run a program, or read a config file that can name one (``core.fsmonitor``, ``core.pager``,
+#: ``diff.external``, an alias), when they are set for a git command aimed at the main checkout. Each is in git's documentation
+#: (git(1), git-config(1), git-var(1)) and ``tests/test_git_target_program_env.py`` runs the real git against every one it can.
+#: Not here: ``GIT_TRACE*`` (writes a file, not a program), ``PATH`` and ``LD_*`` (not git's own).
+PROGRAM_ENV: frozenset[str] = frozenset({
+    "PAGER", "EDITOR", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_PROXY_COMMAND",
+    "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+})
+#: ``GIT_CONFIG_KEY_<n>`` and ``GIT_CONFIG_VALUE_<n>`` carry the pairs ``GIT_CONFIG_COUNT`` counts.
+PROGRAM_ENV_PREFIXES: tuple[str, ...] = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+
+
+def is_program_env(name: str) -> bool:
+    """True when assigning *name* can make a git command run a program or read a config file the agent wrote."""
+    up = name.upper()
+    return up in PROGRAM_ENV or up.startswith(PROGRAM_ENV_PREFIXES)
+
+
 #: Global options that are safe to carry on a read; ``-C``, ``--git-dir`` and ``--work-tree`` are read as targets.
 GLOBAL_OK: frozenset[str] = frozenset({
     "-C", "--git-dir", "--work-tree", "--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs",
