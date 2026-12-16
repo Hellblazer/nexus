@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """UserPromptSubmit ``board-needs`` (nexus-xmqr2): a session whose threads-board entry still carries a ``needs_sam:`` line
-is reminded, on a real user prompt, to clear a line that names no open ask (free text, or a pointer to an ask that is answered or gone).
+is reminded, on a real user prompt (the plugin's mailbox drain asks for it), to clear a line that names no open ask (free text, or a pointer to an ask that is answered or gone).
 A pointer to an open ask gets no reminder: the ask list already carries it.
 
 Pure: the T2 search is handed in, as in ``tests/test_console_threads_due.py``. The settings are the real helper reading a real
@@ -19,7 +19,7 @@ import pytest
 
 from nexus.hooks import board_needs
 from nexus.console.threads import answer_title, parse_session
-from nexus.hooks.board_needs import REMINDER, needs_reminder, run
+from nexus.hooks.board_needs import REMINDER, needs_reminder, reminder_for_prompt
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests._hook_wiring import HOOKS_JSON, REPO_ROOT
 
@@ -126,7 +126,7 @@ def test_no_identity_means_no_engine_client_and_no_read(monkeypatch: pytest.Monk
     monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: "")
     monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
     assert needs_reminder(SID, name="") == ""
-    assert run(_prompt()).stdout is None
+    assert reminder_for_prompt(_prompt()) == ""
     assert built == []
 
 
@@ -194,7 +194,7 @@ def test_a_failing_search_or_a_hung_engine_prints_nothing_within_the_budget() ->
         release.set()
 
 
-# --- run(): the envelope, the user-prompt gate and the setting ---------------------------------------------------------------
+# --- reminder_for_prompt(): the user-prompt gate and the lookup ---------------------------------------------------------------
 
 
 @pytest.fixture
@@ -212,15 +212,23 @@ def _prompt(**extra: object) -> dict:
     return {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "go ahead", **extra}
 
 
-def test_a_real_user_prompt_gets_the_reminder_as_additional_context(board: list[str]) -> None:
-    result = run(_prompt())
-    envelope = json.loads(result.stdout or "")
-    assert envelope["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
-    assert envelope["hookSpecificOutput"]["additionalContext"] == REMINDER.format(
+def test_a_real_user_prompt_gets_the_reminder_text(board: list[str]) -> None:
+    assert reminder_for_prompt(_prompt()) == REMINDER.format(
         entry="marlowe",
         items="Cloud dry-run: say go once the dry-run counts are back (free text)",
     )
     assert board == [f"identity: {IDENT}"]
+
+
+def test_the_identity_the_caller_resolved_is_used_and_the_token_files_are_not_read_again(
+    board: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(_sid: str) -> str:
+        raise AssertionError("the token files were read a second time")
+
+    monkeypatch.setattr("nexus.identity.board.identity_for_session", never)
+    assert reminder_for_prompt(_prompt(), identity=IDENT).startswith("Your threads board entry (marlowe)")
+    assert reminder_for_prompt(_prompt(), identity="") == ""
 
 
 # Peer and task-notification turns fire no UserPromptSubmit (~/.local/bin/claude-tmux-state header: "a turn begun by a peer
@@ -239,31 +247,14 @@ def test_a_real_user_prompt_gets_the_reminder_as_additional_context(board: list[
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": 7},
 ])
 def test_only_a_real_user_prompt_with_a_session_reads_the_board(board: list[str], payload: dict) -> None:
-    assert run(payload).stdout is None
+    assert reminder_for_prompt(payload) == ""
     assert board == []
 
 
 @pytest.mark.parametrize("payload", [None, [], "x", 3])
-def test_a_payload_that_is_not_an_object_prints_nothing(board: list[str], payload: object) -> None:
-    assert run(payload).stdout is None  # type: ignore[arg-type]
+def test_a_payload_that_is_not_an_object_gives_nothing(board: list[str], payload: object) -> None:
+    assert reminder_for_prompt(payload) == ""
     assert board == []
-
-
-def test_the_user_setting_turns_the_reminder_off_and_reads_no_board(board: list[str], src_user_settings) -> None:
-    src_user_settings(board_reminder=False)
-    assert run(_prompt()).stdout is None
-    assert board == []
-
-
-def test_the_reminder_is_on_for_an_account_with_no_settings_file(board: list[str], src_user_settings) -> None:
-    src_user_settings()
-    assert run(_prompt()).stdout is not None
-
-
-def test_a_project_cannot_turn_the_reminder_off(board: list[str], project_settings_repo) -> None:
-    """A user key: a tracked project file that says ``board_reminder: false`` is reported and ignored."""
-    repo = project_settings_repo(board_reminder=False)
-    assert run(_prompt(cwd=str(repo))).stdout is not None
 
 
 def test_a_session_with_no_board_entry_prints_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -271,22 +262,7 @@ def test_a_session_with_no_board_entry_prints_nothing(monkeypatch: pytest.Monkey
     monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: IDENT)
     monkeypatch.setattr(board_needs, "session_name", lambda _sid: "")
     monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
-    assert run(_prompt()).stdout is None
-
-
-def test_a_helper_that_cannot_import_leaves_the_reminder_on(board: list[str]) -> None:
-    from tests._audience_fixtures import broken_audience_import  # noqa: PLC0415
-
-    with broken_audience_import(board_needs) as reloaded:
-        assert reloaded._board_reminder_enabled() is True
-
-
-def test_a_crash_inside_the_verb_prints_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom(_sid: str) -> str:
-        raise RuntimeError("anything")
-
-    monkeypatch.setattr(board_needs, "needs_reminder", boom)
-    assert run(_prompt()).stdout is None
+    assert reminder_for_prompt(_prompt()) == ""
 
 
 # --- the real wiring -----------------------------------------------------------------------------------------------------------
@@ -339,28 +315,12 @@ def test_the_calls_match_the_real_store_signatures() -> None:
     inspect.signature(HttpMemoryStore.get).bind(None, project="threads", title="marlowe", timeout=2.0, retry_read_timeout=False)
 
 
-def test_the_verb_is_registered_and_wired_once_on_user_prompt_submit_through_the_shim() -> None:
+def test_no_verb_and_no_hook_entry_of_its_own_remain() -> None:
+    """The reminder rides the mailbox drain: there is no ``board-needs`` verb and no hooks.json entry for it."""
     from nexus._hook_runtime.entry import VERB_TABLE  # noqa: PLC0415
 
-    assert VERB_TABLE["board-needs"] == "nexus.hooks.board_needs"
-    groups = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["hooks"]["UserPromptSubmit"]
-    wired = [h for g in groups for h in g["hooks"] if "board-needs" in h.get("args", [])]
-    assert len(wired) == 1 and wired[0]["type"] == "command"
-    assert wired[0]["args"][-2].endswith("hooks/scripts/nx_hook_shim.py")
-    everything = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))["hooks"]
-    assert all("board-needs" not in h.get("args", []) for event, gs in everything.items()
-               if event != "UserPromptSubmit" for g in gs for h in g["hooks"])
-
-
-def test_the_real_dispatch_with_no_board_prints_nothing_and_exits_zero(tmp_path: Path) -> None:
-    proc = subprocess.run(
-        [sys.executable, "-m", "nexus._hook_runtime.entry", "board-needs"],
-        input=json.dumps(_prompt(session_id="no-such-session-xmqr2")),
-        capture_output=True, text=True, encoding=PYTHON_CHILD_ENCODING, timeout=60, check=False,
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src"), "NEXUS_CONFIG_DIR": str(tmp_path), "NX_BOARD_NEEDS_BUDGET_S": "1"},
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == ""
+    assert "board-needs" not in VERB_TABLE
+    assert "board-needs" not in HOOKS_JSON.read_text(encoding="utf-8")
 
 
 def test_the_module_pulls_nothing_heavy_at_import() -> None:

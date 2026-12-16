@@ -168,7 +168,6 @@ VERB_TABLE: dict[str, str] = {
     "mailbox-drain": "nexus.hooks.mailbox_drain",
     # UserPromptSubmit (nexus-xmqr2): one context line when the session's threads-board entry still has a
     # ``needs_sam:`` line, so a session clears it when the user answers in chat.
-    "board-needs": "nexus.hooks.board_needs",
     "rdr": "nexus.hooks.rdr_verb",
     # The two SessionStart entries that carried SHELL LOGIC in their command
     # string -- `nx upgrade --auto 2>/dev/null || echo ... >&2` and `nx self

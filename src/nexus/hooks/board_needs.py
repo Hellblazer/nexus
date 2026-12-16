@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""UserPromptSubmit: remind a session that its threads-board entry still carries a ``needs_sam:`` line (nexus-xmqr2).
+"""The board reminder: tell a session that its threads-board entry still carries a ``needs_sam:`` line (nexus-xmqr2).
+
+It rides the plugin's mailbox-drain hook (``conexus/hooks/scripts/mailbox_drain.py``), which imports this module in a daemon
+thread beside the drain and calls :func:`reminder_for_prompt`; there is no hook entry or ``nx-hook`` verb of its own.
 
 A ``needs_sam:`` line is meant to name an open ask (``needs_sam: ask <id>``): the ask list already carries that. Any other
 line is free text that only the session that wrote it clears. When the user answers in chat, or a peer relays the answer,
 nothing touches the board, so such a line stays and the session shows as waiting on the user long after the answer. This
-hook adds one line of context to a real user prompt when the session's own entry has a line that names no open ask. It names
+reminder is one line of context for a real user prompt when the session's own entry has a line that names no open ask. It names
 the thread, the text and why the line is stale, and says what to do: clear the line, and for free text that is still a
 decision put it in an ask block.
 
@@ -31,8 +34,8 @@ line "Another Claude session sent a message") are a hedge for turns the header s
 was captured.
 
 Cost: one T2 read (plus one per ask a line points at) inside a hard budget (``NX_BOARD_NEEDS_BUDGET_S``, default 2 s; each request ``NX_BOARD_NEEDS_TIMEOUT_S``,
-default 1.5 s). Over budget, or on any failure, it prints nothing and logs a warning to the hook log: a reminder never costs
-a prompt. The user's ``board_reminder`` setting (default on) turns it off.
+default 1.5 s). Over budget, or on any failure, it returns nothing and logs a warning to the hook log: a reminder never costs
+a prompt. The user's ``board_reminder`` setting (default on) is read by the caller, before this module is imported.
 """
 from __future__ import annotations
 
@@ -41,7 +44,6 @@ from collections.abc import Mapping
 from typing import Any
 
 
-from nexus._hook_runtime._io import HookResult, additional_context, never_fail
 from nexus.console.threads import STALE_REASON, Session, needs_line_kinds
 from nexus.hooks.board_due import (
     ASKS_PROJECT,
@@ -54,14 +56,7 @@ from nexus.hooks.board_due import (
     session_name,
 )
 
-__all__ = ["REMINDER", "needs_reminder", "run"]
-
-# User setting (stdlib only). The reminder adds text, so a helper that cannot be imported leaves it on.
-try:
-    from nexus.hooks._audience import board_reminder_enabled as _board_reminder_enabled
-except BaseException:  # noqa: BLE001
-    def _board_reminder_enabled() -> bool:
-        return True
+__all__ = ["REMINDER", "needs_reminder", "reminder_for_prompt"]
 
 _BOARD_PROJECT = "threads"
 _DEFAULT_TIMEOUT_S = 1.5
@@ -207,16 +202,10 @@ def _is_user_prompt(payload: object) -> bool:
     return not prompt.lstrip().startswith(_NOT_A_USER_PROMPT)
 
 
-def _decide(payload: dict | None) -> HookResult:
+def reminder_for_prompt(payload: object, *, identity: str | None = None) -> str:
+    """The reminder text for a ``UserPromptSubmit`` *payload*, or ``""``: nothing for a prompt that is not the user's, or for a
+    payload with no session id. *identity* is the one the caller already resolved from the token files."""
     if not _is_user_prompt(payload):
-        return HookResult()
+        return ""
     session_id = str(payload.get("session_id") or "")  # type: ignore[union-attr]
-    if not session_id or not _board_reminder_enabled():
-        return HookResult()
-    text = needs_reminder(session_id)
-    return HookResult(stdout=additional_context("UserPromptSubmit", text)) if text else HookResult()
-
-
-def run(payload: dict | None) -> HookResult:
-    """The reminder envelope when a real user prompt arrives and the session's board entry still has a ``needs_sam:`` line."""
-    return never_fail(lambda: _decide(payload), "board-needs", payload=lambda: payload, module=__name__)
+    return needs_reminder(session_id, identity=identity) if session_id else ""

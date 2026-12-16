@@ -553,10 +553,22 @@ def test_the_hook_imports_no_process_or_posix_only_module() -> None:
 
 
 def test_the_hook_imports_only_the_standard_library_and_its_four_siblings() -> None:
+    """The one exception (Sam's decision, 2026-12-15, nexus-xmqr2): the board reminder's thread imports
+    ``nexus.hooks.board_needs`` and the plugin's ``_audience`` setting reader, both inside ``_Board._read``."""
     tops = {n.split(".")[0] for n, _l in _imports(_tree())}
     assert "re" in tops
-    assert tops <= set(sys.stdlib_module_names) | _SIBLINGS, tops - set(sys.stdlib_module_names) - _SIBLINGS
-    assert not any(t == "nexus" for t in tops)
+    assert tops - {"nexus", "_audience"} <= set(sys.stdlib_module_names) | _SIBLINGS, (
+        tops - {"nexus", "_audience"} - set(sys.stdlib_module_names) - _SIBLINGS
+    )
+    tree = _tree()
+    read = next(
+        n for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == "_Board"
+        for n in c.body if isinstance(n, ast.FunctionDef) and n.name == "_read"
+    )
+    inside = {(n, line) for n, line in _imports(read)}
+    outside = [(n, line) for n, line in _imports(tree) if n.split(".")[0] in {"nexus", "_audience"} and (n, line) not in inside]
+    assert outside == [], f"imports of nexus or _audience outside _Board._read: {outside}"
+    assert sorted(n for n, _l in inside if n.split(".")[0] == "nexus") == ["nexus.hooks.board_needs"]
 
 
 def _functions(tree: ast.Module) -> dict[str, ast.AST]:

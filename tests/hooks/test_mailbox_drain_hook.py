@@ -133,6 +133,7 @@ def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
 
     seen: set[Path] = set()
     todo = list(roots)
+    nexus_root = (_nexus_module_file("nexus") or Path("/nonexistent/nexus/__init__.py")).parent
     while todo:
         path = todo.pop()
         if path in seen or not path.is_file():
@@ -149,6 +150,8 @@ def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
                 names.extend(f"{node.module}.{a.name}" for a in node.names)
         for name in names:
             if name == "nexus" or name.startswith("nexus."):
+                if not path.is_relative_to(nexus_root):
+                    continue  # the one guarded nexus import of a plugin script (the drain's board thread; Sam's decision 2026-12-15, nexus-xmqr2) is not followed
                 parts = name.split(".")
                 for i in range(1, len(parts) + 1):
                     found = _nexus_module_file(".".join(parts[:i]))
@@ -363,6 +366,8 @@ class _MockEngine:
         #: each the entry object the real route returns (``content`` is the record's JSON text). A title
         #: with no entry answers 404, as the real route does.
         self.records: dict[tuple[str, str], dict] = {}
+        #: The memory-search route the board reminder reads (nexus-xmqr2): the threads entries it answers with.
+        self.board_rows: list[dict] = []
         #: ``(project, title)`` of every such request, in order, and the Authorization header of each.
         self.get_calls: list[tuple[str, str]] = []
         self.get_auth: list[str | None] = []
@@ -398,6 +403,9 @@ class _MockEngine:
                     engine.on_request(self.path)
                 if self.path in engine.status_for:
                     self._json(engine.status_for[self.path], {"error": "forced"})
+                    return
+                if self.path == "/v1/memory/search":
+                    self._json(200, engine.board_rows)
                     return
                 if self.path == "/v1/tuples/rd" and engine.malformed_rd:
                     self._json(200, ["not", "an", "object"])
