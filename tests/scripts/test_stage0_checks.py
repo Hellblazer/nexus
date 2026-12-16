@@ -408,18 +408,40 @@ def test_the_livelock_line_has_its_named_home_and_prints_nothing_yet(tmp_path: P
 
 
 def test_the_staleness_line_prints_the_alarm_and_stays_silent_under_the_lines(tmp_path: Path) -> None:
-    """The real meta_tests.py on a scratch tree: a manifest that cannot be dated is over the age line, so stage 0 prints the alarm; with
-    the clock-free fields stubbed to fresh, it prints nothing; a report it cannot read is an UNVERIFIED line, never silence."""
+    """The real meta_tests.py on a scratch tree: a manifest that cannot be dated is over the age line, so stage 0 prints the alarm read
+    from the JSON report (not the UNVERIFIED fallback); a corrupt manifest, unreadable output, or a report with no alarm field is an
+    UNVERIFIED line, never silence; a report under both lines prints nothing."""
     ctx = _ctx(tmp_path, python=sys.executable)
-    (ctx.tree / "scripts").mkdir()
-    shutil.copy(REPO / "scripts" / "meta_tests.py", ctx.tree / "scripts" / "meta_tests.py")
+    script = ctx.tree / "scripts" / "meta_tests.py"
+    script.parent.mkdir()
+    shutil.copy(REPO / "scripts" / "meta_tests.py", script)
     line = s0.staleness_line(ctx)
-    assert line is not None and "ALARM" in line and "age unknown" in line, line
+    assert line is not None and line.startswith("meta-surfaces staleness") and "ALARM (age unknown)" in line, line
     assert f"PUSH_STAGE0_ADVISORY {line}" in s0.render_report(ctx, {}, {}, 0.0, "report")
-    (ctx.tree / "scripts" / "meta_tests.py").write_text('import json; print(json.dumps({"alarm": False, "line": "ok"}))\n')
+
+    manifest = ctx.tree / "tests" / "meta_surfaces.json.gz"
+    manifest.parent.mkdir()
+    manifest.write_bytes(b"not gzip")
+    assert (s0.staleness_line(ctx) or "").startswith("UNVERIFIED: scripts/meta_tests.py staleness --json gave no readable report (exit 1)")
+    manifest.unlink()
+
+    argv_log = tmp_path / "argv.json"
+    script.write_text(f'import json, sys; open({str(argv_log)!r}, "w").write(json.dumps(sys.argv[1:]))\n'
+                      'print("warn {not json}", file=sys.stderr); print(json.dumps({"alarm": True, "line": "the alarm"}))\n')
+    assert s0.staleness_line(ctx) == "the alarm"
+    assert json.loads(argv_log.read_text()) == ["staleness", "--repo", str(ctx.tree), "--json"]
+    script.write_text('import json; print(json.dumps({"alarm": False, "line": "ok"}))\n')
     assert s0.staleness_line(ctx) is None
-    (ctx.tree / "scripts" / "meta_tests.py").write_text('import sys; print("boom"); sys.exit(2)\n')
-    assert (s0.staleness_line(ctx) or "").startswith("UNVERIFIED: scripts/meta_tests.py staleness --json gave no readable report (exit 2)")
+    for body in ('import json; print(json.dumps({"error": "x"}))\n', 'import sys; print("boom"); sys.exit(2)\n'):
+        script.write_text(body)
+        assert (s0.staleness_line(ctx) or "").startswith("UNVERIFIED: scripts/meta_tests.py staleness --json gave no readable report"), body
+
+
+def test_main_reads_the_advisories_while_the_tips_tree_still_exists(clone, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    """main removes the tip's tree before it prints the report, so an advisory that reads the tree must run before that."""
+    monkeypatch.setattr(s0, "ADVISORIES", (lambda ctx: f"tree present={ctx.tree.is_dir()}",))
+    _code, out, _err = _main(clone, [_fake("a", s0.CHEAP, True, [])], capsys=capsys)
+    assert "PUSH_STAGE0_ADVISORY tree present=True" in out, out
 
 
 def test_an_advisory_line_prints_inside_the_one_report_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

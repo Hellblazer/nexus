@@ -540,11 +540,25 @@ def staleness_line(ctx: Ctx) -> str | None:
     if not (ctx.tree / "scripts" / "meta_tests.py").is_file():
         return None
     code, out = _exec([ctx.python, "scripts/meta_tests.py", "staleness", "--repo", str(ctx.tree), "--json"], ctx.tree, CHEAP)
-    try:
-        report, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])  # stderr may follow the report
-    except ValueError:
+    report = _first_json_object(out)
+    if report is None or not isinstance(report.get("alarm"), bool):
         return f"UNVERIFIED: scripts/meta_tests.py staleness --json gave no readable report (exit {code}): {' | '.join(_clip(out).splitlines())}"
-    return str(report.get("line") or "meta-surfaces staleness: ALARM (no report line)") if report.get("alarm") else None
+    return str(report.get("line") or "meta-surfaces staleness: ALARM (no report line)") if report["alarm"] else None
+
+
+def _first_json_object(text: str) -> dict | None:
+    """The first JSON object in *text*, which may carry stderr (a warning with a brace in it) before or after it; None if there is none."""
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start >= 0:
+        try:
+            found, _ = decoder.raw_decode(text[start:])
+        except ValueError:
+            found = None
+        if isinstance(found, dict):
+            return found
+        start = text.find("{", start + 1)
+    return None
 
 
 def livelock_line(ctx: Ctx) -> str | None:
@@ -562,7 +576,21 @@ def verdict(results: dict[str, LegResult], enforce: bool) -> int:
     return EXIT_RED if enforce and any(not r.ok for r in results.values()) else EXIT_OK
 
 
-def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, str], elapsed: float, mode: str) -> str:
+def advisory_lines(ctx: Ctx) -> list[str]:
+    """Each advisory's line, read while the tip's tree still exists (``main`` removes it before the report prints)."""
+    lines = []
+    for advisory in ADVISORIES:
+        try:
+            line = advisory(ctx)
+        except Exception as exc:  # noqa: BLE001 -- an advisory never takes the report down
+            line = f"advisory {getattr(advisory, '__name__', 'hook')} crashed: {type(exc).__name__}: {exc}"
+        if line:
+            lines.append(line)
+    return lines
+
+
+def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, str], elapsed: float, mode: str,
+                  advisories: list[str] | None = None) -> str:
     """The one ``PUSH_STAGE0_REPORT`` block: its header counts, every red with its detail and how to reproduce it, what was reported, reused and
     skipped, then the advisory lines other beads own."""
     reds = {n: r for n, r in results.items() if not r.ok}
@@ -586,13 +614,7 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
         lines.append("PUSH_STAGE0_GREEN " + " ".join(greens))
     lines += [f"PUSH_STAGE0_REUSED {n} (green earlier on this tree)" for n in reused]
     lines += [f"PUSH_STAGE0_SKIPPED {n} reason={why}" for n, why in skipped.items()]
-    for advisory in ADVISORIES:
-        try:
-            line = advisory(ctx)
-        except Exception as exc:  # noqa: BLE001 -- an advisory never takes the report down
-            line = f"advisory {getattr(advisory, '__name__', 'hook')} crashed: {type(exc).__name__}: {exc}"
-        if line:
-            lines.append(f"PUSH_STAGE0_ADVISORY {line}")
+    lines += [f"PUSH_STAGE0_ADVISORY {line}" for line in (advisory_lines(ctx) if advisories is None else advisories)]
     lines.append("PUSH_STAGE0_REPORT_END")
     return "\n".join(lines)
 
@@ -671,6 +693,7 @@ def _run_main(args: argparse.Namespace, legs_factory: Callable[[Ctx], tuple[list
                     reuse = {n: v for n, v in handover.green(args.handover, *key).items()
                              if n in by_name and (by_name[n].pure or checkout_same)}
                 results = run_legs(legs, ctx, reuse=reuse, out=sys.stderr)
+                advisories = advisory_lines(ctx)
                 if args.handover and not args.only:
                     handover.write(args.handover, ctx.tree_sha, ctx.base_sha, ctx.tip, _handover_entries(legs, results),
                                    clean=ctx.clean, head_is_tip=ctx.head_is_tip)
@@ -683,7 +706,7 @@ def _run_main(args: argparse.Namespace, legs_factory: Callable[[Ctx], tuple[list
     except Exception as exc:  # noqa: BLE001 -- stage 0's own failure is exit 2 with a line, never a traceback and exit 1 (which --enforce reads as a red)
         sys.stdout.write(f"PUSH_STAGE0_ERROR stage 0 could not run: {type(exc).__name__}: {exc}\n")
         return EXIT_ERROR
-    sys.stdout.write(render_report(ctx, results, skipped, time.monotonic() - started, "enforce" if args.enforce else "report") + "\n")
+    sys.stdout.write(render_report(ctx, results, skipped, time.monotonic() - started, "enforce" if args.enforce else "report", advisories) + "\n")
     return verdict(results, args.enforce)
 
 
