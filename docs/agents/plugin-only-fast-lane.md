@@ -176,7 +176,12 @@ lane as the post-publish control for exactly this risk.
 
 **6. Publish.** The merge waits for both: the PR's CI green on the exact head, and
 the battery's PLUGIN-ONLY verdict (the PR leaves draft only on that verdict). A later
-push means item 4's eligibility check and the battery run again. Then merge (never squash), Sam's "tag and push" (Step 9; its paired-release
+push means item 4's eligibility check and the battery run again. Step 7b Part 2's two reads
+apply here too: the `release-preflight-unique` job summary, and the mandatory-pins hand run,
+`tests/e2e/release-preflight.sh --only mandatory-pins`, from the release worktree on the exact
+head with an admin-scoped `gh` login, before the merge. PR CI deselects those four pins and this
+lane's battery runs no preflight, so the hand run is the only run of them before the tag; exit 0
+is the pass, and a pin that skips fails it. Then merge (never squash), Sam's "tag and push" (Step 9; its paired-release
 deploy paragraph does not apply, because the engine pin is unchanged), Step 10
 (release.yml publishes the identical nx code under the new version), Step 11, and
 Step 11b's back-merge of `main` into `develop`.

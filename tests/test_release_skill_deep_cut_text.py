@@ -13,6 +13,7 @@ there fails here and not on a cut.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -518,8 +519,11 @@ def test_the_relay_hold_trigger_is_engine_step_5b_and_the_figures_are_the_union(
         assert figure in six_e, figure
     engine = _flat(ENGINE_SKILL.read_text(encoding="utf-8"))
     assert "Trigger: `service/` since the last engine tag includes a new Liquibase changeset, or any change to a data shape" in engine
-    row = next(ln for ln in _text().splitlines() if "nexus/sam-ruling-engine-skill-legb-relay-2026-12-16" in ln and ln.startswith("|"))
-    assert "schema change" not in row and "Step 5b" in row
+    rows = [ln for ln in _text().splitlines() if ln.startswith("| ") and ("legb-relay" in ln or "Step 5b" in ln)]
+    sam = next(ln for ln in rows if "nexus/sam-ruling-engine-skill-legb-relay-2026-12-16" in ln)
+    assert "schema change" in sam and "Step 5b" not in sam, "Sam's row carries his ruling's words, not the widened trigger"
+    wider = next(ln for ln in rows if "Step 5b" in ln)
+    assert "halcyon (coordinator)" in wider and "Part 1" in wider and "Part 2" in wider
 
 
 _JAVA_JOB = "Java tests + jOOQ codegen drift guard"
@@ -666,3 +670,165 @@ def test_step_9_names_the_non_additive_relay_and_deploy_order() -> None:
     step = _step("9")
     assert "the relay goes out with a named trigger before the client tag, and the deploy fires at the tag" in step
     assert "waits for conexus to confirm the redeploy is staged" in step
+
+
+
+# ---- cleanup round (nexus-zzbtl.21): attribution, Step 9's ledger tree, the lane's pins run, filter=latest, the 72 h window ----
+
+
+def _units(text: str) -> list[str]:
+    """Sentences and table cells of the flattened skill, so a credit sits beside only the claim it belongs to."""
+    return [u for u in re.split(r"(?<=\.)\s+|\s\|\s|\n", text) if u.strip()]
+
+
+def test_sam_is_credited_only_for_the_schema_change_hold_not_for_the_5b_trigger_or_the_two_parts() -> None:
+    """His ruling (T2 nexus/sam-ruling-engine-skill-legb-relay-2026-12-16) says a paired cut with a schema change waits for 6e.
+    The Step 5b trigger and the Part 1 / Part 2 split are the coordinator's, under his approve-all of the deep cut."""
+    flat = _flat(_text())
+    for unit in _units(flat):
+        if re.search(r"Step 5b|Part 1|Part 2|two parts", unit):
+            assert not re.search(r"\(Sam,? 2026-12-16", unit), f"Sam is credited beside the 5b trigger or the two parts: {unit[:240]}"
+    assert "halcyon (coordinator), 2026-12-16, under Sam's approve-all of the deep cut" in flat
+    assert any("a paired cut with a schema change waits for 6e" in u.lower() and re.search(r"\(Sam,? 2026-12-16", u) for u in _units(flat)), (
+        "the paragraph credits Sam for the schema-change hold in his words"
+    )
+    row = next(ln for ln in _text().splitlines() if ln.startswith("| ") and "a paired cut with a schema change waits for 6e" in ln.lower())
+    assert "nexus/sam-ruling-engine-skill-legb-relay-2026-12-16" in row, "the table row cites his ruling"
+    rules = CI_RULES.read_text(encoding="utf-8")
+    assert "halcyon (coordinator), 2026-12-15, under Sam's approve-all of the deep cut" in rules, "the attribution form this one matches"
+
+
+def _step_9_ledger_command() -> str:
+    blocks = re.findall(r"```bash\n(.*?)```", _text(), re.S)
+    found = [b for b in blocks if "wire-contract-pending.md" in b and "RELEASE_SHA" in b and "shipped in" in b]
+    assert len(found) == 1, "Step 9 carries one hand command for the additive test"
+    return found[0]
+
+
+def test_step_9_additive_test_reads_this_releases_shipped_entries_at_the_release_commit() -> None:
+    step = _step("9")
+    assert "Step 4b has already moved" in step and "`## Shipped`" in step and "shipped in `vX.Y.Z`" in step
+    assert "`RELEASE_SHA`" in step and "never the develop tip" in step, "the tree is named"
+    assert "All wire-ledger `## Unshipped` entries carry" not in step, "Step 4b has moved this release's entries out of Unshipped"
+    assert _step_9_ledger_command() in _text()
+
+
+def test_step_9_ledger_command_flags_a_non_additive_entry_and_counts_what_it_examined(tmp_path: Path) -> None:
+    import subprocess
+
+    ledger = (
+        "# Wire contract\n\n## Unshipped\n"
+        "- `aaaaaaa1` -- bead b-1 -- engine-service-v0.1.9 -- [not-additive] a later commit this release does not carry\n\n"
+        "## Shipped\n"
+        "- `bbbbbbb2` -- bead b-2 -- shipped in `v9.9.9` -- engine half engine-service-v0.1.200 (deploys before the client tag) -- [additive] one\n"
+        "- `ccccccc3` -- bead b-3 -- shipped in `v9.9.9` -- engine half engine-service-v0.1.200 (deploys before the client tag) -- [additive] two\n"
+        "- `ddddddd4` -- bead b-4 -- shipped in `v9.9.8` -- engine half engine-service-v0.1.199 (deploy follows the client tag) -- [not-additive] older\n"
+    )
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+
+    def run(name: str, text: str) -> list[str]:
+        repo = tmp_path / name
+        (repo / "docs").mkdir(parents=True)
+        (repo / "docs" / "wire-contract-pending.md").write_text(text, encoding="utf-8")
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "ledger"]):
+            subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+        cmd = _step_9_ledger_command().replace("vX.Y.Z", "v9.9.9")
+        return subprocess.run(["bash", "-c", f"RELEASE_SHA={sha}\n{cmd}"], cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.splitlines()
+
+    additive = run("additive", ledger)
+    assert additive[0].startswith("2 "), f"it prints how many entries it examined: {additive}"
+    assert len(additive) == 1, f"an additive release prints nothing past the count; an Unshipped or older entry does not count: {additive}"
+    mixed = run("mixed", ledger.replace("[additive] two", "[not-additive] two"))
+    assert len(mixed) == 2 and "ccccccc3" in mixed[1], mixed
+    contradicted = run("contradicted", ledger.replace("[additive] one", "[additive] one ... [not-additive] on the engine half"))
+    assert any("bbbbbbb2" in ln for ln in contradicted[1:]), "a [not-additive] anywhere on the line wins, as the ledger parser reads it"
+    none = run("none", ledger.replace("v9.9.9", "v9.9.7"))
+    assert none[0].startswith("0 ") and len(none) == 1, none
+
+
+def test_step_0_says_what_a_paired_cut_past_72_hours_does() -> None:
+    step = _step("0")
+    assert "--paired-tag-max-age-hours <h>" in step and "unpaired" in step
+    assert "slips past 72 h and still pins this tag" in step, "the slip case is named"
+    floor = (ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
+    assert '"--paired-tag-max-age-hours"' in floor and "type=float" in floor
+    stage0 = STAGE0.read_text(encoding="utf-8")
+    assert "paired-tag-max-age-hours" not in stage0, "the text says stage 0 has no such flag; if it grows one, say so there"
+    assert "Stage 0" in step.split("--paired-tag-max-age-hours <h>")[1][:700], "the stage 0 consequence is named"
+
+
+def test_the_plugin_only_lane_runs_the_mandatory_pins_hand_run_before_its_merge() -> None:
+    part2 = _step("7b").split("Part 2.")[1]
+    assert "plugin-only lane" in part2 and "before the merge" in part2, "7b Part 2 says the lane runs the mandatory-pins hand run"
+    lane = _flat(LANE.read_text(encoding="utf-8"))
+    publish = lane[lane.index("**6. Publish.**"):][:1800]
+    assert "--only mandatory-pins" in publish and "Step 7b" in publish and "before the merge" in publish
+    assert publish.index("--only mandatory-pins") < publish.index("Then merge"), "the run precedes the merge it gates"
+    assert "mandatory-pins" in (ROOT / "tests" / "e2e" / "release-preflight.sh").read_text(encoding="utf-8")
+
+
+def _gh_shim(tmp_path: Path, runs: list[dict]) -> Path:
+    """A `gh` that answers a check-runs read the way GitHub does: `filter=latest` in the URL keeps only the newest run of each name,
+    anything else returns every run, stale ones too. `runs` is oldest first."""
+    import json
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    data = tmp_path / "runs.json"
+    data.write_text(json.dumps(runs), encoding="utf-8")
+    shim = bindir / "gh"
+    shim.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, subprocess, sys\n"
+        "args = sys.argv[1:]\n"
+        "url = next(a for a in args[1:] if not a.startswith('-') and '/' in a)\n"
+        "expr = args[args.index('-q') + 1]\n"
+        f"runs = json.load(open({str(data)!r}))\n"
+        "if 'filter=latest' in url:\n"
+        "    newest = {}\n"
+        "    for r in runs:\n"
+        "        newest[r['name']] = r\n"
+        "    runs = list(newest.values())\n"
+        "body = json.dumps({'total_count': len(runs), 'check_runs': runs})\n"
+        "sys.stdout.write(subprocess.run(['jq', '-r', expr], input=body, capture_output=True, text=True, check=True).stdout)\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+    return bindir
+
+
+def _rule1_gh_command(marker: str) -> str:
+    cmds = re.findall(r"gh api [^`]*", _rule(1))
+    found = [c.strip() for c in cmds if marker in c]
+    assert found, (marker, cmds)
+    return found[0]
+
+
+def _run_rule1(tmp_path: Path, marker: str, runs: list[dict]) -> list[str]:
+    import subprocess
+
+    shim = _gh_shim(tmp_path, runs)
+    cmd = _rule1_gh_command(marker).replace("<tag-sha>", "a" * 40).replace("<develop-sha>", "b" * 40)
+    out = subprocess.run(["bash", "-c", cmd], env={"PATH": f"{shim}:{os.environ['PATH']}"}, capture_output=True, text=True, check=True).stdout
+    return out.splitlines()
+
+
+def test_every_check_run_read_in_rule_1_carries_filter_latest() -> None:
+    reads = [c for c in re.findall(r"gh api [^`]*", _rule(1)) if "check-runs" in c]
+    assert len(reads) == 3, reads  # the TAG_SHA read, its total_count read, the develop sha read
+    for read in reads:
+        assert "filter=latest" in read, f"a check-runs read without filter=latest sees stale runs: {read[:120]}"
+
+
+def test_a_stale_success_and_a_later_failure_of_pytest_gate_does_not_read_green_on_the_develop_sha(tmp_path: Path) -> None:
+    stale = [_run("pytest-gate", "success"), _run(_JAVA_JOB, "success"), _run("pytest-gate", "failure")]
+    lines = _run_rule1(tmp_path, "pytest-gate", stale)
+    assert "pytest-gate success" not in lines, f"a rerun that failed after an earlier success reads green: {lines}"
+    assert "pytest-gate failure" in lines
+    assert not _develop_sha_green(lines, carries_service=False)
+
+
+def test_a_failed_run_followed_by_a_green_rerun_reads_green_on_the_tag_sha(tmp_path: Path) -> None:
+    rerun = [_run("pytest-gate", "failure"), _run("pytest-gate", "success"), _run("lint", "skipped")]
+    assert _run_rule1(tmp_path, '!= "skipped"', rerun) == [], "the latest run of each check decides; a failure the rerun superseded is not a refusal"
