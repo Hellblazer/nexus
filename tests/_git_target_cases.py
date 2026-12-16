@@ -896,3 +896,126 @@ for _c in ('W=<sibling>; echo ${a[W=1]}; git -C "$W" add f', 'W=<sibling>; echo 
 for _c in ("/usr/bin/time -f %e git -C <primary> add f", "/usr/bin/time -o out git -C <primary> add f"):
     D3(_c, "wrapper:coproc-time-exec")
 A("alias gg='git status'; echo $(gg)", "primary", "fix3", "function:alias")
+
+
+# ---- round 4 (nexus-h0krx.4): fail closed. Text the reader cannot follow is unresolved, and unresolved text with a git word is denied
+def D4(cmd: str, tag: str, *more: str) -> None:
+    for cwd in ("primary", "nested", "sibling"):
+        D("A", cmd, cwd, "round4", "r4:" + tag, *more)
+
+
+def A4(cmd: str, tag: str, cwds: tuple = ("primary", "nested", "sibling")) -> None:
+    for cwd in cwds:
+        A(cmd, cwd, "round4", "r4:" + tag)
+
+
+# C1: an alias value with shell syntax is not spliced as words: the text is unresolved
+for _c in ("alias git='true && git'\ngit add f", "alias git='true; git'\ngit add f", "alias git='cd . && git'\ngit add f",
+           "alias git='echo x | git'\ngit add f", "alias git='(git'\ngit add f", "alias git='cd <primary> && git'\ngit add f",
+           "cd <sibling>\nalias git='cd <primary> && git'\ngit add f", "alias g='cd <primary> && git'\ng add f",
+           "cd <sibling>\nalias g='cd <primary> && git'\ng add f", "alias g='ls; cd <primary>; git add f'\ncd <sibling>\ng",
+           "alias g='ls; cd <primary>; git add f'; cd <sibling>; g", "alias g=$'cd'\ncd <sibling>\ng <primary>; git add f",
+           "alias g=$X\ncd <sibling>\ng <primary>; git add f", "alias g='git '; alias a='-C <primary>'; g a add f",
+           "cd <sibling> && alias g='git '; alias a='-C <primary>'; g a add f", "alias g='git '\nalias a='-C <primary>'\ncd <sibling>\ng a add f",
+           "alias git='git & git'\ngit add f", "alias git='git > /dev/null; git'\ngit add f", "alias git='git \"x\" ; git'\ngit add f",
+           "alias git=\"git \\$(true)\"\ngit add f", "alias git='git `true`'\ngit add f", "alias git='true\ngit'\ngit add f",
+           "cd <sibling> && alias git='git\t'; git status"):
+    D4(_c, "alias")
+A4("alias g='git status'\ng", "alias")
+A4("alias g='git log'; g -1", "alias")
+A4("cd <sibling> && alias g='git status'; g", "alias")
+
+# C2: a trap body with a quote, an escape, an expansion or an alias word is unresolved; a trap command spelled through a variable too
+for _c in ("cd <sibling> && trap 'c\"\"d <primary>' DEBUG; git add f", "cd <sibling> && trap \"c''d <primary>\" DEBUG; git add f",
+           "cd <sibling> && trap 'c\\d <primary>' DEBUG; git add f", "cd <sibling> && trap 'pu\"\"shd <primary>' DEBUG; git add f",
+           "cd <sibling> && trap 'so\"\"urce x' DEBUG; git add f", "cd <sibling> && trap 'builtin c\"\"d <primary>' DEBUG; git add f",
+           "cd <sibling> && trap 'c\"\"d '<primary> DEBUG; git add f", "cd <sibling>\nalias g='cd <primary>'\ntrap g DEBUG\ngit add f",
+           "cd <sibling> && alias g='cd <primary>'; trap g DEBUG; git add f", "cd <sibling> && trap g DEBUG; alias g='cd <primary>'; git add f",
+           "cd <sibling> && T=trap; $T 'cd '<primary> DEBUG; git add f", "cd <sibling> && T=trap; $T \"cd <primary>\" DEBUG; git add f",
+           "T=trap; cd <sibling>; $T 'cd '<primary> DEBUG; git add f", "cd <sibling> && trap 'c{d,} <primary>' DEBUG; git add f",
+           "cd <sibling> && trap 'cd $D' DEBUG; D=<primary>; git add f", "cd <sibling> && trap \"$@\" DEBUG; git add f",
+           "f() { trap \"$@\"; }; cd <sibling> && f 'cd '<primary> DEBUG; git add f", "cd <sibling> && trap 'echo \"x\"' EXIT; git status",
+           "cd <sibling> && trap 'rm -rf \"$T\"' EXIT; git status"):
+    D4(_c, "trap")
+for _c in ("trap 'git status' EXIT", "trap 'git status' EXIT; git status", "trap 'git log -1' EXIT", "cd <sibling> && trap 'rm -f x' EXIT; git status"):
+    A4(_c, "trap", ("primary", "nested"))
+A4("cd <sibling> && trap 'rm -f x' EXIT; git status", "trap", ("sibling",))
+
+# S3: a command word that is an expansion of an unknown name, or of one assigned where it is not for certain, with git in the text
+for _c in ("cd <sibling> && G=\"git -C <primary>\"; $G add f", "cd <sibling> && X=cd; $X <primary>; git add f", "cd <sibling> && $G add f",
+           "G=\"git -C <primary>\"; cd <sibling> && $G add f", "cd <sibling> && G=\"git -C <primary>\" && $G add f",
+           "X=cd; cd <sibling>; $X <primary>; git add f", "cd <sibling> && read X; $X <primary>; git add f", "cd <sibling>; $X <primary>; git add f",
+           "cd <sibling> && \"$X\" <primary>; git add f", "cd <sibling> && ${X} <primary>; git add f", "cd <sibling> && $1 <primary>; git add f",
+           "cd <sibling> && \"$@\"; git add f", "cd <sibling> && env $X <primary>; git add f", "cd <sibling> && sudo $X <primary>; git add f",
+           "cd <sibling> && $(echo cd) <primary>; git add f", "cd <sibling> && `echo cd` <primary>; git add f", "$X; git status",
+           "for t in a b; do $t; done; git status"):
+    D4(_c, "command-word")
+for _c in ("G=git; $G status", "$CLAUDE_PROJECT_DIR/x.sh; git status", "make test && $(git rev-parse --show-toplevel)/scripts/x.sh; git status",
+           "\"$(git rev-parse --show-toplevel)/scripts/x.sh\"; git status", "$X; make test"):
+    A4(_c, "command-word")
+
+# S2: an unquoted expansion used as a git argument: its name unknown, its value holding whitespace, or IFS assigned in the text
+for _c in ("OPTS=\"-C <primary>\"\ncd <sibling>\ngit $OPTS add f", "OPTS=\"-C <primary>\"; cd <sibling>; git $OPTS add f",
+           "cd <sibling> && OPTS=\"-C <primary>\" && git $OPTS add f", "W=\"<primary> add\"; git -C $W f", "cd <sibling>; W=\"<primary> add\"; git -C $W f",
+           "IFS=:; W=<primary>:add; git -C $W f", "cd <sibling>; IFS=:; W=<primary>:add; git -C $W f", "cd <sibling> && git $OPTS add f",
+           "cd <sibling>; git -C $W status", "cd <sibling> && OPTS=\"-C <primary>\"; git \"$OPTS\" add f", "cd <sibling> && git add $F",
+           "cd <sibling> && git log $REV", "O=\"--output=<primary>/x\"; cd <sibling>; git diff $O", "cd <sibling> && O=\"--output=<primary>/x\" && git diff $O",
+           "O=\"--output=<primary>/x\"; cd <sibling>; git diff \"$O\"", "V=-C; cd <sibling>; git $V <primary> add f", "V=-C; cd <sibling>; git \"$V\" <primary> add f",
+           "cd <sibling>; git {-C,<primary>} add f", "cd <sibling>; git $@ status", "cd <sibling>; git -C $1 status", "cd <sibling> && for f in a b; do git add $f; done",
+           "cd <sibling> && git \"$@\" status"):
+    D4(_c, "word-split")
+for _c in ("cd <sibling> && W=<sibling>; git -C $W status", "cd <sibling> && W=<sibling>; git -C \"$W\" status", "cd <sibling> && git commit -m \"$MSG\"",
+           "cd <sibling> && git add \"$F\"", "cd <sibling> && git log \"$REV\"", "cd <sibling> && for f in a b; do git add \"$f\"; done",
+           "cd <sibling> && git log $(git rev-parse HEAD)", "cd <sibling> && B=main && git log $B..HEAD"):
+    A4(_c, "word-split", ("sibling",))
+A4("W=<sibling>; git -C $W status", "word-split")
+
+# S1: format-patch and archive read -o inside a short cluster, the value glued or the next word
+for _c in ("git format-patch -ko ../../../d -1", "git format-patch -no ../../../d -1", "git format-patch -so ../../../d -1", "git format-patch -ko../../../d -1",
+           "git format-patch -no../../../d -1", "git format-patch -so../../../d -1", "git format-patch -ksno ../../../d -1", "git archive -ko ../../../x.tar HEAD",
+           "git archive -vo ../../../x.tar HEAD", "git format-patch -ko x/../../../../d -1"):
+    D("A", _c, "nested", "round4", "r4:cluster-o")
+for _c in ("git format-patch -ko <primary>/d -1", "git format-patch -ko<primary>/d -1", "git format-patch -no <primary>/d -1", "git format-patch -ko $X -1"):
+    for _cwd in ("nested", "sibling"):
+        D("A", _c, _cwd, "round4", "r4:cluster-o")
+for _c in ("git format-patch -ko out -1", "git format-patch -k -1", "git format-patch -1", "git format-patch -ko /dev/null -1", "git archive -vo x.tar HEAD",
+           "git format-patch -Sfoo -1"):
+    for _cwd in ("nested", "sibling"):
+        A(_c, _cwd, "round4", "r4:cluster-o")
+
+# wrappers: an option cluster is read letter by letter, the valued letter takes the glued rest or the next word
+for _c in ("cd <sibling> && exec -la x git -C <primary> add f", "cd <sibling> && /usr/bin/time -ao x git -C <primary> add f",
+           "cd <sibling> && /usr/bin/time -a -o x git -C <primary> add f", "cd <sibling> && /usr/bin/time -ox git -C <primary> add f", "cd <sibling> && exec -lax git -C <primary> add f",
+           "cd <sibling> && exec -a x -l git -C <primary> add f", "cd <sibling> && sudo -nu root git -C <primary> add f", "cd <sibling> && sudo -uroot git -C <primary> add f",
+           "cd <sibling> && sudo -nuroot git -C <primary> add f", "cd <sibling> && env -iu X git -C <primary> add f", "cd <sibling> && env -uX git -C <primary> add f",
+           "cd <sibling> && env -iC <primary> git add f", "cd <sibling> && env -C<primary> git add f", "cd <sibling> && nice -n5 git -C <primary> add f",
+           "cd <sibling> && nice -n 5 git -C <primary> add f", "cd <sibling> && timeout -k5 10 git -C <primary> add f", "cd <sibling> && timeout -s KILL 10 git -C <primary> add f",
+           "cd <sibling> && command -p git -C <primary> add f", "cd <sibling> && nohup git -C <primary> add f", "cd <sibling> && time -p git -C <primary> add f",
+           "cd <sibling> && /usr/bin/time -f %e git -C <primary> add f", "cd <sibling> && /usr/bin/time -pa -o x git -C <primary> add f"):
+    D4(_c, "wrapper-cluster")
+for _c in ("exec -la x git add f", "/usr/bin/time -ao x git add f"):  # the cluster hides nothing: the command runs where the shell is
+    D("A", _c, "primary", "round4", "r4:wrapper-cluster")
+    A(_c, "nested", "round4", "r4:wrapper-cluster")
+    A(_c, "sibling", "round4", "r4:wrapper-cluster")
+for _c in ("exec -la x git status", "cd <sibling> && /usr/bin/time -ao x git status", "cd <sibling> && sudo -nu root git status", "cd <sibling> && env -iu X git status"):
+    A4(_c, "wrapper-cluster", ("primary", "sibling"))
+
+# `-c core.worktree=<dir>` aims a command at that tree; a relative one reads from the git dir and is not placed
+for _c in ("cd <sibling> && git -c core.worktree=<primary> add f", "cd <sibling> && git -c core.worktree=../../.. add f",
+           "cd <sibling> && git -c core.worktree=<primary> status", "cd <sibling> && git -c core.worktree=$X add f"):
+    D4(_c, "core-worktree")
+A("cd <sibling> && git -c core.worktree=<sibling> status", "sibling", "round4", "r4:core-worktree")
+for _c in ("cd <sibling> && {git,-C,<primary>,add,f}", "cd <sibling> && /usr/bin/gi[t] add f", "cd <sibling> && /usr/bin/gi? add f"):
+    D4(_c, "command-word")
+for _c in ("cd <sibling> && sudo --user root git -C <primary> add f", "cd <sibling> && env -a x git -C <primary> add f"):
+    D4(_c, "wrapper-cluster")
+for _c in ("K=\"core.worktree=<primary>\"; cd <sibling>; git -c \"$K\" add f", "cd <sibling> && K=\"core.worktree=<primary>\" && git -c \"$K\" add f",
+           "cd <sibling> && git -c \"$K\" status"):
+    D4(_c, "core-worktree")
+for _c in ("cd <sibling> && git -c user.name=\"$N\" status", "cd <sibling> && ls *.md status", "cd <sibling> && [ -f x ] && git status",
+           "cd <sibling> && [[ -f x ]] && git status"):
+    A4(_c, "command-word", ("sibling",))
+# a word spelled with an ANSI-C escape holds git without a git word in the text
+for _c in ("cd <sibling> && $'\\x67it' -C <primary> add f", "cd <sibling> && $'\\x63d' <primary>; git add f"):
+    D4(_c, "command-word")
+A4("cd <sibling> && echo $'a\\nb'", "command-word", ("sibling",))
