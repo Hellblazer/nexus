@@ -167,6 +167,20 @@ final class OwnerFixture {
         return this;
     }
 
+    /** A done row with the given dims and a body of the caller's, for a shape {@link #doneWorkflows} does not write. */
+    OwnerFixture doneRaw(String sha, String outcome, String branchOutcome, String body) {
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("from", "github");
+        dims.put("kind", "sha");
+        dims.put("sha", sha);
+        dims.put("outcome", outcome);
+        if (branchOutcome != null) {
+            dims.put("branch_outcome", branchOutcome);
+        }
+        dones.add(new BoardRow("d" + (++seq), tick(), dims, body, null));
+        return this;
+    }
+
     /** A done row before the adapter's result dims: the verdict is in {@code runs} only. */
     OwnerFixture doneRuns(String sha, String... conclusions) {
         Map<String, String> dims = new LinkedHashMap<>();

@@ -5,6 +5,9 @@ package dev.nexus.service.board;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,10 +25,12 @@ import java.util.Set;
  *
  * <p>The state comes from commit order ({@link PushChain}): only {@code success} and {@code failure} are verdicts,
  * and a verdict counts only if its tip is the newest tip in the chain that has one, so a late red on an older tip
- * raises nothing and a late green on an older tip clears nothing. The suspects are every tip after the last green
- * up to the red tip; the owner is the pusher of the earliest suspect, or the leader with the first reason that
- * holds (owner_unleased, owner_not_live, owner_not_member, no_record, chain_gap). Rows: at most one per call.
- * A hand-off or an escalation is posted only for {@link Trigger#DEADLINE}.
+ * raises nothing and a late green on an older tip clears nothing. One exception: a per-sha success with an unknown carry
+ * gets its verdict from the rows of the tips before it ({@link LateCarry}), read as they stand at each evaluation, so a
+ * red row posted later for a tip between (a rerun that fails) withdraws that verdict and can open the red again. The
+ * suspects are every tip after the last green up to the red tip; the owner is the pusher of the earliest suspect, or
+ * the leader with the first reason that holds (owner_unleased, owner_not_live, owner_not_member, no_record,
+ * chain_gap). Rows: at most one per call. A hand-off or an escalation is posted only for {@link Trigger#DEADLINE}.
  *
  * <p>Reading of the escalation counter: {@code handoffs} counts hands-on, the escalation to Sam included. The
  * first missed deadline hands the red to next up (handoffs 1, {@code next} null, since Sam is the one after); the
@@ -86,6 +91,7 @@ public final class OwnerDecision {
     static final int MAX_SUSPECTS = 10;
     static final int MAX_BODY_BYTES = 1024;
 
+    private static final Logger log = LoggerFactory.getLogger(OwnerDecision.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP = new TypeReference<>() { };
 
@@ -118,7 +124,16 @@ public final class OwnerDecision {
                 newestDone.put(d.sha(), d);   // dones is in time order: the last put is the newest
             }
         }
-        LateCarry.resolve(chain, in.pushes(), newestDone, verdicts);
+        Map<String, String> lateCarried = Map.of();
+        Map<String, DoneVerdict.Verdict> counted = new LinkedHashMap<>(verdicts);
+        try {
+            lateCarried = LateCarry.resolve(chain, in.pushes(), newestDone, verdicts);
+        } catch (RuntimeException e) {
+            // The late read is an addition to the verdicts: if it cannot be made, they stand as the rows alone give them.
+            verdicts.clear();
+            verdicts.putAll(counted);
+            log.warn("event=board_late_carry_failed base={} error={}", in.base(), e.toString(), e);
+        }
         int newest = -1;
         for (int i = chain.size() - 1; i >= 0; i--) {
             if (verdicts.containsKey(chain.get(i).sha())) {
@@ -135,6 +150,9 @@ public final class OwnerDecision {
 
         if (DoneVerdict.OK.equals(verdicts.get(tip.sha()).outcome())) {
             // Green: a clear row, for a topic with an open owner row, whatever the group's state.
+            if (open) {
+                logLateCarry(in, tip.sha(), lateCarried);
+            }
             return open ? new Decision(new Post("clear", tip.sha(), new LinkedHashMap<>()), null) : Decision.none();
         }
         if (in.group() == null) {
@@ -148,6 +166,9 @@ public final class OwnerDecision {
                 green = i;
                 break;
             }
+        }
+        if (green >= 0) {
+            logLateCarry(in, chain.get(green).sha(), lateCarried);
         }
         List<PushChain.Node> suspects = chain.subList(green + 1, newest + 1);
         boolean gap = suspects.stream().anyMatch(PushChain.Node::gapBefore);
@@ -185,6 +206,14 @@ public final class OwnerDecision {
             return new Decision(nudge(cur, curBody), due.at(), null);
         }
         return new Decision(null, due.at(), due.nudgeAt());
+    }
+
+    /** One line when a verdict that decides this evaluation was read again from earlier tips, naming both tips. */
+    private static void logLateCarry(Input in, String tip, Map<String, String> lateCarried) {
+        String from = lateCarried.get(tip);
+        if (from != null) {
+            log.info("event=board_late_carry base={} tip={} from={}", in.base(), tip, from);
+        }
     }
 
     /**
