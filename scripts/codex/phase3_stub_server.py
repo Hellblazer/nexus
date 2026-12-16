@@ -167,10 +167,10 @@ class Server:
                 return json.dumps({"tuple_id": out.get("tuple_id"), "to": to, "from": identity}), False
             if name == "tuple_rd":
                 out = self.call("POST", "/v1/tuples/rd", {k: args[k] for k in ("subspace", "keys_pattern", "n") if k in args}, token, 10)
-                return json.dumps(out.get("rows", [])), False
+                return json.dumps(out.get("tuples", [])), False
             if name == "tuple_in":
                 out = self.call("POST", "/v1/tuples/in", {k: args[k] for k in ("subspace", "keys_pattern", "claimant", "lease_s") if k in args}, token, 10)
-                return json.dumps({"tuple": out.get("row"), "claim_id": out.get("claim_id")} if out.get("row") else None), False
+                return json.dumps({"tuple": out.get("tuple"), "claim_id": out.get("claim_id")} if out.get("tuple") else None), False
             if name == "tuple_ack":
                 self.call("POST", "/v1/tuples/ack", {"claim_id": args["claim_id"], "claimant": args["claimant"]}, token, 10)
                 return "acked", False

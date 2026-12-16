@@ -199,24 +199,33 @@ class StubIdentityEngine:
         return {"id": m.id, "subspace": f"mailbox/{m.to}", "keys": {"to": m.to}, "created_at": m.created_at, "body": sent.get("body"),
                 "dims": {"from": m.sender}}
 
-    def _mine(self, owner: str | None, body: Mapping[str, Any]) -> list[Mail]:
-        """The owner's pending messages that the request's subspace and key pattern select (only its own mailbox is served)."""
+    def _selected(self, body: Mapping[str, Any]) -> list[Mail]:
+        """The pending mailbox rows the request's subspace and key pattern select, whoever asks: the client sends ``rd`` with no
+        identity token (``token_header.is_fenced`` fences only the claim, ack and mailbox verbs), so the engine's ``rd`` has no owner."""
         subspace = str(body.get("subspace", ""))
         pattern = body.get("keys_pattern") or {}
         want = pattern.get("to") if isinstance(pattern, Mapping) else None
-        return [m for m in self.mail if m.to == owner and subspace == f"mailbox/{owner}" and not m.consumed
-                and (want is None or want == m.to)]
+        return [m for m in self.mail if subspace == f"mailbox/{m.to}" and not m.consumed and (want is None or want == m.to)]
+
+    def _mine(self, owner: str | None, body: Mapping[str, Any]) -> list[Mail]:
+        """The owner's pending messages that the request's subspace and key pattern select (a claim serves only its own mailbox)."""
+        return [m for m in self._selected(body) if m.to == owner]
 
     def _tuple_verb(self, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """The engine's tuple wire (``TupleHandler``): ``rd`` answers ``{"tuples": [...]}`` (a descending read also echoes ``order``
+        and ``limit``), ``in`` answers ``{"tuple": row | null, "claim_id": id | null}``."""
         if route in READ_ONLY_ROUTES:
-            rows = self._mine(owner, body)[: max(1, int(body.get("n") or 1))]
-            return 200, {"rows": [self._row(m) for m in rows], "row": self._row(rows[0]) if rows else None}
+            n = max(1, int(body.get("n") or 1))
+            rows = self._selected(body)
+            if desc := body.get("order") == "desc":
+                rows = rows[::-1]
+            return 200, {"tuples": [self._row(m) for m in rows[:n]], **({"order": "desc", "limit": n} if desc else {})}
         if route in CLAIM_ROUTES:
             rows = self._mine(owner, body)
             if not rows:
-                return 200, {"row": None, "claim_id": None}
+                return 200, {"tuple": None, "claim_id": None}
             rows[0].state, rows[0].claim_id = "claimed", f"claim-{rows[0].id[:12]}"
-            return 200, {"row": self._row(rows[0]), "claim_id": rows[0].claim_id}
+            return 200, {"tuple": self._row(rows[0]), "claim_id": rows[0].claim_id}
         claimed = next((m for m in self.mail if m.claim_id and m.claim_id == body.get("claim_id") and m.to == owner), None)
         if claimed is None:
             return 404, {"error": "unknown_claim"}

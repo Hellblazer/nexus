@@ -18,6 +18,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tests._settle import settle
@@ -401,6 +402,25 @@ class TestStubIdentityEngine:
         assert first["identity_token_expires_in_seconds"] == 7.0 and first["id"] == again["id"] == "i101"
         assert first["identity_token"] != again["identity_token"] and first["generation"] == again["generation"] == 1
 
+    def test_the_tuple_verbs_answer_in_the_engines_wire_shape_and_rd_has_no_owner(self) -> None:
+        """``TupleHandler``: rd answers ``tuples`` (and for a descending read ``order`` and ``limit``), in answers ``tuple`` and
+        ``claim_id``; the client sends rd with no identity token, so an unowned rd selects by subspace and key pattern only."""
+        engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
+        owner, other = (engine.handle("POST", "/v1/identity", None, {})[1] for _ in range(2))
+        assert owner["id"] == "i101"
+        first, second = engine.deliver("i101", "i900", "one"), engine.deliver("i101", "i900", "two")
+        spec = {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"}}
+        code, read = engine.handle("POST", "/v1/tuples/rd", None, {**spec, "n": 5})
+        assert code == 200 and set(read) == {"tuples"} and [t["id"] for t in read["tuples"]] == [first, second]
+        _, newest = engine.handle("POST", "/v1/tuples/rd", None, {**spec, "n": 1, "order": "desc"})
+        assert newest == {"tuples": [read["tuples"][1]], "order": "desc", "limit": 1}
+        assert engine.handle("POST", "/v1/tuples/rd", None, {"subspace": "mailbox/i404", "keys_pattern": {"to": "i404"}})[1] == {"tuples": []}
+        want = {**spec, "claimant": "i101", "lease_s": 30}
+        assert engine.handle("POST", "/v1/tuples/in", other["identity_token"], want)[1] == {"tuple": None, "claim_id": None}  # a claim is the owner's
+        _, claim = engine.handle("POST", "/v1/tuples/in", owner["identity_token"], want)
+        assert claim["tuple"]["id"] == first and claim["claim_id"]
+        assert "row" not in read and "rows" not in read
+
     def test_the_engine_refuses_an_expired_token_once_the_clock_passes_its_life(self) -> None:
         clock = FakeClock()
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=clock)
@@ -558,6 +578,38 @@ class TestLapsedLeaseCheck:
                 settle(lambda: not engine.requests, 8.0, interval=0.1, what="the server's request to the engine")
                 answered = mcp.request("tools/list", timeout=5)  # still responsive while the call is stuck
         assert engine.requests and engine.requests[0].method in ("GET", "POST") and answered["tools"]
+
+
+class _ToolCallApp:
+    """The ``mcpServer/tool/call`` of a Codex app server, served by a bare stdio server: what ``explicit_read`` calls."""
+
+    def __init__(self, mcp: Any) -> None:
+        self.mcp = mcp
+
+    def rpc(self, method: str, params: dict[str, Any], seconds: float = 60) -> dict[str, Any]:
+        assert method == "mcpServer/tool/call" and params["server"] == "nexus"
+        return self.mcp.reply(self.mcp.call_async(params["tool"], params["arguments"], meta={"threadId": params["threadId"]}), seconds)
+
+
+class TestExplicitReadOverTheRealServer:
+    @pytest.mark.slow
+    @pytest.mark.skipif(os.name == "nt", reason="uses the POSIX console script of the installed server")
+    def test_the_three_explicit_calls_read_claim_and_ack_against_the_stand_in_engine(self, tmp_path: Path) -> None:
+        """``explicit_read``'s ``tuple_rd``, ``tuple_in`` and ``tuple_ack`` through the real ``nx-mcp-codex`` of this tree, which
+        reads the engine's ``tuples`` and ``tuple`` answers and sends ``rd`` with no identity token (nexus-c6t9v.3.5)."""
+        exe = Path(sys.executable).parent / "nx-mcp-codex"
+        assert exe.exists(), f"{exe} missing: the check would examine nothing (uv sync)"
+        ctx = _ctx(tmp_path)
+        ctx.clock = time.monotonic  # type: ignore[assignment]
+        ctx.sb.bin_dirs.append(exe.parent)
+        with engine_mod.StubIdentityEngine(life_s=LIFE) as engine, ctx.start_mcp(ctx.engine_server_env(engine)) as mcp:
+            mcp.initialize()
+            app = _ToolCallApp(mcp)
+            mcp.reply(mcp.call_async("mailbox_send", {"to": "i999", "body": "bind"}, meta=runs.THREAD_META), 30)
+            who = str(engine.mail[-1].sender)
+            report = runs.explicit_read(app, runs.THREAD_META["threadId"], engine, who)
+            assert "acked" in report
+            assert [m.state for m in engine.mail if m.to == who] == ["acked"]
 
 
 # -- rejected writes -----------------------------------------------------------------------------------------------------
