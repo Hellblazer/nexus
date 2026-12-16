@@ -105,7 +105,7 @@ def test_stage_0_names_only_flags_and_legs_the_script_has() -> None:
     for flag in flags:
         if flag in {"--only", "--release", "--base", "--paired-deploy", "--require-windows"}:
             assert f'"{flag}"' in script, flag
-    legs = set(re.findall(r"`(release-[a-z0-9-]+)`", step))
+    legs = set(re.findall(r"`(release-(?:floor|step8|first-run|plugins)[a-z0-9-]*)`", step))
     assert {"release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage", "release-plugins-static"} <= legs, legs
     for leg in legs:
         assert f'"{leg}"' in script, leg
@@ -210,7 +210,8 @@ def test_the_battery_is_two_legs_and_the_canary_moved_to_11c() -> None:
     assert "static pass only" in step
     cut = _step("11c")
     assert "canary" in cut and "first and only run" in cut, "11c owns the canary"
-    assert "advisory" not in cut.split("**Plugin out-of-repo gate")[1].split("Read the verdict")[0], "the only canary run is not advisory"
+    assert "after publish is advisory" not in cut, "the only canary run is not advisory; only the per-target sweep is"
+    assert "only its sweep is advisory" in cut
     assert "a red here is a plugin defect" in cut or "A canary red after publish" in cut
     assert "NX_BATTERY_PLUGIN_GATE_LIVE" in (ROOT / "tests" / "e2e" / "release-battery.sh").read_text(encoding="utf-8")
 
@@ -287,6 +288,28 @@ def test_the_rules_of_a_cut_are_stated_once() -> None:
     assert (ROOT / "scripts" / "select_affected_tests.py").exists()
 
 
+def test_6e_gates_the_engine_relay_of_a_paired_cut_with_a_schema_change() -> None:
+    step = _step("6e")
+    for needle in ("paired cut", "schema change", "engine-release Step 6", "relay waits for this 6e", "quotes its figures",
+                   "additive"):
+        assert needle in step, needle
+    assert "nexus/sam-ruling-engine-skill-legb-relay-2026-12-16" in _text()
+
+
+def test_step_9_points_at_the_engine_deploy_gates_before_the_client_tag() -> None:
+    step = _step("9")
+    assert "3h" in step and "3j" in step and "engine-release Step 4" in step
+    assert "green before the client tag" in step
+    assert step.index("green before the client tag") < step.index("git tag -a vX.Y.Z")
+
+
+def test_leg_b_is_not_described_as_deleted_where_the_ruling_brought_it_back() -> None:
+    history = " ".join(HISTORY.read_text(encoding="utf-8").split())
+    assert "leg B of 3h for a paired cut" in history and "returns for an unpaired" in history
+    assert "leg B of 3h, the 5c re-read" not in history
+    assert not re.search(r"leg B", _text()), "the client skill states nothing about leg B beyond the table row"
+
+
 def test_the_go_is_two_goes_and_the_prep_commit_is_defined() -> None:
     section = _section("## The go and the rules of a cut")
     rule1 = section[section.index("1. "):section.index("2. ")]
@@ -346,9 +369,8 @@ def test_the_rulings_table_carries_the_deep_cut() -> None:
 def test_the_rulings_table_maps_the_rulings_five_process_rules_to_the_skills_rules() -> None:
     text = _text()
     table = text[text.index("## Rulings this skill carries") : text.index("## Steps")]
-    assert "rules 1 to 5 of the ruling are rules 6, 7 and 8, 1 to 3, Step 8 and 5 of \"The go and the rules of a cut\"" in table or (
-        "ruling rule 1 = rule 6" in table and "ruling rule 4 = rules 1 to 3" in table
-    )
+    assert "the ruling's process rules 1 to 5, which are rules 6, 7 and 8, Step 8, rules 1 to 3 and rule 5" in table
+    assert "rule 4 there is the design's release-branch rule" in table
 
 
 def test_the_lane_document_follows_the_renumbering() -> None:
@@ -368,7 +390,7 @@ def test_the_contributing_walk_names_the_steps_that_exist() -> None:
     text = " ".join((ROOT / "docs" / "contributing.md").read_text(encoding="utf-8").split())
     walk = text[text.index("What the skill walks, in order:"):][:2200]
     assert "the preflight (0c)" not in walk and "the pre-push verification (8)" not in walk
-    assert "stage 0 (8)" in walk and "the battery" in walk and "(11d)" in walk
+    assert "stage 0 on the release commit (8)" in walk and "the release battery" in walk and "(11d)" in walk
     assert "Step 6d" not in text and "Step 6e's migration paragraph" in text
 
 
