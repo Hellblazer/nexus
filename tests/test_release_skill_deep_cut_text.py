@@ -290,7 +290,7 @@ def test_the_rules_of_a_cut_are_stated_once() -> None:
 
 def test_6e_gates_the_engine_relay_of_a_paired_cut_with_a_schema_change() -> None:
     step = _step("6e")
-    for needle in ("paired cut", "schema change", "engine-release Step 6", "relay waits for this 6e", "quotes its figures",
+    for needle in ("paired cut", "engine Step 5b's trigger", "engine-release Step 6", "relay part 2 waits for this 6e", "quotes",
                    "additive"):
         assert needle in step, needle
     assert "nexus/sam-ruling-engine-skill-legb-relay-2026-12-16" in _text()
@@ -427,9 +427,10 @@ def test_the_ci_rules_name_the_leg_that_runs() -> None:
 def test_cutting_a_release_says_what_the_deep_cut_changed() -> None:
     text = " ".join(CUTTING.read_text(encoding="utf-8").split())
     assert "2026-12-15" in text and "stage 0" in text
-    for phrase in ("hand preflight (Step 0c)", "source.sha pin PR (Step 8a)", "migration-branch step (6d)", "Step 11d", "mandatory-pins"):
+    for phrase in ("removed hand preflight", "source.sha pin PR (Step 8a)", "migration-branch step (6d)", "Step 11d", "mandatory-pins"):
         assert phrase in text, phrase
     assert "nexus-zzbtl" not in text, "docs/ must not cite a bead id newer than tests/fixtures/bead_ids.txt"
+    assert not re.search(r"\b0c\b", text), "Step 0c is deleted; the document names the removed preflight and no step number"
 
 
 def test_the_history_file_keeps_why_each_step_left() -> None:
@@ -451,3 +452,149 @@ def test_one_go_covers_the_freeze_and_the_tag_push() -> None:
     assert "Sam's one go for the named release covers both; nobody asks him a second time" in flat
     assert "the owner pushes the client tag without asking again" in flat
 
+
+
+# --- Fix round for the phase review, critique and paired-cut walk of aa718a1898 (nexus-zzbtl.21) -------------------------------
+
+ENGINE_SKILL = ROOT / ".claude" / "skills" / "engine-release" / "SKILL.md"
+CHECK_CLASSES = ROOT / "docs" / "agents" / "check-classes.md"
+CI_RULES = ROOT / ".claude" / "rules" / "ci-and-runners.md"
+
+
+def _rules() -> str:
+    return _section("## The go and the rules of a cut")
+
+
+def _rule(number: int) -> str:
+    section = _rules()
+    start = section.index(f" {number}. ")
+    nxt = section.find(f" {number + 1}. ", start)
+    return section[start : nxt if nxt != -1 else len(section)]
+
+
+def test_the_relay_of_a_paired_cut_goes_in_two_parts_so_no_step_waits_on_a_later_one() -> None:
+    """The walk's B1 deadlock: stage 0 needs the attestation, the attestation needs the relay, the relay waited for 6e, 6e waits for stage 0."""
+    five_a = _step("5a")
+    assert "relay part 1" in five_a and "relay part 2" in five_a
+    assert "--record-relay-attestation" in five_a and "before the pin commit" in five_a
+    assert "right after the paste" in five_a, "the attestation is recorded where the engine skill records it, after the paste"
+    assert "no step here waits" in five_a, "part 2 is the only part that waits for 6e"
+    assert "Before the commit, run `uv run python scripts/list_data_effects.py" not in five_a, "the client does not record it ahead of the paste"
+    six_e = _step("6e")
+    assert "relay part 1" in six_e and "does not wait for 6e" in six_e
+    assert "relay part 2" in six_e
+    rule2 = _rule(2)
+    assert "relay part 1" in rule2, "the pin commit follows part 1 and takes the attestation it recorded"
+    stage0 = _step("8")
+    assert "--paired-deploy" in stage0
+    order = _text()[_text().index("## Order: one gated sha") : _text().index("## What a change voids")]
+    assert "relay part 1" in order and "relay part 2" in order
+    # the scripts the text names: part 1's record flag exists, and stage 0's paired form is what reads it
+    assert "--record-relay-attestation" in (ROOT / "scripts" / "list_data_effects.py").read_text(encoding="utf-8")
+    floor = (ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
+    assert "check_data_effect_relay" in floor and "--paired-deploy" in floor
+    # no remaining wording says the relay as a whole waits for 6e
+    flat = _flat(_text())
+    assert "the relay waits for this 6e" not in flat and "relay waits for this 6e" not in flat.replace("relay part 2 waits for this 6e", "")
+
+
+def test_paired_means_a_client_release_will_pin_this_tag_and_the_owner_decides_at_the_go() -> None:
+    rule2 = _rule(2)
+    assert "paired" in rule2 and "will pin this engine tag" in rule2
+    assert "release owner decides" in rule2 and "at the go" in rule2 and "cut bead" in rule2
+    assert "unpaired" in rule2 and "Step 5b.1" in rule2 and "Step 3h" in rule2, "a slip makes the cut unpaired and the unpaired-only items run"
+    # the client skill states nothing about leg B beyond the table row (test_leg_b_is_not_described_as_deleted...): say it without the label
+    assert not re.search(r"leg B", _text())
+    engine = ENGINE_SKILL.read_text(encoding="utf-8")
+    assert "5b.1" in engine and "UNPAIRED" in engine
+
+
+def test_the_relay_hold_trigger_is_engine_step_5b_and_the_figures_are_the_union() -> None:
+    six_e = _step("6e")
+    assert "a new Liquibase changeset" in six_e and "data shape" in six_e
+    assert "paired cut that carries a schema change" not in _text()
+    for figure in ("the floor", "seed count", "row-count reconciliation", "`nx upgrade` time", "WAL figure", "wall time of each start",
+                   "engine on each start line"):
+        assert figure in six_e, figure
+    engine = _flat(ENGINE_SKILL.read_text(encoding="utf-8"))
+    assert "Trigger: `service/` since the last engine tag includes a new Liquibase changeset, or any change to a data shape" in engine
+    row = next(ln for ln in _text().splitlines() if "nexus/sam-ruling-engine-skill-legb-relay-2026-12-16" in ln and ln.startswith("|"))
+    assert "schema change" not in row and "Step 5b" in row
+
+
+def test_green_for_a_frozen_sha_is_the_engine_step_1b_reading() -> None:
+    rule1 = _rule(1)
+    assert "engine-release Step 1b" in rule1 or "engine skill's Step 1b" in rule1
+    assert "filter=latest" in rule1 and "total_count" in rule1
+    assert '.conclusion != "success" and .conclusion != "skipped"' in rule1
+    assert "`pytest-gate` for CI" not in rule1, "the two-named-checks reading is gone"
+    assert "Until nexus-zzbtl.17 lands" in rule1 and "stays valid after" in rule1
+    engine = ENGINE_SKILL.read_text(encoding="utf-8")
+    assert '.conclusion != "success" and .conclusion != "skipped"' in engine and "total_count" in engine
+
+
+def test_cutting_a_release_names_no_deleted_step() -> None:
+    text = CUTTING.read_text(encoding="utf-8")
+    assert not re.search(r"\bStep 0c\b|\b0c\b", text), "Step 0c is deleted"
+
+
+def test_the_stress_command_names_the_limit_an_integration_range_needs() -> None:
+    rule8 = _rule(8)
+    assert "--max-minutes 60" in rule8 and "integration" in rule8 and "partial" in rule8
+    assert "--proof stress.json --max-minutes 60" in rule8
+    script = (ROOT / "scripts" / "stress_new_tests.py").read_text(encoding="utf-8")
+    assert '"--max-minutes"' in script and "DEFAULT_MAX_MINUTES = 30" in script and "DEFAULT_MAX_MINUTES_INTEGRATION = 60" in script
+    assert 'proof["state"] = "partial"' in script
+
+
+def test_a_cut_with_no_engine_cut_in_it_still_runs_the_header_class_guard_before_the_tag() -> None:
+    step = _step("8")
+    grep = "git diff <last-client-tag>..HEAD -U0 -- src/nexus conexus | grep '^+' | grep -oE '\"X-[A-Za-z0-9-]+\"' | sort -u"
+    assert grep in step
+    assert grep in ENGINE_SKILL.read_text(encoding="utf-8"), "the client text copies the engine skill's 3e grep"
+    for needle in ("engine-release Step 3e", "report mode", "cut bead", "unexplained", "edge change"):
+        assert needle in step, needle
+    assert "git tag -l 'v[0-9]*' --sort=-v:refname | head -1" in step
+
+
+def test_a_release_note_added_after_the_gates_is_built_from_the_existing_release_body() -> None:
+    step = _step("11b")
+    edit = step.index("gh release edit vX.Y.Z --notes-file")
+    assert "gh release view vX.Y.Z --json body" in step[: edit + 80], "11b builds the file from the body the release has before it replaces it"
+    assert "replaces the whole body" in step
+
+
+def test_the_cloud_leg_harness_is_not_called_pre_tag() -> None:
+    row = next(ln for ln in CHECK_CLASSES.read_text(encoding="utf-8").splitlines() if ln.startswith("| `tests/scripts/test_cloud_leg.py`"))
+    assert "pre-tag" not in row and "after the deploy" in row
+
+
+def test_dual_has_a_hand_command_until_the_nightly_step_reaches_main() -> None:
+    flat = _flat(_text())
+    assert "tests/e2e/dual-embedder-gate.sh" in flat and "local-service-gate-nightly.yml" in flat
+    assert "until a release that carries" in flat or "until the release that carries" in flat
+    assert (ROOT / "tests" / "e2e" / "dual-embedder-gate.sh").exists()
+    nightly = (ROOT / ".github" / "workflows" / "local-service-gate-nightly.yml").read_text(encoding="utf-8")
+    assert "tests/e2e/dual-embedder-gate.sh" in nightly and "workflow_dispatch" in nightly, "the hand routes the text names exist"
+
+
+def test_the_ci_rules_call_the_mandatory_pins_hand_run_by_its_own_name() -> None:
+    rules = CI_RULES.read_text(encoding="utf-8")
+    assert "ci-evidence-contexts" not in rules, "that is a different leg, the one that passes when its pin skips"
+    assert "mandatory-pins check" in rules
+
+
+def test_11c_does_not_call_itself_the_only_canary_run_of_the_lane() -> None:
+    step = _step("11c")
+    assert "first and only run" in step, "a full cut runs the canary once, here"
+    assert "the plugin-only lane's battery runs the live canary" in step, "the lane's battery runs it live first, so there this is the second"
+    battery = (ROOT / "tests" / "e2e" / "release-battery.sh").read_text(encoding="utf-8")
+    assert "NX_BATTERY_PLUGIN_GATE_LIVE" in battery and "--plugin-only" in battery
+
+
+def test_the_lane_document_says_which_rules_of_a_cut_apply() -> None:
+    lane = _flat(LANE.read_text(encoding="utf-8"))
+    assert "The rules of a cut on this lane" in lane
+    block = lane[lane.index("The rules of a cut on this lane"):][:1800]
+    for needle in ("Rule 1", "Rules 2 and 3", "Rules 4 to 6", "Rules 7 and 8", "--base vX.Y.Z", "no develop sha"):
+        assert needle in block, needle

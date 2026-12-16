@@ -280,7 +280,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/scripts/test_ci_install_ripgrep.py` | A | ci | tests of a CI helper script |
 | `tests/scripts/test_ci_pyc_shm_lint.py` | A | ci | CI wiring pin for the lab-pool pytest job |
 | `tests/scripts/test_ci_shard_count_lint.py` | A | ci | CI shard count kept in four places |
-| `tests/scripts/test_cloud_leg.py` | A | release | offline plumbing tests of the pre-tag cloud leg harness |
+| `tests/scripts/test_cloud_leg.py` | A | release | offline plumbing tests of the cloud leg harness, which runs once after the deploy (release Step 6f) |
 | `tests/scripts/test_cloud_leg_header_census.py` | A | release | coverage census of the cloud leg's header drive; the leg is the gate, this keeps it complete |
 | `tests/scripts/test_context_budgets.py` | A | plugin | tests of the context-size ceiling script: repo shape |
 | `tests/scripts/test_context_budgets_report_mode.py` | A | plugin | tests of the context-size report mode and its total-bytes alarm line: repo shape |

@@ -12,6 +12,8 @@ Step 0 (beyond the floor check in item 4 below) does not apply, and neither do t
 migration decisions in Step 6e: the engine pin does not move and no migration ships.
 Step 6e does not run either (the skill's Step 6e says why).
 
+The rules of a cut on this lane ("The go and the rules of a cut" in the skill). Rule 1: the lane has no engine `TAG_SHA` and no develop sha to freeze, because the branch is cut off the base tag, which is already published, and the plugin commits are cherry-picked onto it. So the freeze go reads no sha. The tag-push go is the same go of Sam's for the named release: the owner pushes the tag once the PR's CI is green on the exact head and the battery's PLUGIN-ONLY verdict is in (item 6), and "green" is the skill's reading, every latest check-run `success` or `skipped` with at least one present. Rules 2 and 3 do not apply: the engine pin does not move, so there is no prep commit, no engine tag and no Service CI verdict. Rules 4 to 6 apply as written (a fix lands on the release branch, develop pushes wait while the release PR's CI runs, a changelog-only push reruns only what failed while `NX_RELEASE_PR_CARRY` is on). Rules 7 and 8 apply with `--base vX.Y.Z`, the base tag, in place of `origin/develop`.
+
 **1. When to use it.** The plugin fixes waiting in `conexus/PENDING_RELEASE.md`
 are worth shipping now, and there is no open release PR (a release PR already in
 flight is the normal release). If `src/`, `service/`, a dependency file or the
