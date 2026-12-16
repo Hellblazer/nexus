@@ -461,7 +461,7 @@ for cmd, cwd, tag in (
     A(cmd, cwd, tag)
 
 D("A", "git log --output=f", "primary", "W:not-from-primary")
-A(f"git clone {_URL} \"$(mktemp -d)\"", "primary", "mktemp")  # a new directory under the temp default: it was "a word the shell fills in" before nexus-h0krx.6
+D("A", f"git clone {_URL} \"$(mktemp -d)\"", "primary", "mktemp:withdrawn")
 
 # ---- nexus-h0krx.6: what the resolver could not place before, and a failed-cd twin for every new allow --------------------------------------
 # A loop body runs where its header ran: `cd X && for ...; do git ...; done` runs nothing when the cd fails, and the `;` before `do` is not a
@@ -545,13 +545,14 @@ D("A", "cd <nested> && X=--apply; git apply --check $X p.diff", "primary", "var:
 D("A", "cd <nested> && X=-w; git hash-object $X f.txt", "primary", "var:conditional")
 D("A", "cd <nested> && B=<scratch>/b.bundle; git bundle create $B HEAD", "primary", "var:conditional")
 D("A", "cd <nested> && X=expire; git reflog $X --all", "primary", "var:conditional")
-# a directory made by `mktemp -d`, and a process id in a path: placed by what is around them
-A("T=$(mktemp -d) && cd $T && git init -q r && git -C r commit --allow-empty -m x", "primary", "mktemp")
-A("cd $(mktemp -d) && git init -q r && cd r && git commit --allow-empty -m x", "primary", "mktemp")
-A("T=$(mktemp -d <scratch>/tXXXX) && cd $T && git init -q . && git add f.txt", "primary", "mktemp")
-A("T=$(mktemp -d -t probe.XXXX) && mkdir $T/r && cd $T/r && git init -q . && git add f.txt", "primary", "mktemp")
+# a name made by `mktemp -d` is its value or empty (a failed mktemp, or a TMPDIR the guard cannot see), so it is never a place: withdrawn in the
+# fix round of nexus-h0krx.4. A process id in a path is digits and is placed by what is around it.
+D("A", "T=$(mktemp -d) && cd $T && git init -q r && git -C r commit --allow-empty -m x", "primary", "mktemp:withdrawn")
+D("A", "cd $(mktemp -d) && git init -q r && cd r && git commit --allow-empty -m x", "primary", "mktemp:withdrawn")
+D("A", "T=$(mktemp -d <scratch>/tXXXX) && cd $T && git init -q . && git add f.txt", "primary", "mktemp:withdrawn")
+D("A", "T=$(mktemp -d -t probe.XXXX) && mkdir $T/r && cd $T/r && git init -q . && git add f.txt", "primary", "mktemp:withdrawn")
 A("B=<scratch>/probe-$$; mkdir -p $B/primary && cd $B/primary && git init -q -b develop . && git add f.txt", "primary", "pid")
-A("cd <nested> && T=$(mktemp -d) && git -C $T init -q && git -C $T add f.txt", "primary", "mktemp")
+D("A", "cd <nested> && T=$(mktemp -d) && git -C $T init -q && git -C $T add f.txt", "primary", "mktemp:withdrawn")
 D("A", "T=$(mktemp -d); cd <primary>/.claude; git add f.txt", "nested", "mktemp:twin")
 D("A", "T=$(mktemp -d) && cd $T; git add f.txt", "primary", "mktemp:twin")
 D("A", "cd $(mktemp -d); git add f.txt", "primary", "mktemp:twin")
@@ -560,7 +561,7 @@ D("A", "cd $(mktemp -d tXXXX) && git add f.txt", "primary", "mktemp:twin")
 D("A", "cd $(mktemp -d $X) && git add f.txt", "primary", "mktemp:twin")
 D("A", "cd $(mktemp -d -p <primary>) && git add f.txt", "nested", "mktemp:twin")
 D("A", "cd $(mktemp) && git add f.txt", "primary", "mktemp:twin")
-A("T=$(mktemp -d); cd $T/r || exit 1; git add f.txt", "primary", "mktemp")  # the cd fails or lands in the new directory; nothing runs in the primary
+D("A", "T=$(mktemp -d); cd $T/r || exit 1; git add f.txt", "primary", "mktemp:withdrawn")  # an empty $T makes `cd /r` fail, but the name is not a place the guard can read
 D("A", "T=$(mktemp -d <primary>/tXXXX) && git -C $T init -q && git add f.txt", "primary", "mktemp:twin")
 D("A", "B=<primary>/probe-$$; mkdir -p $B && cd $B && git add f.txt", "nested", "pid:twin")
 D("A", "B=<primary>/probe-$$; cd $B; git add f.txt", "primary", "pid:twin")
@@ -573,6 +574,60 @@ A("GIT_COMMITTER_DATE=x git clone -q https://example.invalid/o/r.git <scratch>/i
 D("A", "GIT_AUTHOR_NAME=a GIT_DIR=<common> git init -q <scratch>/ident", "primary", "new-repo:identity")
 D("A", "GIT_AUTHOR_NAME=a git init -q <primary>/ident", "primary", "new-repo:identity")
 D("A", "GIT_AUTHOR_NAME=a GIT_TEMPLATE_DIR=<scratch> git init -q <scratch>/ident", "primary", "new-repo:identity")
+
+# ---- fix round 2 (nexus-h0krx.4 to .7): every row denies from the primary and from a linked worktree ---------------------------------
+def DB(cmd: str, *tags: str) -> None:
+    for cwd in ("primary", "nested"):
+        D("A", cmd, cwd, "fix2", *tags)
+
+
+# B1/B2: a name `mktemp -d` makes is its value or empty; TMPDIR set in the command moves the directory it makes
+for _c in ('D=$(mktemp -d); cd "$D" && git commit -qm x', 'D=$(mktemp -d); git -C "$D" commit -qm x', 'git -C "$(mktemp -d)" commit -qm x',
+           'cd "$(mktemp -d)" && git commit -qm x', 'T=$(mktemp -d) && cd "$T" && git init -q && git commit -qm x',
+           'D=$(mktemp -d) && (cd $D && git add f && git commit -qm t)', 'D=$(mktemp -d); cd $D && git add f',
+           'H=$(mktemp -d); cd $H/proj && git init -q . && git add f',
+           "export TMPDIR=<primary>/.tmp && cd $(mktemp -d) && git add f", "TMPDIR=<primary>/sub; D=$(mktemp -d); cd $D && git commit -qm x",
+           "TMPDIR=$P; export TMPDIR; D=$(mktemp -d) && git -C $D commit -qm x"):
+    DB(_c, "mktemp:twin")
+# B3: a name set where it may not run is unset or old afterwards
+for _c in ('cd <sibling> && W=$PWD || git -C "$W" add f', 'cd <sibling> && if true; then W=$PWD; fi; git -C "$W" add f',
+           'cd <sibling> && for d in a b; do W=$PWD; done; git -C "$W" add f', 'cd <sibling> && while true; do W=$PWD; break; done; git -C "$W" add f',
+           'if cd <sibling>; then W=$PWD; fi; git -C "$W" add f', 'for d in $EMPTY; do W=<sibling>; done; git -C "$W" add f',
+           'echo | W=$PWD; git -C "$W" add f', 'cd <sibling> && case x in x) W=$PWD;; esac; git -C "$W" add f',
+           'cd <sibling> && f() { W=$PWD; }; f; git -C "$W" add f', 'cd <sibling> && { W=$PWD; }; git -C "$W" add f',
+           'cd <sibling> && (W=$PWD); git -C "$W" add f', 'W=<sibling>; for d in a; do git -C "$W" add f; W=<primary>; done',
+           'true || W=<sibling> && git -C "$W" add f', 'W=<sibling> & git -C "$W" add f',
+           'W=<primary>; f() { git -C "$W" add f; }; W=<sibling>; f'):
+    DB(_c, "var:unset")
+# P1 negated cd, P2 a backgrounded list, P3 the last stage of a pipeline
+for _c in ("if ! cd <sibling>; then git add f; fi", "! cd <sibling> && git add f", "! cd <sibling> || git add f; git commit -qm x"):
+    D("A", _c, "primary", "fix2", "negated-cd")
+    A(_c, "nested", "fix2", "negated-cd")  # from a linked worktree a cd that fails leaves git in a linked worktree: nothing reaches the primary
+for _c in ("cd <sibling> && sleep 1 & git add f", "cd <sibling> && true & git add f", "(cd <sibling> && sleep 1) & git commit -qm x",
+           "cd <sibling> && sleep 1 &\ngit add f"):
+    D("A", _c, "primary", "fix2", "background")
+    A(_c, "nested", "fix2", "background")  # as above: the shell stays in the linked worktree it started in
+for _c in ("cd <sibling> && ls | cd <primary> && git add f", "cd <sibling> && ls | cd <primary>; git add f"):
+    DB(_c, "pipe-last-stage")
+# P4: a name rewritten without `=`
+for _how in ("read W <<< <primary>", "printf -v W %s <primary>", "eval W=<primary>", "mapfile -t W <<< <primary>", "readarray W <<< <primary>",
+             "getopts a W", "let W=1", "unset W", "for W in <primary>; do :; done", "select W in <primary>; do break; done",
+             "declare -n W=X", "source ./env.sh", ". ./env.sh", 'read -r "$N"'):
+    DB("W=<sibling> && " + _how + '; git -C "$W" add f', "var:rewrite")
+    DB("W=<sibling>; " + _how + '; git -C "$W" add f', "var:rewrite")
+# `W+=x` appends to W: its value is not x
+for _c in ('W=<nested>; W+=/..; git -C "$W" add f', 'W=<nested> && W+=/.. && git -C "$W" add f', 'W=<nested>/..; W+=/.; git -C "$W" add f'):
+    DB(_c, "var:append")
+# P5: a directory change hidden in a body
+for _c in ("cd <sibling> && for d in <primary>; do $CD $d; git add f; done", "cd <sibling> && for d in <primary>; do eval cd $d; git add f; done",
+           "cd <sibling> && for d in <primary>; do source ./cd.sh; git add f; done", "cd <sibling> && for d in <primary>; do . ./cd.sh; git add f; done",
+           "cd <sibling> && for d in <primary>; do c=cd; $c $d; git add f; done", "cd <sibling> && for d in <primary>; do command cd $d; git add f; done",
+           "cd <sibling> && while read d; do builtin cd $d; git add f; done < dirs", "cd <sibling> && f() { $CD <primary>; git add f; }; f"):
+    DB(_c, "body:hidden-cd")
+# P6: a function called from a `$( )` at another directory
+for _c in ("f() { git add f; }; x=$(cd <primary> && f)", "f() { git add f; }; cd <sibling> && x=$(cd <primary> && f)",
+           "f() { git add f; }; x=$(cd <primary>; f)"):
+    DB(_c, "function:subst")
 
 # ---- the seatbelt (row S): what it denies today, from the payload cwd; target mode never lets through what it denies -----------------
 # The nested worktree is dirty (a changed file and an untracked file) so the state rows fire.
