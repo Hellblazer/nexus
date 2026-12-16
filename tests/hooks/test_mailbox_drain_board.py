@@ -422,6 +422,7 @@ def nexus_standin(scripts_on_path, monkeypatch):
     saved = {k: v for k, v in sys.modules.items() if k == "nexus" or k.startswith("nexus.")}
     original_context = ssl.SSLContext
     board_mod = _board_module()
+    finders: list[_NexusStandIn] = []
 
     def stand_in(init, *, swaps: bool, on: bool = True) -> _NexusStandIn:
         monkeypatch.setattr(board_mod, "_PACKAGE_SWAPS_SSL", swaps, raising=False)
@@ -430,10 +431,13 @@ def nexus_standin(scripts_on_path, monkeypatch):
         for key in saved:
             sys.modules.pop(key, None)
         finder = _NexusStandIn(init)
-        monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+        sys.meta_path.insert(0, finder)  # the finder answers only ``nexus*`` names; the teardown below removes this very object
+        finders.append(finder)
         return finder
 
     yield stand_in
+    for finder in finders:
+        sys.meta_path.remove(finder)
     ssl.SSLContext = original_context  # a test that swapped the class must not leave it swapped
     for key in [k for k in sys.modules if k == "nexus" or k.startswith("nexus.")]:
         del sys.modules[key]
@@ -451,20 +455,42 @@ def test_the_drain_starts_only_after_the_package_init_that_swaps_the_ssl_class(n
     while the drain's request thread was between ``ssl.SSLContext(...)`` and its first property set, the set recursed to
     RecursionError and the mail read as absent (native Windows, test_drain_credential_binding, 2026-12-16). The drain starts when
     ``_Board`` returns, so on Windows the package init is over by then; elsewhere it swaps nothing and ``_Board`` does not wait."""
-    package = nexus_standin(lambda: time.sleep(0.3), swaps=swaps)
-    board = _make_board()
+    release = threading.Event()
+    package = nexus_standin(lambda: release.wait(10), swaps=swaps)
+    boards: list[object] = []
+    returned = threading.Event()
+
+    def start_board() -> None:
+        boards.append(_make_board())
+        returned.set()
+
+    starter = threading.Thread(target=start_board, daemon=True)
+    starter.start()
     try:
-        assert package.done.is_set() is swaps, "_Board returned before the package init" if swaps else "_Board waited off Windows"
+        assert package.entered.wait(5), "the board thread never began the package init"
+        if swaps:
+            assert not returned.wait(0.3), "_Board returned before the package init"
+            release.set()
+            assert returned.wait(5), "_Board did not return once the package init was over"
+            assert package.done.is_set()
+        else:
+            assert returned.wait(5), "_Board waited off Windows"
+            assert not package.done.is_set()
     finally:
-        board.finish()
+        release.set()
+        starter.join(timeout=5)
+        for board in boards:
+            board.finish()
 
 
 def test_a_context_built_by_the_drain_after_the_board_returns_survives_the_class_swap_on_any_os(nexus_standin) -> None:
-    """The race of nexus-xmqr2 on any OS (the Windows-only part is only that the real init swaps): the package init rebinds
-    ``ssl.SSLContext`` 0.1 s in, and the drain's request thread builds its context through the real
-    ``_endpoint_resolve.bearer_ssl_context`` while a pre-swap class is still bound and slow to construct (0.3 s), as it is when the
-    swap lands between ``ssl.SSLContext(...)`` and the first property set. With the board waiting, the request thread starts after
-    the swap and builds from the swapped class; without it the property set recurses (RecursionError, the thread dies, no body)."""
+    """The race of nexus-xmqr2 on any OS (the Windows-only part is only that the real init swaps): the drain's request thread
+    builds its context through the real ``_endpoint_resolve.bearer_ssl_context`` while a pre-swap class is still bound; that class
+    signals once it is inside its constructor and holds there until the package init has rebound ``ssl.SSLContext``, as when the
+    swap lands between ``ssl.SSLContext(...)`` and the first property set. The init rebinds only after that signal, so the
+    ordering is fixed by events and not by timing. With the board waiting, the request thread starts after the swap, never enters
+    the pre-swap class, and builds from the swapped one (the init's wait for the signal expires); without it the property set
+    recurses (RecursionError, the thread dies, no body)."""
     import _ssl  # noqa: PLC0415
     import ssl  # noqa: PLC0415
 
@@ -472,10 +498,14 @@ def test_a_context_built_by_the_drain_after_the_board_returns_survives_the_class
 
     pre_swap = ssl.SSLContext
 
-    class _Lagging(pre_swap):  # the pre-swap class, with a construction slow enough for the swap to land inside it
+    in_constructor = threading.Event()
+    swapped = threading.Event()
+
+    class _Lagging(pre_swap):  # the pre-swap class, held in its constructor until the swap has landed
         def __init__(self, *args, **kwargs) -> None:  # noqa: ANN002,ANN003 -- the SSLContext signature
             super().__init__()
-            time.sleep(0.3)
+            in_constructor.set()
+            assert swapped.wait(5), "the swap never landed"
 
     class _Swapped(pre_swap):  # as truststore's class is: a subclass of the interpreter's own that sets these on the C base
         @property
@@ -495,8 +525,9 @@ def test_a_context_built_by_the_drain_after_the_board_returns_survives_the_class
             _ssl._SSLContext.verify_flags.__set__(self, value)
 
     def swap_the_class() -> None:
-        time.sleep(0.1)
+        in_constructor.wait(0.5)  # a request thread already in the pre-swap constructor; none comes when the board has waited
         ssl.SSLContext = _Swapped
+        swapped.set()
 
     ssl.SSLContext = _Lagging
     package = nexus_standin(swap_the_class, swaps=True)
