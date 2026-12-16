@@ -87,6 +87,8 @@ SIGNAL_SLICE_S = 0.05
 #: A leg that reports (green, with a finding the push gate lists) is shown in full by that leg's own command; the block keeps its first lines.
 MAX_REPORTED_LINES = 6
 MAX_DETAIL_CHARS = meta_bg.MAX_DETAIL_CHARS
+#: How much of a reported finding the hand-over file keeps for a reused leg (the report shows MAX_REPORTED_LINES lines of it).
+MAX_HANDOVER_DETAIL_CHARS = 4000
 
 #: The RDR-229 censuses, each with a ``<tree-root> --check`` command. The move-template census's violations are also the writer census's
 #: ``template_violations`` red (the writer census imports it); both legs run, so a violation shows under each name.
@@ -196,13 +198,19 @@ def _gate_leg(name: str, ruff_files: tuple[str, ...]) -> Leg:
     return Leg(name, CHEAP, run, reproduce=spec.reproduce)
 
 
+_CENSUS_STALE = re.compile(r"CENSUS_(?:LINES|SIDECAR)_STALE \d+$")
+
+
 def _census_leg(name: str, script: str) -> Leg:
     reproduce = f"python3 {script} <tree-root> --check"
 
     def run(ctx: Ctx) -> LegResult:
         code, out = _exec([ctx.python, script, str(ctx.tree), "--check"], ctx.tree, CHEAP)
         if code == 0:
-            return LegResult(True, reproduce=reproduce)
+            # Green, but the census may have said that rows only MOVED (CENSUS_LINES_STALE n, CENSUS_SIDECAR_STALE m: scripts/_census_rows.py,
+            # report mode, nexus-zzbtl.2). This report is the only place those lines reach a person, so they are the leg's reported finding.
+            stale = [ln.strip() for ln in out.splitlines() if _CENSUS_STALE.match(ln.strip())]
+            return LegResult(True, "\n".join(stale), reported=bool(stale), reproduce=reproduce)
         return _red(f"{script} --check exited {code}: the committed census differs from a fresh run (regenerate it with --write).\n{_clip(out)}", reproduce)
 
     return Leg(name, CHEAP, run, needs=(script,), reproduce=reproduce)
@@ -542,8 +550,8 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
         for leg in level:
             if leg.name in reuse:
                 entry = reuse[leg.name]
-                results[leg.name] = LegResult(True, seconds=float(entry.get("seconds", 0.0)), reported=bool(entry.get("reported")),
-                                              note="reused", reproduce=leg.reproduce)
+                results[leg.name] = LegResult(True, str(entry.get("detail") or ""), seconds=float(entry.get("seconds", 0.0)),
+                                              reported=bool(entry.get("reported")), note="reused", reproduce=leg.reproduce)
             else:
                 results[leg.name] = ran[leg.name]
     _check_interrupt()
@@ -630,7 +638,7 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
             lines.append(f"  reproduce: {result.reproduce}")
     for name, result in results.items():
         if result.ok and result.reported:
-            lines.append(f"PUSH_STAGE0_REPORTED {name} ({result.seconds:.1f}s): a finding the push gate reports and does not refuse")
+            lines.append(f"PUSH_STAGE0_REPORTED {name} ({result.seconds:.1f}s): a finding the leg reports and does not refuse")
             shown = [ln.rstrip()[:MAX_DETAIL_CHARS] for ln in result.detail.splitlines() if ln.strip()]
             lines += [f"  {ln}" for ln in shown[:MAX_REPORTED_LINES]]
             if len(shown) > MAX_REPORTED_LINES:
@@ -664,7 +672,11 @@ def _build_ctx(args: argparse.Namespace, tree: Path) -> Ctx:
 
 def _handover_entries(legs: list[Leg], results: dict[str, LegResult]) -> dict[str, dict]:
     pure = {leg.name: leg.pure for leg in legs}
-    return {n: {"ok": r.ok, "reported": r.reported, "seconds": round(r.seconds, 2), "pure": pure.get(n, True)} for n, r in results.items()}
+    entries = {n: {"ok": r.ok, "reported": r.reported, "seconds": round(r.seconds, 2), "pure": pure.get(n, True)} for n, r in results.items()}
+    for n, r in results.items():
+        if r.ok and r.reported and r.detail:     # what a reused leg shows again in the next report (the first lines: a report shows only those)
+            entries[n]["detail"] = "\n".join(ln.rstrip()[:MAX_DETAIL_CHARS] for ln in r.detail.splitlines() if ln.strip())[:MAX_HANDOVER_DETAIL_CHARS]
+    return entries
 
 
 def _write_launch_note(path: Path | None, ctx: Ctx, results: dict[str, LegResult]) -> None:

@@ -85,3 +85,63 @@ def test_the_process_exits_128_plus_the_signal_not_stage_0s_own_error_code(clone
             proc.wait()
     assert proc.returncode == 128 + sig, out + err
     assert s0.signal_exit(sig) == 128 + sig
+
+
+# ── helpers for the legs below ───────────────────────────────────────────────
+
+def _commit_file(work: Path, rel: str, text: str) -> str:
+    path = work / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    _git("add", rel, cwd=work)
+    _git("commit", "-q", "-m", f"add {rel}", cwd=work)
+    return _git("rev-parse", "HEAD", cwd=work)
+
+
+def _main(work: Path, tip: str, legs: list[s0.Leg], *extra: str, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    code = s0.main(["--repo", str(work), "--tip", tip, "--base", "refs/remotes/origin/develop", *extra], legs_factory=lambda _ctx: (legs, {}))
+    return code, capsys.readouterr().out
+
+
+# ── F2: a census that says rows only moved reaches the report ────────────────
+
+CENSUS_OUT = "CENSUS_LINES_STALE 3\nCENSUS_SIDECAR_STALE 2\n"
+
+
+def _fake_census(exit_code: int, out: str) -> str:
+    return f"import sys\nsys.stdout.write({out!r})\nsys.exit({exit_code})\n"
+
+
+def test_a_census_that_exits_0_with_stale_lines_is_green_and_reported_not_silent(clone, capsys) -> None:
+    """A census whose rows only moved prints CENSUS_LINES_STALE and CENSUS_SIDECAR_STALE and exits 0. The leg used to drop that output, so no
+    reader (this report or CI) ever saw it. It is green, with the lines as its reported finding; a census with nothing to say is plain green."""
+    work, _tip = clone
+    tip = _commit_file(work, "scripts/fake_census.py", _fake_census(0, CENSUS_OUT))
+    leg = s0._census_leg("fake-census", "scripts/fake_census.py")
+    code, out = _main(work, tip, [leg], capsys=capsys)
+    assert code == 0 and "PUSH_STAGE0_RED" not in out and "red=0" in out
+    assert "PUSH_STAGE0_REPORTED fake-census" in out and "  CENSUS_LINES_STALE 3" in out and "  CENSUS_SIDECAR_STALE 2" in out
+    quiet = _commit_file(work, "scripts/fake_census.py", _fake_census(0, "all rows match\n"))
+    code, out = _main(work, quiet, [leg], capsys=capsys)
+    assert "PUSH_STAGE0_REPORTED" not in out and "PUSH_STAGE0_GREEN fake-census" in out
+
+
+def test_a_census_that_exits_1_is_still_red_whatever_it_printed(clone, capsys) -> None:
+    work, _tip = clone
+    tip = _commit_file(work, "scripts/fake_census.py", _fake_census(1, CENSUS_OUT))
+    code, out = _main(work, tip, [s0._census_leg("fake-census", "scripts/fake_census.py")], "--enforce", capsys=capsys)
+    assert code == 1 and "PUSH_STAGE0_RED fake-census" in out and "PUSH_STAGE0_REPORTED" not in out
+
+
+def test_a_reused_leg_shows_the_finding_it_reported_when_it_ran(clone, tmp_path: Path, capsys) -> None:
+    """The two-step --allowed-paths-from-range push runs stage 0 twice; the second run reuses the first's greens. The reused leg lost its
+    reported lines, so the report the pusher reads last no longer showed the finding."""
+    work, _tip = clone
+    tip = _commit_file(work, "scripts/fake_census.py", _fake_census(0, CENSUS_OUT))
+    leg = s0._census_leg("fake-census", "scripts/fake_census.py")
+    handover = tmp_path / "h" / "file.json"
+    _code, first = _main(work, tip, [leg], "--handover", str(handover), "--reuse-green", capsys=capsys)
+    assert "  CENSUS_LINES_STALE 3" in first and "PUSH_STAGE0_REUSED" not in first
+    _code, second = _main(work, tip, [leg], "--handover", str(handover), "--reuse-green", capsys=capsys)
+    assert "PUSH_STAGE0_REUSED fake-census" in second
+    assert "PUSH_STAGE0_REPORTED fake-census" in second and "  CENSUS_LINES_STALE 3" in second and "  CENSUS_SIDECAR_STALE 2" in second
