@@ -589,7 +589,7 @@ and `init` write the path they name, so they are judged by it:
 Added 2026-12-15 (nexus-h0krx.5), inert verbs. Each is judged by what it
 writes. A verb that writes into the repository's objects, refs, index or
 config stays guarded. On the allowlist now: `range-diff`, `diff-tree`,
-`patch-id`, `hash-object` without `-w`, `diff --no-index`, `apply` with
+`patch-id`, `hash-object` (with `-w` since nexus-h0krx.19, below), `diff --no-index`, `apply` with
 `--check`, `--stat`, `--numstat` or `--summary` and without `--apply`,
 `merge-file` with `-p`/`--stdout` (without it, the output file is judged by
 where it sits), `merge-tree` in its three-argument form, `reflog` read forms
@@ -599,17 +599,20 @@ where it sits), `merge-tree` in its three-argument form, `reflog` read forms
 denied by the seatbelt, which runs first, as row S), and `git log -F`/`-E`. Kept denied, each with its reason:
 `write-tree` writes a tree object the index names, and `bundle unbundle` writes
 objects and refs. Relaxed 2026-12-16 (nexus-h0krx.19, Sam's ruling on ask
-`rdr260-object-writers`, option 1): the object-only writers pass from the
-primary, since each adds unreferenced objects to the object store and never the
-tree, the index, HEAD or a ref: `hash-object -w`, `merge-tree --write-tree` and
-the two-operand `merge-tree` (flags `--name-only`, `-z`, `--[no-]messages`,
-`--quiet`, `--allow-unrelated-histories`, `--merge-base`, `-X`/`--strategy-option`
-and `--stdin`, over two operands or none with `--stdin`), and `stash create
-[<message>]` (no flag; a dash-led word denies). Every other writing form stays
-denied: `write-tree`, `stash store` and `stash`/`stash push` (`refs/stash`),
-`update-ref`, `commit-tree`, `mktree`, `read-tree`, `update-index`; a command
-that makes an object reachable is judged as its own command, so `hash-object -w
-f && git update-ref refs/heads/x HEAD` denies on the `update-ref`. For `apply`, `merge-file`, `merge-tree`,
+`rdr260-object-writers`, option 1, narrowed by his review ruling the same
+day): two object-only writers pass from the primary, `hash-object -w` and
+`stash create [<message>]` (no flag; a dash-led word denies). Each adds
+unreferenced objects to the object store and writes no ref, no tree contents
+and no HEAD; `stash create` may refresh the stat data of the index file under
+`index.lock`, as `git status` does. `merge-tree --write-tree` and the
+two-operand `merge-tree` stay denied, because they can run a configured merge
+driver (`merge.<name>.driver`, which nexus sets for beads) with the primary as
+the working directory and leave temporary files in its tree; only the
+three-operand form passes. Every other writing form stays denied: `write-tree`,
+`stash store` and `stash`/`stash push` (`refs/stash`), `update-ref`,
+`commit-tree`, `mktree`, `read-tree`, `update-index`; a command that makes an
+object reachable is judged as its own command, so `hash-object -w f && git
+update-ref refs/heads/x HEAD` denies on the `update-ref`. For `apply`, `merge-file`, `merge-tree`,
 `reflog`, `bundle` and `hash-object` a word the shell fills in denies, since
 `git reflog ${x}expire` would otherwise pass. The `GIT_AUTHOR_*` and
 `GIT_COMMITTER_*` variables no longer send a `clone` or `init` somewhere
@@ -1717,7 +1720,10 @@ temporary log.
   bar and the sample, and the soak report lists them on their own line.
 - 2026-12-16: Sam ruled on ask `rdr260-object-writers` (T2
   `nexus/sam-ruling-rdr260-asks-and-stress-cost-2026-12-16`, option 1) that
-  `hash-object -w`, `merge-tree --write-tree` (and the two-operand form) and
-  `stash create` pass from the primary, because they write only unreferenced
-  objects; `write-tree` and every other writing form stay denied, each with a
-  deny twin in the case table (nexus-h0krx.19).
+  object-only writers pass from the primary; his review ruling the same day
+  (T2 `nexus/sam-ruling-rdr260-object-writers-review-2026-12-16`) narrowed it
+  to `hash-object -w` and `stash create`. `merge-tree --write-tree` and the
+  two-operand form stay denied because they can run a merge driver; `stash
+  create` may refresh the index file's stat data under `index.lock`.
+  `write-tree` and every other writing form stay denied, each with a deny twin
+  in the case table (nexus-h0krx.19).

@@ -193,8 +193,8 @@ _READ: dict[str, Spec] = {
     "cherry": _spec(long="verbose abbrev", short="v"),
     "ls-remote": _spec(long="heads tags refs quiet symref get-url", valued="sort", short="qht"),
     # nexus-h0krx.5: verbs that write nothing to the repository they run in. diff-tree and range-diff read commits and print, patch-id
-    # reads stdin. hash-object takes -w since nexus-h0krx.19 (Sam, 2026-12-16): it writes one unreferenced loose object, never a ref,
-    # the index or the tree.
+    # reads stdin. hash-object takes -w since nexus-h0krx.19 (Sam, 2026-12-16): it writes one unreferenced loose object, no ref, no tree
+    # contents and no HEAD.
     "range-diff": _merge(_DIFF, _spec(long="no-dual-color left-only right-only notes no-notes", valued="creation-factor")),
     "diff-tree": _merge(_LOG, _spec(long="root no-commit-id stdin recursive", short="r")),
     "hash-object": _spec(long="stdin stdin-paths no-filters literally", valued="path", short="w", shortv="t"),
@@ -226,14 +226,7 @@ _APPLY = _spec(
     valued="whitespace directory exclude include", short="Rvq", shortv="pC",
 )
 _MERGE_FILE = _spec(long="stdout quiet diff3 zdiff3 ours theirs union", valued="marker-size diff-algorithm", short="pq", shortv="L")
-# merge-tree: the trivial three-operand form writes nothing; the two-operand form and --write-tree write the merge result as objects
-# (nexus-h0krx.19: unreferenced objects only, so they pass). --stdin reads one merge per line and takes no operands.
-_MERGE_TREE = _spec(
-    long="trivial-merge write-tree name-only messages no-messages quiet allow-unrelated-histories stdin", valued="merge-base strategy-option",
-    short="z", shortv="X",
-)
-#: ``stash create [<message>]`` builds a commit object for the dirty state and stores it nowhere: no ``refs/stash``, no tree, no index.
-#: It takes no flags (git reads a dash-led word as part of the message); the guard denies one rather than guess.
+_MERGE_TREE = _spec(long="trivial-merge")
 
 #: Verbs the allowlist reads, for the case-table non-vacuity test (a verb listed here needs an allow case).
 READ_VERBS: tuple[str, ...] = tuple(sorted(
@@ -314,7 +307,7 @@ def _positionals(args: list[str], spec: Spec) -> list[str]:
     return _walk(spec, args)[2]
 
 
-#: Verbs whose read-only form depends on a flag or word being absent (``apply`` without ``--check``, ``reflog expire``, ``hash-object -w``): a
+#: Verbs whose read-only form depends on a flag or word being absent (``apply`` without ``--check``, ``reflog expire``): a
 #: word the shell fills in at run time could be that flag or word, so each word is read as its literal value, and one that has none
 #: (an unknown variable, a substitution, a glob, a brace) or splits into several denies.
 STRICT_WORD_VERBS: frozenset[str] = frozenset({"apply", "merge-file", "merge-tree", "reflog", "bundle", "hash-object"})
@@ -326,7 +319,9 @@ MAYBE_UNSET_OK: frozenset[str] = frozenset({"apply", "hash-object", "merge-tree"
 
 
 def stash_create_ok(args: list[str]) -> tuple[bool, str]:
-    """``stash create`` with the words after it: a message, and no word that starts with a dash."""
+    """``stash create [<message>]`` with the words after it: a message, and no word that starts with a dash. It builds a commit object for the
+    dirty state and stores it nowhere: no ref (``refs/stash`` included), no tree contents, no HEAD. Like ``git status``, it may refresh the
+    stat data of the index file under ``index.lock``. It takes no flags (git reads a dash-led word as part of the message); one denies."""
     if any(a.startswith("-") for a in args):
         return False, "stash create with a flag"
     return True, ""
@@ -368,11 +363,11 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
     if verb == "merge-file":  # without -p the result is written over the first file: the caller judges where that is
         ok, why, out = merge_file_ok(args)
         return (ok and not out), why or "merge-file writes its first file without -p"
-    if verb == "merge-tree":  # the old three-operand form writes nothing; the two-operand form and --write-tree write unreferenced objects
-        ok, why, pos, seen = _walk_seen(_MERGE_TREE, args)
+    if verb == "merge-tree":  # three operands is the old form that writes nothing; --write-tree writes the merge into the object store
+        ok, why = _flags_ok(_MERGE_TREE, args)
         if not ok:
             return False, why
-        return (len(pos) in (2, 3) or (len(pos) == 0 and "--stdin" in seen)), "merge-tree operands"
+        return len(_positionals(args, _MERGE_TREE)) == 3, "merge-tree writes objects (--write-tree, or the two-operand form)"
     if verb == "reflog":  # expire, delete and drop rewrite the logs
         ok, why = _flags_ok(_LOG, args)
         if not ok:
