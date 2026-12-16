@@ -24,7 +24,7 @@ This gate exists because the engine silently drifted 22 `service/` commits / 4 d
 
 <!-- RETIRED 2026-08-24 (nexus-2zmfw). The remediation-commit gate and its committed bead snapshot are gone. It gated nothing — 0 of 428 non-closed beads named a required commit — while asserting a repo-wide invariant from ONE developer's local clone, dumped and committed by hand. It could report confident green over a view that never matched reality, and its staleness check keyed on max(updated_at) across every bead (closed included), so it failed a release on wall-clock rather than on content. It blocked v7.16.2 for exactly that reason. The real requirement it stood for — sequence a remediation behind a commit — is a bead-authoring convention, not a release gate. -->
 
-## 0c: why the preflight runs cheap checks first
+## 0c: why the preflight runs cheap checks first (retired 2026-12-15)
 
 WHY (the 7.15.0 cut, 2026-08-22). The battery was ordered expensive-first and
 abort-on-first-red, so each blocker cost a full replay and hid every other one.
@@ -439,3 +439,21 @@ GATE; a custom `--prepare-cmd` bypasses the cache.
 
 The plugin-only fast lane does not run it: the wheel and engine that lane ships are the
 base tag's, apart from the version, so there is nothing new to rehearse.
+
+
+## The 2026-12-15 deep cut: what left the checklist and why
+
+Sam approved the cut on 2026-12-15 (T2 `nexus/sam-ruling-release-deep-cut-approve-all-2026-12-15`), from the analysis of the 8.9.0 cut and the 24 release PRs since 2026-11-15 (T2 `nexus/release-process-deep-cut-analysis-2026-12-15`, which holds the evidence cited here). The 8.9.0 go came at 01:40 and the tag at 11:36 the same day, 9 h 56 min later. Gate machine time on the path was about 3 hours. The rest was waiting: 4.4 hours of engine content still landing on develop after the go, a 48-minute Service CI queue behind a superseded develop run, and four release-PR CI restarts that cost two hours. The skill's rules of a cut answer those; the removals below answer the gates that caught nothing the rest of the path did not.
+
+The removals, each with its reason:
+
+- The hand preflight (0c). It ran in a few minutes and reran on all five release shas of 8.9.0, with no catch in the 8.4.0 to 8.9.0 records (the last was a 7.98.0 lint finding, since moved to PR CI). Its legs overlapped `release-ledger-gate` (merge-blocking CI), the nightly's mandatory pins and `ci-evidence-contexts`, and PR CI's pin tests. The two legs nothing else ran, `wire-ledger-shipped` and `mineru-weights-published`, became the `release-preflight-unique` job on a PR into main. `ci-evidence-contexts` stays a hand step before the tag, because the nightly's token gets a 403 on branch protection and skips it.
+- The old Step 8 greps and its two pytest lines. About 3 seconds, no catch recorded (8.8.0's pin miss was outside them). They are legs of stage 0, with the floor check, the first-run gate and the plugins static pass, so one report lists every red.
+- 8a, the post-merge `source.sha` PR. A second PR cycle on main that voided the preflight and the plugins leg, with no recorded use, and a window in which main named a `vX.Y.Z` that was not tagged yet.
+- 6d, the migration-release branch. 6e is the representative-scale rehearsal such a release needs, so the rollback decision, the freeze window and the post-deploy row-count reconciliation moved into 6e's text and the step number went.
+- 6f before the tag. It needed a Sam window and a deployed engine, and a paired release could not drive its own routes before the tag. No product catch since 8.5.0: the reds from 8.5.2 to 8.9.0 were probe or harness faults. 3e guards the 8.5.0 header class before the tag and 6.1 guards the edge contracts after the deploy. 6f now runs once, after the deploy, with `--require-deployed`.
+- The battery's lsg, dual, resolve and pkgup legs. lsg (about 5 minutes) had one catch, a harness race in 8.0.0, and boots the gate jar and not the shipped native engine. dual caught only its own flakes. resolve is `constraints-resolve-gate` in PR CI on the same inputs. pkgup (1 to 5 minutes) had no catch since September, on a toy seed; 6e upgrades the package from five real starts, and 11c keeps the published-bytes form. lsg and dual run in the nightly local-service workflow.
+- The plugin canary before the tag. The plugins leg's static pass is deterministic and caught the 8.5.9 `RELATIVE-DEAD` promotion; the canary (six `claude -p` runs) had no recorded catch, so it runs once at 11c against the plugins as the marketplace installed them.
+- The engine side (3i, leg B of 3h, the 5c re-read, the paired 5b.1) is in the engine-release skill and its own history.
+
+Two additions came with the cut. Step 11d rebuilds `tests/meta_surfaces.json.gz` once per release, after the back-merge, on a clean tree and a Linux host, so a stale entry does not make a meta-test run on every push. The rules of a cut state what 8.9.0 cost: the go means both commits are frozen and green, release fixes go on the release branch, develop pushes wait during release-PR CI, a push to the release PR reruns failed jobs where the carry allows it, and new tests are stressed before they are pushed.

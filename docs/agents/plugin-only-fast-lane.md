@@ -8,9 +8,9 @@ differs; every step it points at runs exactly as written in `.claude/skills/rele
 T2 `nexus/design-plugin-only-fast-lane.md`.
 
 Base tag is vX.Y.Z (the last client tag), the new release is vX.Y.N with N = Z+1.
-Steps 0 (beyond the floor check in item 4 below) and 6d do not apply: the engine
-pin does not move and no migration ships. Step 6e does not run either (the skill's
-Step 6e says why).
+Step 0 (beyond the floor check in item 4 below) does not apply, and neither do the
+migration decisions in Step 6e: the engine pin does not move and no migration ships.
+Step 6e does not run either (the skill's Step 6e says why).
 
 **1. When to use it.** The plugin fixes waiting in `conexus/PENDING_RELEASE.md`
 are worth shipping now, and there is no open release PR (a release PR already in
@@ -116,7 +116,7 @@ For the eligibility script, exit 1 lists each offending path or straddling bead
 Neither is a pass.
 
 **5. Open the release PR, then run the battery beside its CI.** As soon as items 3
-and 4 pass, run Step 8's pre-push greps (unchanged), push the branch and open the
+and 4 pass, run Step 8 (stage 0, unchanged: `scripts/stage0_checks.py --release --enforce`), push the branch and open the
 PR, so the PR's CI and the battery run at the same time. The branch from item 2
 already exists and is built off the tag, so skip Step 7's branch-creation and
 pre-merge lines. From the release worktree with a clean tree (the battery
@@ -146,7 +146,7 @@ the gate jar first with `scripts/build-gate-jar.sh --lab-run <class>`, never ins
 a lab-run grant (AGENTS.md rule 13).
 
 The battery runs the eligibility gate again, then the plugins leg, the
-hook-CLI skew leg and the plugin-lockstep leg. It runs no preflight.
+hook-CLI skew leg and the plugin-lockstep leg. It runs no preflight, and since 2026-12-15 no release has one.
 `mvv` is shown as
 `SKIPPED(plugin-only: ...)`, never omitted, and the closing
 line names the mode and the skipped count; a plain `RELEASE BATTERY PASSED` is
