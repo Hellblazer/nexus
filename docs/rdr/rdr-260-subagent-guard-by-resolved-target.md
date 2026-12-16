@@ -625,7 +625,15 @@ that prints it; this RDR's list is the seed, not the contract.
 Whatever the verb, these deny when a target is the primary: a global `-c`
 other than a short benign set (`color.*`, `core.quotePath`, `advice.*`,
 `log.decorate`, `diff.noprefix`); `--config-env`; `--exec-path`; `-p` /
-`--paginate`; a `PAGER` or `EDITOR` prefix or earlier `export`; and the flags
+`--paginate`; a prefix, `env`, standalone assignment or earlier `export` of `PAGER`,
+`EDITOR`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_EXTERNAL_DIFF`,
+`GIT_EXEC_PATH`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`,
+`GIT_CONFIG`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`,
+`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` (the names that make
+git run a program or read a config file the agent wrote, `PROGRAM_ENV` in
+`_git_target_tables.py`; `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor
+GIT_CONFIG_VALUE_0=touch git status` ran `touch` in the primary through a read verb
+until nexus-h0krx.21, and `-c core.fsmonitor=...` already denied); and the flags
 `--output`, `-O`/`--open-files-in-pager`, `--ext-diff` and `--textconv`.
 Because a flag must match the table exactly, an abbreviation git would accept
 (`--ext-d` for `--ext-diff`, `--out` for `--output`) is not on the table and
@@ -1727,3 +1735,12 @@ temporary log.
   create` may refresh the index file's stat data under `index.lock`.
   `write-tree` and every other writing form stay denied, each with a deny twin
   in the case table (nexus-h0krx.19).
+- 2026-12-16: Row A's variable check, which read only `PAGER` and `EDITOR`, now reads
+  the names git documents as running a program or reading a config file the agent wrote
+  (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`,
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG`, `GIT_EXTERNAL_DIFF`, `GIT_EXEC_PATH`,
+  `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_PAGER`, `GIT_EDITOR`,
+  `GIT_SEQUENCE_EDITOR`), a review of nexus-h0krx.19 having shown `GIT_CONFIG_COUNT=1
+  GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=touch git status` pass from the primary.
+  A real-git test runs each name that can run offline. `GIT_TRACE*` (writes a file),
+  `PATH` and `LD_*` are not on the list (nexus-h0krx.21).

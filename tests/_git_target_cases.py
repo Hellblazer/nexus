@@ -760,3 +760,4 @@ D("FAIL", "git status", "scratch", "fail:dubious", env="dubious", windows="posix
 # The rows of review rounds 3 to 5 live in their own module (the test-file size cap); they append to CASES after the rows above.
 from tests import _git_target_cases_rounds  # noqa: E402,F401
 from tests import _git_target_cases_objwriters  # noqa: E402,F401
+from tests import _git_target_cases_progenv  # noqa: E402,F401
