@@ -195,5 +195,10 @@ def test_a_write_prunes_an_old_job_log_beside_the_json(tmp_path: Path) -> None:
     for p in (stale_log, fresh_log):
         p.write_text("output")
     os.utime(stale_log, (old, old))
+    stale_lock, fresh_lock = d / "x.meta.lock", d / "y.meta.lock"
+    for p in (stale_lock, fresh_lock):
+        p.write_text("")
+    os.utime(stale_lock, (old, old))
     _write(d / "t.json", tip="P2")
     assert not stale_log.exists() and fresh_log.exists()
+    assert not stale_lock.exists() and fresh_lock.exists(), "a job's lock file goes the same way once it is old"
