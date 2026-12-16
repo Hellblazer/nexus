@@ -20,9 +20,10 @@ claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; readin
   all return the one fixed notice :data:`NOTICE_UNCHECKED`; the message stays where it is. An engine without
   ``mailbox_peek_supported`` in ``GET /version`` is "too old", said once per process, and the route is never called
   (OQ9, nexus-c6t9v.1.3; a 404 is not read as "too old").
-* **Time.** The engine read has :data:`READ_DEADLINE_S` (OQ5/8, nexus-c6t9v.1.2), probe included, and the sender lookups
-  at most half a second more, under the hook's 3 s timeout (the 2.5 s design budget cannot be declared: Codex hook timeouts are whole seconds). After :data:`BREAKER_FAILURES` consecutive failures the engine is
-  not asked for :data:`BREAKER_SKIP_S`; one success resets the count.
+* **Time.** In Codex the identity bind, capability probe, and engine read share :data:`READ_DEADLINE_S` (OQ5/8,
+  nexus-c6t9v.1.2). Sender lookups get at most another half second, under the hook's 3 s timeout. Codex declares
+  timeouts in whole seconds. After :data:`BREAKER_FAILURES` consecutive failures the engine is not asked for
+  :data:`BREAKER_SKIP_S`. One success resets the count.
 """
 from __future__ import annotations
 
@@ -33,7 +34,8 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -94,6 +96,18 @@ class _State:
 
 
 _STATE = _State()
+_READ_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("mailbox_peek_read_deadline", default=None)
+
+
+@contextmanager
+def read_budget() -> Iterator[float]:
+    """Share the prompt's read deadline with the Codex identity bind that runs before the tool."""
+    deadline = time.monotonic() + READ_DEADLINE_S
+    token = _READ_DEADLINE.set(deadline)
+    try:
+        yield deadline
+    finally:
+        _READ_DEADLINE.reset(token)
 
 
 def reset_for_tests() -> None:
@@ -201,7 +215,10 @@ def peek(deps: Deps | None = None) -> str:
 
 def _peek(deps: Deps) -> str:
     started = deps.clock()
-    if _STATE.open_until > started:
+    deadline = _READ_DEADLINE.get()
+    if deadline is None:
+        deadline = started + READ_DEADLINE_S
+    if _STATE.open_until > started or started >= deadline:
         return response(NOTICE_UNCHECKED)
     try:
         record = deps.token()
@@ -213,7 +230,10 @@ def _peek(deps: Deps) -> str:
     supported = _STATE.capability
     if supported is None:
         try:
-            supported = bool(_bounded(lambda: deps.capability(READ_DEADLINE_S), READ_DEADLINE_S))
+            left = deadline - deps.clock()
+            if left <= 0:
+                return response(NOTICE_UNCHECKED)
+            supported = bool(_bounded(lambda: deps.capability(left), left))
         except Exception as exc:  # noqa: BLE001 -- not asked, not cached: the next prompt asks again
             return _failed(deps, f"capability:{type(exc).__name__}")
         _STATE.capability = supported
@@ -227,7 +247,9 @@ def _peek(deps: Deps) -> str:
         cursor = _STATE.cursors.get(scope)
     if cursor is not None:
         payload["since"] = {"created_at": cursor[0], "id": cursor[1]}
-    left = READ_DEADLINE_S - (deps.clock() - started)
+    left = deadline - deps.clock()
+    if left <= 0:
+        return response(NOTICE_UNCHECKED)
     try:
         refs = _valid(_bounded(lambda: deps.read(payload, max(left, 0.05)), left))
     except Exception as exc:  # noqa: BLE001
