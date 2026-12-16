@@ -986,8 +986,8 @@ def test_a_stress_proof_for_the_tip_s_tree_silences_the_report(armed, fake_nx, t
     _origin, work = armed
     sha = _commit_paths(work, "a test", {"tests/test_z.py": "def test_z():\n    pass\n"})
     proof = tmp_path / "stress.json"
-    per_file = {"tests/test_z.py": {"mode": "stress", "runs_made": 25, "integration": 0, "marks": []}}
-    proof.write_text(json.dumps({"kind": "stress-new-tests", "state": "passed", "platform": "linux", "tree": _tip_tree(work, sha), "tree_dirty": False,
+    per_file = {"tests/test_z.py": {"mode": "stress", "runs_made": 25, "executed": 25, "integration": 0, "marks": []}}
+    proof.write_text(json.dumps({"kind": "stress-new-tests", "state": "passed", "platform": "linux", "substrate": "default", "tree": _tip_tree(work, sha), "tree_dirty": False,
                                  "runs": 25, "runs_made": 25, "burners": 16, "fence": "fail", "failures": 0, "files": ["tests/test_z.py"],
                                  "per_file": per_file, "ci_shape": {"state": "skipped"}, "started_at": 1795000000.0, "elapsed_s": 700.4, "host": "chas"}))
     proc = _push(work, fake_nx, "--proof", str(proof), sha)

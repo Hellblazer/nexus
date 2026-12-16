@@ -89,9 +89,10 @@ def report(repo: Path, base: str, tip: str, tree_sha: str, proofs: list[tuple[Pa
               f"unpinned run on hellmini, so the host is pinned; a fresh lab copy has no engine jar, so step 2 builds it):", file=out)
         for number, command in enumerate(produce_commands(base, tip), 1):
             print(f"    {number}. {command}", file=out)
-        print(f"  then re-push with --proof {PROOF_NAME}. The run stops as partial at 30 minutes (and after its first run when that run says it cannot "
-              "finish): an integration file boots the engine each run, about 80 s under load, so add --max-minutes 60 to step 3 for one. Without an "
-              "engine jar, `env NX_TEST_T2_SUBSTRATE=none` before `uv run` skips the engine tests (steps 1 and 2 are then not needed).", file=out)
+        print(f"  then re-push with --proof {PROOF_NAME}. The run stops as partial at 30 minutes, or 60 when a file has integration tests (it boots the "
+              "engine each run, about 80 s under load), and after its first run when that run says it cannot finish: pass --max-minutes N to step 3 to "
+              "change it. The tree must be clean and at the tip. The proof must have the engine substrate: the leg refuses one made with "
+              "NX_TEST_T2_SUBSTRATE set to none.", file=out)
         return True
     except Exception as exc:  # noqa: BLE001 -- a report-mode leg must never stop a push, whatever it could not read
         print(f"PUSH_CHECK_NOTE {LEG} could not examine the range: {type(exc).__name__}: {exc}", file=err)

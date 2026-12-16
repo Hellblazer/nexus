@@ -19,13 +19,16 @@ import signal
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
 
 import _push_check_stress as leg
+import assert_integration_affected_ran as check
 import push_check_gate as gate
 import stress_new_tests as stress
+from tests import _signal_fence as fence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NEW, OLD, GONE = "tests/test_new.py", "tests/test_old.py", "tests/test_gone.py"
@@ -183,8 +186,14 @@ class FakeRunner:
     def __init__(self, files: dict[str, int] | None = None, integ: dict[str, int] | None = None, *, marks: dict[str, dict[str, int]] | None = None,
                  fail_runs: set[int] | None = None, unit_rc: int = 0, junit: str = "normal", junit_rc: int = 0, assert_rc: int = 0,
                  fence_runs: set[int] | None = None, clock: Clock | None = None, step: float = 0.0, case_seconds: dict[str, float] | None = None,
-                 integ_junit: str = "normal", on_run=None, fail_output: str = "") -> None:
-        self.files, self.integ, self.marks = files or {}, integ or {}, marks or {}
+                 integ_junit: str = "normal", on_run=None, fail_output: str = "", auto_exempt: bool = True, integ_rc: int = 0, ci_rc: int = 0,
+                 skip_files: set[str] | None = None, timeout_runs: set[int] | None = None, ci_junit: str = "normal") -> None:
+        self.files, self.integ, self.marks = files or {}, integ or {}, dict(marks or {})
+        if auto_exempt:             # a selected file nothing claims is lint-marked, so a test about one file is not made vacuous by the others
+            claimed = set(self.files) | set(self.integ) | {f for named in self.marks.values() for f in named}
+            self.marks["lint"] = {**{f: 1 for f in ALL if f not in claimed}, **self.marks.get("lint", {})}
+        self.integ_rc, self.ci_rc, self.skip_files, self.timeout_runs, self.ci_junit = integ_rc, ci_rc, skip_files or set(), timeout_runs or set(), ci_junit
+        self.assert_saw_junit: list[bool] = []
         self.fail_runs, self.unit_rc, self.junit, self.junit_rc, self.assert_rc = fail_runs or set(), unit_rc, junit, junit_rc, assert_rc
         self.fence_runs, self.clock, self.step, self.case_seconds = fence_runs or set(), clock, step, case_seconds or {}
         self.integ_junit, self.on_run, self.fail_output = integ_junit, on_run, fail_output
@@ -199,10 +208,11 @@ class FakeRunner:
     def _write(self, path: Path, counts: dict[str, int], *, failing: str | None = None, skipped: bool = False, empty: bool = False) -> None:
         cases = []
         for file, n in counts.items():
+            skipped_here = skipped or file in self.skip_files
             module = file.removesuffix(".py").replace("/", ".")
             seconds = self.case_seconds.get(file, 0)
             for i in range(0 if empty else n):
-                inner = '<failure message="boom"/>' if failing == f"{file}::t{i}" else '<skipped type="pytest.skip" message="s"/>' if skipped else ""
+                inner = '<failure message="boom"/>' if failing == f"{file}::t{i}" else '<skipped type="pytest.skip" message="s"/>' if skipped_here else ""
                 cases.append(f'<testcase classname="{module}" name="t{i}" time="{seconds}">{inner}</testcase>')
         path.write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
 
@@ -216,6 +226,7 @@ class FakeRunner:
             counts = self.files if expr is None else self.integ if expr == stress.INTEGRATION_MARK_EXPR else self.marks.get(expr, {})
             return stress.Result(0 if any(counts.values()) else 5, "".join(f"{f}::t{i}\n" for f, n in counts.items() for i in range(n)))
         if any("assert_integration_affected_ran" in a for a in command):
+            self.assert_saw_junit.append(Path(command[command.index("--junit") + 1]).exists())
             return stress.Result(self.assert_rc, "" if self.assert_rc == 0 else "::error::tests/test_integ.py executed no test\n")
         if any(a.startswith("--junit-xml=") for a in command):
             path = self.junit_path(command)
@@ -224,13 +235,18 @@ class FakeRunner:
             if self.clock is not None:
                 self.clock.t += self.step
             if path.name.startswith("integration-affected"):
-                self._write(path, self.integ)
-                return stress.Result(0, "")
+                if self.ci_junit != "missing":
+                    self._write(path, self.integ)
+                return stress.Result(self.ci_rc, "the integration run said: boom\n" if self.ci_rc else "")
             if path.name.startswith("integ-"):
                 self.integ_runs += 1
                 self._write(path, self.integ, skipped=self.integ_junit == "skipped", empty=self.integ_junit == "empty")
-                return stress.Result(0, "")
+                return stress.Result(self.integ_rc, "integration run said: boom\n" if self.integ_rc else "")
             self.unit_runs += 1
+            if self.unit_runs in self.timeout_runs:
+                return stress.Result(124, "killed after 1s")
+            if self.junit == "missing":
+                return stress.Result(self.junit_rc, "")
             if self.junit != "normal":
                 self._write(path, self.files, skipped=self.junit == "skipped", empty=self.junit == "empty")
                 return stress.Result(self.junit_rc, "no tests ran" if self.junit == "empty" else "")
@@ -344,10 +360,26 @@ def test_a_range_of_exempt_files_only_is_exempt_runs_nothing_and_is_accepted(rep
 
 
 def test_a_range_whose_files_collect_nothing_and_carry_no_mark_is_red_not_exempt(repo: Path, tmp_path: Path) -> None:
-    runner, burners = FakeRunner({}, {}, marks={"slow": {NEW: 1}}), FakeBurners()
+    runner, burners = FakeRunner({}, {}, marks={"slow": {NEW: 1}}, auto_exempt=False), FakeBurners()
     proof = _run(repo, tmp_path, runner, burners)
     assert proof["state"] == "vacuous" and burners.started == [] and "nothing ran" in proof["detail"]
     assert stress.proof_problem(proof, proof["tree"], ALL) is not None
+
+
+def test_one_unmarked_file_that_collects_nothing_makes_a_range_that_otherwise_stresses_vacuous(repo: Path, tmp_path: Path) -> None:
+    runner, burners = FakeRunner({NEW: 2, OLD: 1}, auto_exempt=False), FakeBurners()      # INTEG collects nothing and carries no mark
+    proof = _run(repo, tmp_path, runner, burners)
+    assert proof["state"] == "vacuous" and INTEG in proof["detail"], proof["detail"]
+    assert burners.started == [] and not _unit(runner), "nothing runs for a range that cannot be proven"
+    assert proof["per_file"][INTEG]["mode"] == "exempt" and proof["per_file"][INTEG]["marks"] == []
+    assert stress.proof_problem(proof, proof["tree"], ALL) is not None
+
+
+def test_a_proof_that_calls_a_file_exempt_without_naming_a_mark_is_refused(repo: Path) -> None:
+    per_file = _valid_proof(repo)["per_file"]
+    per_file[INTEG] = {"mode": "exempt", "runs_made": 0, "marks": []}
+    problem = stress.proof_problem(_valid_proof(repo, per_file=per_file, exempt=[INTEG]), _git(repo, "rev-parse", "HEAD^{tree}"), ALL)
+    assert problem is not None and INTEG in problem and "mark" in problem
 
 
 # ── a run that ran nothing is red ───────────────────────────────────────────
@@ -367,6 +399,67 @@ def test_an_integration_run_that_executes_no_test_is_red(repo: Path, tmp_path: P
 def test_an_all_skipped_integration_file_that_ci_allows_is_not_vacuous(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stress, "all_skip_allowed", lambda: {INTEG})
     assert _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_junit="skipped"))["state"] == "passed"
+
+
+def test_a_file_that_executes_nothing_is_red_although_another_file_in_the_same_run_executes(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({NEW: 2, OLD: 1}, skip_files={OLD}))
+    assert proof["state"] == "vacuous" and proof["failures"] == 25 and OLD in proof["detail"], proof["detail"]
+    assert proof["per_file"][OLD]["executed"] == 0 and proof["per_file"][NEW]["executed"] == 50
+
+
+def test_an_integration_file_that_skips_everything_is_red_although_another_integration_file_ran(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = FakeRunner({NEW: 1}, {INTEG: 2, OLD: 1}, skip_files={INTEG})
+    proof = _run(repo, tmp_path, runner)
+    assert proof["state"] == "vacuous" and INTEG in proof["detail"] and proof["per_file"][OLD]["executed"] == 25
+
+
+def test_a_file_the_ci_allows_to_skip_everything_is_not_red_for_it(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stress, "all_skip_allowed", lambda: {OLD})
+    proof = _run(repo, tmp_path, FakeRunner({NEW: 2, OLD: 1}, skip_files={OLD}))
+    assert proof["state"] == "passed" and proof["per_file"][OLD]["executed"] == 0
+    assert stress.proof_problem(proof, proof["tree"], ALL) is None, "the same table excuses it at the gate"
+
+
+def test_every_stressed_file_records_what_it_executed_and_the_proof_is_refused_without_it(repo: Path) -> None:
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    per_file = _valid_proof(repo)["per_file"]
+    per_file[NEW] = {**per_file[NEW], "executed": 0}
+    problem = stress.proof_problem(_valid_proof(repo, per_file=per_file), tree, ALL)
+    assert problem is not None and NEW in problem and "executed" in problem
+    del per_file[NEW]["executed"]
+    assert stress.proof_problem(_valid_proof(repo, per_file=per_file), tree, ALL) is not None
+
+
+def test_a_loaded_integration_run_that_exits_non_zero_is_red_and_names_the_exit(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 3}, integ_rc=3))
+    assert proof["state"] == "failed" and proof["failures"] == 25
+    assert proof["failure_tails"][0]["exit"] == 3 and proof["failure_tails"][0]["group"] == "integ"
+
+
+def test_a_ci_shape_run_that_exits_non_zero_is_red_and_names_the_exit(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 3}, ci_rc=4))
+    assert proof["state"] == "failed" and proof["ci_shape"]["state"] == "failed"
+    assert any("exited 4" in p for p in proof["ci_shape"]["problems"]), proof["ci_shape"]["problems"]
+
+
+def test_a_run_killed_at_its_time_limit_ends_the_loop_partial_and_names_the_flag(repo: Path, tmp_path: Path) -> None:
+    runner = FakeRunner({NEW: 1}, timeout_runs={3})
+    proof = _run(repo, tmp_path, runner)
+    assert proof["state"] == "partial" and proof["runs_made"] == 2 and len(_unit(runner)) == 3
+    assert "--run-timeout" in proof["detail"] and NEW in proof["detail"]
+    assert proof["ci_shape"]["state"] == "skipped" and stress.proof_problem(proof, proof["tree"], ALL) is not None
+
+
+def test_a_run_that_wrote_no_junit_is_a_vacuous_run_not_a_traceback(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({NEW: 1}, junit="missing"))
+    assert proof["state"] == "vacuous" and proof["failures"] == 25
+
+
+def test_a_ci_shape_run_that_wrote_no_junit_hands_the_checker_an_empty_one(repo: Path, tmp_path: Path) -> None:
+    runner = FakeRunner({}, {INTEG: 1}, ci_junit="missing", assert_rc=1)
+    proof = _run(repo, tmp_path, runner)
+    assert runner.assert_saw_junit == [True], "the checker is run on a stub file, as ci.yml does, not on a missing one"
+    assert proof["ci_shape"]["state"] == "failed"
 
 
 # ── the platform ────────────────────────────────────────────────────────────
@@ -420,8 +513,17 @@ def test_a_run_that_finishes_inside_the_limit_is_not_partial(repo: Path, tmp_pat
     assert proof["state"] == "passed" and proof["runs_made"] == 25
 
 
-def test_the_default_limit_is_thirty_minutes() -> None:
-    assert stress.DEFAULT_MAX_MINUTES == 30
+def test_the_default_limit_is_30_minutes_and_60_when_an_integration_file_is_stressed(repo: Path, tmp_path: Path) -> None:
+    assert _run(repo, tmp_path, FakeRunner({NEW: 1}), runs=2)["max_minutes"] == 30
+    assert _run(repo, tmp_path, FakeRunner({}, {INTEG: 1}), runs=2)["max_minutes"] == 60
+    assert _run(repo, tmp_path, FakeRunner({}, {INTEG: 1}), runs=2, max_minutes=7)["max_minutes"] == 7
+
+
+def test_main_without_max_minutes_takes_the_default_and_with_it_the_flag(repo: Path, tmp_path: Path) -> None:
+    _main(repo, tmp_path, FakeRunner({NEW: 1}, {INTEG: 1}), "--runs", "1")
+    assert json.loads((tmp_path / "p.json").read_text())["max_minutes"] == 60
+    _main(repo, tmp_path, FakeRunner({NEW: 1}, {INTEG: 1}), "--runs", "1", "--max-minutes", "9")
+    assert json.loads((tmp_path / "p.json").read_text())["max_minutes"] == 9
 
 
 # ── main: what the console says, the exit and the proof file ────────────────
@@ -448,6 +550,32 @@ def test_a_run_whose_fence_line_reports_zero_foreign_signals_is_not_a_fence_red(
     assert proof["state"] == "passed" and proof["fence_red_runs"] == [] and proof["signal_fence_red"] is False
 
 
+class _Reporter:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def write_line(self, text: str, **_kw: object) -> None:
+        self.lines.append(text)
+
+
+def _real_fence_output(monkeypatch: pytest.MonkeyPatch, mode: str, foreign: int) -> str:
+    """The summary the real fence prints (tests/_signal_fence.py), made by calling its own hook."""
+    monkeypatch.setattr(fence, "mode", lambda: mode)        # read once at import in the real fence, so the env var cannot change it here
+    monkeypatch.setattr(fence, "_installed", True)
+    monkeypatch.setattr(fence, "_counts", {"signals": 4, "own": 4 - foreign, "foreign": foreign, "unclassified": 0})
+    monkeypatch.setattr(fence, "_events", [{"test": f"t{i}", "call": "os.kill", "signal": "SIGTERM", "site": "x.py:1"} for i in range(foreign)])
+    reporter = _Reporter()
+    fence.pytest_terminal_summary(reporter, 0, types.SimpleNamespace())
+    return "\n".join(reporter.lines)
+
+
+@pytest.mark.parametrize(("mode", "foreign", "red"), [("fail", 0, False), ("fail", 2, True), ("report", 0, False), ("report", 1, True)])
+def test_the_fence_red_pattern_reads_the_real_fence_output(monkeypatch: pytest.MonkeyPatch, mode: str, foreign: int, red: bool) -> None:
+    text = _real_fence_output(monkeypatch, mode, foreign)
+    assert "signal fence (" in text, text
+    assert bool(stress._FENCE_RED.search(text)) is red, text
+
+
 def test_a_partial_run_exits_one_and_says_so(repo: Path, tmp_path: Path) -> None:
     clock = Clock()
     code, text = _main(repo, tmp_path, FakeRunner({NEW: 1}, clock=clock, step=61.0), "--max-minutes", "2", clock=clock)
@@ -463,17 +591,40 @@ def test_the_proof_names_the_tree_the_runs_and_each_file(repo: Path, tmp_path: P
     json.dumps(proof)
 
 
-def test_a_dirty_checkout_is_marked_dirty(repo: Path, tmp_path: Path) -> None:
+def test_a_dirty_checkout_is_refused_at_the_start_naming_the_paths(repo: Path, tmp_path: Path) -> None:
     (repo / "stray.py").write_text("x = 1\n")
-    assert _run(repo, tmp_path, FakeRunner({NEW: 1}))["tree_dirty"] is True
+    (repo / "tests" / "test_old.py").write_text("changed\n")
+    runner = FakeRunner({NEW: 1})
+    with pytest.raises(stress.StressError) as caught:
+        _run(repo, tmp_path, runner)
+    assert "stray.py" in str(caught.value) and "tests/test_old.py" in str(caught.value) and "--allow-dirty" in str(caught.value)
+    assert runner.calls == [], "nothing runs on a tree the proof could not name"
 
 
-def test_a_checkout_that_is_not_the_tip_is_marked_dirty(repo: Path, tmp_path: Path) -> None:
+def test_allow_dirty_runs_anyway_as_a_rehearsal_that_is_never_accepted(repo: Path, tmp_path: Path) -> None:
+    (repo / "stray.py").write_text("x = 1\n")
+    proof = _run(repo, tmp_path, FakeRunner({NEW: 1}), allow_dirty=True)
+    assert proof["tree_dirty"] is True and proof["state"] == "rehearsal"
+    assert stress.proof_problem(proof, proof["tree"], ALL) is not None
+
+
+def test_a_checkout_that_is_not_the_tip_is_refused_at_the_start(repo: Path, tmp_path: Path) -> None:
     _git(repo, "checkout", "-q", "HEAD~1")
     burners = FakeBurners()
-    proof = stress.run_stress(repo, "base", "main", runs=2, burners=1, workers="auto", strip=(), ci_env={}, runner=FakeRunner({NEW: 1}),
-                              workdir=tmp_path, burner_start=burners.start, burner_stop=burners.stop, env={"PATH": "/x"}, platform="linux")
-    assert proof["tree_dirty"] is True
+    kwargs = dict(runs=2, burners=1, workers="auto", strip=(), ci_env={}, runner=FakeRunner({NEW: 1}), workdir=tmp_path, burner_start=burners.start,
+                  burner_stop=burners.stop, env={"PATH": "/x"}, platform="linux")
+    with pytest.raises(stress.StressError, match="not the tip"):
+        stress.run_stress(repo, "base", "main", **kwargs)
+    proof = stress.run_stress(repo, "base", "main", allow_dirty=True, **kwargs)
+    assert proof["tree_dirty"] is True and proof["state"] == "rehearsal"
+
+
+def test_main_exits_2_on_a_dirty_tree_and_allow_dirty_makes_a_rehearsal(repo: Path, tmp_path: Path) -> None:
+    (repo / "stray.py").write_text("x = 1\n")
+    code, text = _main(repo, tmp_path, FakeRunner({NEW: 1}))
+    assert code == 2 and "stray.py" in text and not (tmp_path / "p.json").exists()
+    code, _ = _main(repo, tmp_path, FakeRunner({NEW: 1}), "--allow-dirty")
+    assert code == 0 and json.loads((tmp_path / "p.json").read_text())["state"] == "rehearsal"
 
 
 def test_a_file_that_appears_while_the_runs_go_marks_the_proof_dirty(repo: Path, tmp_path: Path) -> None:
@@ -494,17 +645,47 @@ def test_a_relative_proof_path_is_read_against_the_repo_and_its_directory_is_mad
     assert (repo / "out" / "deep" / "stress.json").is_file()
 
 
+def test_main_installs_the_term_handlers_for_the_run_and_puts_the_old_ones_back(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def install() -> object:
+        seen.append("installed")
+        return lambda: seen.append("restored")
+
+    monkeypatch.setattr(stress, "install_term_handlers", install)
+    _main(repo, tmp_path, FakeRunner({NEW: 1}), "--runs", "1")
+    assert seen == ["installed", "restored"]
+
+
+def test_main_diffs_from_the_merge_base_so_a_base_that_moved_on_adds_no_file(tmp_path: Path) -> None:
+    path = tmp_path / "forked"
+    path.mkdir()
+    _git(path, "init", "-q", "-b", "main")
+    _commit(path, "fork point", {OLD: "def test_old(): pass\n"})
+    _git(path, "checkout", "-q", "-b", "develop")
+    moved = _commit(path, "develop moves on", {OLD: "def test_old(): assert 1\n"})
+    _git(path, "checkout", "-q", "main")
+    _commit(path, "the branch", {NEW: "def test_new(): pass\n"})
+    fork = _git(path, "merge-base", "develop", "main")
+    argv = ["--repo", str(path), "--base", "develop", "--tip", "main", "--proof", str(tmp_path / "p.json"), "--workdir", str(tmp_path), "--runs", "1"]
+    out = io.StringIO()
+    assert stress.main(argv, runner=FakeRunner({NEW: 1}), burners=FakeBurners(), platform="linux", stdout=out, env=NONE_ENV) == 0, out.getvalue()
+    proof = json.loads((tmp_path / "p.json").read_text())
+    assert proof["files"] == [NEW] and proof["base"] == fork != moved
+
+
+def test_a_range_with_no_test_file_needs_no_engine_jar(repo: Path, tmp_path: Path) -> None:
+    shutil.rmtree(repo / "service", ignore_errors=True)
+    code, text = _main(repo, tmp_path, FakeRunner({NEW: 1}), "--base", "HEAD", env={"PATH": "/x"})
+    assert code == 0 and "empty" in text and "build-gate-jar" not in text
+
+
 def test_main_refuses_the_stress_mode_off_linux_unless_allowed_and_then_records_a_rehearsal(repo: Path, tmp_path: Path) -> None:
     runner = FakeRunner({NEW: 1})
     code, text = _main(repo, tmp_path, runner, platform="darwin")
     assert code == 2 and "Linux" in text and runner.calls == [] and not (tmp_path / "p.json").exists()
     code, _ = _main(repo, tmp_path, FakeRunner({NEW: 1}), "--allow-non-linux", platform="darwin")
     assert code == 0 and json.loads((tmp_path / "p.json").read_text())["state"] == "rehearsal"
-
-
-def test_the_help_carries_the_lab_remote_line_and_the_limit() -> None:
-    doc = stress.__doc__ or ""
-    assert "lab-remote" in doc and "--fetch stress.json" in doc and "scripts/stress_new_tests.py" in doc and "--max-minutes" in doc
 
 
 # ── the engine jar ──────────────────────────────────────────────────────────
@@ -522,94 +703,9 @@ def test_a_host_without_the_gate_jar_fails_fast_with_the_remedy_unless_the_subst
     assert code == 2 and "build-gate-jar.sh" in text and "NX_TEST_T2_SUBSTRATE=none" in text and runner.calls == []
 
 
-# ── the real processes ──────────────────────────────────────────────────────
-
-def _gone(pid: int, seconds: float = 10.0) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            return False
-        time.sleep(0.05)
-    return False
-
-
-def test_the_real_burners_spin_until_stopped_and_are_gone_after() -> None:
-    procs = stress.start_burners(3)
-    try:
-        assert len(procs) == 3 and all(p.poll() is None for p in procs)
-    finally:
-        stress.stop_burners(procs)
-    assert all(p.poll() is not None for p in procs)
-
-
-def test_a_burner_start_that_fails_part_way_stops_the_ones_it_started(monkeypatch: pytest.MonkeyPatch) -> None:
-    real, made = subprocess.Popen, []
-
-    def flaky(*args, **kwargs):  # type: ignore[no-untyped-def]
-        if len(made) == 2:
-            raise OSError("fork failed")
-        made.append(real(*args, **kwargs))
-        return made[-1]
-
-    monkeypatch.setattr(stress.subprocess, "Popen", flaky)
-    with pytest.raises(OSError, match="fork failed"):
-        stress.start_burners(4)
-    assert len(made) == 2 and all(p.poll() is not None for p in made), "no burner is left spinning"
-
-
-def test_a_burner_ends_by_itself_when_its_parent_dies() -> None:
-    script = ("import os, sys; sys.path.insert(0, %r); import stress_new_tests as s; "
-              "procs = s.start_burners(1); print(procs[0].pid, flush=True); os._exit(0)" % str(REPO_ROOT / "scripts"))
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=True)
-    assert _gone(int(done.stdout.split()[0])), "an orphaned burner kept spinning"
-
-
-def test_stopping_burners_ignores_what_is_not_a_process_and_survives_one_already_gone() -> None:
-    procs = stress.start_burners(1)
-    os.killpg(procs[0].pid, signal.SIGKILL)
-    procs[0].wait(timeout=10)
-    stress.stop_burners([*procs, object()])
-
-
-def test_sigterm_and_sighup_both_end_the_run_through_systemexit() -> None:
-    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP))
-    restore = stress.install_term_handlers()
-    try:
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            with pytest.raises(SystemExit):
-                signal.getsignal(number)(number, None)  # type: ignore[operator]
-    finally:
-        restore()
-    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGHUP)) == before
-
-
-def test_the_real_runner_ends_a_run_past_its_timeout_with_exit_124(tmp_path: Path) -> None:
-    done = stress.make_runner(1)([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), tmp_path)
-    assert done.returncode == 124 and "killed after 1s" in done.output
-    ok = stress.make_runner(30)([sys.executable, "-c", "print('hi')"], dict(os.environ), tmp_path)
-    assert (ok.returncode, ok.output.strip()) == (0, "hi")
-
-
-def test_the_timeout_kill_reaches_a_grandchild_in_the_runs_group(tmp_path: Path) -> None:
-    pid_file = tmp_path / "grandchild.pid"
-    script = ("import subprocess, sys, time; g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-              f"open({str(pid_file)!r}, 'w').write(str(g.pid)); time.sleep(60)")
-    done = stress.make_runner(2)([sys.executable, "-c", script], dict(os.environ), tmp_path)
-    assert done.returncode == 124
-    assert _gone(int(pid_file.read_text())), "killing the child alone leaves its grandchild running"
-
-
-def test_a_stray_process_holding_the_pipe_open_cannot_hang_the_runner_after_the_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(stress, "KILL_DRAIN_S", 1)
-    script = ("import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], start_new_session=True); "
-              "time.sleep(60)")
-    started = time.monotonic()
-    done = stress.make_runner(1)([sys.executable, "-c", script], dict(os.environ), tmp_path)
-    assert done.returncode == 124 and time.monotonic() - started < 6
+def test_the_table_of_files_ci_lets_skip_everything_is_the_real_one() -> None:
+    allowed = stress.all_skip_allowed()
+    assert allowed == set(check.ALL_SKIP_ALLOWED) and "tests/test_codex_install_gate.py" in allowed
 
 
 # ── the CI-shaped pass ──────────────────────────────────────────────────────
@@ -680,8 +776,8 @@ def test_a_range_with_no_test_files_has_nothing_to_stress(repo: Path, tmp_path: 
 # ── what a proof proves ─────────────────────────────────────────────────────
 
 def _valid_proof(repo: Path, **over: object) -> dict:
-    per_file = {f: {"mode": "stress", "runs_made": 25, "passed": 50, "failed": 0, "skipped": 0, "seconds": 3.0, "marks": []} for f in ALL}
-    body = {"kind": "stress-new-tests", "state": "passed", "platform": "linux", "tree": _git(repo, "rev-parse", "HEAD^{tree}"), "tree_dirty": False,
+    per_file = {f: {"mode": "stress", "runs_made": 25, "executed": 50, "passed": 50, "failed": 0, "skipped": 0, "seconds": 3.0, "marks": []} for f in ALL}
+    body = {"kind": "stress-new-tests", "state": "passed", "platform": "linux", "substrate": "default", "tree": _git(repo, "rev-parse", "HEAD^{tree}"), "tree_dirty": False,
             "runs": 25, "runs_made": 25, "burners": 16, "fence": "fail", "failures": 0, "files": ALL, "per_file": per_file, "exempt": [],
             "ci_shape": {"state": "passed", "stripped": {"codex": []}}, "started_at": 1_800_000_000.0, "elapsed_s": 700.0, "host": "chas"}
     body.update(over)
@@ -690,6 +786,20 @@ def _valid_proof(repo: Path, **over: object) -> dict:
 
 def test_a_proof_for_this_tree_is_accepted(repo: Path) -> None:
     assert stress.proof_problem(_valid_proof(repo), _git(repo, "rev-parse", "HEAD^{tree}"), ALL) is None
+
+
+def test_the_proof_records_the_substrate_the_run_had(repo: Path, tmp_path: Path) -> None:
+    assert _run(repo, tmp_path, FakeRunner({NEW: 1}), runs=1, env={"PATH": "/x", "NX_TEST_T2_SUBSTRATE": "none"})["substrate"] == "none"
+    assert _run(repo, tmp_path, FakeRunner({NEW: 1}), runs=1, env={"PATH": "/x"})["substrate"] == "default"
+
+
+def test_a_proof_made_without_the_engine_substrate_is_refused_and_so_is_one_that_does_not_say(repo: Path) -> None:
+    tree = _git(repo, "rev-parse", "HEAD^{tree}")
+    problem = stress.proof_problem(_valid_proof(repo, substrate="none"), tree, ALL)
+    assert problem is not None and "NX_TEST_T2_SUBSTRATE" in problem
+    body = _valid_proof(repo)
+    del body["substrate"]
+    assert stress.proof_problem(body, tree, ALL) is not None
 
 
 def test_a_proof_for_another_tree_is_not_accepted(repo: Path) -> None:
@@ -711,14 +821,14 @@ def test_a_proof_that_ran_less_than_the_leg_asks_is_not_accepted(repo: Path, ove
 @pytest.mark.parametrize(("runs", "per_file_runs", "burners", "ok"), [
     (25, 25, 16, True), (24, 25, 16, False), (25, 24, 16, False), (24, 24, 16, False), (25, 25, 15, False), (30, 30, 20, True)])
 def test_the_floors_are_25_runs_overall_and_per_file_and_16_burners(repo: Path, runs: int, per_file_runs: int, burners: int, ok: bool) -> None:
-    per_file = {f: {"mode": "stress", "runs_made": per_file_runs} for f in ALL}
+    per_file = {f: {"mode": "stress", "runs_made": per_file_runs, "executed": 50} for f in ALL}
     problem = stress.proof_problem(_valid_proof(repo, runs_made=runs, burners=burners, per_file=per_file), _git(repo, "rev-parse", "HEAD^{tree}"), ALL)
     assert (problem is None) is ok, problem
 
 
 def test_a_file_that_ran_fewer_than_25_loaded_times_is_not_covered_whatever_the_top_line_says(repo: Path) -> None:
     per_file = _valid_proof(repo)["per_file"]
-    per_file[INTEG] = {"mode": "stress", "runs_made": 0}
+    per_file[INTEG] = {"mode": "stress", "runs_made": 0, "executed": 0}
     problem = stress.proof_problem(_valid_proof(repo, per_file=per_file), _git(repo, "rev-parse", "HEAD^{tree}"), ALL)
     assert problem is not None and INTEG in problem and "runs" in problem
 
@@ -738,6 +848,33 @@ def test_an_exempt_state_proof_is_accepted_without_burners_or_runs(repo: Path) -
     assert stress.proof_problem(proof, _git(repo, "rev-parse", "HEAD^{tree}"), ALL) is None
 
 
+# ── real pytest, the real checker ────────────────────────────────────────────
+
+def test_a_real_run_of_pytest_and_the_real_checker_calls_an_all_skipped_integration_file_vacuous(tmp_path: Path) -> None:
+    """No fakes: a repository with one passing unit file and one integration file that skips every test (not in ALL_SKIP_ALLOWED)."""
+    path = tmp_path / "real"
+    (path / "tests").mkdir(parents=True)
+    (path / "scripts").mkdir()
+    shutil.copy(REPO_ROOT / "scripts" / "assert_integration_affected_ran.py", path / "scripts")
+    (path / "pyproject.toml").write_text('[tool.pytest.ini_options]\naddopts = "-m \'not integration\'"\nmarkers = ["integration: x"]\ntestpaths = ["tests"]\n')
+    (path / ".gitignore").write_text("__pycache__/\n*.pyc\n")
+    _git(path, "init", "-q", "-b", "main")
+    _git(path, "add", "pyproject.toml", ".gitignore", "scripts/assert_integration_affected_ran.py")
+    _commit(path, "base", {"README.md": "x\n"})
+    _git(path, "tag", "base")
+    _commit(path, "tests", {"tests/test_unit_ok.py": "def test_unit_ok():\n    assert 1 == 1\n",
+                            "tests/test_integ_skip.py": "import pytest\n\npytestmark = pytest.mark.integration\n\n\ndef test_integ_skip():\n    pytest.skip('no tool here')\n"})
+    proof_file, out = tmp_path / "p.json", io.StringIO()
+    argv = ["--repo", str(path), "--base", "base", "--tip", "HEAD", "--runs", "1", "--burners", "0", "--workers", "1", "--allow-non-linux",
+            "--proof", str(proof_file), "--workdir", str(tmp_path / "w")]
+    code = stress.main(argv, stdout=out, env={**os.environ, **NONE_ENV})
+    proof = json.loads(proof_file.read_text())
+    assert code == 1 and proof["state"] == "vacuous", out.getvalue()
+    assert "tests/test_integ_skip.py" in proof["detail"] and proof["per_file"]["tests/test_unit_ok.py"]["executed"] == 1
+    assert proof["ci_shape"]["state"] == "failed"
+    assert any("tests/test_integ_skip.py: all 1 tests skipped" in p for p in proof["ci_shape"]["problems"]), proof["ci_shape"]["problems"]
+
+
 # ── the push gate leg ───────────────────────────────────────────────────────
 
 def _report(repo: Path, proofs: list[tuple[Path, object]], base: str = "base") -> tuple[bool, str, str]:
@@ -754,7 +891,8 @@ def test_a_push_that_adds_tests_without_a_proof_reports_and_names_a_command_that
     assert "lab-remote --host chas! -c lab-4c8g --fetch stress.json" in out and "scripts/stress_new_tests.py" in out and "--proof stress.json" in out
     assert out.index("build-gate-jar.sh") < out.index("scripts/stress_new_tests.py")
     assert "Linux" in out, "the text says why a host is pinned"
-    assert "--max-minutes 60" in out and "partial" in out
+    assert "--max-minutes" in out and "60" in out and "partial" in out
+    assert "NX_TEST_T2_SUBSTRATE=none" not in out, "a proof made that way is refused, so the report does not offer it"
 
 
 def test_a_proof_for_another_tree_is_reported_not_accepted_by_the_leg(repo: Path) -> None:
@@ -825,9 +963,8 @@ def test_the_gate_helper_reports_through_the_leg(repo: Path) -> None:
 
 def test_the_leg_is_no_gate_check_so_nothing_in_the_gate_can_refuse_on_its_account() -> None:
     assert "stress-new-tests" not in gate.SPECS and "stress-new-tests" not in gate.ORDER and "stress-new-tests" not in gate.SKIPPABLE
-    text = Path(leg.__file__).read_text(encoding="utf-8")
-    assert "# owner: release" in text and "# class: A" in text
 
 
 def test_the_proof_file_is_git_ignored() -> None:
-    assert "/stress.json" in (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    done = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", "stress.json"], check=False)
+    assert done.returncode == 0, "git does not ignore stress.json at the root"

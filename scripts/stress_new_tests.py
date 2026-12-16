@@ -68,6 +68,8 @@ DEFAULT_RUNS = 25
 DEFAULT_BURNERS = 16
 DEFAULT_STRIP = ("codex",)
 DEFAULT_MAX_MINUTES = 30
+#: The default when a stressed file has integration tests: each loaded run boots the engine (about 80 s under load, measured on chas).
+DEFAULT_MAX_MINUTES_INTEGRATION = 60
 #: When the first run's estimate of the whole loop is this many times the limit, the loop stops there: it cannot finish, and the lab hours are better spent after the limit is raised.
 EARLY_STOP_FACTOR = 1.5
 FENCE_ENV = "NX_TEST_SIGNAL_FENCE"
@@ -90,7 +92,9 @@ _NAMED_TAILS = 3
 DEFAULT_RUN_TIMEOUT_S = 1800
 #: Seconds to drain a killed run's output before a stray process that still holds the pipe is left behind.
 KILL_DRAIN_S = 10
-_FENCE_RED = re.compile(r"signal fence FAILED|signal fence \([^)]*\bforeign=[1-9]")
+#: The fence's own lines (tests/_signal_fence.py): ``signal fence (fail mode, ...): signals=4 own=3 foreign=1 ...`` on every run, and
+#: ``signal fence FAILED: ...`` when fail mode saw a foreign signal. Only a non-zero foreign count is a red.
+_FENCE_RED = re.compile(r"signal fence FAILED|signal fence \([^)]*\): .*\bforeign=[1-9]")
 
 
 class StressError(Exception):
@@ -219,8 +223,8 @@ def jar_problem(repo: Path, env: Mapping[str, str]) -> str | None:
     if env.get("NX_TEST_T2_SUBSTRATE") == "none" or (repo / GATE_JAR).is_file():
         return None
     return (f"no engine jar at {GATE_JAR} in this checkout, and NX_TEST_T2_SUBSTRATE is not 'none', so every engine test would error. "
-            "Build it: scripts/build-gate-jar.sh --lab-run lab-m (on a lab host, in the lab copy), or run this script as "
-            "`env NX_TEST_T2_SUBSTRATE=none uv run python scripts/stress_new_tests.py ...` to skip the engine tests.")
+            "Build it: scripts/build-gate-jar.sh --lab-run lab-m (on a lab host, in the lab copy). For a rehearsal only, run this script as "
+            "`env NX_TEST_T2_SUBSTRATE=none uv run python scripts/stress_new_tests.py ...` to skip the engine tests; the push leg refuses a proof made that way.")
 
 
 def all_skip_allowed() -> set[str]:
@@ -378,6 +382,34 @@ def _tail(output: str) -> list[str]:
     return [ln.rstrip() for ln in output.splitlines() if ln.strip()][-_TAIL_LINES:]
 
 
+def _dirty_paths(repo: Path, ignore: tuple[Path, ...]) -> list[str]:
+    """The paths that make the checkout dirty, as :func:`watched_pytest.tree_state` counts them (a run's own ``*.json`` and ``*.log`` at the
+    root or under ``output/`` and ``lab-out/`` do not count), for the message that refuses one."""
+    import watched_pytest  # noqa: PLC0415
+
+    done = subprocess.run(["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "--untracked-files=all"], capture_output=True, text=True, check=False)
+    root = Path(_git(repo, "rev-parse", "--show-toplevel").strip())
+    skip = {p.resolve() for p in ignore} | {p.resolve().with_name(p.name + ".tmp") for p in ignore}
+    paths: list[str] = []
+    skip_next = False
+    for entry in (e for e in done.stdout.split("\0") if e):
+        if skip_next:
+            skip_next = False
+            continue
+        if entry[:1] in ("R", "C") or entry[1:2] in ("R", "C"):
+            skip_next = True
+        path = entry[3:]
+        if (root / path).resolve() in skip or (entry[:2] == "??" and watched_pytest._is_run_output(path)):
+            continue
+        paths.append(path)
+    return paths
+
+
+def merge_base(repo: Path, base: str, tip: str) -> str:
+    """The commit where *tip* left *base*: diffing from *base* itself would list a file *base* changed after the fork as the tip's."""
+    return _git(repo, "merge-base", base, tip).strip()
+
+
 def _tree_state(repo: Path, ignore: tuple[Path, ...]) -> tuple[str | None, bool | None]:
     import watched_pytest  # noqa: PLC0415 -- only a real run needs it; the gate leg imports this module without it
 
@@ -398,8 +430,11 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
                runner: Runner, workdir: Path, burner_start: Callable[[int], list[object]], burner_stop: Callable[[list[object]], None],
                env: Mapping[str, str], proof_path: Path | None = None, python: str | None = None,
                log: Callable[[str], None] = lambda _line: None, platform: str | None = None,
-               max_minutes: float = DEFAULT_MAX_MINUTES, clock: Callable[[], float] = time.monotonic) -> dict:
-    """Run the stress and CI-shape passes over the files ``base..tip`` adds or changes and return the proof (a JSON-able dict)."""
+               max_minutes: float | None = None, clock: Callable[[], float] = time.monotonic, allow_dirty: bool = False) -> dict:
+    """Run the stress and CI-shape passes over the files ``base..tip`` adds or changes and return the proof (a JSON-able dict).
+
+    *max_minutes* None means 30, or 60 when a stressed file has integration tests. A checkout that is not clean, or is not the tip,
+    raises :class:`StressError` naming the paths unless *allow_dirty*, which makes the result a rehearsal."""
     here = platform if platform is not None else sys.platform
     started, t0 = time.time(), clock()
     files = select_test_files(repo, base, tip)
@@ -407,12 +442,19 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
     tree = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
     ignore = (proof_path,) if proof_path else ()
     head_tree, dirty = _tree_state(repo, ignore)
-    if dirty is False and head_tree != tree:
-        dirty = True                                    # the checkout is not the tip: what ran is not what the tree names
+    rehearsal = f"this host is {here}, not linux: the signal fence is Linux-only" if here != "linux" else ""
+    if files and (dirty or (dirty is False and head_tree != tree)):
+        why = (f"HEAD's tree is not the tip's tree ({tip}): the checkout is not the tip" if not dirty
+               else f"the checkout is not clean: {', '.join(_dirty_paths(repo, ignore)[:8]) or 'a file differs from HEAD'}")
+        if not allow_dirty:
+            raise StressError(f"{why}. A proof of it could not name the tree it ran on. Commit or stash, or pass --allow-dirty for a rehearsal no gate accepts.")
+        dirty, rehearsal = True, rehearsal or f"--allow-dirty: {why}"
     proof: dict = {
         "schema": 2, "kind": PROOF_KIND, "state": "passed", "detail": "", "platform": here, "base": base_sha, "tip": tip_sha, "tree": tree,
         "tree_dirty": dirty, "host": platform_module.node() or "unknown", "started_at": started, "elapsed_s": 0.0, "runs": runs,
+        "substrate": env.get("NX_TEST_T2_SUBSTRATE") or "default",
         "runs_made": 0, "burners": burners, "fence": FENCE_MODE, "workers": workers, "max_minutes": max_minutes, "files": files,
+        "vacuous_files": [],
         "failures": 0, "failed_runs": [], "fence_red_runs": [], "flaky": {}, "failure_tails": [], "exempt": [], "per_file": {},
         "command": unit_command(files, Path("<junit>"), workers, "python"),
         "ci_shape": {"state": "skipped", "reason": "not reached", "stripped": {}, "files": [], "collected": 0, "problems": []},
@@ -424,8 +466,8 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
             _, after = _tree_state(repo, ignore)
             if after is not False:
                 proof["tree_dirty"] = True              # a test left a file behind, or the checkout moved while the runs went
-        if here != "linux" and proof["state"] == "passed":
-            proof["state"], proof["detail"] = "rehearsal", f"this host is {here}, not linux: the signal fence is Linux-only, so this is a rehearsal and no gate accepts it"
+        if rehearsal and proof["state"] == "passed":
+            proof["state"], proof["detail"] = "rehearsal", f"{rehearsal}, so this is a rehearsal and no gate accepts it"
         return proof
 
     if not files:
@@ -451,14 +493,15 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
     proof["exempt"] = sorted(marks)
     for f in files:
         proof["per_file"][f] = {"mode": "exempt" if f in marks else "stress", "marks": marks.get(f, []), "default": default_counts[f],
-                                "integration": integ_counts[f], "passed": 0, "failed": 0, "skipped": 0, "seconds": 0.0, "runs_made": 0}
+                                "integration": integ_counts[f], "passed": 0, "failed": 0, "skipped": 0, "executed": 0, "seconds": 0.0, "runs_made": 0}
+    unmarked = sorted(f for f, m in marks.items() if not m)
+    if unmarked:                                         # a file that collects nothing and says why not is no proof, whatever the others do
+        proof["state"], proof["detail"] = "vacuous", (f"{len(unmarked)} selected file(s) collect no test under the default markers, the integration "
+                                                      f"expression or any exempting mark ({', '.join(unmarked[:5])}): nothing ran for them, which is no proof")
+        proof["ci_shape"].update(reason="a selected file collects nothing")
+        return finish()
     if not stress_files:
-        unmarked = sorted(f for f, m in marks.items() if not m)
-        if unmarked:
-            proof["state"], proof["detail"] = "vacuous", (f"{len(unmarked)} selected file(s) collect no test under the default markers, the "
-                                                          f"integration expression or any exempting mark (first: {unmarked[0]}): nothing ran, which is no proof")
-        else:
-            proof["state"], proof["detail"] = "exempt", "every selected file is marked out of both the default and the integration selection: nothing to stress"
+        proof["state"], proof["detail"] = "exempt", "every selected file is marked out of both the default and the integration selection: nothing to stress"
         proof["ci_shape"].update(reason="no stressable file")
         return finish()
 
@@ -466,6 +509,9 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
     unit_files = [f for f in stress_files if default_counts[f]]
     integ_files = [f for f in stress_files if integ_counts[f]]
     allowed = all_skip_allowed()
+    if max_minutes is None:
+        max_minutes = DEFAULT_MAX_MINUTES_INTEGRATION if integ_files else DEFAULT_MAX_MINUTES
+    proof["max_minutes"] = max_minutes
     groups: list[tuple[str, list[str], dict[str, str], Callable[[list[str], Path], list[str]]]] = []
     if unit_files:
         groups.append(("unit", unit_files, run_env,
@@ -495,11 +541,14 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
                     entry = proof["per_file"][name]
                     for key, n in stats.items():
                         entry[key] += n
+                    entry["executed"] += stats["passed"] + stats["failed"]
                     entry["seconds"] = round(entry["seconds"] + read.seconds[name], 3)
                     ran.add(name)
-                needed = [f for f in group_files if prefix == "unit" or f not in allowed]
-                executed = sum(read.per_file[f]["passed"] + read.per_file[f]["failed"] for f in needed)
-                vacuous = bool(needed) and executed == 0
+                idle = [f for f in group_files if f not in allowed and read.per_file[f]["passed"] + read.per_file[f]["failed"] == 0]
+                vacuous = bool(idle)                        # per file: another file's passes do not stand in for one that ran nothing
+                for name in idle:
+                    if name not in proof["vacuous_files"]:
+                        proof["vacuous_files"].append(name)
                 fence_red = bool(_FENCE_RED.search(done.output))
                 ok = done.returncode == 0 and not vacuous and not fence_red
                 log(f"stress run {number}/{runs} ({prefix}): {'ok' if ok else 'RED'} (exit {done.returncode}, {read.executed} executed) in {clock() - t_run:.1f}s")
@@ -544,7 +593,9 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
     proof["failures"] = len(proof["failed_runs"])
     if proof["failures"] and proof["state"] != "partial":
         proof["state"] = "vacuous" if vacuous_runs == proof["failures"] else "failed"
-        proof["detail"] = f"{proof['failures']} of {runs} stress run(s) red" + (f"; the signal fence was red in run(s) {proof['fence_red_runs']}" if proof["fence_red_runs"] else "")
+        proof["detail"] = (f"{proof['failures']} of {runs} stress run(s) red"
+                           + (f"; the signal fence was red in run(s) {proof['fence_red_runs']}" if proof["fence_red_runs"] else "")
+                           + (f"; executed no test in a run: {', '.join(proof['vacuous_files'][:5])}" if proof["vacuous_files"] else ""))
     proof["signal_fence_red"] = bool(proof["fence_red_runs"])
 
     ci = proof["ci_shape"]
@@ -599,23 +650,32 @@ def proof_problem(proof: object, tree_sha: str, files: list[str]) -> str | None:
         return "the checkout it ran on was not clean (tree_dirty is not false): commit first, then run"
     if proof.get("failures") != 0:
         return f"it records {proof.get('failures')!r} failure(s)"
+    if state == "passed" and proof.get("substrate") in (None, "none"):
+        return (f"it ran with NX_TEST_T2_SUBSTRATE={proof.get('substrate')!r}: the engine tests were skipped or not recorded, and CI runs them "
+                "on the engine substrate. Build the jar (scripts/build-gate-jar.sh --lab-run lab-m) and run without NX_TEST_T2_SUBSTRATE=none")
     covered, per_file = proof.get("files"), proof.get("per_file")
     missing = [f for f in files if not isinstance(covered, list) or f not in covered]
     if missing:
         return f"it does not cover {len(missing)} of the {len(files)} changed test file(s) (first: {missing[0]})"
     if not isinstance(per_file, dict):
         return "it has no per-file results"
+    allowed = all_skip_allowed()
     for f in files:
         entry = per_file.get(f)
         if not isinstance(entry, dict):
             return f"it has no result for {f}"
         if entry.get("mode") == "exempt":
+            if not entry.get("marks"):
+                return f"{f} is recorded exempt but names no mark that keeps it out of both selections: a file that collects nothing is not proven"
             continue
         if state == "exempt":
             return f"state 'exempt' but {f} is not recorded as exempt"
         made = entry.get("runs_made")
         if entry.get("mode") != "stress" or not isinstance(made, int) or made < DEFAULT_RUNS:
             return f"{f} made {made!r} loaded runs, the floor is {DEFAULT_RUNS}"
+        ran = entry.get("executed")
+        if f not in allowed and (not isinstance(ran, int) or ran < made):
+            return f"{f} executed {ran!r} tests over {made} loaded runs, fewer than one a run: a file that ran nothing proves nothing"
     if state == "exempt":
         return None
     if not isinstance(proof.get("runs_made"), int) or proof["runs_made"] < DEFAULT_RUNS:
@@ -688,8 +748,11 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None, burners
     parser.add_argument("--proof", type=Path, default=Path("stress.json"), help="where to write the proof (default stress.json, against --repo)")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for JUnit files and PATH shadows (default: a temp dir, removed)")
     parser.add_argument("--run-timeout", type=int, default=DEFAULT_RUN_TIMEOUT_S, help="seconds one pytest run may take (default 1800)")
-    parser.add_argument("--max-minutes", type=float, default=DEFAULT_MAX_MINUTES,
-                        help=f"the whole loop's limit in minutes (default {DEFAULT_MAX_MINUTES}); reaching it, or an estimate over 1.5x of it after run 1, writes state partial")
+    parser.add_argument("--max-minutes", type=float, default=None,
+                        help=f"the whole loop's limit in minutes (default {DEFAULT_MAX_MINUTES}, {DEFAULT_MAX_MINUTES_INTEGRATION} when a stressed file has integration "
+                             "tests); reaching it, or an estimate over 1.5x of it after run 1, writes state partial")
+    parser.add_argument("--allow-dirty", action="store_true",
+                        help="run on a checkout that is not clean or not the tip (a rehearsal: the proof is marked dirty and no gate accepts it)")
     parser.add_argument("--allow-non-linux", action="store_true", help="run on a host that is not Linux (a rehearsal: the signal fence is Linux-only)")
     args = parser.parse_args(argv)
     here = platform if platform is not None else sys.platform
@@ -698,11 +761,17 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None, burners
               "and the stress run exists to meet it. Run it on a lab host: lab-remote --host chas! -c lab-4c8g --fetch stress.json -- uv run python "
               "scripts/stress_new_tests.py ...  (--allow-non-linux for a rehearsal)", file=out)
         return 2
-    if args.runs < 1 or args.burners < 0 or args.max_minutes <= 0:
+    if args.runs < 1 or args.burners < 0 or (args.max_minutes is not None and args.max_minutes <= 0):
         parser.error("--runs must be at least 1, --burners at least 0 and --max-minutes above 0")
-    problem = jar_problem(args.repo, environ)
-    if problem:
-        print(f"stress_new_tests: {problem}", file=out)
+    try:
+        base = merge_base(args.repo, args.base, args.tip)
+        if select_test_files(args.repo, base, args.tip):                   # a range with no test file needs no engine
+            problem = jar_problem(args.repo, environ)
+            if problem:
+                print(f"stress_new_tests: {problem}", file=out)
+                return 2
+    except StressError as exc:
+        print(f"stress_new_tests: {exc}", file=out)
         return 2
     proof_path = args.proof if args.proof.is_absolute() else args.repo / args.proof
     own_workdir = args.workdir is None
@@ -710,11 +779,12 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None, burners
     restore = install_term_handlers()                       # so the burners are stopped when the run is told to end
     try:
         proof = run_stress(
-            args.repo, args.base, args.tip, runs=args.runs, burners=args.burners, workers=args.workers,
+            args.repo, base, args.tip, runs=args.runs, burners=args.burners, workers=args.workers,
             strip=tuple(args.strip_tool or DEFAULT_STRIP), ci_env=dict(args.ci_env),
-            runner=runner or make_runner(min(args.run_timeout, args.max_minutes * 60)), workdir=workdir,
+            runner=runner or make_runner(args.run_timeout if args.max_minutes is None else min(args.run_timeout, args.max_minutes * 60)), workdir=workdir,
             burner_start=(burners or RealBurners).start, burner_stop=(burners or RealBurners).stop, env=environ, proof_path=proof_path,
-            log=lambda line: print(line, file=out, flush=True), platform=here, max_minutes=args.max_minutes, clock=clock)
+            log=lambda line: print(line, file=out, flush=True), platform=here, max_minutes=args.max_minutes, clock=clock,
+            allow_dirty=args.allow_dirty)
     except StressError as exc:
         print(f"stress_new_tests: {exc}", file=out)
         return 2
