@@ -109,7 +109,9 @@ public final class OwnerDecision {
         for (BoardRow d : dones) {
             DoneVerdict.of(d).filter(DoneVerdict.Verdict::counts).ifPresent(v -> {
                 verdicts.put(v.sha(), v);   // a later post for the same tip supersedes (a rerun)
-                verdictTimes.put(v.sha(), d.createdAt());
+                // The earliest verdict post keys a tip with no push record: a late adapter re-post of an old tip's done
+                // row (a carried run settled) must not move it past a later tip in the chain.
+                verdictTimes.putIfAbsent(v.sha(), d.createdAt());
                 if (DoneVerdict.RED.equals(v.outcome())) {
                     redAt.putIfAbsent(v.sha(), d.createdAt());
                 }
