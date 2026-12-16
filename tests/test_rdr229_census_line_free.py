@@ -53,6 +53,26 @@ def test_identical_files_are_not_stale():
     assert census_rows.compare(_HEAD + "a\t1\tx\nb\t2\ty\n", _HEAD + "b\t2\ty\na\t1\tx\n", _strip_line) == (True, 0)
 
 
+def test_a_red_census_prints_the_first_differing_rows_not_just_exit_1(tmp_path: Path, capsys) -> None:
+    """A red that names no row sent the reader to re-run the census and diff it by eye. It prints the first five differing rows, normalised."""
+    path = tmp_path / "census.tsv"
+    path.write_text(_HEAD + "a\t1\tx\nb\t2\ty\n")
+    fresh = _HEAD + "a\t9\tx\nb\t2\tCHANGED\n" + "".join(f"extra\t{i}\tz{i}\n" for i in range(8))
+    assert census_rows.check_exit([(path, fresh, _strip_line)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("CENSUS_DIFF ") and str(path) in out[0]
+    assert out[1] == "  - committed only: b |  | y" and any("+ fresh only: b |  | CHANGED" in ln for ln in out)
+    assert not any(ln.startswith(("  - committed only: a ", "  + fresh only: a ")) for ln in out), "a row that only moved is not a difference"
+    assert len(out) == 1 + census_rows.MAX_DIFF_ROWS + 1 and out[-1].startswith("  ... ") and "more differing row" in out[-1]
+
+
+def test_a_changed_header_or_comment_line_is_named(tmp_path: Path, capsys) -> None:
+    path = tmp_path / "census.tsv"
+    path.write_text(_HEAD + "a\t1\tx\n")
+    assert census_rows.check_exit([(path, "# another comment\nkind\tline\tname\na\t1\tx\n", _strip_line)]) == 1
+    assert "header/comment differs" in capsys.readouterr().out
+
+
 def test_a_row_count_is_part_of_the_multiset():
     two = _HEAD + "a\t1\tx\na\t5\tx\n"
     one = _HEAD + "a\t5\tx\n"
