@@ -543,6 +543,9 @@ def test_a_red_deploy_gate_has_a_remedy_per_cause() -> None:
     assert "stale probe in Step 3j" in flat and "rerun against the same engine tag" in flat
     step_3h = " ".join(_section(skill, "### 3h.", "### 3j.").split())
     assert "engine regression rides a successor cut" in step_3h and "against the same engine tag" in step_3h
+    step_3j = " ".join(_section(skill, "### 3j.", "### 4.").split())
+    assert "3j is rerun against the same engine tag" in step_3j and "An engine regression rides a successor cut" in step_3j
+    assert "and the fix rides a successor cut" not in step_3j, "a stale probe is not a successor cut (review r2)"
 
 
 def test_step_5_carries_the_size_check_and_no_post_publish_reread() -> None:
