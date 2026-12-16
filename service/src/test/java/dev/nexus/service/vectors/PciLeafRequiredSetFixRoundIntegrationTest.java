@@ -36,7 +36,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PciLeafRequiredSetFixRoundIntegrationTest extends PciIdIndexSupport {
 
     private static final Duration PERIOD = Duration.ofSeconds(600);
-    private static final String TABLE = "nexus.pci_leaf_required_set";
 
     private ListAppender<ILoggingEvent> appender;
 
@@ -76,14 +75,14 @@ class PciLeafRequiredSetFixRoundIntegrationTest extends PciIdIndexSupport {
 
     /** The table is made unreadable and unwritable to the engine, the way a missing or locked-out table is. */
     private void renameAway() throws Exception {
-        asSuperuser(su -> su.execute("ALTER TABLE " + TABLE + " RENAME TO pci_leaf_required_set_away"));
+        asSuperuser(su -> su.alterTable(DSL.name("nexus", "pci_leaf_required_set")).renameTo(DSL.name("pci_leaf_required_set_away")).execute());
     }
 
     private void renameBack() throws Exception {
         asSuperuser(su -> {
             if (su.fetchExists(DSL.selectOne().from(DSL.table(DSL.name("information_schema", "tables")))
                     .where(DSL.field(DSL.name("table_name"), String.class).eq("pci_leaf_required_set_away")))) {
-                su.execute("ALTER TABLE nexus.pci_leaf_required_set_away RENAME TO pci_leaf_required_set");
+                su.alterTable(DSL.name("nexus", "pci_leaf_required_set_away")).renameTo(DSL.name("pci_leaf_required_set")).execute();
             }
             return null;
         });

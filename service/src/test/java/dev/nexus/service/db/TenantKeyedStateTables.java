@@ -803,7 +803,9 @@ final class TenantKeyedStateTables {
             "PciReconciler.building",
             "PciReconciler.lastDdlPassAt",
             "PciReconciler.passStartedAt",
-            "PciReconciler.passes"
+            "PciReconciler.passes",
+            "PciReconciler.Planned.required",   // a leaf's computed required set, carried to the pass tally (RDR-270)
+            "PciAnchorLedger.readHookForTests"   // a test seam, null in production
         )) {
             notKeyed.put(f, PCI_OFF);
         }

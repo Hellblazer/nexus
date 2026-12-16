@@ -30,6 +30,14 @@ class DropTenantPartitionsRequiredSetIntegrationTest {
     private static final String MODEL_A = "minilm-l6-v2-384";
     private static final String MODEL_B = "voyage-code-3";
 
+    private static final org.jooq.Table<?> TABLE = DSL.table(DSL.name("nexus", "pci_leaf_required_set"));
+    private static final org.jooq.Field<String> MODEL = DSL.field(DSL.name("embedding_model"), String.class);
+    private static final org.jooq.Field<String> TENANT = DSL.field(DSL.name("tenant_id"), String.class);
+    private static final org.jooq.Field<Long[]> IDS = DSL.field(DSL.name("required_ids"), org.jooq.impl.SQLDataType.BIGINT.getArrayDataType());
+    private static final org.jooq.Field<Integer> QUALIFYING = DSL.field(DSL.name("qualifying_count"), Integer.class);
+    private static final org.jooq.Field<Integer> CAP = DSL.field(DSL.name("cap"), Integer.class);
+    private static final org.jooq.Field<java.time.OffsetDateTime> AT = DSL.field(DSL.name("computed_at"), java.time.OffsetDateTime.class);
+
     PostgreSQLContainer<?> pg;
 
     @BeforeAll
@@ -47,12 +55,13 @@ class DropTenantPartitionsRequiredSetIntegrationTest {
     }
 
     private void publish(DSLContext su, String model, String tenant, long id) {
-        su.execute("INSERT INTO nexus.pci_leaf_required_set (embedding_model, tenant_id, required_ids, qualifying_count, cap, computed_at) "
-            + "VALUES (?, ?, ARRAY[?]::bigint[], 1, 16, now())", model, tenant, id);
+        su.insertInto(TABLE, MODEL, TENANT, IDS, QUALIFYING, CAP, AT)
+            .values(model, tenant, new Long[] {id}, 1, 16, java.time.OffsetDateTime.now())
+            .execute();
     }
 
     private int rows(DSLContext su, String tenant) {
-        return su.fetchValue("SELECT count(*) FROM nexus.pci_leaf_required_set WHERE tenant_id = ?", tenant) instanceof Number n ? n.intValue() : -1;
+        return su.fetchCount(TABLE, TENANT.eq(tenant));
     }
 
     @Test
