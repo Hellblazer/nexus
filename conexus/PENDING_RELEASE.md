@@ -47,4 +47,9 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `conexus/hooks/scripts/_audience.py`: the board reminder's audience gate (nexus-xmqr2)
+- `conexus/hooks/scripts/_board_reminder.py`: the stale needs_sam reminder the mail hook runs on user prompts (nexus-xmqr2)
+- `conexus/hooks/scripts/_interpreter.py`: reexec_if_needed takes needs_nexus for the reminder's guarded import (nexus-xmqr2)
+- `conexus/hooks/scripts/mailbox_drain.py`: the mail hook runs the board reminder after it writes mail (nexus-xmqr2)
+
 ## Deferred to the next client release
