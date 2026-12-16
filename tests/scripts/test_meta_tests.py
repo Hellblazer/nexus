@@ -225,9 +225,11 @@ def test_a_module_loaded_by_file_path_is_in_the_surface_and_a_plain_import_is_no
         "scripts/in_collection.py": "VALUE = 3\n",
         "helperpkg_nested.py": "VALUE = 4\n",
         "plainmod.py": "VALUE = 5\n",
+        "tests/test_helper_plain.py": "VALUE = 6\n",  # rewrite-eligible: pytest's own hook finds its spec by path
         "tests/test_traced.py": (
             "import importlib.util\nfrom pathlib import Path\nimport pytest\n"
             "import plainmod\n"
+            "from tests import test_helper_plain\n"
             "pytestmark = pytest.mark.lint\n"
             "def _load(name, rel):\n"
             "    spec = importlib.util.spec_from_file_location(name, Path(rel))\n"
@@ -241,6 +243,7 @@ def test_a_module_loaded_by_file_path_is_in_the_surface_and_a_plain_import_is_no
             "    import importlib\n"
             "    assert importlib.import_module('helperpkg_nested').VALUE == 4\n"
             "    assert plainmod.VALUE == 5\n"
+            "    assert test_helper_plain.VALUE == 6\n"
         ),
     })
     out = tmp_path / "trace"
@@ -258,7 +261,21 @@ def test_a_module_loaded_by_file_path_is_in_the_surface_and_a_plain_import_is_no
         assert loaded in opened, opened  # loaded by path, at collection and in the test
     # An ordinary import stays out: the selector reads it from the test's import statements.
     assert "plainmod.py" not in opened
+    assert "tests/test_helper_plain.py" not in opened  # pytest's rewrite hook calls spec_from_file_location itself
     assert "helperpkg_nested.py" not in opened  # imported by the path-loaded module's own body
+
+
+def test_the_spec_wrapper_calls_the_real_function_for_a_location_it_cannot_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sys.path.insert(0, str(REPO_ROOT))
+    from tests import _surface_trace as st  # noqa: PLC0415
+
+    calls: list[tuple] = []
+    wrapped = st._wrap_spec_from_file_location(lambda name, location=None, **kw: calls.append((name, location)) or "spec")
+    monkeypatch.setattr(st, "_current", "tests/test_x.py")
+    assert wrapped("m", "a\0b") == "spec"  # an embedded NUL fails the path lookup, not the load
+    assert calls == [("m", "a\0b")]
 
 
 @pytest.mark.parametrize(

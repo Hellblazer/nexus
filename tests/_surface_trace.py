@@ -13,8 +13,13 @@ record, against that file, the repo-relative paths it touches:
   ``importlib.util.spec_from_file_location``. The selector cannot see it in an
   ``import`` statement, and a valid ``.pyc`` means the import system never opens
   the source, so the ``open`` event is no help; the function is wrapped and its
-  location argument recorded. A bare ``SourceFileLoader`` or ``runpy.run_path``
-  is not wrapped (``run_path`` opens through ``open`` and is recorded already).
+  location argument recorded. Pytest's own assertion-rewrite hook calls the same
+  function and reads the source of the modules it imports, so a call or a read
+  from it is skipped. The loaded
+  module's own imports are not followed (the selector's one-level rule for a
+  plain import). A bare ``SourceFileLoader`` and a load made in a child process
+  are not covered; ``runpy.run_path`` opens through ``open`` and is recorded
+  already.
 * ``statted``: a path whose existence or metadata was asked for (``os.stat``,
   ``os.lstat``); no audit event covers these, so the two are wrapped.
 * ``listed``: a directory listed (``os.listdir``, ``os.scandir``; ``glob``,
@@ -81,15 +86,21 @@ def _record(kind: str, rel: str | None) -> None:
     entry.setdefault(kind, set()).add(rel)
 
 
+def _is_rewrite_hook(filename: str) -> bool:
+    return filename.replace(os.sep, "/").endswith("_pytest/assertion/rewrite.py")
+
+
 def _opened_by_import() -> bool:
-    """True when the nearest Python frame below the hook is the import system."""
+    """True when the nearest Python frame below the hook is the import system, or pytest's
+    assertion-rewrite loader (it reads the source of each test, conftest and plugin module it
+    imports, through pathlib)."""
     frame = sys._getframe(2)
-    while frame is not None and frame.f_code.co_filename == __file__:
+    while frame is not None and (frame.f_code.co_filename == __file__ or "/pathlib" in frame.f_code.co_filename.replace(os.sep, "/")):
         frame = frame.f_back
     if frame is None:
         return False
     name = frame.f_code.co_filename
-    return name.startswith("<frozen importlib") or name.startswith("<frozen zipimport")
+    return name.startswith("<frozen importlib") or name.startswith("<frozen zipimport") or _is_rewrite_hook(name)
 
 
 def _subprocess(args: Any, cwd: Any) -> None:
@@ -222,10 +233,15 @@ def _wrap(fn):
 def _wrap_spec_from_file_location(fn):
     def traced(name, location=None, *a, **kw):
         global _busy
-        if _current is not None and not _busy:
+        if _current is not None and not _busy and location is not None:
             _busy = True
             try:
-                _record("opened", _rel(location) if location is not None else None)
+                # pytest's assertion-rewrite hook finds the spec of every test, conftest and plugin
+                # module a test imports by path; that is an ordinary import, not a load by path.
+                if not _is_rewrite_hook(sys._getframe(1).f_code.co_filename):
+                    _record("opened", _rel(location))
+            except (TypeError, ValueError):
+                pass  # a location the real function accepts must never make the wrapper raise
             finally:
                 _busy = False
         return fn(name, location, *a, **kw)
