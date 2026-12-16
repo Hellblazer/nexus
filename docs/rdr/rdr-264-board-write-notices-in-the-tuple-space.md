@@ -1173,7 +1173,7 @@ None.
 - **Scenario** (consumer-owned; not run in the engine suite): a look-back window of 601 notices (two full pages and a short third); **Verify**: the reader reads all 601 through three pages, dedupes on tuple id, and does not re-list.
 - **Scenario** (consumer-owned; not run in the engine suite): a look-back window of 1,000 notices (more than the budget of three full pages); **Verify**: the reader stops after the third page, re-lists the project with `GET /v1/memory/list`, and moves its cursor to the newest row it has read.
 
-The two reader scenarios above belong to the consumer, the labrun board panel, whose reader this RDR does not build. They are `NoticeWindowTest` in labrun PR #262 (`host/test_lab_sessions.py`, which names them "the RDR's 601 and 1,000 notices"), as nexus-mm7xj.9 assigned them. Every other scenario in this plan is an engine test.
+The two reader scenarios above belong to the consumer, the labrun board panel, whose reader this RDR does not build. They are `host.test_lab_sessions` `NoticeWindowTest` in labrun (labrun-916r.24, merge 0e04539, PR #262): `test_601_notices_are_read_through_three_pages_deduped_and_not_re_listed` and `test_1000_notices_stop_after_page_three_re_list_and_the_cursor_goes_to_the_newest_row_read`, as nexus-mm7xj.9 assigned them. Every other scenario in this plan is an engine test.
 - **Scenario**: two notices from one write: **Verify**: they are compared as a set; their order is asserted only against notices of a second write.
 
 ## Validation
