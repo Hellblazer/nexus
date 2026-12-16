@@ -611,8 +611,13 @@ def parse(command: str, cwd: str) -> Parsed:
     # text that cannot be followed, with a git word in it (or a git command the reader assembled from names, `G=gi; H=t; $G$H add f`): one
     # git command that runs where it cannot be placed
     if out.unresolved and (out.git_text or any(c.head < len(c.words) and git_call(c) is not None for c in out.cmds)):
-        out.cmds.append(Cmd(["git", out.unresolved[0]], 0, {}, (None,)))
+        out.cmds.append(_unplaced_git(out.unresolved[0]))
     return out
+
+
+def _unplaced_git(why: str) -> Cmd:
+    """A git command the reader knows runs but cannot place: a record for the verdict, never an argv anything spawns."""
+    return Cmd(["git", why], 0, {}, (None,))
 
 
 def _parse_text(
@@ -635,7 +640,7 @@ def _parse_text(
         before = len(out.cmds)
         _parse_text(body, frozenset({None}), out, [], depth + 1, cdpath_env)
         if has_git_word(body) and not any(git_call(c) is not None for c in out.cmds[before:]):  # git in a string the body runs (`sh -c "git ..."`)
-            out.cmds.append(Cmd(["git", "trap-body"], 0, {}, (None,)))
+            out.cmds.append(_unplaced_git("trap-body"))
     # a substitution runs where the command that holds it runs; when the placeholders and the bodies do not pair up (a heredoc body
     # can hold substitutions that leave no placeholder), every directory the text reaches
     paired = len(holders) == len(sub_bodies)
