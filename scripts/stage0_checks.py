@@ -369,7 +369,7 @@ def _java_reproduce(lab_class: str = DEFAULT_LAB_CLASS) -> str:
 def java_route(ctx: Ctx) -> str:
     """Where the Maven run happens: ``local`` (lab-run is on PATH, so a lab host, or ``NX_LOCAL_HEAVY=1`` says this machine may), else ``lab-remote``
     (a laptop has no lab-run, and AGENTS.md sends its Maven through lab-remote)."""
-    return "local" if shutil.which("lab-run") or os.environ.get("NX_LOCAL_HEAVY") else "lab-remote"
+    return "local" if shutil.which("lab-run") or meta_bg.local_heavy() else "lab-remote"
 
 
 def _java_leg() -> Leg:

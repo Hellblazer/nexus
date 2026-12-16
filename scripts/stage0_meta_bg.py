@@ -37,7 +37,8 @@ start note with no verdict and no lock holder is a job that died without one.
 The verdict's ``result`` is ``green`` (meta_tests exited 0 and said it ran or found nothing to run), ``red``, ``aborted`` (a signal), ``error``
 (the job could not run, or something in it raised) or ``unverified`` (the remote route only: nothing was judged. lab-remote is not on PATH, it
 exited 75 (preflight refused), 97 (the host's copy is missing), 98 (another run holds this worktree's copy, past ``--wait``), 255 (ssh or the sync
-failed), 130 (interrupted) or a code above 128 (the run was killed, the grant's memory cap among the causes), or the job's time bound passed
+failed), 130 (interrupted), a negative code (lab-remote killed by a signal), a code above 128 (the run was killed, the grant's memory cap among the causes),
+an exit 1 or 2 with no ``lab-remote: <host> <class> in <dir>: <command>`` line (it never dispatched the command), or the job's time bound passed
 while lab-remote queued or ran). A signal to the job sends TERM to lab-remote, which closes its ssh so the host ends the command, and KILL
 after ``NX_STAGE0_META_STOP_S`` (default 45 s) if it is still there. The push never waits for a verdict and no mode refuses on one; the one place a red is
 announced is :func:`last_background_line`, the ``PUSH_STAGE0_LAST_BACKGROUND`` advisory every later stage 0 prints, and CI.
@@ -350,11 +351,16 @@ def _read_text(path: Path) -> str:
         return ""
 
 
+def local_heavy() -> bool:
+    """``NX_LOCAL_HEAVY`` is set only when it is exactly ``1`` after a strip, as ``tests/conftest.py`` reads it: ``0`` or ``true`` is not the opt-out."""
+    return os.environ.get("NX_LOCAL_HEAVY", "").strip() == "1"
+
+
 def meta_route() -> tuple[str, str]:
     """Where the meta-tests run: ``("local", "")`` when ``lab-run`` is on PATH (a lab host) or ``NX_LOCAL_HEAVY`` is set (this machine may), else
     ``("remote", <path of lab-remote>)``, or ``("missing", "")`` when there is none. A laptop has no lab-run, and AGENTS.md sends its ``-n`` runs
     through lab-remote."""
-    if shutil.which("lab-run") or os.environ.get("NX_LOCAL_HEAVY"):
+    if shutil.which("lab-run") or local_heavy():
         return "local", ""
     found = shutil.which("lab-remote")
     return ("remote", found) if found else ("missing", "")
@@ -455,13 +461,22 @@ def _run_meta(tree: Path, base_sha: str, keep: tuple[int, ...], lab_remote: str 
         _CHILD.clear()
 
 
+#: The line lab-remote prints just before it runs the command (``lab-remote: <host> <class> in <dir>: <command>``). Without it lab-remote never
+#: dispatched the command, whatever its exit code: a refusal or a crash of its own.
+_DISPATCHED = re.compile(r"^lab-remote: \S+ \S+ in \S.*: ", re.M)
+
+
 def remote_unverified(code: int | None, out: str, base_sha: str, bound_s: int | None = None) -> dict | None:
     """The verdict fields when a lab-remote run did not judge the meta-tests (its own exit codes, a killed run, the time bound), else None."""
     again = f"Reproduce from a checkout of the tip: {remote_reproduce(base_sha)}"
     if code is None:
         return {"result": "unverified", "exit_code": None,
                 "detail": f"lab-remote ran past {bound_s or _timeout_s()}s and was stopped (a queue behind CI, or a slow run: nothing was judged). {again}"}
-    why = LAB_REMOTE_NOT_RUN.get(code) or ("the run was killed (a signal; the grant's memory cap is one cause)" if code > 128 else None)
+    why = LAB_REMOTE_NOT_RUN.get(code)
+    if why is None and (code < 0 or code > 128):    # a negative code is lab-remote itself killed by a signal
+        why = "the run was killed (a signal; the grant's memory cap is one cause)"
+    if why is None and code in (1, 2) and not _DISPATCHED.search(out):
+        why = "lab-remote never dispatched the command (its own refusal or crash)"
     if why is None:
         return None
     return {"result": "unverified", "exit_code": code,

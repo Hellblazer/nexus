@@ -49,6 +49,13 @@ FAKE = textwrap.dedent('''\
             os._exit(130)
     signal.signal(signal.SIGTERM, on_term)      # before the record: a test that sees the record may send TERM at once
     save()
+    if os.environ.get("FAKE_REFUSE"):           # lab-remote's own refusal: the command never reaches a host (nothing is printed in the form of the dispatch line)
+        print(os.environ["FAKE_REFUSE"], file=sys.stderr, flush=True)
+        sys.exit(int(os.environ.get("FAKE_EXIT", "2")))
+    print("lab-remote: chas lab-m in lab-remote/nexus-meta-tests-1234abcd: uv run python scripts/meta_tests.py", file=sys.stderr, flush=True)   # the line lab-remote prints just before it runs the command
+    if os.environ.get("FAKE_SELF_KILL"):
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        os.kill(os.getpid(), int(os.environ["FAKE_SELF_KILL"]))
     hold, give_up = os.environ.get("FAKE_HOLD"), time.monotonic() + 120    # a test that fails early must not leave this waiting for ever
     while hold and not os.path.exists(hold) and time.monotonic() < give_up:
         time.sleep(0.05)
@@ -162,6 +169,29 @@ def test_on_a_lab_host_and_with_the_opt_out_the_run_stays_local_at_four_workers(
         assert not _calls(scratch), f"{kind}: lab-remote was not called"
 
 
+@pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM])
+def test_a_lab_remote_killed_by_a_signal_is_unverified_not_red(scratch: Scratch, sig: signal.Signals) -> None:
+    """Popen reports a signal death as a negative code, which is not a pytest exit."""
+    _run(scratch, _env(scratch, FAKE_SELF_KILL=str(int(sig)), FAKE_TERM="default"))
+    v = _verdict(scratch)
+    assert v["result"] == "unverified" and v["exit_code"] == -int(sig) and f"lab-remote exited -{int(sig)}" in v["detail"] and "killed" in v["detail"]
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_a_lab_remote_exit_1_or_2_that_never_dispatched_the_command_is_unverified(scratch: Scratch, code: int) -> None:
+    """lab-remote prints ``lab-remote: <host> <class> in <dir>: <command>`` just before it runs the command. Exit 1 or 2 without that line is
+    lab-remote's own refusal (a usage error, a bad --fetch, an unknown host, a crash), not the meta-tests' verdict."""
+    _run(scratch, _env(scratch, FAKE_EXIT=str(code), FAKE_REFUSE="lab-remote: unknown host nowhere; one of chas, qwent or all"))
+    v = _verdict(scratch)
+    assert v["result"] == "unverified" and v["exit_code"] == code, v
+    assert "never dispatched" in v["detail"] and "unknown host nowhere" in v["detail"]
+
+
+def test_exit_1_after_the_dispatch_line_is_still_a_real_failure(scratch: Scratch) -> None:
+    _run(scratch, _env(scratch, FAKE_EXIT="1", FAKE_OUT="1 failed"))
+    assert _verdict(scratch)["result"] == "red", "the command ran: a test run's exit 1 stays red"
+
+
 # ── the worktree and its host copy ───────────────────────────────────────────
 
 def test_every_run_uses_the_same_worktree_path_so_the_host_keeps_one_copy_and_its_venv(scratch: Scratch) -> None:
@@ -246,7 +276,6 @@ def test_the_advisory_shows_an_unverified_job_as_unverified(tmp_path: Path) -> N
     assert ho.write_private_json(files.start, {"tip": "t", "tree": "a" * 40, "base": "b" * 40, "pid": 1, "started": 1.0})
     assert ho.write_private_json(files.verdict, {"tip": "t", "tree": "a" * 40, "base": "b" * 40, "result": "unverified"})
     assert "result=unverified " in mb.last_background_line(d)
-    assert "unverified" in mb._RESULTS
 
 
 # ── the hand run's inline leg uses the same route ────────────────────────────
@@ -342,3 +371,25 @@ def test_inline_on_a_lab_host_or_with_the_opt_out_stays_local_at_four_workers(sc
     assert result.ok, result.detail
     (run,) = [a for a in seen if a[2] == "run"]
     assert run[-3:] == ["--", "-n", "4"] and "lab-remote" not in " ".join(run) and not _calls(scratch)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM])
+def test_inline_a_lab_remote_killed_by_a_signal_is_unverified(scratch: Scratch, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals) -> None:
+    result = _inline(scratch, monkeypatch, clean=True, FAKE_SELF_KILL=str(int(sig)), FAKE_TERM="default")
+    assert result.unverified and not result.ok and f"lab-remote exited -{int(sig)}" in result.detail
+
+
+def test_inline_exit_2_with_a_lab_remote_refusal_line_is_unverified(scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _inline(scratch, monkeypatch, clean=True, FAKE_EXIT="2", FAKE_REFUSE="lab-remote: --fetch x: give a path inside the worktree")
+    assert result.unverified and not result.ok and "never dispatched" in result.detail
+
+
+# ── NX_LOCAL_HEAVY is "1", as tests/conftest.py reads it ─────────────────────
+
+@pytest.mark.parametrize("value, local", [("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False), ("yes", False)])
+def test_nx_local_heavy_counts_only_when_it_is_exactly_one(scratch: Scratch, monkeypatch: pytest.MonkeyPatch, value: str, local: bool) -> None:
+    monkeypatch.setenv("PATH", f"{_fakebin(scratch)}:{MINIMAL_PATH}")
+    monkeypatch.setenv("NX_LOCAL_HEAVY", value)
+    assert (mb.meta_route()[0] == "local") is local, "the job and the inline leg"
+    ctx = s0.Ctx(repo=scratch.work, tree=scratch.work, base="b", tip="t", base_sha="b", tree_sha="e", paths=set(), python="p")
+    assert (s0.java_route(ctx) == "local") is local, "the Java leg"
