@@ -534,9 +534,17 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
 # ── the two spots other beads fill ──────────────────────────────────────────
 
 def staleness_line(ctx: Ctx) -> str | None:
-    """HOME of the meta-surface staleness line (nexus-zzbtl.3): ``scripts/meta_tests.py`` exposes a staleness function there, and whichever
-    of 1.1 and 1.3 merges second wires the call here. Return one line, or None while the manifest is fresh."""
-    return None
+    """The meta-surface staleness line (nexus-zzbtl.3), read from ``scripts/meta_tests.py staleness --json`` on the tip's tree. One line
+    while the manifest is over an alarm line (too many tests fall to run-all, or it is too old or undatable), None while it is under both
+    or the tree has no meta_tests.py. Report mode: an alarm prints, it never refuses."""
+    if not (ctx.tree / "scripts" / "meta_tests.py").is_file():
+        return None
+    code, out = _exec([ctx.python, "scripts/meta_tests.py", "staleness", "--repo", str(ctx.tree), "--json"], ctx.tree, CHEAP)
+    try:
+        report, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])  # stderr may follow the report
+    except ValueError:
+        return f"UNVERIFIED: scripts/meta_tests.py staleness --json gave no readable report (exit {code}): {' | '.join(_clip(out).splitlines())}"
+    return str(report.get("line") or "meta-surfaces staleness: ALARM (no report line)") if report.get("alarm") else None
 
 
 def livelock_line(ctx: Ctx) -> str | None:

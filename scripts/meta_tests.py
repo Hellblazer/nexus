@@ -567,6 +567,7 @@ class Staleness:
             "alarm_lines": {"run_all": STALE_RUN_ALL_LINE, "age_days": STALE_AGE_DAYS_LINE},
             "owner": STALENESS_OWNER,
             "mode": "report",
+            "line": self.line(),
         }
 
 
