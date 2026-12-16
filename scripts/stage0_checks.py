@@ -467,6 +467,8 @@ def _release_floor_leg(name: str, flag: str, tag: str) -> Leg:
 
 
 def _step8_greps_leg() -> Leg:
+    reproduce = "uv run python scripts/stage0_checks.py --release --only release-step8-greps   (the leg is described in Step 8 of .claude/skills/release/SKILL.md)"
+
     def run(ctx: Ctx) -> LegResult:
         problems = step8_version_problems(ctx.repo)
         nx = shutil.which("nx")
@@ -477,13 +479,13 @@ def _step8_greps_leg() -> Leg:
             code, out = _exec([nx, "--version"], ctx.repo, CHEAP)
             if code == 0 and re.search(rf"\b{re.escape(version)}\b", out):
                 problems.append(f"nx --version already prints {version}: the reinstall happens after the tag (Step 8)")
-        return LegResult(not problems, "\n".join(problems), reproduce="the Step 8 greps of .claude/skills/release/SKILL.md")
+        return LegResult(not problems, "\n".join(problems), reproduce=reproduce)
 
-    return Leg("release-step8-greps", CHEAP, run, needs=("pyproject.toml",), pure=False, reproduce="the Step 8 greps of .claude/skills/release/SKILL.md")
+    return Leg("release-step8-greps", CHEAP, run, needs=("pyproject.toml",), pure=False, reproduce=reproduce)
 
 
 def _step8_pytest_leg() -> Leg:
-    reproduce = "NX_TEST_T2_SUBSTRATE=none uv run pytest tests/test_install_constraints_pin.py tests/test_engine_version.py -q   (and the TestMarketplaceVersion line)"
+    reproduce = "uv run python scripts/stage0_checks.py --release --only release-step8-pytest   (runs tests/test_install_constraints_pin.py, tests/test_engine_version.py and the TestMarketplaceVersion class of tests/test_plugin_structure.py)"
 
     def run(ctx: Ctx) -> LegResult:
         uv = shutil.which("uv")
@@ -503,7 +505,7 @@ def _step8_pytest_leg() -> Leg:
 
 
 def _first_run_triage_leg() -> Leg:
-    reproduce = f"nx memory get -p nexus -t {FIRST_RUN_TRIAGE_TITLE}   (the Step 8 block of the release skill)"
+    reproduce = f"nx memory get -p nexus -t {FIRST_RUN_TRIAGE_TITLE}   (Step 8's first-run gate in the release skill)"
 
     def run(ctx: Ctx) -> LegResult:
         nx = shutil.which("nx")

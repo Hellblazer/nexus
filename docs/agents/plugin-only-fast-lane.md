@@ -116,7 +116,7 @@ For the eligibility script, exit 1 lists each offending path or straddling bead
 Neither is a pass.
 
 **5. Open the release PR, then run the battery beside its CI.** As soon as items 3
-and 4 pass, run Step 8 (stage 0, unchanged: `scripts/stage0_checks.py --release --enforce`), push the branch and open the
+and 4 pass, run Step 8 (stage 0: `scripts/stage0_checks.py --release --base vX.Y.Z`, the base tag, because this branch is cut off it and not off develop; the default base would select checks for every commit develop gained since), push the branch and open the
 PR, so the PR's CI and the battery run at the same time. The branch from item 2
 already exists and is built off the tag, so skip Step 7's branch-creation and
 pre-merge lines. From the release worktree with a clean tree (the battery
@@ -203,7 +203,7 @@ version surfaces as undeclared drift.
 **7. Post-publish.** Once Step 11 shows PyPI at X.Y.N, on the laptop (it needs the
 `claude` CLI), run Step 11c exactly as written (`tests/e2e/fresh-install-mvv.sh
 --published X.Y.N` and the `--package-upgrade` leg with `NEXUS_TARGET_RELEASE`;
-they are the only check of the published bytes), and in addition:
+they are the only check of the published bytes), then Step 11d (the meta-test manifest rebuild, as written; it runs after every client release), and in addition:
 
 ```bash
 tests/e2e/plugin-delivery-proof.sh --prev X.Y.Z --new X.Y.N   # must print PLUGIN DELIVERY PROOF PASSED; exit 2 (UNVERIFIED) is not a pass
