@@ -185,27 +185,30 @@ def content_hash(root: Path, deadline: float) -> str:
 class HookTrust:
     event: str
     status: str  # trusted, untrusted, modified, disabled, unverified or unknown (an event this check has no verified hash for)
+    mailbox_peek: bool = False
 
 
-def _installed_root(home: Path, plugin_id: str) -> Path | None:
+def _installed_root(home: Path, plugin_id: str, *, require_unique: bool = False) -> Path | None:
     """The newest cached version of the plugin (``plugins/cache/<marketplace>/<plugin>/<version>``). When more than one version is
     cached, Codex's active one is not told apart here: the newest by modification time is judged."""
     name, _, marketplace = plugin_id.partition("@")
     versions = [p for p in (home / "plugins" / "cache" / marketplace / name).glob("*") if p.is_dir()]
+    if require_unique and len(versions) != 1:
+        return None
     return max(versions, key=lambda p: p.stat().st_mtime) if versions else None
 
 
-def hook_trust(home: Path, deadline: float) -> tuple[str, list[HookTrust]] | None:
+def hook_trust(home: Path, deadline: float, *, require_unique: bool = False) -> tuple[str, list[HookTrust]] | None:
     """``(plugin id, trust of each hook)`` for the conexus plugin enabled in the Codex *home*, or None when none is.
 
     Raises ``OSError``, ``ValueError`` or ``TimeoutError`` when the home cannot be read in time."""
     config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")) if (home / "config.toml").is_file() else {}
     plugins = config.get("plugins") if isinstance(config.get("plugins"), dict) else {}
     ids = sorted(k for k, v in plugins.items() if k.startswith(PLUGIN + "@") and isinstance(v, dict) and v.get("enabled", True))
-    if not ids:
+    if not ids or (require_unique and len(ids) != 1):
         return None
     plugin_id = ids[0]
-    root = _installed_root(home, plugin_id)
+    root = _installed_root(home, plugin_id, require_unique=require_unique)
     if root is None or not (root / HOOKS_FILE).is_file():
         return plugin_id, []
     document = json.loads((root / HOOKS_FILE).read_text(encoding="utf-8"))
@@ -239,7 +242,10 @@ def hook_trust(home: Path, deadline: float) -> tuple[str, list[HookTrust]] | Non
                 else:
                     content = content or content_hash(root, deadline)
                     status = "trusted" if entry["trusted_content_hash"] == content else "modified"
-                out.append(HookTrust(event, status))
+                peek = (event == "UserPromptSubmit" and not group.get("matcher")
+                        and handler.get("type") == "mcp_tool" and handler.get("server") == "nexus"
+                        and handler.get("tool") == "mailbox_peek" and handler.get("input", {}) == {})
+                out.append(HookTrust(event, status, mailbox_peek=peek))
     return plugin_id, out
 
 

@@ -292,6 +292,8 @@ The host label is for display only. No existing seat is claimed. Set
    or identity and omit the sender override. The recipient can reply to
    the identity in `from`. Check your mailbox explicitly with `tuple_rd`
    for a non-consuming read. A subscription alone does not wake Codex.
+   For an opt-in foreground watcher on a loaded Desktop thread, see
+   [`nx codex wake`](cli-reference.md#nx-codex-wake).
 3. For a shared threads board, put `identity: i…` on the first line of
    your own entry. Use the bound MCP server for these writes.
 4. If no mailbox appears, use an agreed `board/<topic>` for replies.

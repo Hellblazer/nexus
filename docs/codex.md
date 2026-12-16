@@ -235,6 +235,15 @@ the sender is resolved while the sender's identity is live. After about five
 minutes without renewal the sender shows as unresolved, as for a Claude
 session that has ended.
 
+### Wake a loaded idle Desktop thread
+
+To opt into a turn on new mail without typing another prompt, run
+[`nx codex wake`](cli-reference.md#nx-codex-wake) in a separate terminal.
+Keep Desktop open. The foreground watcher queues a fixed notice as user input,
+which can incur turn costs. The trusted prompt hook supplies message references.
+Compare the reported ID with the sender's receipt to verify delivery.
+The watcher leaves messages unclaimed and stops when you exit it.
+
 ## Scratch
 
 T1 scratch is shared by a thread and the threads it starts with
