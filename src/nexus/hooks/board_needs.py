@@ -40,7 +40,6 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-import structlog
 
 from nexus._hook_runtime._io import HookResult, additional_context, never_fail
 from nexus.console.threads import STALE_REASON, Session, needs_line_kinds
@@ -56,8 +55,6 @@ from nexus.hooks.board_due import (
 )
 
 __all__ = ["REMINDER", "needs_reminder", "run"]
-
-_log = structlog.get_logger(__name__)
 
 # User setting (stdlib only). The reminder adds text, so a helper that cannot be imported leaves it on.
 try:
@@ -156,6 +153,9 @@ def _lookup(
     if not identity:
         return ""
     if search is None or by_title is None:
+        from nexus._hook_runtime._io import configure_hook_logging  # noqa: PLC0415 — only a real lookup pays for structlog; the store's log lines must not reach stdout
+
+        configure_hook_logging()
         engine_search, engine_by_title, engine_record = _engine()
         search = search or engine_search
         by_title = by_title or engine_by_title
@@ -184,10 +184,14 @@ def needs_reminder(
     if not session_id:
         return ""
     budget = _env_seconds("NX_BOARD_NEEDS_BUDGET_S", _DEFAULT_BUDGET_S) if budget_s is None else budget_s
-    if search is None or by_title is None:
-        from nexus._hook_runtime._io import configure_hook_logging  # noqa: PLC0415 — the store's own log lines must not reach stdout
+    if identity is None:
+        # Token files only: a session with no identity returns here, before the budget thread and the store imports
+        # (nexus.db.data_token pulls in nexus.config and structlog, about 60 ms).
+        from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- hook import cost
 
-        configure_hook_logging()
+        identity = identity_for_session(session_id)
+    if not identity:
+        return ""
     return bounded(session_id, budget, lambda: _lookup(session_id, search, by_title, name, identity, record), "", "board_needs")
 
 

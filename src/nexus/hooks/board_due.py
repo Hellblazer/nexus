@@ -38,8 +38,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-import structlog
-
 from nexus.console.threads import (
     STALE_REASON,
     Session,
@@ -55,7 +53,13 @@ from nexus.console.threads import (
 
 __all__ = ["ASKS_PROJECT", "FREE_TEXT_HEADING", "answer_statuses", "board_entries", "bounded", "due_lines", "session_name"]
 
-_log = structlog.get_logger(__name__)
+
+def _warn(event: str, **fields: object) -> None:
+    """A warning to the hook log. structlog is imported here, not at module scope: importing a verb module stays thin
+    (tests/hooks/test_hook_runtime_thin.py), and a hook that logs nothing never pays for it."""
+    import structlog  # noqa: PLC0415
+
+    structlog.get_logger(__name__).warning(event, **fields)
 
 _T = TypeVar("_T")
 
@@ -190,7 +194,7 @@ def answer_statuses(session: Session, record: Record | None) -> dict[str, str]:
                 try:
                     row = record(title)
                 except Exception as exc:  # noqa: BLE001 -- one unreadable record leaves that ask's status unknown (open), not stale
-                    _log.warning("board_answer_record_unreadable", title=title, error=repr(exc))
+                    _warn("board_answer_record_unreadable", title=title, error=repr(exc))
                     continue
                 if row:
                     statuses.update(record_statuses({title: row}))
@@ -289,9 +293,9 @@ def bounded(session_id: str, budget: float, work_fn: Callable[[], _T], default: 
     worker.start()
     worker.join(budget)
     if worker.is_alive():
-        _log.warning(f"{label}_over_budget", session_id=session_id, budget_s=budget)
+        _warn(f"{label}_over_budget", session_id=session_id, budget_s=budget)
         return default
     if failure:
-        _log.warning(f"{label}_lookup_failed", session_id=session_id, error=failure[0])
+        _warn(f"{label}_lookup_failed", session_id=session_id, error=failure[0])
         return default
     return result[0] if result else default
