@@ -768,8 +768,8 @@ public final class PciReconciler {
                 }
             }
             boolean ranToEnd = pass.live() && !Thread.currentThread().isInterrupted();
-            // A pass whose every leaf was skipped (a count timeout, a failed read) did no reconciling: reporting it
-            // as the last completed pass would hide that nothing has been checked.
+            if (ranToEnd) PciRequiredSetStore.publishPass(pass, tally.required, clock.instant());   // after the builds (nexus-w47y6.9)
+            // A pass whose every leaf was skipped (a count timeout, a failed read) did no reconciling: it is not the last completed pass.
             if (ranToEnd && tally.processedLeaves > 0) {
                 lastDdlPassAt = clock.instant();
             }
@@ -886,6 +886,7 @@ public final class PciReconciler {
         int reindexes;
         /** What each processed leaf's counting transaction read, for the REINDEX rules (RDR-230 Technical Design 3). */
         final List<PciReindexState.Look> looks = new java.util.ArrayList<>();
+        final Map<Leaf, LeafRequiredSet> required = new java.util.LinkedHashMap<>();   // RDR-270: each reconciled leaf's required set
         /** The counting transactions' wall time over the leaves processed: their sum and their longest. */
         long sumCountMillis;
         long maxCountMillis;
@@ -943,7 +944,7 @@ public final class PciReconciler {
         }
         Planned planned;
         try {
-            planned = pass.transaction(tx -> countAndPlan(tx, leaf, tally.gate2, tally.gate3, tally.stopNames));
+            planned = pass.transaction(tx -> countAndPlan(tx, leaf, tally));
         } catch (DataAccessException e) {
             tally.skippedLeaves++;
             noteLeaf(leaf, tally, 0);
@@ -978,7 +979,7 @@ public final class PciReconciler {
                            Map<Long, String> idLabels) { }
 
     /** The body of the counting transaction for one leaf; {@code null} means skip the leaf. */
-    private Planned countAndPlan(DSLContext tx, Leaf leaf, boolean gate2, boolean gate3, boolean stopNames) {
+    private Planned countAndPlan(DSLContext tx, Leaf leaf, Tally tally) {
         long startedNanos = System.nanoTime();
         String tenant = leaf.tenant();
         String model = leaf.model();
@@ -1020,8 +1021,7 @@ public final class PciReconciler {
         PciSettings uncapped = new PciSettings(settings.enabled(), b, settings.sweepSeconds(), Integer.MAX_VALUE);
         List<Action> preliminary = PciReconcilePlanner.plan(leaf, counts, registry, backedOff, inFlight, uncapped);
         long parsed = leaf.indexes().stream().filter(Index::parsed).count();
-        // A leftover is not a parsed index (it is not in `parsed`), so its drop frees no cap slot either; nor is a
-        // leftover of the leaf's own HNSW index.
+        // A leftover (of a builder index or of the leaf's own HNSW index) is not a parsed index, so its drop frees no cap slot.
         long drops = preliminary.stream()
             .filter(a -> a instanceof Drop d && d.reason() != PciReconcilePlanner.DropReason.REINDEX_LEFTOVER
                 && d.reason() != PciReconcilePlanner.DropReason.LEAF_REINDEX_LEFTOVER)
@@ -1030,19 +1030,19 @@ public final class PciReconciler {
         List<String> candidates = preliminary.stream().filter(a -> a instanceof Build)
             .map(a -> ((Build) a).collection()).toList();
         boolean recounted = slots > 0 && candidates.size() > slots;
+        int rankCap = Math.multiplyExact(b, RANK_CAP_FACTOR);
         if (recounted) {
-            int rankCap = Math.multiplyExact(b, RANK_CAP_FACTOR);
             for (String collection : candidates) {
                 counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, rankCap, readGate));
             }
         }
         // RDR-229 P3.4: the id half. The null-id read runs only once gate 2 holds, for the collections that could build.
-        var plan = PciIdBuilds.plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, gate2, gate3,
-            stopNames, Math.multiplyExact(b, RANK_CAP_FACTOR), readGate);
+        var plan = PciIdBuilds.plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, tally.gate2, tally.gate3,
+            tally.stopNames, rankCap, readGate);
+        PciIdBuilds.requiredSet(tx, leaf, dimension, counts, registry, settings, tally.gate2, tally.gate3, tally.stopNames, rankCap, readGate, now).ifPresent(r -> tally.required.put(leaf, r));   // RDR-270
         List<Action> actions = plan.actions();
         PciAnchorLedger.Reads anchors = readAnchors(tx, leaf, dimension, actions, now);
-        // One reading, logged and carried: the pass line's sum and max are over exactly these figures. The per-leaf
-        // line stays DEBUG (one per leaf per pass is a lot of lines at 20,000 collections); the pass line is INFO.
+        // One reading, logged and carried: the pass line's sum and max are over exactly these figures; the per-leaf line stays DEBUG.
         long tookMs = (System.nanoTime() - startedNanos) / 1_000_000;
         log.debug("event=pci_count_done leaf={} counted={} recounted={} actions={} took_ms={}", leafId(leaf),
             counts.size(), recounted ? candidates.size() : 0, actions.size(), tookMs);

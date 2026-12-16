@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-270 Phase 1 Step 3 (nexus-w47y6.14): nexus.pci_leaf_required_set, one row per partition leaf (embedding_model, tenant_id): the
+    collections the per-collection index planner requires an id-predicate index for, as the last reconciler pass saw them.
+
+    WHY. The partitioned /v1/vectors/search runs one arm per collection only when every collection of the leaf's required set has a valid
+    per-collection index (the leaf gate). The set is computed by the reconciler pass, which runs on the builder-lock holder alone; the search
+    runs on every engine. A set held in the holder's memory would never reach the others, so the pass writes it here at its end, after its
+    builds, and the sweep's read half (PciIndexSweep) reads it back with the index catalog on every engine and on a fresh boot.
+
+    COLUMNS.
+      embedding_model, tenant_id  the leaf's key (the primary key), as the leaf's partition bounds name it.
+      collection_ids              the registry ids of the qualifying collections (the id-half candidates of PciReconcilePlanner#planWithIds).
+      qualifying_count            how many qualified, whether or not NX_SEARCH_PCI_MAX_PER_LEAF trimmed what the planner builds; over the cap
+                                  the gate reads over_cap and the search takes today's single statement.
+      cap                         NX_SEARCH_PCI_MAX_PER_LEAF as the publishing pass read it.
+      computed_at                 the publishing pass's clock reading. The read half treats a row older than three sweep periods plus the
+                                  catalog read bound as absent (nexus-w47y6.8), as it does the index set, so a holder that stopped
+                                  publishing cannot keep a gate open on a set no pass vouches for.
+
+    NO ROW-LEVEL SECURITY, ON PURPOSE. The reader is the sweep, which reads every leaf with no tenant stamped (as it reads the index catalog);
+    a tenant-stamped read would see none of them. The table holds registry ids and tenant names, no chunk content; it is global in the
+    posture of nexus.rdr229_gate_latch and install_pings, and is not in the tenant export registry. nexus_svc reads and writes it through the
+    runAlways grants-nexus-svc loop; the pass writes it on the builder's admin connection.
+
+    DATA EFFECT: none. A new empty table; no row of any other table is read or written. A row from before a database restore is replaced by
+    the next pass and reads as absent once it is old.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-098-1" author="nexus-w47y6.14">
+        <comment>Create nexus.pci_leaf_required_set, the per-leaf required set a PCI reconciler pass publishes for the partitioned search's gate (RDR-270). DATA EFFECT: none; one empty table.</comment>
+        <sql splitStatements="false" stripComments="false">
+CREATE TABLE nexus.pci_leaf_required_set (
+    embedding_model  TEXT        NOT NULL,
+    tenant_id        TEXT        NOT NULL,
+    collection_ids   BIGINT[]    NOT NULL,
+    qualifying_count INTEGER     NOT NULL,
+    cap              INTEGER     NOT NULL,
+    computed_at      TIMESTAMPTZ NOT NULL,
+    CONSTRAINT pci_leaf_required_set_pk PRIMARY KEY (embedding_model, tenant_id)
+);
+        </sql>
+        <rollback>
+            DROP TABLE IF EXISTS nexus.pci_leaf_required_set;
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

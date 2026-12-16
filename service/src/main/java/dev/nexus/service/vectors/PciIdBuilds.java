@@ -304,7 +304,25 @@ final class PciIdBuilds {
     static PciReconcilePlanner.Plan plan(DSLContext tx, Leaf leaf, int dimension, Map<String, Integer> counts,
                                          Collection<RegistryRow> registry, Set<String> backedOff, String inFlight,
                                          PciSettings settings, boolean gate2, boolean gate3, boolean stopNames, int rankCap, Gate3 readGate) {
-        var inputs = new PciReconcilePlanner.IdPlanInputs(gate2, new PciReconcilePlanner.IdReads() {
+        return PciReconcilePlanner.planWithIds(leaf, counts, registry, backedOff, inFlight, settings,
+            inputs(tx, leaf, dimension, registry, gate2, gate3, stopNames, rankCap, readGate));
+    }
+
+    /**
+     * The leaf's required set (RDR-270, {@link LeafRequiredSet#of}), computed from the same counts, registry and id reads the plan used, in the
+     * same counting transaction {@code tx}; empty before gate 2.
+     */
+    static java.util.Optional<LeafRequiredSet> requiredSet(DSLContext tx, Leaf leaf, int dimension, Map<String, Integer> counts,
+                                                           Collection<RegistryRow> registry, PciSettings settings, boolean gate2,
+                                                           boolean gate3, boolean stopNames, int rankCap, Gate3 readGate,
+                                                           java.time.Instant now) {
+        return LeafRequiredSet.of(leaf, counts, registry, settings,
+            inputs(tx, leaf, dimension, registry, gate2, gate3, stopNames, rankCap, readGate), now);
+    }
+
+    private static PciReconcilePlanner.IdPlanInputs inputs(DSLContext tx, Leaf leaf, int dimension, Collection<RegistryRow> registry,
+                                                           boolean gate2, boolean gate3, boolean stopNames, int rankCap, Gate3 readGate) {
+        return new PciReconcilePlanner.IdPlanInputs(gate2, new PciReconcilePlanner.IdReads() {
             @Override
             public Set<String> nullIdCollections(Collection<RegistryRow> candidates) {
                 return PciIdBuilds.nullIdCollections(tx, leaf, candidates);
@@ -318,6 +336,5 @@ final class PciIdBuilds {
                 return out;
             }
         }, gate3, stopNames);
-        return PciReconcilePlanner.planWithIds(leaf, counts, registry, backedOff, inFlight, settings, inputs);
     }
 }

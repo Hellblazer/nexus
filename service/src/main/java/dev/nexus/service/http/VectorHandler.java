@@ -393,12 +393,14 @@ public final class VectorHandler implements HttpHandler {
                      + "collection_count={} route={} collections={}", op, e.tenant(), e.nResults(), timeoutReason,
                      e.boundMs(), e.collectionCount(), e.route(), e.collectionsLabel());
             exchange.getResponseHeaders().set("Retry-After", Long.toString(e.retryAfterSeconds()));
-            HttpUtil.send(exchange, 503, json(Map.of(
-                "error", e.getMessage(),
-                "reason", timeoutReason,
-                "bound_ms", e.boundMs(),
-                "collection_count", e.collectionCount(),
-                "route", e.route())));
+            HttpUtil.send(exchange, 503, json(e.body()));
+        } catch (dev.nexus.service.vectors.SearchFanoutExhaustedException e) {
+            // RDR-270 D1: the partitioned search ran out of arm permits or fan-out budget before every arm finished. 503, retryable (permits free
+            // up as other requests finish), naming the collections not yet finished; the new reason is its own wire-contract entry.
+            log.warn("event=vector_search_fanout_exhausted op={} tenant={} n_results={} budget_ms={} collection_count={} route={} collections={}",
+                     op, e.tenant(), e.nResults(), e.budgetMs(), e.collectionCount(), e.route(), e.collectionsLabel());
+            exchange.getResponseHeaders().set("Retry-After", Long.toString(e.retryAfterSeconds()));
+            HttpUtil.send(exchange, 503, json(e.body()));
         } catch (EmbeddingModelUnavailableException e) {
             // nexus-pebfx.2: well-formed request, unservable in this embedding
             // mode (e.g. voyage-* collection while the service has no Voyage
