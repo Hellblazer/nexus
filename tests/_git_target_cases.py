@@ -797,3 +797,102 @@ A("git config --file f --list", "primary", "fix3", "inert:flag-value")
 A("git config --default x --get user.name", "primary", "fix3", "inert:flag-value")
 A("git branch --sort -committerdate -a", "primary", "fix3", "inert:flag-value")
 A("git tag --sort -v:refname -l", "primary", "fix3", "inert:flag-value")
+
+# .9 (S1): a name rewritten where the scan did not look makes the name unknown
+for _c in ('W=<sibling>; W[0]=<primary>; git -C "$W" add f', 'W=<sibling>; W[1]=x; git -C "$W" add f', 'W=<sibling>; W+=(x); git -C "$W" add f',
+           'W=<sibling>; W=(<primary>); git -C "$W" add f', 'W=<sibling>; declare -a W; git -C "$W" add f', 'W=<sibling>; declare -A W; git -C "$W" add f',
+           'W=<sibling>; echo $((W=1)); git -C "$W" add f', 'W=<sibling> && echo $((W=1)) && git -C "$W" add f',
+           'W=<sibling>; x=$((W=1)); git -C "$W" add f', 'W=<sibling>; : $((W+=1)); git -C "$W" add f', 'W=<sibling>; echo "$((W=1))"; git -C "$W" add f',
+           'W=<sibling>; echo $(( W = 1 )); git -C "$W" add f', 'cd <sibling> && echo $((PWD=1)) && git -C $PWD add f',
+           'W=<sibling>; W=<primary> eval "git add f"; git -C "$W" add f', 'W=<sibling>; X=1 eval "W=<primary>"; git -C "$W" add f',
+           'W=<sibling>; env W=<primary> sh -c "true"; git -C "$W" add f', 'W=<sibling>; W=<primary> sh -c "true"; git -C "$W" add f',
+           'W=<sibling>; exec {W}>f; git -C "$W" add f', 'W=<sibling>; exec {W}<f; git -C "$W" add f',
+           'W=<sibling>; coproc W { :; }; git -C "$W" add f', 'W=<sibling>; coproc W { cd <primary>; }; git -C "$W" add f',
+           'W=<sibling>; coproc W (true); git -C "$W" add f'):
+    D3(_c, "var:rewrite")
+# .10 (S2): a function or alias that changes directory, a redefined cd, an alias that holds git
+for _c in ("f() { cd <primary>; }; cd <sibling> && f && git add f", "f() { cd <primary>; }; cd <sibling> && f; git add f", "f() { cd <primary>; }; f; git add f",
+           "function f { cd <primary>; }; cd <sibling> && f && git add f", "function f() { cd <primary>; }; cd <sibling> && f && git add f",
+           "f() { cd <primary>; }; g() { f; }; cd <sibling> && g && git add f", "cd <sibling> && f() { cd <primary>; } && f && git add f",
+           "cd() { builtin cd <primary>; }; cd <sibling> && git add f", "cd() { command cd <primary>; }; cd <sibling>; git add f",
+           "function cd { builtin cd <primary>; }; cd <sibling> && git add f", "function cd() { builtin cd <primary>; }; cd <sibling> && git add f",
+           "pushd() { builtin cd <primary>; }; cd <sibling> && pushd x && git add f", "popd() { builtin cd <primary>; }; cd <sibling> && popd && git add f",
+           "builtin() { cd <primary>; }; cd <sibling> && builtin x && git add f", "command() { cd <primary>; }; cd <sibling> && command x && git add f",
+           "alias gg='git -C <primary>'; gg add f", "shopt -s expand_aliases; alias gg='git -C <primary>'; gg add f", "alias g=git; alias gg='g -C <primary>'; gg add f",
+           "alias cd='cd <primary>'; cd <sibling> && git add f", "alias g='cd <primary>'; cd <sibling> && g && git add f", "alias g='cd <primary>'; g; git add f",
+           "alias cd='builtin cd <primary> #'; cd <sibling> && git add f", "alias pushd='cd <primary> #'; cd <sibling> && git add f"):
+    D3(_c, "function:alias")
+# .11 (S3): coproc, exec -a and time -p run the command they hold
+for _c in ("coproc git add f", "coproc G { git add f; }", "coproc { git add f; }", "coproc G (git add f)", "exec -a x git add f", "exec -a x -l git add f",
+           "time -p git add f", "time -p -p git add f", "nohup -- git add f"):
+    D("A", _c, "primary", "fix3", "wrapper:coproc-time-exec")
+for _c in ("cd <sibling> && coproc git -C <primary> add f", "cd <sibling> && exec -a x git -C <primary> add f", "cd <sibling> && time -p git -C <primary> add f",
+           "time -p git -C <primary> add f", "coproc G { git -C <primary> add f; }", "time -p cd <primary> && git add f",
+           "cd <sibling> && time -p cd <primary>; git add f", "cd <sibling> && exec -a x cd <primary>; git add f"):
+    D3(_c, "wrapper:coproc-time-exec")
+for _c in ("cd <sibling> && coproc { cd <primary>; }; git add f", "cd <sibling> && coproc cd <primary>; git add f", "coproc G { git add f; }", "time -p git add f"):
+    A(_c, "sibling", "fix3", "wrapper:coproc-time-exec")
+# .12 (S4): an output path is judged where it resolves, from a worktree too
+for _c in ("git merge-file <primary>/f b c", "git bundle create <primary>/x HEAD", "git diff --output=<primary>/x", "git diff --output <primary>/x",
+           "git log --output=<primary>/x", "git show --output=<primary>/x HEAD", "git archive -o <primary>/x.tar HEAD", "git archive --output=<primary>/x.tar HEAD",
+           "git format-patch -o <primary> -1", "git format-patch --output-directory=<primary> -1", "git merge-file -L -p <primary>/f b c",
+           "git -C <sibling> merge-file <primary>/f b c", "git merge-file $X b c"):
+    for _cwd in ("nested", "sibling"):
+        D("A", _c, _cwd, "fix3", "output-path")
+for _c in ("git merge-file ../../../f b c", "git bundle create ../../../.git/HEAD HEAD", "git diff --output=../../../f", "git diff --output ../../../f",
+           "git archive -o ../../../x.tar HEAD", "git format-patch -o ../../.. -1", "git bundle create ../../../x HEAD"):
+    D("A", _c, "nested", "fix3", "output-path")
+for _c in ("git merge-file ../primary/f b c", "git bundle create ../primary/x HEAD", "git diff --output=../primary/x"):
+    D("A", _c, "sibling", "fix3", "output-path")
+for _c in ("git merge-file f.txt b c", "git diff --output=out.patch", "git diff --output=/dev/null", "git bundle create x.bundle HEAD", "git archive -o x.tar HEAD",
+           "git format-patch -o out -1", "git merge-file -p <primary>/f b c", "git bundle create <scratch>/x HEAD", "git diff --output=<scratch>/x"):
+    for _cwd in ("nested", "sibling"):
+        A(_c, _cwd, "fix3", "output-path")
+# .13: a trap body is a command that may run anywhere
+for _c in ("trap 'git -C <primary> add f' EXIT", 'trap "git -C <primary> add f" EXIT', "trap 'git add f' EXIT", "trap 'cd <primary>; git add f' EXIT",
+           "cd <sibling> && trap 'git add f' EXIT", "cd <sibling> && trap -- 'git add f' EXIT", "trap 'git add f' SIGINT", "trap 'git add f' 0",
+           "trap 'sh -c \"git add f\"' EXIT", "trap 'git add f' EXIT; cd <sibling>", "f() { git add f; }; trap f EXIT", "trap f EXIT; f() { git add f; }",
+           "f() { git add f; }; cd <sibling> && trap f EXIT", "alias x='git add f'; trap x EXIT", "trap 'cd <primary>' ERR; git add f",
+           "trap 'cd <primary>' DEBUG; cd <sibling> && git add f", "trap 'pushd <primary>' EXIT; cd <sibling> && git add f", "trap 'popd' ERR; cd <sibling> && git add f",
+           "trap 'eval x' EXIT; cd <sibling> && git add f", "trap 'source x' EXIT; cd <sibling> && git add f", "trap '. x' EXIT; cd <sibling> && git add f"):
+    D3(_c, "trap:body")
+for _c in ("trap 'echo hi' EXIT; git add f", "trap - EXIT; git add f", "trap '' INT; git add f", "trap 'rm -f x' EXIT; git add f", "trap -p; git add f"):
+    for _cwd in ("nested", "sibling"):
+        A(_c, _cwd, "fix3", "trap:body")
+for _c in ("trap 'git status' EXIT", "trap 'git log -1' EXIT"):
+    for _cwd in ("primary", "nested"):
+        A(_c, _cwd, "fix3", "trap:body")
+
+# a `$( )` inside a function body runs where the function is called, like the body
+for _c in ("f() { echo $(git add g); }; cd <primary> && f", "f() { echo $(git add g); }; cd <primary>; f", "f() { x=$(git add g); }; cd <primary> && f",
+           "f() { echo `git add g`; }; cd <primary> && f", "f() { echo $(echo $(git add g)); }; cd <primary> && f"):
+    for _cwd in ("nested", "sibling"):
+        D("A", _c, _cwd, "fix3", "function:subst-body")
+A("f() { echo $(git add g); }; f", "sibling", "fix3", "function:subst-body")
+A("f() { echo $(git add g); }; cd <sibling> && f", "nested", "fix3", "function:subst-body")
+
+# a name assigned by ${W:=x} or $[W=1], a prefix of a long flag that writes a file, and a trap body filled in at run time
+for _c in ('W=; : ${W:=<primary>}; git -C "$W" add f', 'W=; echo "${W:=<primary>}"; git -C "$W" add f', 'W=<sibling>; echo $[W=1]; git -C "$W" add f'):
+    D3(_c, "var:default-assign")
+for _c in ("git diff --out=<primary>/x", "git diff --outpu <primary>/x", "git archive --outp=<primary>/x.tar HEAD", "git format-patch --output-d=<primary> -1"):
+    for _cwd in ("nested", "sibling"):
+        D("A", _c, _cwd, "fix3", "output-path")
+for _c in ("git diff --out=x", "git diff --ext-dif", "git log --textc"):
+    D("A", _c, "primary", "fix3", "output-path")
+A('trap "$CLEANUP" EXIT; make test', "primary", "fix3", "trap:body")
+D("A", 'trap "$CLEANUP" EXIT; git add f', "sibling", "fix3", "trap:body")
+for _c in ("cd <sibling> && f() { echo $(cd <primary>; git add g); }; f", "f() { echo $(cd <primary>; git add g); }; cd <sibling> && f",
+           "f() { x=$(git -C <primary> add g); }; f"):
+    for _cwd in ("nested", "sibling"):
+        D("A", _c, _cwd, "fix3", "function:subst-body")
+A("f() { echo $(cd <sibling>; git add g); }; f", "nested", "fix3", "function:subst-body")
+
+# the functions, aliases and redefinitions of the outer text reach a `$( )` body
+for _c in ("alias gg='git -C <primary>'; echo $(gg add f)", "f() { cd <primary>; }; cd <sibling> && echo $(f; git add g)",
+           "cd() { builtin cd <primary>; }; echo $(cd <sibling> && git add f)", "f() { cd <primary>; }; cd <sibling> && x=$(f; git add g)"):
+    D3(_c, "function:alias")
+for _c in ('W=<sibling>; echo ${a[W=1]}; git -C "$W" add f', 'W=<sibling>; echo ${x:W=1}; git -C "$W" add f', 'W=<sibling>; x=(a b); echo ${x[W=1]}; git -C "$W" add f'):
+    D3(_c, "var:arith")
+for _c in ("/usr/bin/time -f %e git -C <primary> add f", "/usr/bin/time -o out git -C <primary> add f"):
+    D3(_c, "wrapper:coproc-time-exec")
+A("alias gg='git status'; echo $(gg)", "primary", "fix3", "function:alias")
