@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import stat
 import time
@@ -116,6 +117,14 @@ def _make_private_dir(path: Path) -> bool:
     return _private_dir(path)
 
 
+#: The names stage 0 makes in its private directory, and nothing else is pruned (the directory is a temp directory that other tools may
+#: also use, and ``--handover FILE`` can name any directory): the hand-over file ``<tree>.json`` (a full 40-hex tree id), the meta-tests job's
+#: ``<tree>.<base12>.meta.{log,lock,verdict.json,start.json}``, and a writer's own ``.<name>.<16 hex>.tmp`` leftover.
+_OWN_NAME = r"[0-9a-f]{40}(?:\.json|\.[0-9a-f]{12}\.meta\.(?:log|lock|verdict\.json|start\.json))"
+_OWN_FILE = re.compile(_OWN_NAME)
+_OWN_TMP = re.compile(rf"\.{_OWN_NAME}\.[0-9a-f]{{16}}\.tmp")
+
+
 def _prune(directory: Path, keep: Path) -> None:
     now = time.time()
     with os.scandir(directory) as entries:
@@ -124,9 +133,9 @@ def _prune(directory: Path, keep: Path) -> None:
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(st.st_mode) or Path(entry.path) == keep:
                     continue
-                stale_json = entry.name.endswith((".json", ".log", ".lock")) and st.st_mtime < now - KEEP_SECONDS
-                stale_tmp = entry.name.startswith(".") and entry.name.endswith(".tmp") and st.st_mtime < now - KEEP_TMP_SECONDS
-                if stale_json or stale_tmp:
+                stale_file = _OWN_FILE.fullmatch(entry.name) is not None and st.st_mtime < now - KEEP_SECONDS
+                stale_tmp = _OWN_TMP.fullmatch(entry.name) is not None and st.st_mtime < now - KEEP_TMP_SECONDS
+                if stale_file or stale_tmp:
                     os.unlink(entry.path)
             except OSError:
                 continue

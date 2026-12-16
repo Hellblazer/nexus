@@ -139,25 +139,49 @@ def test_temp_names_are_random(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     assert not any(p.name.endswith(".tmp") for p in (tmp_path / "d").iterdir()), "a finished write leaves no temp file"
 
 
+TREE_A, TREE_B = "a" * 40, "b" * 40
+BASE12 = "c" * 12
+
+
+def _age(path: Path, extra: float = 60) -> None:
+    old = time.time() - ho.KEEP_SECONDS - extra
+    os.utime(path, (old, old), follow_symlinks=False)
+
+
 def test_a_write_prunes_old_files_and_leftover_temp_files_and_leaves_the_rest(tmp_path: Path) -> None:
     d = tmp_path / "d"
-    path = d / "t.json"
+    path = d / f"{TREE_A}.json"
     _write(path)
-    old = time.time() - ho.KEEP_SECONDS - 60
-    stale_json, stale_tmp, fresh_tmp = d / "old.json", d / ".old.json.1.tmp", d / ".new.json.2.tmp"
-    for p in (stale_json, stale_tmp, fresh_tmp):
+    stale_handover, stale_tmp, fresh_tmp = d / f"{TREE_B}.json", d / f".{TREE_B}.json.{'1' * 16}.tmp", d / f".{TREE_B}.json.{'2' * 16}.tmp"
+    meta = [d / f"{TREE_B}.{BASE12}.meta.{kind}" for kind in ("log", "lock", "verdict.json", "start.json")]
+    for p in (stale_handover, stale_tmp, fresh_tmp, *meta):
         p.write_text("{}")
-    for p in (stale_json, stale_tmp):
-        os.utime(p, (old, old))
+    for p in (stale_handover, stale_tmp, *meta):
+        _age(p)
     outside = tmp_path / "outside.json"
     outside.write_text("{}")
-    os.utime(outside, (old, old))
-    (d / "link.json").symlink_to(outside)
-    os.utime(d / "link.json", (old, old), follow_symlinks=False)
+    _age(outside)
+    (d / f"{TREE_A[:-1]}b.json").symlink_to(outside)
+    _age(d / f"{TREE_A[:-1]}b.json")
     _write(path, tip="P2")
-    assert not stale_json.exists() and not stale_tmp.exists()
+    assert not stale_handover.exists() and not stale_tmp.exists() and not any(p.exists() for p in meta)
     assert fresh_tmp.exists(), "a temp file a concurrent writer may still hold is left"
     assert outside.exists(), "pruning unlinks a link, never its target"
+
+
+def test_a_write_prunes_only_the_names_stage_0_makes_and_never_a_foreign_file_in_the_directory(tmp_path: Path) -> None:
+    """``--handover FILE`` can name any directory, and the default one is a temp directory other tools use too: a lock file, a package
+    manifest or a log of someone else's, however old, is not stage 0's to delete."""
+    d = tmp_path / "d"
+    _write(d / f"{TREE_A}.json")
+    foreign = [d / name for name in ("uv.lock", "package.json", "notes.log", "old.json", f"{TREE_B[:39]}.json", f"{TREE_B}.json.bak", ".git.json.1.tmp",
+                                     f".notes.json.{'1' * 16}.tmp", f"{TREE_B}.{BASE12[:-1]}.meta.log", f"{TREE_B}.{BASE12}.meta.other.json",
+                                     f"x{TREE_B}.json")]
+    for p in foreign:
+        p.write_text("{}")
+        _age(p, extra=10 * 24 * 3600)
+    _write(d / f"{TREE_A}.json", tip="P2")
+    assert [p.name for p in foreign if not p.exists()] == []
 
 
 # ── the private-file helpers the meta-tests job shares (scripts/stage0_meta_bg.py) ──
@@ -189,16 +213,15 @@ def test_a_private_json_write_does_not_go_through_a_link_or_into_a_shared_direct
 
 def test_a_write_prunes_an_old_job_log_beside_the_json(tmp_path: Path) -> None:
     d = tmp_path / "d"
-    _write(d / "t.json")
-    old = time.time() - ho.KEEP_SECONDS - 60
-    stale_log, fresh_log = d / "x.meta.log", d / "y.meta.log"
+    _write(d / f"{TREE_A}.json")
+    stale_log, fresh_log = d / f"{TREE_B}.{BASE12}.meta.log", d / f"{TREE_A}.{BASE12}.meta.log"
     for p in (stale_log, fresh_log):
         p.write_text("output")
-    os.utime(stale_log, (old, old))
-    stale_lock, fresh_lock = d / "x.meta.lock", d / "y.meta.lock"
+    _age(stale_log)
+    stale_lock, fresh_lock = d / f"{TREE_B}.{BASE12}.meta.lock", d / f"{TREE_A}.{BASE12}.meta.lock"
     for p in (stale_lock, fresh_lock):
         p.write_text("")
-    os.utime(stale_lock, (old, old))
-    _write(d / "t.json", tip="P2")
+    _age(stale_lock)
+    _write(d / f"{TREE_A}.json", tip="P2")
     assert not stale_log.exists() and fresh_log.exists()
     assert not stale_lock.exists() and fresh_lock.exists(), "a job's lock file goes the same way once it is old"
