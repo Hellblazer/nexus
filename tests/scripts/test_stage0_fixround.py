@@ -447,7 +447,7 @@ def test_a_surefire_gap_through_lab_remote_is_still_red(tmp_path: Path, monkeypa
 
 def test_nx_local_heavy_keeps_the_local_run_on_the_laptop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     result, ran, cwds = _routed(tmp_path, monkeypatch, tools=set(), out=_all_ran(), env={"NX_LOCAL_HEAVY": "1"})
-    assert result.ok and len(ran) == 1 and ran[0][0] == "scripts/mvnw-leased.sh" and "lab-remote" not in " ".join(ran[0])
+    assert result.ok and len(ran) == 1 and ran[0][0] == "scripts/mvnw-leased.sh" and not any(Path(a).name == "lab-remote" for a in ran[0])
     assert "--lab-run" not in ran[0]
 
 

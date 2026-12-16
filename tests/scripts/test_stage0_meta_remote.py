@@ -370,7 +370,8 @@ def test_inline_on_a_lab_host_or_with_the_opt_out_stays_local_at_four_workers(sc
     result = s0.run_leg(next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "meta-tests"), ctx)
     assert result.ok, result.detail
     (run,) = [a for a in seen if a[2] == "run"]
-    assert run[-3:] == ["--", "-n", "4"] and "lab-remote" not in " ".join(run) and not _calls(scratch)
+    # lab-remote's host copy lives under ~/lab-remote/, so the interpreter's path can hold the word: check for the tool, not the substring.
+    assert run[-3:] == ["--", "-n", "4"] and not any(Path(a).name == "lab-remote" for a in run) and not _calls(scratch)
 
 
 @pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM])
