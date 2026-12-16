@@ -69,7 +69,9 @@ def test_the_deleted_steps_have_no_heading_and_no_reference() -> None:
 def test_step_8_is_stage_0_on_the_release_commit() -> None:
     step = _step("8")
     assert step.startswith("### 8. Stage 0"), step[:80]
-    assert "uv run python scripts/stage0_checks.py --release --enforce" in step
+    assert "uv run python scripts/stage0_checks.py --release --base" in step
+    assert '"$(git merge-base origin/develop HEAD)"' in step, "the two-dot outbound diff needs the merge-base, not a moving origin/develop"
+    assert "--base vX.Y.Z" in step and "plugin-only" in step, "the lane cuts off the base tag"
     assert "--paired-deploy engine-service-vX.Y.Z" in step and "--require-windows engine-service-vX.Y.Z" in step
     for leg in ("release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage", "release-plugins-static"):
         assert leg in step, leg
@@ -79,19 +81,47 @@ def test_step_8_is_stage_0_on_the_release_commit() -> None:
     assert "grep '^version' pyproject.toml" not in text and "git diff --name-only main..HEAD" not in text, "the old Step 8 greps are stage 0's"
 
 
-def test_stage_0_names_only_flags_and_legs_the_script_has() -> None:
+def test_stage_0_runs_in_report_mode_and_only_the_release_legs_block() -> None:
+    step = _step("8")
+    assert "scripts/stage0_checks.py --release --enforce" not in step, "stage 0 is report mode (stage0_checks.py header: promotion is the owner's later decision)"
+    assert "`--enforce` is not used" in step
+    blocking = step.split("A red in a release leg blocks the tag")[1].split(". ")[0]
+    for leg in ("release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage", "release-plugins-static"):
+        assert leg in blocking, leg
+    assert "does not block" in step
+    assert "meta-tests" in step and "UNVERIFIED" in step and "a report, not a block" in step
+    assert "(report mode, owner release)" in step and "exits 0" in step
     script = STAGE0.read_text(encoding="utf-8")
-    for flag in ("--release", "--enforce", "--paired-deploy", "--require-windows"):
-        assert f'"{flag}"' in script, flag
-    for leg in ("release-floor", "release-floor-windows", "release-step8-greps", "release-step8-pytest",
-                "release-first-run-triage", "release-plugins-static"):
+    assert "Promotion to --enforce in the push script is the owner's decision" in script, "the premise the skill rests on"
+
+
+def test_stage_0_names_only_flags_and_legs_the_script_has() -> None:
+    """Read from the skill, then looked up in the script: a rename in either fails here."""
+    script = STAGE0.read_text(encoding="utf-8")
+    step = _step("8")
+    flags = set(re.findall(r"scripts/stage0_checks\.py[^`\n]*?(--[a-z][a-z-]*)", step)) | set(re.findall(r"`(--[a-z][a-z-]*)(?: [^`]*)?`", step))
+    flags |= {m for m in re.findall(r"(?<![\w-])(--[a-z][a-z-]+)", step) if m in {"--release", "--base", "--paired-deploy", "--require-windows", "--only"}}
+    assert {"--release", "--base", "--paired-deploy", "--require-windows"} <= flags, flags
+    for flag in flags:
+        if flag in {"--only", "--release", "--base", "--paired-deploy", "--require-windows"}:
+            assert f'"{flag}"' in script, flag
+    legs = set(re.findall(r"`(release-[a-z0-9-]+)`", step))
+    assert {"release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage", "release-plugins-static"} <= legs, legs
+    for leg in legs:
         assert f'"{leg}"' in script, leg
+
+
+def test_the_stage_0_reproduce_strings_do_not_point_at_prose_that_left_the_skill() -> None:
+    script = STAGE0.read_text(encoding="utf-8")
+    assert "the Step 8 greps of .claude/skills/release/SKILL.md" not in script
+    assert "(the Step 8 block of the release skill)" not in script
+    assert "--release --only release-step8-greps" in script and "--release --only release-step8-pytest" in script
 
 
 def test_the_old_preflight_legs_each_have_a_named_home() -> None:
     step = _step("8")
     for home in ("release-ledger-gate", "release-preflight-unique", "wire-ledger-shipped", "mineru-weights-published",
-                 "nightly", "`ci-evidence-contexts`", "Step 9"):
+                 "`mandatory-pins`", "Step 7b"):
         assert home in step, home
     assert "tests/e2e/release-preflight.sh --only wire-ledger-shipped,mineru-weights-published" in step
     # the owners of those homes still carry the names
@@ -100,9 +130,14 @@ def test_the_old_preflight_legs_each_have_a_named_home() -> None:
     assert "--only wire-ledger-shipped,mineru-weights-published" in ci
     legs = re.search(r"^KNOWN_LEGS=\(([^)]*)\)", PREFLIGHT.read_text(encoding="utf-8"), re.M | re.S)
     assert legs, "release-preflight.sh has no KNOWN_LEGS"
-    for leg in ("ci-evidence-contexts", "wire-ledger-shipped", "mineru-weights-published"):
+    for leg in ("mandatory-pins", "wire-ledger-shipped", "mineru-weights-published"):
         assert leg in legs.group(1).split(), leg
-    assert "NX_LEDGER_MODE=block" in step
+    # changelog_coverage is report mode on a release PR (ci.yml), so the skill must not call it blocking
+    assert "NX_LEDGER_MODE: report" in ci
+    assert "changelog coverage" in step and "report mode" in step and "LEDGER-FINDING" in step
+    assert "all run with `NX_LEDGER_MODE=block`" not in step and "PR CI runs them with `NX_LEDGER_MODE=block`" not in step
+    assert "adds six legs" not in step, "the old sentence was unreadable; stage 0 --release adds six named legs"
+    assert "adds the six release legs" in step
 
 
 def test_the_first_run_gate_rule_stays_in_the_skill() -> None:
@@ -126,14 +161,45 @@ def test_8b_is_triggered_by_the_ci_job_not_by_0c() -> None:
     assert "0c" not in step
 
 
-def test_the_hand_check_of_the_required_contexts_is_a_step_9_command_before_the_tag() -> None:
+def _part_2() -> str:
+    step = _step("7b")
+    return step[step.index("Part 2."):]
+
+
+def test_the_required_contexts_pin_is_checked_before_the_merge_by_a_leg_that_cannot_pass_by_skipping() -> None:
+    part2 = _part_2()
+    command = "tests/e2e/release-preflight.sh --only mandatory-pins"
+    assert command in part2
+    assert part2.index(command) < part2.index("gh pr merge <N> --merge"), "a red costs no extra PR cycle: it is read before the merge"
+    assert "test_required_check_contexts_matches_live_branch_protection" in part2
+    assert "zero skip budget" in part2 and "exactly 4" in part2 and "admin-scoped" in part2
+    # falsifier: the skill must not name the leg that passes on pytest rc 0 whatever the pin did
+    assert "--only ci-evidence-contexts" not in _text()
+    script = PREFLIGHT.read_text(encoding="utf-8")
+    assert 'NX_MANDATORY_PIN_SKIP_BUDGET="${NX_MANDATORY_PIN_SKIP_BUDGET:-0}"' in script, "the leg the skill names holds a zero skip budget"
+    assert "MANDATORY_PIN_EXPECTED" in script and "expected exactly" in script
+    pins = (ROOT / "tests" / "e2e" / "lib" / "mandatory_pins.sh").read_text(encoding="utf-8")
+    assert "MANDATORY_PIN_EXPECTED=4" in pins, "the skill's count and the script's must agree"
+    test_file = (ROOT / "tests" / "scripts" / "test_check_release_ci_evidence.py").read_text(encoding="utf-8")
+    assert re.search(r"@pytest\.mark\.mandatory_regression_pin\ndef test_required_check_contexts_matches_live_branch_protection", test_file), (
+        "the pin the skill names is one of the pins the leg runs"
+    )
+    # the vacuous form is rc-only (check() records PASS on pytest exit 0), which is why the text says it is not used
+    assert 'check "ci-evidence-contexts"' in script
+    assert "ci-evidence-contexts" in part2 and "passes when its pin skips" in part2, "the text says why the other leg is not used"
+
+
+def test_step_9_tags_the_gated_tree_and_carries_no_pre_merge_check() -> None:
     step = _step("9")
-    command = "tests/e2e/release-preflight.sh --only ci-evidence-contexts"
-    assert command in step
-    assert step.index(command) < step.index("git tag -a vX.Y.Z"), "the hand check comes before the tag"
-    assert "test_required_check_contexts_matches_live_branch_protection" in step
-    assert "403" in step and "nightly" in step, "the text says why it stays a hand step"
+    assert "release-preflight.sh" not in step
     assert '"$(git rev-parse "$RELEASE_SHA^{tree}")"' in step, "main's tree is compared with the gated tree, no pin PR in between"
+
+
+def test_the_release_pr_job_summary_is_read_before_the_merge() -> None:
+    part2 = _part_2()
+    assert "release-preflight-unique" in part2
+    assert "neither absent nor skipped" in part2 and "wire-ledger-shipped" in part2 and "PASS" in part2
+    assert part2.index("release-preflight-unique") < part2.index("gh pr merge <N> --merge")
 
 
 def test_the_battery_is_two_legs_and_the_canary_moved_to_11c() -> None:
@@ -144,6 +210,8 @@ def test_the_battery_is_two_legs_and_the_canary_moved_to_11c() -> None:
     assert "static pass only" in step
     cut = _step("11c")
     assert "canary" in cut and "first and only run" in cut, "11c owns the canary"
+    assert "advisory" not in cut.split("**Plugin out-of-repo gate")[1].split("Read the verdict")[0], "the only canary run is not advisory"
+    assert "a red here is a plugin defect" in cut or "A canary red after publish" in cut
     assert "NX_BATTERY_PLUGIN_GATE_LIVE" in (ROOT / "tests" / "e2e" / "release-battery.sh").read_text(encoding="utf-8")
 
 
@@ -201,12 +269,13 @@ def test_the_voids_table_has_no_hand_preflight_or_6f_column() -> None:
 def test_the_rules_of_a_cut_are_stated_once() -> None:
     section = _section("## The go and the rules of a cut")
     for needle in (
-        "both commits are frozen and green",
-        "`TAG_SHA`", "client PR head", "Step 7b", "the prep head",
+        "the freeze go", "the tag-push go", "both commits are frozen and green",
+        "`TAG_SHA`", "Step 7b",
         "never queues behind an older develop run",
-        "release branch", "the back-merge",
+        "On 8.9.0 each fix went to develop first", "the back-merge",
         "nx ci check-hold --release-pr-ci", "PUSH_HOLD_REPORT release-pr-ci", "report mode",
-        "NX_RELEASE_PR_CARRY", "changelog-only", "gh release edit",
+        "NX_RELEASE_PR_CARRY", "gh variable get NX_RELEASE_PR_CARRY", "changelog-only", "gh release edit",
+        "gh release view vX.Y.Z --json body",
         "scripts/select_affected_tests.py --base origin/develop",
         "25 times", "16 busy loops", "NX_TEST_SIGNAL_FENCE=fail", "lab-4c8g", "assert_integration_affected_ran.py",
     ):
@@ -218,10 +287,34 @@ def test_the_rules_of_a_cut_are_stated_once() -> None:
     assert (ROOT / "scripts" / "select_affected_tests.py").exists()
 
 
+def test_the_go_is_two_goes_and_the_prep_commit_is_defined() -> None:
+    section = _section("## The go and the rules of a cut")
+    rule1 = section[section.index("1. "):section.index("2. ")]
+    rule2 = section[section.index("2. "):section.index("3. ")]
+    assert "the freeze go" in rule1 and "the tag-push go" in rule1
+    assert "the develop sha the release branch is cut from" in rule1, "the client side of the freeze go on a cut with no PR yet"
+    assert "client-only" in rule1 and "one commit" in rule1
+    for needle in ("prep commit", "REQUIRED_ENGINE_VERSION", "tests/ddl_ceiling.toml", "pairing line", "relay attestation",
+                   "PR CI only", "Stage 0 and the battery wait", "cannot pass", "`RELEASE_SHA` is the pin commit",
+                   "test_pinned_floor_is_current", "names the engine the tree still pins"):
+        assert needle in rule2, needle
+    five_a = _step("5a")
+    assert "prep commit" in five_a and "pin commit" in five_a and "two commits" in five_a
+    four = _step("4")
+    assert "pairing line" in four and "names the engine the tree still pins" in four
+    order = _text()[_text().index("## Order: one gated sha") : _text().index("## What a change voids")]
+    assert "prep commit" in order and "pin commit" in order, "the Order table says where a paired cut differs"
+    assert "before the PR is opened" not in _step("8"), "stage 0's --require-windows moved to the pin commit"
+    assert "before the pin commit is pushed" in _step("8")
+
+
 def test_11b_takes_proofs_by_gate_equivalence_and_carries_post_gate_notes() -> None:
     step = _step("11b")
     assert "gate equivalence" in step
     assert "misses every input of that leg" in step
+    assert "--skip-docs-readers '<equivalence evidence>'" in step and "--skip-write-seam '<equivalence evidence>'" in step, (
+        "the path that exists today; --proof reuse needs the comparison command that has not landed"
+    )
     assert "post-gate note" in step and "release body" in step
 
 
@@ -230,7 +323,7 @@ def test_11d_rebuilds_the_meta_test_manifest_on_a_linux_lab_host() -> None:
     for needle in ("tests/meta_surfaces.json.gz", "scripts/meta_tests.py build", "--host chas!", "Linux", "macOS", "hellmini",
                    "scripts/meta_tests.py staleness --repo .", "0 stale", "2 run-all", "test_docs_reference_rot",
                    "test_e2e_bash32_brace_expansion_lint", "clean", "alone", "about 16 minutes", "never blocks",
-                   "never rebuild"):
+                   "never rebuild", "from the primary checkout", "git commit -m", "scripts/git-push-develop.sh --source HEAD"):
         assert needle in step, needle
     text = _text()
     assert text.index("### 11b. ") < text.index("### 11c. ") < text.index("### 11d. ") < text.index("### 6f. ") < text.index("### 12. ")
@@ -250,18 +343,47 @@ def test_the_rulings_table_carries_the_deep_cut() -> None:
         assert not re.search(r"\b(0c|6d|8a)\b", step_cell), row
 
 
+def test_the_rulings_table_maps_the_rulings_five_process_rules_to_the_skills_rules() -> None:
+    text = _text()
+    table = text[text.index("## Rulings this skill carries") : text.index("## Steps")]
+    assert "rules 1 to 5 of the ruling are rules 6, 7 and 8, 1 to 3, Step 8 and 5 of \"The go and the rules of a cut\"" in table or (
+        "ruling rule 1 = rule 6" in table and "ruling rule 4 = rules 1 to 3" in table
+    )
+
+
 def test_the_lane_document_follows_the_renumbering() -> None:
     lane = " ".join(LANE.read_text(encoding="utf-8").split())
     assert "6d do not apply" not in lane and "Step 8's pre-push greps" not in lane
     assert "Step 8 (stage 0" in lane
     assert "the migration decisions" in lane
+    assert "(unchanged" not in lane, "stage 0 runs with a different base on this lane"
+    assert "scripts/stage0_checks.py --release --base vX.Y.Z" in lane, "the lane branch is cut off the base tag"
+    assert "--enforce" not in lane
+    post = lane[lane.index("**7. Post-publish.**"):]
+    assert "Step 11d" in post, "the manifest rebuild runs after every client release, this lane included"
+    assert "11b, 11c, 11d, 12 and 12a" in _section("## Plugin-only fast lane")
+
+
+def test_the_contributing_walk_names_the_steps_that_exist() -> None:
+    text = " ".join((ROOT / "docs" / "contributing.md").read_text(encoding="utf-8").split())
+    walk = text[text.index("What the skill walks, in order:"):][:2200]
+    assert "the preflight (0c)" not in walk and "the pre-push verification (8)" not in walk
+    assert "stage 0 (8)" in walk and "the battery" in walk and "(11d)" in walk
+    assert "Step 6d" not in text and "Step 6e's migration paragraph" in text
+
+
+def test_the_ci_rules_name_the_leg_that_runs() -> None:
+    rules = (ROOT / ".claude" / "rules" / "ci-and-runners.md").read_text(encoding="utf-8")
+    line = next(ln for ln in rules.splitlines() if "Never rename a required job" in ln)
+    assert "--only mandatory-pins" in line and "Step 7b" in line
+    assert "--only ci-evidence-contexts" not in line
 
 
 def test_cutting_a_release_says_what_the_deep_cut_changed() -> None:
     text = " ".join(CUTTING.read_text(encoding="utf-8").split())
     assert "2026-12-15" in text and "stage 0" in text
-    for gone in ("0c", "8a", "6d"):
-        assert gone in text
+    for phrase in ("hand preflight (Step 0c)", "source.sha pin PR (Step 8a)", "migration-branch step (6d)", "Step 11d", "mandatory-pins"):
+        assert phrase in text, phrase
     assert "nexus-zzbtl" not in text, "docs/ must not cite a bead id newer than tests/fixtures/bead_ids.txt"
 
 
@@ -271,7 +393,8 @@ def test_the_history_file_keeps_why_each_step_left() -> None:
     assert "## The 2026-12-15 deep cut: what left the checklist and why" in text
     section = flat[flat.index("## The 2026-12-15 deep cut"):]
     for needle in ("hand preflight (0c)", "Step 8", "8a", "6d", "6f", "lsg", "pkgup", "dual", "resolve", "plugin canary",
-                   "release-preflight-unique", "ci-evidence-contexts", "8.9.0", "four release-PR CI restarts"):
+                   "release-preflight-unique", "ci-evidence-contexts", "8.9.0", "four release-PR CI restarts",
+                   "mandatory-pins", "passes when its pin skips", "the prep commit"):
         assert needle in section, needle
     assert "nexus-zzbtl" not in text, "docs/ must not cite a bead id newer than tests/fixtures/bead_ids.txt"
     assert "## 0c: why the preflight runs cheap checks first (retired 2026-12-15)" in text
