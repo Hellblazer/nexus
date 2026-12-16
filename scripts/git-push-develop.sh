@@ -160,7 +160,7 @@
 # The meta-tests (390 s serial, 179 s at -n 4) are not run in the push. Stage 0 runs their selection on the TIP's tree (a stale manifest is
 # still UNVERIFIED) and reports the leg as deferred (PUSH_STAGE0_DEFERRED; neither green nor red, not refused in enforce mode). After PUSH_OK
 # this script runs scripts/stage0_meta_bg.py launch, which starts a detached job (its own worktree at the tip, new session, output in a log, a
-# verdict file when it ends) and prints PUSH_STAGE0_BACKGROUND meta-tests log=<path> verdict=<path> on stderr. A refused push, the print-only
+# verdict file when it ends; on a laptop it runs the meta-tests through lab-remote) and prints PUSH_STAGE0_BACKGROUND meta-tests log=<path> verdict=<path> on stderr. A refused push, the print-only
 # first step of --allowed-paths-from-range (exit 7) and a Ctrl-C start no job. The push never waits for the job and no mode refuses on its
 # verdict; a red is announced by the PUSH_STAGE0_LAST_BACKGROUND line of the next stage 0, and by CI (census tests by the pytest shards, lint
 # tests by the lint bucket). Only an empty outbound range skips the leg (PUSH_STAGE0_SKIPPED meta-tests reason=...).

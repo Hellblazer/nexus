@@ -96,7 +96,8 @@ def _arm_remote(work: Path) -> None:
 
 def _run(kit: Path, work: Path, fake: tuple[Path, Path], *argv: str, env: dict | None = None, tmpdir: Path | None = None) -> subprocess.CompletedProcess:
     nx_dir, log = fake
-    merged = {"NX_PUSH_CHECK_PYTHON": sys.executable, "NX_PUSH_SKIP_SCOPE_AUDIT": "stage 0 test, scope not under test", **(env or {})}
+    # NX_LOCAL_HEAVY: the detached job runs the stub meta-tests here; without it a laptop's job sends them through lab-remote (test_stage0_meta_remote.py)
+    merged = {"NX_PUSH_CHECK_PYTHON": sys.executable, "NX_PUSH_SKIP_SCOPE_AUDIT": "stage 0 test, scope not under test", "NX_LOCAL_HEAVY": "1", **(env or {})}
     child_env = _rec._env(work, nx_dir, log, merged)
     if tmpdir is not None:  # the push script runs the real stage 0 and gate: its TMPDIR goes through the one helper
         child_env = child_env_with_tmpdir(child_env, tmpdir)

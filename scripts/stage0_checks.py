@@ -27,7 +27,8 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
   ``--meta-background --launch-note FILE`` (the push passes both) it is not run here: the leg runs ``meta_tests.py select`` on the TIP's tree
   (a pure leg, so a tip that is not HEAD is judged too), reports the leg as ``deferred`` (neither green nor red; ``--enforce`` does not refuse
   on it) and writes ``tip=``, ``tree=`` and ``base=`` lines to the note. ``git-push-develop.sh`` starts the detached job
-  (``stage0_meta_bg.py launch``) only after PUSH_OK. Every stage 0 prints a ``PUSH_STAGE0_LAST_BACKGROUND`` advisory for the newest job in the
+  (``stage0_meta_bg.py launch``) only after PUSH_OK; there the job runs ``-n 4`` on a lab host or with ``NX_LOCAL_HEAVY=1``, and through
+  ``lab-remote -c lab-m ... -- -n auto`` on a laptop (a lab-remote that did not run it is an ``unverified`` verdict). Every stage 0 prints a ``PUSH_STAGE0_LAST_BACKGROUND`` advisory for the newest job in the
   private directory, which is the only place a red verdict is announced besides CI;
 * when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run. Green needs a surefire
   ``Tests run`` line for each of the seven, none with zero tests or a skip. The run waits for the build lease for a sixth of the leg's bound

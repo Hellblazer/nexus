@@ -88,7 +88,7 @@ class Scratch:
         return mb.files_for(self.directory, self.tree, self.base)
 
     def env(self, **extra: str) -> dict[str, str]:
-        base = {**os.environ, "STUB_REC": str(self.rec), **extra}
+        base = {**os.environ, "STUB_REC": str(self.rec), "NX_LOCAL_HEAVY": "1", **extra}   # these tests are about the local run; test_stage0_meta_remote.py has the route
         return child_env_with_tmpdir(base, self.tmp)
 
     def job_argv(self, log: Path | None = None, *, tip: str | None = None) -> list[str]:

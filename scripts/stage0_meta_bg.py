@@ -14,8 +14,13 @@ base to a note file. The push script runs ``stage0_meta_bg.py launch`` only afte
 ``--allowed-paths-from-range`` and a Ctrl-C start no job. :func:`launch` starts this module's ``job`` command in a new session, with stdin from
 /dev/null and stdout and stderr in a log file, so the job outlives the push script and never holds its stderr.
 
-The job judges the TIP's tree, not the live checkout. It makes its own detached worktree at the tip, probes that ``import nexus`` resolves under
-that tree, runs ``meta_tests.py run --base <base> --repo <tree> -- -n 4`` there, and writes a verdict file. It blocks TERM, INT and HUP for its
+The job judges the TIP's tree, not the live checkout. It makes its own detached worktree at the tip and writes a verdict file. Where it runs
+depends on the host (:func:`meta_route`): on a lab host (``lab-run`` on PATH) or with ``NX_LOCAL_HEAVY=1`` it probes that ``import nexus`` resolves
+under the tree and runs ``meta_tests.py run --base <base> --repo <tree> -- -n 4`` there; anywhere else (a laptop, where AGENTS.md sends any ``-n``
+run through ``lab-remote``) it runs ``lab-remote -c lab-m --wait <min> -- uv run python scripts/meta_tests.py run --base <base> -- -n auto`` from
+the tree, still detached and off the push path, and the verdict follows lab-remote's exit code (below). The remote route makes the worktree at one
+path per repository (:func:`remote_slot`) because lab-remote names a host copy by the worktree's path: a fresh temp path per push would send the
+whole tree and build a ``.venv`` on the pool host every time. It blocks TERM, INT and HUP for its
 whole life and reads them from the pending set between short waits, so no signal can land inside the checkout, between a ``Popen`` and the note
 of its child, or inside the cleanup: the worktree and the temp directory are removed on every exit path but a KILL (which can leave a worktree
 entry; ``git worktree prune`` clears it). It never lets ``uv run`` sync: ``UV_NO_SYNC=1``, ``UV_PROJECT_ENVIRONMENT`` set to its own
@@ -29,8 +34,12 @@ open file to the job (and the job to the meta-tests process), so it is held as l
 last one ends, a KILL included. A launch that cannot take it prints "already running". A verdict file is the answer for a job that ended; a
 start note with no verdict and no lock holder is a job that died without one.
 
-The verdict's ``result`` is ``green`` (meta_tests exited 0 and said it ran or found nothing to run), ``red``, ``aborted`` (a signal) or ``error``
-(the job could not run, or something in it raised). The push never waits for a verdict and no mode refuses on one; the one place a red is
+The verdict's ``result`` is ``green`` (meta_tests exited 0 and said it ran or found nothing to run), ``red``, ``aborted`` (a signal), ``error``
+(the job could not run, or something in it raised) or ``unverified`` (the remote route only: nothing was judged. lab-remote is not on PATH, it
+exited 75 (preflight refused), 97 (the host's copy is missing), 98 (another run holds this worktree's copy, past ``--wait``), 255 (ssh or the sync
+failed), 130 (interrupted) or a code above 128 (the run was killed, the grant's memory cap among the causes), or the job's time bound passed
+while lab-remote queued or ran). A signal to the job sends TERM to lab-remote, which closes its ssh so the host ends the command, and KILL
+after ``NX_STAGE0_META_STOP_S`` (default 45 s) if it is still there. The push never waits for a verdict and no mode refuses on one; the one place a red is
 announced is :func:`last_background_line`, the ``PUSH_STAGE0_LAST_BACKGROUND`` advisory every later stage 0 prints, and CI.
 
 Stdlib and the push gate's helpers only.
@@ -39,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -75,7 +85,16 @@ _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) if hasattr(signal, "SI
 
 _VERDICT_LINES = ("no Python meta-test selected", "no meta-test collected from the picked files")
 _RAN = re.compile(r"^meta-tests ran in .*\(exit 0\)", re.M)
-_RESULTS = ("green", "red", "aborted", "error")
+_RESULTS = ("green", "red", "aborted", "error", "unverified")
+#: lab-remote's own exit codes: nothing about the meta-tests (75 preflight refused, 97 host copy missing, 98 copy held past --wait, 255 ssh or sync
+#: failed, 130 interrupted). A code above 128 is a run that was killed, which no pytest exit is.
+LAB_REMOTE_NOT_RUN = {75: "the host's preflight refused the run", 97: "the host's copy is missing", 130: "lab-remote was interrupted",
+                      98: "another run holds this worktree's copy past --wait", 255: "ssh or the sync to the host failed"}
+REMOTE_CLASS = "lab-m"
+REMOTE_ARGS = ("--", "-n", "auto")
+#: How long a TERMed lab-remote gets to close its ssh and let the host end the command before it is killed (``NX_STAGE0_META_STOP_S``).
+STOP_GRACE_S = 45
+SLOT_NAME = "nexus-meta-tests"
 
 
 def clip(text: str) -> str:
@@ -207,7 +226,7 @@ def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, dire
 
 def last_background_line(directory: Path) -> str:
     """The one advisory line about the newest background job in *directory*, whatever its tree: ``PUSH_STAGE0_LAST_BACKGROUND
-    result=<green|red|aborted|error|running|none> tree=<12> age=<minutes> verdict=<path>``. ``running`` is a held lock; a start note with
+    result=<green|red|aborted|error|unverified|running|none> tree=<12> age=<minutes> verdict=<path>``. ``running`` is a held lock; a start note with
     neither a verdict nor a lock holder is ``aborted`` (the job died without writing one). Never raises."""
     nothing = f"{LAST_TOKEN} result=none tree=- age=- verdict=- (none yet)"
     try:
@@ -330,36 +349,127 @@ def _read_text(path: Path) -> str:
         return ""
 
 
-def _run_meta(tree: Path, base_sha: str, lock_fd: int | None) -> int | None:
+def meta_route() -> tuple[str, str]:
+    """Where the meta-tests run: ``("local", "")`` when ``lab-run`` is on PATH (a lab host) or ``NX_LOCAL_HEAVY`` is set (this machine may), else
+    ``("remote", <path of lab-remote>)``, or ``("missing", "")`` when there is none. A laptop has no lab-run, and AGENTS.md sends its ``-n`` runs
+    through lab-remote."""
+    if shutil.which("lab-run") or os.environ.get("NX_LOCAL_HEAVY"):
+        return "local", ""
+    found = shutil.which("lab-remote")
+    return ("remote", found) if found else ("missing", "")
+
+
+def _env_seconds(name: str, default: int) -> int:
+    text = os.environ.get(name, "")
+    return int(text) if text.isdigit() and int(text) > 0 else default
+
+
+def remote_command(lab_remote: str, base_sha: str) -> list[str]:
+    """The lab-remote line: a wait for the host's copy of half the job's bound (at least a minute), no ``--host``, and the meta-tests' own ``-n auto``
+    (inside the grant it follows the grant)."""
+    wait = max(1, _timeout_s() // 120)
+    return [lab_remote, "-c", REMOTE_CLASS, "--wait", str(wait), "--", "uv", "run", "python", "scripts/meta_tests.py", "run", "--base", base_sha, *REMOTE_ARGS]
+
+
+def remote_reproduce(base_sha: str) -> str:
+    return f"lab-remote -c {REMOTE_CLASS} -- uv run python scripts/meta_tests.py run --base {base_sha} {' '.join(REMOTE_ARGS)}"
+
+
+def remote_slot(directory: Path, repo: Path) -> tuple[Path, Path]:
+    """(lock file, worktree path) for the remote route: lab-remote names the host copy by the worktree's path, so the same path every run is one copy
+    (rsync sends what changed and the host's ``.venv`` stays), and one path per repository keeps two repositories apart."""
+    key = hashlib.sha1(str(repo.resolve()).encode()).hexdigest()[:8]
+    root = directory / "meta-remote"
+    return root / f"{key}.lock", root / key / SLOT_NAME
+
+
+class _SlotTree(gate.Tree):
+    """The tip as a detached worktree at a fixed path: whatever a killed job left there (a worktree entry, the directory) goes first."""
+
+    def __init__(self, repo: Path, tip: str, path: Path) -> None:
+        self.repo, self.tip, self.path, self.workdir = repo, tip, path, path.parent
+
+    def __enter__(self) -> Path:
+        self._remove()
+        gate._git(self.repo, "worktree", "prune", check=False)
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return super().__enter__()
+
+
+def _make_tree(repo: Path, tip: str, workdir: Path, directory: Path, route: str) -> tuple[gate.Tree, int | None]:
+    """The tip's worktree, and the open slot lock when it is the fixed-path one: a job whose slot another job holds gets a path of its own."""
+    if route == "remote":
+        lock_path, tree_path = remote_slot(directory, repo)
+        try:
+            lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = _open_lock(lock_path)
+        except OSError:
+            fd = None
+        if fd is not None:
+            if _try_lock(fd):
+                return _SlotTree(repo, tip, tree_path), fd
+            os.close(fd)
+    return gate.Tree(repo, tip, workdir), None
+
+
+def _stop_child(child: subprocess.Popen, graceful: bool) -> None:
+    """End the meta-tests child. lab-remote is asked first (TERM: it closes its ssh, which ends the command on the host) and given
+    ``NX_STAGE0_META_STOP_S`` to go; then the whole group is killed, which also takes what it left (an ssh)."""
+    if graceful:
+        try:
+            child.send_signal(signal.SIGTERM)
+            child.wait(timeout=_env_seconds("NX_STAGE0_META_STOP_S", STOP_GRACE_S))
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    _kill_child()
+    child.wait()
+
+
+def _run_meta(tree: Path, base_sha: str, keep: tuple[int, ...], lab_remote: str = "") -> int | None:
     """meta_tests in *tree*, to the log: its exit code, or None past the time bound. Raises Aborted for a signal that arrives meanwhile.
-    The child starts with the signals unblocked (the mask is inherited), in its own session so the kill reaches what it started."""
-    command = [sys.executable, "scripts/meta_tests.py", "run", "--base", base_sha, "--repo", str(tree), *META_ARGS]
+    The child starts with the signals unblocked (the mask is inherited), in its own session so the kill reaches what it started. With *lab_remote*
+    the command is lab-remote's line (:func:`remote_command`) and the exit code is lab-remote's."""
+    if lab_remote:
+        command, env = remote_command(lab_remote, base_sha), gate._env()
+    else:
+        command = [sys.executable, "scripts/meta_tests.py", "run", "--base", base_sha, "--repo", str(tree), *META_ARGS]
+        env = _tree_env(tree)
     _say("$ " + " ".join(command))
-    keep = (lock_fd,) if lock_fd is not None else ()
-    child = subprocess.Popen(command, cwd=tree, env=_tree_env(tree), start_new_session=True, pass_fds=keep,
+    child = subprocess.Popen(command, cwd=tree, env=env, start_new_session=True, pass_fds=keep,
                              preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS))  # noqa: PLW1509 -- single-threaded job
     _CHILD.append(child)
     deadline = time.monotonic() + _timeout_s()
     try:
         while True:
             if (arrived := _pending()) is not None:
-                _kill_child()
-                child.wait()
+                _stop_child(child, bool(lab_remote))
                 raise Aborted(arrived)
             try:
                 return child.wait(timeout=POLL_S)
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= deadline:
-                    _kill_child()
-                    child.wait()
+                    _stop_child(child, bool(lab_remote))
                     return None
     finally:
         _CHILD.clear()
 
 
+def remote_unverified(code: int | None, out: str, base_sha: str) -> dict | None:
+    """The verdict fields when a lab-remote run did not judge the meta-tests (its own exit codes, a killed run, the time bound), else None."""
+    again = f"Reproduce from a checkout of the tip: {remote_reproduce(base_sha)}"
+    if code is None:
+        return {"result": "unverified", "exit_code": None,
+                "detail": f"lab-remote ran past {_timeout_s()}s and was stopped (a queue behind CI, or a slow run: nothing was judged). {again}"}
+    why = LAB_REMOTE_NOT_RUN.get(code) or ("the run was killed (a signal; the grant's memory cap is one cause)" if code > 128 else None)
+    if why is None:
+        return None
+    return {"result": "unverified", "exit_code": code,
+            "detail": f"lab-remote exited {code}: {why}. The meta-tests did not run to a verdict, so nothing was judged. {again}\n{clip(out)}"}
+
+
 def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, log: Path, lock: Path, lock_fd: int | None = None) -> int:
-    """The job: meta_tests in the tip's own worktree, then the verdict. Returns meta_tests' exit code (1 for an error, 128+signal for a signal,
-    3 when another job holds the lock and nothing was done)."""
+    """The job: meta_tests in the tip's own worktree (locally, or through lab-remote: :func:`meta_route`), then the verdict. Returns the run's exit code
+    (1 for an error or an unverified remote run, 128+signal for a signal, 3 when another job holds the lock and nothing was done)."""
     for sig in _SIGNALS:       # a signal the parent left ignored (nohup, a backgrounded shell) is dropped on arrival, never pending: a no-op handler
         signal.signal(sig, _ignore_arrival)   # makes it pend while blocked, so it can be read and the job stopped
     signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)    # first: a signal waits in the pending set and is read between waits
@@ -372,27 +482,39 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
     result: dict = {"result": "error", "exit_code": None, "detail": ""}
     workdir: Path | None = None
     tree: gate.Tree | None = None
+    slot_fd: int | None = None
     exit_code = 1
     try:
         _say(f"# stage0 meta-tests job pid={os.getpid()} tip={tip} tree={tree_sha} base={base_sha} open_fds={_open_fds()}")
-        problem = _venv_problem()
-        if problem:
+        route, lab_remote = meta_route()
+        _say(f"# route: {route}" + (f" ({lab_remote})" if lab_remote else ""))
+        problem = _venv_problem() if route == "local" else None
+        if route == "missing":
+            result.update(result="unverified", detail=("lab-remote is not on PATH and this host has no lab-run, so the meta-tests were not run (they are an -n run, "
+                                                       "not run on a laptop). Run the line below from a lab-remote machine, or set NX_LOCAL_HEAVY=1 to run them "
+                                                       f"here: {remote_reproduce(base_sha)}"))
+        elif problem:
             result["detail"] = problem
         else:
             workdir = Path(tempfile.mkdtemp(prefix="stage0-meta."))
-            tree = gate.Tree(repo, tip, workdir)
+            tree, slot_fd = _make_tree(repo, tip, workdir, lock.parent, route)
             path = tree.__enter__()
             if (arrived := _pending()) is not None:       # a signal during the checkout waited for it to finish
                 raise Aborted(arrived)
-            problem = _import_problem(path)
+            problem = _import_problem(path) if route == "local" else None
             if problem:
                 result["detail"] = problem
             else:
-                code = _run_meta(path, base_sha, lock_fd)
-                if code is None:
+                keep = tuple(fd for fd in (lock_fd, slot_fd) if fd is not None)
+                code = _run_meta(path, base_sha, keep, lab_remote)
+                out = _read_text(log)
+                unjudged = remote_unverified(code, out, base_sha) if route == "remote" else None
+                if unjudged is not None:
+                    result.update(unjudged)
+                elif code is None:
                     result.update(result="red", detail=f"meta_tests ran past {_timeout_s()}s and was stopped")
                 else:
-                    problem = run_problem(code, _read_text(log))
+                    problem = run_problem(code, out)
                     result.update(result="red" if problem else "green", exit_code=code, detail=problem or "")
                     exit_code = code
     except Aborted as stop:
@@ -408,6 +530,8 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
             tree.__exit__(None, None, None)
         if workdir is not None:
             shutil.rmtree(workdir, ignore_errors=True)
+        if slot_fd is not None:
+            os.close(slot_fd)
         seconds = time.monotonic() - started
         body = {"version": VERSION, "tip": tip, "tree": tree_sha, "base": base_sha, "seconds": round(seconds, 1),
                 "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "log": str(log), **result}
