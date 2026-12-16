@@ -463,7 +463,7 @@ _PENDING: list[int] = []
 def _stop(signum: int, _frame: object) -> None:
     """The SIGINT and SIGTERM handler (it runs in the main thread): kill what the legs started, then exit, or, while the main thread is in
     the pool's code, leave the exit to run_legs (``_check_interrupt``), which does it at a point where no lock is held."""
-    gate.kill_children()
+    gate.stop_children()
     if _DEFER[0]:
         _PENDING.append(signum)
         return
@@ -516,6 +516,8 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
             ran = {name: future.result() for name, future in futures.items()}
         finally:
             _DEFER[0] = True                     # the join below runs with signals deferred; the children are already killed
+            if _PENDING or sys.exc_info()[0] is not None:
+                gate.kill_children()             # one that started between the handler's kill and now
             pool.shutdown(wait=True)
             _DEFER[0] = False
         for leg in level:

@@ -723,6 +723,17 @@ def kill_children() -> None:
         _kill_group(child)
 
 
+#: Set by :func:`stop_children`; one element so a signal handler reads it without a lock. Nothing resets it in production: the process is ending.
+_STOPPING = [False]
+
+
+def stop_children() -> None:
+    """Kill every running check and refuse to start another (``_run_child`` raises once this has run). For a caller that runs checks on
+    several threads and is being stopped: a check a thread had not started yet must not start after the kill."""
+    _STOPPING[0] = True
+    kill_children()
+
+
 def _kill_group(child: subprocess.Popen) -> None:
     try:
         os.killpg(child.pid, signal.SIGKILL)
@@ -735,9 +746,13 @@ def _run_child(command: list[str], cwd: Path, env: dict[str, str], timeout: int 
     Raises ``subprocess.TimeoutExpired`` past *timeout* (default :func:`check_timeout_s`), after killing THIS command and what
     it started, and nothing else: a sibling check is not stopped by another's timeout."""
     limit = timeout or check_timeout_s()
+    if _STOPPING[0]:
+        raise RuntimeError("stopping: no new check is started")
     child = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              start_new_session=True)
     _CHILDREN.add(child)
+    if _STOPPING[0]:                          # stop_children ran between Popen and add: its kill did not see this child
+        _kill_group(child)
     try:
         out, _ = child.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
@@ -1327,7 +1342,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--ledger-report needs a reason, not blank space: it goes on the push record")
 
     def _term(_signum: int, _frame: object) -> None:
-        kill_children()                       # the checks first, so the worktree they read can be removed
+        stop_children()                       # the checks first, so the worktree they read can be removed
         raise SystemExit(EXIT_GATE_ERROR)
 
     signal.signal(signal.SIGTERM, _term)
