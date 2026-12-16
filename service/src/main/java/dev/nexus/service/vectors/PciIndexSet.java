@@ -79,4 +79,12 @@ public interface PciIndexSet {
     default Optional<PciCatalog.Anchor> anchorById(String model, String tenant, long collectionId) {
         return Optional.empty();
     }
+
+    /**
+     * RDR-270 Step 2 SKELETON (nexus-w47y6.13): the leaf's required-set snapshot, or empty when none was ever computed or it has expired.
+     * Step 3 (nexus-w47y6.14) reads it in {@link PciIndexSweep} on every engine; the default knows none.
+     */
+    default Optional<LeafRequiredSet> requiredSet(String model, String tenant) {
+        return Optional.empty();
+    }
 }
