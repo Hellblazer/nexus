@@ -55,12 +55,14 @@ def test_the_rehearsal_sits_after_the_release_commit_and_before_the_push() -> No
         < text.index("### 7b. Push, open the release PR")
         < text.index("Part 2. When the gates are green")
     )
-    # the run order is the Order table's: the cheap checks and the push that opens the PR come before 0c and 6e
+    # the run order is the Order table's: stage 0 and the push that opens the PR come before the battery and 6e; 6f left the
+    # pre-tag run (it runs once after the deploy, in the last row)
     table = text[text.index("## Order: one gated sha") : text.index("## What a change voids")]
-    assert table.index("| 8, 7b (push and open) |") < table.index("| 0c, 8b, 1 |") < table.index("| 6d, 6e, 6f |") < table.index(
-        "| 7b (merge), 8a, 9 |"
+    assert table.index("| 8, 7b (push and open) |") < table.index("| 8b, 1 |") < table.index("| 6e |") < table.index(
+        "| 7b (merge), 9 |"
     )
-    assert re.search(r"\| 6d, 6e, 6f \|", text), "the order table names 6e (and 6f, the step after it)"
+    assert re.search(r"^\| 7 \| 6e \|", table, re.M), "the order table names 6e alone in its row"
+    assert "6f" in table.split("| 7b (merge), 9 |")[1], "6f comes after the tag"
 
 
 def test_the_numbering_note_lists_the_steps_in_the_order_tables_run_order() -> None:

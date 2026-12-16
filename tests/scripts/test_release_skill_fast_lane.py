@@ -213,7 +213,7 @@ def test_no_hand_unit_suite_and_the_pr_opens_before_the_battery() -> None:
     flat = _flat(section)
     assert "scripts/build-gate-jar.sh --lab-run" in flat
     assert "The merge waits for both" in flat
-    assert "Steps 0 (beyond the floor check" in flat and "6d do not apply" in flat
+    assert "Step 0 (beyond the floor check" in flat and "the migration decisions" in flat
     assert "nexus-rbmja.13" in flat
     assert "in-session auto-update" in flat
 
