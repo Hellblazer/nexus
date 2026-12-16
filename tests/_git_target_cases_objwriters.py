@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The object-writer rows of the subagent git guard's case table (RDR-260, nexus-h0krx.19).
 
-Sam ruled on 2026-12-16 (ask ``rdr260-object-writers``, option 1) that ``git hash-object -w``, ``git merge-tree --write-tree`` (and
-the two-operand form of ``merge-tree``, which also writes objects) and ``git stash create`` pass from the primary: they add
-unreferenced objects to the object store and never touch the primary's tree, index, HEAD or any ref. ``git write-tree`` stays
-denied, and so does every other verb or flag that writes a ref, the index or the tree. ``tests/_git_target_cases.py`` imports this
-module after its own rows, so these append to its ``CASES`` in order.
+Sam ruled on 2026-12-16 (ask ``rdr260-object-writers``, option 1, narrowed by the review ruling the same day) that
+``git hash-object -w`` and ``git stash create`` pass from the primary: each adds unreferenced objects to the object store and
+writes no ref, no tree contents and no HEAD (``stash create`` may refresh the stat data of the index file under ``index.lock``, as
+``git status`` does). ``git merge-tree --write-tree`` and the two-operand ``merge-tree`` stay denied: they can run a configured merge
+driver (``merge.<name>.driver``) with the primary as the working directory. ``git write-tree`` stays denied, and so does every other
+verb or flag that writes a ref, the index or the tree. ``tests/_git_target_cases.py`` imports this module after its own rows, so these
+append to its ``CASES`` in order.
 """
 from __future__ import annotations
 
@@ -16,12 +18,7 @@ _ALLOW = (
     "git hash-object -w f.txt", "git hash-object --stdin -w", "git hash-object -tblob -w f.txt", "git hash-object -t blob -w --no-filters f.txt",
     "git hash-object --literally -w f.txt", "git hash-object --stdin-paths -w", "git hash-object -w --path=x.py f.txt",
     "git hash-object -w --stdin < f.txt", "echo hi | git hash-object -w --stdin", "F=f.txt; git hash-object -w $F",
-    # merge-tree: the two-operand form and --write-tree write the merge result as objects
-    "git merge-tree --write-tree a b", "git merge-tree --write-tree --name-only a b", "git merge-tree a b", "git merge-tree -z --write-tree a b",
-    "git merge-tree --write-tree --messages a b", "git merge-tree --write-tree --no-messages a b", "git merge-tree --write-tree --quiet a b",
-    "git merge-tree --write-tree --allow-unrelated-histories a b", "git merge-tree --write-tree --merge-base=HEAD a b",
-    "git merge-tree --write-tree --merge-base HEAD a b", "git merge-tree --write-tree -X ours a b", "git merge-tree --write-tree -Xtheirs a b",
-    "git merge-tree --write-tree --strategy-option=ours a b", "git merge-tree --write-tree --stdin", "git merge-tree --write-tree HEAD origin/develop | head -1",
+    "X=-w; git hash-object $X f.txt",  # a name that resolves to -w is read as -w, and -w is on the list now (it denied before nexus-h0krx.19)
     # stash create: a commit object for the dirty state, never refs/stash
     "git stash create", "git stash create wip", "git stash create 'a message'", "git stash create wip | head -1",
 )
@@ -32,14 +29,25 @@ for _c in _ALLOW:
         A(_c.replace("git ", "git -C <primary> ", 1) if _c.startswith("git ") else _c, _cwd, "objwriter", "objwriter:-C")
 A("cd <primary> && git hash-object -w f.txt", "nested", "objwriter", "objwriter:cd")
 A("cd <primary> && git stash create", "sibling", "objwriter", "objwriter:cd")
-A("cd <primary> && git merge-tree --write-tree a b", "nested", "objwriter", "objwriter:cd")
+
+# merge-tree stays on its three-operand trivial form: --write-tree and the two-operand form can run a configured merge driver
+# (merge.<name>.driver, which nexus itself sets for beads) with the primary as the working directory (Sam, 2026-12-16)
+_MERGE_TREE_DENY = (
+    "git merge-tree --write-tree a b", "git merge-tree --write-tree --name-only a b", "git merge-tree a b", "git merge-tree -z --write-tree a b",
+    "git merge-tree --write-tree --messages a b", "git merge-tree --write-tree --quiet a b", "git merge-tree --write-tree --merge-base=HEAD a b",
+    "git merge-tree --write-tree -X ours a b", "git merge-tree --write-tree --stdin", "git merge-tree --write-tree HEAD origin/develop | head -1",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=merge.x.driver GIT_CONFIG_VALUE_0=x git merge-tree --write-tree a b",
+)
+for _c in _MERGE_TREE_DENY:
+    D("A", _c, "primary", "objwriter-deny", "objwriter-deny:merge-tree")
+    for _cwd in ("nested", "sibling"):
+        D("A", _c.replace("git merge-tree", "git -C <primary> merge-tree", 1), _cwd, "objwriter-deny", "objwriter-deny:merge-tree")
+D("A", "cd <primary> && git merge-tree --write-tree a b", "nested", "objwriter-deny", "objwriter-deny:merge-tree")
 
 # the same verbs with anything the closed flag table does not know, or that is not shaped as the verb is, stay denied
 _DENY_SHAPE = (
     "git hash-object --filters f.txt", "git hash-object -w --output=x f.txt", "git hash-object -w --bogus f.txt",
     "git hash-object -w ${X}", "git hash-object -w $(echo f.txt)", "X=--bogus; git hash-object -w $X f.txt",
-    "git merge-tree --write-tree", "git merge-tree --write-tree a", "git merge-tree --write-tree --bogus a b", "git merge-tree --write-tree --output=x a b",
-    "git merge-tree --write-tree --merge a b", "git merge-tree --write-tree $A $B", "git merge-tree --write-tree a b c d", "git merge-tree -O x --write-tree a b",
     "git stash create -u", "git stash create --include-untracked wip",
 )
 for _c in _DENY_SHAPE:
