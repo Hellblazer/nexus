@@ -14,15 +14,21 @@ equivalence (nexus-zzbtl.16). It walks back from the sha over the commits whose 
 :data:`SAME_TREE_WALK` of them, the bound ``service-ci.yml``'s own same-tree check uses (``git rev-list -n 50``), and looks at
 the completed Service CI runs on those commits: develop push runs and dispatched runs. A run is green only when its
 ``Java tests + jOOQ codegen drift guard`` job concluded ``success``, read through the jobs API: a run that concluded success
-with that job skipped covers nothing. Cancelled and in-progress runs are no verdict. The result is a :class:`TreeVerdict`
-whose ``status`` is ``green``, ``red`` (no green run, a Java job failed; the run is named), ``not-found`` (the walk ended with
-no run that gave a Java verdict: **not red**) or ``unreadable`` (a GitHub or git read failed). Full 40-hex shas only. A green
+with that job skipped covers nothing. Cancelled runs are no verdict. The result is a :class:`TreeVerdict` whose ``status`` is
+``green``; ``pending`` (no green run and a same-tree run is still queued or running: wait; ``running`` counts them); ``red``
+(nothing in flight, no green run, a Java job failed; the run is named); ``not-found`` (no run gave a Java verdict and none is in
+flight: **not red**, dispatch one) or ``unreadable`` (a GitHub or git read failed, including a git failure or a missing object
+part-way down the walk: never read as a different tree). Order: green, pending, red, not-found. Full 40-hex shas only. A green
 run anywhere in the walk beats a red one: the tree was green. The commits must be in the local clone (``git fetch`` first).
 
 **The freeze.** A develop run still queued or running on an older commit would hold the pool while the cut waits.
 :func:`cancel_superseded` cancels Service CI's develop push runs that are in progress or pending on a STRICT ancestor of
-``TAG_SHA``, nothing else: not ``TAG_SHA``'s own run, not a run on a sibling or a later commit, not a completed, pull request
-or dispatched run, and never ``ci.yml`` (it reads only Service CI's own run list). ``dry_run`` lists what it would cancel
+``TAG_SHA`` whose ``service/`` tree differs from ``TAG_SHA``'s, nothing else: not ``TAG_SHA``'s own run, not an active run on an
+ancestor that shares ``TAG_SHA``'s tree (it covers the cut; reported ``kept: covers the tree``), not a run on a sibling or a
+later commit, not a completed, pull request or dispatched run, and never ``ci.yml`` (it reads only Service CI's own run list).
+A clone that cannot answer (``TAG_SHA`` missing, not a repository, git failing) returns ``None`` and exits 3, never "nothing to
+cancel". A run still queued or running after :data:`STALE_AGE` (24 h) is ``stale``; a refused cancel of a stale run does not fail
+the command. ``dry_run`` lists what it would cancel
 (run id, sha, status, age) and cancels nothing. A ``TAG_SHA`` that touches no ``service/`` file has no run of its own
 (the push trigger has a paths filter): the cut checks :func:`java_green_for_tree` and, when it is not green, dispatches Service
 CI on a branch pinned to ``TAG_SHA`` (``workflow_dispatch``, its own per-sha concurrency group, never cancelled).
@@ -35,7 +41,8 @@ nothing was pushed) does not fire. Stage-0 will print :func:`livelock_line` once
 later decision.
 
 Command line (``uv run python -m nexus.ci_service_verdict``): ``green <sha>`` (exit 0 green, 1 red, 2 not found, 3 unreadable,
-4 a bad sha), ``cancel <sha> [--dry-run]``, ``livelock``.
+4 a bad sha, 5 pending), ``cancel <sha> [--dry-run]`` (exit 0, 1 when a non-stale cancel was refused, 3 unreadable, 4 a bad sha),
+``livelock`` (always 0: report mode).
 """
 from __future__ import annotations
 
@@ -76,7 +83,9 @@ DISPATCH = "workflow_dispatch"
 #: A run in one of these states has not finished.
 ACTIVE = frozenset({"in_progress", "queued", "pending", "waiting", "requested"})
 #: The statuses of a :class:`TreeVerdict`.
-GREEN, RED, NOT_FOUND, UNREADABLE = "green", "red", "not-found", "unreadable"
+GREEN, PENDING, RED, NOT_FOUND, UNREADABLE = "green", "pending", "red", "not-found", "unreadable"
+#: A run still queued or running after this long is stale: stuck, not in flight (the freeze reports it apart).
+STALE_AGE = timedelta(hours=24)
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _FLOOR = datetime.min.replace(tzinfo=timezone.utc)
 _GH_TIMEOUT_S = 30
@@ -101,9 +110,10 @@ class RunRecord:
 
 @dataclass(frozen=True)
 class TreeVerdict:
-    """The answer of :func:`java_green_for_tree`. ``status`` is ``green``, ``red``, ``not-found`` or ``unreadable``;
+    """The answer of :func:`java_green_for_tree`. ``status`` is ``green``, ``pending``, ``red``, ``not-found`` or ``unreadable``;
     ``covering_sha`` and ``run_id`` name the run behind a ``green`` or ``red``; ``walked`` is how many commits shared the
-    sha's ``service/`` tree (the walk's reach); ``detail`` says why for the other statuses."""
+    sha's ``service/`` tree (the walk's reach); ``running`` counts the same-tree runs still queued or running; ``detail`` says
+    why for the other statuses."""
 
     status: str
     covering_sha: str | None = None
@@ -111,17 +121,21 @@ class TreeVerdict:
     event: str | None = None
     detail: str = ""
     walked: int = 0
+    running: int = 0
 
 
 @dataclass(frozen=True)
 class Superseded:
-    """One run :func:`cancel_superseded` found. ``outcome`` is ``would-cancel`` (dry run), ``cancelled`` or ``failed: <why>``."""
+    """One run :func:`cancel_superseded` found. ``outcome`` is ``would-cancel`` (dry run), ``cancelled``, ``failed: <why>`` or
+    ``kept: covers the tree`` (an active ancestor run whose ``service/`` tree equals the tag sha's: it is the cut's run).
+    ``stale`` marks a run to cancel that is older than :data:`STALE_AGE`."""
 
     run_id: int
     head_sha: str
     status: str
     age_minutes: int | None
     outcome: str
+    stale: bool = False
 
 
 @dataclass(frozen=True)
@@ -222,15 +236,28 @@ def java_job_conclusion(gh_repo: str, run_id: int) -> str | None:
 
 
 def service_tree(commit: str, cwd: Any = None) -> str | None:
-    """The tree id of *commit*'s ``service/``, or None when the commit or the directory is not in the local clone."""
-    done = _git(["rev-parse", "--verify", "-q", f"{commit}:service"], cwd)
-    return done.stdout.strip() if done is not None and done.returncode == 0 and done.stdout.strip() else None
+    """The tree id of *commit*'s ``service/``; None when the commit has no ``service/`` (a different tree, not a failure).
+    Raises :class:`GhUnreadableError` when git fails or the commit is missing."""
+    done = _git(["ls-tree", commit, "--", "service"], cwd)
+    if done is None or done.returncode != 0:
+        raise GhUnreadableError(f"git ls-tree {commit[:12]} failed")
+    fields = done.stdout.split("\t", 1)[0].split()
+    return fields[2] if len(fields) == 3 and fields[1] == "tree" else None
 
 
 def rev_list(head: str, n: int, cwd: Any = None) -> list[str]:
-    """Up to *n* commits from *head* back, newest first (``git rev-list -n``, as the workflow's same-tree walk does)."""
+    """Up to *n* commits from *head* back, newest first (``git rev-list -n``, as the workflow's same-tree walk does).
+    Raises :class:`GhUnreadableError` when git fails."""
     done = _git(["rev-list", "-n", str(n), head], cwd)
-    return done.stdout.split() if done is not None and done.returncode == 0 else []
+    if done is None or done.returncode != 0:
+        raise GhUnreadableError(f"git rev-list {head[:12]} failed")
+    return done.stdout.split()
+
+
+def commit_exists(commit: str, cwd: Any = None) -> bool:
+    """Whether *commit* is a commit object of the repository at *cwd* (false for a missing object or a non-repository)."""
+    done = _git(["cat-file", "-e", f"{commit}^{{commit}}"], cwd)
+    return done is not None and done.returncode == 0
 
 
 def is_ancestor(candidate: str, tag_sha: str, cwd: Any = None) -> bool:
@@ -249,11 +276,13 @@ def covering_commits(
     sha: str, rev_list_fn: Callable[[str, int], list[str]], service_tree_fn: Callable[[str], str | None], bound: int = SAME_TREE_WALK,
 ) -> list[str]:
     """*sha* and the commits before it, newest first, whose ``service/`` tree equals *sha*'s, at most *bound* of them and
-    stopping at the first that differs (the workflow's own walk). Empty when *sha* or its tree is not in the clone."""
-    tree = service_tree_fn(sha)
+    stopping at the first that differs (the workflow's own walk). *service_tree_fn* answers None for "no ``service/`` at this
+    commit" (a different tree: the walk ends) and raises :class:`GhUnreadableError` for a git failure or a missing object, which
+    is never read as a different tree. Empty when *sha* is not in the clone."""
     commits = rev_list_fn(sha, bound)
-    if tree is None or not commits or commits[0] != sha:
+    if not commits or commits[0] != sha:
         return []
+    tree = service_tree_fn(sha)
     out: list[str] = []
     for c in commits:
         if service_tree_fn(c) != tree:
@@ -292,10 +321,13 @@ def tree_verdict(
                     red = TreeVerdict(RED, c, r.run_id, r.event, "the Java job failed", len(covering))
                 elif state is None:
                     no_java += 1
-    if red is not None:
-        return red
     notes = [f"{n} {what}" for n, what in ((cancelled, "cancelled run(s)"), (running, "run(s) still running"),
                                            (no_java, "run(s) whose Java job did not run (skipped or absent)")) if n]
+    if running:
+        return TreeVerdict(PENDING, detail="no green run yet, a same-tree run is still in flight: wait (" + ", ".join(notes) + ")",
+                           walked=len(covering), running=running)
+    if red is not None:
+        return red
     return TreeVerdict(
         NOT_FOUND, detail=f"no completed Service CI run with a Java job verdict within {len(covering)} commit(s) sharing the "
         f"service/ tree (walk bound {bound})" + (": " + ", ".join(notes) if notes else ""), walked=len(covering))
@@ -313,7 +345,10 @@ def java_green_for_tree(
     sha = _full_sha(sha)
     tree_fn = service_tree or (lambda c: _service_tree(c, cwd))
     list_fn = rev_list or (lambda h, n: _rev_list(h, n, cwd))
-    covering = covering_commits(sha, list_fn, tree_fn, bound)
+    try:
+        covering = covering_commits(sha, list_fn, tree_fn, bound)
+    except GhUnreadableError as exc:
+        return TreeVerdict(UNREADABLE, detail=f"git could not walk back from {sha[:12]}: {exc}")
     if not covering:
         return TreeVerdict(UNREADABLE, detail=f"{sha[:12]} or its service/ tree is not in this clone (fetch first)")
     return tree_verdict(
@@ -323,17 +358,30 @@ def java_green_for_tree(
 
 # ---- the freeze: cancel older develop runs ------------------------------------------------------------------------------------
 
-def superseded_runs(runs: Iterable[RunRecord], tag_sha: str, is_ancestor_fn: Callable[[str, str], bool]) -> list[RunRecord]:
-    """The runs the freeze may cancel, oldest first: Service CI develop push runs not yet completed whose head is a STRICT
-    ancestor of *tag_sha* (``is_ancestor_fn(candidate, tag_sha)``). Never *tag_sha*'s own run, a non-ancestor's, a completed,
-    pull request or dispatched run, or another workflow's."""
+def split_ancestor_runs(
+    runs: Iterable[RunRecord], tag_sha: str, is_ancestor_fn: Callable[[str, str], bool],
+    covers: Callable[[str], bool] | None = None,
+) -> tuple[list[RunRecord], list[RunRecord]]:
+    """``(to cancel, kept)``, each oldest first. Both are Service CI develop push runs not yet completed whose head is a STRICT
+    ancestor of *tag_sha* (``is_ancestor_fn(candidate, tag_sha)``); *kept* are those on a commit *covers* says shares *tag_sha*'s
+    ``service/`` tree: such a run is the cut's run, and cancelling it would only start the work again. Never *tag_sha*'s own
+    run, a non-ancestor's, a completed, pull request or dispatched run, or another workflow's."""
     tag_sha = _full_sha(tag_sha)
-    out = [
-        r for r in runs
-        if r.name == WORKFLOW_NAME and r.event == PUSH and r.head_branch == "develop" and r.status in ACTIVE
-        and _FULL_SHA.fullmatch(r.head_sha) and r.head_sha != tag_sha and is_ancestor_fn(r.head_sha, tag_sha)
-    ]
-    return sorted(out, key=lambda r: (r.created_at or _FLOOR, r.run_id))
+    found = sorted(
+        (r for r in runs
+         if r.name == WORKFLOW_NAME and r.event == PUSH and r.head_branch == "develop" and r.status in ACTIVE
+         and _FULL_SHA.fullmatch(r.head_sha) and r.head_sha != tag_sha and is_ancestor_fn(r.head_sha, tag_sha)),
+        key=lambda r: (r.created_at or _FLOOR, r.run_id))
+    kept = [r for r in found if covers is not None and covers(r.head_sha)]
+    return [r for r in found if r not in kept], kept
+
+
+def superseded_runs(
+    runs: Iterable[RunRecord], tag_sha: str, is_ancestor_fn: Callable[[str, str], bool],
+    covers: Callable[[str], bool] | None = None,
+) -> list[RunRecord]:
+    """The runs the freeze cancels: :func:`split_ancestor_runs`' first list."""
+    return split_ancestor_runs(runs, tag_sha, is_ancestor_fn, covers)[0]
 
 
 def _cancel_run(gh_repo: str, run_id: int) -> str:
@@ -345,26 +393,44 @@ def _cancel_run(gh_repo: str, run_id: int) -> str:
     return "cancelled" if done.returncode == 0 else f"failed: {(done.stderr or '').strip()[:120] or 'exit ' + str(done.returncode)}"
 
 
+KEPT = "kept: covers the tree"
+
+
 def cancel_superseded(
     gh_repo: str, tag_sha: str, *, dry_run: bool, now: datetime | None = None, cwd: Any = None,
     runs: list[RunRecord] | None = None, is_ancestor_fn: Callable[[str, str], bool] | None = None,
-    cancel: Callable[[str, int], str] | None = None,
+    cancel: Callable[[str, int], str] | None = None, has_commit: Callable[[str], bool] | None = None,
+    rev_list_fn: Callable[[str, int], list[str]] | None = None, service_tree_fn: Callable[[str], str | None] | None = None,
 ) -> list[Superseded] | None:
-    """Cancel (or, with *dry_run*, list) Service CI's develop runs in progress or pending on a strict ancestor of *tag_sha*.
-    None when GitHub's run list cannot be read (nothing is cancelled). A cancel GitHub refuses (the run finished while we
-    looked) is reported as ``failed: ...`` and the rest go on. *runs*, *is_ancestor_fn* and *cancel* replace the reads and the
-    write, for tests."""
+    """Cancel (or, with *dry_run*, list) Service CI's develop runs in progress or pending on a strict ancestor of *tag_sha*
+    whose ``service/`` tree differs from *tag_sha*'s; an active ancestor run on the same tree is reported ``kept``. None, with
+    nothing cancelled, when the freeze cannot be read: GitHub's run list unreadable, *tag_sha* not a commit of the clone at
+    *cwd*, or git failing while it walks back. A cancel GitHub refuses (the run finished while we looked) is ``failed: ...`` and
+    the rest go on. The keyword callables replace the reads and the write, for tests."""
     tag_sha = _full_sha(tag_sha)
+    if not (has_commit or (lambda c: commit_exists(c, cwd)))(tag_sha):
+        return None
     listing = runs if runs is not None else fetch_develop_runs(gh_repo)
     if listing is None:
         return None
+    try:
+        covering = covering_commits(tag_sha, rev_list_fn or (lambda h, n: _rev_list(h, n, cwd)),
+                                    service_tree_fn or (lambda c: _service_tree(c, cwd)))
+    except GhUnreadableError:
+        return None
+    if not covering:
+        return None
     now = now or datetime.now(timezone.utc)
     ancestor = is_ancestor_fn or (lambda c, t: is_ancestor(c, t, cwd))
+    to_cancel, kept = split_ancestor_runs(listing, tag_sha, ancestor, set(covering).__contains__)
     out: list[Superseded] = []
-    for r in superseded_runs(listing, tag_sha, ancestor):
+    for r in sorted([*to_cancel, *kept], key=lambda r: (r.created_at or _FLOOR, r.run_id)):
         age = int((now - r.created_at).total_seconds() // 60) if r.created_at is not None else None
+        if r in kept:
+            out.append(Superseded(r.run_id, r.head_sha, r.status, age, KEPT))
+            continue
         outcome = "would-cancel" if dry_run else (cancel or _cancel_run)(gh_repo, r.run_id)
-        out.append(Superseded(r.run_id, r.head_sha, r.status, age, outcome))
+        out.append(Superseded(r.run_id, r.head_sha, r.status, age, outcome, stale=age is not None and age >= STALE_AGE.total_seconds() // 60))
     return out
 
 
@@ -374,6 +440,7 @@ def livelock(runs: Iterable[RunRecord], now: datetime, window: timedelta = LIVEL
     """Whether a develop Service CI push run has waited longer than *window* for a verdict: the oldest run that is no verdict
     (cancelled, queued, running) and began after the last completed verdict is older than *window*. Only develop push runs of
     Service CI count: the cut's dispatched run and a pull request's run are neither a develop verdict nor a develop push."""
+    runs = list(runs)
     develop = _newest(r for r in runs if r.name == WORKFLOW_NAME and r.event == PUSH and r.head_branch == "develop")
     verdicts = [r for r in develop if verdict(r.conclusion) is not None and r.updated_at is not None]
     last = max(verdicts, key=lambda r: r.updated_at or _FLOOR) if verdicts else None
@@ -385,7 +452,7 @@ def livelock(runs: Iterable[RunRecord], now: datetime, window: timedelta = LIVEL
     hours = f"{(now - oldest).total_seconds() / 3600:.1f}" if oldest is not None else "0.0"
     line = (f"{ALARM_MARKER} mode={ALARM_MODE} owner={ALARM_OWNER} fired={'yes' if fired else 'no'} "
             f"oldest_waiting_hours={hours} last_verdict_run={last.run_id if last is not None else 'none'} "
-            f"runs_waiting={len(waiting)} window_hours={window.total_seconds() / 3600:g}")
+            f"runs_waiting={len(waiting)} runs_read={len(runs)} window_hours={window.total_seconds() / 3600:g}")
     return Livelock(fired, line, oldest if fired else None)
 
 
@@ -400,7 +467,7 @@ def livelock_line(gh_repo: str, now: datetime, fetch: Callable[[str], list[RunRe
 
 # ---- command line ----------------------------------------------------------------------------------------------------------------
 
-_EXIT = {GREEN: 0, RED: 1, NOT_FOUND: 2, UNREADABLE: 3}
+_EXIT = {GREEN: 0, RED: 1, NOT_FOUND: 2, UNREADABLE: 3, PENDING: 5}
 
 
 def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
@@ -421,26 +488,30 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
         if args.cmd == "green":
             got = java_green_for_tree(args.repo, args.sha)
             out(f"JAVA_GREEN status={got.status} covering={got.covering_sha or 'none'} run={got.run_id or 'none'} "
-                f"event={got.event or 'none'} walked={got.walked}" + (f" detail: {got.detail}" if got.detail else "") + "\n")
+                f"event={got.event or 'none'} walked={got.walked} running={got.running}" + (f" detail: {got.detail}" if got.detail else "") + "\n")
             return _EXIT[got.status]
         moved = cancel_superseded(args.repo, args.sha, dry_run=args.dry_run, now=now)
     except ValueError as exc:
         sys.stderr.write(f"{exc}\n")
         return 4
     if moved is None:
-        out("SERVICE_CI_CANCEL unreadable: GitHub's Service CI run list could not be read\n")
+        out("SERVICE_CI_CANCEL unreadable: GitHub's Service CI run list, or this clone (sha missing, not a repository, git failing), could not be read\n")
         return 3
     for s in moved:
-        out(f"{s.outcome} run={s.run_id} sha={s.head_sha[:12]} status={s.status} age_min={s.age_minutes}\n")
-    out(f"SERVICE_CI_CANCEL dry_run={'yes' if args.dry_run else 'no'} n={len(moved)}\n")
-    return 1 if any(s.outcome.startswith("failed") for s in moved) else 0
+        out(f"{s.outcome} run={s.run_id} sha={s.head_sha[:12]} status={s.status} age_min={s.age_minutes}"
+            + (" stale=yes" if s.stale else "") + "\n")
+    kept = sum(1 for s in moved if s.outcome == KEPT)
+    stale = sum(1 for s in moved if s.stale)
+    out(f"SERVICE_CI_CANCEL dry_run={'yes' if args.dry_run else 'no'} n={len(moved) - kept} kept={kept} stale={stale}\n")
+    # a refused cancel of a stale run (stuck for a day, usually already gone) is not a failure of the freeze
+    return 1 if any(s.outcome.startswith("failed") and not s.stale for s in moved) else 0
 
 
 __all__ = [
     "ALARM_MARKER", "ALARM_MODE", "ALARM_OWNER", "GhUnreadableError", "JAVA_JOB", "LIVELOCK_WINDOW", "Livelock", "RunRecord",
-    "SAME_TREE_WALK", "Superseded", "TreeVerdict", "WORKFLOW_FILE", "WORKFLOW_NAME", "cancel_superseded", "covering_commits",
+    "KEPT", "SAME_TREE_WALK", "STALE_AGE", "Superseded", "TreeVerdict", "WORKFLOW_FILE", "WORKFLOW_NAME", "cancel_superseded", "commit_exists", "covering_commits",
     "fetch_develop_runs", "fetch_runs", "is_ancestor", "java_green_for_tree", "java_job_conclusion", "livelock", "livelock_line",
-    "main", "parse_runs", "rev_list", "service_tree", "superseded_runs", "tree_verdict", "verdict",
+    "main", "parse_runs", "rev_list", "service_tree", "split_ancestor_runs", "superseded_runs", "tree_verdict", "verdict",
 ]
 
 if __name__ == "__main__":

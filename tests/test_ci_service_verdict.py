@@ -213,6 +213,37 @@ def test_a_red_java_job_is_reported_red_with_its_sha_and_run() -> None:
     assert (got.status, got.covering_sha, got.run_id) == ("red", t.chain[1], 31)
 
 
+def test_pending_when_a_same_tree_run_is_in_flight_and_nothing_is_green() -> None:
+    t = _Tree(["T", "T"])
+    t.runs.append(_run(91, head=t.chain[0], conclusion=None, status="in_progress"))
+    t.runs.append(_run(92, head=t.chain[1], conclusion=None, status="queued"))
+    got = t.verdict()
+    assert got.status == "pending" and got.running == 2 and t.java_asked == []
+    assert "wait" in got.detail
+
+
+def test_red_only_when_nothing_is_in_flight_and_pending_beats_red() -> None:
+    t = _Tree(["T", "T"])
+    t.add(1, 93, "failure", conclusion="failure")
+    assert t.verdict().status == "red" and t.verdict().running == 0
+    t.runs.append(_run(94, head=t.chain[0], conclusion=None, status="in_progress"))      # a rerun of the tree is going
+    assert t.verdict().status == "pending"
+
+
+def test_green_beats_pending() -> None:
+    t = _Tree(["T", "T"])
+    t.add(1, 95, "success")
+    t.runs.append(_run(96, head=t.chain[0], conclusion=None, status="in_progress"))
+    assert t.verdict().status == "green"
+
+
+def test_not_found_means_no_run_gave_a_verdict_and_none_is_in_flight() -> None:
+    assert _Tree(["T"]).verdict().status == "not-found"                                  # no run at all
+    t = _Tree(["T"])
+    t.runs.append(_run(97, head=t.chain[0], conclusion="cancelled"))
+    assert t.verdict().status == "not-found" and t.verdict().running == 0               # only a cancelled run
+
+
 def test_a_green_run_beats_a_red_one_on_the_same_tree() -> None:
     t = _Tree(["T", "T"])
     t.add(0, 41, "failure", conclusion="failure", created=1.0)     # a flake on the tip
@@ -226,7 +257,7 @@ def test_cancelled_and_in_progress_runs_are_no_verdict_and_cost_no_job_read() ->
     t.runs.append(_run(52, head=t.chain[0], conclusion=None, status="in_progress"))
     t.runs.append(_run(53, head=t.chain[0], conclusion=None, status="queued"))
     got = t.verdict()
-    assert got.status == "not-found" and t.java_asked == []
+    assert got.status == "pending" and got.running == 2 and t.java_asked == []
     assert "cancelled" in got.detail and "running" in got.detail
 
 
@@ -265,6 +296,26 @@ def test_an_unreadable_listing_or_job_is_unreadable_never_green_or_red() -> None
     no_commit = sv.java_green_for_tree(REPO, t.chain[0], rev_list=lambda h, n: [], service_tree=lambda c: None,
                                        runs_for=t.runs_for, java=t.java)
     assert no_commit.status == "unreadable" and "not in this clone" in no_commit.detail
+
+
+def test_a_git_failure_mid_walk_is_unreadable_never_not_found() -> None:
+    t = _Tree(["T", "T", "T"])
+    t.add(2, 98, "success")
+
+    def flaky(commit: str) -> str | None:
+        if commit == t.chain[1]:
+            raise sv.GhUnreadableError("git ls-tree failed")
+        return t.trees[commit]
+
+    got = sv.java_green_for_tree(REPO, t.chain[0], rev_list=t.rev_list, service_tree=flaky, runs_for=t.runs_for, java=t.java)
+    assert got.status == "unreadable" and "ls-tree" in got.detail
+
+
+def test_service_absent_at_a_commit_ends_the_walk_it_is_not_a_failure() -> None:
+    """None is "service/ does not exist at this commit": a different tree, so the walk stops there and nothing is unreadable."""
+    t = _Tree(["T", None, "T"])  # type: ignore[list-item]
+    t.add(2, 99, "success")
+    assert t.verdict().status == "not-found"
 
 
 @pytest.mark.parametrize("bad", ["", "abc1234", "A" * 40, "g" * 40, "a" * 39, "a" * 41, "main"])
@@ -367,9 +418,24 @@ def test_a_commit_missing_from_the_clone_is_unreadable(repo: Path, gh: _Gh) -> N
     assert sv.java_green_for_tree(REPO, sha(0xDEAD), cwd=repo).status == "unreadable"
 
 
+def test_a_failing_git_read_in_the_real_layer_is_unreadable(repo: Path, gh: _Gh, monkeypatch: pytest.MonkeyPatch) -> None:
+    old = _commit(repo, "service/a.txt", "1")
+    tip = _commit(repo, "docs/x.md", "x")
+    gh.runs[old] = [_run(5, head=old, conclusion="success")]
+    gh.jobs[5] = [{"name": sv.JAVA_JOB, "conclusion": "success"}]
+
+    def failing_for_old(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == [VCS, "ls-tree"] and argv[2] == old:
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: not a tree object")
+        return gh(argv, **kw)
+
+    monkeypatch.setattr(sv, "run_bounded", failing_for_old)
+    assert sv.java_green_for_tree(REPO, tip, cwd=repo).status == "unreadable"
+
+
 def test_gh_output_that_is_not_json_is_unreadable_not_an_answer(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """gh prints a string result bare, so a reader that json-parses it gets nothing: that must read as unreadable, never as
-    a quiet 'no' (the shape of the round-2 blocker, where an unquoted base64 line made the dispatch check always answer no)."""
+    a quiet 'no' (an unquoted base64 line once made a dispatch check answer no whatever the file said)."""
     tip = _commit(repo, "service/a.txt", "1")
 
     def bare(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
@@ -456,6 +522,18 @@ def test_the_line_stage_zero_will_print_comes_from_the_listing() -> None:
     runs = _runs(*(_run(i, conclusion="cancelled", created=6.0 - i * 0.5) for i in range(1, 6)))
     line = sv.livelock_line(REPO, NOW, fetch=lambda repo: runs)
     assert line.startswith(sv.ALARM_MARKER) and "fired=yes" in line
+
+
+def test_the_line_reports_how_many_runs_it_read() -> None:
+    runs = _runs(_run(1, conclusion="success"), _run(2, conclusion="cancelled"), _run(3, conclusion="success", name="CI"))
+    assert "runs_read=3" in sv.livelock(runs, NOW).line
+    assert "runs_read=0" in sv.livelock([], NOW).line
+
+
+def test_the_livelock_command_exits_zero_when_fired_it_is_report_only(gh: _Gh, capsys: pytest.CaptureFixture[str]) -> None:
+    gh.listing = [_run(i, conclusion="cancelled", created=6.0 - i * 0.5) for i in range(1, 6)]
+    assert sv.main(["livelock"], now=NOW) == 0
+    assert "fired=yes" in capsys.readouterr().out
 
 
 def test_the_develop_listing_reads_develop_push_runs_of_service_ci_only(gh: _Gh) -> None:

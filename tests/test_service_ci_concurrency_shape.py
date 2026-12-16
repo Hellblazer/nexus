@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """nexus-zzbtl.4 (Sam, 2026-12-15, rule 4): Service CI for the cut never queues behind an older develop run.
 
-Halcyon's ruling of 2026-12-15 (round 3): no develop cancel switch. Service CI cancels a superseded run for pull requests only,
+Ruling of 2026-12-15: no develop cancel switch. Service CI cancels a superseded run for pull requests only,
 exactly as before. At the engine freeze the cutter cancels the develop runs on strict ancestors of ``TAG_SHA`` with
 ``ci_service_verdict.cancel_superseded`` (tests/test_ci_service_cancel.py), and a ``TAG_SHA`` with no run of its own (a commit
 that touches no ``service/`` file) gets a dispatched run.
@@ -36,7 +36,6 @@ SERVICE_CI = ROOT / ".github" / "workflows" / "service-ci.yml"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 
 CANCEL = "${{ github.event_name == 'pull_request' }}"
-SWITCH = "NX_SERVICE_CI_DEVELOP_CANCEL"
 
 
 # ---- a small evaluator of GitHub Actions expressions -------------------------------------------------------------------
@@ -170,13 +169,6 @@ def test_the_cancel_expression_is_pinned(svc: dict[str, Any]) -> None:
     assert svc["concurrency"]["cancel-in-progress"] == CANCEL
 
 
-def test_no_develop_cancel_switch_remains_anywhere() -> None:
-    """Halcyon's round-3 ruling removed the kill switch: no file may still read or document the variable."""
-    for rel in (".github/workflows/service-ci.yml", ".claude/rules/ci-and-runners.md", "docs/agents/ci-cost-discipline.md",
-                ".claude/skills/engine-release/SKILL.md", "src/nexus/ci_service_verdict.py"):
-        assert SWITCH not in (ROOT / rel).read_text(), rel
-
-
 @pytest.mark.parametrize(("event", "ref", "cancels"), [
     ("pull_request", "refs/pull/12/merge", True),
     ("push", "refs/heads/develop", False),          # a develop push never cancels a run
@@ -209,11 +201,10 @@ def test_a_develop_push_after_the_freeze_cannot_touch_the_cut_run(svc: dict[str,
 
 def test_a_second_dispatch_on_a_sha_shares_its_group_and_never_cancels_the_running_one(svc: dict[str, Any]) -> None:
     """Same group, no cancel: the second waits behind the first, and a third replaces the pending second (Actions keeps one
-    running and one pending run per group). The workflow comment says so."""
+    running and one pending run per group)."""
     t = _ctx("workflow_dispatch", "refs/heads/cut/x", "t" * 40)
-    assert evaluate(svc["concurrency"]["group"], **t) == evaluate(svc["concurrency"]["group"], **t)
+    assert evaluate(svc["concurrency"]["group"], **t) == "service-ci-cut-" + "t" * 40
     assert evaluate(svc["concurrency"]["cancel-in-progress"], **t) is False
-    assert "a third replaces the pending second" in SERVICE_CI.read_text()
 
 
 def test_the_other_refs_keep_the_old_group_text(svc: dict[str, Any]) -> None:

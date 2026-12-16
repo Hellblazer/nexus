@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """nexus-zzbtl.4: at the engine freeze, cancel the develop Service CI runs that are in progress or pending on a STRICT
-ancestor of ``TAG_SHA``, so the cut's run never queues behind them (Sam, 2026-12-15, rule 4).
+ancestor of ``TAG_SHA`` whose ``service/`` tree differs from ``TAG_SHA``'s, so the cut's run never queues behind them (Sam,
+2026-12-15, rule 4).
 
-Never ``TAG_SHA``'s own run, never a run on a non-ancestor (a sibling branch, or a later develop commit), never a completed
-run, a pull request's run or a dispatched run, never another workflow (``ci.yml``). ``dry_run`` lists what it would cancel
-(run id, sha, status, age) and cancels nothing. The pure core (:func:`nexus.ci_service_verdict.superseded_runs`) takes runs and
+Never ``TAG_SHA``'s own run, never a run on an ancestor that shares ``TAG_SHA``'s ``service/`` tree (it covers the cut: it is
+reported ``kept``), never a run on a non-ancestor (a sibling branch, or a later develop commit), never a completed run, a pull
+request's run or a dispatched run, never another workflow (``ci.yml``). A clone that cannot answer (``TAG_SHA`` missing, not a
+repository, a git read failing) is unreadable: nothing is cancelled and the result is ``None``, never an empty list. A run older
+than 24 hours is ``stale``. ``dry_run`` lists what it would cancel (run id, sha, status, age) and cancels nothing. The pure core (:func:`nexus.ci_service_verdict.superseded_runs`) takes runs and
 an is-ancestor callable; the layer over ``gh`` and ``git`` is tested with the subprocess seam stubbed and a real repository.
 """
 from __future__ import annotations
@@ -44,6 +47,17 @@ def test_in_progress_and_pending_runs_on_strict_ancestors_are_selected() -> None
         _run(4, conclusion=None, head=ANC2, status="waiting"),
     )
     assert _ids(sv.superseded_runs(runs, T, _ancestors(ANC, ANC2))) == [1, 2, 3, 4]
+
+
+def test_an_ancestor_run_covering_the_tag_shas_tree_is_kept_not_cancelled() -> None:
+    runs = _runs(
+        _run(1, conclusion=None, head=ANC, status="in_progress"),      # shares TAG_SHA's service/ tree: it is the cut's run
+        _run(2, conclusion=None, head=ANC2, status="in_progress"),     # another tree: cancelled
+    )
+    covers = lambda c: c == ANC  # noqa: E731
+    assert _ids(sv.superseded_runs(runs, T, _ancestors(ANC, ANC2), covers)) == [2]
+    cancel, kept = sv.split_ancestor_runs(runs, T, _ancestors(ANC, ANC2), covers)
+    assert _ids(cancel) == [2] and _ids(kept) == [1]
 
 
 def test_the_tag_shas_own_run_is_never_selected_even_though_a_commit_is_its_own_ancestor() -> None:
@@ -172,6 +186,75 @@ def test_an_unreadable_listing_is_none_and_cancels_nothing(history: dict[str, An
     assert sv.cancel_superseded(REPO, history["t"], dry_run=False, now=NOW, cwd=history["repo"]) is None
 
 
+@pytest.fixture
+def covered(tmp_path: Path) -> dict[str, Any]:
+    """develop: c1 (service) - t0 (service) - d1 (docs) - T (docs): t0 shares T's service/ tree, c1 does not."""
+    r = tmp_path / "clone2"
+    r.mkdir()
+    _vcs(r, "init", "-q", "-b", "develop")
+    c1 = _commit(r, "service/a.txt", "1")
+    t0 = _commit(r, "service/a.txt", "2")
+    d1 = _commit(r, "docs/x.md", "x")
+    t = _commit(r, "docs/y.md", "y")
+    return {"repo": r, "c1": c1, "t0": t0, "d1": d1, "t": t}
+
+
+def test_an_active_same_tree_ancestor_is_kept_and_a_different_tree_one_is_cancelled(covered: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _Gh()
+    fake.listing = [
+        _run(40, conclusion=None, head=covered["c1"], status="in_progress", created=2.0),
+        _run(41, conclusion=None, head=covered["t0"], status="in_progress", created=1.0),
+    ]
+    monkeypatch.setattr(sv, "run_bounded", fake)
+    got = sv.cancel_superseded(REPO, covered["t"], dry_run=False, now=NOW, cwd=covered["repo"])
+    assert got is not None
+    assert [(s.run_id, s.outcome) for s in got] == [(40, "cancelled"), (41, "kept: covers the tree")]
+    assert _posts(fake) == [f"repos/{REPO}/actions/runs/40/cancel"]
+
+
+def test_a_missing_tag_sha_is_unreadable_never_an_empty_answer(history: dict[str, Any], gh: _Gh,
+                                                               monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    assert sv.cancel_superseded(REPO, sha(0xDEAD), dry_run=False, now=NOW, cwd=history["repo"]) is None
+    assert _posts(gh) == []
+    monkeypatch.chdir(history["repo"])
+    assert sv.main(["cancel", sha(0xDEAD)], now=NOW) == 3
+    assert "unreadable" in capsys.readouterr().out
+
+
+def test_a_directory_that_is_not_a_repository_is_unreadable(tmp_path: Path, gh: _Gh) -> None:
+    assert sv.cancel_superseded(REPO, T, dry_run=False, now=NOW, cwd=tmp_path) is None
+    assert _posts(gh) == []
+
+
+def test_a_git_failure_reading_the_walk_is_unreadable_not_zero(history: dict[str, Any], gh: _Gh, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == [VCS, "ls-tree"]:
+            return subprocess.CompletedProcess(argv, 128, "", "fatal")
+        return gh(argv, **kw)
+
+    monkeypatch.setattr(sv, "run_bounded", failing)
+    assert sv.cancel_superseded(REPO, history["t"], dry_run=False, now=NOW, cwd=history["repo"]) is None
+    assert _posts(gh) == []
+
+
+def test_a_run_older_than_a_day_is_stale_and_its_refused_cancel_does_not_fail_the_command(
+        history: dict[str, Any], gh: _Gh, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    gh.listing = [
+        _run(50, conclusion=None, head=history["c1"], status="queued", created=30.0),        # 30 h: stale
+        _run(51, conclusion=None, head=history["c2"], status="in_progress", created=1.0),
+    ]
+    got = sv.cancel_superseded(REPO, history["t"], dry_run=True, now=NOW, cwd=history["repo"])
+    assert got is not None and [(s.run_id, s.stale) for s in got] == [(50, True), (51, False)]
+    monkeypatch.chdir(history["repo"])
+    gh.cancel_status[50] = 409                                  # the stale run's cancel is refused
+    assert sv.main(["cancel", history["t"]], now=NOW) == 0
+    out = capsys.readouterr().out
+    assert "stale=yes" in out and out.splitlines()[-1] == "SERVICE_CI_CANCEL dry_run=no n=2 kept=0 stale=1"
+    gh.cancel_status.clear()
+    gh.cancel_status[51] = 409                                  # a refused cancel of a fresh run is a failure
+    assert sv.main(["cancel", history["t"]], now=NOW) == 1
+
+
 # ---- the command line the cut's Step 2 runs ---------------------------------------------------------------------------------
 
 def test_the_cancel_command_prints_one_line_per_run_and_a_summary(history: dict[str, Any], gh: _Gh, monkeypatch: pytest.MonkeyPatch,
@@ -180,10 +263,10 @@ def test_the_cancel_command_prints_one_line_per_run_and_a_summary(history: dict[
     assert sv.main(["cancel", history["t"], "--dry-run"], now=NOW) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("would-cancel run=10 ") and f"sha={history['c1'][:12]}" in out[0] and "age_min=120" in out[0]
-    assert out[-1] == "SERVICE_CI_CANCEL dry_run=yes n=2"
+    assert out[-1] == "SERVICE_CI_CANCEL dry_run=yes n=2 kept=0 stale=0"
     assert _posts(gh) == []
     assert sv.main(["cancel", history["t"]], now=NOW) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == "SERVICE_CI_CANCEL dry_run=no n=2"
+    assert capsys.readouterr().out.splitlines()[-1] == "SERVICE_CI_CANCEL dry_run=no n=2 kept=0 stale=0"
     assert len(_posts(gh)) == 2
 
 
@@ -193,6 +276,10 @@ def test_the_green_command_exits_by_status(history: dict[str, Any], gh: _Gh, mon
     t = history["t"]
     assert sv.main(["green", t]) == 2                                   # nothing covers it yet: not found, not red
     assert "status=not-found" in capsys.readouterr().out
+    gh.runs[t] = [_run(29, head=t, conclusion=None, status="in_progress")]
+    assert sv.main(["green", t]) == 5                                  # in flight: wait
+    out = capsys.readouterr().out
+    assert "status=pending" in out and "running=1" in out
     gh.runs[t] = [_run(30, head=t, conclusion="failure")]
     gh.jobs[30] = [{"name": sv.JAVA_JOB, "conclusion": "failure"}]
     assert sv.main(["green", t]) == 1 and "status=red" in capsys.readouterr().out
