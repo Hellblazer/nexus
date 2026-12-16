@@ -312,6 +312,10 @@ _AND_CHAIN_ALLOWED: dict[tuple[str, str], str] = {
         "the row A deny text names the shell shape the guard admits to a SUBAGENT, whose Bash tool runs bash or zsh; "
         "it is not a remedy a user pastes into PowerShell (nexus-5y47c, RDR-260)"
     ),
+    ("conexus/hooks/scripts/routing/_git_target.py", "cd <worktree> && git in one call"): (
+        "the row A deny text for a command the payload cwd sent to the main checkout names the one shell shape that works in a SUBAGENT, "
+        "whose Bash tool runs bash or zsh and does not keep a cd between calls; not a remedy a user pastes into PowerShell (nexus-h0krx.22)"
+    ),
     ("src/nexus/hooks/subagent_start.py", "After `cd`, use `&&` or `git -C`"): (
         "the git row of the rules injected into a subagent, whose Bash tool runs bash or zsh; not a user remedy (RDR-260)"
     ),

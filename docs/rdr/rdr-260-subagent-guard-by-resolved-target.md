@@ -80,7 +80,11 @@ placements, where the guard could not resolve the target and counts it as a main
 names the fix for a `cd` that was not chained ("In your worktree, use && after cd or git -C."), tells the agent to stop and
 hand back otherwise, and tells it not to reword or reroute (T2 `nexus/sam-ruling-8513-shakeout-followups-2026-12-01`; the
 fix sentence was added 2026-12-16, nexus-h0krx.7). The target label in the text is cut to its last 28 bytes so that the forced-strict
-clause keeps its room.
+clause keeps its room. When the payload cwd is the main checkout and the text has no `cd`, `-C`, `env -C`, `--git-dir`, `--work-tree`,
+`GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE`, the text says instead that a `cd` from an earlier call does not carry over in a
+subagent (Claude Code's sub-agents page: each Bash call starts in the main conversation's cwd), so the command runs in a main
+checkout, and names `git -C <worktree>` and `cd <worktree> && git` in one call; it leaves the target out, which the routing log
+carries (nexus-h0krx.22).
 
 **Precedence.** This amendment governs wherever later text disagrees with it. The sections
 below describe the design that was accepted on 2026-11-29; where they name a row, a
@@ -1744,3 +1748,6 @@ temporary log.
   GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=touch git status` pass from the primary.
   A real-git test runs each name that can run offline. `GIT_TRACE*` (writes a file),
   `PATH` and `LD_*` are not on the list (nexus-h0krx.21).
+- 2026-12-16: Row A's deny text for a command the payload cwd alone sent to the main checkout says a `cd` from an
+  earlier Bash call does not carry over in a subagent, and to use `git -C <worktree>` or `cd <worktree> && git` in one
+  call; a command with its own `cd` or `-C` keeps the older text (nexus-h0krx.22).
