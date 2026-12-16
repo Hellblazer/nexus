@@ -106,13 +106,24 @@ otherwise exec forever.
 """
 
 
-def _is_current(exe: str) -> bool:
-    """True when *exe* is the interpreter already running this code.
+def _venv_root(exe: str) -> str | None:
+    """The virtual environment *exe* belongs to (``<root>/bin/python`` beside a ``pyvenv.cfg``), or None for a bare interpreter."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(exe)))
+    return root if os.path.isfile(os.path.join(root, "pyvenv.cfg")) else None
 
-    Checked before any probe: there is nothing to verify about an
-    interpreter that is demonstrably working, and nothing to exec into.
+
+def _is_current(exe: str) -> bool:
+    """True when *exe* is the interpreter AND environment already running this code.
+
+    Checked before any probe: there is nothing to verify about an interpreter that is demonstrably working, and nothing to
+    exec into. A venv's ``bin/python`` is a symlink to its base interpreter, so two different environments (a uv ephemeral one
+    and the conexus generation) can share one real path while only one of them can import ``nexus``; for a venv the question
+    is whether ``sys.prefix`` is that venv. A bare interpreter has no environment of its own, so its real path decides.
     """
     try:
+        root = _venv_root(exe)
+        if root is not None:
+            return os.path.realpath(sys.prefix) == os.path.realpath(root)
         return os.path.realpath(exe) == os.path.realpath(sys.executable)
     except OSError:
         return False
@@ -242,7 +253,7 @@ def reexec_if_needed() -> None:
     if not target:
         return
     try:
-        if os.path.realpath(target) == os.path.realpath(sys.executable):
+        if _is_current(target):
             return
         script = os.path.abspath(sys.argv[0])
         os.environ[_MARKER] = "1"

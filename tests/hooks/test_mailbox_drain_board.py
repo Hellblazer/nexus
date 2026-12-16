@@ -12,6 +12,7 @@ directory (plain, or one whose ``conexus.json`` turns the reminder off).
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import time
@@ -21,29 +22,22 @@ from pathlib import Path
 import pytest
 
 from tests.hooks.audience_harness import plain_home, write_user_settings
-from tests.hooks.test_mailbox_drain_hook import (  # noqa: F401 -- engine is a fixture
-    IDENTITY,
-    SESSION_ID,
-    _bind_identity,
-    _payload,
-    _PLUGIN_SCRIPT,
-    _row,
-    _run,
-    _wired,
-    engine,
-)
+from tests.hooks import test_mailbox_drain_hook as _drain_tests
+from tests.hooks.test_mailbox_drain_hook import IDENTITY, _bind_identity, _payload, _PLUGIN_SCRIPT, _row, _run, _wired
+
+engine = _drain_tests.engine  # the mock-engine fixture, re-exported so pytest finds it in this module
 
 _HARNESS = Path(__file__).with_name("audience_harness.py")
 
 _FAKE_BODIES = {
-    "text": 'def reminder_for_prompt(payload, identity=None):\n    return "FAKE-REMINDER " + str(identity)\n',
-    "empty": 'def reminder_for_prompt(payload, identity=None):\n    return ""\n',
-    "raise": 'def reminder_for_prompt(payload, identity=None):\n    raise RuntimeError("board down")\n',
-    "hang": 'import time\n\ndef reminder_for_prompt(payload, identity=None):\n    time.sleep(60)\n    return "NEVER"\n',
-    "slow-import": 'import time\ntime.sleep(8)\n\ndef reminder_for_prompt(payload, identity=None):\n    return "SLOW-REMINDER"\n',
+    "text": 'def reminder_from_rows(payload, identity=None, search=None, record=None):\n    return "FAKE-REMINDER " + str(identity)\n',
+    "empty": 'def reminder_from_rows(payload, identity=None, search=None, record=None):\n    return ""\n',
+    "raise": 'def reminder_from_rows(payload, identity=None, search=None, record=None):\n    raise RuntimeError("board down")\n',
+    "hang": 'import time\n\ndef reminder_from_rows(payload, identity=None, search=None, record=None):\n    time.sleep(60)\n    return "NEVER"\n',
+    "slow-import": 'import time\ntime.sleep(8)\n\ndef reminder_from_rows(payload, identity=None, search=None, record=None):\n    return "SLOW-REMINDER"\n',
     "marker": (
         'import os\nopen(os.environ["BOARD_MARKER"], "w").write("imported")\n\n'
-        'def reminder_for_prompt(payload, identity=None):\n    return "FAKE-REMINDER " + str(identity)\n'
+        'def reminder_from_rows(payload, identity=None, search=None, record=None):\n    return "FAKE-REMINDER " + str(identity)\n'
     ),
 }
 
@@ -134,12 +128,12 @@ def test_a_board_that_fails_with_no_mail_prints_nothing(tmp_path, engine, kind) 
     assert res.returncode == 0 and res.stdout == "", (res.stdout, res.stderr)
 
 
-def test_a_drain_that_cannot_reach_the_engine_still_prints_the_reminder(tmp_path) -> None:
-    """No storage lease: the drain skips with one stderr line, and the reminder is not lost with it."""
-    res, _ = _drain(tmp_path, fake="text")
+def test_a_drain_with_no_reachable_engine_exits_clean_and_prints_no_reminder(tmp_path) -> None:
+    """No storage lease: the drain skips with one stderr line. The reminder reads the same engine, so it has nothing to say."""
+    res, took = _drain(tmp_path, fake="text")
     assert res.returncode == 0, res.stderr
     assert "no reachable tuple space" in res.stderr
-    assert res.stdout == f"FAKE-REMINDER {IDENTITY}\n"
+    assert res.stdout == "" and took < 6
 
 
 def test_a_malformed_engine_answer_still_prints_the_reminder(tmp_path, engine) -> None:
@@ -157,16 +151,19 @@ def test_an_unexpected_failure_in_the_drain_does_not_suppress_the_reminder(tmp_p
     scripts = str(_PLUGIN_SCRIPT.parent)
     monkeypatch.syspath_prepend(scripts)
     spec = importlib.util.spec_from_file_location("mailbox_drain_under_test", _PLUGIN_SCRIPT)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    spec.loader.exec_module(module)
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "config"))
     _bind_identity(tmp_path / "config")
+    for name, value in {"NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": "9", "NX_SERVICE_TOKEN": "t"}.items():
+        monkeypatch.setenv(name, value)  # the thread resolves an endpoint before it reads; nothing is sent to it here
     monkeypatch.setitem(sys.modules, "_audience", types.SimpleNamespace(board_reminder_enabled=lambda: True))
     board = types.ModuleType("nexus.hooks.board_needs")
-    board.reminder_for_prompt = lambda payload, identity=None: "IN-PROCESS-REMINDER"  # type: ignore[attr-defined]
+    setattr(board, "reminder_from_rows", lambda *_args, **_kwargs: "IN-PROCESS-REMINDER")
     monkeypatch.setitem(sys.modules, "nexus.hooks.board_needs", board)
 
-    def boom(_config_dir, _addresses):
+    def boom(*_args):
         raise RuntimeError("drain blew up")
 
     monkeypatch.setattr(module, "_drain_mail", boom)
@@ -190,7 +187,7 @@ def test_the_setting_off_means_no_import_of_nexus_at_all(tmp_path, engine) -> No
     assert not marker.exists(), "nexus.hooks.board_needs was imported with board_reminder off"
     on = tmp_path / "on"
     on.mkdir()
-    res, _ = _drain(on, fake="marker", extra={"BOARD_MARKER": str(marker)})
+    res, _ = _drain(on, fake="marker", extra={"BOARD_MARKER": str(marker), **_real_env(eng)})
     assert "FAKE-REMINDER" in res.stdout and marker.exists(), "control: with the setting on, the module is imported"
 
 
@@ -235,3 +232,73 @@ def test_a_prompt_that_is_not_the_users_gets_no_reminder_and_the_mail_still_drai
     res, _ = _drain(tmp_path, prompt=prompt, extra=_real_env(eng))
     assert res.returncode == 0, res.stderr
     assert "hello mail" in res.stdout and "Your threads board entry" not in res.stdout
+
+
+def _ask_board(engine_) -> None:
+    """A thread whose needs_sam line points at its own ask block ``pick-port``."""
+    engine_.board_rows = [{
+        "id": 1, "project": "threads", "title": "marlowe", "tags": "", "agent": "", "session": "", "ttl": None,
+        "timestamp": "2026-12-15T00:00:00Z",
+        "content": (f"identity: {IDENTITY}\n## Port choice\nneeds_sam: ask pick-port\nask: pick-port\nasked: 2026-11-18T08:00Z\n"
+                    "question: Which port?\ncontext: Two are free.\noption: 8080\noption: 8081\nreversible: yes\nblocking: no\n"),
+    }]
+
+
+def _record_title() -> str:
+    from nexus.console.threads import answer_title, parse_session  # noqa: PLC0415
+
+    entry = _drain_entry_text()
+    return answer_title(next(a for t in parse_session("marlowe", entry).threads for a in t.asks))
+
+
+def _drain_entry_text() -> str:
+    return (f"identity: {IDENTITY}\n## Port choice\nneeds_sam: ask pick-port\nask: pick-port\nasked: 2026-11-18T08:00Z\n"
+            "question: Which port?\ncontext: Two are free.\noption: 8080\noption: 8081\nreversible: yes\nblocking: no\n")
+
+
+def test_a_pointer_to_an_open_ask_gets_no_reminder_and_one_to_an_answered_ask_does(tmp_path, engine) -> None:
+    eng = engine()
+    _ask_board(eng)
+    _wired(tmp_path, eng)
+    res, _ = _drain(tmp_path, extra=_real_env(eng))  # no answer record: a 404, so the ask is open
+    assert res.returncode == 0 and res.stdout == "", (res.stdout, res.stderr)
+    eng.records[("asks", _record_title())] = {"title": _record_title(), "content": json.dumps({"status": "sent"})}
+    res, _ = _drain(tmp_path, extra=_real_env(eng))
+    assert "Port choice: ask pick-port (that ask is answered)" in res.stdout
+
+
+def test_an_unreadable_answer_record_keeps_the_free_text_line_and_reads_that_ask_as_open(tmp_path, engine) -> None:
+    eng = engine()
+    _ask_board(eng)
+    eng.board_rows[0]["content"] += "## Cloud dry-run\nneeds_sam: say go\n"
+    eng.get_status = 500
+    _wired(tmp_path, eng)
+    res, _ = _drain(tmp_path, extra=_real_env(eng))
+    assert res.returncode == 0, res.stderr
+    assert "Cloud dry-run: say go (free text)" in res.stdout and "Port choice" not in res.stdout
+    assert res.stdout.startswith("Your threads board entry (marlowe)") and res.stdout.count("\n") == 1, res.stdout
+
+
+def test_the_board_thread_pulls_no_heavy_module(tmp_path, engine) -> None:
+    """The point of the stdlib reads: the thread imports nexus's parsing and wording and nothing heavier. A probe copy of the
+    script prints what is in ``sys.modules`` at exit."""
+    eng = engine()
+    _board_row(eng)
+    _wired(tmp_path, eng)
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import atexit, runpy, sys\n"
+        "def _report():\n"
+        "    heavy = [m for m in ('structlog', 'rich', 'pygments', 'click', 'httpx', 'httpcore', 'nexus.config', 'nexus.db', 'nexus.session')"
+        " if m in sys.modules]\n"
+        "    sys.stderr.write('HEAVY=' + ','.join(heavy) + ' NEXUS=' + str('nexus.hooks.board_needs' in sys.modules) + '\\n')\n"
+        "atexit.register(_report)\n"
+        f"sys.argv = [{str(_PLUGIN_SCRIPT)!r}]\n"
+        f"runpy.run_path({str(_PLUGIN_SCRIPT)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    home = Path(plain_home(tmp_path / "home"))
+    res = _run(tmp_path=tmp_path, stdin=_payload(), env_overrides=_real_env(eng),
+               argv=[sys.executable, str(_HARNESS), str(home), str(probe)], watched=())
+    assert "Your threads board entry (marlowe)" in res.stdout, res.stderr
+    assert "HEAVY= NEXUS=True" in res.stderr, res.stderr

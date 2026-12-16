@@ -19,7 +19,7 @@ import pytest
 
 from nexus.hooks import board_needs
 from nexus.console.threads import answer_title, parse_session
-from nexus.hooks.board_needs import REMINDER, needs_reminder, reminder_for_prompt
+from nexus.hooks.board_needs import REMINDER, needs_reminder, reminder_for_prompt, reminder_from_rows
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests._hook_wiring import HOOKS_JSON, REPO_ROOT
 
@@ -326,7 +326,7 @@ def test_no_verb_and_no_hook_entry_of_its_own_remain() -> None:
 def test_the_module_pulls_nothing_heavy_at_import() -> None:
     probe = (
         "import sys, nexus.hooks.board_needs\n"
-        "print(','.join(m for m in ('click', 'httpx', 'nexus.session', 'nexus.cli') if m in sys.modules))"
+        "print(','.join(m for m in ('click', 'httpx', 'structlog', 'rich', 'nexus.session', 'nexus.cli') if m in sys.modules))"
     )
     proc = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, encoding=PYTHON_CHILD_ENCODING,
@@ -334,3 +334,34 @@ def test_the_module_pulls_nothing_heavy_at_import() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == ""
+
+
+# --- reminder_from_rows(): the pure half the plugin's drain calls with its own reads --------------------------------------------
+
+
+def test_reminder_from_rows_matches_the_engine_path_for_the_same_reads() -> None:
+    search, calls = _search(ENTRY)
+    text = reminder_from_rows(_prompt(), identity=IDENT, search=search)
+    assert text == _reminder()
+    assert calls == [f"identity: {IDENT}"]
+
+
+def test_reminder_from_rows_reads_the_answer_record_only_for_a_pointed_ask() -> None:
+    search, _ = _search(ENTRY)
+    asked: list[str] = []
+
+    def record(title: str):
+        asked.append(title)
+        return {"title": title, "content": SENT}
+
+    text = reminder_from_rows(_prompt(), identity=IDENT, search=search, record=record)
+    assert asked == [_ask_title()] and "Port choice: ask pick-port (that ask is answered)" in text
+
+
+@pytest.mark.parametrize("payload", [{"prompt": ""}, {"prompt": "<channel source=x>hi"}, {"hook_event_name": "Stop", "prompt": "go"}])
+def test_reminder_from_rows_makes_no_read_for_a_prompt_the_user_did_not_type(payload: dict) -> None:
+    def never(_q: str):
+        raise AssertionError("a read was made")
+
+    assert reminder_from_rows(payload, identity=IDENT, search=never) == ""
+    assert reminder_from_rows(_prompt(), identity="", search=never) == ""

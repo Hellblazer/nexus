@@ -2,7 +2,9 @@
 """The board reminder: tell a session that its threads-board entry still carries a ``needs_sam:`` line (nexus-xmqr2).
 
 It rides the plugin's mailbox-drain hook (``conexus/hooks/scripts/mailbox_drain.py``), which imports this module in a daemon
-thread beside the drain and calls :func:`reminder_for_prompt`; there is no hook entry or ``nx-hook`` verb of its own.
+thread beside the drain and calls :func:`reminder_from_rows` with its own stdlib reads, so the thread pays for no engine
+client and no logging setup (:func:`reminder_for_prompt` does); there is no hook entry or ``nx-hook`` verb of its own.
+This module imports no engine client, no structlog and no httpx at module level, and a test pins that.
 
 A ``needs_sam:`` line is meant to name an open ask (``needs_sam: ask <id>``): the ask list already carries that. Any other
 line is free text that only the session that wrote it clears. When the user answers in chat, or a peer relays the answer,
@@ -56,7 +58,7 @@ from nexus.hooks.board_due import (
     session_name,
 )
 
-__all__ = ["REMINDER", "needs_reminder", "reminder_for_prompt"]
+__all__ = ["REMINDER", "needs_reminder", "reminder_for_prompt", "reminder_from_rows"]
 
 _BOARD_PROJECT = "threads"
 _DEFAULT_TIMEOUT_S = 1.5
@@ -200,6 +202,17 @@ def _is_user_prompt(payload: object) -> bool:
     if not isinstance(prompt, str) or not prompt.strip():
         return False
     return not prompt.lstrip().startswith(_NOT_A_USER_PROMPT)
+
+
+def reminder_from_rows(payload: object, *, identity: str, search: Search, record: Record | None = None) -> str:
+    """The reminder for a ``UserPromptSubmit`` *payload* from caller-supplied reads, or ``""``. The pure half of
+    :func:`reminder_for_prompt`: no engine client, no budget thread, no logging setup, so a caller that has its own reads (the
+    plugin's mailbox drain, which uses its stdlib HTTP) imports nothing heavy to get the decision and the text. *search* is the
+    ``threads`` full-text search, *record* the ``asks`` record read by title (``None``: every ask reads open)."""
+    if not identity or not _is_user_prompt(payload):
+        return ""
+    entries = board_entries("", search, lambda _title: None, identity)
+    return _text(entries, {title: answer_statuses(session, record) for title, session in entries})
 
 
 def reminder_for_prompt(payload: object, *, identity: str | None = None) -> str:
