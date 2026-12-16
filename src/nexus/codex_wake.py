@@ -19,6 +19,7 @@ from typing import Any
 
 from nexus import codex_doctor
 from nexus._locking import lock_fd, unlock_fd
+from nexus._winsec import make_user_dir, open_private
 from nexus.bounded_subprocess import run_bounded
 from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.db.t2.records import SubspaceCensus
@@ -78,8 +79,8 @@ def current_owner(client: IdentityClient, thread: str, identity: str) -> Owner:
 @contextmanager
 def exclusive(directory: Path, thread: str) -> Iterator[None]:
     """Only one foreground watcher per local thread. Keep the sentinel inode across exits."""
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(directory / f"codex-wake-{thread}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    make_user_dir(directory)
+    fd = open_private(directory / f"codex-wake-{thread}.lock", os.O_WRONLY | os.O_CREAT)
     try:
         try:
             lock_fd(fd, blocking=False)
