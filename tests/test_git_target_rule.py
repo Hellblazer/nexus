@@ -59,6 +59,13 @@ REQUIRED |= {"A:exec:" + t for t in ("-c", "--output", "-O", "--upload-pack", "P
                                       "abbreviation", "--textconv", "--open-files-in-pager", "--ext-diff")}
 REQUIRED |= {"A:exec-form"}
 REQUIRED |= {"A:progenv:" + n for n in sorted((_T.PROGRAM_ENV | {"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}) - {"PAGER", "EDITOR"})}  # nexus-h0krx.21
+REQUIRED |= {"A:hidenv:" + t for t in ("source-dot", "source", "eval", "indirect-export", "indirect-env", "indirect-declare", "indirect-quoted", "indirect-env-a",
+                                       "env-S", "env-split-string", "set-k", "set-a", "printf-v", "read", "colon-default", "for", "let", "mapfile", "getopts",
+                                       "declare-n", "bare-export", "ansi-c", "ext", "env-splice")}
+REQUIRED |= {"A:hidenv", "A:hidenv-C", "A:hidenv-cd", "A:hidenv-worktree", "A:hidenv-unrelated", "A:trace-allow", "A:trace-outside", "A:trace-flag",
+             "A:trace-relative", "A:trace-unresolved", "A:trace-from-worktree", "A:trace-worktree-file"}
+REQUIRED |= {"A:trace:" + n for n in ("GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_PACKET", "GIT_TRACE_PERFORMANCE",
+                                      "GIT_TRACE_SETUP", "GIT_TRACE_CURL", "GIT_REDIRECT_STDERR", "GIT_REDIRECT_STDOUT")}
 REQUIRED |= {"A:progenv-" + t for t in ("export", "env", "assign", "C", "cd", "worktree", "unrelated", "index", "case", "example")}
 # failure paths
 REQUIRED |= {"fail:" + t for t in ("unclosed", "later-line", "git-missing", "git-hangs")}
@@ -223,11 +230,12 @@ def test_row_a_leaves_room_for_the_forced_strict_clause(tmp_path: pathlib.Path) 
     (layout.primary / ".nexus").mkdir()
     (layout.primary / ".nexus" / "project.json").write_text("{not json", encoding="utf-8")
     w = World(layout, pathlib.Path(plain_home(tmp_path / "home")), tmp_path)
-    case = C.Case("A", "git commit -m x", "primary", frozenset(), "", True)
-    row, text, _ = w.run(case)
-    assert row == "A", (row, text)
-    assert len(text.encode()) <= 400, len(text.encode())
-    assert "the full guard applies because" in text, f"row A's text left no room for the forced-strict clause: {text}"
+    for cmd in ("git commit -m x", "git -c core.fsmonitor=touch status", "GIT_CONFIG_PARAMETERS=x git log", "git -C <primary> commit -m x"):
+        case = C.Case("A", w.expand(cmd), "primary", frozenset(), "", True)  # a bare verb, and a reason in brackets of 16 or more characters
+        row, text, _ = w.run(case)
+        assert row == "A", (row, text)
+        assert len(text.encode()) <= 400, len(text.encode())
+        assert "the full guard applies because" in text, f"row A's text left no room for the forced-strict clause ({cmd}): {text}"
 
 
 def test_the_main_session_is_never_denied(world: World) -> None:

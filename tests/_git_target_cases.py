@@ -761,3 +761,5 @@ D("FAIL", "git status", "scratch", "fail:dubious", env="dubious", windows="posix
 from tests import _git_target_cases_rounds  # noqa: E402,F401
 from tests import _git_target_cases_objwriters  # noqa: E402,F401
 from tests import _git_target_cases_progenv  # noqa: E402,F401
+from tests import _git_target_cases_hidenv  # noqa: E402,F401
+from tests import _git_target_cases_trace  # noqa: E402,F401

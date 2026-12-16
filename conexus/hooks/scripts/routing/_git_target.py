@@ -42,15 +42,17 @@ def _text(key: str, **kw: str) -> str:
     texts = {
         "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). In your worktree, use && after cd or git -C. Else stop and hand back; do not reword or reroute. ",
         # the payload cwd is the primary and the text moves nothing: in a subagent a cd from an earlier Bash call is not kept (nexus-h0krx.22).
-        # The target is left out, as it is the payload cwd; the routing log carries it.
-        "A-nocd": "git {what} is denied: a cd from an earlier call does not carry over in a subagent, so this runs in a main checkout, not a linked worktree. Use git -C <worktree> or cd <worktree> && git in one call. Else stop and hand back; do not reword or reroute. ",
+        # The target is left out, as it is the payload cwd; the routing log carries it. Hedged: the reason may be a flag, not a cd.
+        "A-nocd": "git {what} denied: it runs in a main checkout, not a linked worktree. If you cd'd in an earlier call, it does not carry over in a subagent. Use git -C <worktree> or cd <worktree> && git in one call. Stop and hand back; do not reword or reroute. ",
         "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }
-    for keep in ((28, 24, 12, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
-        out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
-        if len(out.encode("utf-8")) <= _MAX_BYTES:
-            return out
+    # the forced-strict clause (``_git_target_gate``) needs 44 bytes of the cap: take the longest cut that leaves them, else any that fits
+    for limit in (_MAX_BYTES - 44, _MAX_BYTES):
+        for keep in ((28, 24, 12, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
+            out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
+            if len(out.encode("utf-8")) <= limit:
+                return out
     return (end.encode("utf-8")[:_MAX_BYTES]).decode("utf-8", "ignore")
 
 
@@ -270,6 +272,10 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
     for name in sorted(ctx.assigned):  # a variable that makes git run a program or read a config file the agent wrote (nexus-h0krx.21)
         if T.is_program_env(name):
             return name + "="
+    if (hidden := _hidden_env(ctx)) is not None:
+        return hidden
+    if "ext::" in P.unquote(ctx.command).lower():  # an ext:: remote runs its command when the protocol is allowed, and a config file the agent wrote can allow it
+        return "an ext:: URL"
     if call.verb is None:
         return None if all(g in ("--version", "-v") for g in call.globals_seen) and call.globals_seen else "no verb"
     args: list[str] = []
@@ -472,13 +478,83 @@ def _output_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str
     return None
 
 
+_SETTERS = frozenset({"export", "declare", "typeset", "readonly", "local"})
+_NAME_READERS = frozenset({"read", "mapfile", "readarray", "getopts"})
+_SET_KEYWORD = re.compile(r"^-[A-Za-z]*[ka][A-Za-z]*$")  # `set -k` (keyword) and `set -a` (allexport): a name is set or exported without an assignment word
+_ENV_SPLIT = re.compile(r"^-[A-Za-z]*S[A-Za-z]*$")  # `env -S`: its operand is a command line split by env, not by the shell
+_ANSI_ESCAPE = re.compile(r"\$'[^']*\\(?:x|u|U|[0-7])")  # `$'GIT\x5fCONFIG_COUNT'`: a name spelled in escapes
+
+
+def _hidden_env(ctx: Ctx) -> "str | None":
+    """For a git command that runs in the main checkout: what in the text may set a program-running variable without a ``NAME=value``
+    word the reader sees, else None. RDR-260 round 4's rule, fail closed: text that holds a git word and cannot be followed denies.
+    Here that is a name of ``PROGRAM_ENV`` anywhere in the text (quotes and backslashes removed, as ``has_git_text`` reads), a file or
+    text the shell runs (``.``, ``source``, ``eval``), a name the shell fills in after ``export``, ``declare``, ``env``, ``read`` and the
+    like, ``env -S``, ``set -k``/``set -a`` and a name spelled in ``$'..'`` escapes. It is judged only for a command that targets the
+    main checkout: a worktree sources an environment file every day (nexus-h0krx.21)."""
+    if (name := T.env_name_in(P.unquote(ctx.command))) is not None:
+        return name
+    if _ANSI_ESCAPE.search(ctx.command):
+        return "an escaped name"
+    for c in ctx.parsed.cmds:
+        if c.head >= len(c.words):
+            continue
+        base, rest = c.name, c.words[c.head + 1:]
+        if base in (".", "source", "eval"):
+            return "sourced or eval text" if base != "eval" else "eval text"
+        if base in _SETTERS and any(not w.startswith("-") and P.has_expansion(w.partition("=")[0] if "=" in w else w) for w in rest):
+            return "a name the shell fills in"
+        if base in _NAME_READERS and any(not w.startswith("-") and P.has_expansion(w) for w in rest):
+            return "a name the shell fills in"
+        if base == "let" and any(P.has_expansion(w.partition("=")[0]) for w in rest):
+            return "a name the shell fills in"
+        if base == "printf" and any(w.startswith("-v") and (P.has_expansion(w) or (w == "-v" and i + 1 < len(rest) and P.has_expansion(rest[i + 1])))
+                                    for i, w in enumerate(rest)):
+            return "a name the shell fills in"
+        if base == "set" and any(_SET_KEYWORD.match(w) or w in ("keyword", "allexport") for w in rest):
+            return "set -k or -a"
+        if any(os.path.basename(w.replace("\\", "/")).lower() == "env" for w in c.words[:c.head]) and any(
+                _ENV_SPLIT.match(w) or w.startswith("--split-string") for w in c.words[:c.head]):
+            return "env -S"
+    return None
+
+
+def _trace_bad(ctx: Ctx, cmd: P.Cmd, t: Target) -> "str | None":
+    """For any target: a ``GIT_TRACE*`` or ``GIT_REDIRECT_*`` variable whose value is a path that resolves into the main checkout, or
+    cannot be resolved, else None. The path is placed as ``--output`` is (``_output_in_primary``): git writes the file, whatever
+    directory it runs in. A flag, a file descriptor and a path outside the main checkout pass (nexus-h0krx.21)."""
+    names = sorted(n for n in ctx.assigned if T.is_trace_env(n))
+    if not names:
+        return None
+    knowns = [cmd.known] if not cmd.maybe else [{**cmd.maybe, **cmd.known}, {**{n: "" for n in cmd.maybe}, **cmd.known}]
+    bases = t.bases or (t.directory,)
+    for name in names:
+        for value in ctx.assigned[name]:
+            if any((lit := P.expand(value, k)) is None for k in knowns):
+                return name + "= (a path the shell fills in)"
+            for k in knowns:
+                lit = P.expand(value, k) or ""
+                lit = re.sub(r"^af_unix:(?:stream:|dgram:)?", "", lit.lstrip("+"))
+                if lit.lower() in T.TRACE_NO_FILE:
+                    continue
+                if any(_place(ctx, b, lit, k) == "primary" for b in bases):
+                    return name + "= (a file in the main checkout)"
+    return None
+
+
 def _moved_by_nothing(ctx: Ctx, cmd: P.Cmd, call: P.GitCall) -> bool:
     """True when the payload cwd is the main checkout and nothing in the text moves *cmd* off it: no ``cd``, ``-C``, ``env -C``,
     ``--git-dir``, ``--work-tree``, ``GIT_DIR``, ``GIT_WORK_TREE`` or ``GIT_INDEX_FILE``. Such a command runs there because the
     shell it runs in starts there: a subagent's ``cd`` from an earlier Bash call does not carry over (nexus-h0krx.22)."""
     if ctx.parsed.has_dir_change or call.dash_c or cmd.env_chdir is not None or call.git_dirs or call.work_trees:
         return False
-    if any(n.upper() in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE") for n in ctx.assigned):
+    if any(n.upper() in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY") for n in ctx.assigned):
+        return False
+    if any(pair.partition("=")[0].lower() == "core.worktree" for pair in call.c_pairs):
+        return False
+    if any(w in ("-D", "--chdir") or w.startswith("--chdir=") for c in ctx.parsed.cmds for w in c.words[:c.head]):  # sudo -D <dir>
+        return False
+    if any(c.name in ("eval", "source", ".", "exec") for c in ctx.parsed.cmds if c.head < len(c.words)):  # text that may cd
         return False
     return bool(ctx.cwd) and cmd.dirs == (ctx.cwd,) and ctx.res.classify(ctx.cwd) == "primary"
 
@@ -488,6 +564,9 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
         return None
     for cmd, call in ctx.git_cmds:
         for t in targets_of(ctx, cmd, call):
+            if (traced := _trace_bad(ctx, cmd, t)) is not None:
+                what = (call.verb or "command") + " (" + traced + ")"
+                return _deny("A", ctx.res.primary or t.label, what, _text("A", what=what, target=ctx.res.primary or t.label))
             if t.cls != "primary":
                 bad = _new_repo_in_primary(ctx, cmd, call, t) or _output_in_primary(ctx, cmd, call, t)
                 if bad is not None:

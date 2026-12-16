@@ -35,7 +35,8 @@ def _deny(layout: R.Layout, command: str, cwd: pathlib.Path) -> "G.Verdict | Non
 
 @pytest.mark.parametrize("command", [
     "git commit -m x", "git add f.txt", "git reset HEAD~1", "git push origin HEAD", "git -c core.fsmonitor=x status",
-    "GIT_CONFIG_GLOBAL=/tmp/x git log", "git status && git commit -m x", "git log | git commit -F -", "LC_ALL=C git add f.txt",
+    "GIT_CONFIG_GLOBAL=/tmp/x git log", "git -c core.fsmonitor=touch status", "git --config-env=a.b=V status", "GIT_CONFIG_PARAMETERS=x git log",
+    "git status && git commit -m x", "git log | git commit -F -", "LC_ALL=C git add f.txt",
 ])
 def test_a_bare_git_command_in_the_primary_is_told_a_cd_from_an_earlier_call_is_not_kept(layout: R.Layout, command: str) -> None:
     v = _deny(layout, command, layout.primary)
@@ -46,8 +47,8 @@ def test_a_bare_git_command_in_the_primary_is_told_a_cd_from_an_earlier_call_is_
     assert "main checkout" in m and "not a linked worktree" in m
     assert "stop and hand back" in m.lower() and "do not reword or reroute" in m.lower() and "violation, not a workaround" in m
     assert len(m.encode("utf-8")) <= 400, len(m.encode("utf-8"))
-    if "(" not in v.reason:  # a plain verb leaves room for the forced-strict clause (the gate adds it only with 40 bytes left); a verb with a reason in brackets may not
-        assert len(m.encode("utf-8")) <= 356, "the forced-strict clause needs 44 bytes of room"
+    assert len(m.encode("utf-8")) <= 356, f"the forced-strict clause needs 44 bytes of room ({len(m.encode('utf-8'))}): {m}"
+    assert "if you cd'd" in m.lower(), "the cd is a hedge: the reason may be a flag"
 
 
 @pytest.mark.parametrize("command, cwd", [
@@ -55,6 +56,10 @@ def test_a_bare_git_command_in_the_primary_is_told_a_cd_from_an_earlier_call_is_
     ("cd <primary> && git commit -m x", "primary"), ("cd <nested>; cd <primary>; git add f", "primary"),
     ("git --git-dir=<common> --work-tree=<primary> commit -m x", "nested"), ("GIT_DIR=<common> git commit -m x", "primary"),
     ("cd <scratch> && git -C <primary> commit -m x", "primary"), ("git commit -m x && cd <nested>", "primary"),
+    ("sudo -D <nested> git commit -m x", "primary"), ("sudo --chdir=<nested> git commit -m x", "primary"),
+    ("git -c core.worktree=<nested> commit -m x", "primary"), ("GIT_COMMON_DIR=<common> git commit -m x", "primary"),
+    ("GIT_OBJECT_DIRECTORY=<scratch> git commit -m x", "primary"), ("eval cd <nested>; git commit -m x", "primary"),
+    ("source ./f; git commit -m x", "primary"),
 ])
 def test_a_command_with_its_own_cd_or_dash_c_keeps_the_older_text(layout: R.Layout, command: str, cwd: str) -> None:
     v = _deny(layout, command, {"primary": layout.primary, "nested": layout.nested}[cwd])
