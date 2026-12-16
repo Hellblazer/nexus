@@ -14,7 +14,7 @@ Read-only, and it never runs Codex against the user's Codex home: the one proces
   (``plugin_content_hash`` in ``codex-rs/hooks/src/engine/plugin_fingerprint.rs``), both at rust-v0.177.4. The install gate checks
   this answer against the ``trustStatus`` of a real Codex (``hooks/list``) in a throwaway home, in each state. An approval this
   module cannot judge (a legacy one with no content hash, a Codex newer than the floor whose hash changed) is a row that says so
-  and points at ``/hooks`` in Codex; it is never a claim of trusted. ``codex app-server`` is not started here: at 0.177.4 it syncs
+  and points at ``/hooks`` in the interactive Codex CLI. This check never starts ``codex app-server``. At 0.177.4 it syncs
   the curated plugins, reinstalls marketplace caches and creates its state databases in the home it runs against;
 * context7's login, which this report does not read: ``codex mcp list`` loads the plugin manager and the auth store, and nothing
   shows it leaves the home alone. The row names the command.
@@ -25,7 +25,7 @@ modification time is judged. And ``setup_status`` runs inside the MCP server, wh
 answer can describe another home than the one in use (``nx doctor`` runs in your shell, where the variable is the one you set).
 
 Nothing here trusts a hook, edits a Codex file or logs in. The whole check is bounded by :data:`TOTAL_DEADLINE_S`, and a step that
-fails is a warning row, never an exception. With no Codex on the machine the check says nothing.
+fails is a warning row, never an exception. Without a launcher only pending reviews in an installed plugin are shown.
 """
 from __future__ import annotations
 
@@ -72,6 +72,7 @@ _SKIPPED_SUFFIXES = (".pyc", ".egg-info")
 class Row:
     level: str  # "ok" or "warn"
     text: str
+    review_pending: bool = False
 
 
 Run = Callable[[list[str], float], "str | None"]
@@ -82,6 +83,11 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
     return (int(found[1]), int(found[2]), int(found[3])) if found else None
 
 
+def bundled_codex() -> Path | None:
+    """Return only a known, runnable desktop launcher for the Terminal instructions."""
+    return next((p for p in MAC_APP_CODEX if p.is_file() and os.access(p, os.X_OK)), None)
+
+
 def find_codex() -> Path | None:
     """``NX_CODEX_BIN`` when it names a file, else ``codex`` on PATH, else the ChatGPT app's copy."""
     named = os.environ.get(CODEX_BIN_ENV, "").strip()
@@ -90,7 +96,7 @@ def find_codex() -> Path | None:
     on_path = shutil.which("codex")
     if on_path:
         return Path(on_path)
-    return next((p for p in MAC_APP_CODEX if p.is_file()), None)
+    return bundled_codex()
 
 
 def codex_home() -> Path:
@@ -249,39 +255,54 @@ def hook_trust(home: Path, deadline: float, *, require_unique: bool = False) -> 
     return plugin_id, out
 
 
+def _review_steps(plugin_id: str) -> str:
+    bundle = bundled_codex()
+    launch = f" In Terminal you can start the bundled CLI with `{bundle}`." if bundle else ""
+    return ("Choose Review hooks if offered. Otherwise enter /hooks in the interactive Codex CLI. "
+            f"In desktop chat /hooks is a message.{launch} "
+            f"Use the same Codex home. In the CLI, select each event, press Enter, verify the source ({plugin_id}) "
+            "and review its action. To approve, press t on the individual hook screen only, then Esc to go back. "
+            f"Start a fresh session and check `nx doctor`. {HOOKS_DOC}")
+
+
 def _hook_rows(home: Path, deadline: float) -> list[Row]:
     try:
         found = hook_trust(home, deadline)
     except (OSError, ValueError, TimeoutError, AttributeError, TypeError, KeyError) as exc:
-        return [Row("warn", f"Codex hooks: could not read their trust from {home} ({type(exc).__name__}); check /hooks in Codex")]
+        return [Row("warn", f"Codex hooks: could not read their trust from {home} ({type(exc).__name__}). "
+                            "Please check /hooks in Codex's interactive CLI.")]
     if found is None:
         return [Row("ok", "Codex hooks: the conexus plugin is not enabled in this Codex home")]
     plugin_id, hooks = found
     if not hooks:
         return [Row("warn", f"Codex hooks: {plugin_id} is enabled but no installed copy with a hooks file is cached, so its trust cannot "
-                            f"be read; check /hooks in Codex")]
+                            "be read. Please check /hooks in Codex's interactive CLI.")]
     by_status = Counter(h.status for h in hooks)
     events = lambda status: ", ".join(sorted(h.event for h in hooks if h.status == status))  # noqa: E731
     rows: list[Row] = []
-    if by_status["untrusted"]:
-        rows.append(Row("warn", f"Codex hooks: {by_status['untrusted']} untrusted ({events('untrusted')}); Codex skips an untrusted "
-                                f"hook without a message, so those events do nothing until you trust them in /hooks ({HOOKS_DOC})"))
-    if by_status["modified"]:
-        rows.append(Row("warn", f"Codex hooks: {by_status['modified']} changed since trusted ({events('modified')}); Codex skips them "
-                                f"until you trust the new version in /hooks ({HOOKS_DOC})"))
+    pending = [f"{by_status[s]} {label} ({events(s)})" for s, label in
+               (("untrusted", "untrusted"), ("modified", "changed since trusted")) if by_status[s]]
+    if pending:
+        rows.append(Row("warn", f"Conexus installed, hook review pending. {', '.join(pending)}. "
+                        f"Codex skips these hooks without a message. {_review_steps(plugin_id)}", review_pending=True))
     if by_status["disabled"]:
         rows.append(Row("warn", f"Codex hooks: {by_status['disabled']} disabled ({events('disabled')}) in your Codex config"))
     if by_status["unverified"]:
         rows.append(Row("warn", f"Codex hooks: {by_status['unverified']} approved by an older Codex, which this check cannot judge "
-                                f"({events('unverified')}); check /hooks in Codex"))
+                            f"({events('unverified')}). Please check /hooks in Codex's interactive CLI."))
     if by_status["unknown"]:
         rows.append(Row("warn", f"Codex hooks: {by_status['unknown']} for an event this check does not know ({events('unknown')}); "
-                                f"it cannot judge their trust, so check /hooks in Codex"))
+                                "check /hooks in Codex's interactive CLI."))
     if by_status["trusted"] and len(rows) == 0:
         rows.append(Row("ok", f"Codex hooks: {by_status['trusted']} conexus hooks trusted"))
     elif by_status["trusted"]:
         rows.append(Row("ok", f"Codex hooks: {by_status['trusted']} of {len(hooks)} conexus hooks trusted"))
     return rows
+
+
+def review_notice(home: Path) -> str | None:
+    """Only actionable hook approvals after installation or refresh. Never launch Codex or change trust."""
+    return render(check(codex=None, home=home)) or None
 
 
 def _version_row(codex: Path, run: Run, budget: float) -> Row:
@@ -300,19 +321,20 @@ CONTEXT7_ROW = Row("ok", "Codex context7: login is not checked here; `codex mcp 
 
 
 def check(*, codex: Path | None, run: Run | None = None, home: Path | None = None) -> list[Row]:
-    """The rows for this Codex; empty when there is none. Never raises. The only Codex process it starts is ``codex --version``."""
-    if codex is None:
-        return []
+    """Read cached hook approvals even without a launcher. The only Codex process started is ``codex --version``."""
     run, home = run or _run, home or codex_home()
     deadline = time.monotonic() + TOTAL_DEADLINE_S
     rows: list[Row] = []
-    for step in (lambda: [_version_row(codex, run, max(0.5, deadline - time.monotonic()))], lambda: _hook_rows(home, deadline),
-                 lambda: [CONTEXT7_ROW]):
+    steps: list[Callable[[], list[Row]]] = [lambda: _hook_rows(home, deadline)]
+    if codex is not None:
+        steps.insert(0, lambda: [_version_row(codex, run, max(0.5, deadline - time.monotonic()))])
+        steps.append(lambda: [CONTEXT7_ROW])
+    for step in steps:
         try:
             rows += step()
         except Exception as exc:  # noqa: BLE001 -- a diagnostic never fails the report it is part of
-            rows.append(Row("warn", f"Codex: a check failed ({type(exc).__name__}); check /hooks in Codex"))
-    return rows
+            rows.append(Row("warn", f"Codex: a check failed ({type(exc).__name__}); check /hooks in Codex's interactive CLI."))
+    return rows if codex is not None else [row for row in rows if row.review_pending]
 
 
 def render(rows: list[Row]) -> str:

@@ -100,13 +100,26 @@ The conexus plugin registers five Codex hooks: session notes, the mail check at 
 prompt, a checkpoint before a compaction, an optional review check at stop, and a
 flush of flagged scratch at session end. Codex runs a plugin hook only after you
 trust it, and it skips an untrusted hook without a message, so a fresh install has
-none of them running. Open `/hooks` in Codex and trust the conexus hooks.
+none of them running. If setup, upgrade or `nx doctor` says **hook review pending**,
+Conexus is installed. Only you can approve its hooks in Codex.
 
-Codex distrusts them again whenever a plugin file changes, so trust them again after
-each plugin upgrade. `nx doctor` shows whether the hooks are trusted, untrusted or
-changed since you trusted them. The hooks are `nx-hook` commands that Codex starts
-with its own `PATH`; if `command -v nx-hook` finds nothing in a login shell, they do
-nothing. [MCP hosts](mcp-hosts.md#hooks-and-trusting-them) lists each hook.
+1. Choose **Review hooks** if Codex offers it. Otherwise open the interactive Codex
+   CLI in a terminal using the same Codex home. Run `codex` or, on a Mac with only
+   the desktop app, use the bundled executable shown in the warning when detected.
+   One verified location is `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`.
+2. Enter `/hooks` inside the interactive CLI. In desktop chat this sends a message.
+3. In the CLI, select an event and press Enter. Check the source
+   (`conexus@nexus-plugins` for the Git marketplace) and read the command or MCP
+   action. To approve it, press **t** on the individual hook screen. Pressing **t**
+   on the event list can trust all hooks. Press Esc to return and repeat for each
+   hook you want to enable.
+4. Confirm the hooks show as **Active**, start a fresh session and run `nx doctor`.
+
+Codex checks the plugin contents as well as each hook declaration. Even changing
+only the version in `plugin.json` can invalidate all five approvals, as it did
+from 8.10.0 to 8.10.1. Setup and upgrade leave the saved approvals alone.
+Four hooks also need `nx-hook` on the `PATH` Codex uses. Check `command -v nx-hook`
+in a login shell. The prompt hook uses MCP. [MCP hosts](mcp-hosts.md#hooks-and-trusting-them) lists each hook.
 
 ### Write the servers into your Codex config
 
@@ -135,8 +148,9 @@ block in your Codex config. Do not update with `uv tool install conexus`: it
 builds a second copy that Nexus does not use.
 
 If `nx upgrade` reports that it could not update the Codex plugins, run
-`codex plugin marketplace upgrade nexus-plugins` yourself. Start a new session
-after an update, and [trust the hooks](#trust-the-hooks) again.
+`codex plugin marketplace upgrade nexus-plugins` in a terminal. If `codex` is
+missing from your `PATH`, use the bundled command shown by `nx upgrade` when
+available. After an update, [review the hooks](#trust-the-hooks) and start a new session.
 
 ## Servers in your own Codex config: `nx codex install-servers`
 
@@ -322,8 +336,8 @@ and the rules in [MCP hosts](mcp-hosts.md#servers-in-your-own-codex-config-nx-co
 ## Troubleshooting
 
 **Mail does not show up when you send a prompt.** The conexus hooks are untrusted
-or changed since you trusted them (run `nx doctor`, then trust them in `/hooks`),
-`nx-hook` is not on the `PATH` Codex was started with, or the engine is older than
+or changed since you trusted them (run `nx doctor`, then [review the hooks](#trust-the-hooks)),
+the Nexus MCP server is unavailable, or the engine is older than
 v0.1.213 (the notice says it cannot list mailbox references). After an engine
 upgrade, restart Codex.
 

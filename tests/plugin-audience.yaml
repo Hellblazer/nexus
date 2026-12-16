@@ -655,8 +655,6 @@ modules:
   nexus.codex_doctor:
     wrapper: none
     predicates: []
-    not_injected:
-      MAC_APP_CODEX: a path where the ChatGPT app keeps the Codex CLI; never printed
   nexus._hook_runtime.codex_adapter:
     wrapper: none
     predicates: []
@@ -1045,6 +1043,12 @@ constants:
   audience: EVERY-USER
   gate: none
   evidence: 'RDR-268 Step 11: a policy ask is a deny on Codex, which cannot ask from a hook; the reason says the user has to confirm'
+  target_state: as is
+  phase: '-'
+- id: nexus.codex_doctor:MAC_APP_CODEX
+  audience: EVERY-USER
+  gate: data
+  evidence: 'GH #1710 shows the bundled CLI path only when the desktop launcher exists and is executable'
   target_state: as is
   phase: '-'
 - id: nexus.codex_doctor:CONTEXT7_ROW

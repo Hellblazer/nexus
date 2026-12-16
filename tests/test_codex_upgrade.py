@@ -7,6 +7,7 @@ import tomllib
 
 import pytest
 
+from nexus import codex_doctor
 from nexus import codex_servers as servers
 from nexus import plugin_lockstep as plugins
 from nexus.commands import upgrade as upgrade_command
@@ -126,12 +127,18 @@ def test_a_current_plugin_is_not_refreshed(tmp_path: Path) -> None:
 
 
 def test_a_missing_codex_cli_names_the_command_to_run_by_hand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(codex_doctor, "MAC_APP_CODEX", ())
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     asked: list[tuple[str, bool]] = []
     monkeypatch.setattr(plugins, "which_off_cwd", lambda name, *, allow_batch=False: asked.append((name, allow_batch)))
     notice = plugins.converge_codex(home=tmp_path, dry_run=False, run=pytest.fail)
     assert asked == [("codex", True)]
     assert notice == "Codex CLI unavailable. Check plugin updates with codex plugin marketplace upgrade nexus-plugins"
+    bundle = tmp_path / "codex"
+    bundle.touch(mode=0o755)
+    monkeypatch.setattr(codex_doctor, "MAC_APP_CODEX", (bundle,))
+    notice = plugins.converge_codex(home=tmp_path, dry_run=False, run=pytest.fail)
+    assert notice and f"{bundle} plugin marketplace upgrade nexus-plugins" in notice
 
 
 def test_a_wheel_version_that_does_not_parse_leaves_the_marketplace_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -45,8 +45,10 @@ hook events and channels do not apply here. This package registers five Codex ho
 before a compaction (a checkpoint that the next thread start restores), at stop (a
 review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
 of flagged scratch, best effort). Codex runs a hook only after the user trusts it
-in `/hooks`, and skips an untrusted one without a message; `nx doctor` reports
-that. This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
+and skips an untrusted one without a message. When `nx doctor` reports pending review,
+point the user to **Review hooks** if offered, or to `/hooks` inside the interactive Codex CLI.
+In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all five hooks.
+This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
@@ -58,6 +60,10 @@ mailbox skill for two-way communication. Use only authorized destinations for me
 persistent notes and model calls.
 
 ## Codex: the CLI has to exist before this skill can run
+
+If setup or setup_status says "hook review pending", relay the review steps even if the service is ready.
+For a working installation, stop there. Report any other setup errors separately. Only the user can
+approve hooks in Codex. Never edit hook approvals or run setup again to clear that warning.
 
 The nexus server of the Codex plugin is the `nx-mcp-codex` command of the conexus CLI. With no CLI installed that server never starts, the tools below do not exist, and this skill cannot install the CLI for the user. When `mcp__nexus__setup_status` is not among your tools and the user has not installed Nexus, tell them to run this in a terminal, then start a new Codex session and run `$conexus:setup` again. Do not run it yourself.
 
