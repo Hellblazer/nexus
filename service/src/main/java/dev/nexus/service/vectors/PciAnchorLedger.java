@@ -91,6 +91,9 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
         this.owed = owed;
     }
 
+    /** TEST SEAM (RDR-270, nexus-w47y6.14): runs at the top of {@link #read}, in the counting transaction, so a test can fail a leaf after its set was computed. */
+    volatile java.util.function.Consumer<DSLContext> readHookForTests;
+
     /** What the last committed look read of {@code indexName} on the leaf with this id, or {@code null}. */
     IndexReading reading(String leafId, String indexName) {
         return readings.get(new Key(leafId, indexName));
@@ -108,6 +111,10 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
      * verdict.
      */
     Reads read(DSLContext tx, Leaf leaf, int dim, List<Index> subjects, Instant now) {
+        java.util.function.Consumer<DSLContext> hook = readHookForTests;
+        if (hook != null) {
+            hook.accept(tx);
+        }
         // A lock held on an index (a non-concurrent REINDEX or DROP) must not stall the leaf to its statement bound.
         PgSession.setLocal(tx, "lock_timeout", PciReconciler.SIZE_LOCK_TIMEOUT);
         String id = PciReconciler.leafId(leaf);

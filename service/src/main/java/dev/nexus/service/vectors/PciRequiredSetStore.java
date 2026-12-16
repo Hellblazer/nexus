@@ -11,6 +11,7 @@ import org.jooq.impl.SQLDataType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.Savepoint;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -41,27 +42,46 @@ final class PciRequiredSetStore {
     private static final Field<Integer> CAP = DSL.field(DSL.name("cap"), Integer.class);
     private static final Field<OffsetDateTime> AT = DSL.field(DSL.name("computed_at"), OffsetDateTime.class);
 
-    /** Every leaf's row, by {@link PciCatalog#leafKey}. A read that fails answers no row (the gate stays shut: {@code no_snapshot}). */
+    /**
+     * Every leaf's row, by {@link PciCatalog#leafKey}, or {@code null} when the read failed (a missing table, a statement bound cut): the
+     * caller keeps what it last knew rather than read "no row anywhere" ({@code PciIndexSweep#refresh}). The statement runs under a
+     * savepoint, so a failure rolls back to it and leaves the caller's transaction, which has just read the index catalog, alive and
+     * committable; no reliance on the driver's silent commit of an aborted transaction.
+     */
     static Map<String, LeafRequiredSet> read(DSLContext ctx) {
-        Map<String, LeafRequiredSet> out = new HashMap<>();
         try {
-            for (Record r : ctx.select(MODEL, TENANT, IDS, QUALIFYING, CAP, AT).from(T).fetch()) {
-                Long[] ids = r.get(IDS);
-                Set<Long> set = new HashSet<>();
-                if (ids != null) {
-                    for (Long id : ids) {
-                        if (id != null) {
-                            set.add(id);
-                        }
+            return ctx.connectionResult(conn -> {
+                Savepoint sp = conn.setSavepoint();
+                try {
+                    Map<String, LeafRequiredSet> out = fetchAll(ctx);
+                    conn.releaseSavepoint(sp);
+                    return out;
+                } catch (RuntimeException e) {
+                    conn.rollback(sp);
+                    throw e;
+                }
+            });
+        } catch (RuntimeException e) {
+            log.warn("event=pci_required_set_read_failed cause=\"{}\" detail=\"the previous required sets stand until a read succeeds\"",
+                e.getMessage());
+            return null;
+        }
+    }
+
+    private static Map<String, LeafRequiredSet> fetchAll(DSLContext ctx) {
+        Map<String, LeafRequiredSet> out = new HashMap<>();
+        for (Record r : ctx.select(MODEL, TENANT, IDS, QUALIFYING, CAP, AT).from(T).fetch()) {
+            Long[] ids = r.get(IDS);
+            Set<Long> set = new HashSet<>();
+            if (ids != null) {
+                for (Long id : ids) {
+                    if (id != null) {
+                        set.add(id);
                     }
                 }
-                out.put(PciCatalog.leafKey(r.get(MODEL), r.get(TENANT)),
-                    new LeafRequiredSet(set, r.get(QUALIFYING), r.get(CAP), r.get(AT).toInstant()));
             }
-        } catch (RuntimeException e) {
-            log.warn("event=pci_required_set_read_failed cause=\"{}\" detail=\"the search gate reads no_snapshot until a read succeeds\"",
-                e.getMessage());
-            return Map.of();
+            out.put(PciCatalog.leafKey(r.get(MODEL), r.get(TENANT)),
+                new LeafRequiredSet(set, r.get(QUALIFYING), r.get(CAP), r.get(AT).toInstant()));
         }
         return out;
     }

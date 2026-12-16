@@ -44,8 +44,10 @@ public record LeafRequiredSet(Set<Long> collectionIds, int qualifyingCount, int 
      * and the free slots of the cap are not part of it: a candidate whose build failed, is backed off or won no slot is a member, and the gate
      * stays shut over it until a later pass builds it (nexus-w47y6.9).
      *
-     * <p>Empty when gate 2 does not hold, or the settings are off, or the leaf's model or tenant did not parse: with no id half there is
-     * nothing to require, and an empty set would open the gate over zero collections, so no snapshot is the safe reading.
+     * <p>Empty when gate 2 does not hold, or the settings are off, or the leaf's model or tenant did not parse, or no collection qualifies:
+     * with no id half there is nothing to require, and a set of zero ids would open the gate over no collection, so every multi-collection
+     * search the router sends to the walk would be answered as exact arms, the exact bins the RDR rejected on warm cost (Alternative 3).
+     * No snapshot is the safe reading: the search reads {@code no_snapshot} and takes today's single statement (critique SB3).
      */
     public static Optional<LeafRequiredSet> of(PciCatalog.Leaf leaf, Map<String, Integer> counts,
                                                Collection<RegistryRow> registry, PciSettings settings,
@@ -81,6 +83,9 @@ public record LeafRequiredSet(Set<Long> collectionIds, int qualifyingCount, int 
             if (!unstamped.contains(row.name())) {
                 qualifying.add(row.collectionId());
             }
+        }
+        if (qualifying.isEmpty()) {
+            return Optional.empty();
         }
         return Optional.of(new LeafRequiredSet(qualifying, qualifying.size(), settings.maxPerLeaf(), now));
     }

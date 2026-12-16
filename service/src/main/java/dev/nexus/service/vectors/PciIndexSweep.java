@@ -368,6 +368,9 @@ public final class PciIndexSweep implements PciIndexSet {
                 return failed("no_partition_leaves", null);
             }
             State previous = state.get();
+            if (snapshot.requiredSetsUnread() && previous.set() instanceof PciCatalog.Snapshot known) {
+                snapshot.attachRequiredSets(known.requiredSets());   // RDR-270: a failed required-set read keeps what was known
+            }
             Instant now = clock.instant();
             Status status = new Status(true, snapshot.validCount(), snapshot.invalidCount(),
                 snapshot.unparsedCount(), snapshot.reindexLeftoverCount(), now, previous.status().lastFailureAt(), 0,

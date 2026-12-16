@@ -762,6 +762,7 @@ public final class PciCatalog {
         private final Set<String> invalidIds;
         /** RDR-270: the leaves' published required sets, by {@link PciCatalog#leafKey}; attached once by {@link #read()} before the snapshot is shared. */
         private volatile Map<String, LeafRequiredSet> requiredSets = Map.of();
+        private volatile boolean requiredSetsUnread;
 
         Snapshot(List<Leaf> leaves) {
             this.leaves = List.copyOf(leaves);
@@ -828,6 +829,20 @@ public final class PciCatalog {
 
         void attachRequiredSets(Map<String, LeafRequiredSet> sets) {
             this.requiredSets = Map.copyOf(sets);
+        }
+
+        /** The required sets this snapshot carries, by {@link PciCatalog#leafKey}. */
+        Map<String, LeafRequiredSet> requiredSets() {
+            return requiredSets;
+        }
+
+        /** The required-set table could not be read with this snapshot: {@link PciIndexSweep} carries its previous sets over. */
+        void markRequiredSetsUnread() {
+            this.requiredSetsUnread = true;
+        }
+
+        boolean requiredSetsUnread() {
+            return requiredSetsUnread;
         }
 
         /** True when a valid id-predicate index exists for exactly this (model, tenant, collection id). */
@@ -1222,7 +1237,12 @@ public final class PciCatalog {
                 DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
                 SweepBounds.applyStatementTimeout(ctx, readBound);
                 Snapshot snapshot = read(ctx);
-                snapshot.attachRequiredSets(PciRequiredSetStore.read(ctx));   // RDR-270: after the index read, which it never fails
+                Map<String, LeafRequiredSet> sets = PciRequiredSetStore.read(ctx);   // RDR-270: after the index read, which it never fails
+                if (sets == null) {
+                    snapshot.markRequiredSetsUnread();
+                } else {
+                    snapshot.attachRequiredSets(sets);
+                }
                 conn.commit();
                 return snapshot;
             } catch (RuntimeException e) {

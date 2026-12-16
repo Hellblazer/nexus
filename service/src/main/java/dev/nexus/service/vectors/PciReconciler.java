@@ -962,6 +962,7 @@ public final class PciReconciler {
             return true;
         }
         tally.processedLeaves++;
+        planned.required().ifPresent(r -> tally.required.put(leaf, r));   // only a leaf that was reconciled publishes (nexus-w47y6.9)
         tally.sumCountMillis += planned.countMillis();
         tally.maxCountMillis = Math.max(tally.maxCountMillis, planned.countMillis());
         ledger.apply(leaf, planned.anchors());
@@ -976,7 +977,7 @@ public final class PciReconciler {
     // -- counting and planning, inside the transaction ---------------------------------------------------------
 
     private record Planned(List<Action> actions, int dimension, long countMillis, PciAnchorLedger.Reads anchors,
-                           Map<Long, String> idLabels) { }
+                           Map<Long, String> idLabels, java.util.Optional<LeafRequiredSet> required) { }
 
     /** The body of the counting transaction for one leaf; {@code null} means skip the leaf. */
     private Planned countAndPlan(DSLContext tx, Leaf leaf, Tally tally) {
@@ -1039,7 +1040,8 @@ public final class PciReconciler {
         // RDR-229 P3.4: the id half. The null-id read runs only once gate 2 holds, for the collections that could build.
         var plan = PciIdBuilds.plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, tally.gate2, tally.gate3,
             tally.stopNames, rankCap, readGate);
-        PciIdBuilds.requiredSet(tx, leaf, dimension, counts, registry, settings, tally.gate2, tally.gate3, tally.stopNames, rankCap, readGate, now).ifPresent(r -> tally.required.put(leaf, r));   // RDR-270
+        var required = PciIdBuilds.requiredSet(tx, leaf, dimension, counts, registry, settings, tally.gate2, tally.gate3, tally.stopNames, rankCap, readGate, now);   // RDR-270
+        PciUnindexedLog.log(leaf, counts, registry, b);   // RDR-270 (nexus-w47y6.15): the sizing read of the collections with no index
         List<Action> actions = plan.actions();
         PciAnchorLedger.Reads anchors = readAnchors(tx, leaf, dimension, actions, now);
         // One reading, logged and carried: the pass line's sum and max are over exactly these figures; the per-leaf line stays DEBUG.
@@ -1052,7 +1054,7 @@ public final class PciReconciler {
                 labels.put(row.collectionId(), row.name());
             }
         }
-        return new Planned(actions, dimension, tookMs, anchors, labels);
+        return new Planned(actions, dimension, tookMs, anchors, labels, required);
     }
 
     /** The anchor reads of {@link PciAnchorLedger#read} for the valid parsed indexes the plan does not drop. */
