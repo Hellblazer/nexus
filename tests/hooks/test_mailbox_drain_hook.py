@@ -114,6 +114,12 @@ def _nexus_module_file(name: str) -> Path | None:
     return Path(spec.origin)
 
 
+#: The nexus imports a plugin script makes that the watch set does not follow: the board thread's one guarded import (Sam's
+#: decision 2026-12-15, nexus-xmqr2), by file and name; and every import in ``_audience.py``, whose wheel-side fallbacks ("the
+#: wheel's" helpers) run only where nexus is importable. Any other nexus import from a plugin file is followed.
+_UNFOLLOWED_NEXUS_IMPORTS = frozenset({("_board_reminder.py", "nexus.hooks.board_needs")})
+
+
 def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
     """Every source file reachable from *roots* through their imports, read
     from the source rather than hand-listed (nexus-3lc5s review).
@@ -150,8 +156,11 @@ def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
                 names.extend(f"{node.module}.{a.name}" for a in node.names)
         for name in names:
             if name == "nexus" or name.startswith("nexus."):
-                if path.name == "_board_reminder.py" and name == "nexus.hooks.board_needs" and not path.is_relative_to(nexus_root):
-                    continue  # the board thread's one guarded import (Sam's decision 2026-12-15, nexus-xmqr2): only that name, only from that file
+                if not path.is_relative_to(nexus_root) and (
+                    any(path.name == f and (name == n or name.startswith(n + ".")) for f, n in _UNFOLLOWED_NEXUS_IMPORTS)
+                    or path.name == "_audience.py"
+                ):
+                    continue  # see _UNFOLLOWED_NEXUS_IMPORTS
                 parts = name.split(".")
                 for i in range(1, len(parts) + 1):
                     found = _nexus_module_file(".".join(parts[:i]))
