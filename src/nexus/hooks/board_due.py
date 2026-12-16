@@ -41,6 +41,7 @@ from typing import Any, TypeVar
 import structlog
 
 from nexus.console.threads import (
+    STALE_REASON,
     Session,
     answer_title,
     due_at,
@@ -76,11 +77,7 @@ FREE_TEXT_HEADING = (
     "## Your threads board ({entry}): needs_sam names an open ask (needs_sam: ask <id>). These lines do not: they are "
     "free text, or name an ask that is answered or gone. Clear each one (needs_sam: none), or put the decision in an ask: block"
 )
-_STALE_REASON = {
-    "free": "free text",
-    "gone": "names no ask this thread holds",
-    "answered": "that ask is answered",
-}
+
 
 Search = Callable[[str], Iterable[Mapping[str, Any]]]
 ByTitle = Callable[[str], Mapping[str, Any] | None]
@@ -200,7 +197,7 @@ def _free_text_section(title: str, session: Session, statuses: Mapping[str, str]
     thread no longer holds, or a pointer to an ask that is answered. Built from the lines as written
     (``Thread.needs_lines``), so a ``waiting_on:`` hold or prose that mentions the user is never listed."""
     lines = [
-        _clip(f"- {t.title}: needs_sam: {text} ({_STALE_REASON[kind]})")
+        _clip(f"- {t.title}: needs_sam: {text} ({STALE_REASON[kind]})")
         for t in session.threads
         for text, kind in needs_line_kinds(t, statuses)
         if kind != "open"

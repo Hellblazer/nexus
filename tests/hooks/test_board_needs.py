@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """UserPromptSubmit ``board-needs`` (nexus-xmqr2): a session whose threads-board entry still carries a ``needs_sam:`` line
-is reminded, on a real user prompt, to clear it or answer the ask it names.
+is reminded, on a real user prompt, to clear a line that names no open ask (free text, or a pointer to an ask that is answered or gone).
+A pointer to an open ask gets no reminder: the ask list already carries it.
 
 Pure: the T2 search is handed in, as in ``tests/test_console_threads_due.py``. The settings are the real helper reading a real
 ``conexus.json`` under a tmp account home (the ``src_user_settings`` fixture)."""
@@ -18,7 +19,7 @@ import pytest
 
 from nexus.hooks import board_needs
 from nexus.console.threads import answer_title, parse_session
-from nexus.hooks.board_needs import FREE_TEXT_NOTE, REMINDER, needs_reminder, run
+from nexus.hooks.board_needs import REMINDER, needs_reminder, run
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests._hook_wiring import HOOKS_JSON, REPO_ROOT
 
@@ -68,42 +69,38 @@ def _reminder(entry: str = ENTRY, record=None) -> str:
     return needs_reminder(SID, search=search, by_title=NO_TITLE, name="", identity=IDENT, record=record)
 
 
-def test_a_non_empty_needs_sam_line_gets_one_reminder_naming_the_thread_and_the_text() -> None:
+def test_a_free_text_line_gets_one_reminder_naming_the_thread_the_text_and_why() -> None:
     text = _reminder()
     assert "\n" not in text
-    assert "Cloud dry-run: say go once the dry-run counts are back" in text
+    assert "Cloud dry-run: say go once the dry-run counts are back (free text)" in text
     assert "(marlowe)" in text
     assert "mcp__plugin_conexus_nexus__memory_put replaces the whole entry" in text
-    assert "only that line changed to needs_sam: none" in text
-    assert "answer or close that ask too (nx ask answer)" in text and "Otherwise leave it while the ask is open." in text
+    assert "only those lines changed to needs_sam: none" in text
+    assert "put the decision in an ask: block" in text and "needs_sam: ask <id>" in text
 
 
-def test_a_pointer_to_an_open_ask_is_a_line_too_because_the_board_still_shows_the_session_waiting() -> None:
-    assert "Port choice: ask pick-port" in _reminder(record=lambda _t: None)
-
-
-def test_a_pointer_to_an_answered_ask_is_skipped_and_the_other_lines_still_count() -> None:
+def test_a_pointer_to_an_open_ask_gets_no_reminder_and_the_other_lines_still_do() -> None:
     reads: list[str] = []
 
     def record(title: str):
         reads.append(title)
-        return {"title": title, "content": SENT}
 
     text = _reminder(record=record)
-    assert reads == [_ask_title()]
+    assert reads == [_ask_title()], "the answer record is read once, for the ask the line names"
     assert "Port choice" not in text and "Cloud dry-run: say go" in text
     only = f"identity: {IDENT}\n## Port choice" + ENTRY.split("## Port choice")[1].split("## Quiet")[0]
-    assert _reminder(only, record=record) == "", "an entry whose only line points at an answered ask prints nothing"
+    assert _reminder(only, record=lambda _t: None) == "", "a lone pointer to an open ask prints nothing, on every prompt"
 
 
-def test_free_text_is_named_as_such_and_a_lone_pointer_to_an_open_ask_is_not() -> None:
-    assert FREE_TEXT_NOTE in _reminder(record=lambda _t: None)
-    assert "put the decision in an ask: block" in FREE_TEXT_NOTE
-    pointer_only = f"identity: {IDENT}\n## Port choice" + ENTRY.split("## Port choice")[1].split("## Quiet")[0]
-    text = _reminder(pointer_only, record=lambda _t: None)
-    assert text and FREE_TEXT_NOTE not in text
+def test_a_pointer_to_an_answered_ask_gets_the_reminder() -> None:
+    only = f"identity: {IDENT}\n## Port choice" + ENTRY.split("## Port choice")[1].split("## Quiet")[0]
+    text = _reminder(only, record=lambda t: {"title": t, "content": SENT})
+    assert "Port choice: ask pick-port (that ask is answered)" in text
+
+
+def test_a_pointer_to_a_gone_ask_gets_the_reminder() -> None:
     gone = f"identity: {IDENT}\n## T\nneeds_sam: ask nowhere\n"
-    assert FREE_TEXT_NOTE in _reminder(gone)
+    assert "T: ask nowhere (names no ask this thread holds)" in _reminder(gone)
 
 
 def test_no_identity_means_no_engine_client_and_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -206,8 +203,8 @@ def test_a_real_user_prompt_gets_the_reminder_as_additional_context(board: list[
     assert envelope["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert envelope["hookSpecificOutput"]["additionalContext"] == REMINDER.format(
         entry="marlowe",
-        items="Cloud dry-run: say go once the dry-run counts are back | Port choice: ask pick-port",
-    ) + FREE_TEXT_NOTE
+        items="Cloud dry-run: say go once the dry-run counts are back (free text)",
+    )
     assert board == [f"identity: {IDENT}"]
 
 
@@ -307,7 +304,7 @@ def test_the_real_wiring_builds_the_store_and_does_one_silent_read_of_threads(
     monkeypatch.setenv("NX_BOARD_NEEDS_TIMEOUT_S", "1.25")
     _FakeStore.made = []
     text = needs_reminder(SID, name="", identity=IDENT)
-    assert text.startswith("Your threads board entry (marlowe)") and "Port choice" not in text  # its ask is answered
+    assert text.startswith("Your threads board entry (marlowe)") and "Port choice: ask pick-port (that ask is answered)" in text
     assert _FakeStore.made == [
         {"timeout": 1.25},
         {"search": (f"identity: {IDENT}", "threads", "silent", 1.25, False)},

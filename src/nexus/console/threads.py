@@ -434,6 +434,14 @@ def _following_fields(lines: list[str], i: int, *, past_thread_fields: bool = Fa
     return found
 
 
+#: Why a ``needs_sam:`` line is stale (names no open ask), by the kind ``needs_line_kinds`` gives it.
+STALE_REASON = {
+    "free": "free text",
+    "gone": "names no ask this thread holds",
+    "answered": "that ask is answered",
+}
+
+
 def pointed_ask(text: str) -> str:
     """The ask id a ``needs_sam:`` value points at (``ask <id>``, lower-cased), or ``""`` for any other text."""
     m = _POINTER.fullmatch(text.strip())

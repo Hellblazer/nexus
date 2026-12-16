@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """UserPromptSubmit: remind a session that its threads-board entry still carries a ``needs_sam:`` line (nexus-xmqr2).
 
-A ``needs_sam:`` line is free text that only the session that wrote it clears. When the user answers in chat, or a peer
-relays the answer, nothing touches the board, so the line stays and the session shows as waiting on the user long after
-the answer. This hook adds one line of context to a real user prompt when the session's own entry has such a line. It
-names the thread and the text and says what to do: clear it this turn if the prompt answers it, answer or close the ask
-it names, otherwise leave it.
+A ``needs_sam:`` line is meant to name an open ask (``needs_sam: ask <id>``): the ask list already carries that. Any other
+line is free text that only the session that wrote it clears. When the user answers in chat, or a peer relays the answer,
+nothing touches the board, so such a line stays and the session shows as waiting on the user long after the answer. This
+hook adds one line of context to a real user prompt when the session's own entry has a line that names no open ask. It names
+the thread, the text and why the line is stale, and says what to do: clear the line, and for free text that is still a
+decision put it in an ask block.
 
 The entry is found as the SessionStart due section finds it (:mod:`nexus.hooks.board_due`): every ``threads`` entry whose
 ``identity:`` line names the identity the session's id is bound to, else the entry titled with the session's name when its
@@ -13,10 +14,10 @@ own ``identity:`` line matches. A session with no board entry, or none that carr
 as does a prompt that is not a user's (an empty one, a task notification, a channel message).
 
 What counts as a line is the parser's (:attr:`nexus.console.threads.Thread.needs_lines`): ``none``, ``no``, ``n/a``, ``-``
-and an empty value are not a need. A pointer to an ask the thread holds counts while that ask is open (the board's reading:
-no ``sent`` answer record, read the way ``nx ask list`` reads it); once the ask is answered the line is stale and the
-reminder skips it, because nothing the session does with it now matters to the board. Free text, and a pointer to an ask
-the thread no longer holds, count, and the reminder says they are free text: a decision goes in an ask block.
+and an empty value are not a need. The reminder fires on a line that names no open ask, and on nothing else: free text, a
+pointer to an ask the thread no longer holds (gone), and a pointer to an ask whose answer record is ``sent`` (answered). An
+open ask (on the board, no ``sent`` record, read the way ``nx ask list`` reads it) gets no reminder, so a blocking ask that
+stays open for days costs nothing per prompt.
 
 What this does not cover, on purpose: the hook fires only on a prompt the user types into this session. An answer a peer
 session relays, or one the user types into a different session, never reaches it; that answer reaches the board only when
@@ -27,7 +28,7 @@ task notification fires no UserPromptSubmit", so a real prompt is the only thing
 ``_NOT_A_USER_PROMPT`` is a second guard, not a captured shape: no UserPromptSubmit payload for a peer, channel or
 task-notification turn was available to capture.
 
-Cost: one T2 read inside a hard budget (``NX_BOARD_NEEDS_BUDGET_S``, default 2 s; each request ``NX_BOARD_NEEDS_TIMEOUT_S``,
+Cost: one T2 read (plus one per ask a line points at) inside a hard budget (``NX_BOARD_NEEDS_BUDGET_S``, default 2 s; each request ``NX_BOARD_NEEDS_TIMEOUT_S``,
 default 1.5 s). Over budget, or on any failure, it prints nothing and logs a warning to the hook log: a reminder never costs
 a prompt. The user's ``board_reminder`` setting (default on) turns it off.
 """
@@ -40,7 +41,7 @@ from typing import Any
 import structlog
 
 from nexus._hook_runtime._io import HookResult, additional_context, never_fail
-from nexus.console.threads import Session, needs_line_kinds
+from nexus.console.threads import STALE_REASON, Session, needs_line_kinds
 from nexus.hooks.board_due import (
     ASKS_PROJECT,
     ByTitle,
@@ -74,18 +75,13 @@ _MAX_THREADS = 3
 #: rule (see the module docstring): these prefixes are guesses, not captured payloads.
 _NOT_A_USER_PROMPT = ("<task-notification", "<channel", "<system-reminder")
 
-#: What the session reads. ``{items}`` is ``thread: needs_sam text`` for each thread that still carries a line.
+#: What the session reads. ``{items}`` is ``thread: needs_sam text (why it is stale)`` for each thread with such a line.
 REMINDER = (
-    "Your threads board entry ({entry}) still has needs_sam: {items}. "
-    "If the user's message answers it, clear the line in this turn: mcp__plugin_conexus_nexus__memory_put replaces the "
-    "whole entry, so write the entry back with only that line changed to needs_sam: none. "
-    "If the line names an ask (ask <id>), answer or close that ask too (nx ask answer). "
-    "Otherwise leave it while the ask is open."
-)
-#: Added when a line is free text (not ``ask <id>``): nothing clears it when the user answers somewhere else.
-FREE_TEXT_NOTE = (
-    " A needs_sam line that is not ask <id> is free text, and nothing clears it when the user answers elsewhere: put the "
-    "decision in an ask: block and point the line at it (needs_sam: ask <id>)."
+    "Your threads board entry ({entry}) has needs_sam lines that name no open ask: {items}. "
+    "Clear each one: mcp__plugin_conexus_nexus__memory_put replaces the whole entry, so write the entry back with only "
+    "those lines changed to needs_sam: none. "
+    "If a line is free text for a decision that is still waiting on the user, put the decision in an ask: block and "
+    "point the line at it (needs_sam: ask <id>) instead."
 )
 
 
@@ -101,31 +97,28 @@ def _cut(text: str) -> str:
     return one if len(one) <= _MAX_TEXT else one[: _MAX_TEXT - 1] + "…"
 
 
-def _item(title: str, lines: tuple[str, ...]) -> str:
-    text = "; ".join(_cut(line) for line in lines)
+def _item(title: str, lines: tuple[tuple[str, str], ...]) -> str:
+    text = "; ".join(f"{_cut(line)} ({STALE_REASON[kind]})" for line, kind in lines)
     return f"{_cut(title)}: {text}"
 
 
 def _text(entries: list[tuple[str, Session]], statuses: Mapping[str, Mapping[str, str]]) -> str:
-    """The reminder for the entries found, or ``""`` when no thread of them has a line that still counts.
+    """The reminder for the entries found, or ``""`` when no thread of them has a line that names no open ask.
 
     *statuses* is the answer-record status by title for each entry (keyed by entry title)."""
     out: list[str] = []
     for title, session in entries:
-        items: list[str] = []
-        free = False
-        for t in session.threads:
-            kinds = needs_line_kinds(t, statuses.get(title, {}))
-            live = tuple(text for text, kind in kinds if kind != "answered")
-            if live:
-                items.append(_item(t.title, live))
-                free = free or any(kind in ("free", "gone") for _line, kind in kinds)
+        items = [
+            _item(t.title, stale)
+            for t in session.threads
+            if (stale := tuple((text, kind) for text, kind in needs_line_kinds(t, statuses.get(title, {})) if kind != "open"))
+        ]
         if not items:
             continue
         shown = items[:_MAX_THREADS]
         more = len(items) - len(shown)
         joined = " | ".join(shown) + (f" | and {more} more" if more else "")
-        out.append(REMINDER.format(entry=_cut(title), items=joined) + (FREE_TEXT_NOTE if free else ""))
+        out.append(REMINDER.format(entry=_cut(title), items=joined))
     return " ".join(out)
 
 

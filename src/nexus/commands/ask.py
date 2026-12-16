@@ -30,6 +30,7 @@ import click
 
 from nexus.identity.board import identity_of
 from nexus.console.threads import (
+    STALE_REASON,
     Ask,
     BeadsResult,
     ClassedAsk,
@@ -557,7 +558,7 @@ def list_cmd(ctx: click.Context, as_json: bool, show_all: bool) -> None:
             f"Stale needs_sam lines ({len(stale)}): free text, or an ask that is answered or gone. "
             "Clear each line (needs_sam: none), or put the decision in an ask: block"
         )
-        out.extend(_fit(_c(f"  {e} / {t}: needs_sam: {line} ({_STALE_WHY[kind]})"), width) for e, t, line, kind in stale)
+        out.extend(_fit(_c(f"  {e} / {t}: needs_sam: {line} ({STALE_REASON[kind]})"), width) for e, t, line, kind in stale)
     if merged.beads or beads.error:
         out.append(f"Needs-sam beads ({len(merged.beads)})")
         if beads.error:
@@ -575,9 +576,6 @@ def list_cmd(ctx: click.Context, as_json: bool, show_all: bool) -> None:
     out.extend(_digest_lines(digest))
     out.extend(_skipped_line(skipped))
     _say("\n".join(out))
-
-
-_STALE_WHY = {"free": "free text", "gone": "names no ask this thread holds", "answered": "that ask is answered"}
 
 
 def stale_needs_lines(rows: list[dict[str, Any]], records: dict[str, dict[str, Any]]) -> list[tuple[str, str, str, str]]:
