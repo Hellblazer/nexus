@@ -847,3 +847,16 @@ def test_the_additive_test_judges_the_shipped_entries_tagged_with_this_release()
     assert "it reads the tree the client release names as its release commit, which is after that release's Step 4b" in step_6
     assert "the entries are the `## Shipped` entries tagged `shipped in vX.Y.Z` with this release" in step_6
     assert "not `## Unshipped`, which 4b has emptied of them" in step_6
+
+
+def test_the_additive_test_says_the_script_does_not_read_shipped_yet_and_gives_the_hand_step() -> None:
+    """Cleanup round: the additive test judges this release's ## Shipped entries, but check_client_lag_ledger reads
+    only ## Unshipped, which is empty after the client's Step 4b, so the script exits 0 unexamined. Until the script
+    reads Shipped, the skill names the gap and the hand step. Drop this pin when the script reads the tagged entries."""
+    text = _flat(SKILL)
+    assert "reads only `## Unshipped` today" in text
+    assert "grep -nF 'shipped in `vX.Y.Z`' docs/wire-contract-pending.md" in text
+    script = (REPO_ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
+    assert "ledger.unshipped" in script and "ledger.shipped" not in script, (
+        "the script now reads more than ## Unshipped: update the skill's hand step and retire this pin"
+    )
