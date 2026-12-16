@@ -5,6 +5,7 @@
 """Exercise the packages as a consumer of the Git marketplace, outside the checkout."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tomllib
 import uuid
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -23,6 +25,108 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ".agents/plugins/marketplace.json"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+
+
+@pytest.fixture(scope="module")
+def delivered_skills(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    output = tmp_path_factory.mktemp("delivery")
+    subprocess.run([sys.executable, str(ROOT / "scripts/build_codex_plugins.py"), "--output", str(output),
+                    "--skip-ref-check"], cwd=output, check=True)
+    return output / "codex/conexus/skills"
+
+
+@pytest.mark.parametrize("name", ["mailbox", "peer-messaging"])
+def test_codex_mail_distinguishes_waiting_from_waking(delivered_skills: Path, name: str) -> None:
+    _, header, body = (delivered_skills / name / "SKILL.md").read_text().split("---", 2)
+    assert "Codex" in yaml.safe_load(header)["description"]
+    mail = body.split("## Two-way mail", 1)[1]
+    for step in ("tuple_subscriptions", "mailbox_send", "mailbox_peek", "tuple_rd", "tuple_in", "tuple_ack", "tuple_release"):
+        assert f"mcp__nexus__{step}" in mail
+    assert "UserPromptSubmit" in mail and "references" in mail and "does not wake" in mail
+    assert "codex queue" in mail and "user input" in mail and "opt-in" in mail
+    assert "no automatic Nexus" in mail
+    assert "nx ask show REF --json" in mail and "--replace" in mail
+    for field in ("answer_id", "tuple_id", "choice", "via", "sent", "irreversible"):
+        assert field in mail
+    assert "dims.correlation_id" in mail and "since_created_at" in mail and "since_id" in mail
+    # Exercise the copyable wait example. Filtering correlation_id as a key silently misses replies.
+    request = json.loads(mail.split("```json\n", 1)[1].split("```", 1)[0])
+    assert request["subspace"] == "mailbox/" + request["keys_pattern"]["to"]
+    assert set(request["keys_pattern"]) == {"to"} and 0 < request["timeout_s"] <= 25
+    assert "claimant" not in request and "lease_s" not in request
+
+
+def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
+        delivered_skills: Path, t2_service_env: str, tmp_path: Path) -> None:
+    """Run the rendered example through Codex's thread metadata, including a fenced claim."""
+    from mcp import ClientSession  # noqa: PLC0415 -- only this test starts an MCP server
+    from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: PLC0415
+
+    assert urlsplit(os.environ["NX_SERVICE_URL"]).hostname in {"127.0.0.1", "::1"}
+    env = {k: v for k, v in os.environ.items() if k.startswith(("NX_SERVICE_", "NX_ENGINE_", "NX_TEST_"))}
+    env.update(NX_MCP_HOST="codex", NEXUS_CONFIG_DIR=str(tmp_path), PYTHONPATH=str(ROOT / "src"),
+               PYTHONDONTWRITEBYTECODE="1", PYTEST_CURRENT_TEST=os.environ["PYTEST_CURRENT_TEST"],
+               NX_ALLOW_PROD_WRITE="only the loopback tenant of the Codex communication skill test")
+    params = StdioServerParameters(command=sys.executable, args=["-c", "from nexus.mcp.core import main; main()"], env=env)
+    sender, owner = str(uuid.uuid4()), str(uuid.uuid4())
+    example = (delivered_skills / "mailbox/SKILL.md").read_text().split("```json\n", 1)[1].split("```", 1)[0]
+
+    async def exercise() -> None:
+        async with asyncio.timeout(60), stdio_client(params) as (read, write), ClientSession(read, write) as client:
+            await client.initialize()
+
+            async def call(thread: str, name: str, **args: object) -> list[str]:
+                result = await client.call_tool(name, args, meta={"threadId": thread, "sessionId": thread})
+                assert not result.is_error, (name, result.content)
+                return [block.text for block in result.content]
+
+            mailbox = json.loads((await call(owner, "tuple_subscriptions"))[0])["subspace"]
+            assert mailbox.startswith("mailbox/i")
+            me = mailbox.removeprefix("mailbox/")
+            request = json.loads(example.replace("i123", me))
+            await call(sender, "mailbox_send", to=me, body="older", correlation_id="other")
+            first, = map(json.loads, await call(owner, "tuple_rd", **request))
+            sent, = map(json.loads, await call(sender, "mailbox_send", to=me, body="reply", correlation_id="wanted"))
+            assert sent["from"] != me and sent["to"] == me
+            rows = await call(owner, "tuple_rd", **request, since_created_at=first["created_at"], since_id=first["id"])
+            row, = map(json.loads, rows)
+            assert row["id"] == sent["tuple_id"] and row["dims"]["correlation_id"] == "wanted"
+            # A read cursor cannot target a claim. Release the older row and leave both messages intact.
+            claim, = map(json.loads, await call(owner, "tuple_in", subspace=mailbox, keys_pattern={"to": me},
+                                               claimant=me, lease_s=120))
+            assert claim["tuple"]["id"] == first["id"]
+            await call(owner, "tuple_release", claim_id=claim["claim_id"], claimant=me)
+            retained = list(map(json.loads, await call(owner, "tuple_rd", **request)))
+            assert [(r["id"], r["claim_state"]) for r in retained] == [(first["id"], None), (row["id"], None)]
+
+    asyncio.run(exercise())
+
+
+def test_codex_children_and_tutorial_use_the_right_destination(delivered_skills: Path) -> None:
+    orchestration = (delivered_skills / "orchestration/SKILL.md").read_text()
+    section = orchestration.split("## Sending a Mid-Turn Message", 1)[1].split("## ", 1)[0]
+    assert "send_message" in section and "wait_agent" in section and "tuple_subscriptions" in section
+    assert "mailbox/<agent id>" not in section
+    tutorial = delivered_skills / "tutorial"
+    main = (tutorial / "SKILL.md").read_text()
+    assert "CODEX_THREAD_ID" in main and "Nexus ready (session:" not in main
+    for lesson in ("04-a-second-session-and-mail.md", "05-the-board-and-asks.md"):
+        text = (tutorial / "lessons" / lesson).read_text()
+        assert "mcp__nexus__tuple_subscriptions" in text and "mcp__nexus__tuple_ack" in text
+        assert "mcp__nexus__tuple_release" in text and "dims.correlation_id" in text
+        assert "drain hook" not in text and "launch flag" not in text
+    asks = (delivered_skills / "asks/SKILL.md").read_text()
+    assert "drain hook" not in asks and "nx ask show" in asks
+
+
+def test_board_lesson_separates_missing_shell_identity_and_failed_writes(delivered_skills: Path) -> None:
+    lesson = (delivered_skills / "tutorial/lessons/05-the-board-and-asks.md").read_text()
+    exercise, check = lesson.split("## Check", 1)
+    assert "this process holds no identity" in exercise and "read-only" in exercise
+    assert "expected skip" in check and "shell identity" in check and "lesson_done:" in check
+    assert "different identity" in exercise and "service error" in exercise
+    assert exercise.index("Only after success") < exercise.index("created: asks-record")
+    assert "tuple_id" in check and "before deleting" in check
 
 
 def test_build_resolves_tagged_self_contained_plugins(tmp_path: Path) -> None:

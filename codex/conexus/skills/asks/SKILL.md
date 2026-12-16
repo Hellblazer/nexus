@@ -67,11 +67,11 @@ Sessions raise typed `ask:` blocks on their threads-board entry, and the user an
 
 - The user asks to go through, work through or answer their asks, the queue, or "what is waiting on me".
 - The user gives answers to asks that other sessions raised ("yes to the reversible ones, hold the ART push").
-- Not for raising an ask (that is the board convention in the project's AGENTS.md), and not for acting on an answer mailed to you as the asker (that is the drain hook's matched frame, see `$conexus:mailbox`).
+- For raising an ask follow the project's board rules. For incoming mail, use `$conexus:mailbox` and verify the current answer including its answer and tuple IDs via `nx ask show REF --json` before acting.
 
 ## Where this session can mediate
 
-`nx ask answer --via mediator` resolves this session's own id the way `mailbox_send` resolves `from`: the tuple-watch session marker (found by process ancestry, which you cannot read), then `NX_T1_SESSION_ID`, then `NX_SESSION_ID`, and the result must be a UUID. A terminal session or a Desktop Code-tab session with a published T1 id can mediate. Claude Desktop chat and Cowork cannot: the account-plugin server they start has no session id (the mailbox skill: "The account-plugin server (Claude Desktop, Cowork) cannot set it").
+The shell needs its own Nexus session to record a mediated answer. The MCP mailbox alone cannot establish this. Never set a session variable from a Codex thread UUID or a mailbox ID.
 
 Check once, before you present the queue: `printenv NX_T1_SESSION_ID NX_SESSION_ID || true`. A UUID in `NX_T1_SESSION_ID`, or in `NX_SESSION_ID` when `NX_T1_SESSION_ID` is unset, means the id resolves and this session can mediate. Empty output proves nothing, because the marker tier can still answer, so then tell the user in one line that the first send will show whether this session can record answers, and carry on. In every case, stop sending the moment `nx ask answer` refuses because the id did not resolve, and report any asks you had not yet sent as unanswered. Give this refusal, in your own words but with this content:
 

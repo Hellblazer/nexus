@@ -317,6 +317,77 @@ def translate(text: str, roles: dict[str, tuple[str, ...]]) -> str:
     return text
 
 
+def _host_line(text: str, prefix: str, replacement: str) -> str:
+    """Replace one host-specific instruction and fail the build if its source moved."""
+    lines = [line for line in text.splitlines() if line.startswith(prefix)]
+    if len(lines) != 1:
+        raise ValueError(f"expected one Codex adapter input starting with {prefix!r}, found {len(lines)}")
+    return re.sub(r"^" + re.escape(lines[0]) + r"$", lambda _: replacement, text, count=1, flags=re.M)
+
+
+def _tutorial_identity(body: str) -> str:
+    """Keep the tutorial workspace UUID separate from the thread's MCP mailbox."""
+    body = _host_line(body, "(a) On a host without", "(a) The tutorial needs shell access. Stop if it is unavailable.")
+    body = _host_line(body, "The one source of a session id",
+        "Use the current thread's `CODEX_THREAD_ID` as the lower-case UUID for the tutorial's `session:` line, "
+        "title prefixes and cleanup guard. If absent or malformed, stop before writing. Never address mail to it.")
+    body = body.replace("(d) Run `nx identity show`, then look",
+        "(d) Read this thread's `mailbox/i…` with `mcp__nexus__tuple_subscriptions`. "
+        "For progress naming only, run `nx identity show`. Stop on a mismatched identity or service error. "
+        "An unbound shell alone is normal. Then look")
+    body = body.replace("when `nx identity show` reports kind `seat`",
+                        "when the CLI reports kind `seat` for that same bound identity")
+    body = body.replace("no identity in lessons 4 and 5,", "no identity in lessons 4 and 5, no shell identity in lesson 5,")
+    body = _host_line(body, "- `asks-record`:",
+        "- `asks-record` requires project `asks`, exact title `<identity id>/tutorial-practice/<version>` and the "
+        "thread's current `mcp__nexus__tuple_subscriptions` identity. Before removal read the exact record "
+        "in project `asks` and require its `tuple_id` to match the corresponding `created: mail` line "
+        "from this run. Check this pair before removing either line. Skip the delete and report any uncertain, "
+        "missing or replaced record. Never delete a whole project.")
+    body = body.replace(" (or by the drain hook first, which the lesson reports)", "")
+    return _host_line(body, "- Mail goes to",
+        "- Address mail only to this thread's identity from `mcp__nexus__tuple_subscriptions`. Without one, "
+        "lessons 4 and 5 are expected skips. Write no lesson data and mark each skip as done.")
+
+
+def _board_lesson(body: str) -> str:
+    body = _host_line(body, "Run `nx identity show`",
+        "Read your `mailbox/i…` identity with `mcp__nexus__tuple_subscriptions`. Without one, write nothing "
+        "and take the expected skip. Run `nx identity show` before the CLI exercise. If it says "
+        "'this process holds no identity', take the read-only path. Inspect the board with `nx ask list` "
+        "and, if an ask exists, `nx ask show` on one ref. Skip all writes and answers and go to Check. "
+        "A different identity or service error is a failure. Stop and report it. Only continue with matching identities.")
+    body = _host_line(body, "Run `nx ask show` on that ref and read",
+        "Read `nx ask show REF --json` for that practice ref. If an answer already exists, stop without touching it. "
+        "Ask the user for a few words choosing option 1. With their explicit answer run "
+        "`nx ask answer REF 1 --expect VERSION --via mediator --user-words \"USER WORDS\"` for this ref alone, "
+        "passing the exact words as one literal argument. On refusal or failure, report it and leave the answer "
+        "record alone. Only after success add `created: asks-record asks/<your id>/tutorial-practice/<version>` "
+        "and `created: mail mailbox/<your id> <tuple id>` with the tuple ID printed by the command.")
+    body = _host_line(body, "The answer sent a reply",
+        "Claim once with `mcp__nexus__tuple_in` as in lesson 4. Match `tuple.id` to the tuple ID printed by "
+        "`nx ask answer` and check "
+        "`dims.correlation_id` of `ask:tutorial-practice@<version>`. Only for that reply call "
+        "`mcp__nexus__tuple_ack` with its `claim_id` and `claimant`. On a mismatch or error, return any "
+        "unhandled claim immediately with `mcp__nexus__tuple_release` using the same pair. A missing or "
+        "unmatched claim is inconclusive. Never consume other mail.")
+    body = _host_line(body, "No identity: pass.",
+        "No mailbox is an expected skip. With a mailbox but no shell identity, a successful read-only walkthrough "
+        "is also an expected skip. Report which one and record `lesson_done:` without creating an ask. A failed read fails the lesson.")
+    body = _host_line(body, "Not-found path: run `nx ask show`",
+        "Not-found path: verify the current answer with `nx ask show REF --json` as in `$conexus:mailbox`. "
+        "Require choice 1 and the expected version, a successful ack and a fresh `mcp__nexus__tuple_rd` on "
+        "`mailbox/<your id>` with `n` 100 without the reply. A full page is inconclusive. A refused answer fails.")
+    body = _host_line(body, "Delete the two records this lesson wrote",
+        "Only remove records confirmed created by this run. Check the cleanup guards before deleting each one. "
+        "Require the answer's current `tuple_id` to match the saved mail ID. Never remove an answer after a "
+        "refusal or replacement. Skip its command and retain any uncertain entries for review.")
+    return _host_line(body, "Then run `nx memory get --project threads",
+        "For each deletion you performed, run `nx memory get --project PROJECT --title TITLE` with its exact "
+        "project and title and verify that record is gone. Report retained records separately. Leave the reply "
+        "mail alone if it was not acknowledged.")
+
+
 def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]]) -> str:
     _, raw, body = path.read_text(encoding="utf-8").split("---\n", 2)
     # Command argument hints follow Claude syntax and can be invalid YAML.
@@ -326,10 +397,19 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]])
         description = json.loads(description)
     if role:
         description = f"Apply the {name} role when explicitly requested. {description}"
-    # The two messaging skills share Claude metadata only. Their channel
-    # and drain instructions depend on Claude hooks, so Codex owns the body.
     if name in {"mailbox", "peer-messaging"}:
+        description = ("Read, claim and acknowledge Nexus mailbox messages in a Codex thread." if name == "mailbox"
+                       else "Coordinate with Codex children and Nexus peers across hosts, send requests and wait for replies.")
         body = (ADAPTERS / "messaging.md").read_text(encoding="utf-8")
+    if name == "tutorial":
+        body = _tutorial_identity(body)
+    if name == "asks":
+        body = _host_line(body, "- Not for raising an ask",
+            "- For raising an ask follow the project's board rules. For incoming mail, use `$conexus:mailbox` "
+            "and verify the current answer including its answer and tuple IDs via `nx ask show REF --json` before acting.")
+        body = _host_line(body, "`nx ask answer --via mediator` resolves",
+            "The shell needs its own Nexus session to record a mediated answer. The MCP mailbox alone cannot "
+            "establish this. Never set a session variable from a Codex thread UUID or a mailbox ID.")
     if name in {"prose-edit", "prose-cut"}:
         start = body.index("Run every command from the directory")
         end = body.index("| Name | Command prefix |", start)
@@ -346,6 +426,12 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]])
     header = _adapt(json.dumps(description, ensure_ascii=False), roles).strip()
     guidance = (ADAPTERS / "guidance.md").read_text(encoding="utf-8")
     body = _adapt(body.lstrip(), roles)
+    if name == "orchestration":
+        body = _host_line(body, "To send a directive or other message",
+            "For your own active Codex child use `send_message` with its task name or agent ID, then `wait_agent` "
+            "for its reply. For Nexus mail, have the recipient confirm its own `mailbox/i…` with "
+            "`mcp__nexus__tuple_subscriptions`. Never address Nexus mail to a Codex task name or thread UUID. "
+            "Follow `$conexus:peer-messaging` for host delivery and `$conexus:mailbox` for claims.")
     if role:
         guidance += (f"\n**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** "
                      f"{roles[name][1]}.\n")
@@ -636,6 +722,10 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                           "policy:\n  allow_implicit_invocation: false\n")
                 continue
             data = path.read_text(encoding="utf-8")
+            if rel == "skills/tutorial/lessons/04-a-second-session-and-mail.md":
+                data = (ADAPTERS / "tutorial-mail.md").read_text(encoding="utf-8")
+            if rel == "skills/tutorial/lessons/05-the-board-and-asks.md":
+                data = _board_lesson(data)
             # The orchestration and RDR skills link to the pipeline order in registry.yaml.
             if path.suffix == ".md" or path.name in {"registry.yaml", "sequential_thinking.py"}:
                 data = _adapt(data, roles if path.suffix != ".py" else None)
