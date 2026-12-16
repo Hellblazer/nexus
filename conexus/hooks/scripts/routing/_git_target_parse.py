@@ -615,6 +615,18 @@ def parse(command: str, cwd: str) -> Parsed:
     return out
 
 
+_ENV_S = re.compile(r"^-[A-Za-z]*S")
+_GIT_DIR_NAMES = re.compile(r"GIT_(?:DIR|WORK_TREE|INDEX_FILE)(?![A-Za-z0-9_])", re.IGNORECASE)  # no left bound: `-SGIT_DIR=x` has the flag letter before it
+
+
+def _env_split_names_a_git_dir(prefix: list[str]) -> bool:
+    """True when the words before the command word are an ``env`` with a ``-S`` operand (spaced or attached) that names ``GIT_DIR``,
+    ``GIT_WORK_TREE`` or ``GIT_INDEX_FILE``: env splits and assigns it, and the reader does not see the assignment (nexus-h0krx.21)."""
+    if not any(os.path.basename(w.replace("\\", "/")).lower() == "env" for w in prefix):
+        return False
+    return any(_ENV_S.match(w) or w.startswith("--split-string") for w in prefix) and _GIT_DIR_NAMES.search(unquote(" ".join(prefix))) is not None
+
+
 def _unplaced_git(why: str) -> Cmd:
     """A git command the reader knows runs but cannot place: a record for the verdict, never an argv anything spawns."""
     return Cmd(["git", why], 0, {}, (None,))
@@ -1073,6 +1085,8 @@ def _interpret(
                   known=dict(here), maybe={} if in_fn_body else dict(maybe))
         if (why := _word_risk(cmd, out)) is not None:
             unresolve(out, why)
+        if _env_split_names_a_git_dir(words[:idx_head]):
+            unresolve(out, "env-S git dir")  # `env -S"GIT_DIR=x GIT_WORK_TREE=y" git add`: the target is set where the reader does not see it
         if in_region and in_function[ci - 1] and not region_changes[ci - 1]:
             out.fn_cmds.append(cmd)
         for op, _operand in redirs:

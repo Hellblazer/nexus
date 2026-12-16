@@ -43,13 +43,13 @@ def _text(key: str, **kw: str) -> str:
         "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). In your worktree, use && after cd or git -C. Else stop and hand back; do not reword or reroute. ",
         # the payload cwd is the primary and the text moves nothing: in a subagent a cd from an earlier Bash call is not kept (nexus-h0krx.22).
         # The target is left out, as it is the payload cwd; the routing log carries it. Hedged: the reason may be a flag, not a cd.
-        "A-nocd": "git {what} denied: it runs in a main checkout, not a linked worktree. If you cd'd in an earlier call, it does not carry over in a subagent. Use git -C <worktree> or cd <worktree> && git in one call. Stop and hand back; do not reword or reroute. ",
+        "A-nocd": "git {what} denied: it runs in a main checkout, not a linked worktree. If you cd'd earlier, that does not carry over in a subagent. Use git -C <worktree> or cd <worktree> && git in one call. Stop and hand back; do not reword or reroute. ",
         "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }
     # the forced-strict clause (``_git_target_gate``) needs 44 bytes of the cap: take the longest cut that leaves them, else any that fits
     for limit in (_MAX_BYTES - 44, _MAX_BYTES):
-        for keep in ((28, 24, 12, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
+        for keep in ((28, 24, 20, 16, 12, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
             out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
             if len(out.encode("utf-8")) <= limit:
                 return out
@@ -481,7 +481,8 @@ def _output_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str
 _SETTERS = frozenset({"export", "declare", "typeset", "readonly", "local"})
 _NAME_READERS = frozenset({"read", "mapfile", "readarray", "getopts"})
 _SET_KEYWORD = re.compile(r"^-[A-Za-z]*[ka][A-Za-z]*$")  # `set -k` (keyword) and `set -a` (allexport): a name is set or exported without an assignment word
-_ENV_SPLIT = re.compile(r"^-[A-Za-z]*S[A-Za-z]*$")  # `env -S`: its operand is a command line split by env, not by the shell
+_ENV_SPLIT = re.compile(r"^-[A-Za-z]*S")  # `env -S`, spaced or attached (`-S"A=1"`, `-iSA=1`): its operand is a command line split by env, not by the shell
+_NAMEREF = re.compile(r"^-[A-Za-z]*n")  # `declare -n r=HOME; r=/x` sets HOME through the reference
 _ANSI_ESCAPE = re.compile(r"\$'[^']*\\(?:x|u|U|[0-7])")  # `$'GIT\x5fCONFIG_COUNT'`: a name spelled in escapes
 
 
@@ -502,6 +503,8 @@ def _hidden_env(ctx: Ctx) -> "str | None":
         base, rest = c.name, c.words[c.head + 1:]
         if base in (".", "source", "eval"):
             return "sourced or eval text" if base != "eval" else "eval text"
+        if base in ("declare", "typeset", "local") and any(_NAMEREF.match(w) for w in rest):
+            return "a name reference"
         if base in _SETTERS and any(not w.startswith("-") and P.has_expansion(w.partition("=")[0] if "=" in w else w) for w in rest):
             return "a name the shell fills in"
         if base in _NAME_READERS and any(not w.startswith("-") and P.has_expansion(w) for w in rest):
@@ -531,14 +534,14 @@ def _trace_bad(ctx: Ctx, cmd: P.Cmd, t: Target) -> "str | None":
     for name in names:
         for value in ctx.assigned[name]:
             if any((lit := P.expand(value, k)) is None for k in knowns):
-                return name + "= (a path the shell fills in)"
+                return name + "= unread"
             for k in knowns:
                 lit = P.expand(value, k) or ""
                 lit = re.sub(r"^af_unix:(?:stream:|dgram:)?", "", lit.lstrip("+"))
                 if lit.lower() in T.TRACE_NO_FILE:
                     continue
                 if any(_place(ctx, b, lit, k) == "primary" for b in bases):
-                    return name + "= (a file in the main checkout)"
+                    return name + "="
     return None
 
 

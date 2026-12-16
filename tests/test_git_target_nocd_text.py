@@ -42,7 +42,7 @@ def test_a_bare_git_command_in_the_primary_is_told_a_cd_from_an_earlier_call_is_
     v = _deny(layout, command, layout.primary)
     assert v is not None and v.row == "A", (command, v)
     m = v.message
-    assert NOCD in m and "subagent" in m and "earlier call" in m, m
+    assert NOCD in m and "subagent" in m and "earlier" in m, m
     assert "git -C <worktree>" in m and "cd <worktree> && git" in m and "in one call" in m, m
     assert "main checkout" in m and "not a linked worktree" in m
     assert "stop and hand back" in m.lower() and "do not reword or reroute" in m.lower() and "violation, not a workaround" in m
@@ -67,6 +67,20 @@ def test_a_command_with_its_own_cd_or_dash_c_keeps_the_older_text(layout: R.Layo
     assert NOCD not in v.message, v.message
     assert "In your worktree, use && after cd or git -C." in v.message, v.message
     assert len(v.message.encode("utf-8")) <= 400
+
+
+@pytest.mark.parametrize("command, name", [
+    ("SSH_ASKPASS=x git fetch origin", "SSH_ASKPASS="), ("GIT_CONFIG_PARAMETERS=x git log", "PARAMETERS="), ("GIT_TRACE=<primary>/t git status", "GIT_TRACE="),
+    ("GIT_TRACE2_EVENT=<primary>/t git status", "EVENT="), ("git -c core.pager=x log", "core.pager"), ("GIT_EXTERNAL_DIFF=x git diff", "GIT_EXTERNAL_DIFF="),
+    ("declare -n r=HOME; git status", "name reference"),
+])
+def test_the_deny_text_names_what_denied_it(layout: R.Layout, command: str, name: str) -> None:
+    """The reason the guard gives (the variable, the flag) survives the cut to 400 bytes, with the forced-strict room kept."""
+    v = _deny(layout, command, layout.primary)
+    assert v is not None and v.row == "A", (command, v)
+    assert name in v.message, v.message
+    assert len(v.message.encode("utf-8")) <= 356, len(v.message.encode("utf-8"))
+    assert "((" not in v.message and "))" not in v.message
 
 
 def test_the_nocd_text_is_cut_by_bytes_and_stays_under_the_cap() -> None:
