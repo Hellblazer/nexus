@@ -191,7 +191,7 @@ def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
     if row == "A":
         assert "main checkout" in text and "not a linked worktree" in text, "row A says its target counts as a main checkout, not a linked worktree"
         assert "do not reword or reroute" in text.lower(), "row A says not to reword or reroute, as the failure path does"
-        assert "use && or git -C" in text, "row A names the fix for a cd that was not chained (nexus-h0krx.7)"
+        assert "use && after cd or git -C" in text, "row A names the fix for a cd that was not chained (nexus-h0krx.7)"
     if case.env == "hang":
         assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
 

@@ -77,8 +77,10 @@ hook's p95 on native Windows stays 1,000 ms, to be re-measured on an idle host b
 soak (item 10). Both are in T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`. The Phase 1 deny text for row A says that
 the target counts as a main checkout, not a linked worktree (which covers the fail-closed
 placements, where the guard could not resolve the target and counts it as a main checkout),
-tells the agent to stop and hand back when it thinks the target is allowed, and tells it not to
-reword or reroute (T2 `nexus/sam-ruling-8513-shakeout-followups-2026-12-01`).
+names the fix for a `cd` that was not chained ("In your worktree, use && after cd or git -C."), tells the agent to stop and
+hand back otherwise, and tells it not to reword or reroute (T2 `nexus/sam-ruling-8513-shakeout-followups-2026-12-01`; the
+fix sentence was added 2026-12-16, nexus-h0krx.7). The target label in the text is cut to its last 28 bytes so that the forced-strict
+clause keeps its room.
 
 **Precedence.** This amendment governs wherever later text disagrees with it. The sections
 below describe the design that was accepted on 2026-11-29; where they name a row, a
@@ -476,6 +478,9 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 | `cd X \|\| exit [n]; cmd` | X |
 | `cd X \|\| return; cmd` | X and the directory before it (outside a function, `return` fails and the shell goes on) |
 | `cd X & cmd`, `cd X \| cmd` | the directory before it (the `cd` runs in a subshell) |
+| `cd X && a & cmd`, `( cd X && a ) & cmd` | the directory before the list: a list ended by `&` runs in a subshell (nexus-h0krx.7) |
+| `! cd X && cmd`, `if ! cd X; then cmd` | the directory before the `cd`: the negated `cd` must fail for `cmd` to run; `else` and `\|\|` get X (nexus-h0krx.7) |
+| `cd X && a \| cd Y; cmd` | X, Y and the directories before: the last stage of a pipeline runs in the current shell in zsh (nexus-h0krx.7) |
 | `cd X && a \| b; git ...`, the same with a newline, `( a \| b )` in the chain | X and the directory before it: a later stage of a pipeline does not replace the chain's fallback (nexus-h0krx.4) |
 | `( cd X && cmd )`, `{ cd X && cmd; }` | X inside; the outer directory after the group |
 | `if cd X; then cmd` | X |
@@ -488,14 +493,16 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 | `-C <path>` (each one, applied in order) | the path, relative to the directory before it |
 | `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=` (prefix or earlier `export`) | the named git dir or work tree |
 | `$VAR` or `"$VAR"` after a literal `VAR=/abs/path` earlier in the same command | the path |
-| `VAR=...` set after `&&` or `\|\|`, read after that chain ended (`cd X && W=<dir>; git -C "$W" ...`) | unresolvable: a failed `cd` leaves `VAR` unset and `git -C ""` stays in place; for `apply`, `hash-object`, `merge-tree` and `reflog` the name reads as its value or nothing (nexus-h0krx.6) |
+| `VAR=...` set in a compound body (`if`, a loop, a `case` arm, a function, `{ }`, `( )`), on the right of `\|\|`, in a pipeline stage or a backgrounded list, or rewritten by `read`, `printf -v`, `eval`, `mapfile`, `getopts`, `select`, `let`, `unset`, a `for` variable or `declare -n`; any name rewritten anywhere in a loop; every name after `eval`, `source` or `.` | unresolvable from the assignment on (nexus-h0krx.7) |
+| `VAR=...` set after `&&`, read after that chain ended (`cd X && W=<dir>; git -C "$W" ...`) | unresolvable: a failed `cd` leaves `VAR` unset and `git -C ""` stays in place; for `apply`, `hash-object`, `merge-tree` and `reflog` the name reads as its value or nothing (nexus-h0krx.6) |
 | `$PWD` after `cd X &&`, when exactly one directory is possible | that directory; after `cd X;` it is unresolvable (nexus-h0krx.6) |
-| `$(mktemp -d)`, `$(mktemp -d -t t)`, `$(mktemp -d /abs/tXXXX)`, `$$` in a path | a new path under the temp directory or the template's directory; `$$` reads as a number (nexus-h0krx.6) |
+| `$$` in a path | a number: the path is placed by what is around it (nexus-h0krx.6) |
+| a name or word made by `$(mktemp -d ...)` | unresolvable: it is its value or empty (a failed mktemp, or a `TMPDIR` the guard cannot see), and `cd ""`, `git -C ""` stay where they are; the 2026-12-15 reading that placed it under the temp directory is withdrawn (nexus-h0krx.7) |
 | a substitution body | runs in the directories of the command that holds it (nexus-h0krx.6) |
 | any other expansion, `~user`, a substitution | unresolvable |
-| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop, a `case` arm or a `trap` string | unresolvable when the body holds a change of directory (`cd`, `pushd`, `popd`) or the region is a `case` arm or a `trap` string |
+| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop or a `case` arm | unresolvable when the body (the run of body commands it sits in) holds a `cd`, `pushd`, `popd`, `-C`, `--git-dir`, `--work-tree`, `--chdir`, a `GIT_DIR=` or `GIT_WORK_TREE=` assignment or a `cd ` inside a word, or holds a command that can change the directory unseen (its command word is filled in by the shell, `$CD $d`, or it is `eval`, `source`, `.`, `command eval`); a `case` arm that is not in such a run is not placed either way. A `trap` string is not placed at all: its text is read as an ordinary word, so a command it runs at exit is not judged (an accepted gap, nexus-h0krx.7) |
 | a loop body with no change of directory, behind `cd X &&`, `{`, `then` or `do` | the directory the loop's header ran in; the `;` before `do` is part of the loop, and `done` gives the chain its state back (nexus-h0krx.6) |
-| a function body with no change of directory | every directory the text reaches (nexus-h0krx.6) |
+| a function body with no change of directory | every directory any command of the whole text reaches, `$( )` bodies included, plus the payload cwd; the names assigned before the definition are not read in it (nexus-h0krx.6, .7) |
 | Windows: `-C "C:\x"` or `"C:/x"` (quoted), `/c/x` (MSYS) | the path, normalized to one spelling before classification |
 | Windows: unquoted `C:\x` (Git Bash removes the backslash, giving `C:x`) | unresolvable |
 
@@ -582,7 +589,8 @@ config stays guarded. On the allowlist now: `range-diff`, `diff-tree`,
 where it sits), `merge-tree` in its three-argument form, `reflog` read forms
 (`expire`, `delete` and `drop` deny), `bundle create`, `verify` and
 `list-heads` (the output file is judged by where it sits), a lone `-h` or
-`--help`, and `git log -F`/`-E`. Kept denied, each with its reason:
+`--help` on a built-in that is not a seatbelt verb (`git stash --help` is
+denied by the seatbelt, which runs first, as row S), and `git log -F`/`-E`. Kept denied, each with its reason:
 `hash-object -w`, `write-tree`, `stash create` and `merge-tree --write-tree`
 write objects; `bundle unbundle` writes objects and refs. Sam's zero-reach bar
 is the tree, the index and HEAD, so he may relax the object-only writers; the
@@ -850,8 +858,10 @@ subagents share one index, it holds by guidance only: the amended Git row
 (Decision 4) and the orchestration skill.
 
 **Deny text.** One short message per row, each naming the target it
-resolved and the working shape: for (A) and (G), "run it in a linked
-worktree, or hand back the diff"; for (B), which row and why the state is
+resolved and the working shape: for (A) and (G), as built, "In your
+worktree, use && after cd or git -C. Else stop and hand back; do not reword
+or reroute" (the 2026-11-29 wording, "run it in a linked worktree, or hand
+back the diff", is superseded); for (B), which row and why the state is
 shared; for (W), which flag, the path it resolved, and "write the file
 outside the primary, or hand it back"; for (C), the spell-it-plainly
 sentence; for a failure path, which step could not be read. No message is
@@ -920,13 +930,14 @@ the sense that the forced value is the strictest rule that exists. The
 The row's text says "linked worktrees exempt", which tells an agent in a
 shared session worktree that it may commit, the opposite of ruling 2's
 guidance. Under `target` and `strict` the row changes to: "| Git | The
-primary checkout is read-only for agents: a hook denies the non-read git it
-can see, and the seatbelt list applies. Shared state is guidance only. In a
-worktree your caller also works in, hand back
-diffs+paths unless your brief says to commit. |" (amended 2026-11-30: row A
-only, so the hook denies the git commands aimed at the primary that it can
-see, the seatbelt's list applies, and shared state is guidance; the text is
-short because the SubagentStart total has a byte budget). The constant is in the wheel
+primary checkout is read-only for agents: a hook denies non-read git it can
+see; the seatbelt list applies. After `cd`, use `&&` or `git -C`. In a worktree
+your caller also works in, hand back diffs+paths unless your brief says to
+commit. |" (amended 2026-11-30: row A only, so the hook denies the git
+commands aimed at the primary that it can see and the seatbelt's list applies;
+amended 2026-12-16: the "shared state is guidance only" sentence went and the
+`cd` sentence came in, for the same byte count, because the SubagentStart
+total has a byte budget with no room to grow). The constant is in the wheel
 (`src/nexus/hooks/subagent_start.py`); its audience entry's evidence names
 both values. This is why Phase 1 needs a full conexus PyPI release, not the
 plugin-only fast lane.
@@ -1636,6 +1647,13 @@ temporary log.
   failed-`cd` twin that denies; a name set after `&&` is its value or
   nothing once the chain ends; row A's deny text names the fix (chain with
   `&&` or use `git -C`). Wording added to match the reviewed code.
+- 2026-12-16: Fix round 2 (nexus-h0krx.7, two reviews of c404225f02): the `mktemp -d`
+  placement is withdrawn; a name set where it may not run is unknown (compound
+  bodies, `||`, pipeline stages, background lists, subshells, `read` and the other
+  rewrites); a negated `cd`, a backgrounded list and the last pipeline stage are
+  read; a loop or function body that can change directory unseen is unplaced; a
+  function is placed in every directory the whole text reaches. The Git row and
+  the deny text name the habit as an instruction to the agent's own commands.
 - 2026-12-14: Confirmation round (nexus-h0krx.1): more boolean and valued
   clone flags (`--ipv4`, `--ipv6`, `--object-format`, `--no-<valued flag>`)
   known outside the primary; the alias depth is 8 in the code and here

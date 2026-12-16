@@ -740,3 +740,21 @@ def test_the_stop_hook_still_delivers_its_nudge_when_the_comparison_takes_its_wh
 
 def test_the_pre_tool_use_oracle_keeps_the_rdrs_one_second() -> None:
     assert O.MAX_S <= 1.0, "the PreToolUse oracle keeps the RDR's one second"
+
+
+# ---- the cd habit is where an agent reads it (nexus-h0krx.7) ------------------------------------------------------------------------
+
+
+def test_the_cd_habit_is_in_every_place_an_agent_reads_it() -> None:
+    """After a `cd`, git is chained with `&&` or given `-C`: the rules file (for the agent's own commands too, inside the 8,000-character
+    cap the hook enforces), the shared agent protocol, the SubagentStart Git row and row A's deny text."""
+    root = pathlib.Path(__file__).resolve().parents[1]
+    rules = (root / ".nexus" / "subagent-rules.md").read_text(encoding="utf-8")
+    assert len(rules) <= 8000, f"the hook leaves a rules file over 8,000 characters out ({len(rules)})"
+    assert "in your own commands" in rules and "chain git with `&&` or use `git -C <your worktree>`" in rules
+    protocol = (root / "conexus" / "resources" / "agent-shared" / "CONTEXT_PROTOCOL.md").read_text(encoding="utf-8")
+    assert "chain the git command with `&&`" in protocol and "`git -C <worktree>`" in protocol
+    row = (root / "src" / "nexus" / "hooks" / "subagent_start.py").read_text(encoding="utf-8")
+    assert "After `cd`, use `&&` or `git -C`." in row
+    text = G._text("A", what="commit", target="/p/primary")
+    assert "In your worktree, use && after cd or git -C." in text and "stop and hand back" in text
