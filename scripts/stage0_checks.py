@@ -28,7 +28,10 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
   on it) and writes ``tip=``, ``tree=`` and ``base=`` lines to the note. ``git-push-develop.sh`` starts the detached job
   (``stage0_meta_bg.py launch``) only after PUSH_OK. Every stage 0 prints a ``PUSH_STAGE0_LAST_BACKGROUND`` advisory for the newest job in the
   private directory, which is the only place a red verdict is announced besides CI;
-* when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run;
+* when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run. Green needs a surefire
+  ``Tests run`` line for each of the seven, none with zero tests or a skip. The run waits for the build lease for a sixth of the leg's bound
+  (``NX_BUILD_LEASE_WAIT`` if smaller); a lease still held then is ``UNVERIFIED`` (neither green nor red, not refused by ``--enforce``: a busy box
+  says nothing about the code);
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
 
@@ -106,7 +109,14 @@ JAVA_WALKERS = ("TenantKeyedStateGateTest", "CollectionRouteCensusTest", "Egress
 JAVA_TEST_ROOT = "service/src/test/java"
 #: Hand Maven lines stop scheduling after about this many failures (surefire's count is not exact across forks); never CI (no pom change).
 SUREFIRE_SKIP_AFTER = 5
-_SUREFIRE_TOTAL = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$", re.M)
+#: One surefire per-class line: ``Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.2 s -- in dev.nexus.service.db.RawSqlGateTest``
+#: (after a failure ``<<< FAILURE!`` stands before ``-- in``). The class is the last dotted name.
+_SUREFIRE_CLASS = re.compile(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)(?:, Time elapsed: [\d.,]+ s)?(?: <<< [A-Z!]+)? -- in ([\w.$]+)")
+#: ``scripts/mvnw-leased.sh`` exits 75 after it gave up waiting for the build lease another build holds (it ran no Maven at all).
+LEASE_HELD_EXIT = 75
+#: The Maven run gives up waiting for the build lease after this share of the leg's time bound, so a lease wait can never use the whole bound
+#: (the lease's own default is an hour, twice the leg's 1800 s). ``NX_BUILD_LEASE_WAIT``, when the caller set a smaller one, wins.
+LEASE_WAIT_SHARE = 6
 
 FIRST_RUN_TRIAGE_TITLE = "first-run-ux-triage"
 _TRIAGE_LINE = re.compile(r"^F\d+ \| ", re.M)
@@ -127,6 +137,7 @@ class LegResult:
     seconds: float = 0.0
     reported: bool = False       # green, and the leg reported a finding that does not block (the push gate's PUSH_CHECK_REPORT)
     deferred: bool = False       # the leg's work starts after the push lands (the detached meta-tests job): not green, not red, nothing judged yet
+    unverified: bool = False     # the leg could not run for a reason that is not about the code (the build lease was held): not green, not red; --enforce does not refuse on it
     note: str = ""
     reproduce: str = ""
 
@@ -277,6 +288,33 @@ def java_command(classes: list[str], *, hand: bool, lab_class: str) -> list[str]
     return argv
 
 
+def lease_wait_s() -> int:
+    """How long the Maven run may wait for the build lease: a share of the leg's bound, or the caller's own ``NX_BUILD_LEASE_WAIT`` when smaller."""
+    ours = timeout_s(HEAVY) // LEASE_WAIT_SHARE
+    mine = os.environ.get("NX_BUILD_LEASE_WAIT", "")
+    return min(ours, int(mine)) if mine.isdigit() else ours
+
+
+def walker_problems(out: str, classes: list[str]) -> list[str]:
+    """Why a Maven run that exited 0 did not walk every class in *classes*, from surefire's per-class ``Tests run`` lines: a class with no line, a
+    class that ran no test, and any class that skipped one are problems (a walker that did not walk is vacuous, not green). ``[]`` when all ran."""
+    seen: dict[str, tuple[int, int, int, int]] = {}
+    for run, failures, errors, skipped, fqcn in _SUREFIRE_CLASS.findall(out):
+        seen[fqcn.rsplit(".", 1)[-1]] = (int(run), int(failures), int(errors), int(skipped))
+    problems = []
+    for name in classes:
+        counts = seen.get(name)
+        if counts is None:
+            problems.append(f"surefire printed no 'Tests run' line for {name}: it did not run (a walker that did not walk is vacuous, not green)")
+        elif counts[0] == 0:
+            problems.append(f"{name} ran no test (a walker that did not walk is vacuous, not green)")
+        elif counts[3] > 0:
+            problems.append(f"{name} skipped {counts[3]} of {counts[0]} test(s) (a skipped walker did not walk)")
+    if problems:
+        problems.append(_clip(out))
+    return problems
+
+
 def _java_leg() -> Leg:
     reproduce = "scripts/mvnw-leased.sh --lab-run lab-m test -Dnexus.ddl.suite=main -Dtest=<the seven walker classes>"
 
@@ -285,13 +323,14 @@ def _java_leg() -> Leg:
         problems = [f"walker class {c} has no source under {JAVA_TEST_ROOT} (a leg whose class is missing is a red, never a skip)" for c in missing]
         if not present:
             return _red("\n".join(problems), reproduce)
-        code, out = _exec(java_command(present, hand=ctx.hand, lab_class=ctx.java_lab_class), ctx.repo, HEAVY)
-        totals = _SUREFIRE_TOTAL.findall(out)
+        code, out = _exec(java_command(present, hand=ctx.hand, lab_class=ctx.java_lab_class), ctx.repo, HEAVY, {"NX_BUILD_LEASE_WAIT": str(lease_wait_s())})
+        if code == LEASE_HELD_EXIT and "build lease" in out and not problems:
+            return LegResult(False, f"UNVERIFIED: another build holds the build lease on this box and the wait ended; no Maven ran, so no walker was walked. "
+                                    f"Rerun when it is free, or on a lab host (--java-lab-class).\n{_clip(out)}", unverified=True, reproduce=reproduce)
         if code != 0:
             problems.append(f"the Maven run exited {code}.\n{_clip(out)}")
-        elif not totals or int(totals[-1][0]) < len(present) or int(totals[-1][3]) > 0:
-            problems.append("exit 0 but surefire did not run a test for every class, or skipped one: a walker that did not walk is vacuous, not green.\n"
-                            + _clip(out))
+        else:
+            problems += walker_problems(out, present)
         return LegResult(not problems, "\n".join(problems), reproduce=reproduce)
 
     return Leg("java-walkers", HEAVY, run, pure=False, reproduce=reproduce)
@@ -523,7 +562,7 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
             try:
                 result = run_leg(leg, ctx)
                 with lock:
-                    state = "green" if result.ok else "deferred" if result.deferred else "RED"
+                    state = "green" if result.ok else "deferred" if result.deferred else "UNVERIFIED" if result.unverified else "RED"
                     print(f"PUSH_STAGE0_LEG {leg.name} {state} ({result.seconds:.1f}s)", file=out, flush=True)
                 return result
             finally:
@@ -606,7 +645,7 @@ ADVISORIES: tuple[Callable[[Ctx], str | None], ...] = (staleness_line, livelock_
 # ── the report ──────────────────────────────────────────────────────────────
 
 def verdict(results: dict[str, LegResult], enforce: bool) -> int:
-    return EXIT_RED if enforce and any(not r.ok and not r.deferred for r in results.values()) else EXIT_OK
+    return EXIT_RED if enforce and any(not r.ok and not r.deferred and not r.unverified for r in results.values()) else EXIT_OK
 
 
 def advisory_lines(ctx: Ctx) -> list[str]:
@@ -626,14 +665,20 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
                   advisories: list[str] | None = None) -> str:
     """The one ``PUSH_STAGE0_REPORT`` block: its header counts, every red with its detail and how to reproduce it, what was reported, reused and
     skipped, then the advisory lines other beads own."""
-    reds = {n: r for n, r in results.items() if not r.ok and not r.deferred}
+    reds = {n: r for n, r in results.items() if not r.ok and not r.deferred and not r.unverified}
     deferred = [n for n, r in results.items() if r.deferred]
+    unverified = {n: r for n, r in results.items() if r.unverified}
     reused = [n for n, r in results.items() if r.note == "reused"]
     lines = [f"PUSH_STAGE0_REPORT tree={ctx.tree_sha[:12]} base={ctx.base_sha[:12]} mode={mode} examined={len(results)} red={len(reds)} "
-             f"reused={len(reused)} skipped={len(skipped)}{f' deferred={len(deferred)}' if deferred else ''} in {elapsed:.1f}s"]
+             f"reused={len(reused)} skipped={len(skipped)}{f' deferred={len(deferred)}' if deferred else ''}{f' unverified={len(unverified)}' if unverified else ''} in {elapsed:.1f}s"]
     for name, result in reds.items():
         lines.append(f"PUSH_STAGE0_RED {name} ({result.seconds:.1f}s)")
         lines += [f"  {ln}" for ln in result.detail.splitlines()] or ["  (no detail)"]
+        if result.reproduce:
+            lines.append(f"  reproduce: {result.reproduce}")
+    for name, result in unverified.items():
+        lines.append(f"PUSH_STAGE0_UNVERIFIED {name} ({result.seconds:.1f}s): not green, not red; nothing judged")
+        lines += [f"  {ln}" for ln in result.detail.splitlines()]
         if result.reproduce:
             lines.append(f"  reproduce: {result.reproduce}")
     for name, result in results.items():
