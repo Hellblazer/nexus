@@ -36,7 +36,7 @@ final class PciRequiredSetStore {
     private static final Table<?> T = DSL.table(DSL.name("nexus", "pci_leaf_required_set"));
     private static final Field<String> MODEL = DSL.field(DSL.name("embedding_model"), String.class);
     private static final Field<String> TENANT = DSL.field(DSL.name("tenant_id"), String.class);
-    private static final Field<Long[]> IDS = DSL.field(DSL.name("collection_ids"), SQLDataType.BIGINT.getArrayDataType());
+    private static final Field<Long[]> IDS = DSL.field(DSL.name("required_ids"), SQLDataType.BIGINT.getArrayDataType());
     private static final Field<Integer> QUALIFYING = DSL.field(DSL.name("qualifying_count"), Integer.class);
     private static final Field<Integer> CAP = DSL.field(DSL.name("cap"), Integer.class);
     private static final Field<OffsetDateTime> AT = DSL.field(DSL.name("computed_at"), OffsetDateTime.class);

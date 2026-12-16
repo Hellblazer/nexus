@@ -10,7 +10,7 @@
 
     COLUMNS.
       embedding_model, tenant_id  the leaf's key (the primary key), as the leaf's partition bounds name it.
-      collection_ids              the registry ids of the qualifying collections (the id-half candidates of PciReconcilePlanner#planWithIds).
+      required_ids                the registry ids of the qualifying collections (the id-half candidates of PciReconcilePlanner#planWithIds).
       qualifying_count            how many qualified, whether or not NX_SEARCH_PCI_MAX_PER_LEAF trimmed what the planner builds; over the cap
                                   the gate reads over_cap and the search takes today's single statement.
       cap                         NX_SEARCH_PCI_MAX_PER_LEAF as the publishing pass read it.
@@ -38,7 +38,7 @@
 CREATE TABLE nexus.pci_leaf_required_set (
     embedding_model  TEXT        NOT NULL,
     tenant_id        TEXT        NOT NULL,
-    collection_ids   BIGINT[]    NOT NULL,
+    required_ids     BIGINT[]    NOT NULL,
     qualifying_count INTEGER     NOT NULL,
     cap              INTEGER     NOT NULL,
     computed_at      TIMESTAMPTZ NOT NULL,
