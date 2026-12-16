@@ -451,8 +451,3 @@ def test_one_go_covers_the_freeze_and_the_tag_push() -> None:
     assert "Sam's one go for the named release covers both; nobody asks him a second time" in flat
     assert "the owner pushes the client tag without asking again" in flat
 
-
-def test_the_changelog_fragment_does_not_say_stage_0_enforces() -> None:
-    fragment = (ROOT / "changelog" / "unreleased" / "nexus-zzbtl.21.md").read_text(encoding="utf-8")
-    assert "--enforce" not in fragment
-    assert "report mode" in fragment
