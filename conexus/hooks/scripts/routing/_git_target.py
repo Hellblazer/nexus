@@ -167,6 +167,18 @@ def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
                 lex, phys = _join(lex, p, cmd.known), _join_physical(phys, p, cmd.known)
             gitdirs = list(call.git_dirs)
             trees = list(call.work_trees)
+            for pair in call.c_pairs:  # `-c core.worktree=<dir>` aims the command at that tree; a relative one is read from the git dir, so it is not placed
+                whole = P.expand(pair, cmd.known)
+                if whole is None:  # a word the shell fills in: unplaced when it may hold that key (the key is not literal, or it is that one)
+                    key_lit = P.expand(pair.partition("=")[0], cmd.known)
+                    unplaced = unplaced or key_lit is None or key_lit.lower() == "core.worktree"
+                    continue
+                key, _eq, val = whole.partition("=")
+                if key.lower() == "core.worktree":
+                    if P._is_abs(_native(val)):
+                        trees.append(val)
+                    else:
+                        unplaced = True
         for name, bucket in (("GIT_DIR", gitdirs), ("GIT_WORK_TREE", trees), ("GIT_INDEX_FILE", trees)):
             for v in ctx.assigned.get(name, []):
                 bucket.append(v)
@@ -442,7 +454,9 @@ def _output_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str
         return None
     knowns = [cmd.known] if not cmd.maybe else [{**cmd.maybe, **cmd.known}, {**{n: "" for n in cmd.maybe}, **cmd.known}]
     bases = t.bases or (t.directory,)
-    for word in T.output_paths(call.verb, call.args):
+    seen = {**cmd.maybe, **cmd.known}
+    args = [lit if "$" in a and (lit := P.expand(a, seen)) is not None else a for a in call.args]  # a name that holds `--output=x` is that flag
+    for word in T.output_paths(call.verb, args):
         if word in ("-", ""):
             continue
         if any(P.expand(word, k) is None for k in knowns):
@@ -480,12 +494,9 @@ def _git_present(parsed: P.Parsed) -> bool:
     return False
 
 
-_EXPANSION_VERB = re.compile(r"(?:^|[;&|(\s])\$\{?\w+\}?\s+(?:" + "|".join(sorted(T.GIT_BUILTINS, key=len, reverse=True)) + r")\b")
-
-
 def verdict_relevant(command: str) -> bool:
     """Text only: does *command* have a git word, or an expansion followed by a git verb."""
-    return P.has_git_word(command) or _EXPANSION_VERB.search(command) is not None
+    return P.has_git_text(command)
 
 
 def fallback(command: str, step: str) -> "Verdict | None":

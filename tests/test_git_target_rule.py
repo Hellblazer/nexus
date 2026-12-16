@@ -70,6 +70,10 @@ REQUIRED |= {"escape-never", "escape-ruled", "physical:-C", "physical:env-C", "p
              "same-command-link", "fail:dubious", "physical-picks-the-worktree", "same-command-link-existing-target"}
 
 
+# round 4 (nexus-h0krx.4): text the reader cannot follow is denied when it holds a git word
+REQUIRED |= {"r4:" + t for t in ("alias", "trap", "command-word", "word-split", "cluster-o", "wrapper-cluster", "core-worktree")}
+
+
 if WINDOWS:
     # A hung git needs a stub executable the Windows lookup (a real .exe only) cannot take, and a symlink needs a privilege; the
     # injected-resolver tests (tests/test_git_target_unit.py) cover a git that hangs on every platform.

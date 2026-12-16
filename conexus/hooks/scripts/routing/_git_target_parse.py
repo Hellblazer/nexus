@@ -19,7 +19,7 @@ import shlex
 from dataclasses import dataclass, field
 
 import _user_git_seatbelt as _sb
-from _git_target_tables import GIT_BUILTINS, GIT_GLOBAL_OPTIONS, GLOBAL_VALUED, WRAPPERS
+from _git_target_tables import GIT_BUILTINS, GIT_GLOBAL_OPTIONS, GLOBAL_VALUED, WRAPPER_VALUED_EXTRA, WRAPPERS
 
 #: An operator unit inside a punctuation token (``);`` is two).
 _OP_RE = re.compile(r"\&\&|\|\||;;|\|\&|[;\&|()]")
@@ -100,6 +100,10 @@ class Parsed:
     git_text: bool = False  # the command's text holds a git word anywhere
     deferred: list = field(default_factory=list)  # `$( )` bodies held by a function body: (text, depth), read after the text, from every directory it reaches
     trap_fn: bool = False  # a trap body names a function the text defines: that body may run anywhere too
+    unresolved: list = field(default_factory=list)  # why the text cannot be read (round 4): with a git word in it, the text is denied
+    ifs: bool = False  # IFS is named anywhere in the text: an unquoted expansion splits on something else than blanks
+    unquoted: frozenset = frozenset()  # names (and `@`, `*`, digits) the text expands outside quotes anywhere
+    trap_words: set = field(default_factory=set)  # every word of every trap body, to meet the aliases the text defines later
 
 
 @dataclass
@@ -124,6 +128,19 @@ def has_expansion(word: str) -> bool:
 
 def has_git_word(text: str) -> bool:
     return GIT_WORD.search(text) is not None or _DASHED.search(text) is not None
+
+
+#: A command word that is an expansion or a glob, followed by a git verb: ``$G add f`` and ``/usr/bin/gi[t] add f`` hold git whatever the word is.
+EXPANSION_VERB = re.compile(r"(?:^|[;&|(\s])(?:\$\{?\w+\}?|[^\s;&|()]*[*?\[{][^\s;&|()]*)\s+(?:" + "|".join(sorted(GIT_BUILTINS, key=len, reverse=True)) + r")\b")
+
+
+#: An ANSI-C string with an escape in it (`$'\x67it'`): a word can be spelled that has no git word in the text.
+_ANSI_ESCAPE = re.compile(r"\$'(?:[^'\\]|\\.)*\\")
+
+
+def has_git_text(text: str) -> bool:
+    """A git word, an expansion or a glob followed by a git verb, or a word spelled with an ANSI-C escape: the text may run git."""
+    return has_git_word(text) or EXPANSION_VERB.search(text) is not None or _ANSI_ESCAPE.search(text) is not None
 
 
 def expand(word: str, known: dict[str, str]) -> "str | None":
@@ -315,6 +332,16 @@ def _normalise(events: list[tuple[str, object]]) -> list[tuple[str, object]]:
     return out
 
 
+def _cluster(flag: str, valued: frozenset) -> tuple[int, "str | None", str]:
+    """``(words the short-option cluster takes, its valued letter, the value glued to it)``: ``-la`` takes two when ``a`` is valued
+    and ends the cluster (the next word is its value), one when the value is glued (``-ox``) or no letter is valued."""
+    for k in range(1, len(flag)):
+        if "-" + flag[k] in valued:
+            glued = flag[k + 1:]
+            return (1 if glued else 2), flag[k], glued
+    return 1, None, ""
+
+
 def _head(words: list[str]) -> tuple[int, dict[str, str], "str | None"]:
     """``(index of the command word, prefix assignments, env -C dir)``; the words of a wrapper and of ``env -S`` are skipped."""
     i, n = 0, len(words)
@@ -333,11 +360,7 @@ def _head(words: list[str]) -> tuple[int, dict[str, str], "str | None"]:
             i += 1
         elif base in WRAPPERS:
             i += 1
-            valued = _sb._WRAPPER_VALUE_FLAGS.get(base, frozenset())
-            if base == "exec":
-                valued = valued | {"-a"}  # `exec -a NAME cmd`
-            elif base == "time":
-                valued = valued | {"-f", "-o", "--format", "--output"}  # GNU time
+            valued = _sb._WRAPPER_VALUE_FLAGS.get(base, frozenset()) | WRAPPER_VALUED_EXTRA.get(base, frozenset())
             while i < n and (words[i].startswith("-") or _ASSIGN.match(words[i])):
                 f = words[i]
                 if (m := _ASSIGN.match(f)) is not None and not f.startswith("-"):
@@ -351,8 +374,10 @@ def _head(words: list[str]) -> tuple[int, dict[str, str], "str | None"]:
                 skip = 1
                 if base == "env" and f in ("-S", "--split-string") and i + 1 < n:
                     skip = 2
-                elif base == "env" and f.startswith("-") and not f.startswith("--") and "S" in f[1:] and f[f.index("S") + 1:] == "" and i + 1 < n:
-                    skip = 2
+                elif f not in valued and f.startswith("-") and not f.startswith("--") and len(f) > 2:
+                    skip, letter, glued = _cluster(f, valued)  # `-la x`, `-ao x`, `-nu root`, `-iC dir`: the valued letter takes the rest or the next word
+                    if base == "env" and letter == "C":
+                        chdir = glued or (words[i + 1] if i + 1 < n else None)
                 i += 2 if f in valued else skip
             if base == "timeout":
                 i += 1
@@ -422,10 +447,114 @@ def drive_relative(word: str) -> bool:
     return bool(re.match(r"^[A-Za-z]:[^\\/]", word))
 
 
+def unresolve(out: Parsed, why: str, text: str = "") -> None:
+    """The text cannot be followed (round 4, fail closed): when it holds a git word it is denied, as an unplaced git command. *text* is
+    what the cause holds, whose own git word counts (an alias value spelled ``$'gi''t'`` has none in the command's text)."""
+    if why not in out.unresolved:
+        out.unresolved.append(why)
+    if text and has_git_text(text):
+        out.git_text = True
+
+
+#: Characters in an alias value that make it more than a run of words: an operator, a quote, an escape, an expansion, a newline.
+_ALIAS_SYNTAX = re.compile(r"[;&|()<>\n$`'\"\\]")
+#: Characters in a trap body, other than operators and blanks, that the word reader would read differently from the shell: a quote, an
+#: escape, an expansion, a brace or a glob.
+_TRAP_SYNTAX = re.compile(r"[$`'\"\\{}*?\[]")
+_REF = re.compile(r"\$(?:\{([A-Za-z_]\w*|[0-9@*])|([A-Za-z_]\w*|[0-9@*]))")
+_IFS = re.compile(r"(?<![\w])IFS(?![\w])")
+
+
+def unquoted_names(text: str) -> frozenset:
+    """The names (``@``, ``*`` and digits too) that *text* expands outside every pair of quotes, anywhere in it. A name that is only ever
+    expanded inside double quotes is one word; any other is split at the blanks of its value, and again at the characters of IFS."""
+    names: set[str] = set()
+    i, n = 0, len(text)
+    sq = dq = ansi = False
+    saved: list[tuple[bool, int]] = []  # per open `$(`: the quote state outside it, and the parentheses open inside it
+    paren = 0
+    bt_open, bt_dq = False, False
+    while i < n:
+        c = text[i]
+        if sq or ansi:
+            if ansi and c == "\\":
+                i += 2
+                continue
+            if c == "'":
+                sq = ansi = False
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and not dq:
+            sq = True
+        elif c == '"':
+            dq = not dq
+        elif c == "`":
+            if bt_open:
+                dq, bt_open = bt_dq, False
+            else:
+                bt_dq, bt_open, dq = dq, True, False
+        elif c == "$":
+            nxt = text[i + 1:i + 2]
+            if nxt == "'" and not dq:
+                ansi = True
+                i += 2
+                continue
+            if nxt == "(":
+                saved.append((dq, paren))
+                dq, paren = False, 0
+                i += 2
+                continue
+            m = _REF.match(text, i)
+            if m is not None:
+                if not dq:
+                    names.add(m.group(1) or m.group(2))
+                i = m.end()
+                continue
+        elif saved:
+            if c == "(":
+                paren += 1
+            elif c == ")":
+                if paren == 0:
+                    dq, paren = saved.pop()
+                else:
+                    paren -= 1
+        i += 1
+    return frozenset(names)
+
+
+def _word_risk(cmd: Cmd, out: Parsed) -> "str | None":
+    """Why the words of a git command cannot be read: a verb the shell fills in (it can be ``-C`` or any option, quoted or not), or an
+    argument that expands outside quotes where the name is unknown, the value is empty or holds blanks, or IFS is named anywhere in
+    the text (the expansion is then more than one word, or none). None when the words stand as written."""
+    call = git_call(cmd)
+    if call is None:
+        return None
+    seen = {**cmd.maybe, **cmd.known}
+    if call.hidden_verb:
+        lit = expand(call.verb or "", seen)
+        if lit is None or lit == "" or lit.startswith("-") or any(c.isspace() for c in lit) or out.ifs:
+            return "word-split"
+    for w in cmd.args:
+        if "$" not in w:
+            continue
+        names = {m.group(1) or m.group(2) for m in _REF.finditer(w)}
+        if names and not names & out.unquoted:
+            continue  # only ever expanded inside double quotes: one word, read by value as before
+        lit = expand(w, seen)
+        if lit is None or lit == "" or any(c.isspace() for c in lit) or out.ifs:
+            return "word-split"
+    return None
+
+
 def parse(command: str, cwd: str) -> Parsed:
     """The simple commands of *command* with the directories each can run in. Raises :class:`ParseFailure`."""
     out = Parsed([], False, [])
-    out.git_text = has_git_word(command)
+    out.git_text = has_git_text(command)
+    out.ifs = _IFS.search(command) is not None
+    out.unquoted = unquoted_names(command)
     bodies = _heredoc_bodies(command)
     cdpath = "CDPATH" in os.environ
     out.home_reassigned = HOME_ASSIGN_RE.search(command) is not None
@@ -440,6 +569,10 @@ def parse(command: str, cwd: str) -> Parsed:
         while out.deferred:
             body, d = out.deferred.pop(0)
             _parse_text(body, frozenset(anywhere), out, [], d, cdpath)
+    if out.trap_words & out.aliases.keys():  # an alias the text defines, named in a trap body: it may be anything, wherever the shell is then
+        unresolve(out, "trap-text")
+    if out.unresolved and out.git_text:  # text that cannot be followed, with a git word in it: one git command that runs where it cannot be placed
+        out.cmds.append(Cmd(["git", out.unresolved[0]], 0, {}, (None,)))
     return out
 
 
@@ -793,9 +926,14 @@ def _interpret(
                 words = [*words[:idx_head], *parts, *words[idx_head + 1:]]
                 head_word = parts[0]
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
+        if idx_head < len(words) and ("$" in head_word or "`" in head_word or head_word == SUBST or _BRACE.search(head_word) is not None
+                                      or (head_word not in ("[", "[[", "]]") and any(c in head_word for c in "*?["))):
+            unresolve(out, "command-word", head_word)  # a command word the shell fills in, whose value this text does not fix
         cmd = Cmd(words, idx_head, assigns, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
                   env_chdir=env_chdir,
                   known=dict(here), maybe={} if in_fn_body else dict(maybe))
+        if (why := _word_risk(cmd, out)) is not None:
+            unresolve(out, why)
         if in_region and in_function[ci - 1] and not region_changes[ci - 1]:
             out.fn_cmds.append(cmd)
         for op, _operand in redirs:
@@ -847,7 +985,10 @@ def _interpret(
             for a in words[idx_head + 1:]:
                 if "=" in a and not a.startswith("-"):
                     name, _eq, value = a.partition("=")
-                    aliases[name] = value
+                    if _ALIAS_SYNTAX.search(value) or value[-1:] in (" ", "\t"):  # shell syntax, or a trailing blank (the next word is an alias too)
+                        unresolve(out, "alias-syntax", value)  # not spliced as words: the text it would run cannot be placed
+                    else:
+                        aliases[name] = value
                     if name in _REDEF:
                         redefined = out.redefined = True
         trap_moves = False
@@ -855,8 +996,13 @@ def _interpret(
             targs = [w for w in words[idx_head + 1:]]
             while targs and targs[0] in ("-p", "-l", "--"):
                 targs.pop(0)
+            if any("$" in w or "`" in w or SUBST in w for w in targs):  # `trap "$@" DEBUG`, a name or a substitution in place of the body or a signal
+                unresolve(out, "trap-text", " ".join(targs))
             if len(targs) >= 2 and targs[0] not in ("-", ""):
                 body = targs[0]
+                out.trap_words.update(re.split(r"[\s;&|()<>]+", body))
+                if _TRAP_SYNTAX.search(body):  # a quote, an escape, an expansion in the body: the words below are not what the shell runs
+                    unresolve(out, "trap-text", body)
                 lit = expand(body, here) if has_expansion(body) else body
                 if lit is None and re.match(r"\s*[$`]", body) or SUBST in body and body.strip() == SUBST:
                     lit = "git trap-body" if out.git_text else "true"  # the whole body is filled in at run time: it may be anything

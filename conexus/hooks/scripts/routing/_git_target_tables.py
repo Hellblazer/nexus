@@ -48,6 +48,15 @@ GIT_GLOBAL_OPTIONS: frozenset[str] = frozenset("""
 #: Wrappers the seatbelt skips; the command after them is the one that runs.
 WRAPPERS: frozenset[str] = frozenset({"env", "command", "exec", "nohup", "sudo", "nice", "timeout", "time", "builtin"})
 
+#: Options of those wrappers that take a value, on top of the seatbelt's own list (``_user_git_seatbelt._WRAPPER_VALUE_FLAGS``): the
+#: value is the next word (or the rest of a short cluster), not the command.
+WRAPPER_VALUED_EXTRA: dict[str, frozenset[str]] = {
+    "exec": frozenset({"-a"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "env": frozenset({"-a", "-P", "--argv0"}),
+    "sudo": frozenset({"--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--chroot", "--close-from"}),
+}
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Row A: the read-only allowlist
 # ---------------------------------------------------------------------------------------------------------------------
@@ -424,9 +433,10 @@ def output_paths(verb: str, args: list[str]) -> list[str]:
             elif i < len(args):
                 out.append(args[i])
                 i += 1
-        elif verb in ("archive", "format-patch") and a.startswith("-o") and not a.startswith("--"):
-            if len(a) > 2:
-                out.append(a[2:])
+        elif verb in ("archive", "format-patch") and a.startswith("-") and not a.startswith("--") and "o" in a[1:]:
+            k = a.index("o", 1)  # `-o`, `-ko`, `-no`, `-so`, `-ksno`: the letter `o` ends the cluster's flags; its value is what follows it or the next word
+            if len(a) > k + 1:
+                out.append(a[k + 1:])
             elif i < len(args):
                 out.append(args[i])
                 i += 1

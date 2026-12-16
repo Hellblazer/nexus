@@ -758,3 +758,63 @@ def test_the_cd_habit_is_in_every_place_an_agent_reads_it() -> None:
     assert "After `cd`, use `&&` or `git -C`." in row
     text = G._text("A", what="commit", target="/p/primary")
     assert "In your worktree, use && after cd or git -C." in text and "stop and hand back" in text
+
+
+# ---- round 4 (nexus-h0krx.4): text the reader cannot follow ----------------------------------------------------------------------------
+
+
+def _causes(command: str) -> list[str]:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    return list(P.parse(command, "/work").unresolved)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("git -C $W add f", {"W"}), ('git -C "$W" add f', set()), ("git -C ${W} $X", {"W", "X"}), ('echo "$(git -C $W x)"', {"W"}),
+    ("echo '$W'", set()), ("echo $'a\\'$W'", set()), ('echo "a $W b"', set()), ("echo $@ $1 \"$2\"", {"@", "1"}), ('echo `git $W`', {"W"}),
+    ('echo "`git -C $W x`"', {"W"}), ("echo \\$W", set()), ('x="$W"; git $V', {"V"}),
+])
+def test_unquoted_names_reads_the_names_a_text_expands_outside_quotes(text: str, expected: set) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert set(P.unquoted_names(text)) == expected
+
+
+def test_every_round_four_cause_fires_on_a_case_of_the_table() -> None:
+    """Non-vacuity: each unresolved-text cause the code names is the cause of at least one deny row, and the allow rows next to it are not."""
+    fired: set[str] = set()
+    for c in C.CASES:
+        if "round4" in c.tags and c.row and "<" in c.cmd:
+            fired |= set(_causes(c.cmd.replace("<primary>", "/p").replace("<sibling>", "/s").replace("<nested>", "/n")))
+    assert {"alias-syntax", "trap-text", "command-word", "word-split"} <= fired, fired
+
+
+def test_unresolved_text_denies_only_when_it_holds_a_git_word() -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert _causes("alias g='a; b'; make test") == ["alias-syntax"]
+    assert not any(P.git_call(c) for c in P.parse("alias g='a; b'; make test", "/work").cmds)
+    synthetic = [c for c in P.parse("alias g='a; b'; git status", "/work").cmds if c.words[:2] == ["git", "alias-syntax"]]
+    assert len(synthetic) == 1 and synthetic[0].dirs == (None,)
+    assert [c.words for c in P.parse("$G add f", "/work").cmds if c.words[0] == "git"] == [["git", "command-word"]]  # an expansion and a git verb
+    # a value whose own text holds the git word the command's text does not (`$'gi''t'` reads as `$git` once the quotes are gone)
+    assert [c for c in P.parse("alias g=$'gi''t'; g", "/work").cmds if c.words[:2] == ["git", "alias-syntax"]]
+
+
+@pytest.mark.parametrize("flag,valued,expected", [
+    ("-la", {"-a"}, (2, "a", "")), ("-ao", {"-f", "-o"}, (2, "o", "")), ("-ox", {"-f", "-o"}, (1, "o", "x")), ("-nu", {"-u"}, (2, "u", "")),
+    ("-iC", {"-C", "-u"}, (2, "C", "")), ("-C/x", {"-C"}, (1, "C", "/x")), ("-ip", {"-u"}, (1, None, "")), ("-10", {"-n"}, (1, None, "")),
+])
+def test_a_wrappers_option_cluster_is_read_letter_by_letter(flag: str, valued: set, expected: tuple) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert P._cluster(flag, frozenset(valued)) == expected
+
+
+@pytest.mark.parametrize("verb,args,expected", [
+    ("format-patch", ["-ko", "d", "-1"], ["d"]), ("format-patch", ["-no../d", "-1"], ["../d"]), ("format-patch", ["-ksno", "d"], ["d"]),
+    ("archive", ["-vo", "x.tar", "HEAD"], ["x.tar"]), ("format-patch", ["-k", "-1"], []), ("format-patch", ["--", "-ko", "d"], []),
+    ("archive", ["--format=tar", "HEAD"], []), ("diff", ["-ko", "d"], []),
+])
+def test_output_paths_reads_o_inside_a_short_cluster(verb: str, args: list, expected: list) -> None:
+    assert T.output_paths(verb, args) == expected
