@@ -51,12 +51,13 @@ def _recording(engines: list[Any]) -> type[engine_mod.StubIdentityEngine]:
     return Recording
 
 
-def _act(session: Any, out: Any, tool: str, send: Any = None, **arguments: Any) -> Any:
+def _act(session: Any, out: Any, tool: str, send: Any = None, *, failed: bool = False, unchecked: bool = False, **arguments: Any) -> Any:
     """Play one model tool call after the prompt: ``send()`` is the engine request the tool sends (None: it sent nothing), and the call is
     recorded with the time span around it, floored at the end of the prompt's hook."""
     began = time.monotonic()
     reply = send() if send else None
-    call = ModelCall(tool, began, time.monotonic(), f"call-{tool}-{began:.3f}", floor_s=out.hook_completed_s or 0.0, arguments=arguments)
+    call = ModelCall(tool, began, time.monotonic(), f"call-{tool}-{began:.3f}", floor_s=out.hook_completed_s or 0.0, arguments=arguments,
+                     failed=failed, unchecked=unchecked)
     session.tool_calls.append(call)
     return reply, dataclasses.replace(out, tool_calls=out.tool_calls + (call,))
 
@@ -101,6 +102,38 @@ def test_a_request_after_a_hung_hook_is_the_models_only_when_a_tool_call_explain
         assert "POST /v1/tuples/in at +" in result.reason and "no model tool call explains it" in result.reason
 
 
+@pytest.mark.parametrize("repeat", [False, True])
+def test_two_tuple_rd_calls_codex_marked_failed_against_the_hung_engine_explain_their_rd_requests(tmp_path: Path, peek_market: Path,
+                                                                                                    monkeypatch: pytest.MonkeyPatch,
+                                                                                                    repeat: bool) -> None:
+    """The real-model run's shape (r4 F1): after the first hung prompt the model reads its mailbox with ``tuple_rd`` twice; the engine
+    hangs, Codex marks both calls Failed, and each call's request (with the client's one identical retry, when ``repeat``) is in its span.
+    The breaker part blames no request the hook did not send."""
+    engines: list[Any] = []
+    real_prompt = ctxm.TurnSession.prompt
+    rd = {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"}}
+
+    def prompt(self: Any, text: str, **kw: Any) -> Any:
+        out = real_prompt(self, text, **kw)
+        if text == "hung read 1":
+            time.sleep(0.2)  # past the hook's window and its 0.05 s edge
+            engine = engines[-1]
+
+            def send() -> None:
+                for _ in range(2 if repeat else 1):
+                    engine.handle("POST", "/v1/tuples/rd", engine.issued[0].token, rd)
+
+            for _ in range(2):
+                _, out = _act(self, out, "tuple_rd", send, failed=True, **rd)
+        return out
+
+    monkeypatch.setattr(hook_runs, "StubIdentityEngine", _recording(engines))
+    monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
+    result = run_checks(tmp_path, peek_market, (hook_runs.check_hook_timeout,))["results"]["hook-timeout:breaker"]
+    assert result.status == Status.PASS, f"{result.status.value}: {result.reason}"
+    assert "POST /v1/tuples/rd at +" in result.reason and "through its tool tuple_rd" in result.reason
+
+
 @pytest.mark.parametrize("other", ["tuple_in", "peek_while_the_breaker_is_open", "peek_at_another_time"])
 def test_a_request_the_hook_makes_after_its_deadline_still_fails_beside_the_models_other_calls(tmp_path: Path, peek_market: Path,
                                                                                                monkeypatch: pytest.MonkeyPatch,
@@ -115,10 +148,10 @@ def test_a_request_the_hook_makes_after_its_deadline_still_fails_beside_the_mode
         if other == "tuple_in":
             _, out = _act(self, out, "tuple_in", lambda: engines[-1].handle("POST", "/v1/tuples/in", engines[-1].issued[0].token, BOX),
                           claimant="i101")
-        elif other == "peek_while_the_breaker_is_open" and text == "inside the window, engine back":
-            _, out = _act(self, out, "mailbox_peek")  # the open breaker skipped the read: no request went out
-        elif other == "peek_at_another_time" and text == "healthy prompt after the window":
-            _, out = _act(self, out, "mailbox_peek")  # long after every straggler
+        elif other == "peek_while_the_breaker_is_open" and text == "hung read 1":
+            _, out = _act(self, out, "mailbox_peek", unchecked=True)  # the skipped read: the fixed notice, no request went out
+        elif other == "peek_at_another_time" and text == "hung read 1":
+            _, out = _act(self, out, "mailbox_peek")  # a peek whose span ends before the straggler read of this hung prompt begins
         return out
 
     monkeypatch.setattr(hook_runs, "StubIdentityEngine", _recording(engines))

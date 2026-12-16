@@ -12,6 +12,7 @@ hook's.
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -112,11 +113,26 @@ class TestModelToolCalls:
     def test_only_the_completed_nexus_mcp_tool_calls_of_this_thread_are_read(self) -> None:
         events = [_item("tuple_in", ident="a"), _item("tuple_ack", ident="b"), _item("shell", kind="commandExecution"),
                   _item("tuple_in", thread="other"), _item("tuple_in", server="other", ident="c"),
-                  _item("tuple_in", status="failed", ident="d"), _item("tuple_in", status="declined", ident="e"),
+                  _item("tuple_in", status="declined", ident="e"),
                   _item("tuple_in", status="inProgress", ident="f"),
                   {"method": "hook/completed", "params": {"threadId": THREAD, "run": {}}, "_at": 2.0},
                   {"method": "item/completed", "params": {"threadId": THREAD, "item": {"type": "contextCompaction"}}, "_at": 3.0}]
         assert [(c.tool, c.id) for c in ctxm.model_tool_calls(events, THREAD)] == [("tuple_in", "a"), ("tuple_ack", "b")]
+
+    def test_a_call_codex_marked_failed_is_kept_flagged_and_declined_and_running_calls_are_not(self) -> None:
+        events = [_item("tuple_rd", ident="a"), _item("tuple_rd", status="failed", ident="b"), _item("tuple_rd", status="declined", ident="c"),
+                  _item("tuple_rd", status="inProgress", ident="d")]
+        assert [(c.id, c.failed) for c in ctxm.model_tool_calls(events, THREAD)] == [("a", False), ("b", True)]
+
+    def test_a_peek_whose_result_is_the_fixed_notice_is_flagged_unchecked_and_other_results_are_not(self) -> None:
+        def result(text: str) -> dict[str, Any]:
+            return {"content": [{"type": "text", "text": json.dumps({"hookSpecificOutput": {"additionalContext": text}})}]}
+
+        events = [_item("mailbox_peek", ident="a", result=result("Nexus: mail could not be checked.")),
+                  _item("mailbox_peek", ident="b", result=result("Nexus mailbox reference " + "a" * 64)),
+                  _item("mailbox_peek", ident="c", result=result("Nexus: this engine cannot list mailbox references, so mail could not be checked.")),
+                  _item("mailbox_peek", ident="d")]
+        assert [(c.id, c.unchecked) for c in ctxm.model_tool_calls(events, THREAD)] == [("a", True), ("b", False), ("c", False), ("d", False)]
 
     def test_a_call_carries_the_times_of_its_started_and_completed_events_and_its_arguments(self) -> None:
         events = [_started("a", 5.0), _item("tuple_in", ident="a", at=6.5, arguments={"claimant": "i101"})]

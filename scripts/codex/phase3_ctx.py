@@ -23,7 +23,7 @@ from phase3_engine import SilentListener, StubIdentityEngine, Touch, allow_write
 from phase3_fixture import FixtureModel
 from phase3_home import BuildSource, Capabilities, HomeError, Sandbox, skip_reason_for_hook
 from phase3_mcp import McpStdio
-from phase3_requests import NEXUS_SERVER, ModelCall, Unused, route_tools
+from phase3_requests import NEXUS_SERVER, UNCHECKED_RE, ModelCall, Unused, route_tools
 from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, HOOK_TIMEOUT_S, NOTICE_RE, READ_DEADLINE_S, NotImplementedPart,
                           Result, Skip, Status, Tier)
 
@@ -322,7 +322,11 @@ class TurnSession:
         self.tool_calls.extend(calls)
         out = Prompt(text, at, status, hooks[0]["params"]["run"] if hooks else None,
                      starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via, tuple(calls))
-        self.ctx.latencies.append({"session": self.name, "prompt": text[:48], "hook": out.hook_status, "latency_s": out.latency_s})
+        row = {"session": self.name, "prompt": text[:48], "hook": out.hook_status, "latency_s": out.latency_s}
+        if calls:  # what the model did after the hook, in seconds after the prompt began: the evidence an attribution rests on
+            row["model_calls"] = [{"tool": c.tool, "failed": c.failed, "unchecked": c.unchecked, "from_s": round(c.started_s - at, 3),
+                                   "to_s": round(c.completed_s - at, 3), "arguments": sorted(c.arguments)} for c in calls]
+        self.ctx.latencies.append(row)
         return out
 
 
@@ -342,9 +346,11 @@ def hook_context(events: list[dict[str, Any]]) -> str:
 def model_tool_calls(events: list[dict[str, Any]], thread: str) -> list[ModelCall]:
     """The MCP tool calls the model made on ``thread`` in ``events``: every completed ``mcpToolCall`` item of the ``nexus`` server
     (``ThreadItem`` of the App Server protocol, which names ``server``, ``tool``, ``status`` and ``arguments``), with the harness
-    times of its ``item/started`` and ``item/completed`` events. A call of another server, one that did not complete (failed,
-    declined, still running) or one without a tool name explains nothing and is left out. With no ``item/started`` the start is
-    the completion less the item's ``durationMs``, else the completion itself (a span of no length)."""
+    times of its ``item/started`` and ``item/completed`` events. A call Codex marked ``failed`` is kept and flagged: it sent its
+    requests, and explains those, but never mail it took. A call of another server, a declined or still running one, or one without a
+    tool name explains nothing and is left out. With no ``item/started`` the start is the completion less the item's ``durationMs``,
+    else the completion itself (a span of no length). A call whose result holds the peek's fixed "could not be checked" notice is
+    flagged ``unchecked``."""
     def items(method: str) -> list[tuple[dict[str, Any], float]]:
         return [(e["params"]["item"], float(e.get("_at", 0.0))) for e in events if e["method"] == method
                 and e["params"].get("threadId") == thread and isinstance(e["params"].get("item"), dict)]
@@ -353,13 +359,14 @@ def model_tool_calls(events: list[dict[str, Any]], thread: str) -> list[ModelCal
     calls: list[ModelCall] = []
     for item, done_at in items("item/completed"):
         if item.get("type") != "mcpToolCall" or not item.get("tool") or item.get("server") != NEXUS_SERVER \
-                or item.get("status") != "completed":
+                or item.get("status") not in ("completed", "failed"):
             continue
         ms = item.get("durationMs")
         start = begun.get(str(item.get("id")), done_at - float(ms) / 1000 if isinstance(ms, (int, float)) else done_at)
         args = item.get("arguments")
-        calls.append(ModelCall(str(item["tool"]), start, done_at, str(item.get("id", "")),
-                               arguments=args if isinstance(args, dict) else {}))
+        calls.append(ModelCall(str(item["tool"]), start, done_at, str(item.get("id", "")), arguments=args if isinstance(args, dict) else {},
+                               failed=item.get("status") == "failed",
+                               unchecked=bool(UNCHECKED_RE.search(json.dumps(item.get("result") or "", default=str)))))
     return calls
 
 
@@ -404,7 +411,7 @@ def who_handled(engine: StubIdentityEngine, calls: Sequence[ModelCall], since_s:
     unexplained: list[tuple[str, Touch]] = []
     for mail, touch in engine.touches_since(since_s):
         body = {"claimant": touch.claimant, "subspace": f"mailbox/{to.get(mail, '')}", "claim_id": touch.claim_id}
-        call = pool.take(route_tools(touch.route), touch.at_s, body)
+        call = pool.take(route_tools(touch.route), touch.at_s, body, mail=True)
         (by_model.append((mail, touch, call.tool)) if call else unexplained.append((mail, touch)))
     return Handling(by_model, unexplained)
 

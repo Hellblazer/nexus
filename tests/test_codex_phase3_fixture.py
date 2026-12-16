@@ -388,6 +388,41 @@ class TestModelAndPrompt:
         assert prompt.hook_status == "completed" and prompt.latency_s == 0.007
         assert ctx.latencies == [{"session": "n", "prompt": "hi", "hook": "completed", "latency_s": 0.007}]
 
+    def test_the_prompt_floors_every_call_at_the_hooks_end_and_records_the_calls_it_saw(self, tmp_path: Path) -> None:
+        """No call of the model began before the prompt's hook ended: ``prompt()`` floors each call there, so a request inside the span of
+        a call that Codex reported started before the hook's end is still the hook's."""
+        def item(method: str, ident: str, at: float, tool: str = "tuple_in", **extra: Any) -> dict[str, Any]:
+            return {"method": method, "_at": at, "params": {"threadId": "T", "item": {
+                "id": ident, "type": "mcpToolCall", "server": "nexus", "tool": tool, "status": "completed", "arguments": {}, **extra}}}
+
+        class FakeApp:
+            def __init__(self) -> None:
+                self.events: list[dict[str, Any]] = []
+                self.done = {"method": "turn/completed", "params": {"threadId": "T", "turn": {"status": "completed"}}}
+
+            def rpc(self, method: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+                if method == "turn/start":
+                    self.events += [item("item/started", "early", 9.0), item("item/completed", "early", 9.5),
+                                    {"method": "hook/completed", "_at": 10.0, "params": {"run": {
+                                        "eventName": "userPromptSubmit", "sourcePath": "/p", "displayOrder": 0, "status": "completed",
+                                        "durationMs": 5}}},
+                                    item("item/started", "late", 11.0, "tuple_rd"), item("item/completed", "late", 12.0, "tuple_rd", status="failed")]
+                return {"data": []} if method == "hooks/list" else {}
+
+            def until(self, match: Any, seconds: float | None = None) -> dict[str, Any]:
+                return self.done
+
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        ctx = ctxm.Ctx(sb=sb, caps=home.Capabilities(), roots={}, clock=lambda: 8.0)
+        session = ctxm.TurnSession(ctx, sb, FakeApp(), fixture.FixtureModel(), "T", {}, "n")  # type: ignore[arg-type]
+        prompt = session.prompt("hi")
+        assert [(c.id, c.floor_s, c.failed) for c in prompt.tool_calls] == [("early", 10.0, False), ("late", 10.0, True)]
+        assert session.tool_calls == list(prompt.tool_calls)
+        assert not prompt.tool_calls[0].covers(9.4) and prompt.tool_calls[1].covers(11.5)
+        assert ctx.latencies[0]["model_calls"] == [
+            {"tool": "tuple_in", "failed": False, "unchecked": False, "from_s": 1.0, "to_s": 1.5, "arguments": []},
+            {"tool": "tuple_rd", "failed": True, "unchecked": False, "from_s": 3.0, "to_s": 4.0, "arguments": []}]
+
     def test_the_latency_table_has_min_median_max_and_never_reads_a_missing_duration_as_zero(self) -> None:
         table = ctxm.latency_table([{"latency_s": 0.2}, {"latency_s": 1.5}, {"latency_s": None}, {"latency_s": 0.4}])
         assert (table["min_s"], table["p50_s"], table["median_s"], table["max_s"]) == (0.2, 0.4, 0.4, 1.5)
