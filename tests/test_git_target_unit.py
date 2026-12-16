@@ -455,13 +455,17 @@ def test_the_seatbelts_function_is_put_back_when_decide_raises(world: World, mon
 
 
 @contextlib.contextmanager
-def _as_windows():
+def _as_os(name: str):
     old = os.name
-    os.name = "nt"
+    os.name = name
     try:
         yield
     finally:
         os.name = old
+
+
+def _as_windows():
+    return _as_os("nt")
 
 
 def _fwd(path: "str | None") -> "str | None":
@@ -486,10 +490,11 @@ def test_a_drive_letter_after_one_slash_is_read_as_the_drive_on_windows(raw: str
 
 
 def test_a_drive_letter_after_one_slash_is_left_alone_off_windows() -> None:
-    if WINDOWS:
-        pytest.skip("this is the off-Windows reading")
-    assert G._native("/C:/Users/x") == "/C:/Users/x"
-    assert G._native("/c/Users/x") == "/c/Users/x"
+    with _as_os("posix"):
+        drive = G._native("/C:/Users/x")
+        msys = G._native("/c/Users/x")
+    assert drive == "/C:/Users/x"
+    assert msys == "/c/Users/x"
 
 
 def test_every_reading_of_a_path_places_a_slash_drive_path_on_the_drive() -> None:
