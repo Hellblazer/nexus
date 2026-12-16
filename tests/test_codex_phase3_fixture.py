@@ -872,9 +872,11 @@ class TestTurnPartsAgainstTheFixture:
         ({"STUB_READ_DEADLINE": "2.2"}, "hook-timeout:breaker", "against a 1.5 s read deadline"),
         ({"STUB_REMINT_AFTER": "2"}, "mcp-reload:turn", "after the reload"),  # the warm and the control peek are fine; the server then loses its identity
         ({"STUB_PEEK_CLAIMS": "1"}, "mcp-reload:turn", "no model tool call explains"),  # a hook that consumes the mail it shows
+        ({"STUB_PEEK_CLAIMS": "1"}, "nexus-unavailable:turn", "no model tool call explains"),
     ])
     def test_a_deliberately_broken_fixture_fails(self, tmp_path: Path, peek_market: Path, env: dict[str, str], part: str, why: str) -> None:
-        checks = {"hook-timeout:breaker": (hook_runs.check_hook_timeout,), "mcp-reload:turn": (runs.check_mcp_reload,)}[part]
+        checks = {"hook-timeout:breaker": (hook_runs.check_hook_timeout,), "mcp-reload:turn": (runs.check_mcp_reload,),
+                  "nexus-unavailable:turn": (runs.check_nexus_unavailable,)}[part]
         result = run_checks(tmp_path, peek_market, checks, **env)["results"][part]
         assert result.status == Status.FAIL and why in result.reason, f"{part}: {result.status.value}: {result.reason}"
 
