@@ -9,8 +9,9 @@
 --
 -- RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): rdr229-p41-step5-name-lookup-functions (vectors-095, before the registry changeset below) rewrites 22 registry-by-label functions live-first, behind a CONTINUE precondition on the drop move, so on the head
 -- schema this file is loaded against it is skipped as well and the functions keep the bodies the drop move left; a label here is held by one row, which both bodies resolve to the same row.
--- Follows the schema through changeset vectors-098-1 (the last changeset before the grants blocks of db.changelog-master.xml; it adds the table
--- nexus.pci_leaf_required_set, RDR-270 nexus-w47y6.14, which nothing here names: a global table of the index builder's per-leaf required set, no foreign key
+-- Follows the schema through changeset vectors-098-2 (the last changeset before the grants blocks of db.changelog-master.xml; it redefines the function
+-- nexus.drop_tenant_partitions with one more DELETE, RDR-270 nexus-w47y6.14, a function this file does not call; before it, vectors-098-1 adds the table
+-- nexus.pci_leaf_required_set, which nothing here names: a global table of the index builder's per-leaf required set, no foreign key
 -- to a table this file writes; before it, vectors-097-3, which with vectors-097-1 adds the
 -- table nexus.chunk_pending_sweep, shakedown 880-c, which nothing here names: it has no foreign key to a table this file writes, and a chunk, a manifest row or an
 -- orphaning record seeded here is neither recorded in it nor read from it; before them, vectors-096-1 adds
