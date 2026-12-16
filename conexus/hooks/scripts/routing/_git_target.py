@@ -41,10 +41,13 @@ def _text(key: str, **kw: str) -> str:
     end = "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
     texts = {
         "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). In your worktree, use && after cd or git -C. Else stop and hand back; do not reword or reroute. ",
+        # the payload cwd is the primary and the text moves nothing: in a subagent a cd from an earlier Bash call is not kept (nexus-h0krx.22).
+        # The target is left out, as it is the payload cwd; the routing log carries it.
+        "A-nocd": "git {what} is denied: a cd from an earlier call does not carry over in a subagent, so this runs in a main checkout, not a linked worktree. Use git -C <worktree> or cd <worktree> && git in one call. Else stop and hand back; do not reword or reroute. ",
         "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }
-    for keep in ((28, 24, 12, 0) if key == "A" else (60, 40, 24, 12, 0)):
+    for keep in ((28, 24, 12, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
         out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
         if len(out.encode("utf-8")) <= _MAX_BYTES:
             return out
@@ -469,6 +472,17 @@ def _output_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str
     return None
 
 
+def _moved_by_nothing(ctx: Ctx, cmd: P.Cmd, call: P.GitCall) -> bool:
+    """True when the payload cwd is the main checkout and nothing in the text moves *cmd* off it: no ``cd``, ``-C``, ``env -C``,
+    ``--git-dir``, ``--work-tree``, ``GIT_DIR``, ``GIT_WORK_TREE`` or ``GIT_INDEX_FILE``. Such a command runs there because the
+    shell it runs in starts there: a subagent's ``cd`` from an earlier Bash call does not carry over (nexus-h0krx.22)."""
+    if ctx.parsed.has_dir_change or call.dash_c or cmd.env_chdir is not None or call.git_dirs or call.work_trees:
+        return False
+    if any(n.upper() in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE") for n in ctx.assigned):
+        return False
+    return bool(ctx.cwd) and cmd.dirs == (ctx.cwd,) and ctx.res.classify(ctx.cwd) == "primary"
+
+
 def _row_a(ctx: Ctx) -> "Verdict | None":
     if not ctx.session:
         return None
@@ -483,7 +497,7 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
             bad = _a_allows(ctx, cmd, call, t.directory)
             if bad is not None:
                 what = (call.verb or "command") + (" (" + bad + ")" if bad and bad != call.verb else "")
-                return _deny("A", t.label, what, _text("A", what=what, target=t.label))
+                return _deny("A", t.label, what, _text("A-nocd" if _moved_by_nothing(ctx, cmd, call) else "A", what=what, target=t.label))
     return None
 
 
