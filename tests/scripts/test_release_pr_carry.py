@@ -175,6 +175,26 @@ def test_the_api_side_asks_for_this_workflows_pull_request_runs_and_their_artifa
     assert any(c.startswith("/repos/o/r/actions/runs/55/artifacts") for c in calls) and not any("/runs/56/" in c for c in calls)
 
 
+def test_a_workflow_run_listing_that_stops_short_of_total_count_is_an_error():
+    """More than one page of runs for a head sha would hide a run's check suite or artifacts: never a partial read."""
+    def fake_get(api: str, token: str, path: str) -> dict:
+        if "/actions/workflows/" in path:
+            return {"total_count": 130, "workflow_runs": [{"id": 55, "head_sha": B0, "check_suite_id": 100}]}
+        # everything downstream of the run listing is complete, so only the run-listing guard can raise
+        return {"total_count": 1, "check_runs": [_suite_row("a", 100)], "artifacts": artifacts_listing(f"carry-base-{BASE}")}
+
+    orig = carry._get
+    carry._get = fake_get
+    try:
+        rows_for, bases_for = carry.api_evidence("o/r", "tok")
+        with pytest.raises(carry.IncompleteCheckRuns):
+            rows_for(B0)
+        with pytest.raises(carry.IncompleteCheckRuns):
+            bases_for(B0)
+    finally:
+        carry._get = orig
+
+
 def test_an_artifact_listing_that_stops_short_of_total_count_is_an_error():
     def fake_get(api: str, token: str, path: str) -> dict:
         if "/actions/workflows/" in path:
@@ -664,6 +684,13 @@ def test_the_floor_fails_a_file_that_collects_no_test(tmp_path: Path):
 def test_a_red_test_fails_whatever_else_passes(tmp_path: Path):
     root = _project(tmp_path, {"tests/test_ok.py": OK, "tests/test_bad.py": "def test_b():\n    assert False\n"})
     assert carry.run_changed(["tests/test_ok.py", "tests/test_bad.py"], root) != 0
+
+
+def test_a_file_with_one_passing_and_one_failing_test_fails(tmp_path: Path):
+    """The file has a passing test, so the per-file floor alone would pass it: only pytest's own exit code catches the red one."""
+    body = "def test_pass():\n    assert True\n\ndef test_fail():\n    assert False\n"
+    root = _project(tmp_path, {"tests/test_mixed_result.py": body})
+    assert carry.run_changed(["tests/test_mixed_result.py"], root) == 1
 
 
 @pytest.mark.parametrize("mark", ["integration", "lint"])

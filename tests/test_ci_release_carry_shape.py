@@ -531,10 +531,14 @@ def test_the_gate_fails_a_carry_whose_check_run_is_for_another_head_or_another_n
 def test_the_gate_fails_a_carry_whose_proof_is_missing_or_not_success(tmp_path: Path):
     rc, out = _run_gate(tmp_path, proof={})
     assert rc == 1 and "carry claimed but not proven" in out
-    rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "failure", "id": 1} for n in CARRIED})
-    assert rc == 1
-    rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "success", "id": 1} for n in CARRIED[1:]})
+    ids = {n: i + 100 for i, n in enumerate(CARRIED)}
+    # real check-run ids that DO re-read as success: only the recorded conclusion is wrong, so the failure is the proof's own
+    rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "failure", "id": ids[n]} for n in CARRIED})
+    assert rc == 1 and "carry claimed but not proven" in out
+    rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "success", "id": ids[n]} for n in CARRIED[1:]})
     assert rc == 1 and CARRIED[0] in out, "a carried unit with no proof entry fails"
+    rc, out = _run_gate(tmp_path, proof={n: {"sha": "", "conclusion": "success", "id": ids[n]} for n in CARRIED})
+    assert rc == 1 and "carry claimed but not proven" in out, "a proof row with no recorded sha fails"
     rc, out = _run_gate(tmp_path, proof={n: {"sha": SHA, "conclusion": "success"} for n in CARRIED})
     assert rc == 1, "a proof row with no check-run id cannot be re-read"
 

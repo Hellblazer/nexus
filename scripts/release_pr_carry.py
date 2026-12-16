@@ -342,7 +342,10 @@ def api_evidence(repository: str, token: str, workflow: str = WORKFLOW_FILE, api
         if sha not in cache:
             q = urllib.parse.urlencode({"head_sha": sha, "event": "pull_request", "per_page": "100"})
             body = _get(api, token, f"/repos/{repository}/actions/workflows/{workflow}/runs?{q}")
-            cache[sha] = [r for r in body.get("workflow_runs") or [] if r.get("head_sha") == sha]
+            listed = body.get("workflow_runs") or []
+            if len(listed) < body.get("total_count", len(listed)):
+                raise IncompleteCheckRuns(f"read {len(listed)} of {body.get('total_count')} workflow runs of {sha[:12]}")
+            cache[sha] = [r for r in listed if r.get("head_sha") == sha]
         return cache[sha]
 
     def rows_for(sha: str) -> list[dict]:
