@@ -30,6 +30,12 @@ Normalize = Callable[[Row], Row]
 
 STALE = "CENSUS_LINES_STALE"
 
+#: Alarm line for the moved-row count (report mode, owner release; AGENTS.md rule (h)). Line drift breaks nothing, since no consumer
+#: reads a committed line, but a large drift makes the next ``--write`` a noisy diff that can hide a real row change. 100 rows is about
+#: a third of the largest census (315 rows). Above it the check prints ``CENSUS_LINES_STALE_ALARM`` and still exits 0.
+MOVED_ALARM_LINE = 100
+STALE_ALARM = "CENSUS_LINES_STALE_ALARM"
+
 _LINE_IN_BRACKET = re.compile(r"(\[[^\[\]]*):\d+\]")
 _TRAILING_LINE = re.compile(r":\d+$")
 _NUMBER_LIST = re.compile(r"\d+(?:,\d+)*")
@@ -139,4 +145,9 @@ def check_exit(primary: Iterable[tuple[Path, str, Normalize]], sidecars: Iterabl
     for label, n in zip((STALE, SIDECAR_STALE), counts):
         if n:
             sys.stdout.write(f"{label} {n}\n")
+    if counts[0] > MOVED_ALARM_LINE:
+        sys.stdout.write(
+            f"{STALE_ALARM} {counts[0]} alarm_line={MOVED_ALARM_LINE} owner=release: "
+            "the committed lines are far behind; rerun this census with --write\n"
+        )
     return 0

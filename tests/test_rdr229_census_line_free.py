@@ -117,6 +117,22 @@ def test_only_the_primary_files_count_in_the_lines_stale_report(tmp_path, capsys
     assert census_rows.check_exit([(primary, _HEAD + "a\t1\tx\n", _strip_line)], [(sidecar, _HEAD + "a\t7\tx\n", _strip_line)]) == 1
 
 
+def test_moved_rows_above_the_alarm_line_print_the_alarm_and_still_exit_zero(tmp_path, capsys):
+    line = census_rows.MOVED_ALARM_LINE
+    primary = tmp_path / "p.tsv"
+    for moved, fires in ((line, False), (line + 1, True)):
+        primary.write_text(_HEAD + "".join(f"r{i}\t{i}\tx\n" for i in range(moved)))
+        fresh = _HEAD + "".join(f"r{i}\t{i + 1000}\tx\n" for i in range(moved))
+        assert census_rows.check_exit([(primary, fresh, _strip_line)], []) == 0
+        out = capsys.readouterr().out.splitlines()
+        assert out[0] == f"CENSUS_LINES_STALE {moved}"
+        alarms = [o for o in out if o.startswith(census_rows.STALE_ALARM + " ")]
+        if fires:
+            assert alarms and alarms[0].startswith(f"{census_rows.STALE_ALARM} {moved} alarm_line={line} owner=release"), out
+        else:
+            assert not alarms, out
+
+
 # ---- rdr229_p31_writer_census.py -----------------------------------------------------------------------------------------------
 
 _TWO_IN_ONE_METHOD = '''package dev.nexus.service.db;
