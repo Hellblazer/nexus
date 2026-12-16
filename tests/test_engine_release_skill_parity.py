@@ -566,25 +566,41 @@ def test_step_1b_freezes_at_the_go_on_a_green_commit() -> None:
     flat = " ".join(step.split())
     assert flat.startswith("### 1b.") and "The go is Sam's instruction" in flat, "the go is defined at its first use"
     assert "the go names the newest green commit" in flat and "a red or pending commit is never tagged" in flat
-    assert 'gh api --paginate "repos/Hellblazer/nexus/commits/$TAG_SHA/check-runs?per_page=100"' in step
+    assert 'gh api --paginate "repos/Hellblazer/nexus/commits/$TAG_SHA/check-runs?filter=latest&per_page=100"' in step, "green is read from the latest check-runs"
+    assert 'check-runs?filter=latest&per_page=1" -q .total_count' in step, "the queued-yet read is latest too"
+    assert "every latest check-run `success` or `skipped` and a `total_count` above 0" in flat, "1b says what green is"
+    assert "with whether the cut is paired" in flat, "the go records the pairing on the cut bead"
     assert "the one exception is Step 2's Java verdict" in flat, "1b's 'every gate starts again' has its one exception"
     step_2 = " ".join(_section(skill, "### 2.", "### 2b.").split())
     assert "ci_service_verdict" in step_2, "Step 2 keeps the nexus-zzbtl.4 Service CI commands"
     assert "Pending and not found are the exception path" in step_2
 
 
+#: The figures a paired cut's deploy relay quotes from the client release's Step 6e, and the trigger that holds it
+#: (Sam 2026-12-16; the order of the parts, halcyon). The release skill is changed in parallel (pyrrho), so no pin here
+#: reads it; a cross-skill pin follows once both land.
+_RELAY_FIGURES = (
+    "the floor, the seed count, the row-count reconciliation, the `nx upgrade` time and WAL figure, "
+    "the wall time of each start, and the engine named on each start line"
+)
+_RELAY_TRIGGER = "meets Step 5b's trigger (a changeset or a data-shape change)"
+
+
 def test_a_paired_cut_is_defined_and_its_rehearsal_and_relay_follow_it() -> None:
     skill = _skill()
     start = skill.index("### 5b.")
     item_1 = " ".join(skill[start : skill.index("\n2. ", start)].split())
-    assert "A cut is paired when a client release is in flight whose branch sets `REQUIRED_ENGINE_VERSION` to this tag" in item_1
-    assert "when none is, the cut is unpaired" in item_1
-    assert "If the client release slips after this item was skipped" in item_1 and "the item runs before the relay" in item_1
+    assert "A cut is paired when a client release will pin this tag" in item_1
+    assert "when none will, the cut is unpaired" in item_1
+    assert "The owner decides which at the go and records it on the cut bead" in item_1
+    assert "branch sets `REQUIRED_ENGINE_VERSION`" not in item_1 and "whose branch sets" not in item_1, "a client branch that already sets the pin cannot hold at the go"
+    assert "If the client release slips after this item was skipped" in item_1
+    assert "this item and Step 3h's leg B both run before the relay" in item_1, "a slip runs leg B as well as the rehearsal (review I1)"
     assert "the paired client release's branch" not in item_1, "the paired-branch option is gone"
     assert "engine-time run is iteration" not in item_1
     flat_6 = " ".join(_section(skill, "### 6. Relay", "### 6.1.").split())
     assert "waits until the client release's Step 6e has passed" in flat_6, "Sam 2026-12-16: a paired schema cut's relay waits for 6e"
-    assert "the floor, the actual seed count, each start's `nx upgrade` time and WAL figure" in flat_6
+    assert _RELAY_FIGURES in flat_6
     assert "does not wait for 6e" in flat_6, "an additive paired cut is unaffected"
 
 
@@ -629,3 +645,86 @@ def test_gate_equivalence_is_a_rule_that_carries_only_step_2_until_inputs_are_li
     for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
         flat = " ".join(doc.read_text(encoding="utf-8").split())
         assert "the docs proof is run again" in flat, f"{doc.name}: the step that works today, until the push gate accepts a carried proof"
+
+
+def _flat(path: Path) -> str:
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def test_the_cloud_leg_never_blocks_the_client_tag() -> None:
+    """Phase 4 review, ship-blocker: the authority doc said the additive paired cut's cloud leg 'gates the client tag
+    push'. The client release's 6f runs after the tag and never blocks it, and the authority doc wins under client Step 9."""
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+        flat = _flat(doc)
+        assert "never blocks the client tag" in flat, f"{doc.name} must say the cloud leg never blocks the client tag"
+        assert "gates the client tag push" not in flat, f"{doc.name} still says the cloud leg gates the client tag push"
+
+
+def test_a_paired_cut_that_meets_the_trigger_sends_its_relay_in_two_parts_in_every_engine_doc() -> None:
+    """Phase 4 walk, B1: client stage 0's --paired-deploy check needs docs/data-effect-relay/<tag>.json, which the engine
+    skill recorded only after the whole relay, which waited for 6e, which waits for a green stage 0. The DATA EFFECTS part
+    and its attestation go first; only the deploy request waits for 6e."""
+    skill_6 = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
+    assert _RELAY_TRIGGER in skill_6
+    part_1 = skill_6.index("Part 1 is the DATA EFFECTS table")
+    part_2 = skill_6.index("Part 2 is the deploy relay itself, the request to deploy")
+    assert part_1 < part_2
+    one = skill_6[part_1:part_2]
+    assert "before the client release's pin commit" in one and "--record-relay-attestation" in one
+    assert "right after the table is pasted" in one and "`docs/data-effect-relay/<tag>.json`" in one
+    two = skill_6[part_2 : part_2 + 400]
+    assert "waits for 6e and quotes 6e's figures" in two
+    assert "Part 2 of the relay waits until the client release's Step 6e has passed" in skill_6
+    assert "does not wait for 6e and sends one relay" in skill_6
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+        flat = _flat(doc)
+        assert "in two parts" in flat, f"{doc.name} must say the relay goes in two parts"
+        assert "before the client release's pin commit" in flat, f"{doc.name} must put the DATA EFFECTS part before the pin commit"
+        assert "Step 6e" in flat and "attestation" in flat, doc.name
+    # the machine-check paragraph sits in the relay it checks, and says which part it checks
+    assert "After pasting the table into the relay (Part 1, on a two-part cut)" in " ".join(_skill().split())
+    # no site orders the attestation after the whole relay any more
+    assert "After pasting the table into the relay, machine-check" not in " ".join(_skill().split())
+
+
+def test_the_relay_trigger_and_figures_are_one_phrase_in_the_skill_and_the_authority_doc() -> None:
+    skill = " ".join(_skill().split())
+    item_6 = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
+    assert item_6.count(_RELAY_FIGURES) == 1, "Step 6 quotes the figure list once"
+    assert _RELAY_FIGURES in _flat(ENGINE_RELEASE_AUTHORITY)
+    assert "trigger" in _flat(ENGINE_RELEASE_AUTHORITY) and "a data-shape change" in _flat(ENGINE_RELEASE_AUTHORITY)
+    assert _RELAY_TRIGGER in _flat(RULES_DOC)
+    assert "Quote the figures Step 6 lists in the deploy relay" in skill, "an unpaired cut's 5b.1 points at the one list"
+    assert "the actual seed count" not in skill and "each start's `nx upgrade` time" not in skill, "the older, shorter figure lists are gone"
+
+
+def test_the_slip_rule_is_at_step_3h_as_well_as_5b1_and_the_paired_definition_is_the_go() -> None:
+    """Review I1: a paired cut whose client release slips skipped leg B and is then unpaired. 3h says leg B runs."""
+    step_3h = _sentence(_section(_skill(), "### 3h.", "### 3j."), "If the paired client release slips")
+    assert "unpaired" in step_3h and "leg B then runs before the relay" in step_3h, step_3h
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+        flat = _flat(doc)
+        assert "Step 3h's leg B both run before the relay" in flat and "unpaired" in flat, doc.name
+        assert "the owner decides at the go" in flat.lower() or "The owner decides at the go" in flat, doc.name
+
+
+def test_step_2_says_what_each_cancel_exit_means() -> None:
+    """Review F3: the text and src/nexus/ci_service_verdict.py agree on the cancel exits (3 unreadable freeze, 4 bad sha)."""
+    step_2 = " ".join(_section(_skill(), "### 2.", "### 2b.").split())
+    assert "`cancel` exits 3 when it cannot read the freeze" in step_2
+    assert "exits 4 for a `TAG_SHA` that is not a full 40-hex sha" in step_2
+    assert "a clone that cannot answer exits 3, never" not in step_2, "the old sentence put every cause at exit 3"
+    from nexus import ci_service_verdict as v
+
+    assert v.main(["cancel", "not-a-sha", "--dry-run"]) == 4, "the code returns 4 for a sha that is not 40-hex"
+    assert v.cancel_superseded("o/r", "a" * 40, dry_run=True, has_commit=lambda c: False) is None, "a clone without the sha cannot answer: exit 3"
+
+
+def test_the_deploy_relay_has_a_named_trigger_before_the_client_tag_and_the_deploy_fires_at_the_tag() -> None:
+    """Review F1: 'the deploy relay fires at client-tag push' read as tag, then relay, then tag, against Step 9's rule that
+    the tag waits for conexus to confirm the redeploy. The relay goes before the tag; the deploy fires at it."""
+    flat = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
+    assert "the relay goes out with a named trigger before the client tag, and the deploy fires at the client tag" in flat
+    assert "The client tag itself waits for conexus to confirm the redeploy is staged" in flat
+    assert "the deploy relay fires at client-tag push" not in flat
+    assert "before or at client-tag push" in _flat(RULES_DOC), "the rules file is the wording this matches"

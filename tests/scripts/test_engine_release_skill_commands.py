@@ -305,3 +305,51 @@ def test_each_step_3h_leg_parses_under_the_harnesss_own_argument_parser(leg_name
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=tmp_path)
     assert proc.returncode == 2 and "no engine jar" in proc.stderr, (
         f"Leg {leg_name}: the harness did not accept the skill's command.\n{proc.stderr}")
+
+
+# Phase 4 review of the release deep cut (2026-12-16): the cloud backup round trip and the cloud leg's ledger reading.
+
+S62 = SKILL.split("### 6.2.")[1].split("### 7.")[0]
+
+
+def test_step_6_2_compare_takes_the_import_marker_of_the_throwaway_tenant() -> None:
+    """Walk B2: the restore relabels minted-form collection labels, so the compare without --relabels reads FAIL. The step
+    fetches the marker (GET /v1/tenant/import-marker) and hands that file to the compare."""
+    block = re.findall(r"```bash\n(.*?)```", S62.split("3. With the same credential")[1].split("4. Tear")[0], re.S)[0]
+    lines = [ln.strip() for ln in block.splitlines()]
+    fetch = next(ln for ln in lines if "/v1/tenant/import-marker" in ln)
+    compare = next(ln for ln in lines if "backup_roundtrip_compare.py" in ln)
+    assert "curl" in fetch and "> <dir>/marker.json" in fetch
+    assert "$NX_SERVICE_TOKEN" in fetch and "-H " not in fetch, "the token stays off the command line"
+    assert "--relabels <dir>/marker.json" in compare, "the compare reads the file the fetch wrote"
+    assert compare.index("restored.nxtenant") < compare.index("--relabels"), "the script takes SOURCE RESTORED, then --relabels"
+    script = (REPO_ROOT / "tests" / "e2e" / "backup_roundtrip_compare.py").read_text()
+    assert '"--relabels" in args' in script, "the script still takes --relabels"
+    assert "GET /v1/tenant/import-marker" in script
+
+
+def _load_cloud_leg():
+    import importlib.util
+
+    path = REPO_ROOT / "tests" / "e2e" / "lib" / "cloud_leg.py"
+    spec = importlib.util.spec_from_file_location("cloud_leg_skill_commands", path)
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules["cloud_leg_skill_commands"] = mod
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def test_step_6_1_says_an_unpaired_cut_drives_every_unshipped_entry_additive_ones_included(tmp_path: Path) -> None:
+    """Review S1: cloud_leg.ledger_entries with no release returns ALL `## Unshipped` entries, additive included."""
+    step = " ".join(SKILL.split("### 6.1.")[1].split("### 6.2.")[0].split())
+    assert "the `[additive]` ones included" in step and "`--accept-skip`" in step
+    assert "has no `## Unshipped` entry, or only `[additive]` ones" not in step, "the old explanation was wrong"
+    ledger = tmp_path / "wire-contract-pending.md"
+    ledger.write_text(
+        "## Unshipped\n"
+        "- `fd085981d88fbb8905196e9267f2002ffbe376f4` -- bead nexus-x1 -- engine tag `engine-service-vNEXT` -- [additive] "
+        "adds `GET /v1/tenant/import-marker`, safe both ways.\n\n## Shipped\n",
+        encoding="utf-8",
+    )
+    entries = _load_cloud_leg().ledger_entries(ledger)
+    assert len(entries) == 1 and entries[0].bead == "nexus-x1", "an additive entry is returned, not filtered"
