@@ -316,23 +316,15 @@ def test_each_rule_whose_script_is_not_on_develop_yet_names_a_procedure_that_wor
     # rule 1: the go check is a hand gh api reading today, and stays valid after the script lands
     rule1 = section[section.index("1. "):section.index("2. ")]
     assert "gh api" in rule1 and "Until nexus-zzbtl.17 lands" in rule1 and "stays valid after" in rule1
-    # rule 8: the stress run by hand
+    # rule 8: the stress run is the script that landed with nexus-zzbtl.8
     rule8 = section[section.index("8. "):]
-    assert "Until that script lands (nexus-zzbtl.8)" in rule8
     assert "may be skipped only with a stated reason" in rule8 and "cut bead" in rule8
-    text = _text()
-    block = text[text.index("FILES=$(git diff --name-only --diff-filter=AM origin/develop...HEAD"):]
-    block = block[: block.index("```")]
-    for needle in ("lab-remote --host chas! -c lab-4c8g", "seq 16", "seq 25", "NX_TEST_SIGNAL_FENCE=fail", "-n 4",
-                   "--junit-xml=output/stress-integration.xml", "scripts/assert_integration_affected_ran.py",
-                   "--selected output/stress-selected.txt", '--collected "$n"'):
-        assert needle in block, needle
-    # the hand block leaves its files in git-ignored output/ so the gated-tree check stays clean
-    assert "output/" in (ROOT / ".gitignore").read_text(encoding="utf-8")
-    checker = (ROOT / "scripts" / "assert_integration_affected_ran.py").read_text(encoding="utf-8")
-    for flag in ("--junit", "--selected", "--collected"):
-        assert f'"{flag}"' in checker, flag
-    assert "NX_TEST_SIGNAL_FENCE" in (ROOT / "tests" / "_signal_fence.py").read_text(encoding="utf-8")
+    assert "lab-remote --host chas! -c lab-4c8g --fetch stress.json -- uv run python scripts/stress_new_tests.py --base origin/develop --tip HEAD --proof stress.json" in rule8
+    assert "Until that script lands (nexus-zzbtl.8)" not in rule8
+    script = (ROOT / "scripts" / "stress_new_tests.py").read_text(encoding="utf-8")
+    for flag in ("--base", "--tip", "--proof"):
+        assert f'"{flag}"' in script, flag
+    assert "stress-new-tests" in (ROOT / "scripts" / "push_check_gate.py").read_text(encoding="utf-8")
     # 11b: the comparison is by hand today
     step = _step("11b")
     assert "Until the comparison command lands" in step
@@ -458,19 +450,6 @@ def test_one_go_covers_the_freeze_and_the_tag_push() -> None:
     flat = _flat(_text())
     assert "Sam's one go for the named release covers both; nobody asks him a second time" in flat
     assert "the owner pushes the client tag without asking again" in flat
-
-
-def test_the_hand_stress_block_stops_on_no_files_and_on_a_red_integration_run() -> None:
-    # Confirmation round (nexus-zzbtl.23/.24 r2): an empty file list ran the whole suite, and the CI-shape
-    # integration run's exit code was ignored.
-    text = _text()
-    block = text[text.index("FILES=$(git diff --name-only --diff-filter=AM"):]
-    block = block[: block.index("```")]
-    guard = block.index('[ -n "${FILES// /}" ] || {')
-    assert guard < block.index("lab-remote"), "the empty-list guard must come before the lab-remote run"
-    integration = block.index("--junit-xml=output/stress-integration.xml")
-    rc_check = block.index('rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ] || exit 1')
-    assert integration < rc_check < block.index("assert_integration_affected_ran.py")
 
 
 def test_the_changelog_fragment_does_not_say_stage_0_enforces() -> None:

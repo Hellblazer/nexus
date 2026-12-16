@@ -107,25 +107,13 @@ Sam, 2026-12-15, "approve all" (T2 `nexus/sam-ruling-release-deep-cut-approve-al
 7. Run what the diff reaches before a push to the release branch: `lab-remote -- uv run python scripts/watched_pytest.py --stall 180 --status affected.json -- uv run pytest -n auto $(uv run python scripts/select_affected_tests.py --base origin/develop)`, the selection AGENTS.md's quick start gives, with the release branch's own diff over develop (the bump, the fold, the fix). The red first shas of the 24 were text pins of this skill, of changelog fragments and of hook floors, and load-timing flakes; the selection finds the first kind.
 8. Stress a new or changed test file before it is pushed (nexus-zzbtl.8). Run each such `tests/**/test_*.py` file 25 times on a Linux lab host (`lab-remote --host chas! -c lab-4c8g`), under `-n`, with 16 busy loops loading the host and `NX_TEST_SIGNAL_FENCE=fail`; then once in the CI shape: the integration-marked files with their optional tool (codex) off `PATH`, their junit fed to `scripts/assert_integration_affected_ran.py`. The signal fence reads `/proc` and counts a test's own grandchild kill as foreign only on Linux, and `lab-remote` can place a class on hellmini (macOS), so pin the host. On 8.9.0 this would have caught the integration test that was vacuous without its tool, the stderr race that failed 1 run in 25 under load, the stdin EOF under CI load and the Linux-only fence.
 
-Until that script lands (nexus-zzbtl.8), run the same procedure by hand. The block takes the test files this push adds or changes, runs them 25 times under 16 busy loops with the signal fence in fail mode, then once in the CI shape with the optional tool off `PATH`, and fails on any red, any skipped integration test and any vacuous pass. It leaves its files in `output/`, which is git-ignored, so the gated-tree check stays clean, and it passes the file list on the command line because `lab-remote` does not copy ignored files. The runner clamps `-n 4` to the memory grant on `lab-4c8g`, and the loop still runs. A queue wait of a few minutes on chas is normal. A push that adds or changes no test file has nothing to stress. The stress run may be skipped only with a stated reason recorded on the cut bead (for example: the host pool stayed full and the push is a text change no test file reads); a skip with no reason is a missed step.
+The script is `scripts/stress_new_tests.py` (nexus-zzbtl.8). It needs a clean checkout at the tip, the lab copy warmed and the engine jar built in it, because its proof records the engine substrate and is refused when that was `NX_TEST_T2_SUBSTRATE=none`; the push gate's `PUSH_CHECK_REPORT stress-new-tests` line prints the three commands (warm the copy, build the jar, run the stress). The run:
 
 ```bash
-FILES=$(git diff --name-only --diff-filter=AM origin/develop...HEAD -- 'tests/*test_*.py' | tr '\n' ' ')   # the test files this push adds or changes
-[ -n "${FILES// /}" ] || { echo "no test file added or changed: nothing to stress"; exit 0; }   # an empty list would run the whole suite
-lab-remote --host chas! -c lab-4c8g --fetch output/stress-integration.xml -- env STRESS_FILES="$FILES" bash -c '
-  mkdir -p output
-  for _ in $(seq 16); do ( while :; do :; done ) & done   # 16 busy loops
-  trap "kill \$(jobs -p) 2>/dev/null" EXIT
-  for _ in $(seq 25); do
-    NX_TEST_SIGNAL_FENCE=fail uv run pytest -o addopts="" -q -n 4 -p no:cacheprovider $STRESS_FILES || exit 1
-  done
-  printf "%s\n" $STRESS_FILES > output/stress-selected.txt
-  n=$(uv run pytest -o addopts="" -m integration --collect-only -q $STRESS_FILES | grep -c "::")
-  PATH="$(dirname "$(command -v uv)"):/usr/bin:/bin" uv run pytest -o addopts="" -m integration -q -rs --junit-xml=output/stress-integration.xml $STRESS_FILES
-  rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ] || exit 1   # a red integration run fails the block; 5 is "no integration test selected"
-  python3 scripts/assert_integration_affected_ran.py --junit output/stress-integration.xml --selected output/stress-selected.txt --collected "$n"
-'
+lab-remote --host chas! -c lab-4c8g --fetch stress.json -- uv run python scripts/stress_new_tests.py --base origin/develop --tip HEAD --proof stress.json
 ```
+
+A loaded run that executes no test is red whatever pytest exited, a range whose files collect nothing with no mark to say why is red, and a run on a host that is not Linux is a rehearsal no gate accepts. A file every selection leaves out because of a mark (lint, slow, quarantine) is named in the proof as not stressable. The push gate's `stress-new-tests` leg is report mode, owner release: a push that adds or changes tests with no proof for the tip's tree prints the report line and goes on, and an accepted proof prints `PUSH_PROOF_ACCEPTED`. A push that adds or changes no test file has nothing to stress. The stress run may be skipped only with a stated reason recorded on the cut bead (for example: the host pool stayed full and the push is a text change no test file reads); a skip with no reason is a missed step.
 
 ## Rulings this skill carries
 
