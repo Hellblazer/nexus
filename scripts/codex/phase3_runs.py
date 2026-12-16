@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, codex_identity, expect_delivery, fmt_s, new_thread,
-                        nexus_server_config, ok, only_identity, plugin_hooks, prompt_event, trust_block, verdict,
+from phase3_ctx import (BEAD, PHASE, PROBE_THREAD, Ctx, MailPeer, TurnSession, codex_identity, expect_delivery, fmt_s, mail_taken,
+                        new_thread, nexus_server_config, ok, only_identity, plugin_hooks, prompt_event, trust_block, verdict,
                         who_handled)
 from phase3_fixture import FixtureModel
 from phase3_engine import SilentListener, StubIdentityEngine
@@ -374,6 +374,7 @@ def check_nexus_unavailable(ctx: Ctx) -> None:
         ctx.turn_gate()
         notes: list[str] = []
         limit = ctx.read_deadline_s + READ_MARGIN_S
+        started = ctx.clock()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("unavailable-turn", engine=engine) as s:
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
@@ -389,20 +390,23 @@ def check_nexus_unavailable(ctx: Ctx) -> None:
                                              f"{p.notices} new notice(s) reached the model")
                     if mail in p.model_input:
                         return Status.FAIL, f"{mode}: the reference of {mail[:12]} reached the model although the read failed"
-                    if not set(waiting) <= {m.id for m in engine.pending(who)}:
-                        return Status.FAIL, f"{mode}: a peer's message was consumed during the outage"
+                    if (taken := mail_taken(engine, who, waiting, s.tool_calls, started)).why:
+                        return Status.FAIL, f"{mode}: {taken.why}"
                     notes.append(f"{mode}: {p.notices} notice(s) in {p.latency_s:.2f} s")
                 mark = len(engine.unrouted)
                 healthy = s.prompt("healthy prompt after the outage")
-                if missing := [m[:12] for m in waiting if m not in healthy.model_input]:
+                taken = mail_taken(engine, who, waiting, s.tool_calls, started)
+                if taken.why:
+                    return Status.FAIL, taken.why
+                if missing := [m[:12] for m in waiting if m not in healthy.model_input and m not in taken.by_model]:
                     if engine.unrouted_since(mark):
                         raise NotImplementedPart(f"the recovery read went to {sorted(set(engine.unrouted_since(mark)))}, which the stand-in does not serve")
                     return Status.FAIL, f"after the outage the healthy prompt did not deliver {missing} (hook {healthy.hook_status})"
                 if healthy.notices:
                     return Status.FAIL, f"the healthy prompt after the outage still showed {healthy.notices} notice(s)"
-                if not set(waiting) <= {m.id for m in engine.pending(who)}:
-                    return Status.FAIL, "a peek consumed a message (the model reads and acknowledges it through tuple_in and tuple_ack)"
-        return ok("; ".join(notes) + f"; the {len(waiting)} messages stayed pending through the outage and the first healthy prompt delivered both")
+        kept = (f"; the model then took {len(taken.by_model)} of them itself ({taken.handled.describe(started)})" if taken.by_model else "")
+        return ok("; ".join(notes) + f"; the {len(waiting)} messages stayed pending through the outage and the first healthy prompt delivered "
+                  f"both (the hook's reads took nothing){kept}")
 
     ctx.part("nexus-unavailable", bead, Tier.PARTIAL, lambda: states("tuple_subscriptions", bounded=False))
     ctx.part("nexus-unavailable:peek", bead, Tier.PARTIAL, peek)

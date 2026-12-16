@@ -397,6 +397,32 @@ def who_handled(engine: StubIdentityEngine, tool_calls: Sequence[str], since_s: 
     return Handling(by_model, unexplained)
 
 
+@dataclass(frozen=True)
+class Taken:
+    """What happened to the mail a check is waiting on: why it fails (None when nothing the hook did took it), and the messages the
+    model's own tool calls took."""
+
+    why: str | None
+    by_model: frozenset[str]
+    handled: Handling
+
+
+def mail_taken(engine: StubIdentityEngine, who: str, ids: Sequence[str], tool_calls: Sequence[str], origin_s: float = 0.0) -> Taken:
+    """Whether the hook (or the server it runs) took any of the messages ``ids`` sent to ``who``. A request that took mail with no model
+    tool call behind it is the hook's, and fails; a message the model claimed and acked itself is gone from the pending list and is no
+    failure. A message that left the list with no request behind it fails too."""
+    handled = who_handled(engine, tool_calls)
+    by_model = frozenset(m for m, _ in handled.touched)
+    if not handled.ok:
+        why = (f"mail was taken by a request that no model tool call explains, so the hook (or the server it runs) took it: a peek must "
+               f"not ({handled.describe(origin_s)})")
+        return Taken(why, by_model, handled)
+    pending = {m.id for m in engine.pending(who)}
+    gone = [m for m in ids if m not in pending and m not in by_model]
+    why = f"the message {gone[0][:12]} is no longer pending and no request on the engine took it" if gone else None
+    return Taken(why, by_model, handled)
+
+
 def _words(value: Any) -> str:
     return re.sub(r"[^a-z]", "", str(value).lower())
 

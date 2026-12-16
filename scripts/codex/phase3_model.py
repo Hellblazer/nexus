@@ -194,6 +194,8 @@ class PromptObservation:
     notice: bool = False
     mail_pending: bool = False
     delivered: bool = False
+    #: The late attempts in words (method, route, seconds, and that no model tool call explains them), for a failure's text.
+    late_what: str = ""
 
 
 class _Stepper:
@@ -226,7 +228,7 @@ def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float, pin_withi
                 return False, f"{tag}: the breaker is closed, so the hook must read, but the engine saw no connection"
             if obs.late_attempts:
                 return False, (f"{tag}: {obs.late_attempts} engine attempt(s) began after the {read_deadline_s} s read deadline "
-                               "(the read must stop at the deadline)")
+                               f"(the read must stop at the deadline){f': {obs.late_what}' if obs.late_what else ''}")
             if obs.hook_status != "completed":
                 return False, (f"{tag}: the hook ended {obs.hook_status} after {obs.latency_s:.2f} s instead of completing with the "
                                f"notice at the {read_deadline_s} s read deadline: the read outlived its deadline")
