@@ -15,7 +15,7 @@ Each field is one line, `key: value`, and belongs to the nearest `#`, `##` or `#
 
 A thread whose `waiting_on:` is `none` is one you are working on now. When it is finished, delete the block; when it waits on someone or something, name that in `waiting_on:`. A stale `none` (an umbrella lane, a `(done)` thread left in place) reads as open work to the checkpoint and to anyone reading the board: in the turn-end census of 2026-11-12..19, 1999 turn ends showed a `none` thread and a sample of 14 long idles held no real miss (T2 `nexus/turn-end-owned-idle-census-2026-11-19`).
 
-## `needs_sam:` names an open ask (nexus-xmqr2)
+## `needs_sam:` names an open ask
 
 A `needs_sam:` line is free text that only the session that wrote it clears. When the user answers in chat, or a peer relays the answer, nothing touches the board, so a free-text line stays, the console keeps listing it and the tmux status stays red. An ask block does not have this problem: `nx ask answer` closes it. So the rule is that `needs_sam:` holds `ask <id>`, the id of an `ask:` block in the same thread, and a decision goes in the block.
 

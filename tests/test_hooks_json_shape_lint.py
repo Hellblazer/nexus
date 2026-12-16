@@ -138,7 +138,8 @@ SN_HOOKS = REPO_ROOT / "sn" / "hooks" / "hooks.json"
 #: (first prompt of a session; Claude Desktop hides a SessionStart systemMessage and shows a UserPromptSubmit one).
 #: 23 -> 24 at nexus-y1ijm.2 (RDR-261 Phase 1): `hook_subagent_rules`, a second SubagentStart entry (its own context string, so the
 #: project's rules file has the whole per-string cap).
-EXPECTED_CONEXUS_ENTRIES = 24
+#: 24 -> 25 at nexus-xmqr2: `nx_hook_shim.py board-needs`, the stale needs_sam reminder, in a UserPromptSubmit group of its own.
+EXPECTED_CONEXUS_ENTRIES = 25
 EXPECTED_SN_ENTRIES = 4
 
 MCP_SERVER = "plugin:conexus:nexus"
