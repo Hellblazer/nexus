@@ -40,8 +40,10 @@ from nexus.console.threads import (
     format_age,
     lint,
     merge_asks,
+    needs_line_kinds,
     parse_session,
     parse_timestamp,
+    record_statuses,
 )
 
 THREADS_PROJECT = "threads"
@@ -520,9 +522,10 @@ def list_cmd(ctx: click.Context, as_json: bool, show_all: bool) -> None:
     beads = s.beads()
     merged = merge_asks(board.needs_you, beads.beads, board.structured, records)
     findings = lint(rows)
+    stale = stale_needs_lines(rows, records)
     digest, skipped = _answer_entries(answer_rows, now, LIST_DIGEST_WINDOW)
     if as_json:
-        click.echo(json.dumps(_list_json(classes, merged, beads, findings, digest, board.unreadable, records, skipped), indent=2))
+        click.echo(json.dumps(_list_json(classes, merged, beads, findings, digest, board.unreadable, records, skipped, stale), indent=2))
         return
     width = _width()
     out: list[str] = []
@@ -545,10 +548,16 @@ def list_cmd(ctx: click.Context, as_json: bool, show_all: bool) -> None:
             for u in classes.malformed
         )
     if merged.threads:
-        out.append(f"Legacy asks ({len(merged.threads)}): needs_sam lines that name no open ask; clear each one or open an ask: block")
+        out.append(f"Legacy asks ({len(merged.threads)})")
         out.extend(
             _fit(_c(f"  {i.session} / {i.thread.title}: {i.thread.needs_sam} ({i.age})"), width) for i in merged.threads
         )
+    if stale:
+        out.append(
+            f"Stale needs_sam lines ({len(stale)}): free text, or an ask that is answered or gone. "
+            "Clear each line (needs_sam: none), or put the decision in an ask: block"
+        )
+        out.extend(_fit(_c(f"  {e} / {t}: needs_sam: {line} ({_STALE_WHY[kind]})"), width) for e, t, line, kind in stale)
     if merged.beads or beads.error:
         out.append(f"Needs-sam beads ({len(merged.beads)})")
         if beads.error:
@@ -568,8 +577,33 @@ def list_cmd(ctx: click.Context, as_json: bool, show_all: bool) -> None:
     _say("\n".join(out))
 
 
+_STALE_WHY = {"free": "free text", "gone": "names no ask this thread holds", "answered": "that ask is answered"}
+
+
+def stale_needs_lines(rows: list[dict[str, Any]], records: dict[str, dict[str, Any]]) -> list[tuple[str, str, str, str]]:
+    """``(entry, thread, needs_sam text, kind)`` for each ``needs_sam:`` line that names no open ask: free text, a pointer to
+    an ask the thread no longer holds (``gone``), or one whose answer record is ``sent`` (``answered``, read from the same
+    *records* the groups above use). Built from the lines as written, so a ``waiting_on:`` hold is never listed."""
+    statuses = record_statuses(records)
+    found: list[tuple[str, str, str, str]] = []
+    for row in rows:
+        title = str(row.get("title", ""))
+        try:
+            session = parse_session(title, str(row.get("content", "")))
+        except Exception:  # noqa: BLE001 -- one bad entry must not take the command down; lint names it
+            continue
+        found.extend(
+            (title, t.title, text, kind)
+            for t in session.threads
+            for text, kind in needs_line_kinds(t, statuses)
+            if kind != "open"
+        )
+    return found
+
+
 def _list_json(classes: Any, merged: Any, beads: BeadsResult, findings: Any, digest: list[dict[str, Any]],
-               unreadable: tuple[str, ...], records: dict[str, dict[str, Any]], skipped: list[str]) -> dict[str, Any]:
+               unreadable: tuple[str, ...], records: dict[str, dict[str, Any]], skipped: list[str],
+               stale: list[tuple[str, str, str, str]]) -> dict[str, Any]:
     data: dict[str, Any] = {
         name: [
             {**_ask_json(c.ask, c.group, c.mark), "answer_status": _answer_status(records, c.ask)}
@@ -582,6 +616,7 @@ def _list_json(classes: Any, merged: Any, beads: BeadsResult, findings: Any, dig
          "refs": list(i.thread.refs)}
         for i in merged.threads
     ]
+    data["stale_needs"] = [{"entry": e, "thread": t, "needs_sam": line, "kind": kind} for e, t, line, kind in stale]
     data["malformed"] = [
         {"entry": u.entry, "thread": u.thread, "id": u.id, "question": u.question, "reason": u.reason}
         for u in classes.malformed

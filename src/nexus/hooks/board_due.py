@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """SessionStart: one line per threads-board thread of this session whose ``due:`` has come (nexus-ct74m item 6), and one
-per thread whose ``needs_sam:`` line names no open ask (nexus-xmqr2).
+per ``needs_sam:`` line that names no open ask (nexus-xmqr2).
 
-A ``needs_sam:`` line is a pointer to an ask block (``needs_sam: ask <id>``). What is left of it after the pointers to a
-thread's own ask blocks are taken out is free text (or a pointer to an ask the thread no longer holds): only the session
-that wrote it clears it, so it stays after the user answers somewhere the board does not see. SessionStart names those lines.
+A ``needs_sam:`` line is a pointer to an ask block (``needs_sam: ask <id>``). A line that is not one is free text, and a
+pointer to an ask the thread no longer holds, or whose answer record is ``sent``, is stale the same way: only the session
+that wrote the line clears it, so it stays after the user answers somewhere the board does not see. SessionStart names those
+lines, built from the lines as written (``Thread.needs_lines``), never from the legacy ``needs_sam`` string that folds in
+``waiting_on:`` holds and prose.
 
 The session's board entry is found in the same two steps as the PreCompact checkpoint's (``compact_checkpoint._board_entry``),
 except that step 1 reads every matching entry where the checkpoint takes the first (RDR-253 Phase 2: the entry's
@@ -38,15 +40,26 @@ from typing import Any, TypeVar
 
 import structlog
 
-from nexus.console.threads import Session, due_at, due_threads, has_value, parse_session
+from nexus.console.threads import (
+    Session,
+    answer_title,
+    due_at,
+    due_threads,
+    has_value,
+    needs_line_kinds,
+    parse_session,
+    pointed_ask,
+    record_statuses,
+)
 
-__all__ = ["FREE_TEXT_HEADING", "bounded", "due_lines", "session_name"]
+__all__ = ["ASKS_PROJECT", "FREE_TEXT_HEADING", "answer_statuses", "board_entries", "bounded", "due_lines", "session_name"]
 
 _log = structlog.get_logger(__name__)
 
 _T = TypeVar("_T")
 
 _BOARD_PROJECT = "threads"
+ASKS_PROJECT = "asks"
 _DEFAULT_TIMEOUT_S = 2.0
 _DEFAULT_BUDGET_S = 3.0
 #: A printed line is cut here: titles, refs and worktree are free text a session wrote.
@@ -57,14 +70,22 @@ _MAX_LINES = 20
 HEADING = "## Due on your threads board ({entry}): move or delete each due: line once you have acted on it"
 
 #: A ``needs_sam:`` line is a pointer to an open ask (``needs_sam: ask <id>``). One that is not is free text: only the
-#: session that wrote it can clear it, so it goes stale when the user answers somewhere the board does not see.
+#: session that wrote it can clear it, so it goes stale when the user answers somewhere the board does not see. A pointer
+#: to an ask that is answered, or that the thread no longer holds, is stale the same way.
 FREE_TEXT_HEADING = (
-    "## Your threads board ({entry}): needs_sam names an open ask (needs_sam: ask <id>). "
-    "These lines name none; clear each one or open an ask: block for it"
+    "## Your threads board ({entry}): needs_sam names an open ask (needs_sam: ask <id>). These lines do not: they are "
+    "free text, or name an ask that is answered or gone. Clear each one (needs_sam: none), or put the decision in an ask: block"
 )
+_STALE_REASON = {
+    "free": "free text",
+    "gone": "names no ask this thread holds",
+    "answered": "that ask is answered",
+}
 
 Search = Callable[[str], Iterable[Mapping[str, Any]]]
 ByTitle = Callable[[str], Mapping[str, Any] | None]
+#: One answer record (T2 project ``asks``) by its title; ``None`` when the caller has no way to read one.
+Record = Callable[[str], Mapping[str, Any] | None]
 
 
 def _env_seconds(name: str, default: float) -> float:
@@ -100,7 +121,7 @@ def session_name(session_id: str, claude_dir: Path | None = None) -> str:
     return ""
 
 
-def _engine() -> tuple[Search, ByTitle]:
+def _engine() -> tuple[Search, ByTitle, Record]:
     from nexus.db.t2.http_memory_store import HttpMemoryStore  # noqa: PLC0415 — only a real lookup pays for it
 
     timeout = _env_seconds("NX_BOARD_DUE_TIMEOUT_S", _DEFAULT_TIMEOUT_S)
@@ -112,10 +133,13 @@ def _engine() -> tuple[Search, ByTitle]:
     def by_title(title: str) -> Mapping[str, Any] | None:
         return store.get(project=_BOARD_PROJECT, title=title, timeout=timeout, retry_read_timeout=False)
 
-    return search, by_title
+    def record(title: str) -> Mapping[str, Any] | None:
+        return store.get(project=ASKS_PROJECT, title=title, timeout=timeout, retry_read_timeout=False)
+
+    return search, by_title, record
 
 
-def _entries(name: str, search: Search, by_title: ByTitle, identity: str = "") -> list[tuple[str, Session]]:
+def board_entries(name: str, search: Search, by_title: ByTitle, identity: str = "") -> list[tuple[str, Session]]:
     """The entries whose ``identity:`` line is *identity* (RDR-253 Phase 2): found across ``/clear`` and restart. A
     session no token file binds to an identity (empty *identity*) finds none, and an entry with only a ``session:`` line
     is not found."""
@@ -152,10 +176,35 @@ def _section(title: str, session: Session, now: datetime) -> list[str]:
     return [_clip(HEADING.format(entry=title)), *lines, ""] if lines else []
 
 
-def _free_text_section(title: str, session: Session) -> list[str]:
-    """One line per thread whose ``needs_sam`` is left after the pointers to its own ask blocks are taken out: free
-    text, or a pointer to an ask the thread no longer holds."""
-    lines = [_clip(f"- {t.title}: needs_sam: {t.needs_sam}") for t in session.threads if has_value(t.needs_sam)]
+def answer_statuses(session: Session, record: Record | None) -> dict[str, str]:
+    """Answer-record status by title for each ask a ``needs_sam: ask <id>`` line of *session* points at: the records
+    ``nx ask list`` reads for open and answered, read here one title at a time (``threads.answer_title``). Empty when
+    *record* is ``None`` or no line points at a held ask, so a board with no pointers costs no read."""
+    statuses: dict[str, str] = {}
+    if record is None:
+        return statuses
+    for thread in session.threads:
+        held = {a.id.lower(): a for a in thread.asks}
+        for text in thread.needs_lines:
+            ask = held.get(pointed_ask(text))
+            title = answer_title(ask) if ask is not None else ""
+            if title and title not in statuses:
+                row = record(title)
+                if row:
+                    statuses.update(record_statuses({title: row}))
+    return statuses
+
+
+def _free_text_section(title: str, session: Session, statuses: Mapping[str, str]) -> list[str]:
+    """One line per ``needs_sam:`` line of the session's threads that names no open ask: free text, a pointer to an ask the
+    thread no longer holds, or a pointer to an ask that is answered. Built from the lines as written
+    (``Thread.needs_lines``), so a ``waiting_on:`` hold or prose that mentions the user is never listed."""
+    lines = [
+        _clip(f"- {t.title}: needs_sam: {text} ({_STALE_REASON[kind]})")
+        for t in session.threads
+        for text, kind in needs_line_kinds(t, statuses)
+        if kind != "open"
+    ]
     if len(lines) > _MAX_LINES:
         lines = [*lines[:_MAX_LINES], f"- … and {len(lines) - _MAX_LINES} more; read the entry"]
     return [_clip(FREE_TEXT_HEADING.format(entry=title)), *lines, ""] if lines else []
@@ -163,12 +212,13 @@ def _free_text_section(title: str, session: Session) -> list[str]:
 
 def _lookup(
     session_id: str, now: datetime | None, search: Search | None, by_title: ByTitle | None, name: str | None,
-    identity: str | None = None,
+    identity: str | None = None, record: Record | None = None,
 ) -> list[str]:
     if search is None or by_title is None:
-        engine_search, engine_by_title = _engine()
+        engine_search, engine_by_title, engine_record = _engine()
         search = search or engine_search
         by_title = by_title or engine_by_title
+        record = record or engine_record
     resolved = session_name(session_id) if name is None else name
     if identity is None:
         from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- hook import cost
@@ -176,9 +226,9 @@ def _lookup(
         identity = identity_for_session(session_id)
     clock = now or datetime.now().astimezone()
     out: list[str] = []
-    for title, session in _entries(resolved, search, by_title, identity):
+    for title, session in board_entries(resolved, search, by_title, identity):
         out.extend(_section(title, session, clock))
-        out.extend(_free_text_section(title, session))
+        out.extend(_free_text_section(title, session, answer_statuses(session, record)))
     return out
 
 
@@ -191,13 +241,15 @@ def due_lines(
     name: str | None = None,
     budget_s: float | None = None,
     identity: str | None = None,
+    record: Record | None = None,
 ) -> list[str]:
     """The SessionStart sections for *session_id*'s board: a heading, one line per due thread (and per ``due:`` that
     cannot be read), a blank; then a heading, one line per thread whose ``needs_sam:`` names no open ask, a blank; or ``[]``.
 
     *now* defaults to local time, so a ``due:`` date comes due at the operator's midnight. *search* and *by_title*
     default to the engine's ``threads`` project; *name* defaults to :func:`session_name`; *identity* defaults to the
-    one a token file binds *session_id* to (RDR-253), and finds the entry. Returns within *budget_s*
+    one a token file binds *session_id* to (RDR-253), and finds the entry; *record* reads an answer record by title (the
+    engine's ``asks`` project by default; with none, every ask reads open). Returns within *budget_s*
     (default ``NX_BOARD_DUE_BUDGET_S``) plus thread start-up, whatever the engine does.
     """
     if not session_id:
@@ -209,7 +261,7 @@ def due_lines(
 
         configure_hook_logging()
     return bounded(
-        session_id, budget, lambda: _lookup(session_id, now, search, by_title, name, identity), [], "board_due"
+        session_id, budget, lambda: _lookup(session_id, now, search, by_title, name, identity, record), [], "board_due"
     )
 
 

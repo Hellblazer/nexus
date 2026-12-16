@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 
 from nexus.hooks import board_needs
-from nexus.hooks.board_needs import REMINDER, needs_reminder, run
+from nexus.console.threads import answer_title, parse_session
+from nexus.hooks.board_needs import FREE_TEXT_NOTE, REMINDER, needs_reminder, run
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests._hook_wiring import HOOKS_JSON, REPO_ROOT
 
@@ -55,9 +56,16 @@ def _search(entry: str):
     return search, calls
 
 
-def _reminder(entry: str = ENTRY) -> str:
+SENT = json.dumps({"status": "sent"})
+
+
+def _ask_title(entry: str = ENTRY) -> str:
+    return answer_title(next(a for t in parse_session("marlowe", entry).threads for a in t.asks))
+
+
+def _reminder(entry: str = ENTRY, record=None) -> str:
     search, _ = _search(entry)
-    return needs_reminder(SID, search=search, by_title=NO_TITLE, name="", identity=IDENT)
+    return needs_reminder(SID, search=search, by_title=NO_TITLE, name="", identity=IDENT, record=record)
 
 
 def test_a_non_empty_needs_sam_line_gets_one_reminder_naming_the_thread_and_the_text() -> None:
@@ -65,11 +73,62 @@ def test_a_non_empty_needs_sam_line_gets_one_reminder_naming_the_thread_and_the_
     assert "\n" not in text
     assert "Cloud dry-run: say go once the dry-run counts are back" in text
     assert "(marlowe)" in text
-    assert "memory_put (needs_sam: none)" in text and "answer or close that ask" in text and "Otherwise leave it" in text
+    assert "mcp__plugin_conexus_nexus__memory_put replaces the whole entry" in text
+    assert "only that line changed to needs_sam: none" in text
+    assert "answer or close that ask too (nx ask answer)" in text and "Otherwise leave it while the ask is open." in text
 
 
 def test_a_pointer_to_an_open_ask_is_a_line_too_because_the_board_still_shows_the_session_waiting() -> None:
-    assert "Port choice: ask pick-port" in _reminder()
+    assert "Port choice: ask pick-port" in _reminder(record=lambda _t: None)
+
+
+def test_a_pointer_to_an_answered_ask_is_skipped_and_the_other_lines_still_count() -> None:
+    reads: list[str] = []
+
+    def record(title: str):
+        reads.append(title)
+        return {"title": title, "content": SENT}
+
+    text = _reminder(record=record)
+    assert reads == [_ask_title()]
+    assert "Port choice" not in text and "Cloud dry-run: say go" in text
+    only = f"identity: {IDENT}\n## Port choice" + ENTRY.split("## Port choice")[1].split("## Quiet")[0]
+    assert _reminder(only, record=record) == "", "an entry whose only line points at an answered ask prints nothing"
+
+
+def test_free_text_is_named_as_such_and_a_lone_pointer_to_an_open_ask_is_not() -> None:
+    assert FREE_TEXT_NOTE in _reminder(record=lambda _t: None)
+    assert "put the decision in an ask: block" in FREE_TEXT_NOTE
+    pointer_only = f"identity: {IDENT}\n## Port choice" + ENTRY.split("## Port choice")[1].split("## Quiet")[0]
+    text = _reminder(pointer_only, record=lambda _t: None)
+    assert text and FREE_TEXT_NOTE not in text
+    gone = f"identity: {IDENT}\n## T\nneeds_sam: ask nowhere\n"
+    assert FREE_TEXT_NOTE in _reminder(gone)
+
+
+def test_no_identity_means_no_engine_client_and_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The identity is resolved first: a user with no token binding (or no engine) builds no client, so nothing is
+    resolved, read or logged per prompt."""
+    built: list[str] = []
+    monkeypatch.setattr(board_needs, "_engine", lambda: built.append("engine") or (None, None, None))
+    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: "")
+    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
+    assert needs_reminder(SID, name="") == ""
+    assert run(_prompt()).stdout is None
+    assert built == []
+
+
+def test_an_identity_with_no_board_entry_builds_the_client_and_reads_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(board_needs, "_engine", lambda: (lambda q: calls.append(q) or [], NO_TITLE, lambda _t: None))
+    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: IDENT)
+    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
+    assert needs_reminder(SID, name="") == "" and calls == [f"identity: {IDENT}"]
+
+
+def test_a_hold_or_prose_that_mentions_the_user_is_not_a_line() -> None:
+    entry = f"identity: {IDENT}\n## Hold\nwaiting_on: sam\nneeds_sam: none\n## Prose\nstate: Sam should look at it\n"
+    assert _reminder(entry) == ""
 
 
 @pytest.mark.parametrize("empty", ["none", "None", "no", "n/a", "-", ""])
@@ -130,7 +189,7 @@ def test_a_failing_search_or_a_hung_engine_prints_nothing_within_the_budget() ->
 def board(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The session's board entry is ENTRY, found through the injected search; returns the queries made."""
     search, calls = _search(ENTRY)
-    monkeypatch.setattr(board_needs, "_engine", lambda: (search, NO_TITLE))
+    monkeypatch.setattr(board_needs, "_engine", lambda: (search, NO_TITLE, lambda _t: None))
     monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: IDENT)
     monkeypatch.setattr(board_needs, "session_name", lambda _sid: "")
     monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
@@ -148,10 +207,14 @@ def test_a_real_user_prompt_gets_the_reminder_as_additional_context(board: list[
     assert envelope["hookSpecificOutput"]["additionalContext"] == REMINDER.format(
         entry="marlowe",
         items="Cloud dry-run: say go once the dry-run counts are back | Port choice: ask pick-port",
-    )
+    ) + FREE_TEXT_NOTE
     assert board == [f"identity: {IDENT}"]
 
 
+# The harness fires no UserPromptSubmit for a turn begun by a peer message or a task notification
+# (~/.local/bin/claude-tmux-state header: "a turn begun by a peer message or a task notification fires no UserPromptSubmit"),
+# so the rows below that start with a harness tag are a second guard. No payload of a channel, peer or task-notification turn
+# was available to capture (hook.log keeps key lists for the compaction hooks only), so no shape here is a captured one.
 @pytest.mark.parametrize("payload", [
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": ""},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "   "},
@@ -191,7 +254,7 @@ def test_a_project_cannot_turn_the_reminder_off(board: list[str], project_settin
 
 
 def test_a_session_with_no_board_entry_prints_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(board_needs, "_engine", lambda: (lambda _q: [], NO_TITLE))
+    monkeypatch.setattr(board_needs, "_engine", lambda: (lambda _q: [], NO_TITLE, lambda _t: None))
     monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: IDENT)
     monkeypatch.setattr(board_needs, "session_name", lambda _sid: "")
     monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
@@ -229,7 +292,8 @@ class _FakeStore:
         return [{"title": "marlowe", "content": ENTRY}]
 
     def get(self, project=None, title=None, id=None, *, timeout=None, retry_read_timeout=True):
-        return None
+        _FakeStore.made.append({"get": (project, title, timeout, retry_read_timeout)})
+        return {"title": title, "content": SENT} if project == "asks" else None
 
 
 def test_the_real_wiring_builds_the_store_and_does_one_silent_read_of_threads(
@@ -243,8 +307,12 @@ def test_the_real_wiring_builds_the_store_and_does_one_silent_read_of_threads(
     monkeypatch.setenv("NX_BOARD_NEEDS_TIMEOUT_S", "1.25")
     _FakeStore.made = []
     text = needs_reminder(SID, name="", identity=IDENT)
-    assert text.startswith("Your threads board entry (marlowe)")
-    assert _FakeStore.made == [{"timeout": 1.25}, {"search": (f"identity: {IDENT}", "threads", "silent", 1.25, False)}]
+    assert text.startswith("Your threads board entry (marlowe)") and "Port choice" not in text  # its ask is answered
+    assert _FakeStore.made == [
+        {"timeout": 1.25},
+        {"search": (f"identity: {IDENT}", "threads", "silent", 1.25, False)},
+        {"get": ("asks", _ask_title(), 1.25, False)},
+    ]
     assert capsys.readouterr().out == ""
 
 

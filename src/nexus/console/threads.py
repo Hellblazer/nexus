@@ -434,6 +434,33 @@ def _following_fields(lines: list[str], i: int, *, past_thread_fields: bool = Fa
     return found
 
 
+def pointed_ask(text: str) -> str:
+    """The ask id a ``needs_sam:`` value points at (``ask <id>``, lower-cased), or ``""`` for any other text."""
+    m = _POINTER.fullmatch(text.strip())
+    return m.group(1).lower() if m else ""
+
+
+def needs_line_kinds(thread: Thread, statuses: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    """``(text, kind)`` for each of the thread's ``needs_sam:`` lines (``Thread.needs_lines``).
+
+    ``open``: ``ask <id>`` naming an ask block the thread holds, with no ``sent`` answer record (the board's own reading of
+    an ask that waits). ``answered``: the same, with a ``sent`` record for the block's exact version. ``gone``: ``ask <id>``
+    naming no block of this thread. ``free``: any other text. *statuses* is answer-record status by title, as
+    ``record_statuses`` builds it; with no record an ask reads open.
+    """
+    held = {a.id.lower(): a for a in thread.asks}
+    out: list[tuple[str, str]] = []
+    for text in thread.needs_lines:
+        pointed = pointed_ask(text)
+        if not pointed:
+            out.append((text, "free"))
+        elif pointed not in held:
+            out.append((text, "gone"))
+        else:
+            out.append((text, "answered" if is_answered(held[pointed], statuses) else "open"))
+    return tuple(out)
+
+
 def parse_session(name: str, content: str) -> Session:
     identity = identity_of(content)
     notes: list[str] = []
@@ -743,7 +770,7 @@ def merge_asks(
     its exact version is answered: it is not counted, not listed, and not pointed to from a bead. Without
     records every unconditional ask is open, which over-counts rather than hides.
     """
-    statuses = _record_statuses(records)
+    statuses = record_statuses(records)
     bead_list = tuple(beads)
     by_id = {b.id.lower(): [] for b in bead_list}
     pointers: dict[str, list[str]] = {b.id.lower(): [] for b in bead_list}
@@ -757,11 +784,11 @@ def merge_asks(
         else:
             lone.append(item)
     for item in structured:
-        unanswered = tuple(a for a in item.thread.asks if not _is_answered(a, statuses))
+        unanswered = tuple(a for a in item.thread.asks if not is_answered(a, statuses))
         answered.extend(
             OpenAsk(a, item.session, item.age)
             for a in item.thread.asks
-            if _is_answered(a, statuses) and not a.conditional
+            if is_answered(a, statuses) and not a.conditional
         )
         if not unanswered:
             continue
@@ -874,11 +901,11 @@ def answer_titles(ask: Ask) -> tuple[str, ...]:
     return (title,) if title else ()
 
 
-def _is_answered(ask: Ask, statuses: Mapping[str, str]) -> bool:
+def is_answered(ask: Ask, statuses: Mapping[str, str]) -> bool:
     return any(statuses.get(t) == "sent" for t in answer_titles(ask))
 
 
-def _record_status(record: Any) -> str:
+def record_status(record: Any) -> str:
     if isinstance(record, str):
         try:
             record = json.loads(record)
@@ -887,17 +914,17 @@ def _record_status(record: Any) -> str:
     if not isinstance(record, Mapping):
         return ""
     if "status" not in record and "content" in record:
-        return _record_status(record["content"])
+        return record_status(record["content"])
     status = record.get("status", "")
     return status if isinstance(status, str) else ""
 
 
-def _record_statuses(records: Mapping[str, Any] | Iterable[Mapping[str, Any]]) -> dict[str, str]:
+def record_statuses(records: Mapping[str, Any] | Iterable[Mapping[str, Any]]) -> dict[str, str]:
     """Status by record title. Records are a title-keyed mapping or T2 rows with ``title`` and JSON ``content``."""
     pairs = records.items() if isinstance(records, Mapping) else (
         (r.get("title", ""), r) for r in records if isinstance(r, Mapping)
     )
-    return {str(title): _record_status(rec) for title, rec in pairs}
+    return {str(title): record_status(rec) for title, rec in pairs}
 
 
 def _read_entries(
@@ -933,7 +960,7 @@ def classify(
     (``blocking: yes``, marked when the entry is greyed) > quiet (not blocking, entry greyed) > batch.
     ``by:`` only orders a group.
     """
-    statuses = _record_statuses(records)
+    statuses = record_statuses(records)
     groups: dict[str, list[ClassedAsk]] = {g: [] for g in ("interrupt", "batch", "quiet", "conditional", "answered")}
     read, unreadable = _read_entries(entries)
     malformed: list[UnopenedAsk] = []
@@ -946,7 +973,7 @@ def classify(
                 mark = ""
                 if ask.conditional:
                     group = "conditional"
-                elif _is_answered(ask, statuses):
+                elif is_answered(ask, statuses):
                     group = "answered"
                 elif ask.blocking:
                     group = "interrupt"

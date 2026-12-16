@@ -915,6 +915,12 @@ constants:
   evidence: 'product: printed only when a board entry of this session has a needs_sam line that names no open ask'
   target_state: as is
   phase: '-'
+- id: nexus.hooks.board_needs:FREE_TEXT_NOTE
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: added to the board reminder only when a needs_sam line is free text; turned off with it by the user''s board_reminder setting'
+  target_state: as is
+  phase: '-'
 - id: nexus.hooks.board_needs:REMINDER
   audience: EVERY-USER
   gate: data
