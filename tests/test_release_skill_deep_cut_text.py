@@ -522,15 +522,77 @@ def test_the_relay_hold_trigger_is_engine_step_5b_and_the_figures_are_the_union(
     assert "schema change" not in row and "Step 5b" in row
 
 
-def test_green_for_a_frozen_sha_is_the_engine_step_1b_reading() -> None:
+_JAVA_JOB = "Java tests + jOOQ codegen drift guard"
+
+
+def _jq(expr: str, check_runs: list[dict]) -> list[str]:
+    """Apply a `gh api -q` expression from the skill to a sample check-runs response, as `gh api -q` does (jq over the JSON body)."""
+    import json
+    import shutil
+    import subprocess
+
+    jq = shutil.which("jq")
+    assert jq, "jq is not on PATH: the behaviour pins below cannot run, and a pin that skips proves nothing"
+    out = subprocess.run([jq, "-r", expr], input=json.dumps({"total_count": len(check_runs), "check_runs": check_runs}),
+                         capture_output=True, text=True, check=True).stdout
+    return out.splitlines()
+
+
+def _run(name: str, conclusion: str | None, status: str = "completed") -> dict:
+    return {"name": name, "conclusion": conclusion, "status": status}
+
+
+def _rule1_commands() -> tuple[str, str]:
+    """(the TAG_SHA expression, the develop-sha expression) as the skill's rule 1 writes them."""
+    exprs = re.findall(r"-q '([^']*)'", _rule(1))
+    tag = [e for e in exprs if '!= "skipped"' in e]
+    dev = [e for e in exprs if "pytest-gate" in e]
+    assert len(tag) == 1 and len(dev) == 1, exprs
+    return tag[0], dev[0]
+
+
+def _develop_sha_green(lines: list[str], carries_service: bool) -> bool:
+    """The sentence of rule 1, applied: pytest-gate reads success, and so does the Java job when the cut carries service/ changes."""
+    needed = ["pytest-gate"] + ([_JAVA_JOB] if carries_service else [])
+    return all(f"{name} success" in lines for name in needed)
+
+
+def test_the_tag_sha_is_read_strictly_and_the_develop_sha_by_the_checks_that_judged_it() -> None:
     rule1 = _rule(1)
-    assert "engine-release Step 1b" in rule1 or "engine skill's Step 1b" in rule1
+    assert "the engine `TAG_SHA` is green as the engine skill's Step 1b reads it" in rule1
     assert "filter=latest" in rule1 and "total_count" in rule1
-    assert '.conclusion != "success" and .conclusion != "skipped"' in rule1
-    assert "`pytest-gate` for CI" not in rule1, "the two-named-checks reading is gone"
+    assert "`pytest-gate` for CI" not in rule1, "the old two-named-checks reading of TAG_SHA is gone"
     assert "Until nexus-zzbtl.17 lands" in rule1 and "stays valid after" in rule1
     engine = ENGINE_SKILL.read_text(encoding="utf-8")
     assert '.conclusion != "success" and .conclusion != "skipped"' in engine and "total_count" in engine
+    tag_expr, dev_expr = _rule1_commands()
+
+    # TAG_SHA: every latest check-run success or skipped, and at least one; a neutral or cancelled one refuses.
+    all_green = [_run("pytest-gate", "success"), _run("lint", "skipped"), _run(_JAVA_JOB, "success")]
+    assert _jq(tag_expr, all_green) == [], "success and skipped only reads green"
+    for bad in ("neutral", "cancelled", "failure", "timed_out"):
+        assert _jq(tag_expr, all_green + [_run("report-leg", bad)]) == [f"report-leg {bad}"], bad
+    assert _jq(tag_expr, all_green + [_run("queued-leg", None, "in_progress")]) == ["queued-leg in_progress"], "an unfinished run is not green"
+    assert _jq(".total_count", []) == ["0"], "a sha CI has not queued has no check-run: the second command reads 0"
+    assert "`total_count` above 0" in rule1 and "0 is not green" in rule1
+
+    # develop sha: pytest-gate success (plus the Java job when the cut carries service/); a neutral, skipped or cancelled other run
+    # does not block, because such a run judged nothing.
+    noise = [_run("report-leg", "neutral"), _run("old-run", "cancelled"), _run("optional", "skipped")]
+    both = _jq(dev_expr, [_run("pytest-gate", "success"), _run(_JAVA_JOB, "success")] + noise)
+    assert _develop_sha_green(both, carries_service=True) and _develop_sha_green(both, carries_service=False)
+    only_gate = _jq(dev_expr, [_run("pytest-gate", "success")] + noise)
+    assert _develop_sha_green(only_gate, carries_service=False), "neutral or cancelled runs do not block"
+    assert not _develop_sha_green(only_gate, carries_service=True), "service/ changes need the Java job"
+    assert not _develop_sha_green(_jq(dev_expr, [_run("pytest-gate", "failure")] + noise), carries_service=False)
+    assert not _develop_sha_green(_jq(dev_expr, [_run("pytest-gate", "cancelled")] + noise), carries_service=False), "pytest-gate itself must succeed"
+    assert not _develop_sha_green(_jq(dev_expr, [_run(_JAVA_JOB, "success")] + noise), carries_service=False), "no pytest-gate run: not green"
+    assert not _develop_sha_green(_jq(dev_expr, [_run("pytest-gate", "success"), _run(_JAVA_JOB, "failure")]), carries_service=True)
+    for needle in ("`pytest-gate`", _JAVA_JOB, "`service/` changes", "does not block", "judged nothing"):
+        assert needle in rule1, needle
+    sentence = next(sn for sn in rule1.split(". ") if "does not block" in sn)
+    for word in ("neutral", "cancelled", "report-mode"):
+        assert word in sentence, f"the sentence that says what does not block names {word}: {sentence}"
 
 
 def test_cutting_a_release_names_no_deleted_step() -> None:
