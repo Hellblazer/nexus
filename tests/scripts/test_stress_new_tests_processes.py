@@ -15,21 +15,11 @@ from pathlib import Path
 import pytest
 
 import stress_new_tests as stress
+from tests._child_process import pid_alive, signal_group
+from tests._module_seam import setattr_in
+from tests._settle import settle
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _gone(pid: int, seconds: float = 10.0) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            return False
-        time.sleep(0.05)
-    return False
 
 
 def test_the_real_burners_spin_until_stopped_and_are_gone_after() -> None:
@@ -50,7 +40,7 @@ def test_a_burner_start_that_fails_part_way_stops_the_ones_it_started(monkeypatc
         made.append(real(*args, **kwargs))
         return made[-1]
 
-    monkeypatch.setattr(stress.subprocess, "Popen", flaky)
+    setattr_in(monkeypatch, stress, "subprocess.Popen", flaky)
     with pytest.raises(OSError, match="fork failed"):
         stress.start_burners(4)
     assert len(made) == 2 and all(p.poll() is not None for p in made), "no burner is left spinning"
@@ -60,12 +50,13 @@ def test_a_burner_ends_by_itself_when_its_parent_dies() -> None:
     script = ("import os, sys; sys.path.insert(0, %r); import stress_new_tests as s; "
               "procs = s.start_burners(1); print(procs[0].pid, flush=True); os._exit(0)" % str(REPO_ROOT / "scripts"))
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=True)
-    assert _gone(int(done.stdout.split()[0])), "an orphaned burner kept spinning"
+    pid = int(done.stdout.split()[0])
+    settle(lambda: pid_alive(pid), 10.0, what="an orphaned burner")
 
 
 def test_stopping_burners_ignores_what_is_not_a_process_and_still_stops_the_rest_after_one_already_gone() -> None:
     procs = stress.start_burners(2)
-    os.killpg(procs[0].pid, signal.SIGKILL)
+    signal_group(procs[0], signal.SIGKILL)
     procs[0].wait(timeout=10)
     stress.stop_burners([object(), *procs])
     assert all(p.poll() is not None for p in procs) and procs[1].returncode == -signal.SIGKILL, "the second one was killed, not left spinning"
@@ -96,7 +87,8 @@ def test_the_timeout_kill_reaches_a_grandchild_in_the_runs_group(tmp_path: Path)
               f"open({str(pid_file)!r}, 'w').write(str(g.pid)); time.sleep(60)")
     done = stress.make_runner(2)([sys.executable, "-c", script], dict(os.environ), tmp_path)
     assert done.returncode == 124
-    assert _gone(int(pid_file.read_text())), "killing the child alone leaves its grandchild running"
+    grandchild = int(pid_file.read_text())
+    settle(lambda: pid_alive(grandchild), 10.0, what="the grandchild (killing the child alone leaves it running)")
 
 
 def test_a_stray_process_holding_the_pipe_open_cannot_hang_the_runner_after_the_kill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
