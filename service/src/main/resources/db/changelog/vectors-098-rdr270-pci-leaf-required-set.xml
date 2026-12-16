@@ -18,6 +18,9 @@
                                   catalog read bound as absent (nexus-w47y6.8), as it does the index set, so a holder that stopped
                                   publishing cannot keep a gate open on a set no pass vouches for.
 
+    THE PRIMARY KEY IS NOT NAMED pci_*. The index catalog reads every index named pci_* in the nexus schema as a per-collection index (valid, invalid,
+    or an unparsed leftover the reconciler may drop), so no index of this table may carry that prefix.
+
     NO ROW-LEVEL SECURITY, ON PURPOSE. The reader is the sweep, which reads every leaf with no tenant stamped (as it reads the index catalog);
     a tenant-stamped read would see none of them. The table holds registry ids and tenant names, no chunk content; it is global in the
     posture of nexus.rdr229_gate_latch and install_pings, and is not in the tenant export registry. nexus_svc reads and writes it through the
@@ -42,7 +45,7 @@ CREATE TABLE nexus.pci_leaf_required_set (
     qualifying_count INTEGER     NOT NULL,
     cap              INTEGER     NOT NULL,
     computed_at      TIMESTAMPTZ NOT NULL,
-    CONSTRAINT pci_leaf_required_set_pk PRIMARY KEY (embedding_model, tenant_id)
+    CONSTRAINT leaf_required_set_pk PRIMARY KEY (embedding_model, tenant_id)
 );
         </sql>
         <rollback>
