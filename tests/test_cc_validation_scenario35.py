@@ -23,6 +23,10 @@ import pytest
 
 from tests.test_cc_validation_plugin_install import CCV, REPO, RUNNER, SCENARIOS, _bash_function, _code
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: runner.sh functions run in
+#: bash, which call lib/version_answers.py against the version-answers table.
+META_SCANS = ("tests/cc-validation", "tests/e2e/lib.sh", "docs/tables/cc-version-answers.toml")
+
 pytestmark = pytest.mark.lint
 
 SCENARIO = next(p for p in SCENARIOS if p.name.startswith("35_"))

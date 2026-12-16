@@ -41,6 +41,10 @@ import pytest
 from nexus.cli import main
 from tests.test_cli_reference_coverage import walk
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: a python -c taken from lesson
+#: 8, run on a temporary directory; the lesson files are its subject.
+META_SCANS = ("conexus/skills/tutorial/lessons",)
+
 pytestmark = pytest.mark.lint
 
 _REPO = Path(__file__).resolve().parents[1]

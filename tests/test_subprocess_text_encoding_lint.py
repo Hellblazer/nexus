@@ -67,6 +67,10 @@ import pytest
 
 from tests.test_windows_release_legs_workflow import WINDOWS_TEST_SET
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: none (its python -c children
+#: only write bytes); its subject is the shipped Python it scans, SCAN_ROOTS below.
+META_SCANS = ("src/nexus", "conexus", "sn", "prose-edit")
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]

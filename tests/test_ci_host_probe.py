@@ -20,6 +20,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the probe step it runs under
+#: bash is the text of a workflow step, so the workflows are its subject.
+META_SCANS = (".github/workflows",)
+
 pytestmark = pytest.mark.lint
 
 ROOT = Path(__file__).resolve().parents[1]

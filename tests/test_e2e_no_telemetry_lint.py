@@ -39,6 +39,10 @@ import sys
 
 import pytest
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: a python -c over a copy of
+#: conexus/.mcp.json; its subject is every shell script under tests/e2e and tests/cc-validation.
+META_SCANS = ("tests/e2e", "tests/cc-validation", "conexus/.mcp.json")
+
 pytestmark = pytest.mark.lint
 
 REPO = pathlib.Path(__file__).resolve().parent.parent

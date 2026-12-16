@@ -224,8 +224,14 @@ def test_exclusions_are_real_contract_methods():
         )
 
 
-@pytest.mark.parametrize("label,http_path", _STORE_PAIRS,
-                         ids=[p[0] for p in _STORE_PAIRS])
+#: Only the stores that declare service-mode-only methods: a store with none has nothing for the guard to check, and
+#: a pytest.skip for it left the traced run of this file incomplete (scripts/meta_tests.py reads a skip that way, so
+#: the file ran on every push). A store that gains an entry joins the parametrization the moment it is declared.
+_SUPPLEMENTED_PAIRS = [p for p in _STORE_PAIRS if T2_SUPPLEMENTAL_CONTRACT.get(p[0])]
+
+
+@pytest.mark.parametrize("label,http_path", _SUPPLEMENTED_PAIRS,
+                         ids=[p[0] for p in _SUPPLEMENTED_PAIRS])
 def test_supplemental_is_service_mode_only(label, http_path):
     """Guard the guard (nexus-tdkg1.1). Two ways the supplemental contract could
     silently cover nothing, both rejected here:
@@ -240,9 +246,7 @@ def test_supplemental_is_service_mode_only(label, http_path):
       (``document_aspects.rename_collection``), which is why this check exists
       rather than a comment asking people to be careful.
     """
-    supplemental = T2_SUPPLEMENTAL_CONTRACT.get(label, {})
-    if not supplemental:
-        pytest.skip(f"{label} declares no service-mode-only methods")
+    supplemental = T2_SUPPLEMENTAL_CONTRACT[label]
 
     http_methods = _public_methods(_load(http_path))
     missing = set(supplemental) - http_methods

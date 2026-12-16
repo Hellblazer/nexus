@@ -24,6 +24,10 @@ import pytest
 
 # A repo-structure census in the default loop: scripts/meta_tests.py runs it before a push
 # when the diff reaches what it scans.
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the script it runs against
+#: stub curl and sudo.
+META_SCANS = ("scripts/ci_install_ripgrep.sh",)
+
 pytestmark = pytest.mark.census
 
 ROOT = Path(__file__).resolve().parents[2]

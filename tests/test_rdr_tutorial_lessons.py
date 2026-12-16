@@ -39,6 +39,11 @@ from tests._rdr_tutorial_common import (
 )
 from tests.test_tutorial_lessons import HEADINGS, split_fences
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the sed commands the lessons
+#: name, run against shipped skill files (today rdr-accept-checklist), and the lesson fixtures they build the sandbox
+#: from.
+META_SCANS = ("conexus/skills", "conexus/resources/rdr")
+
 pytestmark = pytest.mark.lint
 
 _README_TEMPLATE = Path(__file__).resolve().parent.parent / "conexus" / "resources" / "rdr" / "README-TEMPLATE.md"

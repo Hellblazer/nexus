@@ -26,6 +26,11 @@ import yaml
 
 from nexus.console.threads import ask_version, build_board, parse_session
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the o13 fixture.sh it runs,
+#: and conexus/hooks/scripts, whose mailbox_drain.py it loads by path (that module and its _*.py siblings are imported
+#: past the trace).
+META_SCANS = ("conexus/evals/o13-asks-asker-stale", "conexus/hooks/scripts")
+
 pytestmark = pytest.mark.lint
 
 REPO = Path(__file__).resolve().parents[1]

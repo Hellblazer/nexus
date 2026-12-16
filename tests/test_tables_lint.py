@@ -42,6 +42,20 @@ import pytest
 from nexus.tables.check import BLOCKING_CODES, Finding, check_table
 from nexus.tables.load import load_packaged_table, load_table
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: `uv build --wheel`, which
+#: reads pyproject.toml and everything its hatch config packages: src/nexus, conexus/plans, conexus/daemon,
+#: dt/scripts, the readme and the license.
+META_SCANS = (
+    "pyproject.toml",
+    "src/nexus",
+    "conexus/plans",
+    "conexus/daemon",
+    "dt/scripts",
+    "README.md",
+    "LICENSE",
+    ".gitignore",
+)
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

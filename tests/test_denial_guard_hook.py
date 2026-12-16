@@ -18,6 +18,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the stub guard.py it pipes
+#: hook JSON into, and the o21 to o27 graders it reads.
+META_SCANS = ("conexus/evals",)
+
 pytestmark = pytest.mark.lint
 
 REPO = Path(__file__).resolve().parents[1]

@@ -48,6 +48,10 @@ import subprocess
 
 import pytest
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: lib/require_container.sh,
+#: which it sources under bash; the rehearse scripts and Dockerfiles are its subject.
+META_SCANS = ("tests/e2e/migration-rehearsal",)
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
