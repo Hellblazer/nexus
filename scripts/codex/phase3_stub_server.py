@@ -9,7 +9,8 @@ can run against it. This server speaks the same contract so the turn parts can b
   ``POST /v1/tuples/mailbox_peek`` with a ``since`` cursor under a hard read deadline; any failure returns the one fixed notice,
   and ``failures`` in a row open a breaker that skips the read for ``skip_s``; the answer is the ``UserPromptSubmit`` hook
   response carrying one ``Nexus mailbox reference <64 hex>`` line per pending message;
-* ``mailbox_send``, ``tuple_rd``, ``tuple_in`` and ``tuple_ack`` call the stand-in engine as the thread's identity.
+* ``mailbox_send``, ``tuple_in`` and ``tuple_ack`` call the stand-in engine as the thread's identity; ``tuple_rd`` sends no identity
+  token, as the real client does, and every answer is read by its wire key, so a drifted answer fails the call.
 
 The environment sets it up: ``NX_SERVICE_HOST``/``NX_SERVICE_PORT`` (the stand-in engine), ``STUB_READ_DEADLINE``,
 ``STUB_BREAKER_FAILURES``, ``STUB_SKIP_S`` and ``STUB_LOG`` (a JSON line per call). Three variables switch on a DELIBERATE
@@ -165,14 +166,15 @@ class Server:
                 out = self.call("POST", "/v1/tuples/out", {"subspace": f"mailbox/{to}", "keys": {"to": to}, "dims": {"from": identity},
                                                           "body": args.get("body")}, token, 10)
                 return json.dumps({"tuple_id": out.get("tuple_id"), "to": to, "from": identity}), False
-            if name == "tuple_rd":
-                out = self.call("POST", "/v1/tuples/rd", {k: args[k] for k in ("subspace", "keys_pattern", "n") if k in args}, token, 10)
-                return json.dumps(out.get("tuples", [])), False
+            if name == "tuple_rd":  # the real client sends rd with no identity token: a read is never fenced (token_header.is_fenced)
+                out = self.call("POST", "/v1/tuples/rd", {k: args[k] for k in ("subspace", "keys_pattern", "n") if k in args}, None, 10)
+                return json.dumps(out["tuples"]), False  # indexed, not .get: an answer that drifts from the wire fails loud
             if name == "tuple_in":
                 out = self.call("POST", "/v1/tuples/in", {k: args[k] for k in ("subspace", "keys_pattern", "claimant", "lease_s") if k in args}, token, 10)
-                return json.dumps({"tuple": out.get("tuple"), "claim_id": out.get("claim_id")} if out.get("tuple") else None), False
+                return json.dumps({"tuple": out["tuple"], "claim_id": out["claim_id"]} if out["tuple"] else None), False
             if name == "tuple_ack":
-                self.call("POST", "/v1/tuples/ack", {"claim_id": args["claim_id"], "claimant": args["claimant"]}, token, 10)
+                if self.call("POST", "/v1/tuples/ack", {"claim_id": args["claim_id"], "claimant": args["claimant"]}, token, 10)["acked"] is not True:
+                    raise ValueError("the engine did not say acked")
                 return "acked", False
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"error": f"{type(exc).__name__}: {exc}"}), True

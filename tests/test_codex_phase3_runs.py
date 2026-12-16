@@ -416,10 +416,10 @@ class TestStubIdentityEngine:
         assert newest == {"tuples": [read["tuples"][1]], "order": "desc", "limit": 1}
         assert engine.handle("POST", "/v1/tuples/rd", None, {"subspace": "mailbox/i404", "keys_pattern": {"to": "i404"}})[1] == {"tuples": []}
         want = {**spec, "claimant": "i101", "lease_s": 30}
-        assert engine.handle("POST", "/v1/tuples/in", other["identity_token"], want)[1] == {"tuple": None, "claim_id": None}  # a claim is the owner's
+        refused = engine.handle("POST", "/v1/tuples/in", other["identity_token"], want)  # a claim is the owner's, IdentityFence 403
+        assert refused[0] == 403 and refused[1]["error"] == "not_owner"
         _, claim = engine.handle("POST", "/v1/tuples/in", owner["identity_token"], want)
         assert claim["tuple"]["id"] == first and claim["claim_id"]
-        assert "row" not in read and "rows" not in read
 
     def test_the_engine_refuses_an_expired_token_once_the_clock_passes_its_life(self) -> None:
         clock = FakeClock()
@@ -428,11 +428,11 @@ class TestStubIdentityEngine:
         clock.step(LIFE - 0.1)
         assert engine.handle("POST", "/v1/tuples/out", token, {})[0] == 200
         clock.step(0.1)
-        assert engine.handle("POST", "/v1/tuples/out", token, {}) == (401, {"error": "identity_token_expired"})
+        assert engine.handle("POST", "/v1/tuples/out", token, {}) == (401, {"error": "unauthorized"})
 
     def test_an_unknown_token_is_refused_too(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "identity_token_unknown"})
+        assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "unauthorized"})
 
     def test_down_answers_503_on_the_identity_and_tuple_routes_and_still_records_the_request(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
@@ -608,7 +608,6 @@ class TestExplicitReadOverTheRealServer:
             mcp.reply(mcp.call_async("mailbox_send", {"to": "i999", "body": "bind"}, meta=runs.THREAD_META), 30)
             who = str(engine.mail[-1].sender)
             report = runs.explicit_read(app, runs.THREAD_META["threadId"], engine, who)
-            assert "acked" in report
             assert [m.state for m in engine.mail if m.to == who] == ["acked"]
 
 

@@ -111,7 +111,7 @@ class TestMailboxContract:
         a, b = _mint(engine), _mint(engine)
         _send(engine, a, "i102")
         assert engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1] == {"messages": []}
-        assert engine.handle("POST", "/v1/tuples/mailbox_peek", None, {})[1] == {"messages": []}
+        assert engine.handle("POST", "/v1/tuples/mailbox_peek", None, {})[0] == 403  # IdentityFence.requireMailboxReader: a token or nothing
         assert len(engine.handle("POST", "/v1/tuples/mailbox_peek", b["identity_token"], {})[1]["messages"]) == 1
 
     def test_version_says_whether_the_engine_has_the_route_and_can_say_it_does_not(self) -> None:
@@ -137,7 +137,7 @@ class TestMailboxContract:
             assert caught.value.code == 502 and time.monotonic() - started >= 0.35
             assert engine.requests  # the attempt was recorded
 
-    def test_a_claim_and_an_ack_consume_a_message_and_a_read_does_not(self) -> None:
+    def test_an_ack_consumes_a_message_and_a_read_or_a_claim_does_not(self) -> None:
         engine = _engine()
         a, b = _mint(engine), _mint(engine)
         msg = _send(engine, b, "i101")
@@ -146,9 +146,11 @@ class TestMailboxContract:
         assert engine.pending("i101")
         _, claim = engine.handle("POST", "/v1/tuples/in", a["identity_token"], {**pattern, "claimant": "i101", "lease_s": 30})
         assert claim["tuple"]["id"] == msg and engine.mail[0].state == "claimed" and not engine.pending("i101")
-        assert engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1] == {"messages": []}
+        # the engine's read condition is consumed_at IS NULL: the claimed message is still there for a read and a peek
+        assert [m["id"] for m in engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1]["messages"]] == [msg]
         engine.handle("POST", "/v1/tuples/ack", a["identity_token"], {"claim_id": claim["claim_id"], "claimant": "i101"})
         assert engine.mail[0].state == "acked" and engine.mail[0].consumed
+        assert engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1] == {"messages": []}
 
     def test_a_route_the_stand_in_does_not_serve_in_a_window_is_listed_for_that_window_only(self) -> None:
         engine = _engine()

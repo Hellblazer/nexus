@@ -1,0 +1,375 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: plugin
+# guards: nexus-c6t9v.3.5; scripts/codex/phase3_engine.py; scripts/codex/phase3_stub_server.py
+# class: U
+"""The Phase 3 stand-in engine answers as the real engine does (RDR-268, nexus-c6t9v.3.5).
+
+Each test pins one rule of the Java engine that the stand-in used to get wrong: the ack answer, which rows a read can see, the
+identity fence on the mailbox verbs, the key pattern and the peek body, the session routes, the expired-token rule of
+``AuthFilter`` and the fixture server's own calls. Sources: ``TupleHandler``, ``TupleRepository.readCondition``,
+``IdentityFence``, ``SessionTokenHandler`` and ``AuthFilter``, all under ``service/src/main/java/dev/nexus/service``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+if os.name == "nt":  # the harness drives POSIX Codex homes
+    pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "codex"))
+import phase3_engine as engine_mod  # noqa: E402
+import phase3_mcp as mcp_mod  # noqa: E402
+
+STUB = ROOT / "scripts" / "codex" / "phase3_stub_server.py"
+LIFE = 3600.0
+THREAD = "019b0000-aaaa-7bbb-8ccc-0000000000bb"
+BOX = {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"}}
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def step(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _engine(clock: FakeClock | None = None) -> engine_mod.StubIdentityEngine:
+    return engine_mod.StubIdentityEngine(life_s=LIFE, clock=clock or FakeClock())
+
+
+def _mint(engine: engine_mod.StubIdentityEngine) -> dict[str, Any]:
+    return engine.handle("POST", "/v1/identity", None, {})[1]
+
+
+def _post(engine: engine_mod.StubIdentityEngine, op: str, token: str | None, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    return engine.handle("POST", f"/v1/tuples/{op}", token, body)
+
+
+def _claimed(engine: engine_mod.StubIdentityEngine, owner: dict[str, Any]) -> tuple[str, str]:
+    """A message delivered to i101 and claimed by it: ``(message id, claim id)``."""
+    msg = engine.deliver("i101", "i900", "hello")
+    code, claim = _post(engine, "in", owner["identity_token"], {**BOX, "claimant": "i101", "lease_s": 30})
+    assert code == 200 and claim["tuple"]["id"] == msg
+    return msg, claim["claim_id"]
+
+
+def _two() -> tuple[engine_mod.StubIdentityEngine, dict[str, Any], dict[str, Any]]:
+    engine = _engine()
+    owner, other = _mint(engine), _mint(engine)
+    assert (owner["id"], other["id"]) == ("i101", "i102")
+    return engine, owner, other
+
+
+# -- 1. the ack answer and its claimant check (TupleHandler.handleAck, ClaimOwnershipException) ---------------------------
+
+
+class TestAck:
+    def test_an_ack_answers_acked_true_and_a_null_reply_id(self) -> None:
+        engine, owner, _ = _two()
+        _, claim_id = _claimed(engine, owner)
+        assert _post(engine, "ack", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101"}) == (
+            200, {"acked": True, "reply_id": None})
+        assert engine.mail[0].state == "acked"
+
+    def test_an_ack_by_another_claimant_is_refused_403_claim_ownership_and_the_claim_stays(self) -> None:
+        engine, owner, _ = _two()
+        _, claim_id = _claimed(engine, owner)
+        code, body = _post(engine, "ack", owner["identity_token"], {"claim_id": claim_id, "claimant": "i999"})
+        assert code == 403 and body["error"] == "ClaimOwnership"
+        assert body["detail"] == f"claim '{claim_id}' is not held by claimant 'i999'"
+        assert engine.mail[0].state == "claimed"
+
+    def test_an_ack_of_a_claim_that_is_not_live_is_404_claim_not_found_and_needs_no_token(self) -> None:
+        engine, owner, _ = _two()
+        _, claim_id = _claimed(engine, owner)
+        code, body = _post(engine, "ack", None, {"claim_id": "never-claimed", "claimant": "i101"})
+        assert code == 404 and body["error"] == "ClaimNotFound" and "never-claimed" in body["detail"]
+        _post(engine, "ack", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101"})
+        assert _post(engine, "ack", None, {"claim_id": claim_id, "claimant": "i101"})[1]["error"] == "ClaimNotFound"  # acked: no live claim
+
+    def test_a_nack_and_a_release_hand_the_message_back_and_a_renew_answers_a_deadline(self) -> None:
+        engine, owner, _ = _two()
+        token = owner["identity_token"]
+        msg, claim_id = _claimed(engine, owner)
+        code, renewed = _post(engine, "renew", token, {"claim_id": claim_id, "claimant": "i101", "lease_s": 30})
+        assert code == 200 and set(renewed) == {"lease_until"}
+        assert _post(engine, "nack", token, {"claim_id": claim_id, "claimant": "i101"}) == (200, {"nacked": True})
+        assert engine.mail[0].state == "pending"
+        _, again = _post(engine, "in", token, {**BOX, "claimant": "i101", "lease_s": 30})
+        assert again["tuple"]["id"] == msg
+        assert _post(engine, "release", token, {"claim_id": again["claim_id"], "claimant": "i101"}) == (200, {"released": True})
+        assert engine.mail[0].state == "pending"
+
+
+# -- 2. a claimed, unacked row is still readable: only an ack consumes (TupleRepository.readCondition) ---------------------
+
+
+class TestReadsSeeClaimedRows:
+    def test_rd_rdp_and_peek_still_show_a_message_a_claim_holds_until_it_is_acked(self) -> None:
+        engine, owner, _ = _two()
+        msg, claim_id = _claimed(engine, owner)
+        for op in ("rd", "rdp"):
+            seen = _post(engine, op, None, {**BOX, "n": 5})[1]["tuples"]
+            assert [t["id"] for t in seen] == [msg] and seen[0]["claim_state"] == "claimed"
+        assert [m["id"] for m in _post(engine, "mailbox_peek", owner["identity_token"], {})[1]["messages"]] == [msg]
+        _post(engine, "ack", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101"})
+        assert _post(engine, "rd", None, {**BOX, "n": 5})[1] == {"tuples": []}
+        assert _post(engine, "mailbox_peek", owner["identity_token"], {})[1] == {"messages": []}
+
+    def test_a_second_claim_does_not_take_a_message_that_is_already_claimed(self) -> None:
+        engine, owner, _ = _two()
+        _claimed(engine, owner)
+        assert _post(engine, "in", owner["identity_token"], {**BOX, "claimant": "i101", "lease_s": 30})[1] == {
+            "tuple": None, "claim_id": None}
+
+    def test_the_harness_pending_list_counts_only_messages_nothing_has_touched(self) -> None:
+        engine, owner, _ = _two()
+        claimed, _claim_id = _claimed(engine, owner)
+        assert engine.pending("i101") == []  # a read still shows the claimed one, but the harness's list does not
+        untouched = engine.deliver("i101", "i900", "untouched")
+        assert [m.id for m in engine.pending("i101")] == [untouched]
+        assert [t["id"] for t in _post(engine, "rd", None, {**BOX, "n": 5})[1]["tuples"]] == [claimed, untouched]
+
+
+# -- 3. the identity fence (IdentityFence.mailboxClaim, mailboxClaimById, requireMailboxReader) ------------------------------
+
+
+def _claim_body(op: str, claim_id: str) -> dict[str, Any]:
+    return {"in": {**BOX, "claimant": "i101", "lease_s": 30}, "inp": {**BOX, "claimant": "i101", "lease_s": 30}}.get(
+        op, {"claim_id": claim_id, "claimant": "i101", "lease_s": 30})
+
+
+class TestFence:
+    @pytest.mark.parametrize("op", ["in", "inp"])
+    def test_a_tokenless_claim_of_a_mailbox_is_403_identity_token_required(self, op: str) -> None:
+        engine, owner, _ = _two()
+        engine.deliver("i101", "i900", "x")
+        code, body = _post(engine, op, None, _claim_body(op, ""))
+        assert code == 403 and body["error"] == "identity_token_required" and body["identity"] == "i101"
+        assert body["message"] == "a write to the state of i101 needs an identity token"
+        assert engine.mail[0].state == "pending"
+
+    @pytest.mark.parametrize("op", ["in", "inp"])
+    def test_a_claim_by_another_identity_is_403_not_owner(self, op: str) -> None:
+        engine, _, other = _two()
+        engine.deliver("i101", "i900", "x")
+        code, body = _post(engine, op, other["identity_token"], _claim_body(op, ""))
+        assert code == 403 and body["error"] == "not_owner"
+        assert (body["identity"], body["token_identity"]) == ("i101", "i102")
+        assert body["message"] == "the identity token names i102, not the owner i101"
+        assert engine.mail[0].state == "pending"
+
+    @pytest.mark.parametrize("op", ["in", "inp"])
+    def test_a_claim_of_a_mailbox_no_identity_owns_is_404_unknown_identity(self, op: str) -> None:
+        engine, owner, _ = _two()
+        code, body = _post(engine, op, owner["identity_token"],
+                           {"subspace": "mailbox/i404", "keys_pattern": {"to": "i404"}, "claimant": "i101", "lease_s": 30})
+        assert (code, body["error"], body["identity"]) == (404, "unknown_identity", "i404")
+        assert body["message"] == "no identity i404"
+
+    @pytest.mark.parametrize("op", ["ack", "nack", "renew", "release"])
+    def test_a_claim_id_verb_without_the_owners_token_is_refused_while_the_claim_is_live(self, op: str) -> None:
+        engine, owner, other = _two()
+        _, claim_id = _claimed(engine, owner)
+        body = _claim_body(op, claim_id)
+        assert _post(engine, op, None, body)[1]["error"] == "identity_token_required"
+        code, refused = _post(engine, op, other["identity_token"], body)
+        assert code == 403 and refused["error"] == "not_owner" and refused["token_identity"] == "i102"
+        assert engine.mail[0].state == "claimed"  # neither touched the claim
+        assert _post(engine, op, owner["identity_token"], body)[0] == 200
+
+    def test_a_tokenless_peek_is_403_identity_token_required(self) -> None:
+        engine, owner, _ = _two()
+        engine.deliver("i101", "i900", "x")
+        code, body = _post(engine, "mailbox_peek", None, {})
+        assert (code, body["error"]) == (403, "identity_token_required")
+        assert body["message"] == "reading a mailbox needs the identity token of its owner"
+        assert [m["id"] for m in _post(engine, "mailbox_peek", owner["identity_token"], {})[1]["messages"]] == [engine.mail[0].id]
+
+    def test_rd_and_rdp_are_not_fenced_and_a_send_is_open_to_any_caller(self) -> None:
+        engine, _, _ = _two()
+        sent = _post(engine, "out", None, {"subspace": "mailbox/i101", "keys": {"to": "i101"}, "body": "hi"})
+        assert sent[0] == 200
+        for op in ("rd", "rdp"):
+            assert len(_post(engine, op, None, BOX)[1]["tuples"]) == 1
+
+
+# -- 4. key pattern, the peek body, the read limit and since ------------------------------------------------------------
+
+
+class TestReadRequests:
+    def test_every_key_of_the_pattern_must_match_not_only_to(self) -> None:
+        engine, _, _ = _two()
+        engine.deliver("i101", "i900", "x")
+        assert len(_post(engine, "rd", None, BOX)[1]["tuples"]) == 1
+        assert _post(engine, "rd", None, {**BOX, "keys_pattern": {"to": "i101", "topic": "any"}})[1] == {"tuples": []}
+        assert _post(engine, "rd", None, {**BOX, "keys_pattern": {"topic": "any"}})[1] == {"tuples": []}
+        assert _post(engine, "rd", None, {**BOX, "keys_pattern": {}})[1]["tuples"] != []
+        assert _post(engine, "rd", None, {"subspace": "mailbox/i101"})[1]["tuples"] != []
+
+    def test_a_peek_body_may_carry_only_since_and_the_check_comes_before_the_fence(self) -> None:
+        engine, owner, _ = _two()
+        for token in (owner["identity_token"], None):
+            for key in ("subspace", "timeout_s", "n"):
+                code, body = _post(engine, "mailbox_peek", token, {key: "x"})
+                assert code == 400
+                assert body == {"error": f"mailbox_peek reads the caller's own mailbox and takes only 'since', not '{key}'"}
+        assert _post(engine, "mailbox_peek", owner["identity_token"], {"since": {}})[0] == 200
+
+    def test_a_descending_read_echoes_the_limit_the_read_really_ran_with(self) -> None:
+        engine, _, _ = _two()
+        for n in range(3):
+            engine.deliver("i101", "i900", f"m{n}")
+        for asked, limit in ((5000, 300), (2, 2), (0, 1), (-4, 1)):
+            body = _post(engine, "rd", None, {**BOX, "n": asked, "order": "desc"})[1]
+            assert (body["order"], body["limit"]) == ("desc", limit) and len(body["tuples"]) == min(limit, 3)
+        assert set(_post(engine, "rd", None, {**BOX, "n": 5000})[1]) == {"tuples"}  # ascending: no echo
+        assert len(_post(engine, "rd", None, {**BOX, "n": 0})[1]["tuples"]) == 1
+
+    def test_rd_and_rdp_resume_after_a_since_cursor(self) -> None:
+        engine, _, _ = _two()
+        ids = [engine.deliver("i101", "i900", f"m{n}") for n in range(4)]
+        first = _post(engine, "rd", None, {**BOX, "n": 2})[1]["tuples"]
+        cursor = {"created_at": first[-1]["created_at"], "id": first[-1]["id"]}
+        for op in ("rd", "rdp"):
+            assert [t["id"] for t in _post(engine, op, None, {**BOX, "n": 9, "since": cursor})[1]["tuples"]] == ids[2:]
+        newest = _post(engine, "rd", None, {**BOX, "n": 9, "since": cursor, "order": "desc"})[1]["tuples"]
+        assert [t["id"] for t in newest] == ids[2:][::-1]
+        assert len(_post(engine, "rd", None, {**BOX, "n": 9, "since": {"created_at": cursor["created_at"]}})[1]["tuples"]) == 4  # half a cursor is none
+
+
+# -- 5. the session routes (SessionTokenHandler) ------------------------------------------------------------------------
+
+
+class TestSessions:
+    def test_start_mints_a_session_token_for_the_session_id_with_the_default_or_asked_life(self) -> None:
+        engine = _engine()
+        code, body = engine.handle("POST", "/v1/sessions/start", None, {"session_id": "s-1"})
+        assert code == 200 and set(body) == {"session_token", "session_id", "expires_in_seconds"}
+        assert (body["session_id"], body["expires_in_seconds"]) == ("s-1", 86_400) and body["session_token"]
+        again = engine.handle("POST", "/v1/sessions/start", None, {"session_id": "s-2", "ttl_seconds": 90})[1]
+        assert again["expires_in_seconds"] == 90 and again["session_token"] != body["session_token"]
+        assert [r.path for r in engine.requests] == ["/v1/sessions/start"] * 2 and not engine.unrouted
+
+    def test_a_missing_or_blank_session_id_is_400(self) -> None:
+        engine = _engine()
+        for body in ({}, {"session_id": ""}, {"session_id": "  "}, {"session_id": 7}):
+            assert engine.handle("POST", "/v1/sessions/start", None, body) == (
+                400, {"error": "missing required string field: session_id"})
+
+    def test_close_answers_how_many_tokens_it_deleted(self) -> None:
+        engine = _engine()
+        engine.handle("POST", "/v1/sessions/start", None, {"session_id": "s-1"})
+        assert engine.handle("POST", "/v1/sessions/close", None, {"session_id": "s-1"}) == (200, {"closed": 1})
+        assert engine.handle("POST", "/v1/sessions/close", None, {"session_id": "s-1"}) == (200, {"closed": 0})
+        assert engine.handle("POST", "/v1/sessions/close", None, {})[0] == 400
+
+    def test_a_get_is_405_an_other_path_is_404_and_a_down_engine_is_503(self) -> None:
+        engine = _engine()
+        assert engine.handle("GET", "/v1/sessions/start", None) == (405, {"error": "method not allowed"})
+        assert engine.handle("POST", "/v1/sessions/other", None, {}) == (404, {"error": "not found"})
+        engine.down = True
+        assert engine.handle("POST", "/v1/sessions/start", None, {"session_id": "s"})[0] == 503
+
+
+# -- 7. an expired identity token (AuthFilter) --------------------------------------------------------------------------
+
+
+class TestExpiredToken:
+    def test_an_expired_token_is_a_401_unauthorized_except_on_the_bind_and_renew_routes_where_it_is_ignored(self) -> None:
+        clock = FakeClock()
+        engine = _engine(clock)
+        token = _mint(engine)["identity_token"]
+        clock.step(LIFE)
+        assert engine.handle("POST", "/v1/tuples/out", token, {}) == (401, {"error": "unauthorized"})
+        assert engine.handle("POST", "/v1/tuples/in", token, {**BOX, "claimant": "i101"})[0] == 401
+        assert engine.handle("POST", "/v1/identity/i101/renew", token, {})[0] == 200
+        code, view = engine.handle("POST", "/v1/identity/i101/bind", token, {"event": "resume"})
+        assert code == 200 and view["id"] == "i101"
+        assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "unauthorized"})
+        assert engine.handle("POST", "/v1/identity/i101/renew", "never-issued", {})[0] == 200
+
+    def test_the_renew_route_of_the_tuples_is_not_the_renew_route_of_an_identity(self) -> None:
+        engine, owner, _ = _two()
+        _, claim_id = _claimed(engine, owner)
+        assert _post(engine, "renew", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101", "lease_s": 5})[1] != {"ok": True}
+
+
+# -- 6. the fixture server's own calls ----------------------------------------------------------------------------------
+
+
+def _server(engine: engine_mod.StubIdentityEngine, tmp_path: Path) -> mcp_mod.McpStdio:
+    env = {"PATH": os.environ.get("PATH", ""), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": str(engine.port), "STUB_READ_DEADLINE": "0.4"}
+    server = mcp_mod.McpStdio([sys.executable, str(STUB)], env, tmp_path)
+    server.initialize()
+    return server
+
+
+def _call(server: mcp_mod.McpStdio, name: str, **args: Any) -> dict[str, Any]:
+    return server.reply(server.call_async(name, args, meta={"threadId": THREAD}), 10)
+
+
+class TestFixtureServerCalls:
+    def test_tuple_rd_sends_no_identity_token_as_the_real_client_does(self, tmp_path: Path) -> None:
+        with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            me = json.loads(mcp_mod.tool_text(_call(server, "mailbox_send", to="i555", body="x")))["from"]
+            seeded = engine.deliver(me, "i900", "to me")
+            read = _call(server, "tuple_rd", subspace=f"mailbox/{me}", keys_pattern={"to": me}, n=3)
+            assert seeded in mcp_mod.tool_text(read) and not read["isError"]
+            rd = [r for r in engine.requests if r.path == "/v1/tuples/rd"]
+            sends = [r for r in engine.requests if r.path == "/v1/tuples/out"]
+            assert len(rd) == 1 and rd[0].token is None  # a read is never fenced, so the client sends no token
+            assert sends[0].token is not None  # a send carries one (the stamp)
+
+    def test_a_drifted_answer_of_the_engine_fails_loud_and_an_empty_read_still_answers(self, tmp_path: Path) -> None:
+        with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            _call(server, "mailbox_send", to="i555", body="x")
+            real = engine.handle
+
+            def drifted(method: str, path: str, token: str | None, body: Any = None) -> tuple[int, dict[str, Any]]:
+                if path == "/v1/tuples/rd":
+                    return 200, {"rows": []}
+                if path == "/v1/tuples/in":
+                    return 200, {"row": None, "claim_id": None}
+                return real(method, path, token, body)
+
+            engine.handle = drifted  # type: ignore[method-assign]
+            rd = _call(server, "tuple_rd", subspace="mailbox/i101", keys_pattern={"to": "i101"})
+            assert rd["isError"] and "KeyError" in mcp_mod.tool_text(rd)
+            claim = _call(server, "tuple_in", subspace="mailbox/i101", keys_pattern={"to": "i101"}, claimant="i101", lease_s=30)
+            assert claim["isError"] and "KeyError" in mcp_mod.tool_text(claim)
+            engine.handle = real  # type: ignore[method-assign]
+            assert mcp_mod.tool_text(_call(server, "tuple_rd", subspace="mailbox/i101", keys_pattern={"to": "i101"})) == "[]"
+
+    def test_the_ack_must_say_acked(self, tmp_path: Path) -> None:
+        with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine, _server(engine, tmp_path) as server:
+            me = json.loads(mcp_mod.tool_text(_call(server, "mailbox_send", to="i555", body="x")))["from"]
+            engine.deliver(me, "i900", "to me")
+            claim = json.loads(mcp_mod.tool_text(_call(
+                server, "tuple_in", subspace=f"mailbox/{me}", keys_pattern={"to": me}, claimant=me, lease_s=30)))
+            real = engine.handle
+            engine.handle = lambda m, p, t, b=None: (200, {"ok": True}) if p == "/v1/tuples/ack" else real(m, p, t, b)  # type: ignore[method-assign]
+            assert _call(server, "tuple_ack", claim_id=claim["claim_id"], claimant=me)["isError"]
+            engine.handle = real  # type: ignore[method-assign]
+            ok = _call(server, "tuple_ack", claim_id=claim["claim_id"], claimant=me)
+            assert not ok["isError"] and mcp_mod.tool_text(ok) == "acked"
+
+    def test_over_a_socket_a_fence_refusal_is_the_403_body_the_engine_sends(self) -> None:
+        with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine:
+            request = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/tuples/mailbox_peek", data=b"{}", method="POST")
+            with pytest.raises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request, timeout=5)
+            assert caught.value.code == 403 and b"identity_token_required" in caught.value.read()
