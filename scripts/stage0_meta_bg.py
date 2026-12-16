@@ -180,6 +180,7 @@ def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, dire
     try:
         if not _try_lock(lock_fd):
             return Started(f"{line} (already running{_note_pid(handover.read_json(files.start))})", files, None)
+        os.utime(lock_fd)   # a lock file older than the prune age is pruned; a held one must look fresh, or a later launch makes a second inode
         prior = handover.read_json(files.verdict)
         if _same_job(prior, tip, tree_sha, base_sha) and prior.get("result") == "green":
             return Started(f"{line} (this tree's job already ended green)", files, None)

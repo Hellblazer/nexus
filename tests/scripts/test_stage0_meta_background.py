@@ -37,7 +37,7 @@ _GIT_ID = ["-c", "user.email=t@t", "-c", "user.name=t"]
 OTHER_BASE = "1" * 40
 
 STUB = textwrap.dedent('''\
-    import json, os, pathlib, stat, sys, time
+    import json, os, pathlib, signal, stat, sys, time
     if sys.argv[1] == "staleness":      # stage 0 reads this advisory from the tip's tree after its legs
         print(json.dumps({"alarm": False}))
         sys.exit(0)
@@ -57,7 +57,8 @@ STUB = textwrap.dedent('''\
         "argv": sys.argv[1:], "cwd": os.getcwd(), "marker": pathlib.Path("marker.txt").read_text(), "nexus_file": nexus.__file__,
         "stdin_is_dev_null": stat.S_ISCHR(zero.st_mode) and zero.st_rdev == os.stat("/dev/null").st_rdev, "extra_fds": extra,
         "pythonpath": os.environ.get("PYTHONPATH", ""), "pid": os.getpid(), "uv_env": os.environ.get("UV_PROJECT_ENVIRONMENT", ""),
-        "uv_no_sync": os.environ.get("UV_NO_SYNC", "")}))
+        "uv_no_sync": os.environ.get("UV_NO_SYNC", ""),
+        "blocked": sorted(int(s) for s in signal.pthread_sigmask(signal.SIG_BLOCK, []))}))
     hold, give_up = os.environ.get("STUB_WAIT"), time.monotonic() + 120    # a test that fails early must not leave this waiting for ever
     while hold and not os.path.exists(hold) and time.monotonic() < give_up:
         time.sleep(0.05)
@@ -407,6 +408,7 @@ def test_uv_is_pointed_at_the_jobs_own_environment_and_never_allowed_to_sync(scr
     _run_job(scratch)
     rec = json.loads(scratch.rec.read_text())
     assert rec["uv_env"] == sys.prefix and rec["uv_no_sync"] == "1", "the tip's tree has no venv: uv must not build one there or sync the live one"
+    assert rec["blocked"] == [], "the job blocks INT, TERM and HUP for itself; the meta-tests it starts must get them unblocked"
     assert rec["pythonpath"].startswith(str(Path(rec["cwd"]) / "src"))
 
 
@@ -609,6 +611,22 @@ def test_a_second_launch_finds_the_lock_taken_and_starts_no_second_job(scratch: 
     _wait(scratch.files.verdict.exists, "the job's verdict")
     done, line = _launch_in_child(scratch, env)
     assert "already ended green" in line and json.loads(scratch.files.start.read_text()) == first, "a green verdict is not run again"
+
+
+def test_a_launch_on_an_old_lock_file_makes_it_fresh_so_the_launchs_own_prune_keeps_the_lock(scratch: Scratch) -> None:
+    env = scratch.env(STUB_WAIT=str(scratch.release))
+    scratch.files.lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    scratch.files.lock.write_text("")
+    old = time.time() - ho.KEEP_SECONDS - 60
+    os.utime(scratch.files.lock, (old, old))
+    inode = scratch.files.lock.stat().st_ino
+    _launch_in_child(scratch, env)
+    _wait(scratch.rec.exists, "the stub to start under the job")
+    assert scratch.files.lock.exists() and scratch.files.lock.stat().st_ino == inode, "the held lock was pruned: a later launch would lock a new inode"
+    done, line = _launch_in_child(scratch, env)
+    assert "already running" in line, line
+    scratch.release.write_text("go")
+    _wait(scratch.files.verdict.exists, "the job's verdict")
 
 
 def test_two_launches_at_once_start_exactly_one_job(scratch: Scratch) -> None:
