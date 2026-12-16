@@ -7,7 +7,7 @@ Moved from AGENTS.md on 2026-10-14 (nexus-2ziaz); the short rules-only form is [
 Six rules borrowed from the global `marketplace-pinned-source-playbook`:
 
 1. **Releases are hand-cut.** CI does not publish on merge. Tag-push triggers publish. Merges to main between releases do not affect installed users (marketplace.json's `source.ref` stays pinned to the previous tag).
-2. **`source.ref` only ever points at immutable release tags.** Never at a branch, never at main HEAD. Optional `source.sha` for force-push protection.
+2. **`source.ref` only ever points at immutable release tags.** Never at a branch, never at main HEAD. No `source.sha`: the release commit's sha does not exist before the merge.
 3. **One channel until proven otherwise.** No `-dev` / `-rc` / `-canary` suffix variants. If a beta channel becomes necessary, file an RDR.
 4. **Bump cadence matches user-visible impact, not commit volume.** Many internal PRs can land on develop and then on main without bumping the version. The version bumps when users would see something change.
 5. **Releaser is Sam. AI prepares; Sam cuts.** AI can draft the release PR, bump manifests, write the CHANGELOG entry. Sam runs `gh pr merge` + `git tag` + `git push origin vX.Y.Z`, or his go for a named release lets the AI push that release's tags once their gates are green (`.claude/skills/engine-release/SKILL.md` Step 4).

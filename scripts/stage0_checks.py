@@ -447,7 +447,7 @@ def step8_version_problems(root: Path) -> list[str]:
 
 
 def first_run_triage_problem(text: str) -> str | None:
-    """Release Step 0c's first-run gate over the triage record's text: None when every finding line is closed (``fixed <sha>`` or
+    """Release Step 8's first-run gate over the triage record's text: None when every finding line is closed (``fixed <sha>`` or
     ``accepted (Sam <date>...)``), else why the cut is blocked. A record with no finding line is UNVERIFIED, which is red."""
     lines = [ln for ln in text.splitlines() if _TRIAGE_LINE.match(ln)]
     if not lines:
@@ -503,7 +503,7 @@ def _step8_pytest_leg() -> Leg:
 
 
 def _first_run_triage_leg() -> Leg:
-    reproduce = f"nx memory get -p nexus -t {FIRST_RUN_TRIAGE_TITLE}   (the Step 0c block of the release skill)"
+    reproduce = f"nx memory get -p nexus -t {FIRST_RUN_TRIAGE_TITLE}   (the Step 8 block of the release skill)"
 
     def run(ctx: Ctx) -> LegResult:
         nx = shutil.which("nx")
