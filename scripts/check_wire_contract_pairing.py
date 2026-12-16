@@ -107,6 +107,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -381,6 +382,9 @@ class LedgerEntry:
 class Ledger:
     unshipped: dict[str, LedgerEntry] = field(default_factory=dict)
     shipped: dict[str, LedgerEntry] = field(default_factory=dict)
+    #: Every parsed ``## Shipped`` bullet in file order. ``shipped`` keeps one per sha (the last), but the section is
+    #: multi-bullet by design, so a gate that must judge each bullet reads this (nexus-zzbtl.22).
+    shipped_entries: list[LedgerEntry] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -407,9 +411,15 @@ def classify_unshipped(ledger: Ledger) -> UnshippedVerdict:
     ``additive is None`` is fail-safe not-additive, exactly as
     :class:`LedgerEntry` documents.
     """
+    return classify_entries(ledger.unshipped.values())
+
+
+def classify_entries(entries: Iterable[LedgerEntry]) -> UnshippedVerdict:
+    """:func:`classify_unshipped`'s rule over any entries: ``additive is True`` is additive, everything else blocks.
+    The release-tree read (nexus-zzbtl.22) feeds it the ``## Shipped`` entries tagged with the release as well."""
     blocking: list[LedgerEntry] = []
     additive: list[LedgerEntry] = []
-    for entry in ledger.unshipped.values():
+    for entry in entries:
         if entry.additive is True:
             additive.append(entry)
         else:
@@ -554,11 +564,13 @@ def parse_ledger(path: pathlib.Path) -> Ledger:
                 # carried them, the parsed model did not -- so a gate reading
                 # additivity after a release found nothing and silently
                 # answered "additive".
-                ledger.shipped[sha] = LedgerEntry(
+                entry = LedgerEntry(
                     sha=sha, bead=bead, note=note, shipped_in=tag,
                     engine_tag=shipped_engine_tag(note),
                     additive=_shipped_additive_token(note),
                 )
+                ledger.shipped[sha] = entry
+                ledger.shipped_entries.append(entry)
     return ledger
 
 
