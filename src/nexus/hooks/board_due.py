@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""SessionStart: one line per threads-board thread of this session whose ``due:`` has come (nexus-ct74m item 6).
+"""SessionStart: one line per threads-board thread of this session whose ``due:`` has come (nexus-ct74m item 6), and one
+per thread whose ``needs_sam:`` line names no open ask (nexus-xmqr2).
+
+A ``needs_sam:`` line is a pointer to an ask block (``needs_sam: ask <id>``). What is left of it after the pointers to a
+thread's own ask blocks are taken out is free text (or a pointer to an ask the thread no longer holds): only the session
+that wrote it clears it, so it stays after the user answers somewhere the board does not see. SessionStart names those lines.
 
 The session's board entry is found in the same two steps as the PreCompact checkpoint's (``compact_checkpoint._board_entry``),
 except that step 1 reads every matching entry where the checkpoint takes the first (RDR-253 Phase 2: the entry's
@@ -29,15 +34,17 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import structlog
 
 from nexus.console.threads import Session, due_at, due_threads, has_value, parse_session
 
-__all__ = ["due_lines", "session_name"]
+__all__ = ["FREE_TEXT_HEADING", "bounded", "due_lines", "session_name"]
 
 _log = structlog.get_logger(__name__)
+
+_T = TypeVar("_T")
 
 _BOARD_PROJECT = "threads"
 _DEFAULT_TIMEOUT_S = 2.0
@@ -48,6 +55,13 @@ _MAX_LINE = 300
 _MAX_LINES = 20
 #: The heading tells a session how a reminder stops: nothing is stored, the line itself is the state.
 HEADING = "## Due on your threads board ({entry}): move or delete each due: line once you have acted on it"
+
+#: A ``needs_sam:`` line is a pointer to an open ask (``needs_sam: ask <id>``). One that is not is free text: only the
+#: session that wrote it can clear it, so it goes stale when the user answers somewhere the board does not see.
+FREE_TEXT_HEADING = (
+    "## Your threads board ({entry}): needs_sam names an open ask (needs_sam: ask <id>). "
+    "These lines name none; clear each one or open an ask: block for it"
+)
 
 Search = Callable[[str], Iterable[Mapping[str, Any]]]
 ByTitle = Callable[[str], Mapping[str, Any] | None]
@@ -138,6 +152,15 @@ def _section(title: str, session: Session, now: datetime) -> list[str]:
     return [_clip(HEADING.format(entry=title)), *lines, ""] if lines else []
 
 
+def _free_text_section(title: str, session: Session) -> list[str]:
+    """One line per thread whose ``needs_sam`` is left after the pointers to its own ask blocks are taken out: free
+    text, or a pointer to an ask the thread no longer holds."""
+    lines = [_clip(f"- {t.title}: needs_sam: {t.needs_sam}") for t in session.threads if has_value(t.needs_sam)]
+    if len(lines) > _MAX_LINES:
+        lines = [*lines[:_MAX_LINES], f"- … and {len(lines) - _MAX_LINES} more; read the entry"]
+    return [_clip(FREE_TEXT_HEADING.format(entry=title)), *lines, ""] if lines else []
+
+
 def _lookup(
     session_id: str, now: datetime | None, search: Search | None, by_title: ByTitle | None, name: str | None,
     identity: str | None = None,
@@ -155,6 +178,7 @@ def _lookup(
     out: list[str] = []
     for title, session in _entries(resolved, search, by_title, identity):
         out.extend(_section(title, session, clock))
+        out.extend(_free_text_section(title, session))
     return out
 
 
@@ -168,8 +192,8 @@ def due_lines(
     budget_s: float | None = None,
     identity: str | None = None,
 ) -> list[str]:
-    """The SessionStart section for *session_id*'s board: a heading, one line per due thread (and per ``due:`` that
-    cannot be read), a blank; or ``[]``.
+    """The SessionStart sections for *session_id*'s board: a heading, one line per due thread (and per ``due:`` that
+    cannot be read), a blank; then a heading, one line per thread whose ``needs_sam:`` names no open ask, a blank; or ``[]``.
 
     *now* defaults to local time, so a ``due:`` date comes due at the operator's midnight. *search* and *by_title*
     default to the engine's ``threads`` project; *name* defaults to :func:`session_name`; *identity* defaults to the
@@ -184,7 +208,18 @@ def due_lines(
         from nexus._hook_runtime._io import configure_hook_logging  # noqa: PLC0415
 
         configure_hook_logging()
-    result: list[list[str]] = []
+    return bounded(
+        session_id, budget, lambda: _lookup(session_id, now, search, by_title, name, identity), [], "board_due"
+    )
+
+
+def bounded(session_id: str, budget: float, work_fn: Callable[[], _T], default: _T, label: str) -> _T:
+    """Run *work_fn* in a daemon thread and stop waiting for it after *budget* seconds.
+
+    Over budget, or on any failure, returns *default* and logs a warning named after *label*: a board lookup must never cost
+    a session its prompt or its start. Inside the thread a data-token mint is cut to the budget too (``mint_deadline``).
+    """
+    result: list[_T] = []
     failure: list[str] = []
 
     def work() -> None:
@@ -192,17 +227,17 @@ def due_lines(
             from nexus.db.data_token import mint_deadline  # noqa: PLC0415 — a ContextVar: set in this thread
 
             with mint_deadline(budget):
-                result.append(_lookup(session_id, now, search, by_title, name, identity))
+                result.append(work_fn())
         except Exception as exc:  # noqa: BLE001 — a hook must never fail; no reminder is the cost, and it is logged
             failure.append(f"{type(exc).__name__}: {exc}")
 
-    worker = threading.Thread(target=work, name="board-due", daemon=True)
+    worker = threading.Thread(target=work, name=label.replace("_", "-"), daemon=True)
     worker.start()
     worker.join(budget)
     if worker.is_alive():
-        _log.warning("board_due_over_budget", session_id=session_id, budget_s=budget)
-        return []
+        _log.warning(f"{label}_over_budget", session_id=session_id, budget_s=budget)
+        return default
     if failure:
-        _log.warning("board_due_lookup_failed", session_id=session_id, error=failure[0])
-        return []
-    return result[0] if result else []
+        _log.warning(f"{label}_lookup_failed", session_id=session_id, error=failure[0])
+        return default
+    return result[0] if result else default

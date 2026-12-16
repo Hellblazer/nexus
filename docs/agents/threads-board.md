@@ -9,11 +9,19 @@ Each field is one line, `key: value`, and belongs to the nearest `#`, `##` or `#
 | `ref:` | comma-separated bead ids, RDRs, T2 titles, shas | console |
 | `state:` | where the work stands, one line | console |
 | `waiting_on:` | who or what the thread waits on; `sam` makes it an ask | console |
-| `needs_sam:` | a decision only Sam can make, or `ask <id>` pointing at an ask block | console (Needs you), `nx ask` |
+| `needs_sam:` | `ask <id>`, naming an open ask block in the thread; free text is flagged (see below) | console (Needs you), `nx ask`, SessionStart, the `board-needs` prompt reminder |
 | `due:` | `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM[:SS[.f]]` with an optional `Z` or `±HH:MM` | console, SessionStart, the PreCompact checkpoint |
 | `worktree:` | an absolute path, or another stable id for where the work lives: an artifact slug or a file path | console, the PreCompact checkpoint |
 
 A thread whose `waiting_on:` is `none` is one you are working on now. When it is finished, delete the block; when it waits on someone or something, name that in `waiting_on:`. A stale `none` (an umbrella lane, a `(done)` thread left in place) reads as open work to the checkpoint and to anyone reading the board: in the turn-end census of 2026-11-12..19, 1999 turn ends showed a `none` thread and a sample of 14 long idles held no real miss (T2 `nexus/turn-end-owned-idle-census-2026-11-19`).
+
+## `needs_sam:` names an open ask (nexus-xmqr2)
+
+A `needs_sam:` line is free text that only the session that wrote it clears. When the user answers in chat, or a peer relays the answer, nothing touches the board, so a free-text line stays, the console keeps listing it and the tmux status stays red. An ask block does not have this problem: `nx ask answer` closes it. So the rule is that `needs_sam:` holds `ask <id>`, the id of an `ask:` block in the same thread, and a decision goes in the block.
+
+- A line that names no open ask is free text, or a pointer to an ask the thread no longer holds. The SessionStart board section (`board_due`) lists each such thread under `## Your threads board (<entry>): needs_sam names an open ask ...`, and the Legacy group of `nx ask list` says the same. The console and the tmux status still treat any non-empty line as a need: this changes what is flagged, not what is shown.
+- On each prompt the user types, the `board-needs` hook (UserPromptSubmit) adds one line when the session's own entry has a non-empty `needs_sam:` line, pointer lines included: the thread, the text, and what to do. If the message answers it, clear the line in that turn with `memory_put` (`needs_sam: none`); if it names an ask, answer or close that ask too; otherwise leave it. The entry is found as SessionStart finds it, by the `identity:` line. It makes one T2 read inside a 2 s budget (`NX_BOARD_NEEDS_BUDGET_S`), prints nothing on any failure, and skips a prompt that is empty or is a task notification or channel message. `board_reminder: false` in the user's `conexus.json` turns it off ([settings](../settings.md)).
+- `none`, `no`, `n/a`, `-` and an empty value are not a need, for the reminder, the flag and the console alike.
 
 ## `due:` (nexus-ct74m)
 

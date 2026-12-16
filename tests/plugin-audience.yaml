@@ -10,7 +10,7 @@
 #
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
-#                              subagent_git, telemetry, session_state_post, t1_nudge, advice_block, preflight, ci_wait, commit_scope_audit,
+#                              subagent_git, telemetry, session_state_post, t1_nudge, board_reminder, advice_block, preflight, ci_wait, commit_scope_audit,
 #                              release_tag_check, credential_helper, brief_questions, integration_branch, subagent_rules,
 #                              subagent_rules_agents
 #             REMOVE           never
@@ -19,7 +19,7 @@
 #   phase     when the item changes: - (never), 1, 2, 3, after-2, 4
 #   decision  the owner decision (D1..D13) the entry rests on
 #
-# A registration is keyed on event plus argv: 24 registrations, 24 distinct argv (auto-approve is registered on PreToolUse
+# A registration is keyed on event plus argv: 25 registrations, 25 distinct argv (auto-approve is registered on PreToolUse
 # only, since 8.5.8). `modules` is the table of every hook module that has text or a reader; each
 # module-level string constant of 40 characters or more is declared injected (a constant entry) or not_injected (a reason).
 version: 1
@@ -335,6 +335,20 @@ registrations:
   evidence: 'RDR-259 Decision 4: the settings problem notice, the first prompt of a session and only when a settings file has a problem (a data gate on the user''s own files)'
   target_state: as is
   phase: '-'
+- key: UserPromptSubmit hooks/scripts/nx_hook_shim.py board-needs
+  event: UserPromptSubmit
+  matcher: ''
+  argv:
+  - hooks/scripts/nx_hook_shim.py
+  - board-needs
+  modules:
+  - hooks/scripts/nx_hook_shim.py
+  - nexus.hooks.board_needs
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: one line on a real user prompt, only where the session has a threads-board entry with a needs_sam line; the user''s board_reminder setting turns it off'
+  target_state: as is
+  phase: '-'
 - key: PreCompact hooks/scripts/compact_checkpoint.py pre
   event: PreCompact
   matcher: manual|auto
@@ -466,6 +480,10 @@ modules:
   nexus.hooks.board_due:
     wrapper: none
     predicates: []
+  nexus.hooks.board_needs:
+    wrapper: never_fail
+    predicates:
+    - board_reminder_enabled
   nexus.hooks.identity_bind:
     wrapper: none
     predicates: []
@@ -889,6 +907,18 @@ constants:
   audience: EVERY-USER
   gate: data
   evidence: 'product: printed only when a board entry of this session has a due thread'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.board_due:FREE_TEXT_HEADING
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: printed only when a board entry of this session has a needs_sam line that names no open ask'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.board_needs:REMINDER
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: one line on a real user prompt, only where this session''s board entry has a needs_sam line; turned off by the user''s board_reminder setting'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.identity_bind:_PENDING_NOTICE

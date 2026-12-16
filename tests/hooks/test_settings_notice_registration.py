@@ -80,7 +80,7 @@ def test_a_prompt_hook_that_fails_does_not_take_the_notice_with_it(tmp_path: Pat
     failing = box.fake("failing-python", _FAILING_PYTHON)
     prompt = {"hook_event_name": "UserPromptSubmit", "prompt": "hello", "session_id": "notice-reg-fail", "cwd": str(repo)}
     by_script = {Path(r.hook["args"][-1]).name: r for r in registrations("UserPromptSubmit")}
-    assert set(by_script) == {"mailbox_drain.py", "settings_notice.py"}, sorted(by_script)
+    assert set(by_script) == {"mailbox_drain.py", "settings_notice.py", "board-needs"}, sorted(by_script)
     drain = box.run(by_script["mailbox_drain.py"].hook, prompt, harness=False, NX_HOOK_PYTHON=str(failing))
     marker = failing.parent / "failing-python.ran"
     deadline = time.monotonic() + 30  # on Windows the re-exec'd child can outlive the parent that returned

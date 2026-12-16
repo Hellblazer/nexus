@@ -545,7 +545,7 @@ def list_cmd(ctx: click.Context, as_json: bool, show_all: bool) -> None:
             for u in classes.malformed
         )
     if merged.threads:
-        out.append(f"Legacy asks ({len(merged.threads)})")
+        out.append(f"Legacy asks ({len(merged.threads)}): needs_sam lines that name no open ask; clear each one or open an ask: block")
         out.extend(
             _fit(_c(f"  {i.session} / {i.thread.title}: {i.thread.needs_sam} ({i.age})"), width) for i in merged.threads
         )

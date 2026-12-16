@@ -126,6 +126,7 @@ SETTINGS: "dict[str, Setting]" = {
         Setting("telemetry", "bool", False, False, True, "user only", False),
         Setting("session_state_post", "bool", False, False, True, "user only", False),
         Setting("t1_nudge", "bool", True, False, True, "user only", True),
+        Setting("board_reminder", "bool", True, False, True, "user only", True),
     )
 }
 _STRICTNESS_KEYS = ("subagent_git", "advice_block")
@@ -868,7 +869,7 @@ def _combine(s: Settings, copies: "list[tuple[str, _FileRead]]", session: "_File
     s.values["brief_questions"] = list(s.project_questions) + list(s.user_questions)
     if s.values["brief_questions"]:
         s.sources["brief_questions"] = "+".join(n for n, q in (("project", s.project_questions), ("user", s.user_questions)) if q)
-    for key in ("telemetry", "session_state_post", "t1_nudge"):
+    for key in ("telemetry", "session_state_post", "t1_nudge", "board_reminder"):
         if key in user.values:
             s.values[key], s.sources[key] = user.values[key], "user"
     s.user = {k: _default_of(sp) for k, sp in SETTINGS.items() if sp.user and k != "version"}
@@ -952,7 +953,7 @@ def user_settings() -> "dict[str, object]":
         return _user_values()
     except BaseException:  # noqa: BLE001
         return {"subagent_git": STRICT, "advice_block": [], "brief_questions": [], "telemetry": False,
-                "session_state_post": False, "t1_nudge": True}
+                "session_state_post": False, "t1_nudge": True, "board_reminder": True}
 
 
 def guard_mode(payload: object, head: bool = False) -> str:
@@ -1105,6 +1106,14 @@ def t1_nudge_enabled() -> bool:
     """The user's ``t1_nudge`` setting (default true). True on any error: the nudge adds a reminder."""
     try:
         return _user_values()["t1_nudge"] is not False
+    except BaseException:  # noqa: BLE001
+        return True
+
+
+def board_reminder_enabled() -> bool:
+    """The user's ``board_reminder`` setting (default true). True on any error: the reminder adds one line of text."""
+    try:
+        return _user_values()["board_reminder"] is not False
     except BaseException:  # noqa: BLE001
         return True
 

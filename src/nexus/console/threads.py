@@ -162,6 +162,10 @@ class Thread:
     due: str = ""  #: ``due:`` as written: an ISO date or datetime (``due_at`` reads it)
     worktree: str = ""  #: ``worktree:`` as written: an absolute path, an artifact slug or a file path
     unopened: tuple[UnopenedAsk, ...] = ()
+    #: The non-empty values of the thread's own ``needs_sam:`` lines, as written and in order. ``needs_sam`` above is
+    #: the legacy need after a pointer to one of the thread's own ask blocks is dropped; this keeps every line, so a
+    #: reader that wants "did the writer leave a needs_sam line here" does not lose the pointer lines.
+    needs_lines: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -377,7 +381,7 @@ def _build_ask(
 def _new_thread(title: str) -> dict[str, Any]:
     return {"title": title, "refs": [], "state": "", "waiting_on": "", "needs_sam": "", "due": "", "worktree": "",
             "notes": [],
-            "ask_next": False, "ops": [], "block": None, "blocks": [], "unopened": []}
+            "ask_next": False, "ops": [], "block": None, "blocks": [], "unopened": [], "needs_lines": []}
 
 
 def _unopened_text(ask_id: str, question: str, bad_id: bool, after_thread_field: bool) -> str:
@@ -510,6 +514,7 @@ def parse_session(name: str, content: str) -> Session:
         if cur["ask_next"] and not known:
             # "needs_sam:" with its value on the next line
             cur["ask_next"] = False
+            cur["needs_lines"].append(line)
             _add_ask(cur, line, _pointer(line))
             continue
         cur["ask_next"] = False
@@ -523,6 +528,7 @@ def parse_session(name: str, content: str) -> Session:
                 cur["refs"].extend(r.strip() for r in field[1].split(",") if r.strip())
             elif slot == "needs_sam":
                 if has_value(field[1]):
+                    cur["needs_lines"].append(field[1])
                     _add_ask(cur, field[1], _pointer(field[1]))
                 elif not field[1]:
                     cur["ask_next"] = True
@@ -577,6 +583,7 @@ def _finish_thread(t: dict[str, Any], entry: str, identity: str = "") -> Thread:
         unopened=tuple(
             UnopenedAsk(i, q, entry, t["title"], bad, late) for i, q, bad, late in t["unopened"]
         ),
+        needs_lines=tuple(t["needs_lines"]),
     )
 
 
