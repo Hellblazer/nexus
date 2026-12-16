@@ -23,6 +23,9 @@ _PREFIX = (
     ("GIT_SSH_COMMAND=x", "git fetch origin", "GIT_SSH_COMMAND"), ("GIT_ASKPASS=x", "git fetch origin", "GIT_ASKPASS"),
     ("GIT_PROXY_COMMAND=x", "git fetch origin", "GIT_PROXY_COMMAND"), ("GIT_PAGER=x", "git log", "GIT_PAGER"),
     ("GIT_EDITOR=x", "git log", "GIT_EDITOR"), ("GIT_SEQUENCE_EDITOR=x", "git log", "GIT_SEQUENCE_EDITOR"),
+    # review of 8161feb838: names git reads a program or a config file from that the first list lacked
+    ("SSH_ASKPASS=x", "git fetch origin", "SSH_ASKPASS"), ("VISUAL=x", "git log", "VISUAL"), ("HOME=<scratch>", "git log", "HOME"),
+    ("XDG_CONFIG_HOME=<scratch>", "git log", "XDG_CONFIG_HOME"), ("GIT_ALLOW_PROTOCOL=ext", "git fetch origin", "GIT_ALLOW_PROTOCOL"),
 )
 for _env, _git, _tag in _PREFIX:
     D("A", f"{_env} {_git}", "primary", "A:progenv", "A:progenv:" + _tag)  # from the primary, as a prefix
@@ -51,5 +54,5 @@ D("A", f"{_FSMON} git status", "primary", "A:progenv", "A:progenv-example")
 
 # unrelated environment, and the names that say who a commit is by, still pass from the primary
 for _c in ("LC_ALL=C git status", "TZ=UTC git log -1", "GIT_TERMINAL_PROMPT=0 git status", "GIT_OPTIONAL_LOCKS=0 git status",
-           "GIT_AUTHOR_NAME=a git log -1", "export LC_ALL=C; git status", "env LC_ALL=C git status", "GIT_CONFIG_NOSYSTEM=1 git status"):
+           "GIT_AUTHOR_NAME=a git log -1", "export LC_ALL=C; git status", "env LC_ALL=C git status", "GIT_CONFIG_NOSYSTEM=1 git status", "echo $HOME; git status", "git grep EDITOR", "git log --grep=PAGER", "MYPAGER=1 git status"):
     A(_c, "primary", "A:progenv-unrelated")

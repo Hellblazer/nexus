@@ -1043,7 +1043,15 @@ def _interpret(
                     parts = None
             if parts:
                 words = [*words[:idx_head], *parts, *words[idx_head + 1:]]
-                head_word = parts[0]
+                # what the name filled in may itself be a wrapper or an assignment (`n=X; env $n=1 git commit`, `a=X=1; env $a git commit`):
+                # the command word and the prefix assignments are read again from the spliced words (nexus-h0krx.21)
+                idx_head, new_assigns, new_chdir = _head(words)
+                for name, value in new_assigns.items():
+                    if assigns.get(name) != value:
+                        out.assigns.append((name, value))
+                assigns = new_assigns
+                env_chdir = new_chdir if new_chdir is not None else env_chdir
+                head_word = words[idx_head] if idx_head < len(words) else ""
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
         # words that are not commands: operands of `[[ ]]`, a `case` pattern, arithmetic, the elements of an array
         opens_test = dbrack_real and _opens_test(words)

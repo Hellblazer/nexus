@@ -64,7 +64,7 @@ What is built, and what is not:
 Not built means the code and its cases are removed, not left dormant. The consequence
 is stated, not hidden: a hidden command (`bash -c`, `eval`, a pipe into a shell, a
 runner, an expansion glued to the word), `gh` and `hub`, a flag that writes a file inside
-the primary, the other `GIT_*` variables, and shared state (another worktree's branch,
+the primary, the other `GIT_*` variables (a variable hidden inside `sh -c`, `bash -c` or `xargs` is unjudged, like the hidden command itself), and shared state (another worktree's branch,
 `refs/stash`, notes, submodule and LFS storage, shared config) are not judged. The text
 below that describes those rows records the design that was accepted and is no longer
 the plan; each is marked "not built". The `strict` setting keeps its code in this change
@@ -180,7 +180,8 @@ protection with it.
 *Accepted, not closed (amendment 2026-11-30): row C is not built, so hidden git is not read.*
 
 `bash -c '...'`, `eval`, a pipe into `sh`, `xargs git`, a variable as the
-command word, an interpreter's inline program, and git's own command-running
+command word, an interpreter's inline program (a program-running variable set
+inside one is unjudged, like the command), and git's own command-running
 options (`rebase --exec`, a `!` alias, `-c core.fsmonitor=...`) carry
 commands the hook cannot resolve. A target rule must deny them deliberately
 when they could reach the primary, and say how to spell the command so it
@@ -630,14 +631,29 @@ Whatever the verb, these deny when a target is the primary: a global `-c`
 other than a short benign set (`color.*`, `core.quotePath`, `advice.*`,
 `log.decorate`, `diff.noprefix`); `--config-env`; `--exec-path`; `-p` /
 `--paginate`; a prefix, `env`, standalone assignment or earlier `export` of `PAGER`,
-`EDITOR`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_EXTERNAL_DIFF`,
-`GIT_EXEC_PATH`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`,
-`GIT_CONFIG`, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`,
-`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL` or `GIT_CONFIG_SYSTEM` (the names that make
-git run a program or read a config file the agent wrote, `PROGRAM_ENV` in
-`_git_target_tables.py`; `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor
+`EDITOR`, `VISUAL`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_EXTERNAL_DIFF`,
+`GIT_EXEC_PATH`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_PROXY_COMMAND`,
+`GIT_ALLOW_PROTOCOL`, `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG`, `GIT_CONFIG_COUNT`,
+`GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL` or
+`GIT_CONFIG_SYSTEM` (the names that make git run a program or read a config file the agent
+wrote, `PROGRAM_ENV` in `_git_target_tables.py`; `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor
 GIT_CONFIG_VALUE_0=touch git status` ran `touch` in the primary through a read verb
-until nexus-h0krx.21, and `-c core.fsmonitor=...` already denied); and the flags
+until nexus-h0krx.21, and `-c core.fsmonitor=...` already denied). Text the reader cannot
+follow denies the same way (round 4's rule), because the name may be set where no `NAME=value`
+word shows: a `PROGRAM_ENV` name anywhere in the text with its quotes and backslashes removed
+(`printf -v`, `read`, `let`, `for`, a bare `export NAME`), a `.`, `source` or `eval`, a name the
+shell fills in after `export`, `declare`, `env`, `read` and the like, `env -S`, `set -k` and
+`set -a`, a name spelled in `$'..'` escapes, and any `ext::` word (an `ext::` remote runs its
+command once a config file the agent wrote allows the protocol). A command that targets a
+worktree is not judged on these: a worktree sources an environment file every day. `GIT_TRACE*`,
+`GIT_REDIRECT_STDERR` and `GIT_REDIRECT_STDOUT` write a file at the path they are given, so their
+value is placed as `--output` is, for every target: a path into the primary, or one that cannot be
+resolved, denies; a flag, a file descriptor and a path outside the primary pass. `PATH`,
+`LD_PRELOAD`, `LD_LIBRARY_PATH` and `DYLD_*` are not on the list: each needs a planted file and
+gives nothing a script run from the primary does not give, and they are a known gap of the same
+class as hidden commands (row C is not built), by Sam's ruling (T2
+`nexus/sam-ruling-rdr260-path-ld-gap-2026-12-16`). A variable hidden inside `sh -c`, `bash -c`
+or `xargs` is unjudged, like the hidden command itself; and the flags
 `--output`, `-O`/`--open-files-in-pager`, `--ext-diff` and `--textconv`.
 Because a flag must match the table exactly, an abbreviation git would accept
 (`--ext-d` for `--ext-diff`, `--out` for `--output`) is not on the table and
@@ -645,7 +661,7 @@ denies when the target is the primary; row W below covers the abbreviations
 of its own flags for every target. The case table has these. A verb token that holds an expansion or an
 unclosed quote is not on the allowlist.
 
-**Environment variables, for every target** (not built, 2026-11-30; `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are read as targets by row A). A `GIT_*` or `GH_*` variable
+**Environment variables, for every target** (not built, 2026-11-30; `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are read as targets by row A; the subset for a target that is the primary is built, 2026-12-16, nexus-h0krx.21: row A's text above, and the trace variables for every target. Not built: the benign-set rule for every other `GIT_*` and `GH_*` name, and the examples `GIT_OBJECT_DIRECTORY=x git commit`, `GH_PAGER=x gh pr view` and a worktree-side `GIT_INDEX_FILE` to the primary's index, which row A reads as a target or does not judge). A `GIT_*` or `GH_*` variable
 set as a prefix or by an earlier `export` in the command denies, whatever the
 target, unless it is in a closed benign set: `GIT_TERMINAL_PROMPT`,
 `GIT_OPTIONAL_LOCKS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
@@ -1745,9 +1761,21 @@ temporary log.
   `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG`, `GIT_EXTERNAL_DIFF`, `GIT_EXEC_PATH`,
   `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_PAGER`, `GIT_EDITOR`,
   `GIT_SEQUENCE_EDITOR`), a review of nexus-h0krx.19 having shown `GIT_CONFIG_COUNT=1
-  GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=touch git status` pass from the primary.
-  A real-git test runs each name that can run offline. `GIT_TRACE*` (writes a file),
-  `PATH` and `LD_*` are not on the list (nexus-h0krx.21).
+  GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=touch git status` pass from the primary
+  (nexus-h0krx.21).
+- 2026-12-16: Two reviews of that change (T2 `ah/review-8161feb838-nexus-h0krx.21-2026-12-16-code-review-expert`,
+  `ah/critique-8161feb838-nexus-h0krx.21-2026-12-16-r1-substantive-critic`) added: `VISUAL`, `SSH_ASKPASS`,
+  `HOME`, `XDG_CONFIG_HOME` and `GIT_ALLOW_PROTOCOL` to the list, and an `ext::` word to the denials; round 4's
+  rule for text that sets a name where no `NAME=value` word shows (a name anywhere in the text, `.`, `source`,
+  `eval`, a name the shell fills in, `env -S`, `set -k`/`set -a`, `$'..'` escapes); `GIT_TRACE*` and
+  `GIT_REDIRECT_*` placed like `--output`; and a fix to the reader, which did not read the prefix assignments
+  of `n=X; env $n=1 git commit` once a name had filled the command word in. Every name but `GIT_CONFIG` has a
+  real-git run with a control; `GIT_CONFIG` runs no program (`git config` reads the agent file) and has its own
+  run; `GIT_REDIRECT_*` take effect on Windows only and have none. `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH` and
+  `DYLD_*` stay off the list, by Sam's ruling (T2 `nexus/sam-ruling-rdr260-path-ld-gap-2026-12-16`): a known gap
+  of the same class as hidden commands (nexus-h0krx.21).
 - 2026-12-16: Row A's deny text for a command the payload cwd alone sent to the main checkout says a `cd` from an
   earlier Bash call does not carry over in a subagent, and to use `git -C <worktree>` or `cd <worktree> && git` in one
-  call; a command with its own `cd` or `-C` keeps the older text (nexus-h0krx.22).
+  call; a command with its own `cd` or `-C` keeps the older text (nexus-h0krx.22). The text is hedged ("If you
+  cd'd in an earlier call, it does not carry over"), since the reason may be a flag, and `sudo -D`, `--chdir`,
+  `-c core.worktree=`, `GIT_COMMON_DIR=`, `GIT_OBJECT_DIRECTORY=` and `eval`/`source` keep the older text too.

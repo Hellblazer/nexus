@@ -11,6 +11,8 @@ sampled (RDR-260 Investigation 2). A flag must match exactly: git accepts an una
 """
 from __future__ import annotations
 
+import re
+
 from typing import NamedTuple
 
 #: The git release the built-in command list below was taken from (``git --list-cmds=builtins,main``). A test compares
@@ -239,23 +241,54 @@ EXEC_FLAGS: tuple[str, ...] = ("--output", "--open-files-in-pager", "--ext-diff"
 #: ``-c`` keys that are benign for a read.
 BENIGN_C_PREFIXES: tuple[str, ...] = ("color.", "advice.")
 BENIGN_C_KEYS: frozenset[str] = frozenset({"core.quotepath", "log.decorate", "diff.noprefix"})
-#: Environment variables that make git run a program, or read a config file that can name one (``core.fsmonitor``, ``core.pager``,
-#: ``diff.external``, an alias), when they are set for a git command aimed at the main checkout. Each is in git's documentation
-#: (git(1), git-config(1), git-var(1)) and ``tests/test_git_target_program_env.py`` runs the real git against every one it can.
-#: Not here: ``GIT_TRACE*`` (writes a file, not a program), ``PATH`` and ``LD_*`` (not git's own).
+#: Environment variables that make git run a program, or read a config file the agent wrote (``core.fsmonitor``, ``core.pager``,
+#: ``diff.external``, an alias, an ``ext::`` remote), when they are set for a git command aimed at the main checkout. Each is in git's
+#: documentation (git(1), git-config(1), git-var(1)); ``tests/test_git_target_program_env.py`` runs the real git against every one,
+#: and gives the reason for the one that runs no program (``GIT_CONFIG``, which makes ``git config`` read an agent file).
+#: ``GIT_TRACE*`` and ``GIT_REDIRECT_*`` write a file at the path they are given and are placed like ``--output`` (``is_trace_env``).
+#: Not here: ``PATH``, ``LD_PRELOAD``, ``LD_LIBRARY_PATH`` and ``DYLD_*``. Each needs a planted file (a ``git`` on a path, a library)
+#: and gives nothing a script run from the primary does not already give. They are a known gap of the same class as hidden commands
+#: (row C is not built), by Sam's ruling of 2026-12-16 (T2 ``nexus/sam-ruling-rdr260-path-ld-gap-2026-12-16``).
 PROGRAM_ENV: frozenset[str] = frozenset({
-    "PAGER", "EDITOR", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH",
-    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_PROXY_COMMAND",
+    "PAGER", "EDITOR", "VISUAL", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_ALLOW_PROTOCOL",
+    "HOME", "XDG_CONFIG_HOME",
     "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
 })
 #: ``GIT_CONFIG_KEY_<n>`` and ``GIT_CONFIG_VALUE_<n>`` carry the pairs ``GIT_CONFIG_COUNT`` counts.
 PROGRAM_ENV_PREFIXES: tuple[str, ...] = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+#: Names that are everyday words in a command (``$HOME``, ``git grep EDITOR``): the text scan reads them only where they are set.
+COMMON_ENV: frozenset[str] = frozenset({"PAGER", "EDITOR", "VISUAL", "HOME", "XDG_CONFIG_HOME"})
 
 
 def is_program_env(name: str) -> bool:
     """True when assigning *name* can make a git command run a program or read a config file the agent wrote."""
     up = name.upper()
     return up in PROGRAM_ENV or up.startswith(PROGRAM_ENV_PREFIXES)
+
+
+def is_trace_env(name: str) -> bool:
+    """``GIT_TRACE``, ``GIT_TRACE2*``, ``GIT_TRACE_*``, ``GIT_REDIRECT_STDERR`` and ``GIT_REDIRECT_STDOUT``: each names a file git writes."""
+    up = name.upper()
+    return up.startswith("GIT_TRACE") or up in ("GIT_REDIRECT_STDERR", "GIT_REDIRECT_STDOUT")
+
+
+#: A trace value that names no file: a flag, a file descriptor, or a redirect to one.
+TRACE_NO_FILE = frozenset({"", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "true", "false", "yes", "no", "on", "off", "2>&1", "1>&2"})
+_DISTINCT_ENV = "|".join(sorted((n for n in PROGRAM_ENV if n not in COMMON_ENV), key=len, reverse=True))
+#: A distinctive name anywhere in the text (quotes and backslashes already removed): set, exported, built by ``printf -v`` or ``read``.
+ENV_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GIT_CONFIG_(?:KEY|VALUE)_\w*|" + _DISTINCT_ENV + r")(?![A-Za-z0-9_])", re.IGNORECASE)
+_COMMON_ENV = "|".join(sorted(COMMON_ENV, key=len, reverse=True))
+#: A common name where it is set: ``NAME=``, ``NAME+=``, ``${NAME:=``, or the operand of a command that sets names.
+COMMON_ENV_RE = re.compile(
+    r"(?<![\w$])(?:" + _COMMON_ENV + r")(?:\+|:)?="
+    r"|(?:^|[\s;&|(])(?:export|declare|typeset|readonly|local|read|mapfile|readarray|getopts|let|for|env|printf\s+-v)\s+(?:-\S+\s+)*(?:" + _COMMON_ENV + r")(?![A-Za-z0-9_])")
+
+
+def env_name_in(text: str) -> "str | None":
+    """The program-running name *text* holds anywhere a shell could set it, else None. *text* has its quotes and backslashes removed."""
+    m = ENV_NAME_RE.search(text) or COMMON_ENV_RE.search(text)
+    return None if m is None else re.sub(r"\s+", " ", m.group(0)).strip(" \t;&|(")[:30]
 
 
 #: Global options that are safe to carry on a read; ``-C``, ``--git-dir`` and ``--work-tree`` are read as targets.
