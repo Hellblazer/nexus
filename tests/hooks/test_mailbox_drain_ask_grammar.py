@@ -396,6 +396,7 @@ def test_get_gives_up_on_a_hung_call_within_its_timeout(hook: ModuleType, monkey
     assert time.monotonic() - started < 2.0
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the dying thread is the point
 def test_a_request_thread_that_dies_outside_the_except_tuple_is_a_skip_not_a_negative(
         hook: ModuleType, monkeypatch, tmp_path, capsys) -> None:
     """nexus-xmqr2: a RecursionError (the Windows ssl class swap) is outside ``_do``'s except tuple, so the thread died with the
