@@ -1200,8 +1200,12 @@ The two reader scenarios above belong to the consumer, the labrun board panel, w
    `tuple_template_registry_loaded`, appears 8 times in the same window. The
    panel's 505 503s of 2026-12-12 10:06Z-23:04Z did not come from the engine:
    its access log for that span shows 45,585 `POST /v1/tuples/wait` answered
-   200, 3 answered 401 and none answered 503, so they were returned in front
-   of the engine, by the edge or its proxy.
+   200, 3 answered 401 and none answered 503. They were the edge's own
+   long-poll admission refusals (conexus-oqed): with 24 edge permits, a
+   parked `/wait` past the 24th was refused 503 with `Retry-After: 2` without
+   reaching the engine. The fix (edge pool 48, engine park cap 64) went live
+   2026-12-13 14:18Z (T2 conexus/oqed-longpoll-rollout-2026-12-13). Nothing
+   in this RDR's code caused them.
 
 ### Performance Expectations
 
