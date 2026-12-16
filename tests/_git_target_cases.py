@@ -1033,3 +1033,48 @@ for _c in ("( ( $X -C <primary> add f ) ); git status", "echo '(('; ( ( $X -C <p
            "case x in a) $X <primary>;; esac; git add f", "case x in\na) $X <primary>;;\nesac\ngit add f", "a=( x ); $X <primary>; git add f",
            "a=( ); $X <primary>; git add f", "cd <sibling> && [[ -n x ]] && $X <primary>; git add f", "cd <sibling> && x=$( $X <primary> ); git add f"):
     D4(_c, "command-word")
+
+
+# ---- round 5 (nexus-h0krx.4): a git word hidden by quotes or backslashes is still a git word; `[[` opens a test only as a command's first word
+def D5(cmd: str, tag: str) -> None:
+    for cwd in ("primary", "nested", "sibling"):
+        D("A", cmd, cwd, "round5", "r5:" + tag)
+
+
+def A5(cmd: str, tag: str, cwds: tuple = ("primary", "nested", "sibling")) -> None:
+    for cwd in cwds:
+        A(cmd, cwd, "round5", "r5:" + tag)
+
+
+# C1: the git-word test of the unresolved-text deny strips quotes and backslashes from each word, alias values and trap bodies included
+for _c in ("alias h='gi\"\"t'\ncd <primary>\nh add f", "alias h='gi\"\"t'\nh -C <primary> add f", "alias h='g\\it'\nh -C <primary> add f",
+           "alias h=\"g'i't\"\nh -C <primary> add f", "alias h=\"\\\"g'i't\\\"\"\nh -C <primary> add f",
+           "alias h='cd <primary>;echo'\nh\ngi\"\"t add f", "alias g='cd <primary> && gi\"\"t'\ng add f",
+           "cd <sibling>\nalias g='cd <primary> && gi\"\"t'\ng add f", "alias h='gi\"\"t'; cd <primary>; h add f",
+           "cd <sibling> && alias h='g\\it'; h -C <primary> add f", "alias h=g\\it\ncd <primary>\nh add f",
+           "trap 'c\"\"d <primary>' DEBUG; gi\"\"t add f", "trap 'c\"\"d <primary>' DEBUG; g\\it add f", "trap 'c\"\"d <primary>' DEBUG; \"gi\"t add f",
+           "cd <sibling> && trap 'c\"\"d <primary>' DEBUG; gi\"\"t add f", "cd <sibling> && trap 'c\\d <primary>' DEBUG; g\\it add f",
+           "cd <sibling> && trap \"c''d <primary>\" DEBUG; 'g'i't' add f", "cd <sibling> && trap 'c\"\"d <primary>' DEBUG; $'gi\\x74' add f",
+           "alias h=$'gi\\x74'\ncd <primary>\nh add f", "alias h=$'gi''t'\ncd <primary>\nh add f",
+           "alias h='gi\\\nt'\ncd <primary>\nh add f"):
+    D5(_c, "quoted-git")
+# a quote or an escape with no git word anywhere in the text is not denied, and a git word split across two words is not one
+for _c in ("alias h='\"ls\"'\nh -l", "cd <sibling> && alias h='l\\s'; h -l", "cd <sibling> && trap 'echo \"x\"' EXIT; echo \"gi\" \"t\"",
+           "cd <sibling> && echo \"gi\" t \"d\"; ls"):
+    A5(_c, "quoted-git", ("sibling",))
+# C2: `[[` opens a test only as the command's first word (after `if`, `!`, `{` and the like)
+for _c in ("echo [[; read X; $X <primary>; git add f", "cd <primary>; echo [[; $(echo git) add f", "cd <primary>; echo [[; X=$(echo git); $X add f",
+           "cd <primary>; read G; : [[ ; $G add f", "cd <primary>; read G; printf %s [[ ; $G add f", "cd <primary>; read G; \"[[\" ; $G add f",
+           "cd <primary>; read G; test [[ ; $G add f", "cd <primary>; read G; ':' [[ ; $G add f", "cd <primary>; read G; echo [[ ]] ; $G add f",
+           "cd <primary>; read G; X=1 [[ ; $G add f", "cd <primary>; read G; env [[ ; $G add f", "cd <primary>; read G; [[ x ]]; \"[[\"; $G add f",
+           "cd <primary>; read G; echo [[; [[ x ]]; $G add f", "cd <primary>; read G; { echo [[; }; $G add f", "cd <primary>; read G; echo [[ && $G add f",
+           "cd <primary>; read G\necho [[\n$G add f"):
+    D5(_c, "command-word")
+for _c in ("cd <sibling> && read G && [[ -n $G && $G == x ]] && git status", "[[ x ]] && [[ -n $a && $b == y ]]; git status",
+           "! [[ -n $a && $b == x ]] && git status", "{ [[ -n $a && $b == x ]]; } && git status", "while [[ -n $a && $b == x ]]; do git status; done",
+           "[[ -n $a &&\n $b == x ]]; git status"):
+    A5(_c, "not-a-command-word")
+# a git command the reader assembled from names holds no git word in the text, and text it cannot follow is denied all the same
+for _c in ("cd <sibling>; alias h='cd <primary>; echo'; h; G=gi; H=t; $G$H add f", "alias h='cd <primary>; echo'\nh\nG=gi; H=t\n$G$H add f",
+           "cd <sibling> && alias h='cd <primary>; echo'; G=g; H=it; h; $G$H add f", "cd <sibling>; trap 'c\"\"d <primary>' DEBUG; G=gi; H=t; $G$H add f"):
+    D5(_c, "assembled-git")
