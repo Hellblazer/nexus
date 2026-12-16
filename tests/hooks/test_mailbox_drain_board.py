@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The board reminder that rides the plugin's mailbox drain (nexus-xmqr2).
 
-``conexus/hooks/scripts/mailbox_drain.py`` starts a daemon thread beside the drain; the thread reads the ``board_reminder``
-setting, then imports ``nexus.hooks.board_needs`` and asks it for the reminder. These tests run the real script as a
+``conexus/hooks/scripts/mailbox_drain.py`` starts the thread of ``_board_reminder.py`` beside the drain; the thread checks the
+prompt and the ``board_reminder`` setting, then imports ``nexus.hooks.board_needs`` and asks it for the reminder, with the
+drain's own stdlib reads. These tests run the real script as a
 subprocess against the mock engine of ``test_mailbox_drain_hook``. The isolation cases put a FAKE ``nexus`` package first on
 ``PYTHONPATH`` (one that is missing, raises, hangs, or imports slowly), so what they prove is about the script, not about the
 board code. The gating and ordering cases use the real ``nexus`` and the mock engine's memory-search route.
@@ -107,9 +108,10 @@ def test_neither_mail_nor_a_stale_line_prints_nothing(tmp_path, engine) -> None:
 
 
 @pytest.mark.parametrize("kind", ["unimportable", "raise", "hang", "slow-import"])
-def test_a_board_that_fails_leaves_the_mail_byte_identical_and_costs_no_wait_for_it(tmp_path, engine, kind) -> None:
+def test_a_board_that_fails_leaves_the_mail_byte_identical_and_holds_the_exit_no_longer_than_its_budget(tmp_path, engine, kind) -> None:
     """No nexus on the box, an exception, a read that never returns, an import that takes 8 s: the mail the drain printed is
-    what it prints with no board at all, the exit code is 0, and the process is not held for the board past its own budget."""
+    what it prints with no board at all, the exit code is 0, and the exit is held for the board no longer than its own deadline
+    (budget 0.5 s plus the 0.5 s join slack, here, so well under 3 s with the interpreter's start)."""
     baseline = _mail_baseline(tmp_path, engine)
     eng = engine()
     eng.rows = [_row("aa11", body="hello mail")]
@@ -118,7 +120,7 @@ def test_a_board_that_fails_leaves_the_mail_byte_identical_and_costs_no_wait_for
     assert res.returncode == 0, res.stderr
     assert _norm(res.stdout) == baseline
     assert "Traceback" not in res.stderr
-    assert elapsed < 6.0, f"{kind}: the drain waited {elapsed:.1f}s for the board"
+    assert elapsed < 3.0, f"{kind}: the drain waited {elapsed:.1f}s for the board"
 
 
 @pytest.mark.parametrize("kind", ["unimportable", "raise", "hang", "slow-import"])
@@ -234,6 +236,17 @@ def test_a_prompt_that_is_not_the_users_gets_no_reminder_and_the_mail_still_drai
     assert "hello mail" in res.stdout and "Your threads board entry" not in res.stdout
 
 
+def test_a_prompt_that_is_not_the_users_imports_no_nexus_at_all(tmp_path, engine) -> None:
+    eng = engine()
+    eng.rows = [_row("aa11", body="hello mail")]
+    _wired(tmp_path, eng)
+    marker = tmp_path / "imported"
+    res, _ = _drain(tmp_path, fake="marker", prompt='<channel source="peer">hi</channel>', extra={"BOARD_MARKER": str(marker), **_real_env(eng)})
+    assert res.returncode == 0 and "hello mail" in res.stdout and "FAKE-REMINDER" not in res.stdout, res.stderr
+    time.sleep(0.5)  # the thread had its chance
+    assert not marker.exists(), "nexus.hooks.board_needs was imported for a prompt the user did not type"
+
+
 def _ask_board(engine_) -> None:
     """A thread whose needs_sam line points at its own ask block ``pick-port``."""
     engine_.board_rows = [{
@@ -302,3 +315,70 @@ def test_the_board_thread_pulls_no_heavy_module(tmp_path, engine) -> None:
                argv=[sys.executable, str(_HARNESS), str(home), str(probe)], watched=())
     assert "Your threads board entry (marlowe)" in res.stdout, res.stderr
     assert "HEAVY= NEXUS=True" in res.stderr, res.stderr
+
+
+# --- in-process: the thread's own seams ---------------------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def scripts_on_path(monkeypatch):
+    monkeypatch.syspath_prepend(str(_PLUGIN_SCRIPT.parent))
+
+
+def _board_module():
+    import importlib  # noqa: PLC0415
+
+    return importlib.import_module("_board_reminder")
+
+
+def _user_payload() -> dict:
+    return {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "go ahead"}
+
+
+def test_a_helper_that_cannot_load_leaves_the_reminder_on(scripts_on_path, monkeypatch) -> None:
+    """``board_reminder`` defaults on, so a plugin whose ``_audience`` sibling will not import still reminds."""
+    monkeypatch.setitem(sys.modules, "_audience", None)  # an import of it raises ImportError
+    fake = types.ModuleType("nexus.hooks.board_needs")
+    setattr(fake, "reminder_from_rows", lambda *_a, **_k: "STILL-ON")
+    monkeypatch.setitem(sys.modules, "nexus.hooks.board_needs", fake)
+    board = _board_module()._Board(_user_payload(), IDENTITY, lambda _left: (lambda _q: [], lambda _t: None))
+    assert board.finish() == "STILL-ON"
+
+
+def test_a_raising_answer_read_leaves_stdout_clean_and_logs_nothing(scripts_on_path, tmp_path, monkeypatch, capsys) -> None:
+    """The board thread's reads are the drain's: one that raises something other than ``_Skip`` is an open ask, with no log line
+    (an unconfigured structlog prints to stdout, the mail channel)."""
+    import importlib.util  # noqa: PLC0415
+
+    from nexus.hooks import board_due  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location("mailbox_drain_reads_under_test", _PLUGIN_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    drain = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(drain)
+    entry = _drain_entry_text() + "## Cloud dry-run\nneeds_sam: say go\n"
+    monkeypatch.setattr(drain, "_resolve_endpoint", lambda _dir: ("http://127.0.0.1:9", "t", True))
+    monkeypatch.setattr(drain, "_post", lambda *_a, **_k: [{"title": "marlowe", "content": entry}])
+
+    def boom(*_a, **_k):
+        raise RuntimeError("not a _Skip")
+
+    monkeypatch.setattr(drain, "_get", boom)
+    warned: list[tuple] = []
+    monkeypatch.setattr(board_due, "_warn", lambda *a, **k: warned.append((a, k)))
+    monkeypatch.setitem(sys.modules, "_audience", types.SimpleNamespace(board_reminder_enabled=lambda: True))
+    board = _board_module()._Board(_user_payload(), IDENTITY, drain._board_reads(tmp_path))
+    text = board.finish()
+    assert "Cloud dry-run: say go (free text)" in text and "Port choice" not in text, text
+    assert warned == [] and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (None, 2.5), ("3", 3.5), ("0", 1.0), ("-4", 1.0), ("nan", 1.0), ("x", 2.5), ("9", 4.5), ("1e9", 4.5), ("inf", 4.5),
+])
+def test_the_board_deadline_is_clamped_to_four_and_a_half_seconds(scripts_on_path, monkeypatch, value, expected) -> None:
+    if value is None:
+        monkeypatch.delenv("NX_BOARD_NEEDS_BUDGET_S", raising=False)
+    else:
+        monkeypatch.setenv("NX_BOARD_NEEDS_BUDGET_S", value)
+    assert _board_module()._board_budget_s() == expected

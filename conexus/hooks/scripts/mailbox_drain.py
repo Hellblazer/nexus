@@ -73,11 +73,12 @@ Stdlib only for the drain itself, endpoint through the shared
 ``_endpoint_resolve`` sibling (nexus-aginu): a hook runs on boxes where the
 client package may be mid-upgrade.
 
-THE BOARD REMINDER (nexus-xmqr2) rides this hook so a prompt costs one process. A daemon thread, started before the
-drain and joined after it within its own budget, reads the session's threads-board entry with this script's own stdlib
-HTTP, and imports ``nexus`` ONLY there, after the ``board_reminder`` setting is read, for its parsing and wording. Any
-failure there (an ImportError on a box with no client included) leaves the reminder silent and never touches mail: the
-drain does not wait for the thread, and its text prints after the mail, or alone when there is none.
+THE BOARD REMINDER (nexus-xmqr2) rides this hook so a prompt costs one process. A daemon thread (``_board_reminder._Board``),
+started before the drain and joined after it, reads the session's threads-board entry with this script's own stdlib HTTP.
+This file imports no ``nexus``; the thread's module imports one thing from it (the parsing and wording), only for a prompt the
+user typed and only when the ``board_reminder`` setting is on, and any failure there leaves the reminder silent and never
+touches mail. Mail is written and flushed first; the join then holds the hook's exit by up to the board budget (2.5 s by
+default, 4.5 s at most) when the board is slow, and the reminder prints after the mail, or alone when there is none.
 """
 from __future__ import annotations
 
@@ -119,8 +120,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # or `nexus` is imported. See _interpreter.py for what is at stake.
 import _interpreter  # noqa: E402 -- must follow the sys.path insert
 
-_interpreter.reexec_if_needed()
+_interpreter.reexec_if_needed(needs_nexus=True)  # the board reminder imports nexus: a venv on our base python is not us
 
+import _board_reminder  # noqa: E402 -- the board reminder thread; its one import of nexus is guarded there
 import _endpoint_resolve as _ep  # noqa: E402
 import _identity_lookup  # noqa: E402 -- RDR-253 Step 5: the session's identity, stdlib only
 import _tuple_size_limits as _sz  # noqa: E402
@@ -643,7 +645,7 @@ def _get(base_url: str, token: str, route: str, params: dict[str, str],
 
 # --- the ask branch (RDR-245 Step 4) --------------------------------------------------------------
 #
-# This file is stdlib-only and cannot import nexus, so the answer-mail grammar and the record title
+# This file imports no nexus (the board thread's one import lives in _board_reminder.py), so the answer-mail grammar and the record title
 # are carried here as a copy of what src/nexus/console/threads.py and tests/fixtures/asks/ define.
 # tests/hooks/test_mailbox_drain_ask_grammar.py runs both over the same fixtures and mutations.
 
@@ -1348,56 +1350,25 @@ def _resolve_endpoint(config_dir: Path) -> tuple[str, str, bool]:
 _SESSION_MARKER_PREFIX = "session."
 
 
-def _board_budget_s() -> float:
-    try:
-        return max(0.5, float(os.environ.get("NX_BOARD_NEEDS_BUDGET_S", 2.0))) + 0.5
-    except ValueError:
-        return 2.5
+def _board_reads(config_dir: Path) -> _board_reminder.OpenReads:
+    """The board thread's two reads, over this script's own HTTP: the ``threads`` search and one ``asks`` record by title."""
+    def open_reads(left: Callable[[], float]) -> tuple[Callable[[str], Any], Callable[[str], Any]]:
+        base_url, token, is_local = _resolve_endpoint(config_dir)
 
+        def search(query: str) -> Any:
+            body = {"query": query, "access": "silent", "project": "threads"}
+            rows = _post(base_url, token, "/v1/memory/search", body, is_local=is_local, budget_s=left())
+            return rows if isinstance(rows, list) else []
 
-class _Board:
-    """The board reminder, read in a daemon thread beside the drain (nexus-xmqr2) with this script's own stdlib HTTP, importing
-    only ``nexus``'s parsing and wording. Its budget is ``NX_BOARD_NEEDS_BUDGET_S`` (2 s). Nothing here raises into the drain,
-    and the drain does not wait on it: ``finish`` returns "" when the thread is still running at its deadline."""
-
-    def __init__(self, payload: dict[str, Any], identity: str, config_dir: Path) -> None:
-        self._text = ""
-        self._deadline = time.monotonic() + _board_budget_s()
-        self._thread = threading.Thread(target=self._read, args=(payload, identity, config_dir), name="board-needs", daemon=True)
-        self._thread.start()
-
-    def _read(self, payload: dict[str, Any], identity: str, config_dir: Path) -> None:
-        try:
+        def record(title: str) -> Any:
             try:
-                from _audience import board_reminder_enabled as _enabled  # noqa: PLC0415 -- the plugin's own copy; stdlib
-            except BaseException:  # noqa: BLE001 -- the reminder adds text, so a helper that cannot load leaves it on
-                def _enabled() -> bool:
-                    return True
+                return _get(base_url, token, "/v1/memory/get", {"project": _ASK_PROJECT, "title": title}, is_local=is_local, budget_s=left())
+            except Exception:  # noqa: BLE001 -- an unreadable record reads as open; nothing may reach the caller's logging, which prints to stdout
+                return None
 
-            if not _enabled():
-                return
-            from nexus.hooks.board_needs import reminder_from_rows  # noqa: PLC0415 -- the only place this script imports nexus
-            base_url, token, is_local = _resolve_endpoint(config_dir)
+        return search, record
 
-            def search(query: str) -> Any:
-                body = {"query": query, "access": "silent", "project": "threads"}
-                rows = _post(base_url, token, "/v1/memory/search", body, is_local=is_local, budget_s=self._deadline - 0.5 - time.monotonic())
-                return rows if isinstance(rows, list) else []
-
-            def record(title: str) -> Any:
-                try:
-                    return _get(base_url, token, "/v1/memory/get", {"project": _ASK_PROJECT, "title": title},
-                                is_local=is_local, budget_s=self._deadline - 0.5 - time.monotonic())
-                except _Skip:
-                    return None  # an unreadable record reads as open; nothing is logged, so no logging setup is imported
-
-            self._text = reminder_from_rows(payload, identity=identity, search=search, record=record) or ""
-        except BaseException:  # noqa: BLE001 -- no reminder is the whole cost of any failure here, an ImportError included
-            self._text = ""
-
-    def finish(self) -> str:
-        self._thread.join(max(0.0, self._deadline - time.monotonic()))
-        return "" if self._thread.is_alive() else self._text
+    return open_reads
 
 
 def main() -> int:
@@ -1446,7 +1417,7 @@ def _drain_all() -> int:
         )
         return 0
 
-    board = _Board(payload, identity, config_dir)
+    board = _board_reminder._Board(payload, identity, _board_reads(config_dir))
     try:
         _drain_mail(config_dir, addresses)
     except Exception as exc:  # noqa: BLE001 -- a drain failure must not take the reminder with it

@@ -318,6 +318,7 @@ registrations:
   - hooks/scripts/mailbox_drain.py
   modules:
   - hooks/scripts/mailbox_drain.py
+  - hooks/scripts/_board_reminder.py
   audience: EVERY-USER
   gate: data
   evidence: 'G2: the mailbox drain, existing data gates; its board reminder (nexus-xmqr2) is on by default and the user''s board_reminder setting turns it off'
@@ -492,10 +493,13 @@ modules:
     - integration_branch
     - note_problems
     - release_tag_check
-  hooks/scripts/mailbox_drain.py:
+  hooks/scripts/_board_reminder.py:
     wrapper: local_try
     predicates:
     - board_reminder_enabled
+  hooks/scripts/mailbox_drain.py:
+    wrapper: none
+    predicates: []
     not_injected:
       _REASON_NO_RECORD: a diagnostic reason label, never injected
       _UUID: a regular-expression fragment

@@ -150,8 +150,8 @@ def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
                 names.extend(f"{node.module}.{a.name}" for a in node.names)
         for name in names:
             if name == "nexus" or name.startswith("nexus."):
-                if not path.is_relative_to(nexus_root):
-                    continue  # the one guarded nexus import of a plugin script (the drain's board thread; Sam's decision 2026-12-15, nexus-xmqr2) is not followed
+                if path.name == "_board_reminder.py" and name == "nexus.hooks.board_needs" and not path.is_relative_to(nexus_root):
+                    continue  # the board thread's one guarded import (Sam's decision 2026-12-15, nexus-xmqr2): only that name, only from that file
                 parts = name.split(".")
                 for i in range(1, len(parts) + 1):
                     found = _nexus_module_file(".".join(parts[:i]))

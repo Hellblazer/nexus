@@ -112,16 +112,18 @@ def _venv_root(exe: str) -> str | None:
     return root if os.path.isfile(os.path.join(root, "pyvenv.cfg")) else None
 
 
-def _is_current(exe: str) -> bool:
-    """True when *exe* is the interpreter AND environment already running this code.
+def _is_current(exe: str, needs_nexus: bool = False) -> bool:
+    """True when *exe* is the interpreter already running this code (and, with *needs_nexus*, its environment).
 
     Checked before any probe: there is nothing to verify about an interpreter that is demonstrably working, and nothing to
-    exec into. A venv's ``bin/python`` is a symlink to its base interpreter, so two different environments (a uv ephemeral one
-    and the conexus generation) can share one real path while only one of them can import ``nexus``; for a venv the question
-    is whether ``sys.prefix`` is that venv. A bare interpreter has no environment of its own, so its real path decides.
+    exec into. By default two paths with one real path are one interpreter, which is all a script needs that imports nothing
+    outside the standard library. A venv's ``bin/python`` is a symlink to its base interpreter, though, so two different
+    environments (a uv ephemeral one and the conexus generation) can share one real path while only one of them can import
+    ``nexus``. A caller that needs it (*needs_nexus*) asks whether ``sys.prefix`` is that venv instead. A bare interpreter has
+    no environment of its own, so its real path decides either way.
     """
     try:
-        root = _venv_root(exe)
+        root = _venv_root(exe) if needs_nexus else None
         if root is not None:
             return os.path.realpath(sys.prefix) == os.path.realpath(root)
         return os.path.realpath(exe) == os.path.realpath(sys.executable)
@@ -129,7 +131,7 @@ def _is_current(exe: str) -> bool:
         return False
 
 
-def _runs(exe: str, *, probe: str = "") -> bool:
+def _runs(exe: str, *, probe: str = "", needs_nexus: bool = False) -> bool:
     """True when ``exe`` is executable and runs ``probe`` (default: nothing).
 
     An executable bit is not enough: a partially reaped generation, or one
@@ -137,7 +139,7 @@ def _runs(exe: str, *, probe: str = "") -> bool:
     """
     if not exe or not os.path.isfile(exe) or not os.access(exe, os.X_OK):
         return False
-    if _is_current(exe):
+    if _is_current(exe, needs_nexus):
         return True
     try:
         return subprocess.run(
@@ -150,7 +152,7 @@ def _runs(exe: str, *, probe: str = "") -> bool:
         return False
 
 
-def _venv_python_for_this_checkout() -> str | None:
+def _venv_python_for_this_checkout(needs_nexus: bool = False) -> str | None:
     """An active venv whose ``nexus`` is the checkout under the project directory.
 
     A developer's editable install must win over the installed generation,
@@ -174,10 +176,10 @@ def _venv_python_for_this_checkout() -> str | None:
         "sys.exit(0 if os.path.realpath(nexus.__file__)"
         f".startswith(os.path.realpath({project!r}) + os.sep) else 1)"
     )
-    return exe if _runs(exe, probe=probe) else None
+    return exe if _runs(exe, probe=probe, needs_nexus=needs_nexus) else None
 
 
-def _generation_python() -> str | None:
+def _generation_python(needs_nexus: bool = False) -> str | None:
     """The installed conexus generation's own python, if it runs.
 
     ``HOME`` may be absent under a scrubbed env; the run check keeps a
@@ -190,10 +192,10 @@ def _generation_python() -> str | None:
             return None
         tools = os.path.join(home, ".local", "share", "nexus", "tools")
     exe = os.path.join(tools, "current", "bin", "python")
-    return exe if _runs(exe) else None
+    return exe if _runs(exe, needs_nexus=needs_nexus) else None
 
 
-def resolve() -> str | None:
+def resolve(needs_nexus: bool = False) -> str | None:
     """The interpreter this hook should run under, or None to stay put.
 
     Mirrors ``_run_python_hook.sh``: ``$NX_HOOK_PYTHON``, then a venv
@@ -204,16 +206,16 @@ def resolve() -> str | None:
     """
     deadline = time.monotonic() + _RESOLVE_BUDGET_S
     explicit = os.environ.get("NX_HOOK_PYTHON")
-    if explicit and _runs(explicit):
+    if explicit and _runs(explicit, needs_nexus=needs_nexus):
         return explicit
     if time.monotonic() >= deadline:
         return None
-    venv = _venv_python_for_this_checkout()
+    venv = _venv_python_for_this_checkout(needs_nexus)
     if venv:
         return venv
     if time.monotonic() >= deadline:
         return None
-    generation = _generation_python()
+    generation = _generation_python(needs_nexus)
     if generation:
         return generation
     if time.monotonic() >= deadline:
@@ -225,8 +227,12 @@ def resolve() -> str | None:
     return None
 
 
-def reexec_if_needed() -> None:
+def reexec_if_needed(needs_nexus: bool = False) -> None:
     """Re-exec this script under :func:`resolve`'s winner, if that differs.
+
+    *needs_nexus* is for a script that imports ``nexus`` (the mailbox drain's board reminder): it then re-execs into a
+    venv that shares its base interpreter with the running one, which only the venv can serve. The default keeps the
+    real-path comparison, so a script that uses only the standard library pays no second interpreter start for it.
 
     Call it before importing anything that needs 3.12 or ``nexus`` -- in
     practice, before ``_lib`` / ``_endpoint_resolve``. A resolution failure
@@ -249,11 +255,11 @@ def reexec_if_needed() -> None:
         return
     if os.environ.get(_MARKER):
         return
-    target = resolve()
+    target = resolve(needs_nexus)
     if not target:
         return
     try:
-        if _is_current(target):
+        if _is_current(target, needs_nexus):
             return
         script = os.path.abspath(sys.argv[0])
         os.environ[_MARKER] = "1"

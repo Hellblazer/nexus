@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The board reminder's thread for the mailbox drain (nexus-xmqr2).
+
+``mailbox_drain.py`` starts a :class:`_Board` before it drains and joins it after. The thread reads the session's
+threads-board entry with the drain's own stdlib HTTP (passed in as ``open_reads``) and imports ``nexus`` for one thing: the
+parsing and wording in ``nexus.hooks.board_needs.reminder_from_rows``. That import, inside :meth:`_Board._read`, is the only
+one of ``nexus`` in the plugin's hook scripts besides the two guarded fallbacks (Sam's decision, 2026-12-15, session
+elsinore); it comes after the prompt gate and the ``board_reminder`` setting, so a prompt that is not the user's, or a setting
+that is off, imports nothing. Any failure here (an ImportError on a box with no client included) leaves the reminder silent
+and never reaches the mail.
+
+The drain waits for the thread: ``finish`` joins until the thread's deadline, which is the board budget
+(``NX_BOARD_NEEDS_BUDGET_S``, default 2 s, at most 4 s) plus 0.5 s, so a hung board holds the hook's exit by up to 2.5 s by
+default and 4.5 s at most. Mail is written and flushed before the join, so it is never lost or changed; the model reads it
+that much later.
+
+Stdlib only, apart from the one guarded import.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+#: What the thread may wait for its own reads, before the 0.5 s join slack; an env value above it (or ``inf``) is clamped.
+_MAX_BUDGET_S = 4.0
+
+#: A prompt that opens with one of these is the harness talking, not the user. A copy of ``board_needs._NOT_A_USER_PROMPT``,
+#: kept here so the gate runs before ``nexus`` is imported; tests/hooks/test_board_needs.py pins the two together.
+_NOT_A_USER_PROMPT = ("<task-notification", "<channel", "<system-reminder", "Another Claude session sent a message")
+
+#: ``open_reads(left)`` -> ``(search, record)``: the drain's stdlib reads, given a callable that says how many seconds remain.
+OpenReads = Callable[[Callable[[], float]], tuple[Callable[[str], Any], Callable[[str], Any]]]
+
+
+def _board_budget_s() -> float:
+    """The thread's whole deadline in seconds: the env budget clamped to 0.5..4, plus 0.5 s for the join."""
+    try:
+        return min(_MAX_BUDGET_S, max(0.5, float(os.environ.get("NX_BOARD_NEEDS_BUDGET_S", 2.0)))) + 0.5
+    except ValueError:
+        return 2.5
+
+
+def _is_user_prompt(payload: object) -> bool:
+    """Whether *payload* is a ``UserPromptSubmit`` for a prompt the user typed (the gate of ``board_needs._is_user_prompt``)."""
+    if not isinstance(payload, dict) or payload.get("hook_event_name") not in (None, "UserPromptSubmit"):
+        return False
+    prompt = payload.get("prompt")
+    return isinstance(prompt, str) and bool(prompt.strip()) and not prompt.lstrip().startswith(_NOT_A_USER_PROMPT)
+
+
+class _Board:
+    """The board reminder, read in a daemon thread beside the drain. Nothing here raises into the drain, and ``finish`` returns
+    "" when the thread is still running at its deadline."""
+
+    def __init__(self, payload: dict[str, Any], identity: str, open_reads: OpenReads) -> None:
+        self._text = ""
+        self._open_reads = open_reads
+        self._deadline = time.monotonic() + _board_budget_s()
+        self._thread = threading.Thread(target=self._read, args=(payload, identity), name="board-needs", daemon=True)
+        self._thread.start()
+
+    def _left(self) -> float:
+        return self._deadline - 0.5 - time.monotonic()
+
+    def _read(self, payload: dict[str, Any], identity: str) -> None:
+        try:
+            if not _is_user_prompt(payload):
+                return
+            try:
+                from _audience import board_reminder_enabled as _enabled  # noqa: PLC0415 -- the plugin's own copy; stdlib
+            except BaseException:  # noqa: BLE001 -- the reminder adds text, so a helper that cannot load leaves it on
+                def _enabled() -> bool:
+                    return True
+
+            if not _enabled():
+                return
+            from nexus.hooks.board_needs import reminder_from_rows  # noqa: PLC0415 -- the only import of nexus in this file
+            search, record = self._open_reads(self._left)
+            self._text = reminder_from_rows(payload, identity=identity, search=search, record=record) or ""
+        except BaseException:  # noqa: BLE001 -- no reminder is the whole cost of any failure here, an ImportError included
+            self._text = ""
+
+    def finish(self) -> str:
+        self._thread.join(max(0.0, self._deadline - time.monotonic()))
+        return "" if self._thread.is_alive() else self._text

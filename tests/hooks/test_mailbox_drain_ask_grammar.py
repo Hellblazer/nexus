@@ -529,7 +529,8 @@ def test_pending_drops_a_matched_entry_with_bad_fields_and_keeps_the_rest(hook: 
 
 _BANNED_MODULES = {"subprocess", "pty", "termios", "resource", "pwd"}
 _ALLOWED_PLATFORM_MODULES = {"fcntl", "msvcrt"}
-_SIBLINGS = {"_interpreter", "_endpoint_resolve", "_identity_lookup", "_tuple_size_limits", "_tuple_sender"}
+_SIBLINGS = {"_interpreter", "_endpoint_resolve", "_identity_lookup", "_tuple_size_limits", "_tuple_sender", "_board_reminder"}
+_BOARD = _SCRIPT.with_name("_board_reminder.py")
 
 
 def _tree() -> ast.Module:
@@ -552,15 +553,19 @@ def test_the_hook_imports_no_process_or_posix_only_module() -> None:
     assert not {n.split(".")[0] for n in names} & _BANNED_MODULES
 
 
-def test_the_hook_imports_only_the_standard_library_and_its_four_siblings() -> None:
-    """The one exception (Sam's decision, 2026-12-15, nexus-xmqr2): the board reminder's thread imports
-    ``nexus.hooks.board_needs`` and the plugin's ``_audience`` setting reader, both inside ``_Board._read``."""
+def test_the_hook_imports_only_the_standard_library_and_its_five_siblings() -> None:
+    """This file imports no ``nexus`` and no ``_audience``: the board thread's module does (next test)."""
     tops = {n.split(".")[0] for n, _l in _imports(_tree())}
-    assert "re" in tops
-    assert tops - {"nexus", "_audience"} <= set(sys.stdlib_module_names) | _SIBLINGS, (
-        tops - {"nexus", "_audience"} - set(sys.stdlib_module_names) - _SIBLINGS
-    )
-    tree = _tree()
+    assert "re" in tops and "_board_reminder" in tops
+    assert tops <= set(sys.stdlib_module_names) | _SIBLINGS, tops - set(sys.stdlib_module_names) - _SIBLINGS
+
+
+def test_the_board_thread_imports_nexus_once_inside_its_read() -> None:
+    """The one exception (Sam's decision, 2026-12-15, nexus-xmqr2): ``_board_reminder._Board._read`` imports
+    ``nexus.hooks.board_needs`` and the plugin's ``_audience`` setting reader, and nothing else in the file names either."""
+    tree = ast.parse(_BOARD.read_text(encoding="utf-8"), filename=str(_BOARD))
+    tops = {n.split(".")[0] for n, _l in _imports(tree)}
+    assert tops - {"nexus", "_audience"} <= set(sys.stdlib_module_names), tops
     read = next(
         n for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == "_Board"
         for n in c.body if isinstance(n, ast.FunctionDef) and n.name == "_read"

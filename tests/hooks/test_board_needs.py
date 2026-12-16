@@ -1,31 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""UserPromptSubmit ``board-needs`` (nexus-xmqr2): a session whose threads-board entry still carries a ``needs_sam:`` line
-is reminded, on a real user prompt (the plugin's mailbox drain asks for it), to clear a line that names no open ask (free text, or a pointer to an ask that is answered or gone).
+"""The board reminder's decision and wording (nexus-xmqr2): a session whose threads-board entry still carries a ``needs_sam:`` line
+is reminded, on a real user prompt, to clear a line that names no open ask (free text, or a pointer to an ask that is answered or gone).
 A pointer to an open ask gets no reminder: the ask list already carries it.
 
-Pure: the T2 search is handed in, as in ``tests/test_console_threads_due.py``. The settings are the real helper reading a real
-``conexus.json`` under a tmp account home (the ``src_user_settings`` fixture)."""
+Pure: the T2 search and the answer-record read are handed in, as in ``tests/test_console_threads_due.py``; the plugin's mailbox
+drain supplies its own stdlib reads (``tests/hooks/test_mailbox_drain_board.py`` runs the real script against a mock engine)."""
 from __future__ import annotations
 
 import json
 import os
 import subprocess
 import sys
-import threading
-import time
+import importlib.util
 from pathlib import Path
 
 import pytest
 
-from nexus.hooks import board_needs
 from nexus.console.threads import answer_title, parse_session
-from nexus.hooks.board_needs import REMINDER, needs_reminder, reminder_for_prompt, reminder_from_rows
+from nexus.hooks import board_needs
+from nexus.hooks.board_needs import REMINDER, reminder_from_rows
 from tests._child_encoding import PYTHON_CHILD_ENCODING
 from tests._hook_wiring import HOOKS_JSON, REPO_ROOT
 
 SID = "f1b056f7-28cb-4c4e-8a76-cbcf9a50a212"
 IDENT = "i12"
-NO_TITLE = lambda _t: None  # noqa: E731 -- a seam stand-in: no entry by title
 
 ENTRY = f"""identity: {IDENT}
 ## Cloud dry-run
@@ -64,9 +62,13 @@ def _ask_title(entry: str = ENTRY) -> str:
     return answer_title(next(a for t in parse_session("marlowe", entry).threads for a in t.asks))
 
 
+def _prompt(**extra: object) -> dict:
+    return {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "go ahead", **extra}
+
+
 def _reminder(entry: str = ENTRY, record=None) -> str:
     search, _ = _search(entry)
-    return needs_reminder(SID, search=search, by_title=NO_TITLE, name="", identity=IDENT, record=record)
+    return reminder_from_rows(_prompt(), identity=IDENT, search=search, record=record)
 
 
 def test_a_free_text_line_gets_one_reminder_naming_the_thread_the_text_and_why() -> None:
@@ -118,26 +120,6 @@ def test_a_pointer_to_a_gone_ask_gets_the_reminder() -> None:
     assert "T: ask nowhere (names no ask this thread holds)" in _reminder(gone)
 
 
-def test_no_identity_means_no_engine_client_and_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The identity is resolved first: a user with no token binding (or no engine) builds no client, so nothing is
-    resolved, read or logged per prompt."""
-    built: list[str] = []
-    monkeypatch.setattr(board_needs, "_engine", lambda: built.append("engine") or (None, None, None))
-    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: "")
-    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
-    assert needs_reminder(SID, name="") == ""
-    assert reminder_for_prompt(_prompt()) == ""
-    assert built == []
-
-
-def test_an_identity_with_no_board_entry_builds_the_client_and_reads_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[str] = []
-    monkeypatch.setattr(board_needs, "_engine", lambda: (lambda q: calls.append(q) or [], NO_TITLE, lambda _t: None))
-    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: IDENT)
-    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
-    assert needs_reminder(SID, name="") == "" and calls == [f"identity: {IDENT}"]
-
-
 def test_a_hold_or_prose_that_mentions_the_user_is_not_a_line() -> None:
     entry = f"identity: {IDENT}\n## Hold\nwaiting_on: sam\nneeds_sam: none\n## Prose\nstate: Sam should look at it\n"
     assert _reminder(entry) == ""
@@ -154,13 +136,12 @@ def test_an_entry_with_no_threads_or_no_needs_prints_nothing() -> None:
     assert _reminder(f"identity: {IDENT}\n") == ""
 
 
-def test_the_entry_is_found_by_the_identity_line_and_an_entry_of_another_identity_is_not_ours() -> None:
+def test_the_entry_is_found_by_the_identity_line_alone_and_an_entry_of_another_identity_is_not_ours() -> None:
     search, calls = _search(ENTRY)
-    needs_reminder(SID, search=search, by_title=NO_TITLE, name="", identity=IDENT)
-    assert calls == [f"identity: {IDENT}"]
-    assert needs_reminder(SID, search=search, by_title=NO_TITLE, name="", identity="i99") == ""
-    assert needs_reminder(SID, search=search, by_title=NO_TITLE, name="", identity="") == ""
-    assert needs_reminder("", search=search, by_title=NO_TITLE, name="", identity=IDENT) == ""
+    assert reminder_from_rows(_prompt(), identity=IDENT, search=search).startswith("Your threads board entry (marlowe)")
+    assert calls == [f"identity: {IDENT}"], "one search by the identity line, and no read by the session's name"
+    assert reminder_from_rows(_prompt(), identity="i99", search=search) == ""
+    assert reminder_from_rows(_prompt(), identity="", search=search) == ""
 
 
 def test_many_threads_are_named_up_to_three_and_counted() -> None:
@@ -175,60 +156,7 @@ def test_a_long_line_is_cut() -> None:
     assert len(text) < 800
 
 
-def test_a_failing_search_or_a_hung_engine_prints_nothing_within_the_budget() -> None:
-    def boom(_q: str):
-        raise RuntimeError("engine down")
-
-    assert needs_reminder(SID, search=boom, by_title=NO_TITLE, name="", identity=IDENT) == ""
-    release = threading.Event()
-
-    def hang(_q: str):
-        release.wait(30)
-        return []
-
-    t0 = time.monotonic()
-    try:
-        assert needs_reminder(SID, search=hang, by_title=NO_TITLE, name="", identity=IDENT, budget_s=0.5) == ""
-        assert time.monotonic() - t0 < 2.0
-    finally:
-        release.set()
-
-
-# --- reminder_for_prompt(): the user-prompt gate and the lookup ---------------------------------------------------------------
-
-
-@pytest.fixture
-def board(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The session's board entry is ENTRY, found through the injected search; returns the queries made."""
-    search, calls = _search(ENTRY)
-    monkeypatch.setattr(board_needs, "_engine", lambda: (search, NO_TITLE, lambda _t: None))
-    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: IDENT)
-    monkeypatch.setattr(board_needs, "session_name", lambda _sid: "")
-    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
-    return calls
-
-
-def _prompt(**extra: object) -> dict:
-    return {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "go ahead", **extra}
-
-
-def test_a_real_user_prompt_gets_the_reminder_text(board: list[str]) -> None:
-    assert reminder_for_prompt(_prompt()) == REMINDER.format(
-        entry="marlowe",
-        items="Cloud dry-run: say go once the dry-run counts are back (free text)",
-    )
-    assert board == [f"identity: {IDENT}"]
-
-
-def test_the_identity_the_caller_resolved_is_used_and_the_token_files_are_not_read_again(
-    board: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def never(_sid: str) -> str:
-        raise AssertionError("the token files were read a second time")
-
-    monkeypatch.setattr("nexus.identity.board.identity_for_session", never)
-    assert reminder_for_prompt(_prompt(), identity=IDENT).startswith("Your threads board entry (marlowe)")
-    assert reminder_for_prompt(_prompt(), identity="") == ""
+# --- the user-prompt gate ----------------------------------------------------------------------------------------------------
 
 
 # Peer and task-notification turns fire no UserPromptSubmit (~/.local/bin/claude-tmux-state header: "a turn begun by a peer
@@ -243,76 +171,55 @@ def test_the_identity_the_caller_resolved_is_used_and_the_token_files_are_not_re
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": '<channel source="x">hi</channel>'},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "Another Claude session sent a message: go"},
     {"hook_event_name": "Stop", "session_id": SID, "prompt": "go ahead"},
-    {"hook_event_name": "UserPromptSubmit", "prompt": "go ahead"},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": 7},
 ])
-def test_only_a_real_user_prompt_with_a_session_reads_the_board(board: list[str], payload: dict) -> None:
-    assert reminder_for_prompt(payload) == ""
-    assert board == []
+def test_only_a_real_user_prompt_reads_the_board(payload: dict) -> None:
+    search, calls = _search(ENTRY)
+    assert reminder_from_rows(payload, identity=IDENT, search=search) == ""
+    assert calls == []
 
 
 @pytest.mark.parametrize("payload", [None, [], "x", 3])
-def test_a_payload_that_is_not_an_object_gives_nothing(board: list[str], payload: object) -> None:
-    assert reminder_for_prompt(payload) == ""
-    assert board == []
+def test_a_payload_that_is_not_an_object_gives_nothing(payload: object) -> None:
+    search, calls = _search(ENTRY)
+    assert reminder_from_rows(payload, identity=IDENT, search=search) == ""
+    assert calls == []
 
 
-def test_a_session_with_no_board_entry_prints_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(board_needs, "_engine", lambda: (lambda _q: [], NO_TITLE, lambda _t: None))
-    monkeypatch.setattr("nexus.identity.board.identity_for_session", lambda _sid: IDENT)
-    monkeypatch.setattr(board_needs, "session_name", lambda _sid: "")
-    monkeypatch.setattr("nexus._hook_runtime._io.configure_hook_logging", lambda: None)
-    assert reminder_for_prompt(_prompt()) == ""
+def test_a_real_user_prompt_gets_the_reminder_text() -> None:
+    search, calls = _search(ENTRY)
+    assert reminder_from_rows(_prompt(), identity=IDENT, search=search) == REMINDER.format(
+        entry="marlowe",
+        items="Cloud dry-run: say go once the dry-run counts are back (free text)",
+    )
+    assert calls == [f"identity: {IDENT}"]
 
 
-# --- the real wiring -----------------------------------------------------------------------------------------------------------
+def test_a_session_with_no_board_entry_prints_nothing() -> None:
+    assert reminder_from_rows(_prompt(), identity=IDENT, search=lambda _q: []) == ""
 
 
-class _FakeStore:
-    """Stands in for HttpMemoryStore with the keyword shape the hook calls; the signature test below keeps the two from drifting."""
-
-    made: list[dict] = []
-
-    def __init__(self, *, timeout: float) -> None:
-        _FakeStore.made.append({"timeout": timeout})
-
-    def search(self, query, project=None, access="track", *, timeout=None, retry_read_timeout=True):
-        _FakeStore.made.append({"search": (query, project, access, timeout, retry_read_timeout)})
-        return [{"title": "marlowe", "content": ENTRY}]
-
-    def get(self, project=None, title=None, id=None, *, timeout=None, retry_read_timeout=True):
-        _FakeStore.made.append({"get": (project, title, timeout, retry_read_timeout)})
-        return {"title": title, "content": SENT} if project == "asks" else None
+def _board_reminder_module():
+    path = REPO_ROOT / "conexus" / "hooks" / "scripts" / "_board_reminder.py"
+    spec = importlib.util.spec_from_file_location("_board_reminder_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def test_the_real_wiring_builds_the_store_and_does_one_silent_read_of_threads(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    import nexus.db.t2.http_memory_store as hms  # noqa: PLC0415
-    from nexus._hook_runtime import _io  # noqa: PLC0415
-
-    monkeypatch.setattr(hms, "HttpMemoryStore", _FakeStore)
-    monkeypatch.setattr(_io, "configure_hook_logging", lambda: None)
-    monkeypatch.setenv("NX_BOARD_NEEDS_TIMEOUT_S", "1.25")
-    _FakeStore.made = []
-    text = needs_reminder(SID, name="", identity=IDENT)
-    assert text.startswith("Your threads board entry (marlowe)") and "Port choice: ask pick-port (that ask is answered)" in text
-    assert _FakeStore.made == [
-        {"timeout": 1.25},
-        {"search": (f"identity: {IDENT}", "threads", "silent", 1.25, False)},
-        {"get": ("asks", _ask_title(), 1.25, False)},
+def test_the_plugin_threads_stdlib_prompt_gate_is_the_one_in_this_module() -> None:
+    """The thread gates on a prompt before it imports ``nexus``, so it carries a copy of the gate; the two must agree."""
+    plugin = _board_reminder_module()
+    assert plugin._NOT_A_USER_PROMPT == board_needs._NOT_A_USER_PROMPT
+    payloads = [
+        None, [], "x", 3, {}, {"prompt": ""}, {"prompt": "   "}, {"prompt": 7}, {"prompt": "go ahead"}, {"hook_event_name": "Stop", "prompt": "go"},
+        {"hook_event_name": "UserPromptSubmit", "prompt": "go"}, {"prompt": "  <channel source=x>hi"},
+        *({"prompt": f"{prefix} rest"} for prefix in board_needs._NOT_A_USER_PROMPT),
+        *({"hook_event_name": "UserPromptSubmit", "prompt": f"\n{prefix}"} for prefix in board_needs._NOT_A_USER_PROMPT),
     ]
-    assert capsys.readouterr().out == ""
-
-
-def test_the_calls_match_the_real_store_signatures() -> None:
-    import inspect  # noqa: PLC0415
-
-    from nexus.db.t2.http_memory_store import HttpMemoryStore  # noqa: PLC0415
-
-    inspect.signature(HttpMemoryStore.__init__).bind(None, timeout=2.0)
-    inspect.signature(HttpMemoryStore.search).bind(None, SID, project="threads", access="silent", timeout=2.0, retry_read_timeout=False)
-    inspect.signature(HttpMemoryStore.get).bind(None, project="threads", title="marlowe", timeout=2.0, retry_read_timeout=False)
+    assert [plugin._is_user_prompt(p) for p in payloads] == [board_needs._is_user_prompt(p) for p in payloads]
+    assert any(board_needs._is_user_prompt(p) for p in payloads) and not all(board_needs._is_user_prompt(p) for p in payloads)
 
 
 def test_no_verb_and_no_hook_entry_of_its_own_remain() -> None:
@@ -339,13 +246,6 @@ def test_the_module_pulls_nothing_heavy_at_import() -> None:
 # --- reminder_from_rows(): the pure half the plugin's drain calls with its own reads --------------------------------------------
 
 
-def test_reminder_from_rows_matches_the_engine_path_for_the_same_reads() -> None:
-    search, calls = _search(ENTRY)
-    text = reminder_from_rows(_prompt(), identity=IDENT, search=search)
-    assert text == _reminder()
-    assert calls == [f"identity: {IDENT}"]
-
-
 def test_reminder_from_rows_reads_the_answer_record_only_for_a_pointed_ask() -> None:
     search, _ = _search(ENTRY)
     asked: list[str] = []
@@ -359,7 +259,7 @@ def test_reminder_from_rows_reads_the_answer_record_only_for_a_pointed_ask() -> 
 
 
 @pytest.mark.parametrize("payload", [{"prompt": ""}, {"prompt": "<channel source=x>hi"}, {"hook_event_name": "Stop", "prompt": "go"}])
-def test_reminder_from_rows_makes_no_read_for_a_prompt_the_user_did_not_type(payload: dict) -> None:
+def test_reminder_from_rows_makes_no_read_for_a_session_with_no_identity(payload: dict) -> None:
     def never(_q: str):
         raise AssertionError("a read was made")
 

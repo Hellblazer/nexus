@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The board reminder: tell a session that its threads-board entry still carries a ``needs_sam:`` line (nexus-xmqr2).
 
-It rides the plugin's mailbox-drain hook (``conexus/hooks/scripts/mailbox_drain.py``), which imports this module in a daemon
-thread beside the drain and calls :func:`reminder_from_rows` with its own stdlib reads, so the thread pays for no engine
-client and no logging setup (:func:`reminder_for_prompt` does); there is no hook entry or ``nx-hook`` verb of its own.
-This module imports no engine client, no structlog and no httpx at module level, and a test pins that.
+It rides the plugin's mailbox-drain hook (``conexus/hooks/scripts/_board_reminder.py``, the drain's board thread), which imports
+this module and calls :func:`reminder_from_rows` with its own stdlib reads; there is no hook entry or ``nx-hook`` verb of its
+own and no engine client here. This module imports no engine client, no structlog and no httpx, and a test pins that.
 
 A ``needs_sam:`` line is meant to name an open ask (``needs_sam: ask <id>``): the ask list already carries that. Any other
 line is free text that only the session that wrote it clears. When the user answers in chat, or a peer relays the answer,
@@ -13,9 +12,10 @@ reminder is one line of context for a real user prompt when the session's own en
 the thread, the text and why the line is stale, and says what to do: clear the line, and for free text that is still a
 decision put it in an ask block.
 
-The entry is found as the SessionStart due section finds it (:mod:`nexus.hooks.board_due`): every ``threads`` entry whose
-``identity:`` line names the identity the session's id is bound to, else the entry titled with the session's name when its
-own ``identity:`` line matches. A session with no board entry, or none that carries a ``needs_sam:`` line, prints nothing,
+The entry is found by the identity search alone: every ``threads`` entry whose ``identity:`` line names the identity the
+session's id is bound to. The SessionStart due section (:mod:`nexus.hooks.board_due`) also falls back to the entry titled with
+the session's name; this reminder does not, because the drain has no session name and one lookup is all it spends. A session
+with no board entry, or none that carries a ``needs_sam:`` line, prints nothing,
 as does a prompt that is not a user's (an empty one, a task notification, a channel message).
 
 What counts as a line is the parser's (:attr:`nexus.console.threads.Thread.needs_lines`): ``none``, ``no``, ``n/a``, ``-``
@@ -35,34 +35,18 @@ from being read as a prompt the user typed. The other prefixes (a task notificat
 line "Another Claude session sent a message") are a hedge for turns the header says fire nothing; no payload of those
 was captured.
 
-Cost: one T2 read (plus one per ask a line points at) inside a hard budget (``NX_BOARD_NEEDS_BUDGET_S``, default 2 s; each request ``NX_BOARD_NEEDS_TIMEOUT_S``,
-default 1.5 s). Over budget, or on any failure, it returns nothing and logs a warning to the hook log: a reminder never costs
-a prompt. The user's ``board_reminder`` setting (default on) is read by the caller, before this module is imported.
+Cost: one T2 read (plus one per ask a line points at), made by the caller inside its budget (``NX_BOARD_NEEDS_BUDGET_S``, default 2 s,
+at most 4 s). The user's ``board_reminder`` setting (default on) is read by the caller, before this module is imported.
 """
 from __future__ import annotations
 
-import os
 from collections.abc import Mapping
-from typing import Any
-
 
 from nexus.console.threads import STALE_REASON, Session, needs_line_kinds
-from nexus.hooks.board_due import (
-    ASKS_PROJECT,
-    ByTitle,
-    Record,
-    Search,
-    answer_statuses,
-    board_entries,
-    bounded,
-    session_name,
-)
+from nexus.hooks.board_due import Record, Search, answer_statuses, board_entries
 
-__all__ = ["REMINDER", "needs_reminder", "reminder_for_prompt", "reminder_from_rows"]
+__all__ = ["REMINDER", "reminder_from_rows"]
 
-_BOARD_PROJECT = "threads"
-_DEFAULT_TIMEOUT_S = 1.5
-_DEFAULT_BUDGET_S = 2.0
 #: A thread's heading and a ``needs_sam:`` text are free text a session wrote: each is cut to this many characters.
 _MAX_TEXT = 120
 #: At most this many threads are named; the rest are counted.
@@ -80,13 +64,6 @@ REMINDER = (
     "If a line is free text for a decision that is still waiting on the user, put the decision in an ask: block and "
     "point the line at it (needs_sam: ask <id>) instead."
 )
-
-
-def _env_seconds(name: str, default: float) -> float:
-    try:
-        return max(0.5, float(os.environ.get(name, default)))
-    except ValueError:
-        return default
 
 
 def _cut(text: str) -> str:
@@ -119,79 +96,6 @@ def _text(entries: list[tuple[str, Session]], statuses: Mapping[str, Mapping[str
     return " ".join(out)
 
 
-def _engine() -> tuple[Search, ByTitle, Record]:
-    from nexus.db.t2.http_memory_store import HttpMemoryStore  # noqa: PLC0415 — only a real lookup pays for it
-
-    timeout = _env_seconds("NX_BOARD_NEEDS_TIMEOUT_S", _DEFAULT_TIMEOUT_S)
-    store = HttpMemoryStore(timeout=timeout)
-
-    def search(q: str) -> Any:
-        return store.search(q, project=_BOARD_PROJECT, access="silent", timeout=timeout, retry_read_timeout=False)
-
-    def by_title(title: str) -> Mapping[str, Any] | None:
-        return store.get(project=_BOARD_PROJECT, title=title, timeout=timeout, retry_read_timeout=False)
-
-    def record(title: str) -> Mapping[str, Any] | None:
-        return store.get(project=ASKS_PROJECT, title=title, timeout=timeout, retry_read_timeout=False)
-
-    return search, by_title, record
-
-
-def _lookup(
-    session_id: str, search: Search | None, by_title: ByTitle | None, name: str | None, identity: str | None,
-    record: Record | None,
-) -> str:
-    # The identity first: a session no token file binds to one has no board entry to find, and then no engine client is
-    # built, no endpoint resolved and nothing read (an install with no engine pays nothing per prompt).
-    if identity is None:
-        from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- hook import cost
-
-        identity = identity_for_session(session_id)
-    if not identity:
-        return ""
-    if search is None or by_title is None:
-        from nexus._hook_runtime._io import configure_hook_logging  # noqa: PLC0415 — only a real lookup pays for structlog; the store's log lines must not reach stdout
-
-        configure_hook_logging()
-        engine_search, engine_by_title, engine_record = _engine()
-        search = search or engine_search
-        by_title = by_title or engine_by_title
-        record = record or engine_record
-    resolved = session_name(session_id) if name is None else name
-    entries = board_entries(resolved, search, by_title, identity)
-    return _text(entries, {title: answer_statuses(session, record) for title, session in entries})
-
-
-def needs_reminder(
-    session_id: str,
-    *,
-    search: Search | None = None,
-    by_title: ByTitle | None = None,
-    name: str | None = None,
-    budget_s: float | None = None,
-    identity: str | None = None,
-    record: Record | None = None,
-) -> str:
-    """The reminder for *session_id*'s board entry, or ``""``.
-
-    *search* and *by_title* default to the engine's ``threads`` project, *record* to its ``asks`` project (with none, every
-    ask reads open), *name* to the session's name, *identity* to the one a token file binds *session_id* to. Returns within *budget_s* (default ``NX_BOARD_NEEDS_BUDGET_S``) plus thread
-    start-up, whatever the engine does.
-    """
-    if not session_id:
-        return ""
-    budget = _env_seconds("NX_BOARD_NEEDS_BUDGET_S", _DEFAULT_BUDGET_S) if budget_s is None else budget_s
-    if identity is None:
-        # Token files only: a session with no identity returns here, before the budget thread and the store imports
-        # (nexus.db.data_token pulls in nexus.config and structlog, about 60 ms).
-        from nexus.identity.board import identity_for_session  # noqa: PLC0415 -- hook import cost
-
-        identity = identity_for_session(session_id)
-    if not identity:
-        return ""
-    return bounded(session_id, budget, lambda: _lookup(session_id, search, by_title, name, identity, record), "", "board_needs")
-
-
 def _is_user_prompt(payload: object) -> bool:
     if not isinstance(payload, dict):
         return False
@@ -205,20 +109,12 @@ def _is_user_prompt(payload: object) -> bool:
 
 
 def reminder_from_rows(payload: object, *, identity: str, search: Search, record: Record | None = None) -> str:
-    """The reminder for a ``UserPromptSubmit`` *payload* from caller-supplied reads, or ``""``. The pure half of
-    :func:`reminder_for_prompt`: no engine client, no budget thread, no logging setup, so a caller that has its own reads (the
-    plugin's mailbox drain, which uses its stdlib HTTP) imports nothing heavy to get the decision and the text. *search* is the
-    ``threads`` full-text search, *record* the ``asks`` record read by title (``None``: every ask reads open)."""
+    """The reminder for a ``UserPromptSubmit`` *payload* from the caller's own reads, or ``""``: nothing for a prompt that is not
+    the user's or a session with no identity. No engine client, no budget, no logging setup: the caller owns the reads and their
+    bounds. *search* is the ``threads`` full-text search, *record* the ``asks`` record read by title (``None``: every ask reads
+    open); a *record* that raises leaves that ask out, which reads as open."""
     if not identity or not _is_user_prompt(payload):
         return ""
     entries = board_entries("", search, lambda _title: None, identity)
     return _text(entries, {title: answer_statuses(session, record) for title, session in entries})
 
-
-def reminder_for_prompt(payload: object, *, identity: str | None = None) -> str:
-    """The reminder text for a ``UserPromptSubmit`` *payload*, or ``""``: nothing for a prompt that is not the user's, or for a
-    payload with no session id. *identity* is the one the caller already resolved from the token files."""
-    if not _is_user_prompt(payload):
-        return ""
-    session_id = str(payload.get("session_id") or "")  # type: ignore[union-attr]
-    return needs_reminder(session_id, identity=identity) if session_id else ""

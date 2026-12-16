@@ -49,7 +49,7 @@ def execs(monkeypatch):
     """Force ``resolve()`` to name a different interpreter and record every ``os.execv``."""
     calls: list[tuple[str, list[str]]] = []
     monkeypatch.delenv(_interpreter._MARKER, raising=False)
-    monkeypatch.setattr(_interpreter, "resolve", lambda: OTHER_PYTHON)
+    monkeypatch.setattr(_interpreter, "resolve", lambda *_a, **_k: OTHER_PYTHON)
     setattr_in(monkeypatch, _interpreter, "os.execv", lambda target, argv: calls.append((target, list(argv))))
     yield calls
     os.environ.pop(_interpreter._MARKER, None)  # the call sets it before it execs
