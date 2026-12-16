@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_process import kill_group, signal_group
 from tests._tmp_root import child_env_with_tmpdir
 
 _TICK = threading.Event()   # never set: a bounded pause between polls that sleep_ratchet.py does not count
@@ -257,11 +258,11 @@ def test_a_ctrl_c_during_stage_0_stops_the_push_in_report_mode_too(stubbed, tmp_
         while not ready.exists() and time.monotonic() < end and proc.poll() is None:
             _TICK.wait(0.05)
         assert ready.exists(), "stage 0 never started"
-        os.killpg(proc.pid, signal.SIGINT)
+        signal_group(proc, signal.SIGINT)
         out, err = proc.communicate(timeout=60)
     finally:
         if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
+            kill_group(proc)
             proc.wait()
     assert proc.returncode == 130, out + err
     assert "PUSH_ABORTED_STAGE0" in err and "PUSH_OK" not in out and "PUSH_REFUSED" not in out

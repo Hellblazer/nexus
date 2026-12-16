@@ -22,6 +22,8 @@ import meta_tests as mt
 import select_affected_tests as sat
 import stage0_checks as s0
 from nexus import ci_service_verdict as verdicts
+from tests._child_process import kill_group
+from tests._module_seam import setattr_in
 from nexus.ci_service_verdict import RunRecord
 
 REPO = Path(__file__).resolve().parents[2]
@@ -88,7 +90,7 @@ def test_the_process_exits_128_plus_the_signal_not_stage_0s_own_error_code(clone
         out, err = proc.communicate(timeout=60)
     finally:
         if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
+            kill_group(proc)
             proc.wait()
     assert proc.returncode == 128 + sig, out + err
     assert s0.signal_exit(sig) == 128 + sig
@@ -380,7 +382,7 @@ def _routed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, tools: set[str],
         cwds.append(Path(cwd))
         return code, out
 
-    monkeypatch.setattr(s0.shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}" if name in tools else None)
+    setattr_in(monkeypatch, s0, "shutil.which", lambda name, *a, **k: f"/usr/bin/{name}" if name in tools else None)
     monkeypatch.setattr(s0, "_exec", fake_exec)
     monkeypatch.delenv("NX_LOCAL_HEAVY", raising=False)
     for key, value in (env or {}).items():
