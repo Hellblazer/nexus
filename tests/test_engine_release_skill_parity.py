@@ -626,3 +626,6 @@ def test_gate_equivalence_is_a_rule_that_carries_only_step_2_until_inputs_are_li
         assert "Every other" in text and "reruns on a new `TAG_SHA`" in text, doc.name
     assert "docs proof after a rebase" in " ".join(ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8").split())
     assert "the proofs of a push" not in ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8")
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+        flat = " ".join(doc.read_text(encoding="utf-8").split())
+        assert "the docs proof is run again" in flat, f"{doc.name}: the step that works today, until the push gate accepts a carried proof"
