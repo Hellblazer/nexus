@@ -254,6 +254,10 @@ def _kill_child() -> None:
             pass
 
 
+def _ignore_arrival(_signum: int, _frame: object) -> None:
+    """Does nothing: its only job is to be a handler, not SIG_IGN (see run_job)."""
+
+
 def _pending() -> int | None:
     """A blocked signal that has arrived, else None."""
     arrived = sorted(int(s) for s in signal.sigpending() if s in _SIGNALS)
@@ -356,6 +360,8 @@ def _run_meta(tree: Path, base_sha: str, lock_fd: int | None) -> int | None:
 def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, log: Path, lock: Path, lock_fd: int | None = None) -> int:
     """The job: meta_tests in the tip's own worktree, then the verdict. Returns meta_tests' exit code (1 for an error, 128+signal for a signal,
     3 when another job holds the lock and nothing was done)."""
+    for sig in _SIGNALS:       # a signal the parent left ignored (nohup, a backgrounded shell) is dropped on arrival, never pending: a no-op handler
+        signal.signal(sig, _ignore_arrival)   # makes it pend while blocked, so it can be read and the job stopped
     signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)    # first: a signal waits in the pending set and is read between waits
     if lock_fd is None:
         lock_fd = _open_lock(lock)
