@@ -1,0 +1,3 @@
+### Fixed
+
+- **The subagent git guard reads a command's target more closely (nexus-h0krx.4 to .7).** `cd X && ls | head; git add f` is denied again: a later pipeline stage no longer drops the chain's fallback, which let 145 of 146 measured pipe false allows through (141 deny now). Loop and function bodies without a `cd`, `$PWD` after `cd X &&`, `mktemp -d`, `$$` and substitution bodies resolve to a directory instead of "unresolved". Inert verbs (`range-diff`, `diff-tree`, `patch-id`, `apply --check`, `merge-file -p`, `bundle create`, `reflog` reads and others) pass from the primary; verbs that write objects or refs stay guarded. The row-A deny text and the subagent Git row now say to chain a `cd` with `&&` or use `git -C`.

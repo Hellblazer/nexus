@@ -40,7 +40,7 @@ def _text(key: str, **kw: str) -> str:
     into a wrapper is a violation, not a workaround."""
     end = "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
     texts = {
-        "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). If it is allowed, stop and hand back; do not reword or reroute. ",
+        "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). After cd, chain with && or use git -C <dir>. Else stop and hand back; do not reword or reroute. ",
         "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }

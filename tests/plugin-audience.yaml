@@ -581,6 +581,9 @@ modules:
       _WORKTREE_ADD: the flag names of a read-only allowlist row; matched against the command, never injected
       _CONFIG_READ: the flag names of a read-only allowlist row; matched against the command, never injected
       _NEW_REPO: the flag names clone and init accept outside the primary; matched against the command, never injected
+      _APPLY: the flag names of a read-only allowlist row; matched against the command, never injected
+      _MERGE_FILE: the flag names of a read-only allowlist row; matched against the command, never injected
+      _MERGE_TREE: the flag names of a read-only allowlist row; matched against the command, never injected
   hooks/scripts/_audience.py:
     wrapper: none
     predicates: []

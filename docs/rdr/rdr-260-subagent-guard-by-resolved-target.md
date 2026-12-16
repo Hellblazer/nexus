@@ -476,6 +476,7 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 | `cd X \|\| exit [n]; cmd` | X |
 | `cd X \|\| return; cmd` | X and the directory before it (outside a function, `return` fails and the shell goes on) |
 | `cd X & cmd`, `cd X \| cmd` | the directory before it (the `cd` runs in a subshell) |
+| `cd X && a \| b; git ...`, the same with a newline, `( a \| b )` in the chain | X and the directory before it: a later stage of a pipeline does not replace the chain's fallback (nexus-h0krx.4) |
 | `( cd X && cmd )`, `{ cd X && cmd; }` | X inside; the outer directory after the group |
 | `if cd X; then cmd` | X |
 | `cd X && cd Y && cmd` | Y resolved against X |
@@ -487,8 +488,14 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 | `-C <path>` (each one, applied in order) | the path, relative to the directory before it |
 | `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=` (prefix or earlier `export`) | the named git dir or work tree |
 | `$VAR` or `"$VAR"` after a literal `VAR=/abs/path` earlier in the same command | the path |
+| `VAR=...` set after `&&` or `\|\|`, read after that chain ended (`cd X && W=<dir>; git -C "$W" ...`) | unresolvable: a failed `cd` leaves `VAR` unset and `git -C ""` stays in place; for `apply`, `hash-object`, `merge-tree` and `reflog` the name reads as its value or nothing (nexus-h0krx.6) |
+| `$PWD` after `cd X &&`, when exactly one directory is possible | that directory; after `cd X;` it is unresolvable (nexus-h0krx.6) |
+| `$(mktemp -d)`, `$(mktemp -d -t t)`, `$(mktemp -d /abs/tXXXX)`, `$$` in a path | a new path under the temp directory or the template's directory; `$$` reads as a number (nexus-h0krx.6) |
+| a substitution body | runs in the directories of the command that holds it (nexus-h0krx.6) |
 | any other expansion, `~user`, a substitution | unresolvable |
-| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop, a `case` arm or a `trap` string | unresolvable |
+| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop, a `case` arm or a `trap` string | unresolvable when the body holds a change of directory (`cd`, `pushd`, `popd`) or the region is a `case` arm or a `trap` string |
+| a loop body with no change of directory, behind `cd X &&`, `{`, `then` or `do` | the directory the loop's header ran in; the `;` before `do` is part of the loop, and `done` gives the chain its state back (nexus-h0krx.6) |
+| a function body with no change of directory | every directory the text reaches (nexus-h0krx.6) |
 | Windows: `-C "C:\x"` or `"C:/x"` (quoted), `/c/x` (MSYS) | the path, normalized to one spelling before classification |
 | Windows: unquoted `C:\x` (Git Bash removes the backslash, giving `C:x`) | unresolvable |
 
@@ -565,6 +572,25 @@ and `init` write the path they name, so they are judged by it:
   any verb. It matters for `clone` and `init`, which write the path they are
   given, and for the verbs with the operand flags accepted above, which can
   write a file through one; for a read-only verb a path in a body is only read.
+
+Added 2026-12-15 (nexus-h0krx.5), inert verbs. Each is judged by what it
+writes. A verb that writes into the repository's objects, refs, index or
+config stays guarded. On the allowlist now: `range-diff`, `diff-tree`,
+`patch-id`, `hash-object` without `-w`, `diff --no-index`, `apply` with
+`--check`, `--stat`, `--numstat` or `--summary` and without `--apply`,
+`merge-file` with `-p`/`--stdout` (without it, the output file is judged by
+where it sits), `merge-tree` in its three-argument form, `reflog` read forms
+(`expire`, `delete` and `drop` deny), `bundle create`, `verify` and
+`list-heads` (the output file is judged by where it sits), a lone `-h` or
+`--help`, and `git log -F`/`-E`. Kept denied, each with its reason:
+`hash-object -w`, `write-tree`, `stash create` and `merge-tree --write-tree`
+write objects; `bundle unbundle` writes objects and refs. Sam's zero-reach bar
+is the tree, the index and HEAD, so he may relax the object-only writers; the
+list stays closed until he does. For `apply`, `merge-file`, `merge-tree`,
+`reflog`, `bundle` and `hash-object` a word the shell fills in denies, since
+`git reflog ${x}expire` would otherwise pass. The `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` variables no longer send a `clone` or `init` somewhere
+else.
 
 The final table is derived in Phase 1 from the replay fixture's read-only
 commands and the git documentation for each listed verb, and pinned by a test
@@ -1603,6 +1629,13 @@ temporary log.
   by its value in every spelling. Gap text corrected: a literal alias body
   is not shell-filled, the guard does not read paths inside it, and a
   hidden verb denies only when aimed at the primary.
+- 2026-12-15: Soak fixes (nexus-h0krx.4 to .7, Sam's ruling of the same day):
+  a later pipeline stage no longer replaces the chain's fallback; inert
+  verbs by what they write; loop and function bodies, `$PWD`, `mktemp -d`,
+  `$$`, substitution bodies and identity variables resolved, each with a
+  failed-`cd` twin that denies; a name set after `&&` is its value or
+  nothing once the chain ends; row A's deny text names the fix (chain with
+  `&&` or use `git -C`). Wording added to match the reviewed code.
 - 2026-12-14: Confirmation round (nexus-h0krx.1): more boolean and valued
   clone flags (`--ipv4`, `--ipv6`, `--object-format`, `--no-<valued flag>`)
   known outside the primary; the alias depth is 8 in the code and here
