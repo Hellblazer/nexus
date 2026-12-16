@@ -535,6 +535,11 @@ A("W=<nested> && git -C \"$W\" add f.txt; git -C \"$W\" commit -m x", "primary",
 A("cd <nested> && W=$PWD && git -C \"$W\" add f.txt && git -C \"$W\" commit -m x", "primary", "PWD")
 # a name set at the end of a chain is its value or nothing after it: files and revisions are left out when it is nothing, a path or a flag is not
 A("cd <nested> && P=p.diff; git apply --check $P", "primary", "var:conditional")
+A(f"cd <sibling> && S=<scratch>/s-$$; mkdir -p $S && git clone {_URL} $S/r", "nested", "var:conditional")  # `$S/r` is `/r` when the cd failed: outside every repository
+D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S", "nested", "var:conditional")  # `$S` alone is nothing when the cd failed: the clone lands in the directory git runs in
+D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S/<primary>/r", "nested", "var:conditional")
+D("A", f"cd <sibling> && S=<primary>; git clone {_URL} $S/r", "nested", "var:conditional")
+D("A", f"cd <sibling> && S=x; git clone {_URL} $S", "nested", "var:conditional")
 A("cd <nested> && F=f.txt; git hash-object $F", "primary", "var:conditional")
 D("A", "cd <nested> && X=--apply; git apply --check $X p.diff", "primary", "var:conditional")
 D("A", "cd <nested> && X=-w; git hash-object $X f.txt", "primary", "var:conditional")
