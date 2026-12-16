@@ -220,6 +220,10 @@ def test_step_5b1_prescribes_the_user_seat_upgrade_rehearsal() -> None:
     start = skill.index("### 5b.")
     step = skill[start : skill.index("\n2. ", start)]
     fenced = "\n".join(_FENCE_RE.findall(step))
+    # Release-process deep cut (Sam 2026-12-15, nexus-zzbtl.22): a paired cut skips the engine-time
+    # run because the client release's own Step 6e covers it; an unpaired cut keeps it.
+    assert "A paired cut skips this item" in step, "5b.1 must say a paired cut skips the engine-time rehearsal"
+    assert "An unpaired cut runs it" in step, "5b.1 must keep the rehearsal for an unpaired cut"
     assert "tests/e2e/upgrade-rehearsal.sh" in fenced, "5b.1 has no runnable rehearsal command"
     assert "--engine-jar" not in fenced, "5b.1 must drive the published binary, not a jar"
     assert "run.sh --package-upgrade" not in fenced, "5b.1 still runs the retired toy-seed leg"
@@ -447,3 +451,104 @@ def test_no_conditional_bump_language_near_the_engine_constant(doc: str) -> None
         "If a window is a false positive, say 'unconditional' or 'not a "
         "minimum' in it — stating the rule positively is the point."
     )
+
+
+# ── The release-process deep cut (Sam 2026-12-15, nexus-zzbtl.22) ───────────
+#
+# Each rule below is one approved change to the engine cut. They pin the
+# phrases the three engine docs now carry, and the absence of the steps the
+# cut deleted.
+
+RULES_DOC = REPO_ROOT / ".claude" / "rules" / "releases-and-engine.md"
+ENGINE_DOCS = (SKILL, ENGINE_RELEASE_AUTHORITY, RULES_DOC)
+
+
+def _section(text: str, start_marker: str, end_marker: str) -> str:
+    start = text.index(start_marker)
+    return text[start : text.index(end_marker, start + len(start_marker))]
+
+
+@pytest.mark.parametrize("doc", ENGINE_DOCS, ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"\b3i\b",                        # the pre-tag cloud leg
+        r"\b[Ll]egs? B\b",                # 3h leg B ("leg B3" in Step 6.1 is another thing)
+        r"\b5c\b",                        # the post-publish size re-read
+        r"re-read after publish",
+    ],
+)
+def test_no_engine_doc_names_a_deleted_step(doc: Path, pattern: str) -> None:
+    found = [m.group(0) for m in re.finditer(pattern, doc.read_text(encoding="utf-8"))]
+    assert not found, f"{doc.name} still names a step the deep cut deleted: {found}"
+
+
+def test_the_skill_has_no_pre_tag_cloud_leg_command() -> None:
+    skill = _skill()
+    assert "### 3i" not in skill
+    fenced = "\n".join(_FENCE_RE.findall(skill))
+    assert "cloud-leg.sh --wheel" not in fenced, "the cut's own pre-tag cloud leg command is gone; Step 6f of the release skill runs it"
+    assert "--expect-red" not in fenced
+
+
+def test_step_3h_runs_legs_a_and_c_only() -> None:
+    skill = _skill()
+    block = _section(skill, "### 3h.", "### 3j.")
+    assert "# Leg A" in block and "# Leg C" in block
+    assert "# Leg B" not in block and "output/gate/B.json" not in block
+    assert "for L in A C" in block, "the host worktrees are made for the two legs that run"
+    assert "restart-mode graceful" not in block, "the graceful restart leg is gone; the 7.76.0 start of Step 6e covers it"
+
+
+def test_steps_3h_and_3j_gate_the_deploy_not_the_engine_tag() -> None:
+    skill = _skill()
+    for number in ("3h", "3j"):
+        heading = next(ln for ln in skill.splitlines() if ln.startswith(f"### {number}."))
+        assert "PRE-TAG" not in heading, heading
+        assert "DEPLOY gate" in heading, heading
+    step_3h = _section(skill, "### 3h.", "### 3j.")
+    step_3j = _section(skill, "### 3j.", "### 4.")
+    for name, step in (("3h", step_3h), ("3j", step_3j)):
+        assert "not the engine tag" in step, f"Step {name} must say its result does not block the engine tag"
+        assert "client tag" in step, f"Step {name} must say its result blocks the client tag"
+    step_2b = _section(skill, "### 2b.", "### 3b.")
+    assert "Steps 3h and 3j" in step_2b and "start at the go" in step_2b
+    step_4 = _section(skill, "### 4.", "### 5.")
+    assert "Steps 3h and 3j" in step_4, "Step 4's preconditions must name the deploy gates and which tag they hold"
+    step_6 = _section(skill, "### 6. Relay", "### 6.1.")
+    assert "Steps 3h and 3j" in step_6, "the deploy relay must wait on the deploy gates"
+
+
+def test_step_5_carries_the_size_check_and_no_post_publish_reread() -> None:
+    skill = _skill()
+    step_5 = _section(skill, "### 5. POST-PUBLISH", "### 5b.")
+    assert "promote_engine_release.sh" in step_5 and "check_engine_cut_riders.py sizes" in step_5
+    assert "DRAFT" in step_5, "an oversized binary leaves the release a draft: say so where the re-read was"
+    fenced = "\n".join(_FENCE_RE.findall(skill))
+    assert "check_engine_cut_riders.py sizes" not in fenced, "the post-publish re-read command is deleted"
+
+
+def test_step_1b_freezes_at_the_go_on_green_commits() -> None:
+    skill = _skill()
+    heading = next(ln for ln in skill.splitlines() if ln.startswith("### 1b."))
+    assert "at the go" in heading, heading
+    step = _section(skill, "### 1b.", "### 2.")
+    assert "already green" in step and "Service CI" in step
+    assert "ci_service_verdict" in _section(skill, "### 2.", "### 2b."), "Step 2 keeps the nexus-zzbtl.4 Service CI commands"
+
+
+def test_engine_pushes_batch_through_one_integration_branch() -> None:
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+        text = doc.read_text(encoding="utf-8")
+        assert "one integration branch" in text, f"{doc.name} must say engine work batches through one integration branch"
+        assert "one census regen, one proof set and one push" in text, doc.name
+
+
+def test_gate_equivalence_is_a_rule_and_names_no_script() -> None:
+    for doc in (SKILL, ENGINE_RELEASE_AUTHORITY):
+        text = doc.read_text(encoding="utf-8")
+        assert "is not run again" in text and "gated inputs" in text, f"{doc.name} must state the gate-equivalence rule"
+    for doc in ENGINE_DOCS:
+        assert "gate_equivalence" not in doc.read_text(encoding="utf-8"), (
+            f"{doc.name} names scripts/gate_equivalence.py, which is not on develop (nexus-zzbtl.16)"
+        )
