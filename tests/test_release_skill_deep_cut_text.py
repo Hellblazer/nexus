@@ -727,12 +727,16 @@ def test_the_step_9_command_and_its_flags_exist_in_the_floor_script_and_agree_wi
     assert _ADDITIVE_COMMAND in engine and _ADDITIVE_COMMAND.replace("`", "") in _flat(_text()), "both skills give the same command"
 
 
-def test_the_release_pr_ledger_only_check_is_said_to_judge_nothing_about_this_releases_entries() -> None:
+def test_the_release_pr_ledger_only_check_is_said_to_judge_this_releases_shipped_entries() -> None:
     flat = _flat(_text())
-    assert "`--ledger-only` reads `## Unshipped` only" in flat and "judges nothing about this release's own entries" in flat
-    assert "Step 9's `--client-precondition" in flat
+    assert "judges nothing about this release's own entries" not in flat, "the old Unshipped-only reading is gone"
+    assert "On a release tree (pyproject newer than the newest `v*` tag) `--ledger-only` also judges the `## Shipped` entries tagged `shipped in` pyproject's version" in flat
+    assert "on any other PR into main it reads `## Unshipped` only" in flat
+    assert "Step 9's `--client-precondition` command with `--release` reads the same entries again" in flat
     source = (ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
-    assert re.search(r"if args\.ledger_only:\n\s+ledger_rc = check_client_lag_ledger\(\)\n", source), "--ledger-only passes no release, so it reads Unshipped only"
+    assert re.search(r"if args\.ledger_only:\n\s+ledger_rc = check_ledger_only\(\)\n", source), "--ledger-only runs the release-tree-aware check"
+    body = source[source.index("def check_ledger_only"):][:4000]
+    assert "release_tree_verdict" in body, "the release-tree reading is the one wire-ledger-shipped uses"
 
 
 def test_step_0_says_what_a_paired_cut_past_72_hours_does() -> None:
