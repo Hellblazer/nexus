@@ -493,14 +493,17 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 | `-C <path>` (each one, applied in order) | the path, relative to the directory before it |
 | `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=` (prefix or earlier `export`) | the named git dir or work tree |
 | `$VAR` or `"$VAR"` after a literal `VAR=/abs/path` earlier in the same command | the path |
-| `VAR=...` set in a compound body (`if`, a loop, a `case` arm, a function, `{ }`, `( )`), on the right of `\|\|`, in a pipeline stage or a backgrounded list, or rewritten by `read`, `printf -v`, `eval`, `mapfile`, `getopts`, `select`, `let`, `unset`, a `for` variable or `declare -n`; any name rewritten anywhere in a loop; every name after `eval`, `source` or `.` | unresolvable from the assignment on (nexus-h0krx.7) |
+| `VAR=...` set in a compound body (`if`, a loop, a `case` arm, a function, `{ }`, `( )`), on the right of `\|\|`, in a pipeline stage or a backgrounded list, or rewritten by `read`, `printf -v` (any word that starts with `-v`, `builtin printf` and `command printf` included), `eval`, `mapfile`, `getopts`, `select`, `let`, `unset`, a `for` variable, `declare -n`, `declare -a` or `-A`, an array element (`W[0]=`), `W=( )`, `${W:=x}`, `$((W=1))`, `$[W=1]`, `((W=1))`, `exec {W}>f`, `coproc W` or a prefix assignment on a command that is not git (`W=x sh -c`, `env W=x cmd`); any name rewritten anywhere in a loop; every name after `eval`, `source` or `.`, and every name after a `((` | unresolvable from the assignment on (nexus-h0krx.7, .9) |
 | `VAR=...` set after `&&`, read after that chain ended (`cd X && W=<dir>; git -C "$W" ...`) | unresolvable: a failed `cd` leaves `VAR` unset and `git -C ""` stays in place; for `apply`, `hash-object`, `merge-tree` and `reflog` the name reads as its value or nothing (nexus-h0krx.6) |
 | `$PWD` after `cd X &&`, when exactly one directory is possible | that directory; after `cd X;` it is unresolvable (nexus-h0krx.6) |
 | `$$` in a path | a number: the path is placed by what is around it (nexus-h0krx.6) |
 | a name or word made by `$(mktemp -d ...)` | unresolvable: it is its value or empty (a failed mktemp, or a `TMPDIR` the guard cannot see), and `cd ""`, `git -C ""` stay where they are; the 2026-12-15 reading that placed it under the temp directory is withdrawn (nexus-h0krx.7) |
 | a substitution body | runs in the directories of the command that holds it (nexus-h0krx.6) |
 | any other expansion, `~user`, a substitution | unresolvable |
-| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop or a `case` arm | unresolvable when the body (the run of body commands it sits in) holds a `cd`, `pushd`, `popd`, `-C`, `--git-dir`, `--work-tree`, `--chdir`, a `GIT_DIR=` or `GIT_WORK_TREE=` assignment or a `cd ` inside a word, or holds a command that can change the directory unseen (its command word is filled in by the shell, `$CD $d`, or it is `eval`, `source`, `.`, `command eval`); a `case` arm that is not in such a run is not placed either way. A `trap` string is not placed at all: its text is read as an ordinary word, so a command it runs at exit is not judged (an accepted gap, nexus-h0krx.7) |
+| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop or a `case` arm | unresolvable when the body (the run of body commands it sits in) holds a `cd`, `pushd`, `popd`, `-C`, `--git-dir`, `--work-tree`, `--chdir`, a `GIT_DIR=` or `GIT_WORK_TREE=` assignment or a `cd ` inside a word, or holds a command that can change the directory unseen (its command word is filled in by the shell, `$CD $d`, or it is `eval`, `source`, `.`, `command eval`); a `case` arm that is not in such a run is not placed either way. A function that changes directory, once called, leaves the directory unresolved; a function or an alias named `cd`, `pushd`, `popd`, `builtin` or `command` leaves the rest of the text unresolved; an alias runs as the text it holds (nexus-h0krx.10). A `trap '<body>' SIG` body is a command that may run anywhere: it is read as text from an unresolved directory, so a git write in it denies, a body that holds git as a string (`sh -c "git ..."`), or is filled in by the shell in a command that holds git, denies, a body that holds `cd`, `pushd`, `popd`, `eval`, `source`, `exec`, `.` or a function the text defines leaves the rest of the text unresolved, and a function it names runs anywhere (nexus-h0krx.13; Sam declined the gap, 2026-12-16) |
+| `coproc [NAME] cmd`, `coproc [NAME] { list; }`, `time -p cmd`, `exec -a NAME cmd` | the command they run; a `coproc` runs as a subshell and `coproc NAME` rewrites `NAME` and `NAME_PID` (nexus-h0krx.11) |
+| an output path (`--output`, `archive -o`, `format-patch -o` and `--output-directory`, a unique prefix of those names, `merge-file`'s first file without `-p`/`--stdout`, the file `bundle create` writes) of a git command that runs outside the primary | judged by where it resolves from the directory the command runs in; `../../../f` from a worktree nested in the primary is the primary's tree and denies; a path the shell fills in denies (nexus-h0krx.12) |
+| a flag that decides what a verb does (`--check`, `-p`, `--stdout`, `--list`, `-a`) | read from the parsed flags, so the word after a valued flag (`-L -p`, `--exclude --check`, `--file --list`) is its value, and `--` ends the flags; `stash` reads its subcommand from its first word (nexus-h0krx.4) |
 | a loop body with no change of directory, behind `cd X &&`, `{`, `then` or `do` | the directory the loop's header ran in; the `;` before `do` is part of the loop, and `done` gives the chain its state back (nexus-h0krx.6) |
 | a function body with no change of directory | every directory any command of the whole text reaches, `$( )` bodies included, plus the payload cwd; the names assigned before the definition are not read in it (nexus-h0krx.6, .7) |
 | Windows: `-C "C:\x"` or `"C:/x"` (quoted), `/c/x` (MSYS) | the path, normalized to one spelling before classification |
@@ -628,7 +631,7 @@ can redirect the index, the object store or the exec path, or run a command
 dangerous ones. `GIT_DIR` and `GIT_WORK_TREE` are read as targets instead
 (the classification above), not denied by this rule.
 
-**(W) Write-bearing flags, for every target** (not built, 2026-11-30). Some flags make git itself
+**(W) Write-bearing flags, for every target** (built in part, 2026-12-16, nexus-h0krx.12: `--output`, `archive -o`, `format-patch -o` and `--output-directory`, `merge-file`'s first file and the `bundle create` file are placed by where they resolve when the command runs outside the primary; `bugreport`, `diagnose` and the other verbs below are not built). Some flags make git itself
 write a file at a path the command names. The list is closed:
 
 - `--output=<file>` (or `--output <file>`) on `diff`, `log`, `show`,
@@ -1654,6 +1657,17 @@ temporary log.
   read; a loop or function body that can change directory unseen is unplaced; a
   function is placed in every directory the whole text reaches. The Git row and
   the deny text name the habit as an instruction to the agent's own commands.
+- 2026-12-16: Fix round 3 (nexus-h0krx.4, .9 to .13, the confirmation review of 32f0503a7f):
+  `printf -vW` and the other joined `-v` forms, `((...))` (it runs in the current
+  shell), `$((...))`, array elements, `exec {W}>`, `coproc NAME` and prefix
+  assignments on other commands make a name unknown; `merge-file`, `apply`,
+  `config`, `branch`, `tag` and `stash` read their flags from the parsed walk, not
+  from raw words; a called function that changes directory, and a function or alias
+  that stands in for `cd`, leave the directory unresolved, and an alias runs as the
+  text it holds; `coproc`, `exec -a` and `time -p` run the command they hold; an
+  output path is judged where it resolves, from a worktree too; a `trap` body is a
+  command that may run anywhere (the accepted gap is withdrawn); a `$( )` inside a
+  function body runs where the function is called.
 - 2026-12-14: Confirmation round (nexus-h0krx.1): more boolean and valued
   clone flags (`--ipv4`, `--ipv6`, `--object-format`, `--no-<valued flag>`)
   known outside the primary; the alias depth is 8 in the code and here
