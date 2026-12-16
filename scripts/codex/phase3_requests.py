@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Whose engine request is it, after the hook's read is over: the hook's own, or one of the model's tool calls.
 
-The prompt hook runs before the model. A request the engine sees while the hook runs is the hook's. A real model, told "mail could not
-be checked", then calls tools of its own, and the same server sends those to the same engine. A request after the hook's window is the
-model's only when a tool call the model made can explain it; one nothing explains is the hook's (a straggler: a retry begun after the
-read deadline) and is reported by route and time.
+The hook and the model share one server process, token and identity, so a request carries no tag of who made it. What the harness has
+is time: Codex reports each model tool call with its ``item/started`` and ``item/completed`` times (the harness clock, which the
+engine's request times use too), and the prompt hook finishes before the model runs. A request is the model's only when it falls
+inside the span of one unused, completed ``nexus`` tool call of the verb or route it belongs to, whose arguments do not contradict the
+request, one request to one call. Anything at or before the hook's completion, outside every call's span, or with no such call is the
+hook's, and is reported by route and time. No call explains a request it did not send, and no call explains more than one.
 """
 from __future__ import annotations
 
 import re
-from collections import Counter
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
 
 from phase3_lapse import EngineRequest
 
@@ -21,6 +23,64 @@ _LOOKUP = re.compile(r"/v1/identity/sessions/.*")
 HOOK_ROUTES = {"/version": "probe", "/v1/tuples/mailbox_peek": "read"}
 #: The tool whose call sends those routes (the server's ``mailbox_peek``, which the hook runs): one call sends each route once.
 PEEK_TOOL = "mailbox_peek"
+#: A read shows at most eight messages (``mail_peek``'s page), and the server looks a sender up once per message.
+LOOKUPS_PER_PEEK = 8
+#: The one server the model's tool calls are read from: a call to any other server explains nothing.
+NEXUS_SERVER = "nexus"
+#: The tools a model calls for each route it sends, and no others. ``/v1/tuples/inp`` (the probe form) has no tool of its own.
+ROUTE_TOOLS: dict[str, tuple[str, ...]] = {
+    "/v1/tuples/in": ("tuple_in",), "/v1/tuples/ack": ("tuple_ack",), "/v1/tuples/nack": ("tuple_nack",),
+    "/v1/tuples/renew": ("tuple_renew",), "/v1/tuples/release": ("tuple_release",), "/v1/tuples/out": ("mailbox_send", "tuple_out"),
+    "/v1/tuples/rd": ("tuple_rd",), "/v1/tuples/rdp": ("tuple_rd",)}
+SCRATCH_TOOLS = ("scratch", "scratch_manage")
+#: How long before its ``item/started`` notice reached the harness a call may already have sent its request.
+SPAN_SLACK_S = 0.25
+#: The request fields a call's arguments must agree with when both name one.
+MATCH_KEYS = ("claimant", "subspace", "claim_id")
+
+
+@dataclass(frozen=True)
+class ModelCall:
+    """One MCP tool call the model made (a completed ``mcpToolCall`` item of the ``nexus`` server): its tool, its arguments, and
+    when it started and completed on the harness clock. ``floor_s`` is when the prompt's hook finished: no call of the model began
+    before it, so nothing at or before it is the call's."""
+
+    tool: str
+    started_s: float
+    completed_s: float
+    id: str = ""
+    floor_s: float = 0.0
+    arguments: Mapping[str, Any] = field(default_factory=dict, compare=False, hash=False)
+
+    def covers(self, at_s: float) -> bool:
+        return at_s > self.floor_s and self.started_s - SPAN_SLACK_S <= at_s <= self.completed_s
+
+    def fits(self, body: Mapping[str, Any] | None) -> bool:
+        """The call's arguments do not contradict the request: a claimant, subspace or claim id both name must be the same."""
+        return all(self.arguments[k] == body[k] for k in MATCH_KEYS if body and k in self.arguments and k in body)
+
+
+def route_tools(path: str) -> tuple[str, ...]:
+    """The tools whose call sends ``path`` (none for a route no tool sends)."""
+    route = path.split("?")[0]
+    return ROUTE_TOOLS.get(route, SCRATCH_TOOLS if route.startswith("/v1/t1/") else ())
+
+
+class Unused:
+    """The model's calls, each of which explains at most one request."""
+
+    def __init__(self, calls: Sequence[ModelCall]) -> None:
+        self.calls = list(calls)
+        self.used: set[int] = set()
+
+    def take(self, tools: Sequence[str], at_s: float, body: Mapping[str, Any] | None = None) -> ModelCall | None:
+        """Use the unused call of one of ``tools`` that covers ``at_s`` and fits ``body`` (the one that ends first), or None."""
+        found = [i for i, c in enumerate(self.calls) if i not in self.used and c.tool in tools and c.covers(at_s) and c.fits(body)]
+        if not found:
+            return None
+        pick = min(found, key=lambda i: self.calls[i].completed_s)
+        self.used.add(pick)
+        return self.calls[pick]
 
 
 def hook_route(path: str) -> str | None:
@@ -47,30 +107,31 @@ class Split:
         return "; ".join(f"{r.method} {r.path.split('?')[0]} at +{r.at_s - origin_s:.1f} s ({who})" for r, who in rows) or "no request"
 
 
-def split_after_hook(requests: Sequence[EngineRequest], tool_calls: Sequence[str]) -> Split:
-    """Match each request that came after the hook's window to a tool call the model made in the same prompt.
+def split_after_hook(requests: Sequence[EngineRequest], calls: Sequence[ModelCall]) -> Split:
+    """Match each request that came after the hook's window to one model tool call, by time, route and arguments.
 
-    A route the hook's read uses is explained only by the model's own ``mailbox_peek`` (one call sends each of the bind, the probe
-    and the read once; sender lookups are not counted). Any other route is explained by a tool call that is not ``mailbox_peek``: the
-    model called some tool and the server sent what the tool needs. A tuple verb's own tool (``tuple_in`` for ``/v1/tuples/in``) is
-    named when the model made it; a tool's routes are not listed beyond that, so a request off the hook's path is not checked against
-    which of the model's other tools sent it.
+    A route the hook's read uses is explained only by the span of the model's own ``mailbox_peek``: that one call sends each of the
+    bind, the probe and the read once, and at most :data:`LOOKUPS_PER_PEEK` sender lookups (a peek that sent nothing explains nothing,
+    and a peek's span explains nothing outside it). Any other route is explained by the one unused call of the tool that sends it
+    (``tuple_in`` for ``/v1/tuples/in``), inside its span; a route no tool sends is never the model's.
     """
-    peeks = Counter({use: tool_calls.count(PEEK_TOOL) for use in ("bind", "probe", "read")})
-    others = [t for t in tool_calls if t != PEEK_TOOL]
+    pool = Unused([c for c in calls if c.tool != PEEK_TOOL])
+    peeks = [c for c in sorted(calls, key=lambda c: c.started_s) if c.tool == PEEK_TOOL]
+    sent: dict[int, list[str]] = {i: [] for i in range(len(peeks))}
     hook: list[EngineRequest] = []
     model: list[tuple[EngineRequest, str]] = []
     for request in sorted(requests, key=lambda r: r.at_s):
         use = hook_route(request.path)
         if use is None:
-            verb = f"tuple_{request.path.split('?')[0].rsplit('/', 1)[-1]}"
-            tool = verb if verb in others else (others[0] if others else None)
-            (model.append((request, tool)) if tool else hook.append(request))
-        elif use == "lookup" and PEEK_TOOL in tool_calls:
-            model.append((request, PEEK_TOOL))
-        elif peeks[use] > 0:
-            peeks[use] -= 1
-            model.append((request, PEEK_TOOL))
-        else:
+            call = pool.take(route_tools(request.path), request.at_s, request.body if isinstance(request.body, Mapping) else None)
+            (model.append((request, call.tool)) if call else hook.append(request))
+            continue
+        cap = LOOKUPS_PER_PEEK if use == "lookup" else 1
+        slot = next((i for i, c in enumerate(peeks) if c.covers(request.at_s) and sent[i].count(use) < cap
+                     and (use != "lookup" or "read" in sent[i])), None)
+        if slot is None:
             hook.append(request)
+        else:
+            sent[slot].append(use)
+            model.append((request, PEEK_TOOL))
     return Split(hook, model)

@@ -5,7 +5,7 @@
 """The turn parts that a real model's own tool calls must not fail, run against the fixture server (RDR-268 Steps 14 and 17).
 
 The fixture model offers Codex no tools, so each test plays the model: after the prompt it sends the engine request a tool call would
-and records the tool call Codex would report (``TurnSession.tool_calls`` and the prompt's own).
+and records the tool call Codex would report, with the time span the request went out in (``TurnSession.tool_calls`` and the prompt's own).
 """
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ import phase3_fixture as fixture  # noqa: E402
 import phase3_runs as runs  # noqa: E402
 import phase3_runs_hook as hook_runs  # noqa: E402
 from phase3_model import Status  # noqa: E402
+from phase3_requests import ModelCall  # noqa: E402
 
 BOX = {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"}, "claimant": "i101", "lease_s": 30}
 
@@ -50,11 +51,31 @@ def _recording(engines: list[Any]) -> type[engine_mod.StubIdentityEngine]:
     return Recording
 
 
+def _act(session: Any, out: Any, tool: str, send: Any = None, **arguments: Any) -> Any:
+    """Play one model tool call after the prompt: ``send()`` is the engine request the tool sends (None: it sent nothing), and the call is
+    recorded with the time span around it, floored at the end of the prompt's hook."""
+    began = time.monotonic()
+    reply = send() if send else None
+    call = ModelCall(tool, began, time.monotonic(), f"call-{tool}-{began:.3f}", floor_s=out.hook_completed_s or 0.0, arguments=arguments)
+    session.tool_calls.append(call)
+    return reply, dataclasses.replace(out, tool_calls=out.tool_calls + (call,))
+
+
+def _claim_loop(session: Any, out: Any, engine: Any) -> Any:
+    """The model's claim, ack and empty poll of the mailbox skill: three tool calls, each with its own span."""
+    token = engine.issued[0].token
+    claim, out = _act(session, out, "tuple_in", lambda: engine.handle("POST", "/v1/tuples/in", token, BOX)[1], claimant="i101")
+    _, out = _act(session, out, "tuple_ack", lambda: engine.handle("POST", "/v1/tuples/ack", token,
+                                                                    {"claim_id": claim["claim_id"], "claimant": "i101"}), claimant="i101")
+    _, out = _act(session, out, "tuple_in", lambda: engine.handle("POST", "/v1/tuples/in", token, BOX)[1], claimant="i101")
+    return out
+
+
 @pytest.mark.parametrize("explained", [True, False])
 def test_a_request_after_a_hung_hook_is_the_models_only_when_a_tool_call_explains_it(tmp_path: Path, peek_market: Path,
                                                                                     monkeypatch: pytest.MonkeyPatch, explained: bool) -> None:
-    """After the first hung prompt the model claims with ``tuple_in`` into the hung engine. With the tool call recorded it is the model's
-    and the breaker part passes; without one nothing explains it, so it is a request that began after the read deadline."""
+    """After the first hung prompt the model claims with ``tuple_in`` into the hung engine. With the tool call recorded around the request
+    it is the model's and the breaker part passes; without one nothing explains it, so it is a request that began after the read deadline."""
     engines: list[Any] = []
     real_prompt = ctxm.TurnSession.prompt
 
@@ -62,10 +83,11 @@ def test_a_request_after_a_hung_hook_is_the_models_only_when_a_tool_call_explain
         out = real_prompt(self, text, **kw)
         if text == "hung read 1":
             time.sleep(0.2)  # past the hook's window and its 0.05 s edge
-            engines[-1].handle("POST", "/v1/tuples/in", engines[-1].issued[0].token, BOX)
-            calls = ("tuple_in",) if explained else ()
-            self.tool_calls.extend(calls)
-            out = dataclasses.replace(out, tool_calls=calls)
+            send = lambda: engines[-1].handle("POST", "/v1/tuples/in", engines[-1].issued[0].token, BOX)  # noqa: E731
+            if explained:
+                _, out = _act(self, out, "tuple_in", send, claimant="i101")
+            else:
+                send()
         return out
 
     monkeypatch.setattr(hook_runs, "StubIdentityEngine", _recording(engines))
@@ -79,17 +101,27 @@ def test_a_request_after_a_hung_hook_is_the_models_only_when_a_tool_call_explain
         assert "POST /v1/tuples/in at +" in result.reason and "no model tool call explains it" in result.reason
 
 
-def test_a_request_the_hook_makes_after_its_deadline_still_fails_when_the_model_called_other_tools(tmp_path: Path, peek_market: Path,
-                                                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
-    """The straggler fixture retries a mailbox read after the deadline. A model that called ``tuple_in`` in the same prompt explains
-    no mailbox read, so the part still fails and names the read by route."""
+@pytest.mark.parametrize("other", ["tuple_in", "peek_while_the_breaker_is_open", "peek_at_another_time"])
+def test_a_request_the_hook_makes_after_its_deadline_still_fails_beside_the_models_other_calls(tmp_path: Path, peek_market: Path,
+                                                                                               monkeypatch: pytest.MonkeyPatch,
+                                                                                               other: str) -> None:
+    """The straggler fixture retries a mailbox read after the deadline. A ``tuple_in`` call explains no mailbox read, and neither does a
+    model ``mailbox_peek`` that sent nothing (the server skips the read while its breaker is open) or ran at another time (defect SB3)."""
+    engines: list[Any] = []
     real_prompt = ctxm.TurnSession.prompt
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
-        self.tool_calls.append("tuple_in")
-        return dataclasses.replace(out, tool_calls=out.tool_calls + ("tuple_in",))
+        if other == "tuple_in":
+            _, out = _act(self, out, "tuple_in", lambda: engines[-1].handle("POST", "/v1/tuples/in", engines[-1].issued[0].token, BOX),
+                          claimant="i101")
+        elif other == "peek_while_the_breaker_is_open" and text == "inside the window, engine back":
+            _, out = _act(self, out, "mailbox_peek")  # the open breaker skipped the read: no request went out
+        elif other == "peek_at_another_time" and text == "healthy prompt after the window":
+            _, out = _act(self, out, "mailbox_peek")  # long after every straggler
+        return out
 
+    monkeypatch.setattr(hook_runs, "StubIdentityEngine", _recording(engines))
     monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
     result = run_checks(tmp_path, peek_market, (hook_runs.check_hook_timeout,), STUB_STRAGGLER="1")["results"]["hook-timeout:breaker"]
     assert result.status == Status.FAIL and "began after the 1.5 s read deadline" in result.reason, result.reason
@@ -105,11 +137,7 @@ def test_mail_the_model_claims_after_the_outage_is_no_failure_for_the_unavailabl
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
         if text == "healthy prompt after the outage":
-            engine = engines[-1]
-            for _ in range(2):
-                claim = engine.handle("POST", "/v1/tuples/in", engine.issued[0].token, BOX)[1]
-                engine.handle("POST", "/v1/tuples/ack", engine.issued[0].token, {"claim_id": claim["claim_id"], "claimant": "i101"})
-                self.tool_calls.extend(["tuple_in", "tuple_ack"])
+            out = _claim_loop(self, _claim_loop(self, out, engines[-1]), engines[-1])
         return out
 
     monkeypatch.setattr(runs, "StubIdentityEngine", _recording(engines))
@@ -117,3 +145,58 @@ def test_mail_the_model_claims_after_the_outage_is_no_failure_for_the_unavailabl
     result = run_checks(tmp_path, peek_market, (runs.check_nexus_unavailable,))["results"]["nexus-unavailable:turn"]
     assert result.status == Status.PASS, f"{result.status.value}: {result.reason}"
     assert "the model then took 2 of them itself" in result.reason and "through its tool tuple_in" in result.reason
+
+
+def test_a_hook_that_delivers_nothing_after_the_outage_fails_even_when_the_model_claims_the_mail(tmp_path: Path, peek_market: Path,
+                                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect SB2: the hook's context after the outage shows neither message, and the model then claims both. The model's claim comes
+    after the hook, so it says nothing about what the hook delivered; the part fails and does not say the hook delivered."""
+    engines: list[Any] = []
+    real_prompt = ctxm.TurnSession.prompt
+
+    def prompt(self: Any, text: str, **kw: Any) -> Any:
+        out = real_prompt(self, text, **kw)
+        if text == "healthy prompt after the outage":
+            out = dataclasses.replace(_claim_loop(self, _claim_loop(self, out, engines[-1]), engines[-1]), model_input="nothing from the hook")
+        return out
+
+    monkeypatch.setattr(runs, "StubIdentityEngine", _recording(engines))
+    monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
+    result = run_checks(tmp_path, peek_market, (runs.check_nexus_unavailable,))["results"]["nexus-unavailable:turn"]
+    assert result.status == Status.FAIL and "did not deliver" in result.reason, f"{result.status.value}: {result.reason}"
+    assert "delivered both" not in result.reason
+
+
+def test_a_claim_the_hook_made_is_not_excused_by_the_models_own_claim_loop_after_it(tmp_path: Path, peek_market: Path,
+                                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect SB1: a hook whose read claims what it shows (``STUB_PEEK_CLAIMS``), then a model that claims, acks and polls an empty box
+    with its own ``tuple_in`` and ``tuple_ack``. The hook's claim came before every call of the model, so no call explains it."""
+    engines: list[Any] = []
+    real_prompt = ctxm.TurnSession.prompt
+
+    def prompt(self: Any, text: str, **kw: Any) -> Any:
+        out = real_prompt(self, text, **kw)
+        return _claim_loop(self, out, engines[-1]) if text == "check mail after the reload" else out
+
+    monkeypatch.setattr(runs, "StubIdentityEngine", _recording(engines))
+    monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
+    result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,), STUB_PEEK_CLAIMS="1")["results"]["mcp-reload:turn"]
+    assert result.status == Status.FAIL and "no model tool call explains" in result.reason, f"{result.status.value}: {result.reason}"
+
+
+def test_the_breaker_part_still_judges_the_breaker_when_the_model_took_the_mail_in_an_earlier_prompt(tmp_path: Path, peek_market: Path,
+                                                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model, told the mail could not be checked, claims and acks the pending message in a skipped prompt. The part passes on the
+    breaker's own evidence: a message sent just before the healthy prompt is the one the hook delivers."""
+    engines: list[Any] = []
+    real_prompt = ctxm.TurnSession.prompt
+
+    def prompt(self: Any, text: str, **kw: Any) -> Any:
+        out = real_prompt(self, text, **kw)
+        return _claim_loop(self, out, engines[-1]) if text == "inside the window, engine back" else out
+
+    monkeypatch.setattr(hook_runs, "StubIdentityEngine", _recording(engines))
+    monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
+    result = run_checks(tmp_path, peek_market, (hook_runs.check_hook_timeout,))["results"]["hook-timeout:breaker"]
+    assert result.status == Status.PASS, f"{result.status.value}: {result.reason}"
+    assert "the model took 1 message(s) itself" in result.reason and "a message sent just before the healthy prompt was delivered" in result.reason

@@ -42,6 +42,7 @@ import phase3_runs as runs  # noqa: E402
 import phase3_runs_hook as hook_runs  # noqa: E402
 import phase3_runs_write as write_runs  # noqa: E402
 from phase3_model import NotImplementedPart, Status  # noqa: E402
+from phase3_requests import ModelCall  # noqa: E402
 
 STUB = ROOT / "scripts" / "codex" / "phase3_stub_server.py"
 LIFE = 3600.0
@@ -899,9 +900,10 @@ class TestTurnPartsAgainstTheFixture:
             out = real_prompt(self, text, **kw)
             if text == "check mail after the reload":
                 engine = engines[-1]
+                began = time.monotonic()
                 engine.handle("POST", "/v1/tuples/in", engine.issued[0].token, {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"},
                                                                "claimant": "i101", "lease_s": 30})
-                self.tool_calls.append("tuple_in")
+                self.tool_calls.append(ModelCall("tuple_in", began, time.monotonic(), "call_x", floor_s=began))
             return out
 
         monkeypatch.setattr(runs, "StubIdentityEngine", Recording)

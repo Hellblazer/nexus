@@ -25,6 +25,7 @@ if os.name == "nt":  # the harness drives POSIX Codex homes
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "codex"))
 import phase3_ctx as ctxm  # noqa: E402
 import phase3_engine as engine_mod  # noqa: E402
+from phase3_requests import ModelCall  # noqa: E402
 
 LIFE = 3600.0
 THREAD = "019b0000-aaaa-7bbb-8ccc-0000000000cc"
@@ -62,9 +63,19 @@ def _claim_and_ack(engine: engine_mod.StubIdentityEngine, clock: Clock, owner: d
     return claim["claim_id"]
 
 
-def _item(tool: str, *, thread: str = THREAD, kind: str = "mcpToolCall") -> dict[str, Any]:
-    item = {"id": "call_1", "type": kind, "server": "nexus", "tool": tool, "status": "completed", "arguments": {}}
-    return {"method": "item/completed", "params": {"threadId": thread, "turnId": "t1", "item": item}, "_at": 1.0}
+def _item(tool: str, *, thread: str = THREAD, kind: str = "mcpToolCall", server: str = "nexus", status: str = "completed",
+          ident: str = "call_1", at: float = 1.0, **extra: Any) -> dict[str, Any]:
+    item = {"id": ident, "type": kind, "server": server, "tool": tool, "status": status, "arguments": {}, **extra}
+    return {"method": "item/completed", "params": {"threadId": thread, "turnId": "t1", "item": item}, "_at": at}
+
+
+def _started(ident: str, at: float, thread: str = THREAD) -> dict[str, Any]:
+    item = {"id": ident, "type": "mcpToolCall", "server": "nexus", "tool": "x", "status": "inProgress"}
+    return {"method": "item/started", "params": {"threadId": thread, "item": item}, "_at": at}
+
+
+def _call(tool: str, start: float, end: float, **arguments: Any) -> ModelCall:
+    return ModelCall(tool, start, end, f"{tool}@{start}", arguments=arguments)
 
 
 class TestEngineRecordsWhatTouchedAMessage:
@@ -98,11 +109,23 @@ class TestEngineRecordsWhatTouchedAMessage:
 
 
 class TestModelToolCalls:
-    def test_only_the_mcp_tool_calls_of_this_thread_are_read(self) -> None:
-        events = [_item("tuple_in"), _item("tuple_ack"), _item("shell", kind="commandExecution"), _item("tuple_in", thread="other"),
+    def test_only_the_completed_nexus_mcp_tool_calls_of_this_thread_are_read(self) -> None:
+        events = [_item("tuple_in", ident="a"), _item("tuple_ack", ident="b"), _item("shell", kind="commandExecution"),
+                  _item("tuple_in", thread="other"), _item("tuple_in", server="other", ident="c"),
+                  _item("tuple_in", status="failed", ident="d"), _item("tuple_in", status="declined", ident="e"),
+                  _item("tuple_in", status="inProgress", ident="f"),
                   {"method": "hook/completed", "params": {"threadId": THREAD, "run": {}}, "_at": 2.0},
                   {"method": "item/completed", "params": {"threadId": THREAD, "item": {"type": "contextCompaction"}}, "_at": 3.0}]
-        assert ctxm.model_tool_calls(events, THREAD) == ["tuple_in", "tuple_ack"]
+        assert [(c.tool, c.id) for c in ctxm.model_tool_calls(events, THREAD)] == [("tuple_in", "a"), ("tuple_ack", "b")]
+
+    def test_a_call_carries_the_times_of_its_started_and_completed_events_and_its_arguments(self) -> None:
+        events = [_started("a", 5.0), _item("tuple_in", ident="a", at=6.5, arguments={"claimant": "i101"})]
+        (call,) = ctxm.model_tool_calls(events, THREAD)
+        assert (call.started_s, call.completed_s, call.arguments) == (5.0, 6.5, {"claimant": "i101"})
+
+    def test_with_no_started_event_the_start_is_the_completion_less_the_duration_else_the_completion(self) -> None:
+        timed, bare = ctxm.model_tool_calls([_item("tuple_in", ident="a", at=6.0, durationMs=1500), _item("tuple_ack", ident="b", at=7.0)], THREAD)
+        assert (timed.started_s, bare.started_s) == (4.5, 7.0)
 
     def test_an_event_that_does_not_look_like_a_tool_call_is_skipped_not_guessed(self) -> None:
         events = [{"method": "item/completed", "params": {"threadId": THREAD, "item": {"type": "mcpToolCall"}}, "_at": 1.0},
@@ -117,15 +140,15 @@ class TestWhoHandled:
         handled = ctxm.who_handled(engine, [])
         assert handled.ok and handled.touched == [] and "no claim, ack or hand-back reached the engine" in handled.describe(0.0)
 
-    def test_a_claim_and_ack_that_the_models_own_tool_calls_explain_are_the_models(self) -> None:
+    def test_a_claim_and_ack_inside_the_spans_of_the_models_own_tool_calls_are_the_models(self) -> None:
         engine, clock, owner, msg = _setup()
         assert _peek(engine, owner) == [msg]  # the hook's read showed it first
         clock.step()
-        _claim_and_ack(engine, clock, owner)
-        handled = ctxm.who_handled(engine, ["tuple_in", "tuple_ack"])
+        _claim_and_ack(engine, clock, owner)  # in at 101, ack at 102
+        handled = ctxm.who_handled(engine, [_call("tuple_in", 100.9, 101.1), _call("tuple_ack", 101.9, 102.1)])
         assert handled.ok and [tool for _, _, tool in handled.by_model] == ["tuple_in", "tuple_ack"]
         text = handled.describe(100.0)
-        assert "tuple_in" in text and "tuple_ack" in text and "+1.0 s" in text and "the model" in text
+        assert "tuple_in" in text and "tuple_ack" in text and "+2.0 s" in text and "the model" in text
         assert engine.mail[0].consumed  # gone from the pending list, and that is no failure
 
     def test_a_claim_with_no_tool_call_behind_it_is_the_hooks_and_fails(self) -> None:
@@ -136,11 +159,37 @@ class TestWhoHandled:
         text = handled.describe(100.0)
         assert "POST /v1/tuples/in" in text and "no model tool call explains" in text and msg[:12] in text
 
-    @pytest.mark.parametrize("calls", [["tuple_ack"], ["tuple_rd", "mailbox_peek"], ["tuple_nack"], []])
-    def test_a_claim_is_explained_only_by_a_tuple_in_call(self, calls: list[str]) -> None:
+    @pytest.mark.parametrize("calls", [[_call("tuple_ack", 99.9, 100.1)], [_call("tuple_rd", 99.9, 100.1), _call("mailbox_peek", 99.9, 100.1)],
+                                       [_call("tuple_nack", 99.9, 100.1)], [], [_call("memory_search", 99.9, 100.1)]])
+    def test_a_claim_is_explained_only_by_a_tuple_in_call(self, calls: list[ModelCall]) -> None:
         engine, _, owner, _ = _setup()
         engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)
         assert not ctxm.who_handled(engine, calls).ok
+
+    @pytest.mark.parametrize("span", [(50.0, 60.0), (101.0, 102.0), (99.0, 99.5)])
+    def test_a_tuple_in_call_outside_the_time_of_the_claim_does_not_explain_it(self, span: tuple[float, float]) -> None:
+        engine, _, owner, _ = _setup()
+        engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)  # at 100
+        assert not ctxm.who_handled(engine, [_call("tuple_in", *span)]).ok
+
+    def test_a_claim_at_or_before_the_hooks_end_is_the_hooks_even_inside_a_calls_span(self) -> None:
+        engine, _, owner, _ = _setup()
+        engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)  # at 100
+        call = _call("tuple_in", 99.0, 101.0)
+        assert ctxm.who_handled(engine, [call]).ok
+        assert not ctxm.who_handled(engine, [ModelCall(call.tool, 99.0, 101.0, floor_s=100.0)]).ok  # the hook ended at 100
+
+    def test_a_hook_claim_is_not_excused_by_the_models_own_later_claim_loop(self) -> None:
+        """Defect SB1: the hook claims at 100 and never acks. The model then claims, acks and polls an empty box (a surplus
+        ``tuple_in``). Counting calls explained all three touches; time puts the first before every call."""
+        engine, clock, owner, msg = _setup()
+        engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)  # the hook's, at 100
+        clock.step(5)
+        _claim_and_ack(engine, clock, owner)  # the model's: in at 105, ack at 106
+        engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)  # the empty poll, which touches nothing
+        calls = [_call("tuple_in", 104.9, 105.1), _call("tuple_ack", 105.9, 106.1), _call("tuple_in", 106.9, 107.1)]
+        handled = ctxm.who_handled(engine, calls)
+        assert not handled.ok and [(m, t.at_s) for m, t in handled.unexplained] == [(msg, 100.0)] and len(handled.by_model) == 2
 
     def test_one_tool_call_explains_one_request_and_a_second_claim_is_the_hooks(self) -> None:
         engine, clock, owner, _ = _setup()
@@ -148,13 +197,13 @@ class TestWhoHandled:
         engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)
         clock.step()
         engine.handle("POST", "/v1/tuples/in", owner["identity_token"], {**BOX, "claimant": "i101-b"})
-        handled = ctxm.who_handled(engine, ["tuple_in"])
+        handled = ctxm.who_handled(engine, [_call("tuple_in", 99.5, 101.5)])
         assert not handled.ok and len(handled.by_model) == 1 and len(handled.unexplained) == 1
 
     def test_the_probe_claim_inp_has_no_tool_so_it_is_never_the_models(self) -> None:
         engine, _, owner, _ = _setup()
         engine.handle("POST", "/v1/tuples/inp", owner["identity_token"], BOX)
-        assert not ctxm.who_handled(engine, ["tuple_in", "tuple_inp"]).ok
+        assert not ctxm.who_handled(engine, [_call("tuple_in", 99.5, 100.5), _call("tuple_inp", 99.5, 100.5)]).ok
 
     def test_a_hand_back_and_a_renew_are_explained_by_their_own_tools(self) -> None:
         engine, clock, owner, _ = _setup()
@@ -164,8 +213,23 @@ class TestWhoHandled:
         for op, extra in (("renew", {"lease_s": 30}), ("release", {})):
             clock.step()
             engine.handle("POST", f"/v1/tuples/{op}", token, {**body, **extra})
-        assert ctxm.who_handled(engine, ["tuple_in", "tuple_renew", "tuple_release"]).ok
-        assert not ctxm.who_handled(engine, ["tuple_in", "tuple_renew"]).ok
+        calls = [_call("tuple_in", 99.9, 100.1), _call("tuple_renew", 100.9, 101.1), _call("tuple_release", 101.9, 102.1)]
+        assert ctxm.who_handled(engine, calls).ok
+        assert not ctxm.who_handled(engine, calls[:2]).ok
+
+    def test_a_call_whose_claimant_is_not_the_claimed_rows_does_not_explain_the_claim(self) -> None:
+        """A hook claim as ``i101`` beside a model ``tuple_in`` for another claimant (and another subspace, and another claim id)."""
+        engine, clock, owner, _ = _setup()
+        engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)  # at 100, claimant i101
+        assert not ctxm.who_handled(engine, [_call("tuple_in", 99.9, 100.1, claimant="i999")]).ok
+        assert not ctxm.who_handled(engine, [_call("tuple_in", 99.9, 100.1, subspace="mailbox/i999")]).ok
+        assert ctxm.who_handled(engine, [_call("tuple_in", 99.9, 100.1, claimant="i101", subspace="mailbox/i101")]).ok
+        assert ctxm.who_handled(engine, [_call("tuple_in", 99.9, 100.1)]).ok  # arguments the call left to the server's default
+        clock.step()
+        engine.handle("POST", "/v1/tuples/ack", owner["identity_token"], {"claim_id": engine.mail[0].claim_id, "claimant": "i101"})
+        calls = [_call("tuple_in", 99.9, 100.1), _call("tuple_ack", 100.9, 101.1, claim_id="claim-other")]
+        assert not ctxm.who_handled(engine, calls).ok
+        assert ctxm.who_handled(engine, [calls[0], _call("tuple_ack", 100.9, 101.1, claim_id=engine.mail[0].claim_id)]).ok
 
     def test_since_leaves_out_what_came_before_it(self) -> None:
         engine, clock, owner, _ = _setup()

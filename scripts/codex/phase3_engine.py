@@ -56,6 +56,8 @@ class Touch:
     route: str
     at_s: float
     claimant: str | None
+    #: The claim the request named (a claim's own id; the claimed row's id on a first claim), so a model call is matched on it.
+    claim_id: str | None = None
 
 
 @dataclass
@@ -311,6 +313,11 @@ class StubIdentityEngine:
         return 200, {"entries": []}
 
     @staticmethod
+    def _whole_seconds(value: Any) -> bool:
+        """``TupleHandler.requireWholeSeconds``: an integer, or a number with no fraction; not a string, a bool or a fraction."""
+        return not isinstance(value, bool) and isinstance(value, (int, float)) and float(value) == int(value)
+
+    @staticmethod
     def _required(body: Mapping[str, Any], *fields: str) -> tuple[int, dict[str, Any]] | None:
         """``TupleHandler.requireString``: each field must be a non-blank string, or the answer is 400 ``<field> required``."""
         for name in fields:
@@ -320,7 +327,7 @@ class StubIdentityEngine:
         return None
 
     def _touch(self, mail: Mail, now: float, route: str, claimant: str | None) -> None:
-        mail.touches.append(Touch(route, now, claimant))
+        mail.touches.append(Touch(route, now, claimant, mail.claim_id))
 
     def _claim(self, now: float, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """``TupleHandler.handleIn``/``handleInp`` and ``TupleRepository.claimOnce``, in the engine's order: the subspace and the
@@ -375,6 +382,8 @@ class StubIdentityEngine:
             return 404, {"error": "ClaimNotFound", "detail": f"no live claim with id '{claim_id}'"}
         if live.claimant != body.get("claimant"):
             return 403, {"error": "ClaimOwnership", "detail": f"claim '{claim_id}' is not held by claimant '{body.get('claimant')}'"}
+        if route.endswith("/renew") and not self._whole_seconds(body["lease_s"]):  # ``requireWholeSeconds``
+            return 400, {"error": "lease_s must be a whole number of seconds"}
         self._touch(live, now, route, live.claimant)
         if route == "/v1/tuples/ack":
             live.state = "acked"
