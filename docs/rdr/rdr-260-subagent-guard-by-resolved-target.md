@@ -640,12 +640,19 @@ wrote, `PROGRAM_ENV` in `_git_target_tables.py`; `GIT_CONFIG_COUNT=1 GIT_CONFIG_
 GIT_CONFIG_VALUE_0=touch git status` ran `touch` in the primary through a read verb
 until nexus-h0krx.21, and `-c core.fsmonitor=...` already denied). Text the reader cannot
 follow denies the same way (round 4's rule), because the name may be set where no `NAME=value`
-word shows: a `PROGRAM_ENV` name anywhere in the text with its quotes and backslashes removed
-(`printf -v`, `read`, `let`, `for`, a bare `export NAME`), a `.`, `source` or `eval`, a name the
-shell fills in after `export`, `declare`, `env`, `read` and the like, `env -S`, `set -k` and
+word shows: a distinctive name (every `GIT_*` name of the list and `SSH_ASKPASS`) anywhere in the
+text with its quotes and backslashes removed (`printf -v`, `read`, `let`, `for`, a bare `export NAME`), and
+`PAGER`, `EDITOR`, `VISUAL`, `HOME` and `XDG_CONFIG_HOME` only where they are set (`NAME=`, `NAME+=`,
+`${NAME:=`, or the operand of `export`, `declare`, `read`, `for`, `env` and the like, so `$HOME` and
+`git grep EDITOR` pass), a `.`, `source` or `eval`, a name the
+shell fills in after `export`, `declare`, `env`, `read` and the like, `env -S` (spaced or attached
+to the flag), a `declare`, `typeset` or `local` with `-n` (a name reference to `HOME`), `set -k` and
 `set -a`, a name spelled in `$'..'` escapes, and any `ext::` word (an `ext::` remote runs its
-command once a config file the agent wrote allows the protocol). A command that targets a
-worktree is not judged on these: a worktree sources an environment file every day. `GIT_TRACE*`,
+command once a config file the agent wrote allows the protocol). The scan reads text, not roles, so it has known false denies from the primary: `git log --grep=GIT_CONFIG_COUNT`,
+`git grep GIT_SSH` and a grep argument holding `ext::` deny. The way out is the worktree spelling: the same command
+run in a linked worktree is not judged on these. An `env -S` that names `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` is unresolved for
+every target, since env sets the target where the reader does not see it. A command that targets a
+worktree is not judged on the rest of these: a worktree sources an environment file every day. `GIT_TRACE*`,
 `GIT_REDIRECT_STDERR` and `GIT_REDIRECT_STDOUT` write a file at the path they are given, so their
 value is placed as `--output` is, for every target: a path into the primary, or one that cannot be
 resolved, denies; a flag, a file descriptor and a path outside the primary pass. `PATH`,
@@ -1766,7 +1773,8 @@ temporary log.
 - 2026-12-16: Two reviews of that change (T2 `ah/review-8161feb838-nexus-h0krx.21-2026-12-16-code-review-expert`,
   `ah/critique-8161feb838-nexus-h0krx.21-2026-12-16-r1-substantive-critic`) added: `VISUAL`, `SSH_ASKPASS`,
   `HOME`, `XDG_CONFIG_HOME` and `GIT_ALLOW_PROTOCOL` to the list, and an `ext::` word to the denials; round 4's
-  rule for text that sets a name where no `NAME=value` word shows (a name anywhere in the text, `.`, `source`,
+  rule for text that sets a name where no `NAME=value` word shows (a distinctive `GIT_*` or `SSH_ASKPASS` name anywhere
+  in the text, the common names `PAGER`, `EDITOR`, `VISUAL`, `HOME`, `XDG_CONFIG_HOME` only where set, `.`, `source`,
   `eval`, a name the shell fills in, `env -S`, `set -k`/`set -a`, `$'..'` escapes); `GIT_TRACE*` and
   `GIT_REDIRECT_*` placed like `--output`; and a fix to the reader, which did not read the prefix assignments
   of `n=X; env $n=1 git commit` once a name had filled the command word in. Every name but `GIT_CONFIG` has a
@@ -1779,3 +1787,7 @@ temporary log.
   call; a command with its own `cd` or `-C` keeps the older text (nexus-h0krx.22). The text is hedged ("If you
   cd'd in an earlier call, it does not carry over"), since the reason may be a flag, and `sudo -D`, `--chdir`,
   `-c core.worktree=`, `GIT_COMMON_DIR=`, `GIT_OBJECT_DIRECTORY=` and `eval`/`source` keep the older text too.
+- 2026-12-16: The confirmation of that change (T2 `ah/confirm-1fe0e4849c-nexus-h0krx.21-2026-12-16-r2-code-review-expert`)
+  found an `env -S` operand attached to the flag (`env -S"HOME=<dir>" git status`) and a name reference (`declare -n r=HOME;
+  r=<dir>`) still passing; both now deny, with a real-git run each, and an `env -S` naming a git dir is unresolved for every
+  target (nexus-h0krx.21).

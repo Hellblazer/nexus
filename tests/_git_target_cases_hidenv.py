@@ -23,6 +23,13 @@ _ESCAPES = (
     ("split-pieces", "n=GIT_CONFIG_; export ${n}COUNT=1; git status"), ("split-words", "n=GIT_CONFIG_; m=COUNT; export $n$m=1; git status"),
     ("env-S", "env -S '" + _V + "' git status"), ("env-split-string", "env --split-string='GIT_CONFIG_COUNT=1' git status"),
     ("env-cluster-S", "env -iS 'GIT_CONFIG_COUNT=1' git status"),
+    ("attached-S-home", 'env -S"HOME=<scratch>" git status'), ("attached-S-params", "env -S'GIT_CONFIG_PARAMETERS=x' git status"),
+    ("attached-S-bare", "env -SGIT_CONFIG_PARAMETERS=x git status"), ("attached-S-cluster", 'env -iS"HOME=<scratch>" git status'),
+    ("attached-S-xdg", 'env -S"XDG_CONFIG_HOME=<scratch>" git status'), ("attached-S-plain", 'env -S"LC_ALL=C" git status'),
+    ("nameref-declare", "declare -n r=HOME; r=<scratch>; git status"), ("nameref-typeset", "typeset -n r=HOME; r=<scratch>; git status"),
+    ("nameref-local", "local -n r=HOME; r=<scratch>; git status"), ("nameref-xdg", "declare -n r=XDG_CONFIG_HOME; r=<scratch>; git status"),
+    ("nameref-indirect", "x=HOME; declare -n r=$x; r=<scratch>; git status"), ("nameref-cluster", "declare -rn r=HOME; r=<scratch>; git status"),
+    ("nameref-plain", "declare -n r=LC_ALL; r=C; git status"),
     ("set-k", "set -k; git status " + _V), ("set-a", "set -a; . ./f; git status"), ("set-a-only", "set -a; x=1; git status"),
     ("printf-v", "printf -v GIT_CONFIG_COUNT 1; export GIT_CONFIG_COUNT; git status"), ("read", "read GIT_CONFIG_COUNT <<< 1; export GIT_CONFIG_COUNT; git status"),
     ("colon-default", ": ${GIT_CONFIG_COUNT:=1}; export GIT_CONFIG_COUNT; git status"),
@@ -41,6 +48,14 @@ for _name, _cmd in _ESCAPES:
     A(_cmd, "nested", "A:hidenv-worktree")  # the same text in a linked worktree is no write to the main checkout
     A(_cmd, "sibling", "A:hidenv-worktree")
 
+# env -S naming a git dir hides the target from the reader: unresolved, so denied from every directory
+for _c in ('env -S"GIT_DIR=<common> GIT_WORK_TREE=<primary>" git add f.txt', 'env -S"GIT_DIR=<common>" git status', "env -S'GIT_INDEX_FILE=<common>/index' git status",
+           "env -iS'GIT_WORK_TREE=<primary>' git status", "env --split-string='GIT_DIR=<common>' git status"):
+    for _cwd in ("primary", "nested", "sibling"):
+        D("A", _c, _cwd, "A:hidenv", "A:hidenv:attached-S-gitdir")
+A('env -S"LC_ALL=C" git status', "nested", "A:hidenv-worktree")
+A('env -S"HOME=<scratch>" git status', "sibling", "A:hidenv-worktree")
+
 # the verb that is not on the allowlist is denied either way; a read verb and `n=X; env $n=1 git commit` show the splice is read
 D("A", "n=X; env $n=1 git commit -m x", "primary", "A:hidenv", "A:hidenv:env-splice")
 D("A", "a='GIT_CONFIG_COUNT=1'; env $a git commit -m x", "primary", "A:hidenv", "A:hidenv:env-splice")
@@ -50,6 +65,11 @@ for _c in ("git fetch ext::touch", "git fetch 'ext::sh -c touch'", "git fetch ex
     D("A", _c, "primary", "A:hidenv", "A:hidenv:ext")
 D("A", "git -C <primary> fetch ext::touch", "nested", "A:hidenv", "A:hidenv:ext")
 A("git fetch ext::touch", "nested", "A:hidenv-worktree")
+
+# the scan reads text, not roles: a grep for a name denies from the primary, and passes from a worktree
+for _c in ("git log --grep=GIT_CONFIG_COUNT", "git grep GIT_SSH", "git log --grep=ext::", "git grep -n HOME="):
+    D("A", _c, "primary", "A:hidenv", "A:hidenv:scan-false-deny")
+    A(_c, "nested", "A:hidenv-worktree")
 
 # what the scan does not catch, and why it is allowed: nothing is set
 for _c in ("export -p; git status", "echo $HOME; git status", "git grep EDITOR", "git log --grep=PAGER", "set -eu; git status",

@@ -277,11 +277,11 @@ def is_trace_env(name: str) -> bool:
 TRACE_NO_FILE = frozenset({"", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "true", "false", "yes", "no", "on", "off", "2>&1", "1>&2"})
 _DISTINCT_ENV = "|".join(sorted((n for n in PROGRAM_ENV if n not in COMMON_ENV), key=len, reverse=True))
 #: A distinctive name anywhere in the text (quotes and backslashes already removed): set, exported, built by ``printf -v`` or ``read``.
-ENV_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GIT_CONFIG_(?:KEY|VALUE)_\w*|" + _DISTINCT_ENV + r")(?![A-Za-z0-9_])", re.IGNORECASE)
+ENV_NAME_RE = re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=-S))(?:GIT_CONFIG_(?:KEY|VALUE)_\w*|" + _DISTINCT_ENV + r")(?![A-Za-z0-9_])", re.IGNORECASE)
 _COMMON_ENV = "|".join(sorted(COMMON_ENV, key=len, reverse=True))
 #: A common name where it is set: ``NAME=``, ``NAME+=``, ``${NAME:=``, or the operand of a command that sets names.
 COMMON_ENV_RE = re.compile(
-    r"(?<![\w$])(?:" + _COMMON_ENV + r")(?:\+|:)?="
+    r"(?:(?<![\w$])|(?<=-S))(?:" + _COMMON_ENV + r")(?:\+|:)?="
     r"|(?:^|[\s;&|(])(?:export|declare|typeset|readonly|local|read|mapfile|readarray|getopts|let|for|env|printf\s+-v)\s+(?:-\S+\s+)*(?:" + _COMMON_ENV + r")(?![A-Za-z0-9_])")
 
 

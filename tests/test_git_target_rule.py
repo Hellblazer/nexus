@@ -61,7 +61,8 @@ REQUIRED |= {"A:exec-form"}
 REQUIRED |= {"A:progenv:" + n for n in sorted((_T.PROGRAM_ENV | {"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}) - {"PAGER", "EDITOR"})}  # nexus-h0krx.21
 REQUIRED |= {"A:hidenv:" + t for t in ("source-dot", "source", "eval", "indirect-export", "indirect-env", "indirect-declare", "indirect-quoted", "indirect-env-a",
                                        "env-S", "env-split-string", "set-k", "set-a", "printf-v", "read", "colon-default", "for", "let", "mapfile", "getopts",
-                                       "declare-n", "bare-export", "ansi-c", "ext", "env-splice")}
+                                       "declare-n", "bare-export", "ansi-c", "ext", "env-splice", "attached-S-home", "attached-S-bare", "attached-S-cluster",
+                                       "attached-S-gitdir", "scan-false-deny", "nameref-declare", "nameref-typeset", "nameref-local", "nameref-indirect")}
 REQUIRED |= {"A:hidenv", "A:hidenv-C", "A:hidenv-cd", "A:hidenv-worktree", "A:hidenv-unrelated", "A:trace-allow", "A:trace-outside", "A:trace-flag",
              "A:trace-relative", "A:trace-unresolved", "A:trace-from-worktree", "A:trace-worktree-file"}
 REQUIRED |= {"A:trace:" + n for n in ("GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_PACKET", "GIT_TRACE_PERFORMANCE",

@@ -166,6 +166,30 @@ def test_a_program_that_writes_no_marker_leaves_none(name: str, repo: pathlib.Pa
     assert not marker.exists(), name
 
 
+def _bash_has_namerefs() -> bool:
+    return subprocess.run(["bash", "-c", "declare -n r=x"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not _bash_has_namerefs(), reason="needs a bash with `declare -n` (4.3 or later)")
+@pytest.mark.parametrize("form", ["nameref", "env-S-attached", "env-S-cluster"])
+@pytest.mark.parametrize("live", [True, False], ids=["program", "control"])
+def test_a_name_set_through_a_reference_or_env_dash_s_really_runs_the_program(form: str, live: bool, repo: pathlib.Path, tmp_path: pathlib.Path) -> None:
+    """The two forms the text scan alone would miss: ``declare -n r=HOME; r=<dir>`` and ``env -S"HOME=<dir>"`` set HOME, and git reads
+    the config file under it. The control runs the same with a program that writes no marker."""
+    marker = tmp_path / "ran"
+    prog = _script(tmp_path / "prog", marker if live else None)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(f"[core]\n\tfsmonitor = {prog}\n", encoding="utf-8")
+    git = f"git -C '{repo}' status"
+    script = {"nameref": f"declare -n r=HOME; r='{home}'; {git}", "env-S-attached": f'env -S"HOME={home}" {git}',
+              "env-S-cluster": f'env -iS"HOME={home} PATH={os.environ["PATH"]}" {git}'}[form]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "HOME"}
+    env.update({"HOME": str(tmp_path / "empty-home"), "GIT_CONFIG_SYSTEM": os.devnull})
+    subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+    assert marker.exists() is live, f"{form}: marker {'missing' if live else 'present'}"
+
+
 def test_git_config_reads_the_file_the_variable_names(repo: pathlib.Path, tmp_path: pathlib.Path) -> None:
     """``GIT_CONFIG`` runs no program: ``git config`` (a read on the allowlist) reads an agent-written file instead of the repository's,
     so the guard lists it with the family for what that file can say."""
