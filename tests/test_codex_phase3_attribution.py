@@ -35,8 +35,9 @@ def _req(path: str, at_s: float = 2.1, method: str = "POST", body: Any = None) -
     return lapse.EngineRequest(at_s, method, path, body=body)
 
 
-def _call(tool: str, start: float = 2.0, end: float = 3.0, floor: float = 0.0, **arguments: Any) -> ModelCall:
-    return ModelCall(tool, start, end, f"{tool}@{start}", floor, arguments)
+def _call(tool: str, start: float = 2.0, end: float = 3.0, floor: float = 0.0, *, failed: bool = False, unchecked: bool = False,
+          **arguments: Any) -> ModelCall:
+    return ModelCall(tool, start, end, f"{tool}@{start}", floor, arguments, failed=failed, unchecked=unchecked)
 
 
 class TestSplitAfterTheHook:
@@ -62,6 +63,12 @@ class TestSplitAfterTheHook:
         assert [r.path for r in reqs.split_after_hook(peek, [_call("tuple_in"), _call("tuple_ack")]).hook] == ["/v1/tuples/mailbox_peek"]
         assert not reqs.split_after_hook(peek, [_call("mailbox_peek")]).hook
 
+    def test_the_span_slack_is_a_quarter_second_before_the_started_notice_and_nothing_after_the_completion(self) -> None:
+        call = _call("tuple_in", 2.0, 3.0)
+        assert not reqs.split_after_hook([_req("/v1/tuples/in", 1.8)], [call]).hook  # started - 0.2
+        assert reqs.split_after_hook([_req("/v1/tuples/in", 1.7)], [call]).hook  # started - 0.3
+        assert reqs.split_after_hook([_req("/v1/tuples/in", 3.01)], [call]).hook
+
     def test_a_late_hook_read_is_not_excused_by_a_peek_call_that_ran_at_another_time(self) -> None:
         """Defect SB3: the hook's straggler read at 7 s and a model ``mailbox_peek`` that ran at 20 s (it may never have reached the
         engine). Counting calls excused the read; time does not."""
@@ -83,7 +90,8 @@ class TestSplitAfterTheHook:
         twice = [_req(path, 2.1), _req(path, 2.2)]
         split = reqs.split_after_hook(twice, [_call("mailbox_peek")])
         assert len(split.model) == 1 and len(split.hook) == 1
-        assert len(reqs.split_after_hook(twice, [_call("tuple_in")]).hook) == 2
+        other_tool = reqs.split_after_hook(twice, [_call("tuple_in")]).hook  # any call binds once, only a peek probes or reads
+        assert len(other_tool) == (1 if path != "/version" else 2)
 
     def test_sender_lookups_follow_the_peeks_read_and_are_bounded(self) -> None:
         read = _req("/v1/tuples/mailbox_peek", 2.1)
@@ -115,6 +123,99 @@ class TestSplitAfterTheHook:
         assert "POST /v1/tuples/in at +2.5 s (the model, through its tool tuple_in)" in text
         assert "GET /v1/tuples/mailbox_peek at +3.0 s (no model tool call explains it)" in text
         assert reqs.split_after_hook([], []).describe() == "no request"
+
+
+class TestACallCodexMarkedFailedAndTheClientsRetry:
+    """Defect F1 (r4): a real model's ``tuple_rd`` against a hung engine fails (Codex marks the call Failed), and the tool client sends
+    its request again once. The requests are the call's, in its span; they are not the hook's."""
+
+    def test_the_runs_exact_shape_two_failed_tuple_rd_calls_explain_their_rd_requests(self) -> None:
+        rd = {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"}}
+        requests = [_req("/v1/tuples/rd", 5.0, body=rd), _req("/v1/tuples/rd", 35.0, body=rd)]
+        calls = [_call("tuple_rd", 4.9, 34.0, failed=True), _call("tuple_rd", 34.9, 65.0, failed=True)]
+        split = reqs.split_after_hook(requests, calls)
+        assert not split.hook and [tool for _, tool in split.model] == ["tuple_rd", "tuple_rd"]
+
+    def test_one_call_explains_its_request_and_the_clients_one_identical_retry_and_no_third(self) -> None:
+        body = {"subspace": "mailbox/i101", "claimant": "i101"}
+        three = [_req("/v1/tuples/in", 2.1, body=body), _req("/v1/tuples/in", 2.4, body=body), _req("/v1/tuples/in", 2.6, body=body)]
+        split = reqs.split_after_hook(three, [_call("tuple_in")])
+        assert len(split.model) == 2 and [r.at_s for r in split.hook] == [2.6]
+
+    def test_two_overlapping_calls_each_explain_their_request_and_its_retry(self) -> None:
+        body = {"claimant": "i101"}
+        four = [_req("/v1/tuples/in", at, body=body) for at in (2.12, 2.18, 2.35, 2.4)]
+        split = reqs.split_after_hook(four, [_call("tuple_in", 2.0, 2.3), _call("tuple_in", 2.1, 2.5)])
+        assert not split.hook and len(split.model) == 4
+
+    def test_a_second_request_that_is_not_the_same_route_and_arguments_is_no_retry(self) -> None:
+        a = _req("/v1/tuples/in", 2.1, body={"claimant": "i101"})
+        for other in (_req("/v1/tuples/in", 2.4, body={"claimant": "i101", "n": 2}), _req("/v1/tuples/inp", 2.4, body={"claimant": "i101"})):
+            assert [r.at_s for r in reqs.split_after_hook([a, other], [_call("tuple_in")]).hook] == [2.4]
+
+    def test_a_retry_is_the_calls_only_when_the_call_would_explain_it_by_time_and_arguments(self) -> None:
+        body = {"claimant": "i101"}
+        late = [_req("/v1/tuples/in", 2.1, body=body), _req("/v1/tuples/in", 9.0, body=body)]
+        assert [r.at_s for r in reqs.split_after_hook(late, [_call("tuple_in")]).hook] == [9.0]
+
+    def test_a_failed_call_explains_no_request_outside_its_span_or_of_another_verb(self) -> None:
+        assert reqs.split_after_hook([_req("/v1/tuples/rd", 20.0)], [_call("tuple_rd", 4.9, 6.0, failed=True)]).hook
+        assert reqs.split_after_hook([_req("/v1/tuples/in", 5.0)], [_call("tuple_rd", 4.9, 6.0, failed=True)]).hook
+
+    def test_a_failed_call_may_not_explain_mail_it_took(self) -> None:
+        engine = engine_mod.StubIdentityEngine(life_s=3600, clock=lambda: 100.0)
+        owner = engine.handle("POST", "/v1/identity", None, {})[1]
+        msg = engine.deliver("i101", "i900", "to the codex thread")
+        engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)  # a claim that took mail, inside a call Codex marked Failed
+        failed = ctxm.who_handled(engine, [_call("tuple_in", 99.9, 100.1, failed=True)])
+        assert not failed.ok and [m for m, _ in failed.unexplained] == [msg]
+        assert ctxm.who_handled(engine, [_call("tuple_in", 99.9, 100.1)]).ok  # the same call, completed
+        assert ctxm.mail_taken(engine, "i101", [msg], [_call("tuple_in", 99.9, 100.1, failed=True)]).why
+
+
+class TestAPeekTheBreakerSkipped:
+    """Defect F2 (r4): a model ``mailbox_peek`` that returned the fixed notice in a few milliseconds sent no read. A hook straggler read
+    that lands in its span (and slack) stays the hook's; a peek that waited on the engine for the deadline earns the read."""
+
+    def test_a_skipped_peek_overlapping_a_hook_straggler_read_leaves_the_read_with_the_hook(self) -> None:
+        read = _req("/v1/tuples/mailbox_peek", 3.005)
+        skipped = _call("mailbox_peek", 3.0, 3.01, unchecked=True)
+        assert [r.at_s for r in reqs.split_after_hook([read], [skipped]).hook] == [3.005]
+        assert not reqs.split_after_hook([read], [_call("mailbox_peek", 3.0, 3.01)]).hook  # a peek that answered with mail is the model's
+
+    def test_an_unchecked_peek_that_waited_on_the_engine_for_the_deadline_earns_its_read_and_probe(self) -> None:
+        waited = _call("mailbox_peek", 3.0, 3.0 + reqs.READ_DEADLINE_S, unchecked=True)
+        split = reqs.split_after_hook([_req("/version", 3.05), _req("/v1/tuples/mailbox_peek", 3.1)], [waited])
+        assert not split.hook and len(split.model) == 2
+
+    def test_a_skipped_peek_still_earns_the_bind_it_started(self) -> None:
+        assert not reqs.split_after_hook([_req("/v1/identity/i101/bind", 3.005)], [_call("mailbox_peek", 3.0, 3.01, unchecked=True)]).hook
+
+    def test_a_skipped_peek_earns_no_probe_and_no_lookup(self) -> None:
+        skipped = _call("mailbox_peek", 3.0, 3.01, unchecked=True)
+        for path in ("/version", "/v1/identity/sessions/s1"):
+            assert [r.path for r in reqs.split_after_hook([_req(path, 3.005)], [skipped]).hook] == [path]
+
+
+class TestTheBindOfAnyNexusToolCall:
+    """Defect F3 (r4). ``thread_identity._bound_call`` binds the thread's identity before ANY ``tools/call`` of a thread without a
+    lease (``ensure_for_call``); the capability probe (``mail_peek._peek``) and the sender lookups (``mail_peek.render``) are the peek's
+    alone. So a bind in the span of a ``tuple_in`` is the model's (once), a probe or a lookup there is not."""
+
+    @pytest.mark.parametrize("tool", ["tuple_in", "tuple_rd", "scratch", "memory_search"])
+    def test_one_bind_inside_any_nexus_tool_call_is_the_models(self, tool: str) -> None:
+        twice = [_req("/v1/identity/i101/bind", 2.1), _req("/v1/identity", 2.2)]
+        split = reqs.split_after_hook(twice[:1], [_call(tool)])
+        assert not split.hook and [t for _, t in split.model] == [tool]
+        assert len(reqs.split_after_hook(twice, [_call(tool)]).hook) == 1  # a second bind in one call is not
+
+    @pytest.mark.parametrize("path", ["/version", "/v1/identity/sessions/s1"])
+    def test_a_probe_or_a_lookup_inside_a_non_peek_call_is_the_hooks(self, path: str) -> None:
+        assert [r.path for r in reqs.split_after_hook([_req(path)], [_call("tuple_in")]).hook] == [path]
+
+    def test_a_bind_outside_every_span_or_at_the_hooks_end_is_the_hooks(self) -> None:
+        assert reqs.split_after_hook([_req("/v1/identity", 9.0)], [_call("tuple_in")]).hook
+        assert reqs.split_after_hook([_req("/v1/identity", 2.1)], [_call("tuple_in", 2.0, 3.0, floor=2.1)]).hook
 
 
 class TestStrayAfterAHungPrompt:

@@ -139,8 +139,9 @@ def check_hook_timeout(ctx: Ctx) -> None:
             if skipped:  # a failure after the window reopened it: wait out the second window before the healthy read
                 ctx.sleep(max(0.0, window_over_at(len(trace) - 2) - (ctx.clock() - origin)))
             engine.mode = "ok"  # the peer's send must reach the engine; the healthy prompt sets it again
-            with MailPeer(ctx, engine) as late_peer:  # a message the model's calls in the earlier prompts cannot have taken
-                fresh = late_peer.send(who, "phase3 breaker final marker")
+            # a message the model's calls in the earlier prompts cannot have taken, put in by the harness itself: a second server's
+            # probe, bind and send would land in the next settle()'s stray window as requests nothing explains
+            fresh = engine.deliver(who, "i900", "phase3 breaker final marker")
             mark = len(engine.unrouted)
             final = step("healthy prompt after the window", "ok", pending=fresh)
             if fresh not in final.model_input and (stray := engine.unrouted_since(mark)):
