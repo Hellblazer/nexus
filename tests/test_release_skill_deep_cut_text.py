@@ -451,3 +451,29 @@ def test_the_history_file_keeps_why_each_step_left() -> None:
         assert needle in section, needle
     assert "nexus-zzbtl" not in text, "docs/ must not cite a bead id newer than tests/fixtures/bead_ids.txt"
     assert "## 0c: why the preflight runs cheap checks first (retired 2026-12-15)" in text
+
+
+def test_one_go_covers_the_freeze_and_the_tag_push() -> None:
+    # Confirmation round (nexus-zzbtl.24 r2): the second go must not read as a second ask of Sam.
+    flat = _flat(_text())
+    assert "Sam's one go for the named release covers both; nobody asks him a second time" in flat
+    assert "the owner pushes the client tag without asking again" in flat
+
+
+def test_the_hand_stress_block_stops_on_no_files_and_on_a_red_integration_run() -> None:
+    # Confirmation round (nexus-zzbtl.23/.24 r2): an empty file list ran the whole suite, and the CI-shape
+    # integration run's exit code was ignored.
+    text = _text()
+    block = text[text.index("FILES=$(git diff --name-only --diff-filter=AM"):]
+    block = block[: block.index("```")]
+    guard = block.index('[ -n "${FILES// /}" ] || {')
+    assert guard < block.index("lab-remote"), "the empty-list guard must come before the lab-remote run"
+    integration = block.index("--junit-xml=output/stress-integration.xml")
+    rc_check = block.index('rc=$?; [ "$rc" -eq 0 ] || [ "$rc" -eq 5 ] || exit 1')
+    assert integration < rc_check < block.index("assert_integration_affected_ran.py")
+
+
+def test_the_changelog_fragment_does_not_say_stage_0_enforces() -> None:
+    fragment = (ROOT / "changelog" / "unreleased" / "nexus-zzbtl.21.md").read_text(encoding="utf-8")
+    assert "--enforce" not in fragment
+    assert "report mode" in fragment
