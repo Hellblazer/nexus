@@ -146,12 +146,27 @@ def _bounded(fn: Callable[[], Any], seconds: float) -> Any:
 
 
 def _failed(deps: Deps, why: str) -> str:
+    _count_failure(deps.clock(), why)
+    return response(NOTICE_UNCHECKED)
+
+
+def _count_failure(now: float, why: str) -> None:
     with _STATE.lock:
         _STATE.failures += 1
         if _STATE.failures >= BREAKER_FAILURES:
-            _STATE.open_until = deps.clock() + BREAKER_SKIP_S
+            _STATE.open_until = now + BREAKER_SKIP_S
     _log.warning("mailbox_peek_unchecked", why=why, failures=_STATE.failures)
-    return response(NOTICE_UNCHECKED)
+
+
+def breaker_open() -> bool:
+    """Whether the breaker skips the engine now. The Codex identity bind reads it so an open breaker costs no bind wait."""
+    return _STATE.open_until > time.monotonic()
+
+
+def bind_timed_out() -> None:
+    """Count a Codex identity bind still running at the read deadline as one failure: a silent engine on a thread that
+    never bound reaches the breaker like any other (GH-1711)."""
+    _count_failure(time.monotonic(), "bind:timeout")
 
 
 def _valid(raw: Any) -> list[dict[str, Any]]:

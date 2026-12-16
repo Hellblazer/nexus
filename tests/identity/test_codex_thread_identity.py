@@ -870,3 +870,51 @@ def test_a_failed_peek_bind_leaves_no_stale_entry_and_the_next_peek_binds_again(
     assert attempts == [THREAD_A, THREAD_A], "the second peek joined the failed bind instead of binding again"
     assert identities.lease(THREAD_A) is not None and THREAD_A not in identities._peek_binds
     assert identities._busy[THREAD_A] == 0, "the failed bind left its pin"
+
+
+def test_a_stalled_peek_bind_counts_toward_the_breaker_and_an_open_breaker_skips_the_bind_wait(monkeypatch) -> None:
+    """GH-1711 review: a cold thread against a silent engine must reach the mailbox breaker like any other failure. Each
+    prompt whose bind is still running at the deadline counts once; after BREAKER_FAILURES of them the breaker is open
+    and the next prompt does not wait on the bind at all."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from nexus.mcp import mail_peek  # noqa: PLC0415
+
+    finish = threading.Event()
+
+    def stalled(thread_id: str) -> _FakeLease:
+        assert finish.wait(10), "the test never released the bind"
+        return _FakeLease(thread_id)
+
+    identities = thread_identity.ThreadIdentities(stalled, host="codex")
+    ctx = SimpleNamespace(params={"name": "mailbox_peek", "_meta": {"threadId": THREAD_A}})
+    reads: list[object] = []
+
+    async def peek(_ctx: object) -> str:
+        return mail_peek.peek(mail_peek.Deps(
+            scope=lambda: THREAD_A, token=lambda: identities.lease(THREAD_A), capability=lambda _t: True,
+            read=lambda payload, _t: reads.append(payload) or {"messages": []}, identity_of=lambda: lambda _s: ""))
+
+    async def scenario() -> list[float]:
+        took: list[float] = []
+        try:
+            for _ in range(mail_peek.BREAKER_FAILURES + 1):
+                start = time.monotonic()
+                got = await thread_identity._bound_call(identities, ctx, peek)  # noqa: SLF001
+                took.append(time.monotonic() - start)
+                assert got == mail_peek.response(mail_peek.NOTICE_UNCHECKED)
+        finally:
+            finish.set()
+        return took
+
+    mail_peek.reset_for_tests()
+    monkeypatch.setattr(mail_peek, "READ_DEADLINE_S", 0.5)
+    try:
+        took = asyncio.run(scenario())
+        assert mail_peek._STATE.open_until > time.monotonic(), "three timed-out binds did not open the breaker"  # noqa: SLF001
+        assert all(t >= 0.45 for t in took[:-1]), took
+        assert took[-1] < 0.25, f"an open breaker still waited on the bind: {took}"
+        assert reads == []
+    finally:
+        identities.shutdown()
+        mail_peek.reset_for_tests()
