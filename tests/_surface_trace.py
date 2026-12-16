@@ -9,6 +9,12 @@ record, against that file, the repo-relative paths it touches:
 * ``opened``: a file opened (the ``open`` audit event). An open made by the
   import system is skipped: what a test imports is read from its source by the
   selector instead, so a test's surface is what it scans, not what it runs.
+* ``opened``, too: a module loaded by file path through
+  ``importlib.util.spec_from_file_location``. The selector cannot see it in an
+  ``import`` statement, and a valid ``.pyc`` means the import system never opens
+  the source, so the ``open`` event is no help; the function is wrapped and its
+  location argument recorded. A bare ``SourceFileLoader`` or ``runpy.run_path``
+  is not wrapped (``run_path`` opens through ``open`` and is recorded already).
 * ``statted``: a path whose existence or metadata was asked for (``os.stat``,
   ``os.lstat``); no audit event covers these, so the two are wrapped.
 * ``listed``: a directory listed (``os.listdir``, ``os.scandir``; ``glob``,
@@ -25,6 +31,7 @@ Reads outside the repo, and under ``.git``, ``.venv``, ``__pycache__`` and
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sys
@@ -212,12 +219,28 @@ def _wrap(fn):
     return traced
 
 
+def _wrap_spec_from_file_location(fn):
+    def traced(name, location=None, *a, **kw):
+        global _busy
+        if _current is not None and not _busy:
+            _busy = True
+            try:
+                _record("opened", _rel(location) if location is not None else None)
+            finally:
+                _busy = False
+        return fn(name, location, *a, **kw)
+
+    traced.__wrapped__ = fn  # type: ignore[attr-defined]
+    return traced
+
+
 def pytest_configure(config: pytest.Config) -> None:
     if not _OUT:
         raise pytest.UsageError("tests._surface_trace needs NX_SURFACE_TRACE_OUT (scripts/meta_tests.py build sets it)")
     sys.addaudithook(_hook)
     os.stat = _wrap(os.stat)
     os.lstat = _wrap(os.lstat)
+    importlib.util.spec_from_file_location = _wrap_spec_from_file_location(importlib.util.spec_from_file_location)
 
 
 def _file_of(path: str | os.PathLike[str]) -> str | None:

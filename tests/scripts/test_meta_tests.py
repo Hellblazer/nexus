@@ -214,6 +214,53 @@ def test_the_tracer_records_reads_listings_stats_and_git_enumerations_and_skips_
     assert not any(p.endswith(".pyc") or p == "tests/_surface_trace.py" for p in got["opened"])
 
 
+def test_a_module_loaded_by_file_path_is_in_the_surface_and_a_plain_import_is_not(
+    repo: Path, tmp_path: Path
+) -> None:
+    _write(repo, {
+        "tests/__init__.py": "",
+        "tests/_surface_trace.py": (REPO_ROOT / "tests/_surface_trace.py").read_text(),
+        "scripts/by_path.py": "import helperpkg_nested\nVALUE = 1\n",
+        "scripts/in_test.py": "VALUE = 2\n",
+        "scripts/in_collection.py": "VALUE = 3\n",
+        "helperpkg_nested.py": "VALUE = 4\n",
+        "plainmod.py": "VALUE = 5\n",
+        "tests/test_traced.py": (
+            "import importlib.util\nfrom pathlib import Path\nimport pytest\n"
+            "import plainmod\n"
+            "pytestmark = pytest.mark.lint\n"
+            "def _load(name, rel):\n"
+            "    spec = importlib.util.spec_from_file_location(name, Path(rel))\n"
+            "    mod = importlib.util.module_from_spec(spec)\n"
+            "    spec.loader.exec_module(mod)\n"
+            "    return mod\n"
+            "COLLECTED = _load('in_collection', 'scripts/in_collection.py')\n"
+            "def test_loads():\n"
+            "    assert _load('by_path', 'scripts/by_path.py').VALUE == 1\n"
+            "    assert _load('in_test', 'scripts/in_test.py').VALUE == 2\n"
+            "    import importlib\n"
+            "    assert importlib.import_module('helperpkg_nested').VALUE == 4\n"
+            "    assert plainmod.VALUE == 5\n"
+        ),
+    })
+    out = tmp_path / "trace"
+    env = {**os.environ, "NX_TEST_T2_SUBSTRATE": "none", "NX_SURFACE_TRACE_OUT": str(out),
+           "PYTHONPATH": str(repo / "src") + os.pathsep + str(repo)}
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "-p", "tests._surface_trace",
+         "--rootdir", str(repo), "-c", os.devnull, "tests/test_traced.py"],
+        cwd=repo, env=env, capture_output=True, text=True,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    [frag] = list(out.glob("trace-*.json"))
+    opened = json.loads(frag.read_text())["tests/test_traced.py"].get("opened", [])
+    for loaded in ("scripts/by_path.py", "scripts/in_test.py", "scripts/in_collection.py"):
+        assert loaded in opened, opened  # loaded by path, at collection and in the test
+    # An ordinary import stays out: the selector reads it from the test's import statements.
+    assert "plainmod.py" not in opened
+    assert "helperpkg_nested.py" not in opened  # imported by the path-loaded module's own body
+
+
 @pytest.mark.parametrize(
     ("spec", "root"),
     [
