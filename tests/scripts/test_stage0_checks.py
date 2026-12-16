@@ -377,6 +377,44 @@ def test_release_legs_are_added_only_with_release(tmp_path: Path) -> None:
     assert not (extra & plain) and extra <= rel
 
 
+def _floor_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **over: object) -> dict[str, list[str]]:
+    """The command each release floor leg builds, through the module's own seam (_exec), with no floor check run."""
+    seen: dict[str, list[str]] = {}
+    ctx = _ctx(tmp_path, release=True, **over)
+
+    def recorder(name: str):
+        def fake(command: list[str], cwd: Path, cost: int, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
+            seen[name] = command
+            return 0, ""
+        return fake
+
+    for leg in s0.build_legs(ctx)[0]:
+        if leg.name.startswith("release-floor"):
+            monkeypatch.setattr(s0, "_exec", recorder(leg.name))
+            assert leg.run(ctx).ok
+            seen[leg.name + ":reproduce"] = [leg.reproduce]
+    return seen
+
+
+def test_the_paired_deploy_floor_leg_forwards_the_tag_age_window_only_when_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    given = _floor_commands(tmp_path, monkeypatch, paired_deploy="engine-service-v0.1.9", paired_tag_max_age_hours="120")
+    assert given["release-floor"][-4:] == ["--paired-deploy", "engine-service-v0.1.9", "--paired-tag-max-age-hours", "120"], given["release-floor"]
+    assert "--paired-tag-max-age-hours 120" in given["release-floor:reproduce"][0], "the reproduce line carries it too"
+    plain = _floor_commands(tmp_path, monkeypatch, paired_deploy="engine-service-v0.1.9")
+    assert "--paired-tag-max-age-hours" not in plain["release-floor"] and "--paired-tag-max-age-hours" not in plain["release-floor:reproduce"][0]
+    assert plain["release-floor"][-2:] == ["--paired-deploy", "engine-service-v0.1.9"]
+    bare = _floor_commands(tmp_path, monkeypatch)
+    assert bare["release-floor"][-1] == "scripts/check_engine_release_floor.py", "no paired tag, no flag"
+
+
+def test_the_tag_age_window_does_not_reach_the_windows_leg_and_needs_a_paired_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    both = _floor_commands(tmp_path, monkeypatch, paired_deploy="engine-service-v0.1.9", paired_tag_max_age_hours="120", require_windows="engine-service-v0.1.9")
+    assert "--paired-tag-max-age-hours" not in both["release-floor-windows"], "the window belongs to --paired-deploy"
+    assert both["release-floor-windows"][-2:] == ["--require-windows", "engine-service-v0.1.9"]
+    with pytest.raises(SystemExit):
+        s0.main(["--release", "--paired-tag-max-age-hours", "120"])  # a window with no paired tag to apply it to is a usage error
+
+
 def test_step8_greps_flag_a_manifest_that_disagrees_with_pyproject(tmp_path: Path) -> None:
     root = tmp_path / "rel"
     (root / ".claude-plugin").mkdir(parents=True)

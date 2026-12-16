@@ -13,8 +13,11 @@ there fails here and not on a cut.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -531,10 +534,6 @@ _JAVA_JOB = "Java tests + jOOQ codegen drift guard"
 
 def _jq(expr: str, check_runs: list[dict]) -> list[str]:
     """Apply a `gh api -q` expression from the skill to a sample check-runs response, as `gh api -q` does (jq over the JSON body)."""
-    import json
-    import shutil
-    import subprocess
-
     jq = shutil.which("jq")
     assert jq, "jq is not on PATH: the behaviour pins below cannot run, and a pin that skips proves nothing"
     out = subprocess.run([jq, "-r", expr], input=json.dumps({"total_count": len(check_runs), "check_runs": check_runs}),
@@ -714,8 +713,6 @@ def test_step_9_additive_test_reads_this_releases_shipped_entries_at_the_release
 
 
 def test_step_9_ledger_command_flags_a_non_additive_entry_and_counts_what_it_examined(tmp_path: Path) -> None:
-    import subprocess
-
     ledger = (
         "# Wire contract\n\n## Unshipped\n"
         "- `aaaaaaa1` -- bead b-1 -- engine-service-v0.1.9 -- [not-additive] a later commit this release does not carry\n\n"
@@ -754,8 +751,10 @@ def test_step_0_says_what_a_paired_cut_past_72_hours_does() -> None:
     floor = (ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
     assert '"--paired-tag-max-age-hours"' in floor and "type=float" in floor
     stage0 = STAGE0.read_text(encoding="utf-8")
-    assert "paired-tag-max-age-hours" not in stage0, "the text says stage 0 has no such flag; if it grows one, say so there"
-    assert "Stage 0" in step.split("--paired-tag-max-age-hours <h>")[1][:700], "the stage 0 consequence is named"
+    assert '"--paired-tag-max-age-hours"' in stage0, "stage 0 forwards the window to its release-floor leg"
+    after = step.split("--paired-tag-max-age-hours <h>", 1)[1][:1400]
+    assert "scripts/stage0_checks.py --release" in after and "--paired-deploy engine-service-vX.Y.Z --paired-tag-max-age-hours <h>" in after
+    assert "run the floor check directly" not in step, "stage 0 takes the flag; no workaround"
 
 
 def test_the_plugin_only_lane_runs_the_mandatory_pins_hand_run_before_its_merge() -> None:
@@ -771,8 +770,6 @@ def test_the_plugin_only_lane_runs_the_mandatory_pins_hand_run_before_its_merge(
 def _gh_shim(tmp_path: Path, runs: list[dict]) -> Path:
     """A `gh` that answers a check-runs read the way GitHub does: `filter=latest` in the URL keeps only the newest run of each name,
     anything else returns every run, stale ones too. `runs` is oldest first."""
-    import json
-
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     data = tmp_path / "runs.json"
@@ -806,8 +803,6 @@ def _rule1_gh_command(marker: str) -> str:
 
 
 def _run_rule1(tmp_path: Path, marker: str, runs: list[dict]) -> list[str]:
-    import subprocess
-
     shim = _gh_shim(tmp_path, runs)
     cmd = _rule1_gh_command(marker).replace("<tag-sha>", "a" * 40).replace("<develop-sha>", "b" * 40)
     out = subprocess.run(["bash", "-c", cmd], env={"PATH": f"{shim}:{os.environ['PATH']}"}, capture_output=True, text=True, check=True).stdout

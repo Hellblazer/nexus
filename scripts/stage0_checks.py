@@ -176,6 +176,7 @@ class Ctx:
     hand: bool = True            # a hand run (not CI): Maven stops early
     with_java: bool = False
     paired_deploy: str = ""
+    paired_tag_max_age_hours: str = ""     # hours, forwarded to the --paired-deploy floor leg only when given (the floor check's own default is 72)
     require_windows: str = ""
     java_lab_class: str = ""
     meta_background: bool = False          # the meta-tests leg is deferred to a detached job the push script launches after PUSH_OK (a hand run: inline)
@@ -456,11 +457,11 @@ def first_run_triage_problem(text: str) -> str | None:
     return None if not open_ else "CUT BLOCKED, first-run findings not fixed or accepted:\n" + "\n".join(open_)
 
 
-def _release_floor_leg(name: str, flag: str, tag: str) -> Leg:
-    reproduce = f"uv run python scripts/check_engine_release_floor.py{f' {flag} {tag}' if flag else ''}"
+def _release_floor_leg(name: str, flag: str, tag: str, extra: tuple[str, ...] = ()) -> Leg:
+    reproduce = f"uv run python scripts/check_engine_release_floor.py{f' {flag} {tag}' if flag else ''}{''.join(f' {a}' for a in extra)}"
 
     def run(ctx: Ctx) -> LegResult:
-        code, out = _exec([ctx.python, "scripts/check_engine_release_floor.py", *([flag, tag] if flag else [])], ctx.repo, CHEAP)
+        code, out = _exec([ctx.python, "scripts/check_engine_release_floor.py", *([flag, tag, *extra] if flag else [])], ctx.repo, CHEAP)
         return LegResult(True, reproduce=reproduce) if code == 0 else _red(f"the engine floor check exited {code}.\n{_clip(out)}", reproduce)
 
     return Leg(name, CHEAP, run, needs=("scripts/check_engine_release_floor.py",), pure=False, reproduce=reproduce)
@@ -556,7 +557,8 @@ def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
     else:
         skipped["java-walkers"] = "no service/ path in the outbound range (--with-java runs it anyway)"
     if ctx.release:
-        legs.append(_release_floor_leg("release-floor", "--paired-deploy" if ctx.paired_deploy else "", ctx.paired_deploy))
+        window = ("--paired-tag-max-age-hours", ctx.paired_tag_max_age_hours) if ctx.paired_deploy and ctx.paired_tag_max_age_hours else ()
+        legs.append(_release_floor_leg("release-floor", "--paired-deploy" if ctx.paired_deploy else "", ctx.paired_deploy, window))
         if ctx.require_windows:
             legs.append(_release_floor_leg("release-floor-windows", "--require-windows", ctx.require_windows))
         legs += [_step8_greps_leg(), _step8_pytest_leg(), _first_run_triage_leg(), _plugins_static_leg()]
@@ -804,6 +806,7 @@ def _build_ctx(args: argparse.Namespace, tree: Path) -> Ctx:
         python=args.python, release=args.release, enforce=args.enforce,
         clean=not gate._git(repo, "status", "--porcelain").strip(), head_is_tip=gate._git(repo, "rev-parse", "HEAD").strip() == tip,
         hand=not os.environ.get("GITHUB_ACTIONS"), with_java=args.with_java, paired_deploy=args.paired_deploy,
+        paired_tag_max_age_hours="" if args.paired_tag_max_age_hours is None else f"{args.paired_tag_max_age_hours:g}",
         require_windows=args.require_windows, java_lab_class=args.java_lab_class, meta_background=args.meta_background,
         artifact_dir=args.handover.parent if args.handover else None)
 
@@ -836,6 +839,8 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
     parser.add_argument("--release", action="store_true", help="add the release legs: floor check, Step 8 greps and pytest lines, first-run triage, plugins --static-only")
     parser.add_argument("--enforce", action="store_true", help="exit 1 on any red (the default reports and exits 0)")
     parser.add_argument("--paired-deploy", default="", metavar="TAG", help="--release: run the floor check as --paired-deploy TAG")
+    parser.add_argument("--paired-tag-max-age-hours", type=float, default=None, metavar="H",
+                        help="--release, with --paired-deploy: forward the floor check's tag-age window (hours; its default is 72), for a paired cut that slipped past it and still pins the tag")
     parser.add_argument("--require-windows", default="", metavar="TAG", help="--release: also run the floor check as --require-windows TAG")
     parser.add_argument("--with-java", action="store_true", help="run the Java walker leg although no service/ path is in the range")
     parser.add_argument("--java-lab-class", default="", metavar="CLASS", help="on a lab host: pass --lab-run CLASS to scripts/mvnw-leased.sh")
@@ -850,6 +855,8 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
     parser.add_argument("--python", default=sys.executable, help="the interpreter the legs run under")
     args = parser.parse_args(argv)
+    if args.paired_tag_max_age_hours is not None and not (args.release and args.paired_deploy):
+        parser.error("--paired-tag-max-age-hours is the window of the --paired-deploy floor check: it needs --release and --paired-deploy TAG")
     if args.meta_background and args.launch_note is None:
         parser.error("--meta-background defers the meta-tests to a job somebody launches: it needs --launch-note FILE to say what to launch")
 
