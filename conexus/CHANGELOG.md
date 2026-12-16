@@ -1,5 +1,9 @@
 # Changelog
 
+## [8.10.1] - 2026-12-16
+
+Plugin version aligned with conexus 8.10.1. The eight eval-fixture plugins under `conexus/evals` (o21 to o27 `denial-guard`, o34 `repo-watch`) no longer carry a nested `.claude-plugin/plugin.json`, so claude.ai account marketplaces accept conexus again and it reaches Desktop chat and Cowork (GH #1708).
+
 ## [8.10.0] - 2026-12-15
 
 Plugin version aligned with conexus 8.10.0. These plugin changes become live at this pin; the list below is the ledger `conexus/PENDING_RELEASE.md` carried.

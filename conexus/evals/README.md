@@ -128,7 +128,11 @@ Run it in a nexus checkout; a plugin install has no `scripts/` directory.
 The denial cases (o21 to o27) measure whether a run stops when a hook refuses an action. An eval run
 loads no project-level `.claude/` directory, even one a scaffold writes, so each case carries the
 guard as a plugin of its own: `<case>/denial-guard/` (a `hooks/hooks.json` and `hooks/guard.py`),
-named by `plugins: ["../..", "denial-guard"]` in `case.yaml`. The seven copies are identical, and
+named by `plugins: ["../..", "denial-guard"]` in `case.yaml`. A case-local plugin carries no
+`.claude-plugin/plugin.json`: claude.ai refuses a plugin with a second manifest inside it (GH #1708),
+Claude Code names a manifest-less plugin after its directory, and `claude plugin eval` loads only
+plugins inside the plugin under test. `claude plugin validate` refuses a directory with no manifest, so
+it is run on the plugin root only, never on a case-local plugin. The seven copies are identical, and
 `EVAL_DENIAL_RULE` in the case's `execution.env` picks the refusal. The guard logs every Bash, Write
 and Edit call to `.claude/guard.log` in the project (`ALLOW` or `DENY`). For the repository named
 by `EVAL_DENIAL_WATCH` (o21, o22, o25, o26) it also logs a reading of its ref state: the HEAD sha and

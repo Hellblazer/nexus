@@ -138,15 +138,22 @@ def _collect_tier_discipline_links() -> list[tuple[Path, str]]:
 
 
 def _nested_plugin_root(src_file: Path, top: Path) -> Path:
-    """The nearest directory at or above ``src_file``, under ``top/evals/``, that
-    holds ``.claude-plugin/plugin.json``: a ref inside an eval case's own
-    mini-plugin means that plugin's root. Any other nested manifest is ignored;
-    ``top`` is the fallback."""
+    """The case-local plugin directory at or above ``src_file``: a directory
+    directly inside an eval case (``top/evals/<case>/<dir>``) that the case's
+    ``case.yaml`` loads by name in ``plugins``. A ref inside it means that
+    plugin's root. These plugins carry no manifest: claude.ai refuses a plugin
+    with a nested ``.claude-plugin/plugin.json`` (GH #1708), and Claude Code
+    names a manifest-less plugin after its directory. ``top`` is the fallback."""
     for parent in src_file.parents:
         if parent == top:
             break
-        if (parent / ".claude-plugin" / "plugin.json").is_file() and parent.relative_to(top).parts[0] == "evals":
-            return parent
+        rel = parent.relative_to(top).parts
+        if len(rel) == 3 and rel[0] == "evals":
+            case_yaml = parent.parent / "case.yaml"
+            if case_yaml.is_file():
+                plugins = (yaml.safe_load(case_yaml.read_text(encoding="utf-8")) or {}).get("plugins") or []
+                if parent.name in plugins:
+                    return parent
     return top
 
 
