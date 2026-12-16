@@ -185,6 +185,7 @@ def _java(ctx: s0.Ctx, monkeypatch: pytest.MonkeyPatch, out: str, code: int = 0)
         return code, out
 
     monkeypatch.setattr(s0, "_exec", fake_exec)
+    monkeypatch.setenv("NX_LOCAL_HEAVY", "1")      # these tests are about the local Maven run; the routing off a lab host is tested below
     leg = next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "java-walkers")
     return s0.run_leg(leg, ctx), seen
 
@@ -363,3 +364,85 @@ def test_the_hand_maven_lines_the_selectors_print_carry_the_early_stop(tmp_path:
     sat._service(tmp_path, sat.Index(files={}), ["service/src/test/java/dev/nexus/service/AFooTest.java"], picked, {}, False, sat.Selection(), sat.Selection())
     (note,) = [n for n in picked.notes if n.startswith("service/ changed: run the touched engine classes")]
     assert "-Dsurefire.skipAfterFailureCount=5" in note and "-Dtest=AFooTest" in note
+
+
+# ── the Java leg off a lab host goes through lab-remote ──────────────────────
+
+def _routed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, tools: set[str], out: str = "", code: int = 0, env: dict[str, str] | None = None,
+            lab_class: str = "") -> tuple[s0.LegResult, list[list[str]], list[Path]]:
+    """The real Java leg with ``shutil.which`` and ``s0._exec`` faked: (its result, every argv it ran, every cwd)."""
+    ran: list[list[str]] = []
+    cwds: list[Path] = []
+
+    def fake_exec(argv, cwd, cost, extra_env=None):  # noqa: ANN001
+        ran.append(list(argv))
+        cwds.append(Path(cwd))
+        return code, out
+
+    monkeypatch.setattr(s0.shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}" if name in tools else None)
+    monkeypatch.setattr(s0, "_exec", fake_exec)
+    monkeypatch.delenv("NX_LOCAL_HEAVY", raising=False)
+    for key, value in (env or {}).items():
+        monkeypatch.setenv(key, value)
+    ctx = _java_ctx(tmp_path, java_lab_class=lab_class)
+    leg = next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "java-walkers")
+    result = s0.run_leg(leg, ctx)
+    return result, ran, cwds
+
+
+def test_on_a_lab_host_the_leg_keeps_its_local_lab_run_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, ran, _cwds = _routed(tmp_path, monkeypatch, tools={"lab-run"}, out=_all_ran(), lab_class="lab-m")
+    assert result.ok and len(ran) == 1
+    assert ran[0][:3] == ["scripts/mvnw-leased.sh", "--lab-run", "lab-m"] and "lab-remote" not in ran[0]
+
+
+def test_on_the_laptop_the_leg_runs_through_lab_remote_from_the_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No lab-run on PATH, so no Maven here: ``lab-remote -c lab-m -- env NX_BUILD_LEASE_WAIT=<n> scripts/mvnw-leased.sh test ...`` from the checkout
+    the leg judges, with no --host. lab-remote does not forward the environment, so the lease wait is on the remote command line."""
+    result, ran, cwds = _routed(tmp_path, monkeypatch, tools={"lab-remote"}, out=_all_ran())
+    assert result.ok, result.detail
+    (argv,) = ran
+    assert argv[:5] == ["/usr/bin/lab-remote", "-c", "lab-m", "--", "env"] and "--host" not in argv
+    assert argv[5] == f"NX_BUILD_LEASE_WAIT={s0.lease_wait_s()}" and argv[6] == "scripts/mvnw-leased.sh" and "--lab-run" not in argv
+    assert argv[7] == "test" and any(a.startswith("-Dtest=") for a in argv) and "-Dsurefire.skipAfterFailureCount=5" in argv
+    assert cwds == [_java_ctx(tmp_path).repo], "lab-remote copies the directory it is run from: the checkout"
+    assert "lab-remote -c lab-m -- scripts/mvnw-leased.sh" in result.reproduce, "the reproduce line names the explicit lab-remote path"
+
+
+def test_a_lab_class_given_on_the_laptop_is_the_lab_remote_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _result, ran, _cwds = _routed(tmp_path, monkeypatch, tools={"lab-remote"}, out=_all_ran(), lab_class="lab-s")
+    assert ran[0][1:3] == ["-c", "lab-s"]
+
+
+def test_a_laptop_without_lab_remote_is_unverified_with_the_command_and_runs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, ran, _cwds = _routed(tmp_path, monkeypatch, tools=set())
+    assert ran == [] and not result.ok and result.unverified and result.detail.startswith("UNVERIFIED"), result.detail
+    assert "lab-remote is not on PATH" in result.detail and "lab-remote -c lab-m -- scripts/mvnw-leased.sh" in result.reproduce
+
+
+@pytest.mark.parametrize("code, out", [(98, "lab-remote: another run holds this worktree's copy\n"), (255, "lab-remote: ssh to chas failed\n"),
+                                       (97, "lab-remote: the host's copy is missing\n"), (75, "lab-remote: the preflight refused the run\n")])
+def test_a_lab_remote_failure_is_unverified_never_red(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, out: str) -> None:
+    result, ran, _cwds = _routed(tmp_path, monkeypatch, tools={"lab-remote"}, out=out, code=code)
+    assert len(ran) == 1 and not result.ok and result.unverified and result.detail.startswith("UNVERIFIED"), result.detail
+    assert f"exited {code}" in result.detail and "lab-remote -c lab-m -- scripts/mvnw-leased.sh" in result.reproduce
+    assert s0.verdict({"java-walkers": result}, enforce=True) == 0
+
+
+def test_a_real_maven_red_through_lab_remote_is_red_and_a_held_lease_there_is_unverified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    red, _ran, _cwds = _routed(tmp_path, monkeypatch, tools={"lab-remote"}, out="[ERROR] Tests run: 3, Failures: 1\n", code=1)
+    assert not red.ok and not red.unverified and "exited 1" in red.detail
+    held, _ran, _cwds = _routed(tmp_path, monkeypatch, tools={"lab-remote"}, code=75,
+                                out="build_lease_acquire: REFUSED — service build lease 'service' is held by someone\n")
+    assert held.unverified and "build lease" in held.detail
+
+
+def test_a_surefire_gap_through_lab_remote_is_still_red(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, _ran, _cwds = _routed(tmp_path, monkeypatch, tools={"lab-remote"}, out=_all_ran(RawSqlGateTest={"skipped": 1}))
+    assert not result.ok and not result.unverified and "RawSqlGateTest skipped 1 of 4" in result.detail
+
+
+def test_nx_local_heavy_keeps_the_local_run_on_the_laptop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, ran, cwds = _routed(tmp_path, monkeypatch, tools=set(), out=_all_ran(), env={"NX_LOCAL_HEAVY": "1"})
+    assert result.ok and len(ran) == 1 and ran[0][0] == "scripts/mvnw-leased.sh" and "lab-remote" not in " ".join(ran[0])
+    assert "--lab-run" not in ran[0]

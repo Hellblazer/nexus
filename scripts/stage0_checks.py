@@ -31,7 +31,9 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
 * when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run. Green needs a surefire
   ``Tests run`` line for each of the seven, none with zero tests or a skip. The run waits for the build lease for a sixth of the leg's bound
   (``NX_BUILD_LEASE_WAIT`` if smaller); a lease still held then is ``UNVERIFIED`` (neither green nor red, not refused by ``--enforce``: a busy box
-  says nothing about the code);
+  says nothing about the code). Where ``lab-run`` is not on PATH (a laptop) the run goes through ``lab-remote -c <class> -- env
+  NX_BUILD_LEASE_WAIT=<n> scripts/mvnw-leased.sh ...`` from the checkout, never as local Maven; a lab-remote exit of 75, 97, 98 or 255 or no lab-remote on
+  PATH is UNVERIFIED, and ``NX_LOCAL_HEAVY=1`` runs Maven here as before;
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
 
@@ -327,23 +329,59 @@ def walker_problems(out: str, classes: list[str]) -> list[str]:
     return problems
 
 
+#: ``lab-remote`` exits that mean the run never reached Maven: 75 its preflight refused, 97 the host's copy is missing, 98 another run holds the
+#: copy, 255 ssh or the sync failed. The leg is UNVERIFIED on them, never red.
+LAB_REMOTE_NOT_RUN = (75, 97, 98, 255)
+DEFAULT_LAB_CLASS = "lab-m"
+
+
+def _java_reproduce(lab_class: str = DEFAULT_LAB_CLASS) -> str:
+    tail = "test -Dnexus.ddl.suite=main -Dtest=<the seven walker classes>"
+    return (f"on a lab host: scripts/mvnw-leased.sh --lab-run {lab_class} {tail}; from the laptop: lab-remote -c {lab_class} -- scripts/mvnw-leased.sh {tail} "
+            "(NX_LOCAL_HEAVY=1 runs it here)")
+
+
+def java_route(ctx: Ctx) -> str:
+    """Where the Maven run happens: ``local`` (lab-run is on PATH, so a lab host, or ``NX_LOCAL_HEAVY=1`` says this machine may), else ``lab-remote``
+    (a laptop has no lab-run, and AGENTS.md sends its Maven through lab-remote)."""
+    return "local" if shutil.which("lab-run") or os.environ.get("NX_LOCAL_HEAVY") else "lab-remote"
+
+
 def _java_leg() -> Leg:
-    reproduce = "scripts/mvnw-leased.sh --lab-run lab-m test -Dnexus.ddl.suite=main -Dtest=<the seven walker classes>"
+    reproduce = _java_reproduce()
 
     def run(ctx: Ctx) -> LegResult:
         missing, present = java_walker_classes(ctx.repo)
         problems = [f"walker class {c} has no source under {JAVA_TEST_ROOT} (a leg whose class is missing is a red, never a skip)" for c in missing]
         if not present:
             return _red("\n".join(problems), reproduce)
-        code, out = _exec(java_command(present, hand=ctx.hand, lab_class=ctx.java_lab_class), ctx.repo, HEAVY, {"NX_BUILD_LEASE_WAIT": str(lease_wait_s())})
+        wait = str(lease_wait_s())
+        remote = java_route(ctx) == "lab-remote"
+        cls = ctx.java_lab_class or DEFAULT_LAB_CLASS
+        reproduce_here = _java_reproduce(cls)
+        if remote:
+            lab_remote = shutil.which("lab-remote")
+            if lab_remote is None:
+                return LegResult(False, "UNVERIFIED: this machine has no lab-run and lab-remote is not on PATH, so the Java walkers were not run (Maven is "
+                                        "not run on a laptop). Run the line below from a lab-remote machine, or set NX_LOCAL_HEAVY=1 to run it here.",
+                                 unverified=True, reproduce=reproduce_here)
+            # lab-remote copies the directory it is run from and does not forward the environment: the lease wait is on the remote command line.
+            argv = [lab_remote, "-c", cls, "--", "env", f"NX_BUILD_LEASE_WAIT={wait}", *java_command(present, hand=ctx.hand, lab_class="")]
+            code, out = _exec(argv, ctx.repo, HEAVY)
+            if code in LAB_REMOTE_NOT_RUN and not (code == LEASE_HELD_EXIT and "build lease" in out) and not problems:
+                return LegResult(False, f"UNVERIFIED: lab-remote exited {code} before any Maven result (75 preflight refused, 97 the host's copy is missing, "
+                                        f"98 another run holds the copy, 255 ssh or the sync failed), so no walker was walked.\n{_clip(out)}",
+                                 unverified=True, reproduce=reproduce_here)
+        else:
+            code, out = _exec(java_command(present, hand=ctx.hand, lab_class=ctx.java_lab_class), ctx.repo, HEAVY, {"NX_BUILD_LEASE_WAIT": wait})
         if code == LEASE_HELD_EXIT and "build lease" in out and not problems:
             return LegResult(False, f"UNVERIFIED: another build holds the build lease on this box and the wait ended; no Maven ran, so no walker was walked. "
-                                    f"Rerun when it is free, or on a lab host (--java-lab-class).\n{_clip(out)}", unverified=True, reproduce=reproduce)
+                                    f"Rerun when it is free, or on a lab host (--java-lab-class).\n{_clip(out)}", unverified=True, reproduce=reproduce_here)
         if code != 0:
             problems.append(f"the Maven run exited {code}.\n{_clip(out)}")
         else:
             problems += walker_problems(out, present)
-        return LegResult(not problems, "\n".join(problems), reproduce=reproduce)
+        return LegResult(not problems, "\n".join(problems), reproduce=reproduce_here)
 
     return Leg("java-walkers", HEAVY, run, pure=False, reproduce=reproduce)
 
