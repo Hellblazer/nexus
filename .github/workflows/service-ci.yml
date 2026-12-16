@@ -54,8 +54,12 @@ permissions:
 #
 # Who cancels, and who never does:
 #   pull_request                    cancels a superseded run (the 2026-07-06 CI-cost rule, unchanged).
-#   push to develop                 never cancels, as before: this workflow's push runs are the evidence a cut reads, and a
-#                                   cancelling develop would let a later push cancel the run on the frozen TAG_SHA. The cut
+#   push to develop                 never cancels a RUNNING run, as before: this workflow's push runs are the evidence a cut reads,
+#                                   and a cancelling develop would let a later push cancel the run on the frozen TAG_SHA. A
+#                                   PENDING run is another case: a group holds one running and one pending run, so a newer
+#                                   push replaces a pending one (GitHub cancels it; cancel-in-progress does not govern that).
+#                                   The pending run on TAG_SHA can be replaced that way, which delays the cut and gives no
+#                                   wrong verdict (a cancelled run is no verdict, nexus.ci_service_verdict). The cut
 #                                   removes the older develop runs itself at the freeze instead: `python -m
 #                                   nexus.ci_service_verdict cancel <TAG_SHA>` cancels the runs in progress or pending on a
 #                                   strict ancestor of TAG_SHA, and nothing else (engine-release Step 2).
