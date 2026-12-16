@@ -103,6 +103,7 @@ class Parsed:
     unresolved: list = field(default_factory=list)  # why the text cannot be read (round 4): with a git word in it, the text is denied
     ifs: bool = False  # IFS is named anywhere in the text: an unquoted expansion splits on something else than blanks
     unquoted: frozenset = frozenset()  # names (and `@`, `*`, digits) the text expands outside quotes anywhere
+    arith_depth: int = 0  # inside the body of a `$(( ))`: its words are arithmetic, not commands
     trap_words: set = field(default_factory=set)  # every word of every trap body, to meet the aliases the text defines later
 
 
@@ -288,11 +289,18 @@ def _normalise(events: list[tuple[str, object]]) -> list[tuple[str, object]]:
     out: list[tuple[str, object]] = []
     closers: list[int] = []  # open `{` groups inside a coproc group, per coproc group: the one that closes it is rewritten to `)`
     n = len(events)
+    array_open = False  # after `NAME=` and `(`: the next simple command holds the elements, words that nothing runs
     for idx, (kind, val) in enumerate(events):
         if kind == "op":
+            if array_open and val == ")":
+                array_open = False
             out.append((kind, val))
             continue
         words: list[str] = val  # type: ignore[assignment]
+        if array_open:
+            out.append(("simple", [":", *words]))
+            array_open = False
+            continue
         if closers and words[:1] in (["{"], ["}"]):
             if words[0] == "{":
                 closers[-1] += 1
@@ -327,6 +335,7 @@ def _normalise(events: list[tuple[str, object]]) -> list[tuple[str, object]]:
             if words[:-1]:
                 out.append(("simple", words[:-1]))
             out.append(("simple", ["unset", m.group(1)]))
+            array_open = True
             continue
         out.append((kind, val))
     return out
@@ -591,7 +600,7 @@ def _parse_text(
     # `$((...))` is arithmetic in the current shell, and it can assign: a body that is wholly one parenthesised group is read as one
     arith = {i for i, b in enumerate(sub_bodies) if re.fullmatch(r"\s*\(.*\)\s*", b, re.S)}
     traps_from = len(out.trap_bodies)
-    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders, arith, len(sub_bodies), depth > 0)
+    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders, arith, len(sub_bodies), depth > 0, _arith_opens(blanked))
     for body in out.trap_bodies[traps_from:]:  # a trap body runs when the signal comes, where the shell is then: anywhere
         before = len(out.cmds)
         _parse_text(body, frozenset({None}), out, [], depth + 1, cdpath_env)
@@ -604,7 +613,36 @@ def _parse_text(
         if paired and any(holders[i] is c for c in out.fn_cmds):  # a `$( )` in a function body runs where the function is called, as the body does:
             out.deferred.append((body, depth + 1))  # read once the text is read, from every directory it reaches
             continue
-        _parse_text(body, (frozenset(holders[i].dirs) if paired else frozenset(seen_dirs)) or start, out, [], depth + 1, cdpath_env)
+        prev_arith = out.arith_depth
+        out.arith_depth = 1 if re.fullmatch(r"\(.*\)", body, re.S) else 0  # `$(( x ))` reaches here as `( x )`; `$( (x) )` has blanks outside
+        try:
+            _parse_text(body, (frozenset(holders[i].dirs) if paired else frozenset(seen_dirs)) or start, out, [], depth + 1, cdpath_env)
+        finally:
+            out.arith_depth = prev_arith
+
+
+def _arith_opens(text: str) -> int:
+    """How many times *text* opens a `((` arithmetic command outside quotes (not `$((`, which is blanked before this): `( (` is a subshell in a
+    subshell, and the events cannot tell the two apart, so a text where the counts differ reads no `((` as arithmetic."""
+    n = i = 0
+    sq = dq = False
+    while i < len(text):
+        c = text[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 1
+        elif dq:
+            dq = c != '"'
+        elif c == "'":
+            sq = True
+        elif c == '"':
+            dq = True
+        elif text.startswith("((", i) and text[i - 1:i] != "$":
+            n += 1
+            i += 1
+        i += 1
+    return n
 
 
 _ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -755,8 +793,9 @@ def _region_facts(events: list[tuple[str, object]], flags: list[bool], fn_flags:
 def _interpret(
     events: list[tuple[str, object]], start: frozenset, out: Parsed, bodies: list[str], cdpath_env: bool,
     seen_dirs: set, holders: "list[Cmd] | None" = None, arith_subst: "set[int] | None" = None, n_bodies: int = 0,
-    inner: bool = False,
+    inner: bool = False, text_arith: int = 0,
 ) -> None:
+    n_ev = len(events)
     regions, fn_flags = _regions(events)
     region_changes, in_function = _region_facts(events, regions, fn_flags)
     # Functions the text defines, whether any of them changes the directory, and whether it redefines a command that does.
@@ -795,6 +834,11 @@ def _interpret(
     snaps: list[tuple[dict, dict, set]] = []  # names as they were at each open `(`: a subshell's assignments do not outlive it
     arith: list[bool] = []  # per open `(`: it opens `((`, which runs in the current shell, so what it assigns outlives the parens
     if_depth = 0
+    # `((` read as arithmetic only when every `(` `(` in the events is a `((` in the text: a spaced `( (` is two subshells, and a command
+    arith_pairs = sum(1 for k in range(n_ev) if events[k] == ("op", "(") and k + 1 < n_ev and events[k + 1] == ("op", "(") and (k == 0 or events[k - 1] != ("op", "(")))
+    arith_real = arith_pairs == text_arith
+    dbrack = False  # inside `[[ ... ]]`: the words are operands of a test
+    arm_pat = False  # between `;;` (or `case x in`) and the `)` that ends a `case` pattern: the words are patterns
     pwd_set = False  # PWD was assigned or rewritten: `$PWD` is no longer the directory the last cd reached
     cmd_words = [val for kind, val in events if kind == "simple"]
     home_mark = {HOME_MARK: "1"} if out.home_reassigned else {}
@@ -818,6 +862,7 @@ def _interpret(
                 last_op = "("
                 continue
             if op == ")":
+                arm_pat = False
                 if stack:
                     s_ok, s_fail, _mode = stack.pop()
                     ok, fail = s_ok, s_fail
@@ -838,6 +883,7 @@ def _interpret(
             elif op in (";", ";;"):
                 acc = frozenset()
                 lst_ok, lst_fail = ok, fail
+                arm_pat = arm_pat or op == ";;"
             elif op == "&":
                 ok, fail = lst_ok, lst_fail  # the whole list before `&` ran in a subshell: nothing it did reaches what follows
             last_op = op  # type: ignore[assignment]
@@ -926,8 +972,19 @@ def _interpret(
                 words = [*words[:idx_head], *parts, *words[idx_head + 1:]]
                 head_word = parts[0]
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
-        if idx_head < len(words) and ("$" in head_word or "`" in head_word or head_word == SUBST or _BRACE.search(head_word) is not None
-                                      or (head_word not in ("[", "[[", "]]") and any(c in head_word for c in "*?["))):
+        # words that are not commands: operands of `[[ ]]`, a `case` pattern, arithmetic, the elements of an array
+        not_command = dbrack or arm_pat or out.arith_depth > 0 or (arith_real and any(arith)) or "[[" in words[:3]
+        if "[[" in words[:3]:
+            dbrack = "]]" not in words
+        elif dbrack and "]]" in words:
+            dbrack = False
+        if first == "case" and words[-1:] == ["in"]:
+            arm_pat = True
+        elif first == "esac":
+            arm_pat = False
+        if not not_command and idx_head < len(words) and (
+                "$" in head_word or "`" in head_word or head_word == SUBST or _BRACE.search(head_word) is not None
+                or (head_word not in ("[", "[[", "]]") and any(c in head_word for c in "*?["))):
             unresolve(out, "command-word", head_word)  # a command word the shell fills in, whose value this text does not fix
         cmd = Cmd(words, idx_head, assigns, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
                   env_chdir=env_chdir,

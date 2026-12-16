@@ -1019,3 +1019,17 @@ for _c in ("cd <sibling> && git -c user.name=\"$N\" status", "cd <sibling> && ls
 for _c in ("cd <sibling> && $'\\x67it' -C <primary> add f", "cd <sibling> && $'\\x63d' <primary>; git add f"):
     D4(_c, "command-word")
 A4("cd <sibling> && echo $'a\\nb'", "command-word", ("sibling",))
+
+# words that are not commands (operands of `[[ ]]`, case patterns, arithmetic, array elements) are not command words; the shapes that
+# only look like them (a spaced `( (`, a quoted `((`, a command after `esac`, `]]` or the array) are
+for _c in ("case $x in a) echo 1;; *) echo 2;; esac; git status", "case \"$1\" in start) echo s;; -h|--help) echo h;; *) echo d;; esac\ngit status",
+           "case $x in\n  a*) echo 1 ;;\n  $y) echo 2 ;;\n  *) echo 3 ;;\nesac\ngit log -1", "[[ -n $a && $b == x ]] && git status",
+           "[[ $a == b || $c == d* ]]; git status", "if [[ -n $a && $b == x ]]; then git status; fi", "(( a && $b )); git status", "args=(\"$@\"); git status",
+           "files=( $a $b ); git status", "files=( $(ls) ); git status", "declare -a arr=( $a $b ); git status", "x=$(( $a + 1 )); git status",
+           "for ((i=0;i<$n;i++)); do git status; done", "if (( $n > 1 )); then git status; fi"):
+    A4(_c, "not-a-command-word")
+for _c in ("( ( $X -C <primary> add f ) ); git status", "echo '(('; ( ( $X -C <primary> add f ) ); git status", "(( 1 )); ( ( $X ) ); git status",
+           "x=$( ( $X -C <primary> add f ) ); git status", "[[ -n x ]]; $X <primary>; git add f", "case x in a) true;; esac; $X <primary>; git add f",
+           "case x in a) $X <primary>;; esac; git add f", "case x in\na) $X <primary>;;\nesac\ngit add f", "a=( x ); $X <primary>; git add f",
+           "a=( ); $X <primary>; git add f", "cd <sibling> && [[ -n x ]] && $X <primary>; git add f", "cd <sibling> && x=$( $X <primary> ); git add f"):
+    D4(_c, "command-word")
