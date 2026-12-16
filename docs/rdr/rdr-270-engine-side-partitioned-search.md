@@ -2,7 +2,8 @@
 title: "Engine-side partitioned search: split a multi-collection /v1/vectors/search into per-collection-index arms"
 id: RDR-270
 type: Architecture
-status: draft
+status: accepted
+accepted_date: 2026-12-16
 priority: high
 author: Hal Hildebrand
 reviewed-by: self
