@@ -145,7 +145,7 @@ class TestMailboxContract:
         engine.handle("POST", "/v1/tuples/rd", a["identity_token"], {**pattern, "n": 3})
         assert engine.pending("i101")
         _, claim = engine.handle("POST", "/v1/tuples/in", a["identity_token"], {**pattern, "claimant": "i101", "lease_s": 30})
-        assert claim["row"]["id"] == msg and engine.mail[0].state == "claimed" and not engine.pending("i101")
+        assert claim["tuple"]["id"] == msg and engine.mail[0].state == "claimed" and not engine.pending("i101")
         assert engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1] == {"messages": []}
         engine.handle("POST", "/v1/tuples/ack", a["identity_token"], {"claim_id": claim["claim_id"], "claimant": "i101"})
         assert engine.mail[0].state == "acked" and engine.mail[0].consumed
