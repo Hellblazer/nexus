@@ -1,3 +1,0 @@
-### Fixed
-
-- **`nx doctor --check-search` no longer reports `model_drift` for every collection on a local bge install.** The expected model follows the install's embedding posture (bge-768 locally, Voyage on the voyage profile and in cloud mode), and either family's model is accepted for a content type because bge and Voyage collections can coexist (RDR-210); a wrong model, such as `voyage-code-3` on a docs collection, is still drift. A collection with no content type in its row or its label (a `c<id>`) is counted as unjudged and printed in a `Model check:` line; when every examined collection is unjudged the check says it did not run and exits 2 (GH #1702).

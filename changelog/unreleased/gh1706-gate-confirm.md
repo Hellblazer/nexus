@@ -1,3 +1,0 @@
-### Fixed
-
-- **A round-2 confirmation from the code reviewer no longer gets overwritten by the critic's.** `gate_record` takes a `role` (the value the writer passes as `agent=`) that ends the title, so the two confirmations of one commit are two records; the reviewer and critic agent texts pass it, and retry without it when the installed `nx` is older and refuses it. A confirm with no role is still accepted: its title ends in a digest of its body and its header says `role: not given`. Without a role an identical repeat keeps one record, a reworded rewrite makes a second record (it does not replace the first), and two writers with identical text share one record, so pass `role`. A role that reads as a round or a phase (`r2`, `p3`, `phase-3`) is refused (gh1706).
