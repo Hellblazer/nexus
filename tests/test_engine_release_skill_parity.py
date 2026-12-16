@@ -747,3 +747,103 @@ def test_both_release_skills_hold_the_deploy_request_on_the_same_trigger_and_quo
         assert SHARED_RELAY_TRIGGER in text, f"{doc.name} ({doc.parent.name}) must name the shared 6e relay trigger"
         assert SHARED_RELAY_FIGURES in text, f"{doc.name} ({doc.parent.name}) must quote the shared 6e figure list"
         assert "Part 2" in text and "Part 1" in text, f"{doc.name} ({doc.parent.name}) must name the two relay parts"
+
+
+# ── Cleanup round after the confirmation pass (nexus-zzbtl.22) ──────────────────────────────────────────────────────
+
+HALCYON_CREDIT = "halcyon (coordinator), 2026-12-16, under Sam's approve-all of the deep cut"
+_SAM_RULING_RE = re.compile(r"Sam(?:'s own|'s|,)? 2026-12-16")
+
+
+def test_the_widened_trigger_and_the_two_parts_are_credited_to_the_coordinator_not_to_sam() -> None:
+    """Confirmation F-b: Sam's 2026-12-16 ruling covers only 'a paired cut with a schema change waits for 6e'. Widening the
+    hold to Step 5b's trigger, and splitting the relay into two parts, are the coordinator's decisions under Sam's
+    approve-all of the deep cut (.claude/rules/ci-and-runners.md writes its coordinator credit in the same form)."""
+    assert "halcyon (coordinator), 2026-12-15, under Sam's approve-all of the deep cut" in _flat(REPO_ROOT / ".claude" / "rules" / "ci-and-runners.md"), \
+        "the credit form is the one ci-and-runners.md uses, with the date changed"
+    for doc in ENGINE_DOCS:
+        flat = _flat(doc)
+        assert HALCYON_CREDIT in flat, f"{doc.name} must credit the widened trigger and the two parts to the coordinator"
+        assert "(Sam, 2026-12-16)" not in flat, f"{doc.name}: a bare Sam credit on the relay hold"
+        assert f"{SHARED_RELAY_TRIGGER} (Sam" not in flat and f"(Sam, 2026-12-16) {SHARED_RELAY_TRIGGER}" not in flat
+        for m in _SAM_RULING_RE.finditer(flat):
+            near = flat[m.start() : m.end() + 160]
+            assert "schema change" in near, f"{doc.name}: Sam's ruling is cited for more than the schema-change wait: {near!r}"
+
+
+def test_the_authority_doc_describes_the_two_part_relay_in_its_overview_bullet_too() -> None:
+    """Confirmation F-a: the 'Version is tag-stamped' bullet still described one relay that waits on a schema change."""
+    bullet = _section(_flat(ENGINE_RELEASE_AUTHORITY), "- **Version is tag-stamped", "- **A cut is paired")
+    assert "On a paired cut that carries a schema change, the deploy relay also waits" not in bullet
+    assert "sends its relay in two parts" in bullet and "Part 1" in bullet and "Part 2" in bullet
+    assert "meets Step 5b's trigger (a changeset or a data-shape change)" in bullet
+
+
+def test_the_attestation_is_recorded_in_the_client_release_worktree_and_part_1_stands_on_a_slip() -> None:
+    """Confirmation F-f and walk C: name the tree the attestation is written in, and say a slip does not withdraw Part 1."""
+    step_6 = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
+    assert "in the client release worktree (the tree the pin commit is made in" in step_6
+    assert "a file written in the tag tree is not in a tree the pin commit carries" in step_6
+    assert "If the client release slips, Part 1 stands: it is not withdrawn, and the unpaired cut's single relay reuses its table and attestation" in step_6
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+        flat = _flat(doc)
+        assert "Part 1 stands" in flat, f"{doc.name} must say Part 1 stands when the client release slips"
+        assert "in the client release worktree" in flat or "recorded in the client release worktree" in flat, doc.name
+
+
+def test_the_cloud_leg_is_not_said_to_be_gated_by_6_1_on_a_paired_cut() -> None:
+    """Confirmation F-g: on a paired cut the cloud leg is the client's 6f, which never blocks the client tag; 6.1 is the
+    unpaired cut's run."""
+    step_3e = " ".join(_section(_skill(), "### 3e.", "### 3f.").split())
+    assert "Step 6.1 is what gates the paired client release" not in step_3e
+    assert "Step 6.1's run on an unpaired cut, the client release's Step 6f on a paired cut (which never blocks the client tag)" in step_3e
+
+
+def test_the_deploy_fires_at_the_client_tag_only_on_the_non_additive_paired_branch() -> None:
+    """Walk B: three sites said the deploy fires at client-tag push with no branch. The additive paired branch deploys first."""
+    skill = _skill()
+    step_3b = " ".join(_section(skill, "### 3b.", "### 3e.").split())
+    assert "On the non-additive paired branch the deploy fires at client-tag push" in step_3b
+    assert "on the additive paired branch (Step 6) the engine deploys before the client tag" in step_3b
+    step_7 = " ".join(_section(skill, "### 7. After", "## Relationship").split())
+    assert "On the non-additive paired branch the deploy relay fires at client-tag push" in step_7
+    assert "on the additive paired branch, where every wire-ledger `## Unshipped` entry leads with `[additive]`, the engine deploys BEFORE the client tag" in step_7
+    assert "bump rides the client release PAIRED with this engine's deploy" in step_7 and "The deploy relay fires at client-tag push" not in step_7, "the unconditional sentence is gone"
+    assert "on the non-additive paired branch the deploy fires at client-tag push" in _flat(ENGINE_RELEASE_AUTHORITY)
+
+
+def test_the_local_3j_sweep_failure_line_is_labelled_as_the_local_sweep() -> None:
+    """Walk E: 3j runs the cloud-leg script local-against-local, whose failure line is the script's one 'CLOUD LEG FAILED'
+    (tests/e2e/lib/cloud_leg.py). The step must say that line is the local sweep failing, not the cloud leg."""
+    script = (REPO_ROOT / "tests" / "e2e" / "lib" / "cloud_leg.py").read_text(encoding="utf-8")
+    assert 'lines.append("CLOUD LEG FAILED")' in script, "the script prints its one failure line whatever the mode"
+    step_3j = " ".join(_section(_skill(), "### 3j.", "### 4. Push").split())
+    assert "CLOUD LEG FAILED" in step_3j and "it prints on this local-against-local sweep too" in step_3j
+    assert "here it is the LOCAL 3j sweep failing, not the cloud leg of Step 6.1 or the client's Step 6f" in step_3j
+
+
+def test_step_6_says_a_red_precondition_holds_the_deploy_not_the_relay_and_what_an_unpaired_cut_does_with_a_blocking_entry() -> None:
+    """Walk F and G: a red --client-precondition is the expected result on a non-additive paired cut, where the relay goes
+    out with a trigger; an unpaired cut has no client tag to wait for."""
+    step_6 = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
+    assert "before surfacing the relay: a red exit means" not in step_6, "the red exit was worded as holding the relay"
+    assert "A red exit holds the deploy, not the relay, and on a non-additive paired cut it is the expected result" in step_6
+    assert "An unpaired cut has no client tag of its own to wait for" in step_6
+    assert "paired with the client release that ships the entry" in step_6 and "the ledger is clean before the relay" in step_6
+
+
+def test_step_5b_item_1_carries_the_5b1_label_every_reference_resolves_to() -> None:
+    """Walk H: 'Step 5b.1' was cited in five places and no heading carried the label."""
+    skill = _skill()
+    start = skill.index("### 5b.")
+    assert re.search(r"^1\. \*\*5b\.1\. Representative-scale rehearsal", skill[start : skill.index("\n2. ", start)], re.M)
+    assert skill.count("Step 5b.1") >= 3, "the references stay"
+
+
+def test_the_additive_test_judges_the_shipped_entries_tagged_with_this_release() -> None:
+    """Confirmation F-c, engine side: the client's Step 4b moved this release's entries to Shipped in the release commit,
+    and the test reads the tree named as that commit."""
+    step_6 = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
+    assert "it reads the tree the client release names as its release commit, which is after that release's Step 4b" in step_6
+    assert "the entries are the `## Shipped` entries tagged `shipped in vX.Y.Z` with this release" in step_6
+    assert "not `## Unshipped`, which 4b has emptied of them" in step_6
