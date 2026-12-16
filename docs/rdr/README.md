@@ -278,7 +278,7 @@ An RDR (Research-Design-Review) is a short document that records a technical dec
 | [RDR-261](rdr-261-trimming-subagent-start-up-context.md) | Trimming subagent start-up context: omitClaudeMd on read-only agents, a project-named rules file, and agent bodies cut to their role | Technical Debt | Closed | 2026-11-29 |
 | [RDR-262](rdr-262-a-tutorial-that-teaches-nexus-by-doing.md) | A tutorial that teaches nexus by doing: a paste prompt and /conexus:tutorial | Feature | Accepted | 2026-12-02 |
 | [RDR-263](rdr-263-an-rdr-tutorial-track.md) | An RDR tutorial track: learning the RDR loop by doing it | Feature | Accepted | 2026-12-05 |
-| [RDR-264](rdr-264-board-write-notices-in-the-tuple-space.md) | Board write notices in the tuple space: the engine announces each write to the threads and asks projects | Feature | Accepted | 2026-12-06 |
+| [RDR-264](rdr-264-board-write-notices-in-the-tuple-space.md) | Board write notices in the tuple space: the engine announces each write to the threads and asks projects | Feature | Closed | 2026-12-06 |
 | [RDR-265](rdr-265-session-states-in-the-tuple-space.md) | Session states in the tuple space: the tmux state hook posts each session's state and the board panel reads it | Feature | Closed | 2026-12-06 |
 | [RDR-267](rdr-267-wake-on-write-in-the-tuple-park-loop.md) | Wake on write in the tuple park loop: a parked wait queries only the subspaces that signalled | Architecture | Accepted | 2026-12-13 |
 | [RDR-268](rdr-268-native-conexus-integration-for-codex.md) | Native Conexus Integration for Codex | Architecture | Accepted | 2026-12-13 |

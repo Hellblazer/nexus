@@ -2,7 +2,8 @@
 title: "Board write notices in the tuple space: the engine announces each write to the threads and asks projects"
 id: RDR-264
 type: Feature
-status: accepted
+status: closed
+closed_date: 2026-12-16
 accepted_date: 2026-12-06
 priority: medium
 author: Hal Hildebrand
