@@ -265,10 +265,33 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
         else:
             args.append(a)
     verb = call.verb
+    if verb in T.STRICT_WORD_VERBS:
+        args = []
+        for a in call.args:
+            lit = P.expand(a, cmd.known) if P.has_expansion(a) else a
+            if lit is None or lit == "" or any(c.isspace() for c in lit):
+                return "a word the shell fills in"
+            args.append(lit)
     for g in call.globals_seen:
         name = g.split("=", 1)[0]
         if name not in T.GLOBAL_OK and name != "-c" and name != "--version":
             return name
+    if T.help_only(verb, args):
+        return None
+    if verb == "bundle":
+        ok, why, out = T.bundle_ok(args)
+        if not ok:
+            return why
+        if out not in ("", "-") and (ctx.makes_links or _place(ctx, where, out, cmd.known) == "primary"):
+            return "bundle create into the main checkout, or a path the shell fills in"
+        return None
+    if verb == "merge-file":
+        ok, why, out = T.merge_file_ok(args)
+        if not ok:
+            return why
+        if out and (ctx.makes_links or _place(ctx, where, out, cmd.known) == "primary"):
+            return "merge-file writes its first file (-p sends it to the output)"
+        return None
     if verb == "stash":
         sub = next((a for a in args if not a.startswith("-")), "")
         if sub not in ("list", "show"):

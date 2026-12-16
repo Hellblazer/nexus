@@ -85,7 +85,7 @@ _DIFF = _spec(
     ignore-space-at-eol ignore-blank-lines ignore-cr-at-eol function-context no-prefix relative text
     irreversible-delete ita-invisible-in-index no-ext-diff no-textconv compact-summary dirstat cumulative
     pickaxe-all pickaxe-regex no-color-moved no-index-stat shortstat default-prefix no-relative skip-to rotate-to
-    no-rename-empty rename-empty ws-error-highlight no-stat""",
+    no-rename-empty rename-empty ws-error-highlight no-stat no-index""",
     valued="""diff-filter unified abbrev word-diff word-diff-regex src-prefix dst-prefix line-prefix ignore-submodules
     submodule inter-hunk-context anchored diff-algorithm find-object color-moved color-moved-ws stat-width stat-name-width
     stat-count stat-graph-width break-rewrites detect-renames diff-merges""",
@@ -103,7 +103,7 @@ _LOG = _merge(
         do-walk grep-reflog show-notes-by-default""",
         valued="""max-count skip since until after before author committer grep pretty format date notes decorate-refs
         decorate-refs-exclude glob exclude encoding min-parents max-parents show-notes since-as-filter""",
-        short="cmtgi", shortv="nLE", digits=True,
+        short="cmtgiFE", shortv="nL", digits=True,
     ),
 )
 _SHOW = _merge(_LOG, _spec(long="quiet"))
@@ -183,6 +183,12 @@ _READ: dict[str, Spec] = {
     "archive": _spec(long="worktree-attributes list verbose", valued="format prefix add-file add-virtual-file mtime", short="lv0123456789", digits=True),
     "cherry": _spec(long="verbose abbrev", short="v"),
     "ls-remote": _spec(long="heads tags refs quiet symref get-url", valued="sort", short="qht"),
+    # nexus-h0krx.5: verbs that write nothing to the repository they run in. hash-object has no -w here (it writes a loose object),
+    # diff-tree and range-diff read commits and print, patch-id reads stdin.
+    "range-diff": _merge(_DIFF, _spec(long="no-dual-color left-only right-only notes no-notes", valued="creation-factor")),
+    "diff-tree": _merge(_LOG, _spec(long="root no-commit-id stdin recursive", short="r")),
+    "hash-object": _spec(long="stdin stdin-paths no-filters literally", valued="path", shortv="t"),
+    "patch-id": _spec(long="stable unstable verbatim"),
     "describe-dummy": _spec(),
 }
 _WORKTREE_LIST = _spec(long="porcelain verbose", valued="expire", short="vz")
@@ -200,14 +206,22 @@ _WORKTREE_ADD = _spec(long="detach quiet checkout no-checkout guess-remote no-gu
 _CONFIG_READ = _spec(
     long="""get get-all get-regexp list show-origin show-scope name-only null bool int bool-or-int path includes
     no-includes local global system worktree fixed-value""",
-    valued="type default", short="lzt",
+    valued="type default file blob", short="lzt", shortv="f",
 )
 _REMOTE_READ = _spec(long="verbose push all", short="vn")
+# Verbs that read when their flags say so and write otherwise; read_only_ok holds the condition.
+_APPLY = _spec(
+    long="""check stat numstat summary reverse index cached verbose quiet recount ignore-space-change ignore-whitespace unidiff-zero
+    no-add binary allow-empty inaccurate-eof""",
+    valued="whitespace directory exclude include", short="Rvq", shortv="pC",
+)
+_MERGE_FILE = _spec(long="stdout quiet diff3 zdiff3 ours theirs union", valued="marker-size diff-algorithm", short="pq", shortv="L")
+_MERGE_TREE = _spec(long="trivial-merge")
 
 #: Verbs the allowlist reads, for the case-table non-vacuity test (a verb listed here needs an allow case).
 READ_VERBS: tuple[str, ...] = tuple(sorted(
     {v for v in _READ if v != "describe-dummy"}
-    | {"branch", "tag", "worktree", "remote", "config", "fetch", "stash"}
+    | {"branch", "tag", "worktree", "remote", "config", "fetch", "stash", "apply", "merge-file", "merge-tree", "reflog", "bundle"}
 ))
 
 #: Flags that deny on the primary whatever the verb (they run a command or write a file).
@@ -272,6 +286,18 @@ def _positionals(args: list[str], spec: Spec) -> list[str]:
     return _walk(spec, args)[2]
 
 
+#: Verbs whose read-only form depends on a flag or word being absent (``apply`` without ``--check``, ``reflog expire``, ``hash-object -w``): a
+#: word the shell fills in at run time could be that flag or word, so each word is read as its literal value, and one that has none
+#: (an unknown variable, a substitution, a glob, a brace) or splits into several denies.
+STRICT_WORD_VERBS: frozenset[str] = frozenset({"apply", "merge-file", "merge-tree", "reflog", "bundle", "hash-object"})
+
+
+def help_only(verb: str, args: list[str]) -> bool:
+    """``git <builtin> -h`` and ``git <builtin> --help``, and nothing after them: git prints the usage, or runs ``git help``
+    on the verb, before the command does anything (git.c). With a word after it, ``-h`` may be a flag of the verb."""
+    return len(args) == 1 and args[0] in ("-h", "--help") and verb in GIT_BUILTINS
+
+
 def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, str]:
     """``(allowed, why not)``: is ``git <verb> <args>`` on the read-only allowlist, every flag included. The two
     conditioned writes (``fetch`` and ``worktree add``) are here, with their conditions. *target_exists* answers whether a
@@ -282,9 +308,30 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
         low = a.split("=", 1)[0]
         if low.startswith("-O") or low in EXEC_FLAGS:
             return False, a
+    if help_only(verb, args):
+        return True, ""  # usage, or the manual page: nothing is written
     if verb in _READ:
         ok, why = _flags_ok(_READ[verb], args if verb != "stash" else args)
         return ok, why
+    if verb == "apply":  # a dry run or a report writes nothing; the default applies the patch to the tree
+        ok, why = _flags_ok(_APPLY, args)
+        if not ok:
+            return False, why
+        return any(a in ("--check", "--stat", "--numstat", "--summary") for a in args), "apply that writes (needs --check, --stat, --numstat or --summary)"
+    if verb == "merge-file":  # without -p the result is written over the first file: the caller judges where that is
+        ok, why, out = merge_file_ok(args)
+        return (ok and not out), why or "merge-file writes its first file without -p"
+    if verb == "merge-tree":  # three operands is the old form that writes nothing; --write-tree writes the merge into the object store
+        ok, why = _flags_ok(_MERGE_TREE, args)
+        if not ok:
+            return False, why
+        return len(_positionals(args, _MERGE_TREE)) == 3, "merge-tree writes objects (--write-tree, or the two-operand form)"
+    if verb == "reflog":  # expire, delete and drop rewrite the logs
+        ok, why = _flags_ok(_LOG, args)
+        if not ok:
+            return False, why
+        pos = _positionals(args, _LOG)
+        return not pos or pos[0] not in ("expire", "delete", "drop"), "reflog " + (pos[0] if pos else "")
     if verb == "branch":
         ok, why = _flags_ok(_BRANCH_LIST, args)
         if not ok:
@@ -326,6 +373,42 @@ def fetch_ok(args: list[str]) -> tuple[bool, str]:
         if any(c in a for c in "$`") or "NXSUBST" in a:  # a word the shell fills in at run time may be a ``src:dst`` refspec, or several words
             return False, "fetch operand is not a literal"
     return True, ""
+
+
+def merge_file_ok(args: list[str]) -> tuple[bool, str, str]:
+    """``merge-file`` with its three operands: ``(ok, why, file it writes)``, the file being the first operand unless ``-p`` or
+    ``--stdout`` sends the result to the output ("" then)."""
+    ok, why = _flags_ok(_MERGE_FILE, args)
+    if not ok:
+        return False, why, ""
+    pos = _positionals(args, _MERGE_FILE)
+    if len(pos) != 3:
+        return False, "merge-file operands", ""
+    return True, "", "" if any(a in ("-p", "--stdout") for a in args) else pos[0]
+
+
+_BUNDLE_QUIET = frozenset({"-q", "--quiet", "--progress", "--no-progress"})
+
+
+def bundle_ok(args: list[str]) -> tuple[bool, str, str]:
+    """``bundle verify|list-heads <file>`` and ``bundle create <file> <revs>`` read the repository; ``(ok, why, output file)``, the
+    file being what ``create`` writes ("" for the other two, "-" for stdout). The caller judges where that file is. ``unbundle``
+    writes objects and is not here; ``create`` takes the quiet and progress flags and ``--version=<n>`` before the file, and after
+    it revisions and ``--all`` only."""
+    sub, rest = (args[0] if args else ""), args[1:]
+    if sub not in ("create", "verify", "list-heads"):
+        return False, "bundle " + sub, ""
+    flags = 0
+    while flags < len(rest) and (rest[flags] in _BUNDLE_QUIET or (sub == "create" and rest[flags].startswith("--version="))):
+        flags += 1
+    rest = rest[flags:]
+    if not rest or (rest[0].startswith("-") and rest[0] != "-"):
+        return False, "bundle " + sub + " file", ""
+    if sub != "create":
+        return (len(rest) == 1 or sub == "list-heads"), "bundle " + sub + " operands", ""  # list-heads takes optional refs
+    if any(a.startswith("-") and a != "--all" for a in rest[1:]):
+        return False, "a flag on bundle create beyond the quiet, progress and --all ones", ""
+    return True, "", rest[0]
 
 
 def worktree_add_ok(args: list[str], exists) -> tuple[bool, str]:

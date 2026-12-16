@@ -305,6 +305,11 @@ _READ_ALLOW = {
     "tag": "git tag -l", "stash": "git stash list | head", "worktree": "git worktree list", "remote": "git remote -v",
     "config": "git config --get user.name", "fetch": "git fetch origin", "version": "git --version",
     "archive": "git archive --format=tar HEAD", "cherry": "git cherry -v origin/develop", "ls-remote": "git ls-remote --heads origin",
+    # nexus-h0krx.5: verbs that write nothing to the repository they run in
+    "range-diff": "git range-diff HEAD~1..HEAD HEAD~1..HEAD", "diff-tree": "git diff-tree --no-commit-id --name-only -r HEAD",
+    "hash-object": "git hash-object f.txt", "patch-id": "git patch-id --stable", "apply": "git apply --check p.diff",
+    "merge-file": "git merge-file -p a.txt b.txt c.txt", "merge-tree": "git merge-tree HEAD HEAD HEAD", "reflog": "git reflog -5",
+    "bundle": "git bundle verify <scratch>/b.bundle",
 }
 for verb in T.READ_VERBS:
     A(_READ_ALLOW[verb], "primary", "allow:" + verb)
@@ -327,6 +332,74 @@ A("git -c color.ui=always log", "primary", "A:benign-c")
 A("git --no-pager log -1", "primary")
 A("git commit -m x", "primary", "main-session", agent=False)
 A("git reset --hard", "primary", "main-session", agent=False)
+
+# nexus-h0krx.5: inert verbs, decided by what each writes. A verb that writes into the repository's objects, refs, index or config
+# stays on the primary's deny side (hash-object -w, write-tree, stash create, merge-tree --write-tree, bundle unbundle, ...).
+for cmd, verb in (
+    ("git hash-object f.txt", "hash-object"), ("git hash-object --stdin", "hash-object"), ("git hash-object -t blob --no-filters f.txt", "hash-object"),
+    ("git hash-object --stdin-paths", "hash-object"), ("git hash-object --path=x.py f.txt", "hash-object"),
+    ("git range-diff HEAD~3..HEAD develop~3..develop", "range-diff"), ("git range-diff --no-color --creation-factor=60 a..b c..d", "range-diff"),
+    ("git range-diff --left-only --stat a b c", "range-diff"),
+    ("git diff-tree --no-commit-id --name-only -r HEAD", "diff-tree"), ("git diff-tree --cc --name-only -r HEAD", "diff-tree"),
+    ("git diff-tree -p --root HEAD", "diff-tree"), ("git diff-tree --stdin --name-status", "diff-tree"),
+    ("git apply --check p.diff", "apply"), ("git apply --stat p.diff", "apply"), ("git apply --numstat --summary p.diff", "apply"),
+    ("git show HEAD | git apply --check -R", "apply"), ("git apply --check --index p.diff", "apply"), ("git apply --check --cached p.diff", "apply"),
+    ("git apply --check --whitespace=fix -p1 p.diff", "apply"),
+    ("git merge-file -p a.txt b.txt c.txt", "merge-file"), ("git merge-file <scratch>/a.txt <scratch>/b.txt <scratch>/c.txt", "merge-file"),
+    ("git merge-file -L a -L b -L c <scratch>/a.txt <scratch>/b.txt <scratch>/c.txt", "merge-file"), ("git merge-file --stdout --diff3 -L a -L b -L c a.txt b.txt c.txt", "merge-file"),
+    ("git merge-tree HEAD HEAD HEAD", "merge-tree"), ("git merge-tree --trivial-merge HEAD HEAD HEAD", "merge-tree"),
+    ("git log -F --grep=a.b", "log"), ("git log -E --oneline --grep='a|b'", "log"), ("git -C <scratch> log -F --grep=x", "log"),
+    ("git clone -h", "help"), ("git init -h", "help"), ("git commit -h", "help"), ("git stash --help", "help"), ("git push --help", "help"),
+    ("git patch-id --stable", "patch-id"), ("git patch-id --verbatim", "patch-id"), ("git diff HEAD~1 | git patch-id", "patch-id"),
+    ("git diff --no-index a.txt b.txt", "diff-no-index"), ("git diff --no-index --stat a.txt b.txt", "diff-no-index"),
+    ("git reflog", "reflog"), ("git reflog -5 --date=iso", "reflog"), ("git reflog show HEAD", "reflog"), ("git reflog list", "reflog"),
+    ("git reflog exists refs/heads/develop", "reflog"),
+    ("git config --file <scratch>/c.cfg --list", "config-file"), ("git config -f <scratch>/c.cfg --get a.b", "config-file"),
+    ("git bundle create <scratch>/b.bundle HEAD", "bundle"), ("git bundle create -q <scratch>/b.bundle origin/develop..HEAD", "bundle"),
+    ("git bundle verify <scratch>/b.bundle", "bundle"), ("git bundle list-heads <scratch>/b.bundle", "bundle"), ("git bundle create - HEAD", "bundle"),
+):
+    A(cmd, "primary", "inert:" + verb)
+for cmd, verb in (
+    # what is written to the repository's objects, refs, index, config or tree
+    ("git hash-object -w f.txt", "hash-object"), ("git hash-object --stdin -w", "hash-object"), ("git hash-object -tblob -w f.txt", "hash-object"),
+    ("git hash-object --literally -w f.txt", "hash-object"), ("git hash-object --stdin-paths -w", "hash-object"),
+    ("git apply p.diff", "apply"), ("git apply --index p.diff", "apply"), ("git apply --cached p.diff", "apply"), ("git apply --check --apply p.diff", "apply"),
+    ("git apply --stat --apply p.diff", "apply"), ("git apply --reject p.diff", "apply"), ("git apply --3way --check p.diff", "apply"),
+    ("git apply --check --output=x p.diff", "apply"),
+    ("git merge-file a.txt b.txt c.txt", "merge-file"), ("git merge-file -q a.txt b.txt c.txt", "merge-file"),
+    ("git merge-file <primary>/a.txt <scratch>/b.txt <scratch>/c.txt", "merge-file"), ("git merge-file -L x $MF b c", "merge-file"),
+    ("git merge-file --object-id -p a b c", "merge-file"), ("git merge-file -p a.txt b.txt", "merge-file"),
+    ("git merge-tree --write-tree a b", "merge-tree"), ("git merge-tree --write-tree --name-only a b", "merge-tree"), ("git merge-tree a b", "merge-tree"),
+    ("git write-tree", "write-tree"), ("git write-tree --missing-ok", "write-tree"), ("git stash create", "stash-create"), ("git stash create wip", "stash-create"),
+    ("git stash store abc", "stash-store"),
+    ("git reflog drop --all", "reflog"), ("git reflog --expire=now", "reflog"), ("git reflog --stale-fix", "reflog"),
+    ("git config --file <scratch>/c.cfg a.b c", "config-file"), ("git config --file <scratch>/c.cfg --unset a.b", "config-file"),
+    ("git config --file <scratch>/c.cfg --add a.b c", "config-file"),
+    ("git bundle create <primary>/b.bundle HEAD", "bundle"), ("git bundle create b.bundle HEAD", "bundle"),
+    ("git bundle create $B HEAD", "bundle"), ("git bundle create <link>/b.bundle HEAD", "bundle"), ("git bundle create <scratch>/b.bundle HEAD --output=x", "bundle"),
+    ("git bundle create", "bundle"), ("git bundle unbundle <scratch>/b.bundle", "bundle"), ("git bundle", "bundle"),
+    ("git clone -h x", "help"), ("git commit -h -m x", "help"), ("git stash -h pop", "help"), ("git commit --help -m x", "help"),
+    ("git diff --no-index --output=x a b", "diff-no-index"), ("git log --no-pager", "log"),
+):
+    D("A", cmd, "primary", "inert-deny:" + verb, *(("symlink",) if "<link>" in cmd else ()))
+# a word the shell fills in could be the flag or the subcommand that writes: it is read as its literal value, and one with none denies
+A("P=p.diff; git apply --check $P", "primary", "inert:apply")
+A("P=p.diff; git apply --check \"$P\"", "primary", "inert:apply")
+A("B=<scratch>/b.bundle; git bundle create \"$B\" HEAD", "primary", "inert:bundle")
+A("F=f.txt; git hash-object $F", "primary", "inert:hash-object")
+for cmd in ("git apply --check $P", "git apply --check $(ls *.diff)", "X=--apply; git apply --check $X p.diff", "X='--check --apply'; git apply $X p.diff",
+            "git apply --check {a,b}.diff", "git hash-object ${X}", "X=-w; git hash-object $X f.txt", "git hash-object $(echo -w) f.txt",
+            "git reflog ${x}expire --all", "x=expire; git reflog $x --all", "git reflog $R", "git merge-tree --write-tree $A $B",
+            "git merge-file $P $Q $R", "git bundle ${S} <scratch>/b.bundle HEAD"):
+    D("A", cmd, "primary", "inert-deny:filled-in")
+D("S", "git reflog expire --all", "primary", "inert-deny:reflog")  # the seatbelt reads these two first
+D("S", "git reflog delete HEAD@{1}", "primary", "inert-deny:reflog")
+A("git bundle create <nested>/b.bundle HEAD", "primary", "inert:bundle")  # a file in a linked worktree is not the primary's tree
+# the same inert verbs are no reason to let a failed cd through: the call after the `;` still counts the primary
+for cmd in ("cd <sibling> && git hash-object f.txt; git add f.txt", "cd <sibling> && git apply --check p.diff; git apply p.diff",
+            "cd <sibling> && git range-diff a b c d; git commit -m x"):
+    D("A", cmd, "primary", "inert-cd-twin")
+A("cd <sibling> && git hash-object f.txt && git apply --check p.diff && git add f.txt", "primary", "inert-cd-twin")
 
 # ---- the cd, -C and variable forms that stay off the primary (the false-denial classes) -------------------------------------
 for cmd, cwd, tag in (
