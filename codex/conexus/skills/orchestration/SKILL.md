@@ -138,7 +138,7 @@ After the session is cleared or restarted, prefer a fresh child over resuming th
 
 ## Sending a Mid-Turn Message to an Agent
 
-To send a directive or other message to a dispatched agent while it works, `mailbox_send(to="<agent id>", body=...)` (an agent id is used as is); tell it in the brief to re-check its inbox (`mailbox/<agent id>`) right before composing a hand-back, and no hook enforces that. A caller that wants a resend to land on the same tuple rather than pile up sends raw `tuple_out` with its own nonce instead. Full convention, dead-letter rule, and the template shape: `$conexus:mailbox`. Choosing between `send_message`, the mailbox and T2, and messaging peer sessions rather than your own agents: `$conexus:peer-messaging`.
+For your own active Codex child use `send_message` with its task name or agent ID, then `wait_agent` for its reply. For Nexus mail, have the recipient confirm its own `mailbox/i…` with `mcp__nexus__tuple_subscriptions`. Never address Nexus mail to a Codex task name or thread UUID. Follow `$conexus:peer-messaging` for host delivery and `$conexus:mailbox` for claims.
 
 ## VERIFY Line Convention (MANDATORY)
 
