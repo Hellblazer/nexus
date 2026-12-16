@@ -293,11 +293,10 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
             return "merge-file writes its first file (-p sends it to the output)"
         return None
     if verb == "stash":
-        sub = next((a for a in args if not a.startswith("-")), "")
+        sub = args[0] if args else ""  # git reads the subcommand from the first word: `stash -m list` is a push with the message `list`
         if sub not in ("list", "show"):
             return "stash " + sub
-        i = args.index(sub)
-        ok, why = T.read_only_ok("stash", args[:i] + args[i + 1:])
+        ok, why = T.read_only_ok("stash", args[1:])
         return None if ok else why
     if verb == "worktree":
         sub = args[0] if args else ""

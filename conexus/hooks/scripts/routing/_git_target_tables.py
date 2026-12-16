@@ -239,10 +239,13 @@ GLOBAL_OK: frozenset[str] = frozenset({
 GLOBAL_VALUED: frozenset[str] = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source"})
 
 
-def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
-    """``(every flag is on *spec* exactly, the first flag that is not, the positionals)``. Words that do not start with
-    ``-`` are positionals; a flag that takes a value takes the next word when written without ``=``."""
+def _walk_seen(spec: Spec, args: list[str]) -> tuple[bool, str, list[str], frozenset[str]]:
+    """``(every flag is on *spec* exactly, the first flag that is not, the positionals, the flags that are flags)``. Words that do not
+    start with ``-`` are positionals; a flag that takes a value takes the next word when written without ``=``, and that word is
+    its value, never a flag; ``--`` ends the flags. The last item holds each flag as ``--name`` or ``-c``: the one place a verb's
+    condition (``--check``, ``-p``, ``--list``) may be read from, never the raw words."""
     pos: list[str] = []
+    seen: set[str] = set()
     i = 0
     while i < len(args):
         a = args[i]
@@ -256,7 +259,8 @@ def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
         if a.startswith("--"):
             name, eq, _val = a[2:].partition("=")
             if name not in spec.long:
-                return False, a, pos
+                return False, a, pos, frozenset(seen)
+            seen.add("--" + name)
             if name in spec.valued and not eq:
                 i += 1
             continue
@@ -267,14 +271,21 @@ def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
         while j < len(cluster):
             ch = cluster[j]
             if ch in spec.shortv:
+                seen.add("-" + ch)
                 if j == len(cluster) - 1:
                     i += 1
                 break
             if ch in spec.short or (spec.digits and ch.isdigit()):
+                seen.add("-" + ch)
                 j += 1
                 continue
-            return False, a, pos
-    return True, "", pos
+            return False, a, pos, frozenset(seen)
+    return True, "", pos, frozenset(seen)
+
+
+def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
+    ok, why, pos, _seen = _walk_seen(spec, args)
+    return ok, why, pos
 
 
 def _flags_ok(spec: Spec, args: list[str]) -> tuple[bool, str]:
@@ -319,10 +330,10 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
         ok, why = _flags_ok(_READ[verb], args if verb != "stash" else args)
         return ok, why
     if verb == "apply":  # a dry run or a report writes nothing; the default applies the patch to the tree
-        ok, why = _flags_ok(_APPLY, args)
+        ok, why, _pos, seen = _walk_seen(_APPLY, args)
         if not ok:
             return False, why
-        return any(a in ("--check", "--stat", "--numstat", "--summary") for a in args), "apply that writes (needs --check, --stat, --numstat or --summary)"
+        return bool(seen & {"--check", "--stat", "--numstat", "--summary"}), "apply that writes (needs --check, --stat, --numstat or --summary)"
     if verb == "merge-file":  # without -p the result is written over the first file: the caller judges where that is
         ok, why, out = merge_file_ok(args)
         return (ok and not out), why or "merge-file writes its first file without -p"
@@ -338,20 +349,17 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
         pos = _positionals(args, _LOG)
         return not pos or pos[0] not in ("expire", "delete", "drop"), "reflog " + (pos[0] if pos else "")
     if verb == "branch":
-        ok, why = _flags_ok(_BRANCH_LIST, args)
+        ok, why, pos, seen = _walk_seen(_BRANCH_LIST, args)
         if not ok:
             return False, why
-        listing = any(
-            a.split("=", 1)[0] in ("-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "--show-current", "-a", "-r")
-            for a in args
-        )
-        return (listing or not _positionals(args, _BRANCH_LIST)), "branch with a name"
+        listing = bool(seen & {"-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "--show-current", "-a", "-r"})
+        return (listing or not pos), "branch with a name"
     if verb == "tag":
-        ok, why = _flags_ok(_TAG_LIST, args)
+        ok, why, pos, seen = _walk_seen(_TAG_LIST, args)
         if not ok:
             return False, why
-        listing = any(a.split("=", 1)[0] in ("-l", "--list", "--contains", "--merged", "--no-merged", "--points-at") or a.startswith("-n") for a in args)
-        return (listing or not _positionals(args, _TAG_LIST)), "tag with a name"
+        listing = bool(seen & {"-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "-n"})
+        return (listing or not pos), "tag with a name"
     if verb == "remote":
         pos = [a for a in args if not a.startswith("-")]
         flags = [a for a in args if a.startswith("-")]
@@ -359,10 +367,10 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
             return False, "remote flag"
         return (not pos or pos[0] in ("show", "get-url")), "remote " + (pos[0] if pos else "")
     if verb == "config":
-        ok, why = _flags_ok(_CONFIG_READ, args)
+        ok, why, _pos, seen = _walk_seen(_CONFIG_READ, args)
         if not ok:
             return False, why
-        read = any(a.split("=", 1)[0] in ("--get", "--get-all", "--get-regexp", "--list", "-l") for a in args) or (args[:1] in (["get"], ["list"]))
+        read = bool(seen & {"--get", "--get-all", "--get-regexp", "--list", "-l"}) or (args[:1] in (["get"], ["list"]))
         return read, "config write"
     return False, verb
 
@@ -383,13 +391,12 @@ def fetch_ok(args: list[str]) -> tuple[bool, str]:
 def merge_file_ok(args: list[str]) -> tuple[bool, str, str]:
     """``merge-file`` with its three operands: ``(ok, why, file it writes)``, the file being the first operand unless ``-p`` or
     ``--stdout`` sends the result to the output ("" then)."""
-    ok, why = _flags_ok(_MERGE_FILE, args)
+    ok, why, pos, seen = _walk_seen(_MERGE_FILE, args)
     if not ok:
         return False, why, ""
-    pos = _positionals(args, _MERGE_FILE)
     if len(pos) != 3:
         return False, "merge-file operands", ""
-    return True, "", "" if any(a in ("-p", "--stdout") for a in args) else pos[0]
+    return True, "", "" if seen & {"-p", "--stdout"} else pos[0]
 
 
 _BUNDLE_QUIET = frozenset({"-q", "--quiet", "--progress", "--no-progress"})

@@ -409,8 +409,8 @@ def _rewrites(words: list[str]) -> "set[str] | None":
         return None
     if base == "for" or base == "select":
         return ({rest[0]} if rest else set()) | appended
-    if base == "printf" and "-v" not in rest:
-        return appended
+    if base == "printf":  # `-v W`, `-vW`, `-vPWD`: any word that starts with -v names a variable, next or glued; the shell may fill either in
+        return None if any(a.startswith("-v") for a in rest) else appended
     if base in ("declare", "typeset", "local") and any(a.startswith("-") and "n" in a[1:] for a in rest):
         return None
     if base in ("read", "mapfile", "readarray", "getopts", "printf", "unset", "let"):
@@ -540,6 +540,7 @@ def _interpret(
     lst_ok: frozenset = start  # where the shell is at the start of the current and/or list: a list ended by `&` runs in a subshell
     lst_fail: frozenset = start
     snaps: list[tuple[dict, dict, set]] = []  # names as they were at each open `(`: a subshell's assignments do not outlive it
+    arith: list[bool] = []  # per open `(`: it opens `((`, which runs in the current shell, so what it assigns outlives the parens
     if_depth = 0
     pwd_set = False  # PWD was assigned or rewritten: `$PWD` is no longer the directory the last cd reached
     cmd_words = [val for kind, val in events if kind == "simple"]
@@ -553,8 +554,14 @@ def _interpret(
         if kind == "op":
             op = val  # type: ignore[assignment]
             if op == "(":
+                opens_arith = idx + 1 < n and events[idx + 1] == ("op", "(") and (idx == 0 or events[idx - 1] != ("op", "("))
                 stack.append((ok, fail, "sub"))
                 snaps.append((dict(known), dict(maybe), set(cond_assigned)))
+                arith.append(opens_arith)
+                if opens_arith:  # `((W=1))`, `if ((i++))`, `for ((;;))`: arithmetic assigns in the current shell, and an indirect name
+                    known.clear(); known.update(home_mark)  # (`X=W=1; ((X))`) hides which; every name is unknown
+                    maybe.clear(); cond_assigned.clear()
+                    pwd_set = True
                 last_op = "("
                 continue
             if op == ")":
@@ -566,6 +573,9 @@ def _interpret(
                     known.clear(); known.update(k0)
                     maybe.clear(); maybe.update(m0)
                     cond_assigned.clear(); cond_assigned.update(c0)
+                    if arith.pop():
+                        known.clear(); known.update(home_mark)
+                        maybe.clear(); cond_assigned.clear()
                 last_op = ";"
                 continue
             if op == AND:
