@@ -450,6 +450,7 @@ def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdp
     target = expand(rest[0], assigns)
     if target is None or target == "-" or target == "":
         return None
+    target = drive_slash(target)
     if base is None and not _is_abs(target):
         return None
     if not _is_abs(target):
@@ -467,6 +468,15 @@ def _is_abs(path: str) -> bool:
     if os.name == "nt":
         return os.path.isabs(path) or bool(re.match(r"^[A-Za-z]:[\\/]", path))
     return os.path.isabs(path)
+
+
+_SLASH_DRIVE = re.compile(r"^/([A-Za-z]:[\\/])")
+
+
+def drive_slash(path: str) -> str:
+    """``/C:/x`` is ``C:/x`` on Windows (a drive letter after one slash): what an unset name leaves in ``$S/C:/x``. Fail closed: the
+    text is read as the place Windows resolves it to. Off Windows, and for ``//C:/x`` (UNC), the path is unchanged."""
+    return _SLASH_DRIVE.sub(r"\1", path) if os.name == "nt" else path
 
 
 def drive_relative(word: str) -> bool:

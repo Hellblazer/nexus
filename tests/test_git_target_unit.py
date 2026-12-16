@@ -9,6 +9,7 @@ every case, or the module's own tables.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -35,6 +36,7 @@ from tests.hooks.audience_harness import plain_home, write_user_settings
 
 import _git_target as G  # noqa: E402 -- the cases module puts the routing directory on sys.path
 import _git_target_oracle as O  # noqa: E402
+import _git_target_parse as P  # noqa: E402
 import _git_target_resolver as RS  # noqa: E402
 import _git_target_tables as T  # noqa: E402
 import _user_git_seatbelt as SB  # noqa: E402
@@ -444,6 +446,85 @@ def test_the_seatbelts_function_is_put_back_when_decide_raises(world: World, mon
     v = G.verdict("git status", str(world.layout.nested))
     assert v is not None and v.row == "FAIL"
     assert SB._run_git is original
+
+
+# ---- a drive letter after one slash (nexus-h0krx.6) -----------------------------------------------------------------------------------
+# `S=<scratch>/s-$$` that never ran leaves `$S/C:/Users/x/primary/r` as `/C:/Users/x/primary/r`. Windows resolves that as `C:/Users/x/primary/r`,
+# so the guard must place it in the primary. The tests force Windows path semantics (`os.name`) around the pure calls only, so they run on
+# macOS and Linux too (pytest and pathlib must not see the forged name).
+
+
+@contextlib.contextmanager
+def _as_windows():
+    old = os.name
+    os.name = "nt"
+    try:
+        yield
+    finally:
+        os.name = old
+
+
+def _fwd(path: "str | None") -> "str | None":
+    return None if path is None else path.replace("\\", "/")
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("/C:/Users/x/primary/r", "C:/Users/x/primary/r"),
+    ("/c:\\Users\\x", "c:\\Users\\x"),
+    ("/C:/", "C:/"),
+    ("/C:", "/C:"),  # no separator after the colon: not a drive path
+    ("/C:x", "/C:x"),
+    ("//C:/x", "//C:/x"),  # two slashes: a UNC prefix, left to the platform
+    ("/c/Users/x", "C:/Users/x"),  # the MSYS spelling is still read
+    ("C:/x", "C:/x"),
+    ("/usr/x", "/usr/x"),
+])
+def test_a_drive_letter_after_one_slash_is_read_as_the_drive_on_windows(raw: str, expected: str) -> None:
+    with _as_windows():
+        got = G._native(raw)
+    assert got == expected
+
+
+def test_a_drive_letter_after_one_slash_is_left_alone_off_windows() -> None:
+    if WINDOWS:
+        pytest.skip("this is the off-Windows reading")
+    assert G._native("/C:/Users/x") == "/C:/Users/x"
+    assert G._native("/c/Users/x") == "/c/Users/x"
+
+
+def test_every_reading_of_a_path_places_a_slash_drive_path_on_the_drive() -> None:
+    """The lexical join, the raw join and the physical join all take the drive reading, and so does ``cd``."""
+    with _as_windows():
+        lex = _fwd(G._join("/base", "/C:/Users/x/primary/r", {}))
+        lex_abs = _fwd(G._join(None, "/C:/Users/x/primary/r", {}))
+        raw = _fwd(G._raw_path("/base", "/C:/Users/x/../y", {}))
+        cd1 = _fwd(P._cd_target(["/C:/Users/x/primary"], None, {}, False))
+        cd2 = _fwd(P._cd_target(["/C:\\Users\\x"], "/base", {}, False))
+    assert lex == "C:/Users/x/primary/r"
+    assert lex_abs == "C:/Users/x/primary/r"
+    assert raw == "C:/Users/x/../y"
+    assert cd1 == "C:/Users/x/primary"
+    assert cd2 == "C:/Users/x"
+    if not WINDOWS:
+        assert G._join("/base", "/C:/x", {}) == "/C:/x"
+        assert P._cd_target(["/C:/x"], None, {}, False) == "/C:/x"
+
+
+def test_an_unset_name_before_a_primary_path_is_placed_in_the_primary_on_windows() -> None:
+    """The case ``cd <sibling> && S=<scratch>/s-$$; git clone URL $S/<primary>/r``: with the cd failed, ``$S`` is empty and the
+    destination is ``/<primary>/r``, which on Windows (``C:/...``) reads as ``/C:/...``."""
+    classified: list[str] = []
+
+    class Res:
+        def classify(self, path: str) -> str:
+            classified.append(_fwd(path))
+            return "primary" if _fwd(path).startswith("C:/repos/primary") else "elsewhere"
+
+    ctx = type("Ctx", (), {"res": Res()})()
+    with _as_windows():
+        placed = G._place(ctx, "/base", "/C:/repos/primary/r", {})
+    assert placed == "primary"
+    assert "C:/repos/primary/r" in classified
 
 
 # ---- the tables ---------------------------------------------------------------------------------------------------------------------

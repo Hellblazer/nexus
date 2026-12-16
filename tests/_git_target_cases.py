@@ -539,6 +539,9 @@ A(f"cd <sibling> && S=<scratch>/s-$$; mkdir -p $S && git clone {_URL} $S/r", "ne
 D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S", "nested", "var:conditional")  # `$S` alone is nothing when the cd failed: the clone lands in the directory git runs in
 D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S/<primary>/r", "nested", "var:conditional")
 D("A", f"cd <sibling> && S=<primary>; git clone {_URL} $S/r", "nested", "var:conditional")
+# `$S/<primary>/r` is `/<primary>/r` when the cd failed: on Windows `/C:/.../primary/r`, which Windows resolves as `C:/.../primary/r` (nexus-h0krx.6)
+D("A", "cd <sibling> && S=<scratch>/s-$$; git -C $S/<primary> commit -m x", "nested", "var:conditional")
+D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S/<primary-fwd>/r", "nested", "var:conditional", windows="windows")
 D("A", f"cd <sibling> && S=x; git clone {_URL} $S", "nested", "var:conditional")
 A("cd <nested> && F=f.txt; git hash-object $F", "primary", "var:conditional")
 D("A", "cd <nested> && X=--apply; git apply --check $X p.diff", "primary", "var:conditional")

@@ -86,10 +86,10 @@ def _deny(row: str, target: str, reason: str, text: str) -> Verdict:
 
 
 def _native(path: str) -> str:
-    """An MSYS path (``/c/x``) spelled for Windows; every other path unchanged."""
+    """An MSYS path (``/c/x``) or a drive after one slash (``/C:/x``) spelled for Windows; every other path unchanged."""
     if os.name == "nt" and re.match(r"^/[A-Za-z](/|$)", path):
         return path[1].upper() + ":" + (path[2:] or "/")
-    return path
+    return P.drive_slash(path)
 
 
 def _join(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
