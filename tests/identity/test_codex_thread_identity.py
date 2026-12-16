@@ -785,3 +785,63 @@ def test_a_lease_that_finishes_building_after_shutdown_is_shut_down_not_kept() -
     finish.set()
     worker.join(5)
     assert result == [None] and made[0].closed and identities.lease(THREAD_A) is None
+
+
+def test_mailbox_peek_returns_while_the_first_bind_is_stalled_and_recovers(monkeypatch) -> None:
+    """GH-1711: the prompt deadline includes identity setup before the mailbox tool runs."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from nexus.mcp import mail_peek  # noqa: PLC0415
+
+    finish = threading.Event()
+    bind_calls: list[str] = []
+    reference = "a" * 64
+
+    def slow(thread_id: str) -> _FakeLease:
+        assert finish.wait(5), "the test never released the bind"
+        return _FakeLease(thread_id)
+
+    identities = thread_identity.ThreadIdentities(slow, host="codex")
+    ensure = identities.ensure
+
+    def count_bind(thread_id: str) -> _FakeLease:
+        bind_calls.append(thread_id)
+        return ensure(thread_id)
+
+    monkeypatch.setattr(identities, "ensure", count_bind)
+    ctx = SimpleNamespace(params={"name": "mailbox_peek", "_meta": {"threadId": THREAD_A}})
+
+    async def peek(_ctx: object) -> str:
+        return mail_peek.peek(mail_peek.Deps(
+            scope=lambda: THREAD_A,
+            token=lambda: identities.lease(THREAD_A),
+            capability=lambda _timeout: True,
+            read=lambda _payload, _timeout: {"messages": [{
+                "id": reference, "created_at": "2026-12-15T12:00:00Z", "from": "i12", "sender_session": None,
+            }]},
+            identity_of=lambda: lambda _session: "",
+        ))
+
+    async def scenario() -> None:
+        try:
+            responses = await asyncio.wait_for(asyncio.gather(
+                thread_identity._bound_call(identities, ctx, peek),  # noqa: SLF001
+                thread_identity._bound_call(identities, ctx, peek),  # noqa: SLF001
+            ), timeout=1)
+            assert responses == [mail_peek.response(mail_peek.NOTICE_UNCHECKED)] * 2
+            assert bind_calls == [THREAD_A], "concurrent prompt hooks share one bind worker"
+            assert identities._busy[THREAD_A] == 1  # noqa: SLF001 — only the still-running bind holds a pin
+        finally:
+            finish.set()
+        monkeypatch.setattr(mail_peek, "READ_DEADLINE_S", 1.5)
+        warm = await thread_identity._bound_call(identities, ctx, peek)  # noqa: SLF001
+        assert mail_peek.REFERENCE_PREFIX + reference in warm
+
+    mail_peek.reset_for_tests()
+    monkeypatch.setattr(mail_peek, "READ_DEADLINE_S", 0.1)
+    try:
+        asyncio.run(scenario())
+        assert _idle(identities)
+    finally:
+        identities.shutdown()
+        mail_peek.reset_for_tests()
