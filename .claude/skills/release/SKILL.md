@@ -299,7 +299,7 @@ List the entries this release carries:
 git merge-base --is-ancestor <sha> HEAD   # for each ## Unshipped sha; true = it ships in this release
 uv run python scripts/check_wire_contract_pairing.py   # must report clean after the move
 ```
-The `wire-ledger-shipped` leg (the `release-preflight-unique` job of PR CI, Step 8) enforces this: (`check_wire_contract_pairing.py --release-tree`, nexus-mm3u5) fails a release tree (pyproject newer than the newest `v*` tag) that still carries an `## Unshipped` entry whose commit is an ancestor of HEAD, naming each sha and bead. It reports NOT-APPLICABLE on any other tree.
+The `wire-ledger-shipped` leg (the `release-preflight-unique` job of PR CI, Step 8) enforces this: its check (`check_wire_contract_pairing.py --release-tree`, nexus-mm3u5) fails a release tree (pyproject newer than the newest `v*` tag) that still carries an `## Unshipped` entry whose commit is an ancestor of HEAD, naming each sha and bead. It reports NOT-APPLICABLE on any other tree.
 
 ### 5. Refresh `uv.lock`
 
@@ -726,7 +726,7 @@ lab-remote --host chas! -c lab-m --fetch tests/meta_surfaces.json.gz -- uv run p
 uv run python scripts/meta_tests.py staleness --repo .   # expect 0 stale, with 2 run-all by design
 ```
 
-The build refuses a host that is not Linux (`scripts/meta_tests.py` says so), and `lab-remote` with no `--host` can place a `lab-m` run on hellmini (macOS), so the host is pinned to chas (`chas!` means no fallback to another host). The staleness line reads 0 stale and 2 run-all: `test_docs_reference_rot` skips without `bd` on the lab host, and `test_e2e_bash32_brace_expansion_lint` skips on bash 5, so both run on every push by design. More than 30 run-all or an entry older than 14 days is the alarm; it is report mode. Commit the file alone (`git add tests/meta_surfaces.json.gz`), and push it as an ordinary develop push with `scripts/git-push-develop.sh --source HEAD` from that worktree. The step never blocks the release: if the build fails or the host is busy, say so on the cut bead and run it before the next cut. It runs after every client release, the plugin-only lane included.
+The build refuses a host that is not Linux (`scripts/meta_tests.py` says so), and `lab-remote` with no `--host` can place a `lab-m` run on hellmini (macOS), so the host is pinned to chas (`chas!` runs it there whatever its room, with a warning line, and never on hellmini). The staleness line reads 0 stale and 2 run-all: `test_docs_reference_rot` skips without `bd` on the lab host, and `test_e2e_bash32_brace_expansion_lint` skips on bash 5, so both run on every push by design. More than 30 run-all or an entry older than 14 days is the alarm; it is report mode. Commit the file alone (`git add tests/meta_surfaces.json.gz`), and push it as an ordinary develop push with `scripts/git-push-develop.sh --source HEAD` from that worktree. The step never blocks the release: if the build fails or the host is busy, say so on the cut bead and run it before the next cut. It runs after every client release, the plugin-only lane included.
 
 ### 6f. Cloud leg, once, after the deploy (off the tag path; the cloud test tenant only)
 
