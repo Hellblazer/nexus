@@ -124,7 +124,7 @@ def _prune(directory: Path, keep: Path) -> None:
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(st.st_mode) or Path(entry.path) == keep:
                     continue
-                stale_json = entry.name.endswith((".json", ".log")) and st.st_mtime < now - KEEP_SECONDS
+                stale_json = entry.name.endswith((".json", ".log", ".lock")) and st.st_mtime < now - KEEP_SECONDS
                 stale_tmp = entry.name.startswith(".") and entry.name.endswith(".tmp") and st.st_mtime < now - KEEP_TMP_SECONDS
                 if stale_json or stale_tmp:
                     os.unlink(entry.path)

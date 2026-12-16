@@ -21,10 +21,13 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
   wire-ledger), built from its ``select`` and ``SPECS`` and run by its ``run_check``, so the two cannot disagree;
 * ``scripts/meta_tests.py run --base <base> -- -n 4`` (the lint and census meta-tests the diff reaches). While the meta-surface manifest is
   stale (every meta-test is listed as "run whatever the diff") this leg reports UNVERIFIED and runs nothing, naming the cause; a rebuild
-  (``scripts/meta_tests.py build``, a lab run) clears it. An empty or docs-only outbound range skips it (``PUSH_STAGE0_SKIPPED``). A hand run
-  runs it inline. With ``--meta-background`` (the push passes it) it is not run here: ``scripts/stage0_meta_bg.py`` starts it as a detached
-  job on the TIP's tree and the leg returns at once, printing ``PUSH_STAGE0_BACKGROUND meta-tests log=<path> verdict=<path>``. That leg is
-  neither green nor red in the report, and ``--enforce`` does not refuse on it; the verdict file is read by hand;
+  (``scripts/meta_tests.py build``, a lab run) clears it. An empty outbound range skips it (``PUSH_STAGE0_SKIPPED``); a docs-only one does not
+  (lint and census meta-tests read docs/ and CI's docs-only lane runs neither). A hand run runs it inline on this checkout. With
+  ``--meta-background --launch-note FILE`` (the push passes both) it is not run here: the leg runs ``meta_tests.py select`` on the TIP's tree
+  (a pure leg, so a tip that is not HEAD is judged too), reports the leg as ``deferred`` (neither green nor red; ``--enforce`` does not refuse
+  on it) and writes ``tip=``, ``tree=`` and ``base=`` lines to the note. ``git-push-develop.sh`` starts the detached job
+  (``stage0_meta_bg.py launch``) only after PUSH_OK. Every stage 0 prints a ``PUSH_STAGE0_LAST_BACKGROUND`` advisory for the newest job in the
+  private directory, which is the only place a red verdict is announced besides CI;
 * when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run;
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
@@ -118,7 +121,7 @@ class LegResult:
     detail: str = ""             # why it is red, or (reported) what it reported
     seconds: float = 0.0
     reported: bool = False       # green, and the leg reported a finding that does not block (the push gate's PUSH_CHECK_REPORT)
-    background: str = ""         # the PUSH_STAGE0_BACKGROUND line of a leg started as a detached job: not green, not red, nothing judged yet
+    deferred: bool = False       # the leg's work starts after the push lands (the detached meta-tests job): not green, not red, nothing judged yet
     note: str = ""
     reproduce: str = ""
 
@@ -152,8 +155,8 @@ class Ctx:
     paired_deploy: str = ""
     require_windows: str = ""
     java_lab_class: str = ""
-    meta_background: bool = False          # the meta-tests leg starts a detached job and returns (the push), instead of running inline (a hand run)
-    artifact_dir: Path | None = None       # where the job's log, verdict and start note go (the hand-over file's private directory)
+    meta_background: bool = False          # the meta-tests leg is deferred to a detached job the push script launches after PUSH_OK (a hand run: inline)
+    artifact_dir: Path | None = None       # the hand-over file's private directory, where the detached job's files are (the last-job advisory reads it)
 
 
 # ── running a command ───────────────────────────────────────────────────────
@@ -218,11 +221,15 @@ def _unusable_selection_detail(picked: dict) -> str | None:
             f"scripts/meta_tests.py build (a lab run) and commit it. Nothing was run.")
 
 
-def _meta_leg() -> Leg:
+def _meta_leg(ctx: Ctx) -> Leg:
+    """The meta-tests leg. Deferred (the push): ``select`` on the tip's tree, so a tip that is not HEAD is judged too (the leg is pure), and the
+    run itself left to the detached job. Inline (a hand run): select and run on this checkout."""
     reproduce = "uv run python scripts/meta_tests.py run --base <base>"
+    deferred = ctx.meta_background
 
     def run(ctx: Ctx) -> LegResult:
-        code, out = _exec([ctx.python, "scripts/meta_tests.py", "select", "--base", ctx.base, "--repo", str(ctx.repo), "--json"], ctx.repo, CHEAP)
+        root = ctx.tree if deferred else ctx.repo
+        code, out = _exec([ctx.python, "scripts/meta_tests.py", "select", "--base", ctx.base, "--repo", str(root), "--json"], root, CHEAP)
         try:
             picked = json.loads(out) if code == 0 else None
         except ValueError:
@@ -232,17 +239,13 @@ def _meta_leg() -> Leg:
         unusable = _unusable_selection_detail(picked)
         if unusable:
             return _red(unusable, reproduce)
-        if ctx.meta_background:
-            try:
-                started = meta_bg.launch(ctx.repo, ctx.python, ctx.base_sha, ctx.tip, ctx.tree_sha, ctx.artifact_dir or meta_bg.default_dir())
-            except OSError as exc:
-                return _red(f"could not start the background meta-tests job: {exc}", reproduce)
-            return LegResult(False, started.line, background=started.line, reproduce=reproduce)
+        if deferred:
+            return LegResult(False, "the detached job starts after the push lands", deferred=True, reproduce=reproduce)
         code, out = _exec([ctx.python, "scripts/meta_tests.py", "run", "--base", ctx.base, "--repo", str(ctx.repo), *meta_bg.META_ARGS], ctx.repo, MEDIUM)
         problem = meta_bg.run_problem(code, out)
         return _red(problem, reproduce) if problem else LegResult(True, reproduce=reproduce)
 
-    return Leg("meta-tests", MEDIUM, run, needs=("scripts/meta_tests.py",), pure=False, reproduce=reproduce)
+    return Leg("meta-tests", MEDIUM, run, needs=("scripts/meta_tests.py",), pure=deferred, reproduce=reproduce)
 
 
 def java_walker_classes(root: Path) -> tuple[list[str], list[str]]:
@@ -420,7 +423,7 @@ def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
     if reason := meta_bg.skip_reason(ctx.paths):
         skipped["meta-tests"] = reason
     else:
-        legs.append(_meta_leg())
+        legs.append(_meta_leg(ctx))
     if ctx.with_java or any(p.startswith("service/") for p in ctx.paths):
         legs.append(_java_leg())
     else:
@@ -503,7 +506,7 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
             try:
                 result = run_leg(leg, ctx)
                 with lock:
-                    state = "green" if result.ok else "background" if result.background else "RED"
+                    state = "green" if result.ok else "deferred" if result.deferred else "RED"
                     print(f"PUSH_STAGE0_LEG {leg.name} {state} ({result.seconds:.1f}s)", file=out, flush=True)
                 return result
             finally:
@@ -574,13 +577,19 @@ def livelock_line(ctx: Ctx) -> str | None:
     return None
 
 
-ADVISORIES: tuple[Callable[[Ctx], str | None], ...] = (staleness_line, livelock_line)
+def last_background_line(ctx: Ctx) -> str | None:
+    """The newest detached meta-tests job in the private directory, whatever its tree (``PUSH_STAGE0_LAST_BACKGROUND result=...``). The push never
+    waits for a job's verdict and no mode refuses on one, so this line, on the next stage 0, and CI are where a red announces itself."""
+    return meta_bg.last_background_line(ctx.artifact_dir or meta_bg.default_dir())
+
+
+ADVISORIES: tuple[Callable[[Ctx], str | None], ...] = (staleness_line, livelock_line, last_background_line)
 
 
 # ── the report ──────────────────────────────────────────────────────────────
 
 def verdict(results: dict[str, LegResult], enforce: bool) -> int:
-    return EXIT_RED if enforce and any(not r.ok and not r.background for r in results.values()) else EXIT_OK
+    return EXIT_RED if enforce and any(not r.ok and not r.deferred for r in results.values()) else EXIT_OK
 
 
 def advisory_lines(ctx: Ctx) -> list[str]:
@@ -600,11 +609,11 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
                   advisories: list[str] | None = None) -> str:
     """The one ``PUSH_STAGE0_REPORT`` block: its header counts, every red with its detail and how to reproduce it, what was reported, reused and
     skipped, then the advisory lines other beads own."""
-    reds = {n: r for n, r in results.items() if not r.ok and not r.background}
-    background = [r.background for r in results.values() if r.background]
+    reds = {n: r for n, r in results.items() if not r.ok and not r.deferred}
+    deferred = [n for n, r in results.items() if r.deferred]
     reused = [n for n, r in results.items() if r.note == "reused"]
     lines = [f"PUSH_STAGE0_REPORT tree={ctx.tree_sha[:12]} base={ctx.base_sha[:12]} mode={mode} examined={len(results)} red={len(reds)} "
-             f"reused={len(reused)} skipped={len(skipped)}{f' background={len(background)}' if background else ''} in {elapsed:.1f}s"]
+             f"reused={len(reused)} skipped={len(skipped)}{f' deferred={len(deferred)}' if deferred else ''} in {elapsed:.1f}s"]
     for name, result in reds.items():
         lines.append(f"PUSH_STAGE0_RED {name} ({result.seconds:.1f}s)")
         lines += [f"  {ln}" for ln in result.detail.splitlines()] or ["  (no detail)"]
@@ -620,10 +629,11 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
     greens = [f"{n}({r.seconds:.1f}s)" for n, r in results.items() if r.ok and r.note != "reused"]
     if greens:
         lines.append("PUSH_STAGE0_GREEN " + " ".join(greens))
-    lines += background
+    lines += [f"PUSH_STAGE0_DEFERRED {n}: the detached job starts after PUSH_OK (git-push-develop.sh); a refused or print-only push starts none" for n in deferred]
     lines += [f"PUSH_STAGE0_REUSED {n} (green earlier on this tree)" for n in reused]
     lines += [f"PUSH_STAGE0_SKIPPED {n} reason={why}" for n, why in skipped.items()]
-    lines += [f"PUSH_STAGE0_ADVISORY {line}" for line in (advisory_lines(ctx) if advisories is None else advisories)]
+    lines += [line if line.startswith("PUSH_STAGE0_") else f"PUSH_STAGE0_ADVISORY {line}"       # a line with its own token (the last-job line) stands alone
+              for line in (advisory_lines(ctx) if advisories is None else advisories)]
     lines.append("PUSH_STAGE0_REPORT_END")
     return "\n".join(lines)
 
@@ -648,12 +658,13 @@ def _handover_entries(legs: list[Leg], results: dict[str, LegResult]) -> dict[st
     return {n: {"ok": r.ok, "reported": r.reported, "seconds": round(r.seconds, 2), "pure": pure.get(n, True)} for n, r in results.items()}
 
 
-def _write_background_note(path: Path | None, lines: list[str]) -> None:
-    """Best effort: the push script repeats these lines in its summary; a note that cannot be written costs it only that repeat."""
-    if path is None or not lines:
+def _write_launch_note(path: Path | None, ctx: Ctx, results: dict[str, LegResult]) -> None:
+    """When a leg was deferred, tell the push script what to launch after PUSH_OK: ``tip=``, ``tree=`` and ``base=`` lines (the base is the commit
+    this stage 0 judged against; the remote ref moves when the push lands). Best effort: no note, no job."""
+    if path is None or not any(r.deferred for r in results.values()):
         return
     try:
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        path.write_text(f"tip={ctx.tip}\ntree={ctx.tree_sha}\nbase={ctx.base_sha}\n", encoding="utf-8")
     except OSError:
         pass
 
@@ -673,12 +684,15 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
     parser.add_argument("--handover", type=Path, default=None, metavar="FILE", help="write what each leg did here, for the push gate (scripts/stage0_handover.py)")
     parser.add_argument("--reuse-green", action="store_true", help="with --handover: skip a leg the file records green for this tree and base")
     parser.add_argument("--meta-background", action="store_true",
-                        help="start the meta-tests as a detached job on the tip's tree and return (the push passes it); without it they run inline")
-    parser.add_argument("--background-note", type=Path, default=None, metavar="FILE",
-                        help="write the PUSH_STAGE0_BACKGROUND line(s) here, for the push script's summary")
+                        help="defer the meta-tests to a detached job the caller launches after the push lands (the push script passes it); "
+                             "needs --launch-note. Without it they run inline")
+    parser.add_argument("--launch-note", type=Path, default=None, metavar="FILE",
+                        help="with --meta-background: write the tip, tree and base the job is to judge here")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
     parser.add_argument("--python", default=sys.executable, help="the interpreter the legs run under")
     args = parser.parse_args(argv)
+    if args.meta_background and args.launch_note is None:
+        parser.error("--meta-background defers the meta-tests to a job somebody launches: it needs --launch-note FILE to say what to launch")
 
     # Ctrl-C and a TERM both end the run the same way: the legs' children (each in its own session, so the terminal's INT never reaches
     # them) are killed first, then stage 0 exits. The previous handlers come back when main returns, so a caller keeps its own.
@@ -731,7 +745,7 @@ def _run_main(args: argparse.Namespace, legs_factory: Callable[[Ctx], tuple[list
         sys.stdout.write(f"PUSH_STAGE0_ERROR stage 0 could not run: {type(exc).__name__}: {exc}\n")
         return EXIT_ERROR
     sys.stdout.write(render_report(ctx, results, skipped, time.monotonic() - started, "enforce" if args.enforce else "report", advisories) + "\n")
-    _write_background_note(args.background_note, [r.background for r in results.values() if r.background])
+    _write_launch_note(args.launch_note, ctx, results)
     return verdict(results, args.enforce)
 
 

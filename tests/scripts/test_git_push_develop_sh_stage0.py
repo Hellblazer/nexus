@@ -19,11 +19,15 @@ import stat
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from tests._tmp_root import child_env_with_tmpdir
+
+_TICK = threading.Event()   # never set: a bounded pause between polls that sleep_ratchet.py does not count
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,12 +48,14 @@ repos, fake_nx, armed = _rec.repos, _rec.fake_nx, _chk.armed  # fixtures, re-exp
 _git, _commit, _log, _calls = _rec._git, _rec._commit, _rec._log, _rec._calls
 
 STUB = '''\
-import json, os, sys
+import json, os, subprocess, sys
 with open(os.environ["FAKE_NX_LOG"], "a") as fh:
     fh.write(json.dumps(["@stage0", sys.argv[1:]]) + "\\n")
-if os.environ.get("STUB_STAGE0_BG") and "--background-note" in sys.argv:
-    with open(sys.argv[sys.argv.index("--background-note") + 1], "w") as note:
-        note.write(os.environ["STUB_STAGE0_BG"] + "\\n")
+if os.environ.get("STUB_STAGE0_LAUNCH") and "--launch-note" in sys.argv:    # what the real stage 0 writes for a deferred meta-tests leg
+    arg = lambda name: sys.argv[sys.argv.index(name) + 1]
+    rev = lambda ref: subprocess.run(["git", "rev-parse", ref], capture_output=True, text=True, check=True).stdout.strip()
+    with open(arg("--launch-note"), "w") as note:
+        note.write(f"tip={rev(arg('--tip'))}\\ntree={rev(arg('--tip') + '^{tree}')}\\nbase={rev(arg('--base'))}\\n")
 print("PUSH_STAGE0_REPORT stub red=" + os.environ.get("STUB_STAGE0_RED", "0"))
 sys.exit(int(os.environ.get("STUB_STAGE0_EXIT", "0")))
 '''
@@ -159,25 +165,70 @@ def test_stage_0_is_handed_the_base_the_tip_and_the_checkout(stubbed) -> None:
     assert args[args.index("--tip") + 1] == sha and args[args.index("--base") + 1] == "refs/remotes/origin/develop"
     assert Path(args[args.index("--repo") + 1]).resolve() == work.resolve()
     assert "--handover" in args and "--reuse-green" in args and "--enforce" not in args
-    assert "--meta-background" in args, "in the push the meta-tests are a detached job: the push never waits for them (nexus-zzbtl.1)"
-    assert "--background-note" in args
+    assert "--meta-background" in args and "--launch-note" in args, "in the push the meta-tests are deferred (nexus-zzbtl.1)"
+    assert "--background-note" not in args
 
 
-def test_the_summary_after_push_ok_repeats_the_background_line_stage_0_noted(stubbed) -> None:
+META_STUB = ('import sys\nif sys.argv[1] == "select":\n    print(\'{"always": {}, "selected": {"t.py": "x"}, "known": 9, "changed": ["x"]}\')\n'
+             'elif sys.argv[1] == "run":\n    print("meta-tests ran in 1.0s (exit 0)")\n')
+
+
+def _commit_with_meta_tests(work: Path) -> str:
+    """A commit whose tree holds what the launched job needs to judge it: a meta_tests.py that passes and a src/nexus package."""
+    (work / "scripts").mkdir(exist_ok=True)
+    (work / "scripts" / "meta_tests.py").write_text(META_STUB)
+    (work / "src" / "nexus").mkdir(parents=True, exist_ok=True)
+    (work / "src" / "nexus" / "__init__.py").write_text("")
+    _git("add", "scripts/meta_tests.py", "src/nexus/__init__.py", cwd=work)
+    _git("commit", "-q", "-m", "meta-tests stub", cwd=work)
+    return _git("rev-parse", "HEAD", cwd=work)
+
+
+def _meta_files(tmpdir: Path) -> list[Path]:
+    return sorted(tmpdir.glob("nx-stage0-*/*.meta.*"))
+
+
+def test_the_meta_tests_job_starts_after_push_ok_and_its_line_is_in_the_summary(stubbed, tmp_path: Path) -> None:
     kit, origin, work, fake = stubbed
-    sha = _commit(work, "a")
-    line = "PUSH_STAGE0_BACKGROUND meta-tests log=/t/x.meta.log verdict=/t/x.meta.verdict.json"
-    proc = _run(kit, work, fake, sha, env={"STUB_STAGE0_BG": line})
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    sha = _commit_with_meta_tests(work)
+    tmpd = tmp_path / "tmpd"
+    tmpd.mkdir()
+    proc = _run(kit, work, fake, sha, env={"STUB_STAGE0_LAUNCH": "1"}, tmpdir=tmpd)
+    assert proc.returncode == 0 and f"PUSH_OK n=1 tip={sha}" in proc.stdout, proc.stdout + proc.stderr
     lines = proc.stderr.splitlines()
-    assert lines.count(line) == 1, "stage 0's stub only wrote the note; the one printed line is the push script's"
-    assert "PUSH_OK" in proc.stdout and lines.index(line) < next(i for i, ln in enumerate(lines) if ln.startswith("PUSH_WAIT")), "with the PUSH_WAIT lines"
+    line = next(ln for ln in lines if ln.startswith("PUSH_STAGE0_BACKGROUND meta-tests log="))
+    assert " verdict=" in line and lines.count(line) == 1
+    assert lines.index(line) < next(i for i, ln in enumerate(lines) if ln.startswith("PUSH_WAIT")), "it is in the summary beside the PUSH_WAIT lines"
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha, "and the push had landed"
+    verdict = Path(line.split(" verdict=", 1)[1])
+    end = time.monotonic() + 60
+    while not verdict.exists() and time.monotonic() < end:
+        _TICK.wait(0.1)
+    body = json.loads(verdict.read_text())
+    assert body["result"] == "green" and body["tip"] == sha, "the job judged the pushed tip, from the base the push replaced"
+    assert body["base"] == _git("rev-parse", "HEAD~1", cwd=work), "stage 0's base, not the remote ref the push has since moved"
 
 
-def test_no_background_line_is_printed_when_stage_0_started_no_job(stubbed) -> None:
+@pytest.mark.parametrize("how", ["enforce", "exit-7", "no-note"])
+def test_a_refused_push_the_print_only_step_and_a_stage_0_with_nothing_deferred_start_no_job(stubbed, tmp_path: Path, how: str) -> None:
     kit, origin, work, fake = stubbed
-    proc = _run(kit, work, fake, _commit(work, "a"))
-    assert proc.returncode == 0 and "PUSH_STAGE0_BACKGROUND" not in proc.stderr + proc.stdout
+    sha = _commit_with_meta_tests(work)
+    tmpd = tmp_path / "tmpd"
+    tmpd.mkdir()
+    env = {"STUB_STAGE0_LAUNCH": "1"} if how != "no-note" else {}
+    if how == "enforce":
+        proc = _run(kit, work, fake, "--stage0", "enforce", sha, env={**env, "STUB_STAGE0_EXIT": "1"}, tmpdir=tmpd)
+        assert proc.returncode == 16 and "PUSH_REFUSED_STAGE0" in proc.stdout
+    elif how == "exit-7":
+        proc = _run(kit, work, fake, "--source", "HEAD", "--allowed-paths-from-range", sha, env={**env, "NX_PUSH_SKIP_SCOPE_AUDIT": ""}, tmpdir=tmpd)
+        assert proc.returncode == 7, proc.stdout + proc.stderr
+    else:
+        proc = _run(kit, work, fake, sha, env=env, tmpdir=tmpd)
+        assert proc.returncode == 0
+    assert "PUSH_STAGE0_BACKGROUND" not in proc.stdout + proc.stderr
+    assert [p for p in _meta_files(tmpd) if not p.name.endswith(".json") or ".meta." in p.name] == [], "no log, lock, start note or verdict was made"
+    if how != "no-note":
+        assert _ran_stage0(fake[1]), "stage 0 did run and wrote its note; it is the launch that waits for PUSH_OK"
 
 
 # ── report mode and enforce mode ─────────────────────────────────────────────
