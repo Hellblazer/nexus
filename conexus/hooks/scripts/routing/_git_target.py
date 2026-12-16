@@ -406,11 +406,13 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
     if call.hidden_verb or (verb is None and not aliased):
         return None
     bases = t.bases or (t.directory,)
+    # a name set in a chain that has ended is its value, or nothing when the chain stopped early: each word is read both ways
+    knowns = [cmd.known] if not cmd.maybe else [{**cmd.maybe, **cmd.known}, {**{n: "" for n in cmd.maybe}, **cmd.known}]
     if verb is None:  # an alias this command defines can be clone or init: any word that names the primary denies
         words = [(w, False) for a in call.args for w in (a, a.partition("=")[2]) if w]
     else:
-        if not all(T.unsplit_literal(a) or P.expand(a, cmd.known) not in (None, "") and " " not in P.expand(a, cmd.known)
-                   and not P.expand(a, cmd.known).startswith("-") for a in call.args):
+        if not all(T.unsplit_literal(a) or all(x not in (None, "") and " " not in x and not x.startswith("-")
+                                                for x in (P.expand(a, k) for k in knowns)) for a in call.args):
             return "a word the shell fills in"
         for name in sorted(ctx.assigned):
             if name.upper().startswith("GIT_") and name.upper() not in T.GIT_IDENTITY_VARS and any(
@@ -421,11 +423,11 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
         if verb == "init" and (t.cls == "worktree" and not [w for w, must in words if must and not w.startswith("-")]):
             return "init in a linked worktree rewrites the shared git directory"
     for word, must in words:
-        if P.expand(word, cmd.known) is None:
+        if P.expand(word, knowns[0]) is None:
             if must:
                 return "a path the shell fills in"
             continue
-        places = {_place(ctx, b, word, cmd.known) for b in bases}
+        places = {_place(ctx, b, word, k) for b in bases for k in knowns}
         if "primary" in places or (must and ctx.makes_links):
             return "into the main checkout"
         if verb == "init" and must and "worktree" in places:
