@@ -754,3 +754,46 @@ D("FAIL", "git status", "primary", "fail:dubious", env="dubious", windows="posix
 D("FAIL", "git commit -m x", "nested", "fail:dubious", env="dubious", windows="posix")
 D("FAIL", "git -C <scratch> status", "primary", "fail:dubious", env="dubious", windows="posix")
 D("FAIL", "git status", "scratch", "fail:dubious", env="dubious", windows="posix")
+
+
+# ---- fix round 3 (nexus-h0krx.4 C1 to C4, .9 to .13): each row denies from the primary, the nested worktree and the sibling worktree ----
+def D3(cmd: str, *tags: str) -> None:
+    for cwd in ("primary", "nested", "sibling"):
+        D("A", cmd, cwd, "fix3", *tags)
+
+
+# C1: a joined `-v` (printf -vW) rewrites the name, and so does `builtin printf`
+for _c in ('cd <sibling> && printf -vPWD %s <primary> && git -C $PWD add f', 'W=<sibling>; printf -vW %s <primary>; git -C "$W" add f',
+           'W=<sibling>; builtin printf -vW %s <primary>; git -C "$W" add f', 'W=<sibling>; printf -v W %s <primary>; git -C "$W" add f',
+           'W=<sibling>; command printf -vW %s <primary>; git -C "$W" add f', 'W=<sibling> && printf -vW %s <primary> && git -C "$W" add f'):
+    D3(_c, "var:printf-v")
+# C2: `((...))` runs in the current shell
+for _c in ('W=<sibling> && ((W=1)) && git -C "$W" add f', 'W=<sibling>; ((W=1)) || true; git -C "$W" add f',
+           'W=<sibling>; if ((W=1)); then git -C "$W" add f; fi', 'W=<sibling>; (( W = 1 )); git -C "$W" add f',
+           'W=<sibling>; ((W+=1)); git -C "$W" add f', 'cd <sibling> && ((PWD=1)) && git -C $PWD add f', 'W=<sibling>; for ((W=0; W<1; W++)); do :; done; git -C "$W" add f'):
+    D3(_c, "var:arith")
+# C3: merge-file reads -p and --stdout from the parsed flags: `-L -p` is a label, and the first file is written
+for _c in ("git -C <primary> merge-file -L -p f b c", "git -C <primary> merge-file -L -p .git/HEAD b c", "git -C <primary> merge-file -L x -L -p f b c",
+           "git -C <primary> merge-file --diff-algorithm -p f b c", "git -C <primary> merge-file --marker-size -p f b c"):
+    D3(_c, "inert:flag-value")
+for _c in ("git merge-file -L -p f b c", "git merge-file -L -p .git/HEAD b c", "git merge-file --diff-algorithm --stdout f b c"):
+    D("A", _c, "primary", "fix3", "inert:flag-value")
+A("git -C <primary> merge-file -p f b c", "nested", "fix3", "inert:flag-value")
+A("git merge-file -L x -p f b c", "primary", "fix3", "inert:flag-value")
+# C4: apply reads --check and the others from the parsed flags, and stops at `--`
+for _c in ("git -C <primary> apply --exclude --check p.patch", "git -C <primary> apply -- p.patch --check", "git -C <primary> apply --directory --check p.patch",
+           "git -C <primary> apply --include --stat p.patch", "git -C <primary> apply --whitespace --summary p.patch", "git -C <primary> apply -p --check p.patch"):
+    D3(_c, "inert:flag-value")
+for _c in ("git apply --exclude --check p.patch", "git apply -- p.patch --check", "git apply --directory --check p.patch"):
+    D("A", _c, "primary", "fix3", "inert:flag-value")
+A("git apply --check -- p.patch", "primary", "fix3", "inert:flag-value")
+A("git apply --exclude x --check p.patch", "primary", "fix3", "inert:flag-value")
+# the same raw-word pattern in the other checks: a valued flag's argument is not a flag, and the stash subcommand is the first word
+for _c in ("git config --file --list user.name x", "git config -f --list user.name x", "git config --default --get user.name x",
+           "git config --type --list user.name x", "git branch --sort -a newb", "git branch --format -l newb", "git tag --sort -l v1",
+           "git stash -m list", "git stash --keep-index list", "git stash -- list"):
+    D("A", _c, "primary", "fix3", "inert:flag-value")
+A("git config --file f --list", "primary", "fix3", "inert:flag-value")
+A("git config --default x --get user.name", "primary", "fix3", "inert:flag-value")
+A("git branch --sort -committerdate -a", "primary", "fix3", "inert:flag-value")
+A("git tag --sort -v:refname -l", "primary", "fix3", "inert:flag-value")
