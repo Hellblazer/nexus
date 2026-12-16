@@ -712,9 +712,9 @@ if [[ "$branch" == "develop" ]]; then
       _s0_args+=(--meta-background --launch-note "$_s0_note")
       "$_s0_py" "$_script_dir/stage0_checks.py" "${_s0_args[@]}" >&2 || _s0_code=$?
       if [[ -f "$_s0_note" ]]; then
-        _s0_launch_tip="$(sed -n 's/^tip=//p' "$_s0_note" 2>/dev/null | head -n 1 || true)"
-        _s0_launch_tree="$(sed -n 's/^tree=//p' "$_s0_note" 2>/dev/null | head -n 1 || true)"
-        _s0_launch_base="$(sed -n 's/^base=//p' "$_s0_note" 2>/dev/null | head -n 1 || true)"
+        _s0_launch_tip="$(sed -n '/^tip=/{s/^tip=//p;q;}' "$_s0_note" 2>/dev/null)" || _s0_launch_tip=""
+        _s0_launch_tree="$(sed -n '/^tree=/{s/^tree=//p;q;}' "$_s0_note" 2>/dev/null)" || _s0_launch_tree=""
+        _s0_launch_base="$(sed -n '/^base=/{s/^base=//p;q;}' "$_s0_note" 2>/dev/null)" || _s0_launch_base=""
       fi
       _check_cleanup
     fi
