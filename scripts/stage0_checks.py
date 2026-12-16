@@ -20,7 +20,8 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
 * the light legs of ``scripts/push_check_gate.py`` the outbound range selects (file-size, changelog, context-budget, ruff,
   wire-ledger), built from its ``select`` and ``SPECS`` and run by its ``run_check``, so the two cannot disagree;
 * ``scripts/meta_tests.py run --base <base> -- -n 4`` (the lint and census meta-tests the diff reaches). While the meta-surface manifest is
-  stale (every meta-test is listed as "run whatever the diff") this leg reports UNVERIFIED and runs nothing, naming the cause; a rebuild
+  stale (every meta-test is listed as "run whatever the diff") a hand run's inline leg reports UNVERIFIED and runs nothing, naming the
+  cause, and the push's detached job runs every meta-test instead; a rebuild
   (``scripts/meta_tests.py build``, a lab run) clears it. An empty outbound range skips it (``PUSH_STAGE0_SKIPPED``); a docs-only one does not
   (lint and census meta-tests read docs/ and CI's docs-only lane runs neither). A hand run runs it inline on this checkout. With
   ``--meta-background --launch-note FILE`` (the push passes both) it is not run here: the leg runs ``meta_tests.py select`` on the TIP's tree
@@ -213,7 +214,7 @@ def _gate_leg(name: str, ruff_files: tuple[str, ...]) -> Leg:
     return Leg(name, CHEAP, run, reproduce=spec.reproduce)
 
 
-_CENSUS_STALE = re.compile(r"CENSUS_(?:LINES|SIDECAR)_STALE \d+$")
+_CENSUS_STALE = re.compile(r"CENSUS_(?:LINES_STALE|SIDECAR_STALE) \d+$|CENSUS_LINES_STALE_ALARM \d+ ")
 
 
 def _census_leg(name: str, script: str) -> Leg:
@@ -692,7 +693,7 @@ def livelock_line(ctx: Ctx, *, fetch: Callable[[str], list | None] | None = None
     if fetch is None and os.environ.get("NX_STAGE0_NO_LIVELOCK_READ"):
         return f"{LIVELOCK_MARKER} mode=report owner=release unchecked: the GitHub read is off (NX_STAGE0_NO_LIVELOCK_READ)"
     try:
-        from nexus import ci_service_verdict as verdicts
+        from nexus import ci_service_verdict as verdicts  # noqa: PLC0415 -- optional dep: the push script's Python may lack nexus
     except ImportError as exc:     # the push script's Python may be a system one without the package's dependencies
         return f"{LIVELOCK_MARKER} mode=report owner=release unchecked: the nexus package is not importable here ({type(exc).__name__}: {exc})"
     return verdicts.livelock_line(verdicts.DEFAULT_REPO, now or datetime.now(timezone.utc), fetch or verdicts.fetch_develop_runs)

@@ -5,6 +5,7 @@ Each test here fails without its fix. They are in their own file because test_st
 """
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import signal
@@ -17,7 +18,10 @@ from pathlib import Path
 
 import pytest
 
+import meta_tests as mt
+import select_affected_tests as sat
 import stage0_checks as s0
+from nexus import ci_service_verdict as verdicts
 from nexus.ci_service_verdict import RunRecord
 
 REPO = Path(__file__).resolve().parents[2]
@@ -109,6 +113,7 @@ def _main(work: Path, tip: str, legs: list[s0.Leg], *extra: str, capsys: pytest.
 # ── F2: a census that says rows only moved reaches the report ────────────────
 
 CENSUS_OUT = "CENSUS_LINES_STALE 3\nCENSUS_SIDECAR_STALE 2\n"
+CENSUS_ALARM = "CENSUS_LINES_STALE_ALARM 150 alarm_line=100 owner=release: rerun with --write"
 
 
 def _fake_census(exit_code: int, out: str) -> str:
@@ -291,7 +296,6 @@ def test_the_firing_line_reaches_the_report_through_the_advisory_table(clone, ca
 
 
 def test_a_python_without_the_nexus_package_prints_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
-    import builtins
     real_import = builtins.__import__
 
     def no_nexus(name, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
@@ -305,7 +309,6 @@ def test_a_python_without_the_nexus_package_prints_unchecked(monkeypatch: pytest
 
 
 def test_the_github_read_is_bounded_by_the_module_and_off_in_the_tests() -> None:
-    from nexus import ci_service_verdict as verdicts
     assert verdicts._GH_TIMEOUT_S <= 60, "the one gh call stage 0 makes is bounded"
     ctx = s0.Ctx(repo=Path("."), tree=Path("."), base="b", tip="t" * 40, base_sha="b" * 40, tree_sha="e" * 40, paths=set(), python="python3")
     assert "the GitHub read is off" in s0.livelock_line(ctx), "the autouse fixture keeps every stage 0 test off the network"
@@ -353,8 +356,6 @@ def test_the_advisory_still_runs_the_staleness_command_when_no_selection_carried
 
 def test_the_hand_maven_lines_the_selectors_print_carry_the_early_stop(tmp_path: Path) -> None:
     """A hand run of the engine classes stops scheduling after five failures, as stage 0's own Maven line does; CI's lines are untouched."""
-    import meta_tests as mt
-    import select_affected_tests as sat
 
     sel = mt.Selection(known={}, java_known=[], java={"service/src/test/java/dev/nexus/service/db/RawSqlGateTest.java": "walks"})
     line = mt.java_command(sel)
@@ -446,3 +447,11 @@ def test_nx_local_heavy_keeps_the_local_run_on_the_laptop(tmp_path: Path, monkey
     result, ran, cwds = _routed(tmp_path, monkeypatch, tools=set(), out=_all_ran(), env={"NX_LOCAL_HEAVY": "1"})
     assert result.ok and len(ran) == 1 and ran[0][0] == "scripts/mvnw-leased.sh" and "lab-remote" not in " ".join(ran[0])
     assert "--lab-run" not in ran[0]
+
+
+def test_the_census_moved_row_alarm_reaches_the_report(clone, capsys) -> None:
+    """The alarm line _census_rows prints above its alarm line is a reported finding of the leg, like the count line."""
+    work, _tip = clone
+    tip = _commit_file(work, "scripts/fake_census.py", _fake_census(0, "CENSUS_LINES_STALE 150\n" + CENSUS_ALARM + "\n"))
+    _code, out = _main(work, tip, [s0._census_leg("fake-census", "scripts/fake_census.py")], capsys=capsys)
+    assert "PUSH_STAGE0_REPORTED fake-census" in out and "  " + CENSUS_ALARM in out, out
