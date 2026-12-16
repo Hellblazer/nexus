@@ -18,14 +18,13 @@ import sys
 import pytest
 
 from tests._module_seam import setattr_in
-from tests._platform import IS_WINDOWS
 
 SCRIPTS = pathlib.Path(__file__).resolve().parents[2] / "conexus" / "hooks" / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import _interpreter  # noqa: E402
 
-pytestmark = pytest.mark.skipif(IS_WINDOWS, reason="symlinked venv layout is POSIX")
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="symlinked venv layout is POSIX")
 
 
 def _fake_venv(root: pathlib.Path, *, venv: bool) -> str:
