@@ -1,4 +1,0 @@
-### Added
-
-- The Codex SessionStart hook loads the thread's threads-board entry on a resumed, cleared, forked or compacted thread, from the engine by the identity indexed under the thread's session id, in at most 1.5 s and failing open to a line that says it could not be loaded (a new thread has no identity yet and makes no engine read). Project instructions are not copied: Codex loads `AGENTS.md` itself.
-- The compaction checkpoint is scoped to the thread and its binding generation: it is served only to the generation it was written for, a write under a new generation removes the older file, and a restore the engine cannot check says so. The checkpoint write shares one 6 s deadline across the engine read and its git and bead probes and writes what it gathered. Leftover temp files of both hooks' state are pruned.
