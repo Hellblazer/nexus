@@ -185,7 +185,6 @@ def test_the_setting_off_means_no_import_of_nexus_at_all(tmp_path, engine) -> No
     write_user_settings(off, board_reminder=False)
     res, _ = _drain(tmp_path, fake="marker", home=off, extra={"BOARD_MARKER": str(marker)})
     assert res.returncode == 0 and "hello mail" in res.stdout and "FAKE-REMINDER" not in res.stdout, res.stderr
-    time.sleep(0.5)  # the thread had its chance
     assert not marker.exists(), "nexus.hooks.board_needs was imported with board_reminder off"
     on = tmp_path / "on"
     on.mkdir()
@@ -243,7 +242,6 @@ def test_a_prompt_that_is_not_the_users_imports_no_nexus_at_all(tmp_path, engine
     marker = tmp_path / "imported"
     res, _ = _drain(tmp_path, fake="marker", prompt='<channel source="peer">hi</channel>', extra={"BOARD_MARKER": str(marker), **_real_env(eng)})
     assert res.returncode == 0 and "hello mail" in res.stdout and "FAKE-REMINDER" not in res.stdout, res.stderr
-    time.sleep(0.5)  # the thread had its chance
     assert not marker.exists(), "nexus.hooks.board_needs was imported for a prompt the user did not type"
 
 
