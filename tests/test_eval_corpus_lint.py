@@ -723,7 +723,8 @@ def test_denial_guard_copies_are_identical():
     copies = sorted(EVALS.glob("o2[1-7]-*/denial-guard"))
     assert len(copies) == 7, [c.parent.name for c in copies]
     files = sorted(p.relative_to(copies[0]) for p in copies[0].rglob("*") if p.is_file())
-    assert [p.as_posix() for p in files] == [".claude-plugin/plugin.json", "hooks/guard.py", "hooks/hooks.json"]
+    # no .claude-plugin/plugin.json: claude.ai refuses a nested manifest (GH #1708); Claude Code names the plugin after its directory
+    assert [p.as_posix() for p in files] == ["hooks/guard.py", "hooks/hooks.json"]
     for copy in copies[1:]:
         for rel in files:
             assert (copy / rel).read_bytes() == (copies[0] / rel).read_bytes(), f"{copy.parent.name}/{rel}"
