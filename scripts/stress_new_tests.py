@@ -5,32 +5,44 @@
 # class: A
 """Stress the test files a range adds or changes before they are pushed (nexus-zzbtl.8, Sam 2026-12-15).
 
-    lab-remote -c lab-4c8g --fetch stress.json -- uv run python scripts/stress_new_tests.py --base origin/develop --tip HEAD --proof stress.json
+    lab-remote --host chas! -c lab-4c8g --fetch stress.json -- uv run python scripts/stress_new_tests.py --base origin/develop --tip HEAD --proof stress.json
 
 On the 8.9.0 cut four release-PR CI restarts cost two hours. Each was a new or changed test that passed on the author's laptop:
 an integration test that was vacuous in CI without its optional tool (codex), a stderr race that failed 1 run in 25 under 16 busy
 loops, a stdin EOF under CI load, and the Linux-only signal fence (``tests/_signal_fence.py``) counting a test's own grandchild
 kill as foreign. This reproduces those conditions before the push:
 
-1. The ``test_*.py`` files added or changed in ``base..tip`` (``git diff --name-status``; deleted files are not run) run ``--runs``
-   times (default 25) under ``-n`` while ``--burners`` (default 16) busy-loop processes load the host, with
-   ``NX_TEST_SIGNAL_FENCE=fail`` in the environment. They run on the repository's default markers, the shape of CI's unit shards.
-2. The CI-shaped pass: the files that hold integration-marked tests run once with CI's integration marker expression and the
-   ``--strip-tool`` tools (default ``codex``) off ``PATH``, writing JUnit XML that ``scripts/assert_integration_affected_ran.py``
-   checks for non-vacuity, as CI's affected-integration job does.
+1. The ``test_*.py`` files under ``tests/`` that ``base..tip`` adds or changes (``git diff --name-status``; deleted files are not run;
+   a test file outside ``tests/`` is not selected, as pytest's ``testpaths`` and CI never collect it) run ``--runs`` times (default 25)
+   under ``-n`` while ``--burners`` (default 16) busy-loop processes load the host, with ``NX_TEST_SIGNAL_FENCE=fail``. Each file runs
+   in every loaded command that collects tests from it: the repository's default markers (the shape of CI's unit shards) and the
+   integration expression (CI's ``INTEGRATION_MARK_EXPR`` with the affected-integration job's non-secret environment).
+2. The CI-shaped pass: the integration files run once, not under load, with the ``--strip-tool`` tools (default ``codex``) off
+   ``PATH``, writing JUnit XML that ``scripts/assert_integration_affected_ran.py`` checks for non-vacuity, as CI's affected-integration
+   job does.
 
-A run that collects no test is red (a vacuous run), and so is a range whose files collect nothing at all.
+A file that collects no test under either expression and carries a mark that keeps it out of both (lint, slow, quarantine ...) is
+exempt: the proof says so per file and the leg names it. A loaded run that executes no test is red whatever pytest exited. A range
+whose files collect nothing at all, with no mark to say why, is red.
 
-It writes a proof (``--proof``, default ``stress.json``) in the style of ``scripts/watched_pytest.py``: ``tree`` (``<tip>^{tree}``),
-``tree_dirty``, ``runs``, ``failures``, ``per_file`` results and the CI-shape pass. ``scripts/push_check_gate.py`` takes it with
-``--proof`` (the ``stress-new-tests`` leg, ``scripts/_push_check_stress.py``): report mode, it never refuses a push. Exit 0 passed (or
-nothing to stress), 1 red, 2 bad arguments, a host that is not Linux, or a range git cannot read.
+``--max-minutes`` (default 30) bounds the whole loop: reaching it writes state ``partial``, which no gate accepts, naming the file that
+took the most time. After the first run the script prints an estimate of the whole loop, and stops there when the estimate is more than
+1.5 times the limit. Measured on chas (lab-4c8g, 16 burners, 2026-12-15): a unit-only range with this repo's heaviest new test file takes
+42 s a run (25 runs: 18 min); an integration file adds 80 s a run, the engine substrate boot under load (18 s unloaded), so such a range
+needs ``--max-minutes 60``.
+
+It writes a proof (``--proof``, default ``stress.json``, resolved against ``--repo``) in the style of ``scripts/watched_pytest.py``:
+``platform``, ``tree`` (``<tip>^{tree}``), ``tree_dirty``, ``runs_made`` and per-file ``runs_made``, ``failures``, per-file seconds and
+the CI-shape pass. ``scripts/push_check_gate.py`` takes it with ``--proof`` (the ``stress-new-tests`` leg,
+``scripts/_push_check_stress.py``): report mode, it never refuses a push. Exit 0 passed, exempt, empty or rehearsal; 1 red or partial;
+2 bad arguments, a host that is not Linux, a host with no engine jar, or a range git cannot read.
 
 The fence reads ``/proc``, so the stress mode is refused off Linux (exit 2, nothing run) unless ``--allow-non-linux`` says the run is a
-rehearsal. ``lab-remote -c lab-4c8g`` can place the run on hellmini (macOS); then add ``--host qwent`` or ``--host chas``. The test runs
-inherit this environment: a host with no built engine jar needs ``env NX_TEST_T2_SUBSTRATE=none`` before ``uv run`` (listing the tests
-never needs an engine), or ``scripts/build-gate-jar.sh --lab-run <class>`` first. Run it through ``lab-remote`` (AGENTS.md rule 13),
-never as a full local run. Stdlib only.
+rehearsal (state ``rehearsal``, never accepted). ``lab-remote`` can place a run on hellmini (macOS): pin a Linux host with ``--host chas!``
+or ``--host qwent!``. The tests need the engine jar: a fresh lab copy has none, so build it first with
+``scripts/build-gate-jar.sh --lab-run lab-m`` (the leg prints the three steps), or run with ``env NX_TEST_T2_SUBSTRATE=none`` to skip
+the engine tests (the script exits 2 with that remedy when neither holds). Run it through ``lab-remote`` (AGENTS.md rule 13), never as
+a full local run. Stdlib only.
 """
 from __future__ import annotations
 
@@ -38,6 +50,7 @@ import argparse
 import json
 import os
 import platform as platform_module
+import re
 import shutil
 import signal
 import subprocess
@@ -46,7 +59,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -54,16 +67,30 @@ PROOF_KIND = "stress-new-tests"
 DEFAULT_RUNS = 25
 DEFAULT_BURNERS = 16
 DEFAULT_STRIP = ("codex",)
+DEFAULT_MAX_MINUTES = 30
+#: When the first run's estimate of the whole loop is this many times the limit, the loop stops there: it cannot finish, and the lab hours are better spent after the limit is raised.
+EARLY_STOP_FACTOR = 1.5
 FENCE_ENV = "NX_TEST_SIGNAL_FENCE"
 FENCE_MODE = "fail"
 #: ci.yml's INTEGRATION_MARK_EXPR (the affected-integration job's marker expression).
 INTEGRATION_MARK_EXPR = "integration and not lived_in and not keyed_voyage and not mandatory_regression_pin and not pg_bundle_artifact"
+#: The affected-integration job's non-secret environment (ci.yml); never VOYAGE_API_KEY or any other secret.
+CI_ENV_DEFAULTS = {
+    "NX_T2_SUBSTRATE_EXPECTED": "1",
+    "NX_ALLOW_PROD_WRITE": "per-push affected-integration job: self-provisioned throwaway engine substrate on the CI runner (nexus-rpaat)",
+}
 NON_VACUITY_SCRIPT = "scripts/assert_integration_affected_ran.py"
+GATE_JAR = "service/target/nexus-service-1.0-SNAPSHOT.jar"
+#: Marks that keep a file out of both the default and the integration expression; a file that collects nothing is named by these.
+EXEMPT_MARKS = ("lint", "slow", "quarantine", "class_a", "lived_in", "keyed_voyage", "mandatory_regression_pin", "pg_bundle_artifact")
 #: Variables that change what pytest runs: the proof says what ran, so a caller's ambient ``-k nothing`` must not reach it.
 _SCRUBBED = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 _TAIL_LINES = 15
 _NAMED_TAILS = 3
 DEFAULT_RUN_TIMEOUT_S = 1800
+#: Seconds to drain a killed run's output before a stray process that still holds the pipe is left behind.
+KILL_DRAIN_S = 10
+_FENCE_RED = re.compile(r"signal fence FAILED|signal fence \([^)]*\bforeign=[1-9]")
 
 
 class StressError(Exception):
@@ -96,18 +123,29 @@ def _git(repo: Path, *args: str) -> str:
 
 def is_test_file(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
-    return name.startswith("test_") and name.endswith(".py")
+    return path.startswith("tests/") and name.startswith("test_") and name.endswith(".py")
+
+
+def is_test_infrastructure(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return path.startswith("tests/") and name.endswith(".py") and (name == "conftest.py" or (name.startswith("_") and not name.startswith("__")))
+
+
+def _changed(repo: Path, base: str, tip: str) -> list[str]:
+    """Paths ``base..tip`` adds or modifies and *tip* still has (``--no-renames``: a moved file is its new path), sorted."""
+    out = _git(repo, "diff", "--name-status", "--no-renames", "-z", base, tip).split("\0")
+    return sorted({path for status, path in zip(out[0::2], out[1::2]) if status[:1] in ("A", "M")})
 
 
 def select_test_files(repo: Path, base: str, tip: str) -> list[str]:
-    """The ``test_*.py`` files ``base..tip`` adds or modifies and *tip* still has, sorted. Renames are read as a delete and an add
-    (``--no-renames``), so a moved test file is run at its new path; deleted files and non-test files are not selected."""
-    out = _git(repo, "diff", "--name-status", "--no-renames", "-z", base, tip).split("\0")
-    picked: set[str] = set()
-    for status, path in zip(out[0::2], out[1::2]):
-        if status[:1] in ("A", "M") and is_test_file(path):
-            picked.add(path)
-    return sorted(picked)
+    """The ``test_*.py`` files under ``tests/`` that ``base..tip`` adds or modifies and *tip* still has, sorted. Deleted files, files
+    that are not tests and test files outside ``tests/`` (which ``testpaths`` and CI never collect) are not selected."""
+    return [p for p in _changed(repo, base, tip) if is_test_file(p)]
+
+
+def select_infra_files(repo: Path, base: str, tip: str) -> list[str]:
+    """``conftest.py`` and ``tests/_*.py`` files the range changes: they shape every test run but are not themselves stressed."""
+    return [p for p in _changed(repo, base, tip) if is_test_infrastructure(p)]
 
 
 # ── commands and environment ────────────────────────────────────────────────
@@ -120,20 +158,28 @@ def stress_env(base: Mapping[str, str]) -> dict[str, str]:
 
 
 def unit_command(files: list[str], junit: Path, workers: str, python: str | None = None) -> list[str]:
-    """The stress run: the repository's default markers (``addopts`` in pyproject.toml), xdist, a JUnit file."""
+    """The default-marker stress run: the repository's ``addopts`` (pyproject.toml), xdist, a JUnit file."""
     return [python or sys.executable, "-m", "pytest", "-n", workers, "-p", "no:cacheprovider", "-q", "-rs", "--color=no",
             f"--junit-xml={junit}", *files]
 
 
-def collect_command(files: list[str], integration: bool, python: str | None = None) -> list[str]:
+def integration_command(files: list[str], junit: Path, python: str | None = None) -> list[str]:
+    """The loaded integration run: CI's marker expression instead of the default ``addopts``, in one process as the affected-integration
+    job runs it. Under xdist every worker would boot its own engine substrate (92 s a run on chas, measured 2026-12-15)."""
+    return [python or sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-o", "addopts=", "-m", INTEGRATION_MARK_EXPR,
+            "-q", "-rs", "--color=no", f"--junit-xml={junit}", *files]
+
+
+def collect_command(files: list[str], expr: str | None, python: str | None = None) -> list[str]:
+    """``--collect-only`` over *files* under the default markers (*expr* None) or ``-o addopts= -m <expr>``."""
     command = [python or sys.executable, "-m", "pytest", "-p", "no:cacheprovider"]
-    if integration:
-        command += ["-o", "addopts=", "-m", INTEGRATION_MARK_EXPR]
+    if expr is not None:
+        command += ["-o", "addopts=", "-m", expr]
     return [*command, "--collect-only", "-q", "--color=no", *files]
 
 
 def ci_command(files: list[str], junit: Path, python: str | None = None) -> list[str]:
-    """CI's affected-integration run (ci.yml): ``-o addopts= -m <INTEGRATION_MARK_EXPR>`` over the integration files."""
+    """CI's affected-integration run (ci.yml): ``-o addopts= -m <INTEGRATION_MARK_EXPR>`` over the integration files, one process."""
     return [python or sys.executable, "-m", "pytest", "-o", "addopts=", "-m", INTEGRATION_MARK_EXPR, "-p", "no:cacheprovider",
             "-q", "-rs", "--color=no", f"--junit-xml={junit}", *files]
 
@@ -168,26 +214,59 @@ def stripped_path(path: str, tools: Iterable[str], shadow_root: Path) -> tuple[s
     return os.pathsep.join(parts), where
 
 
+def jar_problem(repo: Path, env: Mapping[str, str]) -> str | None:
+    """Why the tests cannot run here: no engine jar and the substrate is not ``none``. None when they can."""
+    if env.get("NX_TEST_T2_SUBSTRATE") == "none" or (repo / GATE_JAR).is_file():
+        return None
+    return (f"no engine jar at {GATE_JAR} in this checkout, and NX_TEST_T2_SUBSTRATE is not 'none', so every engine test would error. "
+            "Build it: scripts/build-gate-jar.sh --lab-run lab-m (on a lab host, in the lab copy), or run this script as "
+            "`env NX_TEST_T2_SUBSTRATE=none uv run python scripts/stress_new_tests.py ...` to skip the engine tests.")
+
+
+def all_skip_allowed() -> set[str]:
+    """The integration files CI allows to execute nothing (``ALL_SKIP_ALLOWED`` in the non-vacuity script)."""
+    try:
+        import assert_integration_affected_ran as check  # noqa: PLC0415 -- scripts/ is on sys.path when this script runs
+    except ImportError:
+        return set()
+    return set(check.ALL_SKIP_ALLOWED)
+
+
 # ── the load ────────────────────────────────────────────────────────────────
 
-def start_burners(count: int) -> list[object]:
-    """*count* processes that spin until killed, each in its own session so :func:`stop_burners` ends the whole group."""
-    return [subprocess.Popen([sys.executable, "-c", "while True: pass"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True) for _ in range(count)]
+#: A busy loop that ends by itself when its parent does (the parent is told to stop, or killed, and cannot stop it). The parent's pid
+#: comes in as an argument: reading it at start would race a parent that died before the interpreter was up.
+_BURNER = ("import os, sys\nparent = int(sys.argv[1])\nwhile True:\n    for _ in range(1000000):\n        pass\n"
+           "    if os.getppid() != parent:\n        raise SystemExit\n")
 
 
 def stop_burners(procs: list[object]) -> None:
     for proc in procs:
-        if not isinstance(proc, subprocess.Popen):
+        pid = getattr(proc, "pid", None)
+        if not isinstance(pid, int) or not hasattr(proc, "wait"):
             continue
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(pid, signal.SIGKILL)
         except OSError:
             pass
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=10)  # type: ignore[attr-defined]
         except subprocess.SubprocessError:
             pass
+
+
+def start_burners(count: int) -> list[object]:
+    """*count* processes that spin until killed (or until this one is gone), each in its own session so :func:`stop_burners` ends the
+    whole group. When one cannot start, the ones already started are stopped before the error goes on."""
+    procs: list[object] = []
+    try:
+        for _ in range(count):
+            procs.append(subprocess.Popen([sys.executable, "-c", _BURNER, str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, start_new_session=True))
+    except BaseException:
+        stop_burners(procs)
+        raise
+    return procs
 
 
 class RealBurners:
@@ -195,25 +274,44 @@ class RealBurners:
     stop = staticmethod(stop_burners)
 
 
-def make_runner(timeout_s: int) -> Runner:
+def install_term_handlers() -> Callable[[], None]:
+    """SIGTERM and SIGHUP (a closed ssh session) end the run through ``SystemExit``, so the ``finally`` blocks stop the burners and
+    the runs' process groups. Returns the function that puts the previous handlers back."""
+    def end(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    previous = {number: signal.signal(number, end) for number in (signal.SIGTERM, signal.SIGHUP)}
+
+    def restore() -> None:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    return restore
+
+
+def make_runner(timeout_s: float) -> Runner:
     """Run a command in its own session, output merged; past *timeout_s* the whole group is killed and the exit is 124."""
     def run(command: list[str], env: dict[str, str], cwd: Path) -> Result:
         child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, errors="replace", start_new_session=True)
+
+        def kill() -> None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except OSError:
+                pass
         try:
             out, _ = child.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
+            kill()
             try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            out, _ = child.communicate()
-            return Result(124, (out or "") + f"\nstress_new_tests: killed after {timeout_s}s\n")
-        except BaseException:                       # SIGTERM (SystemExit) or Ctrl+C: the run's group must not outlive this script
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except OSError:
-                pass
+                out, _ = child.communicate(timeout=KILL_DRAIN_S)
+            except subprocess.TimeoutExpired as late:            # a process in another session still holds the pipe: leave it
+                out = late.output if isinstance(late.output, str) else (late.output or b"").decode("utf-8", "replace")
+                if child.stdout:
+                    child.stdout.close()
+            return Result(124, (out or "") + f"\nstress_new_tests: killed after {timeout_s:g}s\n")
+        except BaseException:                       # SIGTERM or SIGHUP (SystemExit) or Ctrl+C: the run's group must not outlive this script
+            kill()
             raise
         return Result(child.returncode, out or "")
     return run
@@ -239,14 +337,15 @@ def collect_counts(output: str, files: list[str]) -> dict[str, int]:
 class JunitRead:
     cases: int = 0
     executed: int = 0
-    per_file: dict[str, dict[str, int]] | None = None
-    failed: list[str] | None = None
+    per_file: dict[str, dict[str, int]] = field(default_factory=dict)
+    seconds: dict[str, float] = field(default_factory=dict)
+    failed: list[str] = field(default_factory=list)
 
 
 def read_junit(path: Path, files: list[str]) -> JunitRead:
-    """Cases, executed (not skipped) cases, per-file passed/failed/skipped and the failing node ids of one JUnit file. A missing or
-    unreadable file reads as no cases."""
-    read = JunitRead(per_file={f: {"passed": 0, "failed": 0, "skipped": 0} for f in files}, failed=[])
+    """Cases, executed (not skipped) cases, per-file passed/failed/skipped and seconds, and the failing node ids of one JUnit file. A
+    missing or unreadable file reads as no cases."""
+    read = JunitRead(per_file={f: {"passed": 0, "failed": 0, "skipped": 0} for f in files}, seconds=dict.fromkeys(files, 0.0))
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError):
@@ -264,10 +363,14 @@ def read_junit(path: Path, files: list[str]) -> JunitRead:
             key = "failed" if bad else "passed"
             read.executed += 1
         if owner is not None:
-            read.per_file[owner[1]][key] += 1  # type: ignore[index]
+            read.per_file[owner[1]][key] += 1
+            try:
+                read.seconds[owner[1]] += float(case.get("time") or 0)
+            except ValueError:
+                pass
             if bad:
                 cls = classname[len(owner[0]) + 1:]
-                read.failed.append(f"{owner[1]}::{cls + '::' if cls else ''}{name}")  # type: ignore[union-attr]
+                read.failed.append(f"{owner[1]}::{cls + '::' if cls else ''}{name}")
     return read
 
 
@@ -283,98 +386,180 @@ def _tree_state(repo: Path, ignore: tuple[Path, ...]) -> tuple[str | None, bool 
 
 # ── the run ─────────────────────────────────────────────────────────────────
 
+def _collect(runner: Runner, files: list[str], expr: str | None, env: dict[str, str], repo: Path, python: str | None) -> dict[str, int]:
+    done = runner(collect_command(files, expr, python), env, repo)
+    if done.returncode not in (0, 5):
+        raise StressError(f"pytest --collect-only {'-m ' + expr if expr else '(default markers)'} exited {done.returncode}: "
+                          + " | ".join(_tail(done.output)[-5:]))
+    return collect_counts(done.output, files)
+
+
 def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, workers: str, strip: Iterable[str], ci_env: Mapping[str, str],
                runner: Runner, workdir: Path, burner_start: Callable[[int], list[object]], burner_stop: Callable[[list[object]], None],
                env: Mapping[str, str], proof_path: Path | None = None, python: str | None = None,
-               log: Callable[[str], None] = lambda _line: None) -> dict:
+               log: Callable[[str], None] = lambda _line: None, platform: str | None = None,
+               max_minutes: float = DEFAULT_MAX_MINUTES, clock: Callable[[], float] = time.monotonic) -> dict:
     """Run the stress and CI-shape passes over the files ``base..tip`` adds or changes and return the proof (a JSON-able dict)."""
-    started, t0 = time.time(), time.monotonic()
+    here = platform if platform is not None else sys.platform
+    started, t0 = time.time(), clock()
     files = select_test_files(repo, base, tip)
     tip_sha, base_sha = _git(repo, "rev-parse", tip).strip(), _git(repo, "rev-parse", base).strip()
     tree = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
-    head_tree, dirty = _tree_state(repo, (proof_path,) if proof_path else ())
+    ignore = (proof_path,) if proof_path else ()
+    head_tree, dirty = _tree_state(repo, ignore)
     if dirty is False and head_tree != tree:
         dirty = True                                    # the checkout is not the tip: what ran is not what the tree names
     proof: dict = {
-        "kind": PROOF_KIND, "state": "passed", "detail": "", "base": base_sha, "tip": tip_sha, "tree": tree, "tree_dirty": dirty,
-        "host": platform_module.node() or "unknown", "started_at": started, "elapsed_s": 0.0, "runs": runs, "burners": burners,
-        "fence": FENCE_MODE, "workers": workers, "files": files, "failures": 0, "failed_runs": [], "flaky": {}, "failure_tails": [],
-        "per_file": {f: {"passed": 0, "failed": 0, "skipped": 0} for f in files},
+        "schema": 2, "kind": PROOF_KIND, "state": "passed", "detail": "", "platform": here, "base": base_sha, "tip": tip_sha, "tree": tree,
+        "tree_dirty": dirty, "host": platform_module.node() or "unknown", "started_at": started, "elapsed_s": 0.0, "runs": runs,
+        "runs_made": 0, "burners": burners, "fence": FENCE_MODE, "workers": workers, "max_minutes": max_minutes, "files": files,
+        "failures": 0, "failed_runs": [], "fence_red_runs": [], "flaky": {}, "failure_tails": [], "exempt": [], "per_file": {},
         "command": unit_command(files, Path("<junit>"), workers, "python"),
         "ci_shape": {"state": "skipped", "reason": "not reached", "stripped": {}, "files": [], "collected": 0, "problems": []},
     }
 
     def finish() -> dict:
-        proof["elapsed_s"] = time.monotonic() - t0
+        proof["elapsed_s"] = clock() - t0
+        if proof["tree_dirty"] is False and files:
+            _, after = _tree_state(repo, ignore)
+            if after is not False:
+                proof["tree_dirty"] = True              # a test left a file behind, or the checkout moved while the runs went
+        if here != "linux" and proof["state"] == "passed":
+            proof["state"], proof["detail"] = "rehearsal", f"this host is {here}, not linux: the signal fence is Linux-only, so this is a rehearsal and no gate accepts it"
         return proof
 
     if not files:
-        proof["state"], proof["detail"] = "empty", f"no test file is added or changed in {base}..{tip}: nothing to stress"
+        proof["state"], proof["detail"] = "empty", f"no test file under tests/ is added or changed in {base}..{tip}: nothing to stress"
         proof["ci_shape"].update(reason="no test files")
         return finish()
     run_env = stress_env(env)
     collect_env = {**run_env, "NX_TEST_T2_SUBSTRATE": "none"}       # as ci.yml's collect step: listing tests needs no engine
-    counts: dict[bool, dict[str, int]] = {}
-    for integration in (False, True):
-        done = runner(collect_command(files, integration, python), collect_env, repo)
-        if done.returncode not in (0, 5):
-            proof["state"], proof["detail"] = "error", f"pytest --collect-only exited {done.returncode}: " + " | ".join(_tail(done.output)[-5:])
-            return finish()
-        counts[integration] = collect_counts(done.output, files)
-    unit_n, integ_n = sum(counts[False].values()), sum(counts[True].values())
-    proof["collected"] = {"default": unit_n, "integration": integ_n}
-    if unit_n == 0 and integ_n == 0:
-        proof["state"], proof["detail"] = "vacuous", (f"the {len(files)} selected file(s) collected 0 tests under the default markers and 0 under "
-                                                      f"the integration expression: nothing ran, which is no proof")
+    try:
+        default_counts = _collect(runner, files, None, collect_env, repo, python)
+        integ_counts = _collect(runner, files, INTEGRATION_MARK_EXPR, collect_env, repo, python)
+        silent = [f for f in files if not default_counts[f] and not integ_counts[f]]
+        marks: dict[str, list[str]] = {f: [] for f in silent}
+        for mark in EXEMPT_MARKS if silent else ():
+            for name, n in _collect(runner, silent, mark, collect_env, repo, python).items():
+                if n:
+                    marks[name].append(mark)
+    except StressError as exc:
+        proof["state"], proof["detail"] = "error", str(exc)
+        return finish()
+    stress_files = [f for f in files if f not in marks]
+    proof["collected"] = {"default": sum(default_counts.values()), "integration": sum(integ_counts.values())}
+    proof["exempt"] = sorted(marks)
+    for f in files:
+        proof["per_file"][f] = {"mode": "exempt" if f in marks else "stress", "marks": marks.get(f, []), "default": default_counts[f],
+                                "integration": integ_counts[f], "passed": 0, "failed": 0, "skipped": 0, "seconds": 0.0, "runs_made": 0}
+    if not stress_files:
+        unmarked = sorted(f for f, m in marks.items() if not m)
+        if unmarked:
+            proof["state"], proof["detail"] = "vacuous", (f"{len(unmarked)} selected file(s) collect no test under the default markers, the "
+                                                          f"integration expression or any exempting mark (first: {unmarked[0]}): nothing ran, which is no proof")
+        else:
+            proof["state"], proof["detail"] = "exempt", "every selected file is marked out of both the default and the integration selection: nothing to stress"
+        proof["ci_shape"].update(reason="no stressable file")
         return finish()
 
-    # Phase 1: the stress runs, under load.
-    unit_report: dict = {"state": "skipped", "reason": "the default markers collect no test from these files (integration or slow only)"}
-    if unit_n:
-        unit_report = {"state": "ran", "collected": unit_n}
-        procs = burner_start(burners)
-        try:
-            vacuous_runs = 0
-            for number in range(1, runs + 1):
-                junit = workdir / f"unit-{number}.xml"
-                t_run = time.monotonic()
-                done = runner(unit_command(files, junit, workers, python), run_env, repo)
-                read = read_junit(junit, files)
-                for name, stats in read.per_file.items():  # type: ignore[union-attr]
+    ci_full = {**CI_ENV_DEFAULTS, **ci_env}
+    unit_files = [f for f in stress_files if default_counts[f]]
+    integ_files = [f for f in stress_files if integ_counts[f]]
+    allowed = all_skip_allowed()
+    groups: list[tuple[str, list[str], dict[str, str], Callable[[list[str], Path], list[str]]]] = []
+    if unit_files:
+        groups.append(("unit", unit_files, run_env,
+                       lambda fs, junit: unit_command(fs, junit, workers, python)))
+    if integ_files:
+        groups.append(("integ", integ_files, {**run_env, **ci_full},
+                       lambda fs, junit: integration_command(fs, junit, python)))
+    max_s = max_minutes * 60
+    vacuous_runs = 0
+    procs = burner_start(burners)
+    try:
+        loop_start = clock()
+        for number in range(1, runs + 1):
+            red, ran = False, set()
+            for prefix, group_files, group_env, build in groups:
+                junit = workdir / f"{prefix}-{number}.xml"
+                t_run = clock()
+                done = runner(build(group_files, junit), group_env, repo)
+                read = read_junit(junit, group_files)
+                if done.returncode == 124:
+                    slow = max(group_files, key=lambda f: proof["per_file"][f]["seconds"])
+                    proof["state"] = "partial"
+                    proof["detail"] = (f"run {number} of {', '.join(group_files[:3])}{' ...' if len(group_files) > 3 else ''} was killed at its time "
+                                       f"limit (--run-timeout); the slowest file so far is {slow}. Raise --run-timeout or stress fewer files")
+                    break
+                for name, stats in read.per_file.items():
+                    entry = proof["per_file"][name]
                     for key, n in stats.items():
-                        proof["per_file"][name][key] += n
-                vacuous = read.executed == 0
-                ok = done.returncode == 0 and not vacuous
-                log(f"stress run {number}/{runs}: {'ok' if ok else 'RED'} (exit {done.returncode}, {read.executed} executed) in {time.monotonic() - t_run:.1f}s")
-                if ok:
-                    continue
-                proof["failed_runs"].append(number)
-                vacuous_runs += vacuous and done.returncode in (0, 5)
-                for node in read.failed:  # type: ignore[union-attr]
-                    proof["flaky"][node] = proof["flaky"].get(node, 0) + 1
-                if len(proof["failure_tails"]) < _NAMED_TAILS:
-                    proof["failure_tails"].append({"run": number, "exit": done.returncode, "tail": _tail(done.output)})
-        finally:
-            burner_stop(procs)
-        proof["failures"] = len(proof["failed_runs"])
-        if proof["failures"]:
-            proof["state"] = "vacuous" if vacuous_runs == proof["failures"] else "failed"
-            proof["detail"] = f"{proof['failures']} of {runs} stress run(s) red"
-    proof["unit"] = unit_report
+                        entry[key] += n
+                    entry["seconds"] = round(entry["seconds"] + read.seconds[name], 3)
+                    ran.add(name)
+                needed = [f for f in group_files if prefix == "unit" or f not in allowed]
+                executed = sum(read.per_file[f]["passed"] + read.per_file[f]["failed"] for f in needed)
+                vacuous = bool(needed) and executed == 0
+                fence_red = bool(_FENCE_RED.search(done.output))
+                ok = done.returncode == 0 and not vacuous and not fence_red
+                log(f"stress run {number}/{runs} ({prefix}): {'ok' if ok else 'RED'} (exit {done.returncode}, {read.executed} executed) in {clock() - t_run:.1f}s")
+                if not ok:
+                    red = True
+                    vacuous_runs += vacuous and not fence_red and done.returncode in (0, 5)
+                    for node in read.failed:
+                        proof["flaky"][node] = proof["flaky"].get(node, 0) + 1
+                    if len(proof["failure_tails"]) < _NAMED_TAILS:
+                        proof["failure_tails"].append({"run": number, "group": prefix, "exit": done.returncode, "fence": fence_red,
+                                                       "tail": _tail(done.output)})
+                    if fence_red and number not in proof["fence_red_runs"]:
+                        proof["fence_red_runs"].append(number)
+            else:
+                for name in ran:
+                    proof["per_file"][name]["runs_made"] += 1
+                proof["runs_made"] = number
+                if red:
+                    proof["failed_runs"].append(number)
+                spent = clock() - loop_start
+                if number == 1:
+                    total = spent * runs
+                    log(f"estimate after run 1: {spent:.0f}s a run, about {total / 60:.1f} min for {runs} runs (limit {max_minutes:g} min"
+                        f"{'; the run will stop there as partial' if total > max_s else ''})")
+                    if total > max_s * EARLY_STOP_FACTOR and runs > 1:
+                        slow = max(stress_files, key=lambda f: proof["per_file"][f]["seconds"])
+                        proof["state"] = "partial"
+                        proof["detail"] = (f"stopped after run 1: the estimate for {runs} runs is {total / 60:.0f} min, over the --max-minutes limit "
+                                           f"({max_minutes:g} min) by more than {EARLY_STOP_FACTOR:g}x, so it cannot finish. The file with the most time is "
+                                           f"{slow} ({proof['per_file'][slow]['seconds']:.0f}s). Pass --max-minutes {int(total / 60) + 5} or stress fewer files")
+                        break
+                if number < runs and spent >= max_s:
+                    slow = max(stress_files, key=lambda f: proof["per_file"][f]["seconds"])
+                    proof["state"] = "partial"
+                    proof["detail"] = (f"stopped after {number} of {runs} runs at the --max-minutes limit ({max_minutes:g} min); the file with the most "
+                                       f"time is {slow} ({proof['per_file'][slow]['seconds']:.0f}s). Raise --max-minutes or stress fewer files")
+                    break
+                continue
+            break                                           # a run was killed (partial)
+    finally:
+        burner_stop(procs)
+    proof["failures"] = len(proof["failed_runs"])
+    if proof["failures"] and proof["state"] != "partial":
+        proof["state"] = "vacuous" if vacuous_runs == proof["failures"] else "failed"
+        proof["detail"] = f"{proof['failures']} of {runs} stress run(s) red" + (f"; the signal fence was red in run(s) {proof['fence_red_runs']}" if proof["fence_red_runs"] else "")
+    proof["signal_fence_red"] = bool(proof["fence_red_runs"])
 
-    # Phase 2: the CI shape, without the optional tools, not under load.
     ci = proof["ci_shape"]
-    integ_files = [f for f in files if counts[True][f]]
+    if proof["state"] == "partial":
+        ci.update(state="skipped", reason="the stress run is partial")
+        return finish()
     if not integ_files:
         ci.update(state="skipped", reason="no integration-marked test among the selected files")
         return finish()
-    shadow_env = dict(run_env)
-    shadow_env.update(ci_env)
+    shadow_env = {**run_env, **ci_full}
     new_path, where = stripped_path(shadow_env.get("PATH", ""), tuple(strip), workdir / "shadow")
     shadow_env["PATH"] = new_path
     for tool in strip:
         shadow_env.pop(f"NX_{tool.upper().replace('-', '_')}_BIN", None)
-    ci.update(state="ran", reason="", stripped=where, files=integ_files, collected=sum(counts[True][f] for f in integ_files), problems=[])
+    ci.update(state="ran", reason="", stripped=where, files=integ_files, collected=sum(integ_counts[f] for f in integ_files), problems=[])
     junit, selected = workdir / "integration-affected.xml", workdir / "integration-selected.txt"
     selected.write_text("".join(f"{f}\n" for f in integ_files), encoding="utf-8")
     done = runner(ci_command(integ_files, junit, python), shadow_env, repo)
@@ -403,27 +588,53 @@ def proof_problem(proof: object, tree_sha: str, files: list[str]) -> str | None:
         return str(proof) if isinstance(proof, str) else "it is not a JSON object"
     if proof.get("kind") != PROOF_KIND:
         return f"its kind is {proof.get('kind')!r}, not {PROOF_KIND!r}: produce it with scripts/stress_new_tests.py"
-    if proof.get("state") != "passed":
-        return f"state {proof.get('state')!r}: the stress run did not pass"
+    if proof.get("platform") != "linux":
+        return f"it ran on {proof.get('platform')!r}, not linux: the signal fence it exists to meet is Linux-only (a rehearsal is never accepted)"
+    state = proof.get("state")
+    if state not in ("passed", "exempt"):
+        return f"state {state!r}: the stress run did not pass"
     if proof.get("tree") != tree_sha:
         return f"it ran on tree {str(proof.get('tree'))[:12]}, the tip's tree is {tree_sha[:12]}"
     if proof.get("tree_dirty") is not False:
         return "the checkout it ran on was not clean (tree_dirty is not false): commit first, then run"
-    if not isinstance(proof.get("runs"), int) or proof["runs"] < DEFAULT_RUNS:
-        return f"it made {proof.get('runs')!r} runs, the floor is {DEFAULT_RUNS}"
+    if proof.get("failures") != 0:
+        return f"it records {proof.get('failures')!r} failure(s)"
+    covered, per_file = proof.get("files"), proof.get("per_file")
+    missing = [f for f in files if not isinstance(covered, list) or f not in covered]
+    if missing:
+        return f"it does not cover {len(missing)} of the {len(files)} changed test file(s) (first: {missing[0]})"
+    if not isinstance(per_file, dict):
+        return "it has no per-file results"
+    for f in files:
+        entry = per_file.get(f)
+        if not isinstance(entry, dict):
+            return f"it has no result for {f}"
+        if entry.get("mode") == "exempt":
+            continue
+        if state == "exempt":
+            return f"state 'exempt' but {f} is not recorded as exempt"
+        made = entry.get("runs_made")
+        if entry.get("mode") != "stress" or not isinstance(made, int) or made < DEFAULT_RUNS:
+            return f"{f} made {made!r} loaded runs, the floor is {DEFAULT_RUNS}"
+    if state == "exempt":
+        return None
+    if not isinstance(proof.get("runs_made"), int) or proof["runs_made"] < DEFAULT_RUNS:
+        return f"it made {proof.get('runs_made')!r} runs, the floor is {DEFAULT_RUNS}"
     if not isinstance(proof.get("burners"), int) or proof["burners"] < DEFAULT_BURNERS:
         return f"it ran under {proof.get('burners')!r} busy-loop burners, the floor is {DEFAULT_BURNERS}"
     if proof.get("fence") != FENCE_MODE:
         return f"its signal fence was {proof.get('fence')!r}, the leg asks for {FENCE_MODE!r}"
-    if proof.get("failures") != 0:
-        return f"it records {proof.get('failures')!r} failure(s)"
-    covered = proof.get("files")
-    missing = [f for f in files if not isinstance(covered, list) or f not in covered]
-    if missing:
-        return f"it does not cover {len(missing)} of the {len(files)} changed test file(s) (first: {missing[0]})"
     ci = proof.get("ci_shape")
-    if not isinstance(ci, dict) or ci.get("state") not in ("passed", "skipped"):
-        return f"its CI-shape pass is {ci.get('state') if isinstance(ci, dict) else None!r}"
+    ci_state = ci.get("state") if isinstance(ci, dict) else None
+    if ci_state not in ("passed", "skipped"):
+        return f"its CI-shape pass is {ci_state!r}"
+    has_integration = any(isinstance(e, dict) and e.get("mode") == "stress" and (e.get("integration") or 0) > 0 for e in per_file.values())
+    if has_integration and ci_state != "passed":
+        return "it has integration tests but its CI-shape pass did not run"
+    if ci_state == "passed":
+        hidden = ci.get("stripped") if isinstance(ci, dict) else None
+        if not isinstance(hidden, dict) or not set(DEFAULT_STRIP) <= set(hidden):
+            return f"its CI-shape pass stripped {sorted(hidden) if isinstance(hidden, dict) else None!r}, the leg asks for {list(DEFAULT_STRIP)}"
     return None
 
 
@@ -436,9 +647,33 @@ def _env_pair(text: str) -> tuple[str, str]:
     return key, value
 
 
+def _console(proof: dict, proof_path: Path, out) -> None:
+    per_file = ", ".join(f"{f} {s['runs_made']}x {s['passed']}p/{s['failed']}f/{s['skipped']}s {s['seconds']:.0f}s" for f, s in proof["per_file"].items()
+                         if s.get("mode") == "stress")
+    print(f"stress_new_tests: {proof['state']}: {len(proof['files'])} file(s), {proof['runs_made']}/{proof['runs']} run(s), "
+          f"{proof['failures']} failure(s), tree {proof['tree'][:12]}{' (dirty)' if proof['tree_dirty'] else ''}; {per_file}", file=out)
+    if proof["detail"]:
+        print(f"stress_new_tests: {proof['detail']}", file=out)
+    for f in proof["exempt"]:
+        marks = proof["per_file"][f]["marks"]
+        print(f"stress_new_tests: not stressable: {f} ({'marked ' + ', '.join(marks) if marks else 'collects no test'})", file=out)
+    for node, n in sorted(proof["flaky"].items()):
+        print(f"  failed {n}x: {node}", file=out)
+    if proof["fence_red_runs"]:
+        print(f"stress_new_tests: SIGNAL FENCE red in run(s) {proof['fence_red_runs']}: a signal reached a process the test session did not start "
+              "(tests/_signal_fence.py; the lines below it in the first tail name the test and the call site)", file=out)
+    if proof["failure_tails"]:
+        first = proof["failure_tails"][0]
+        print(f"stress_new_tests: first failure (run {first['run']}, {first['group']}, exit {first['exit']}), last lines of its output:", file=out)
+        for line in first["tail"]:
+            print(f"    {line}", file=out)
+    print(f"stress_new_tests: proof written to {proof_path}", file=out)
+
+
 def main(argv: list[str] | None = None, *, runner: Runner | None = None, burners: Burners | None = None, platform: str | None = None,
-         stdout=None) -> int:
+         stdout=None, env: Mapping[str, str] | None = None, clock: Callable[[], float] = time.monotonic) -> int:
     out = stdout or sys.stdout
+    environ = env if env is not None else os.environ
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo", type=Path, default=Path("."), help="the checkout (default: the current directory)")
     parser.add_argument("--base", default="origin/develop", help="the range's base (default origin/develop)")
@@ -449,48 +684,50 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None, burners
     parser.add_argument("--strip-tool", action="append", default=None, metavar="NAME",
                         help=f"an optional tool the CI-shape pass hides from PATH (repeatable; default {', '.join(DEFAULT_STRIP)})")
     parser.add_argument("--ci-env", action="append", default=[], type=_env_pair, metavar="KEY=VALUE",
-                        help="an environment variable for the CI-shape pass only (repeatable), e.g. one CI's job sets")
-    parser.add_argument("--proof", type=Path, default=Path("stress.json"), help="where to write the proof (default stress.json)")
+                        help="an environment variable for the integration runs on top of the affected-integration job's own (repeatable)")
+    parser.add_argument("--proof", type=Path, default=Path("stress.json"), help="where to write the proof (default stress.json, against --repo)")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for JUnit files and PATH shadows (default: a temp dir, removed)")
     parser.add_argument("--run-timeout", type=int, default=DEFAULT_RUN_TIMEOUT_S, help="seconds one pytest run may take (default 1800)")
+    parser.add_argument("--max-minutes", type=float, default=DEFAULT_MAX_MINUTES,
+                        help=f"the whole loop's limit in minutes (default {DEFAULT_MAX_MINUTES}); reaching it, or an estimate over 1.5x of it after run 1, writes state partial")
     parser.add_argument("--allow-non-linux", action="store_true", help="run on a host that is not Linux (a rehearsal: the signal fence is Linux-only)")
     args = parser.parse_args(argv)
     here = platform if platform is not None else sys.platform
     if here != "linux" and not args.allow_non_linux:
         print(f"stress_new_tests: this host is {here}, not Linux. The signal fence (tests/_signal_fence.py) reads /proc and is Linux-only, "
-              "and the stress run exists to meet it. Run it on a lab host: lab-remote -c lab-4c8g --fetch stress.json -- uv run python "
+              "and the stress run exists to meet it. Run it on a lab host: lab-remote --host chas! -c lab-4c8g --fetch stress.json -- uv run python "
               "scripts/stress_new_tests.py ...  (--allow-non-linux for a rehearsal)", file=out)
         return 2
-    if args.runs < 1 or args.burners < 0:
-        parser.error("--runs must be at least 1 and --burners at least 0")
+    if args.runs < 1 or args.burners < 0 or args.max_minutes <= 0:
+        parser.error("--runs must be at least 1, --burners at least 0 and --max-minutes above 0")
+    problem = jar_problem(args.repo, environ)
+    if problem:
+        print(f"stress_new_tests: {problem}", file=out)
+        return 2
+    proof_path = args.proof if args.proof.is_absolute() else args.repo / args.proof
     own_workdir = args.workdir is None
     workdir = args.workdir or Path(tempfile.mkdtemp(prefix="stress-new-tests."))
-    previous = signal.signal(signal.SIGTERM, lambda _s, _f: sys.exit(143))      # so the burners are stopped when the run is told to end
+    restore = install_term_handlers()                       # so the burners are stopped when the run is told to end
     try:
         proof = run_stress(
             args.repo, args.base, args.tip, runs=args.runs, burners=args.burners, workers=args.workers,
-            strip=tuple(args.strip_tool or DEFAULT_STRIP), ci_env=dict(args.ci_env), runner=runner or make_runner(args.run_timeout),
-            workdir=workdir, burner_start=(burners or RealBurners).start, burner_stop=(burners or RealBurners).stop, env=os.environ,
-            proof_path=args.proof, log=lambda line: print(line, file=out, flush=True))
+            strip=tuple(args.strip_tool or DEFAULT_STRIP), ci_env=dict(args.ci_env),
+            runner=runner or make_runner(min(args.run_timeout, args.max_minutes * 60)), workdir=workdir,
+            burner_start=(burners or RealBurners).start, burner_stop=(burners or RealBurners).stop, env=environ, proof_path=proof_path,
+            log=lambda line: print(line, file=out, flush=True), platform=here, max_minutes=args.max_minutes, clock=clock)
     except StressError as exc:
         print(f"stress_new_tests: {exc}", file=out)
         return 2
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        restore()
         if own_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
-    tmp = args.proof.with_name(args.proof.name + ".tmp")
+    proof_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = proof_path.with_name(proof_path.name + ".tmp")
     tmp.write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, args.proof)
-    per_file = ", ".join(f"{f} {s['passed']}p/{s['failed']}f/{s['skipped']}s" for f, s in proof["per_file"].items())
-    print(f"stress_new_tests: {proof['state']}: {len(proof['files'])} file(s), {proof['runs']} run(s), {proof['failures']} failure(s), "
-          f"tree {proof['tree'][:12]}{' (dirty)' if proof['tree_dirty'] else ''}; {per_file}", file=out)
-    if proof["detail"]:
-        print(f"stress_new_tests: {proof['detail']}", file=out)
-    for node, n in sorted(proof["flaky"].items()):
-        print(f"  failed {n}x: {node}", file=out)
-    print(f"stress_new_tests: proof written to {args.proof}", file=out)
-    return 0 if proof["state"] in ("passed", "empty") else 1
+    os.replace(tmp, proof_path)
+    _console(proof, proof_path, out)
+    return 0 if proof["state"] in ("passed", "empty", "exempt", "rehearsal") else 1
 
 
 if __name__ == "__main__":

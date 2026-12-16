@@ -53,7 +53,8 @@ file excluded by the pushed config) it passes, and the note says the config excl
 
 stress-new-tests (nexus-zzbtl.8) is REPORT MODE only and is not in ORDER (so it has no ``--skip`` key: nothing in it refuses): a push that
 adds or changes ``test_*.py`` files with no ``--proof`` from ``scripts/stress_new_tests.py`` for the tip's tree prints
-``PUSH_CHECK_REPORT stress-new-tests ...`` with the lab-remote command that makes one, and ``reported=stress-new-tests`` (``scripts/_push_check_stress.py``).
+``PUSH_CHECK_REPORT stress-new-tests ...`` with the lab-remote commands that make one, and ``reported=stress-new-tests`` (``scripts/_push_check_stress.py``,
+imported inside ``run_stress_leg`` so a fault loading it is a ``PUSH_CHECK_NOTE``, never a gate failure). An accepted proof prints ``PUSH_PROOF_ACCEPTED``.
 
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
@@ -133,7 +134,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-import _push_check_stress
 import ledger_mode
 import stage0_handover
 
@@ -1184,6 +1184,17 @@ def _print_report(name: str, spec: Spec, outcome: Outcome, tip: str, selected_by
             print(f"{REPORT_TOKEN} {name}: {line}", file=err)
 
 
+def run_stress_leg(repo: Path, base: str, tip: str, tree_sha: str, proofs: list, out, err) -> bool:
+    """The report-mode ``stress-new-tests`` leg (``scripts/_push_check_stress.py``), imported here and not at the top so that a fault
+    loading it (a syntax error, a missing module) is a note and never takes the gate down. True when it reported."""
+    try:
+        import _push_check_stress  # noqa: PLC0415 -- the guarded import is the point
+    except Exception as exc:  # noqa: BLE001
+        print(f"PUSH_CHECK_NOTE stress-new-tests could not load: {type(exc).__name__}: {exc}", file=err)
+        return False
+    return _push_check_stress.report(repo, base, tip, tree_sha, proofs, out, err)
+
+
 def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[str, str], workdir: Path, python: str,
              out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", ""), ledger_report: str = "",
              stage0_results: Path | None = None) -> int:
@@ -1265,8 +1276,8 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
                 print(f"  fix: {spec.fix}", file=out)
             print(f"  override, on the record: --skip-{name} '<reason>'", file=out)
         loaded_proofs = _load_proofs(proofs)
-        if _push_check_stress.report(repo, base, tip, tree_sha, loaded_proofs, out, err):      # report mode, never a refusal
-            reported.append(_push_check_stress.LEG)
+        if run_stress_leg(repo, base, tip, tree_sha, loaded_proofs, out, err):      # report mode, never a refusal
+            reported.append("stress-new-tests")
         for name in proof_legs:
             if name in skips:
                 skipped.append(name)

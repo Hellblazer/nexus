@@ -977,7 +977,8 @@ def test_a_push_that_adds_a_test_file_reports_the_missing_stress_proof_and_goes_
     proc = _push(work, fake_nx, sha)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "PUSH_CHECK_REPORT stress-new-tests: 1 added or changed test file(s) (tests/test_z.py)" in proc.stdout
-    assert "lab-remote -c lab-4c8g --fetch stress.json" in proc.stdout and "reported=" in proc.stderr and "stress-new-tests" in proc.stderr
+    assert "lab-remote --host chas! -c lab-4c8g --fetch stress.json" in proc.stdout and "scripts/build-gate-jar.sh --lab-run" in proc.stdout
+    assert "reported=" in proc.stderr and "stress-new-tests" in proc.stderr
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == sha
 
 
@@ -985,8 +986,14 @@ def test_a_stress_proof_for_the_tip_s_tree_silences_the_report(armed, fake_nx, t
     _origin, work = armed
     sha = _commit_paths(work, "a test", {"tests/test_z.py": "def test_z():\n    pass\n"})
     proof = tmp_path / "stress.json"
-    proof.write_text(json.dumps({"kind": "stress-new-tests", "state": "passed", "tree": _tip_tree(work, sha), "tree_dirty": False, "runs": 25,
-                                 "burners": 16, "fence": "fail", "failures": 0, "files": ["tests/test_z.py"], "ci_shape": {"state": "skipped"}}))
+    per_file = {"tests/test_z.py": {"mode": "stress", "runs_made": 25, "integration": 0, "marks": []}}
+    proof.write_text(json.dumps({"kind": "stress-new-tests", "state": "passed", "platform": "linux", "tree": _tip_tree(work, sha), "tree_dirty": False,
+                                 "runs": 25, "runs_made": 25, "burners": 16, "fence": "fail", "failures": 0, "files": ["tests/test_z.py"],
+                                 "per_file": per_file, "ci_shape": {"state": "skipped"}, "started_at": 1795000000.0, "elapsed_s": 700.4, "host": "chas"}))
     proc = _push(work, fake_nx, "--proof", str(proof), sha)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "PUSH_CHECK_REPORT stress-new-tests" not in proc.stdout and "PUSH_CHECK_NOTE stress-new-tests proof stress.json accepted" in proc.stderr
+    tree12 = _tip_tree(work, sha)[:12]
+    assert f"PUSH_PROOF_ACCEPTED stress-new-tests tree={tree12} started_at=2026-11-18T11:06:40Z elapsed_s=700 host=chas file=stress.json" in proc.stdout.splitlines()
+    (record,) = _records(fake_nx[1])
+    assert _opt(record, "--proof-info") == [f"stress-new-tests={tree12},2026-11-18T11:06:40Z,700,chas"]
