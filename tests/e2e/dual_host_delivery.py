@@ -95,9 +95,12 @@ def exercise(home: Path) -> None:
         }
         servers = {row["name"]: row for row in json.loads(run("codex", "mcp", "list", "--json")) if row["enabled"]}
         assert set(servers) == {"nexus", "nexus-catalog", "sequential-thinking", "serena", "context7"}, servers.keys()
-        for server in ("nexus", "sequential-thinking"):
-            script = Path(servers[server]["transport"]["args"][-1])
-            assert script.is_file() and script.parent.parent.name == release, script
+        # nexus starts through the nx-mcp-codex console script with no arguments (53764b553e); it runs from the package dir
+        nexus = servers["nexus"]["transport"]
+        assert nexus["command"] == "nx-mcp-codex" and nexus["args"] == [], nexus
+        assert Path(nexus["cwd"]).name == release, nexus["cwd"]
+        script = Path(servers["sequential-thinking"]["transport"]["args"][-1])
+        assert script.is_file() and script.parent.parent.name == release, script
         sys.stdout.write(f"v{release} verified {len(packages)} packages and {len(servers)} Codex MCP registrations\n")
 
 
