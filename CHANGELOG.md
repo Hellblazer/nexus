@@ -6,6 +6,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.10.1] - 2026-12-16
+
+Engine pairing: engine-service-v0.1.213 (`REQUIRED_ENGINE_VERSION` unchanged from 8.10.0). A plugin-only patch off v8.10.0.
+
+### Fixed
+
+- **conexus syncs to claude.ai account marketplaces again** (GH #1708). The eight eval-fixture plugins under `conexus/evals` carried their own `.claude-plugin/plugin.json`, and claude.ai refuses a plugin with a nested manifest, so conexus was missing from Desktop chat and Cowork from 8.5.15 on. The fixtures no longer carry a manifest; Claude Code loads them by directory name, and a test fails on any second manifest in a marketplace plugin.
+
 ## [8.10.0] - 2026-12-15
 
 Engine pairing: engine-service-v0.1.213 (`REQUIRED_ENGINE_VERSION`, was engine-service-v0.1.212). The engine adds the owner-only `mailbox_peek` route, the swap autovacuum fix and the PCI 16/200 remedy; it deploys before this client tag (its wire-ledger entry is `[additive]`).
