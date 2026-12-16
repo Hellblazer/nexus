@@ -46,8 +46,9 @@ PRs #1375/#1376):
   neither red nor green. A pending run on `TAG_SHA` can still be replaced by a newer
   pending develop push, which delays the cut and never gives a wrong verdict.
   Livelock alarm, report mode, owner release: a develop push run waited 4 hours for
-  a verdict (`ci_service_verdict.livelock_line`; stage-0 will print it once
-  the stage-0 bead wires it in).
+  a verdict (`ci_service_verdict.livelock_line`; `scripts/stage0_checks.py` prints
+  it on every run as a `PUSH_STAGE0_ADVISORY SERVICE_CI_LIVELOCK` line, `fired=yes`
+  when it fires, `unchecked` when GitHub cannot be read).
   The release PR that carries this workflow change reruns the Java suite once
   (the pinned-tag skip needs an unchanged `service-ci.yml`); that is expected and
   one-time.

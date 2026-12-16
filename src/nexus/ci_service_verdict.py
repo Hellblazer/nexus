@@ -36,9 +36,9 @@ CI on a branch pinned to ``TAG_SHA`` (``workflow_dispatch``, its own per-sha con
 **The livelock alarm** (report mode, owner release). :func:`livelock` fires when a develop push run has waited for a verdict
 longer than 4 hours: the oldest develop Service CI push run that is still no verdict (cancelled, queued or running) and began
 after the last completed verdict is older than the window. A develop that was idle (the last verdict is old only because
-nothing was pushed) does not fire. Stage-0 will print :func:`livelock_line` once nexus-zzbtl.1 wires it in
-(``scripts/stage0_checks.py`` does not exist yet), and never fail on it. Promotion past report mode is the release owner's
-later decision.
+nothing was pushed) does not fire. ``scripts/stage0_checks.py`` prints :func:`livelock_line` as a ``PUSH_STAGE0_ADVISORY`` line on every
+run (one ``gh api`` read, bounded by ``_GH_TIMEOUT_S``; ``unchecked`` when GitHub or the package cannot be read), and never fails on it.
+Promotion past report mode is the release owner's later decision.
 
 Command line (``uv run python -m nexus.ci_service_verdict``): ``green <sha>`` (exit 0 green, 1 red, 2 not found, 3 unreadable,
 4 a bad sha, 5 pending), ``cancel <sha> [--dry-run]`` (exit 0, 1 when a non-stale cancel was refused, 3 unreadable, 4 a bad sha),
