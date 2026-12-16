@@ -340,7 +340,8 @@ def _with_tracer(repo: Path) -> None:
 
 def test_build_traces_each_file_for_real_and_marks_a_failed_run_incomplete(
     repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str]
-) -> None:
+, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(mt.BUILD_ANY_HOST_ENV, "1")  # a fixture repo; the committed manifest is built on Linux
     _with_tracer(repo)
     assert mt.main(["build", "--repo", str(repo), "--jobs", "2"]) == 0
     tests = mt.load_manifest(repo / mt.MANIFEST)["tests"]
@@ -354,7 +355,8 @@ def test_build_traces_each_file_for_real_and_marks_a_failed_run_incomplete(
 
 def test_run_selects_from_the_built_manifest_runs_the_pick_and_says_what_it_does_not_cover(
     repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str]
-) -> None:
+, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(mt.BUILD_ANY_HOST_ENV, "1")  # a fixture repo; the committed manifest is built on Linux
     _with_tracer(repo)
     mt.main(["build", "--repo", str(repo), "--jobs", "2"])
     _git(repo, "add", "-A")
@@ -599,3 +601,12 @@ def test_every_declared_meta_scans_root_exists() -> None:
     assert declared, "no meta-test declares META_SCANS: the check examined nothing"
     missing = [f"{t}: {r}" for t, roots in sorted(declared.items()) for r in roots if not (repo / r).exists()]
     assert not missing, "META_SCANS roots that do not exist:\n" + "\n".join(missing)
+
+
+def test_build_refuses_a_host_that_is_not_linux_unless_told() -> None:
+    """A manifest traced on macOS reads every git call as an opaque subprocess; build refuses there so it is never committed."""
+    assert mt.build_host_problem("linux", {}) is None
+    problem = mt.build_host_problem("darwin", {})
+    assert problem is not None and "darwin" in problem and "--host chas" in problem
+    assert mt.build_host_problem("darwin", {mt.BUILD_ANY_HOST_ENV: "1"}) is None
+    assert mt.build_host_problem("win32", {mt.BUILD_ANY_HOST_ENV: "0"}) is not None

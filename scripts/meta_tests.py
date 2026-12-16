@@ -742,9 +742,28 @@ def _outside(repo: Path) -> str:
     return "/tmp" if tmp == root or tmp.startswith(root + os.sep) else tmp
 
 
+#: Set to 1 to trace on a host that is not Linux (a test of the build itself on a fixture repo, never a manifest to commit).
+BUILD_ANY_HOST_ENV = "NX_META_BUILD_ANY_HOST"
+
+
+def build_host_problem(platform: str = sys.platform, env: dict[str, str] | None = None) -> str | None:
+    """Why this host must not build the committed manifest, else None. On macOS Python starts a subprocess with a cwd
+    through a /bin/sh trampoline, so every test that runs git reads as an opaque subprocess, and some tests fail or skip
+    there: a manifest built on hellmini put 20 tests in run-all where chas puts 2."""
+    env = os.environ if env is None else env
+    if platform.startswith("linux") or env.get(BUILD_ANY_HOST_ENV) == "1":
+        return None
+    return (f"refusing to build {MANIFEST} on {platform}: trace on Linux, where CI runs the meta-tests "
+            f"(lab-remote --host chas or --host qwent); {BUILD_ANY_HOST_ENV}=1 overrides for a fixture repo")
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from concurrent.futures import ThreadPoolExecutor
 
+    problem = build_host_problem()
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     repo = Path(args.repo).resolve()
     known = python_meta_tests(repo)
     files = sorted(known)
