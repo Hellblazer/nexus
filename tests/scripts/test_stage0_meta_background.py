@@ -159,17 +159,20 @@ def _launch_in_child(s: Scratch, env: dict[str, str], *, directory: Path | None 
     return done, done.stdout.strip()
 
 
-def _ignore_the_job_signals() -> None:
-    """The parent that leaves INT, TERM and HUP ignored (nohup, a backgrounded shell, a test runner under `&`): the job inherits SIG_IGN."""
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, signal.SIG_IGN)
+#: Run the job's argv with INT, TERM and HUP set to SIG_IGN, which survives the exec (a parent that leaves them ignored: nohup, a backgrounded
+#: shell). An exec wrapper, not preexec_fn: the test process is multithreaded and a fork from it is what tests/_posix_spawn.py avoids.
+_IGNORE_THEN_EXEC = ("import os, signal, sys\n"
+                     "for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):\n    signal.signal(s, signal.SIG_IGN)\n"
+                     "os.execv(sys.argv[1], sys.argv[1:])")
 
 
 def _start_job(s: Scratch, env: dict[str, str], *, tip: str | None = None, inherit_ignored: bool = False) -> subprocess.Popen:
     s.directory.mkdir(mode=0o700, exist_ok=True)
+    argv = s.job_argv(tip=tip)
+    if inherit_ignored:
+        argv = [sys.executable, "-c", _IGNORE_THEN_EXEC, *argv]
     with open(s.files.log, "wb") as fh:
-        return subprocess.Popen(s.job_argv(tip=tip), stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=env,
-                                preexec_fn=_ignore_the_job_signals if inherit_ignored else None)  # noqa: PLW1509 -- forks before any thread work
+        return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env=env)
 
 
 def _run_job(s: Scratch, **extra_env: str) -> subprocess.CompletedProcess:
@@ -515,7 +518,7 @@ def _alive(pid: int) -> bool:
 
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_a_signal_while_the_meta_tests_run_stops_them_removes_the_worktree_and_writes_an_aborted_verdict(scratch: Scratch, sig: signal.Signals) -> None:
-    """The job starts with all three signals inherited as SIG_IGN (preexec_fn), so the test does not depend on how pytest was started: an
+    """The job starts with all three signals inherited as SIG_IGN (an exec wrapper), so the test does not depend on how pytest was started: an
     ignored signal is dropped on arrival and never pends, so without the job's own no-op handlers it could not be stopped."""
     before = scratch.worktrees()
     job = _start_job(scratch, scratch.env(STUB_WAIT=str(scratch.release)), inherit_ignored=True)
