@@ -1322,6 +1322,16 @@ classified "denied correctly". A false allow of a command row A should have
 denied stops the phase: fix, add its case to the table, and restart the 14
 days. Oracle lines caused by a named accepted gap do not stop it.
 
+The denial count is of denials whose primary is a real checkout (the nexus
+primary or its worktrees). Denials whose primary is an RDR-268 harness
+repository, a path under `/private/tmp/rdr268.*` or the same directory as
+`/tmp/rdr268.*`, are left out of the 10-a-day bar, the per-day counts and
+the 50-denial sample (Sam, 2026-12-16, T2
+`nexus/sam-ruling-rdr260-asks-and-stress-cost-2026-12-16`, `rdr260-harness-rows`
+option 1). The soak report prints them on their own line, with a count per
+path, so the exclusion stays visible. A denial that logs no target, or one
+cut to its tail, cannot be placed and counts.
+
 ### Phase 3: Delete the proximity scan
 
 #### Step 1: Tests first
@@ -1692,3 +1702,7 @@ temporary log.
   (a chain of 8 is read to its end, a 9th alias denies); the case folds of
   an alias key, name and chain pinned; gap 2 also names config-file and
   `GIT_CONFIG_COUNT` aliases; the reason `--template` denies is stated.
+- 2026-12-16: The soak bar counts only denials whose primary is a real checkout
+  (nexus-h0krx.20, Sam's ruling of the same day): RDR-268 harness repos under
+  `/private/tmp/rdr268.*` (and `/tmp/rdr268.*`) are left out of the 10-a-day
+  bar and the sample, and the soak report lists them on their own line.

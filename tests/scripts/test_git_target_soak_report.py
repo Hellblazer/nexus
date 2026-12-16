@@ -677,3 +677,61 @@ def test_the_sample_prints_the_denied_target_as_its_own_field():
     assert sorted((s["reason"], str(s["target"])) for s in rep["sample"]) == [("add", "None"), ("commit", "/repo")]
     text = soak.render(rep)
     assert "/repo" in text and "(none logged)" in text
+
+
+# ---- RDR-268 harness repositories are left out of the bar (nexus-h0krx.20) -----------------------------------------------------------
+
+def _denial(target: str, **kw) -> dict:
+    return row("target:target_deny_A", reason=f"commit [target: {target}]", **kw)
+
+
+def test_a_denial_whose_primary_is_an_rdr268_harness_repo_is_left_out_of_the_bar_and_listed():
+    rows = [_denial("/private/tmp/rdr268.abc123", days_ago=2), _denial("/private/tmp/rdr268.abc123", days_ago=3),
+            _denial("/private/tmp/rdr268.zzz/sub", days_ago=4), _denial("/Users/x/git/nexus", days_ago=1)]
+    rep = report(rows, seed=1)
+    assert rep["denials"] == 1 and rep["by_row"] == {"A": 1}
+    assert sum(n for _, n in rep["per_day"]) == 1 and rep["average_per_day"] == pytest.approx(1 / rep["window_days"])
+    assert rep["harness_denials"] == 3
+    assert rep["harness_paths"] == [("/private/tmp/rdr268.abc123", 2), ("/private/tmp/rdr268.zzz/sub", 1)]
+    assert [s["target"] for s in rep["sample"]] == ["/Users/x/git/nexus"], "the hand sample draws from counted denials only"
+    text = soak.render(rep)
+    assert "== guard denials under target: 1 " in text
+    assert "the sample: 3" in text and "/private/tmp/rdr268.abc123 x2" in text and "/private/tmp/rdr268.zzz/sub x1" in text
+
+
+def test_a_denial_whose_primary_is_a_real_checkout_counts_and_no_harness_line_claims_otherwise():
+    rep = report([_denial("/Users/x/git/nexus"), _denial("/Users/x/git/nexus-wt/baton", days_ago=2)])
+    assert rep["denials"] == 2 and rep["harness_denials"] == 0 and rep["harness_paths"] == []
+    assert "the sample: 0" in soak.render(rep)
+
+
+def test_the_tmp_spelling_of_a_harness_primary_is_left_out_as_well():
+    rep = report([_denial("/tmp/rdr268.abc123"), _denial("/tmp/rdr268.abc123/x", days_ago=2)])
+    assert rep["denials"] == 0 and rep["harness_denials"] == 2
+
+
+def test_a_path_that_only_contains_rdr268_elsewhere_still_counts():
+    elsewhere = ["/Users/x/rdr268.abc", "/Users/x/private/tmp/rdr268.abc", "/private/tmp/other/rdr268.abc", "/private/tmp/rdr268x",
+                 "/private/tmp/rdr268", "/var/folders/ab/T/rdr268.abc", "unresolved: cd $X"]
+    rep = report([_denial(t, days_ago=1 + i / 10) for i, t in enumerate(elsewhere)])
+    assert rep["denials"] == len(elsewhere) and rep["harness_denials"] == 0
+
+
+def test_a_denial_with_no_logged_target_or_a_tail_cut_one_counts():
+    rep = report([row("target:target_deny_A", reason="add"), _denial("..." + "x" * 90 + "/rdr268.abc", days_ago=2)])
+    assert rep["denials"] == 2 and rep["harness_denials"] == 0
+
+
+def test_the_harness_rule_is_one_named_constant_for_the_two_spellings():
+    assert soak.HARNESS_PRIMARY_PREFIXES == ("/private/tmp/rdr268.", "/tmp/rdr268.")
+
+
+def test_only_harness_denials_in_the_window_is_zero_counted_denials_not_no_data():
+    rep = report([_denial("/private/tmp/rdr268.a"), live_oracle()])
+    assert rep["denials"] == 0 and rep["harness_denials"] == 1 and "NO DATA" not in rep["verdict"]
+
+
+def test_the_harness_list_is_capped_and_says_how_many_paths_were_cut():
+    rows = [_denial(f"/private/tmp/rdr268.{i:03d}", days_ago=1 + i / 1000) for i in range(soak.HARNESS_SHOWN + 5)]
+    text = soak.render(report(rows))
+    assert f"the sample: {soak.HARNESS_SHOWN + 5}" in text and "5 more paths" in text

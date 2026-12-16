@@ -68,6 +68,8 @@ BAD_LINES_SHOWN = 20  # line numbers named per file before "..."
 ERROR_DAY_SHARE = 0.10  # oracle_error lines on more than this share of the days that carry a target-mode line: the oracle is blind
 TARGET_MARK = " [target: "  # a row A denial's reason is "<verb> [target: <label>]" (the writer cuts reasons at 300 characters)
 REASON_CUT = 300
+HARNESS_PRIMARY_PREFIXES = ("/private/tmp/rdr268.", "/tmp/rdr268.")  # RDR-268 harness repos, left out of the denial bar (Sam, nexus-h0krx.20); /tmp is /private/tmp on macOS
+HARNESS_SHOWN = 20  # harness paths named in the report before "... N more paths"
 BAR_PER_DAY = 10.0
 SOAK_DAYS = 14
 DEFAULT_SAMPLE = 50
@@ -133,6 +135,13 @@ def target_rows(rows: Iterable[dict]) -> list[dict]:
 
 def denials(rows: Iterable[dict]) -> list[dict]:
     return sorted((r for r in target_rows(rows) if r["outcome"].startswith(DENY_PREFIX)), key=_order)
+
+
+def is_harness_denial(row: dict) -> bool:
+    """Is the denial's primary an RDR-268 harness repository: the ``[target: ...]`` label a row A denial logs starts with one of
+    ``HARNESS_PRIMARY_PREFIXES``. A denial that logs no target, or a label the writer cut to its tail, cannot be placed and counts."""
+    _, target = split_reason(row.get("escape_reason") or "")
+    return target is not None and target.startswith(HARNESS_PRIMARY_PREFIXES)
 
 
 def oracle_lines(rows: Iterable[dict]) -> list[dict]:
@@ -461,7 +470,10 @@ def build_report(rows: Iterable[Any], since: datetime, until: datetime, *, seed:
     canary_routing = [r for r in target_rows(windowed) if is_canary(r.get("session_id"))]
     real = [r for r in windowed if not is_canary(r.get("session_id"))]
     tgt = target_rows(real)
-    deny = denials(real)
+    all_deny = denials(real)
+    harness = [r for r in all_deny if is_harness_denial(r)]
+    deny = [r for r in all_deny if not is_harness_denial(r)]
+    harness_paths = sorted(Counter(split_reason(r.get("escape_reason") or "")[1] for r in harness).items(), key=lambda kv: (-kv[1], kv[0]))
     before = [r for r in target_rows(stamped) if r["_dt"] < since and not is_canary(r.get("session_id"))]
     n_days = window_days(since, until, zone)
     first = min((r["_dt"] for r in tgt), default=None)
@@ -519,7 +531,7 @@ def build_report(rows: Iterable[Any], since: datetime, until: datetime, *, seed:
         "drops_no_rule": len(drops_norule),
         "target_before_since": len(before), "earliest_before_since": min((r["_dt"] for r in before), default=None),
         "soak_complete": complete, "soak_label": soak_label(since, until), "unreadable": unreadable + log["bad"], "unreadable_rows": unreadable,
-        "read_cut": read_cut, "denials": len(deny), "per_day": daily_counts(deny, since, until, zone), "average_per_day": avg,
+        "read_cut": read_cut, "denials": len(deny), "harness_denials": len(harness), "harness_paths": harness_paths, "per_day": daily_counts(deny, since, until, zone), "average_per_day": avg,
         "bar": BAR_PER_DAY, "by_row": dict(sorted(Counter(deny_row(r["outcome"]) for r in deny).items())),
         "oracle": merged, "oracle_per_day": daily_counts(merged, since, until, zone), "oracle_counts": {
             "log_only": by_source["oracle.log"], "routing_only": by_source["routing"], "both": by_source["both"]},
@@ -675,6 +687,11 @@ def render(rep: dict) -> str:
         out.append(f"WARNING: {rep['oracle_log']['bad']} oracle.log lines could not be read (not JSON, or no ts); exit 3.")
     out += ["", f"== guard denials under target: {rep['denials']} (by row: {rep['by_row'] or 'none'}) =="]
     out += [f"  {day}  {n}" for day, n in rep["per_day"]]
+    out.append(f"denials whose primary is an RDR-268 harness repo ({', '.join(p + '*' for p in HARNESS_PRIMARY_PREFIXES)}), left out of the bar, "
+               f"the per-day counts and the sample: {rep['harness_denials']}")
+    out += [f"  {path} x{n}" for path, n in rep["harness_paths"][:HARNESS_SHOWN]]
+    if len(rep["harness_paths"]) > HARNESS_SHOWN:
+        out.append(f"  ... {len(rep['harness_paths']) - HARNESS_SHOWN} more paths")
     out.append(f"guard crashes: {CRASH_DENY} {rep['crash_deny']} (counted above as a denial), {CRASH_ALLOW} {rep['crash_allow']} (not a denial)")
     for crash in rep["crash_lines"]:
         out.append(f"  crash {_fmt(crash['ts'], zone)}  {crash['outcome']}  command: {crash['command']}  reason: {crash['reason']}")
