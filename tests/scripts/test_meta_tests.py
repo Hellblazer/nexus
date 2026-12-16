@@ -610,3 +610,17 @@ def test_build_refuses_a_host_that_is_not_linux_unless_told() -> None:
     assert problem is not None and "darwin" in problem and "--host chas" in problem
     assert mt.build_host_problem("darwin", {mt.BUILD_ANY_HOST_ENV: "1"}) is None
     assert mt.build_host_problem("win32", {mt.BUILD_ANY_HOST_ENV: "0"}) is not None
+
+
+def test_build_refuses_a_tree_with_untracked_or_modified_files(repo: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               capsys: pytest.CaptureFixture[str]) -> None:
+    """The manifest names the commit it was built from; a stray file in a lab copy must not be traced into it."""
+    monkeypatch.setenv(mt.BUILD_ANY_HOST_ENV, "1")
+    assert mt.build_tree_problem(repo) is None
+    (repo / "status.json").write_text("{}\n")
+    assert mt.main(["build", "--repo", str(repo)]) == 2
+    assert "1 untracked or modified file(s) (?? status.json)" in capsys.readouterr().err
+    (repo / "status.json").unlink()
+    (repo / "src/nexus/mod.py").write_text("X = 2\n")
+    assert "M src/nexus/mod.py" in (mt.build_tree_problem(repo) or "")
+    assert not (repo / mt.MANIFEST).exists(), "a refused build writes no manifest"

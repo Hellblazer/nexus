@@ -757,6 +757,18 @@ def build_host_problem(platform: str = sys.platform, env: dict[str, str] | None 
             f"(lab-remote --host chas or --host qwent); {BUILD_ANY_HOST_ENV}=1 overrides for a fixture repo")
 
 
+def build_tree_problem(repo: Path) -> str | None:
+    """Why *repo*'s tree must not be traced, else None. The manifest names the commit it was built from, so an untracked
+    or modified file (a lab copy carries both) would be traced into it: a class_a lint once failed on a run's own status
+    file and put its test in run-all."""
+    dirty = [ln for ln in git(repo, "status", "--porcelain", "--untracked-files=normal").splitlines() if ln.strip()]
+    if not dirty:
+        return None
+    shown = "; ".join(ln.strip() for ln in dirty[:5]) + (f"; +{len(dirty) - 5} more" if len(dirty) > 5 else "")
+    return (f"refusing to build {MANIFEST} from a tree with {len(dirty)} untracked or modified file(s) ({shown}): "
+            "commit or remove them, so the manifest describes the commit it names")
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     from concurrent.futures import ThreadPoolExecutor
 
@@ -765,6 +777,10 @@ def cmd_build(args: argparse.Namespace) -> int:
         print(problem, file=sys.stderr)
         return 2
     repo = Path(args.repo).resolve()
+    problem = build_tree_problem(repo)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 2
     known = python_meta_tests(repo)
     files = sorted(known)
     jobs = args.jobs or int(os.environ.get("LAB_CPUS") or os.cpu_count() or 2)
