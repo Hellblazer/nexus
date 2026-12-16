@@ -208,7 +208,7 @@ def check_mcp_reload(ctx: Ctx) -> None:
                                  f"pending ({handled.describe(started)})")
         if state != "pending" and second not in {m for m, _ in handled.touched}:
             return Status.FAIL, f"after the reload the peer's message {second[:12]} is {state} on the engine and no request took it"
-        taken = (f"the hook's read left it pending, and the model then took it itself ({handled.describe(started)})"
+        taken = (f"no request outside the model's own tool calls touched it, and the model then took it itself ({handled.describe(started)})"
                  if handled.touched else f"stayed pending (unconsumed) on the engine: {handled.describe(started)}")
         return verdict(kept == len(pids) > 0,
                        f"after an unchanged-config reload {kept}/{len(pids)} servers were kept, {reads} mailbox read(s) carried the Codex "
@@ -398,7 +398,7 @@ def check_nexus_unavailable(ctx: Ctx) -> None:
                 taken = mail_taken(engine, who, waiting, s.tool_calls, started)
                 if taken.why:
                     return Status.FAIL, taken.why
-                if missing := [m[:12] for m in waiting if m not in healthy.model_input and m not in taken.by_model]:
+                if missing := [m[:12] for m in waiting if m not in healthy.model_input]:  # the model's claim comes after the hook's context
                     if engine.unrouted_since(mark):
                         raise NotImplementedPart(f"the recovery read went to {sorted(set(engine.unrouted_since(mark)))}, which the stand-in does not serve")
                     return Status.FAIL, f"after the outage the healthy prompt did not deliver {missing} (hook {healthy.hook_status})"

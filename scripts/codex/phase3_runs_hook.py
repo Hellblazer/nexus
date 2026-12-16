@@ -13,7 +13,7 @@ from phase3_lapse import ToolCall, verify_lapse_trace
 from phase3_mcp import McpStdio, tool_text
 from phase3_model import (NOTICE_RE, READ_MARGIN_S, NotImplementedPart, PromptObservation, Skip, Status, Tier,
                           verify_breaker_trace)
-from phase3_requests import PEEK_TOOL, Split, split_after_hook
+from phase3_requests import PEEK_TOOL, ModelCall, Split, split_after_hook
 
 #: Past the end of the third failing prompt's hook (when the breaker opened), plus the skip window, wait this long before the
 #: prompt that must find the window over: Codex's scheduling and the harness clock are not exact.
@@ -26,7 +26,8 @@ def observe(ctx: Ctx, engine: StubIdentityEngine, session: Any, text: str, origi
     mode = engine.mode
     prompt = session.prompt(text)
     start, end = prompt.window
-    attempts = [r for r in engine.attempts_since(start - 0.05, end + 0.05) if not is_renewal(r)]
+    # the edge around the window catches the hook's last request; a request after the hook's end that a model call explains is the model's
+    attempts = split_after_hook([r for r in engine.attempts_since(start - 0.05, end + 0.05) if not is_renewal(r)], prompt.tool_calls).hook
     late = [r for r in attempts if r.at_s > start + ctx.read_deadline_s + READ_MARGIN_S]  # the model has not run yet: all the hook's
     return PromptObservation(
         at_s=prompt.at_s - origin, latency_s=prompt.latency_s, hook_status=prompt.hook_status, engine=mode,
@@ -41,14 +42,14 @@ def is_renewal(request: Any) -> bool:
     return request.path.split("?")[0].endswith("/renew")
 
 
-def stray_split(engine: StubIdentityEngine, since_s: float, until_s: float, tool_calls: Sequence[str] = ()) -> Split:
+def stray_split(engine: StubIdentityEngine, since_s: float, until_s: float, tool_calls: Sequence[ModelCall] = ()) -> Split:
     """The engine requests that arrived between a hung prompt's hook ending and the next prompt, told apart: the ones a tool call the
     model made in that prompt explains (the model acts after the hook, and its tools reach the same engine) and the ones nothing
     explains, which are the hook's. Renewals are the lease's own upkeep and belong to neither."""
     return split_after_hook([r for r in engine.attempts_since(since_s, until_s) if not is_renewal(r)], tool_calls)
 
 
-def stray_after(engine: StubIdentityEngine, since_s: float, until_s: float, tool_calls: Sequence[str] = ()) -> int:
+def stray_after(engine: StubIdentityEngine, since_s: float, until_s: float, tool_calls: Sequence[ModelCall] = ()) -> int:
     """How many requests between a hung prompt's hook ending and the next prompt no model tool call explains: nothing may read after
     the deadline."""
     return len(stray_split(engine, since_s, until_s, tool_calls).hook)
@@ -83,7 +84,7 @@ def check_hook_timeout(ctx: Ctx) -> None:
             origin = ctx.clock()
             trace: list[PromptObservation] = []
             ends: list[float] = []  # when each prompt's hook ended, on the run's clock
-            calls: list[tuple[str, ...]] = []  # the MCP tools the model called in each prompt
+            calls: list[tuple[ModelCall, ...]] = []  # the MCP tool calls the model made in each prompt
             by_model: list[str] = []  # the requests after a hook's window that the model's own tool calls explain, in words
 
             def settle() -> None:
@@ -137,32 +138,34 @@ def check_hook_timeout(ctx: Ctx) -> None:
             ctx.sleep(ctx.straggler_wait_s)
             if skipped:  # a failure after the window reopened it: wait out the second window before the healthy read
                 ctx.sleep(max(0.0, window_over_at(len(trace) - 2) - (ctx.clock() - origin)))
+            engine.mode = "ok"  # the peer's send must reach the engine; the healthy prompt sets it again
+            with MailPeer(ctx, engine) as late_peer:  # a message the model's calls in the earlier prompts cannot have taken
+                fresh = late_peer.send(who, "phase3 breaker final marker")
             mark = len(engine.unrouted)
-            final = step("healthy prompt after the window", "ok", pending=mail)
-            if mail not in final.model_input and (stray := engine.unrouted_since(mark)):
+            final = step("healthy prompt after the window", "ok", pending=fresh)
+            if fresh not in final.model_input and (stray := engine.unrouted_since(mark)):
                 raise NotImplementedPart(f"a request in the final prompt's window went to {sorted(set(stray))}, which the stand-in does "
                                          "not serve (the hook's read, or a tool the model called)")
             handled = who_handled(engine, s.tool_calls)
             if not handled.ok:
-                return Status.FAIL, (f"the peer's message {mail} was taken by a request that no model tool call explains, so the hook (or "
-                                     f"the server it runs) consumed it: a peek must not ({handled.describe(origin)})")
-            if handled.touched:  # the model claimed mail itself: a delivery by the hook cannot be shown on mail that is gone
-                raise NotImplementedPart(f"the model took the peer's message itself, so delivery by the hook cannot be examined in this "
-                                         f"run ({handled.describe(origin)})")
-            if mail not in {m.id for m in engine.pending(who)}:
-                return Status.FAIL, f"the peer's message {mail} is not pending on the engine after delivery (a peek must not consume)"
+                return Status.FAIL, (f"the peer's messages were taken by a request that no model tool call explains, so the hook (or "
+                                     f"the server it runs) consumed one: a peek must not ({handled.describe(origin)})")
+            if fresh not in {m.id for m in engine.pending(who)} and fresh not in {m for m, _ in handled.touched}:
+                return Status.FAIL, f"the peer's message {fresh} is not pending on the engine after delivery (a peek must not consume)"
         good, why = verify_breaker_trace(trace, read_deadline_s=ctx.read_deadline_s, failures=ctx.breaker_failures,
                                          skip_s=ctx.breaker_skip_s, pin_within_s=ctx.window_probe_margin_s + 1.0)
         notes = ""
         if by_model:
             notes += (f"; {len(by_model)} stretch(es) after a hook's window held requests the model's own tool calls explain, not counted "
                       f"as the hook's ({'; '.join(by_model)})")
-        if (own := s.tool_calls.count(PEEK_TOOL)) and not good:
+        if (own := sum(c.tool == PEEK_TOOL for c in s.tool_calls)) and not good:
             notes += (f"; the model called {PEEK_TOOL} itself {own} time(s) in this run, and its failed reads count toward the server's "
                       "breaker like the hook's")
+        if handled.touched:
+            notes += f"; the model took {len({m for m, _ in handled.touched})} message(s) itself ({handled.describe(origin)})"
         return verdict(good, f"{why}; a prompt {ctx.window_probe_margin_s:g} s before the window's end was still skipped (so the window is at "
-                       "least that long); the message stayed pending through the outage and was delivered by the healthy prompt after it"
-                       + notes, why + notes)
+                       "least that long); the first message stayed pending while the engine hung, and a message sent just before the "
+                       "healthy prompt was delivered by it" + notes, why + notes)
 
     ctx.part("hook-timeout", bead, Tier.PARTIAL, declared)
     ctx.part("hook-timeout:breaker", bead, Tier.BEAD, breaker)

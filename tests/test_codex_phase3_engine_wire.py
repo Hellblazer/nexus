@@ -101,6 +101,14 @@ class TestAck:
         _post(engine, "ack", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101"})
         assert _post(engine, "ack", None, {"claim_id": claim_id, "claimant": "i101"})[1]["error"] == "ClaimNotFound"  # acked: no live claim
 
+    @pytest.mark.parametrize("lease", ["30", "soon", 1.5, True])
+    def test_a_renew_whose_lease_is_not_whole_seconds_is_a_400_and_touches_nothing(self, lease: object) -> None:
+        engine, owner, _ = _two()
+        _, claim_id = _claimed(engine, owner)
+        before = len(engine.mail[0].touches)
+        code, body = _post(engine, "renew", owner["identity_token"], {"claim_id": claim_id, "claimant": "i101", "lease_s": lease})
+        assert code == 400 and "lease_s" in body["error"] and len(engine.mail[0].touches) == before
+
     def test_a_nack_and_a_release_hand_the_message_back_and_a_renew_answers_a_deadline(self) -> None:
         engine, owner, _ = _two()
         token = owner["identity_token"]

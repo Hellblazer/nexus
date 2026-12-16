@@ -11,10 +11,9 @@ import json
 import re
 import time
 import tomllib
-from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +23,7 @@ from phase3_engine import SilentListener, StubIdentityEngine, Touch, allow_write
 from phase3_fixture import FixtureModel
 from phase3_home import BuildSource, Capabilities, HomeError, Sandbox, skip_reason_for_hook
 from phase3_mcp import McpStdio
+from phase3_requests import NEXUS_SERVER, ModelCall, Unused, route_tools
 from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, HOOK_TIMEOUT_S, NOTICE_RE, READ_DEADLINE_S, NotImplementedPart,
                           Result, Skip, Status, Tier)
 
@@ -75,8 +75,8 @@ class Prompt:
     model_input: str
     #: Where ``model_input`` came from: the fixture model's request, or (a real model) what the hook reported injecting.
     observed_via: str = "the fixture model's request"
-    #: The MCP tools the model itself called during this prompt (Codex's ``mcpToolCall`` items), in order.
-    tool_calls: tuple[str, ...] = ()
+    #: The MCP tools the model itself called during this prompt (Codex's ``mcpToolCall`` items), in order, with their times.
+    tool_calls: tuple[ModelCall, ...] = ()
 
     @property
     def notices(self) -> int:
@@ -280,8 +280,8 @@ class TurnSession:
     name: str = ""
     #: The sandbox and approval policy Codex reported applying to this thread.
     policy: dict[str, str] = field(default_factory=dict)
-    #: Every MCP tool the model called in this session's prompts, in order (see :func:`who_handled`).
-    tool_calls: list[str] = field(default_factory=list)
+    #: Every MCP tool the model called in this session's prompts, in order, each with the time span it ran in (see :func:`who_handled`).
+    tool_calls: list[ModelCall] = field(default_factory=list)
 
     @property
     def observed_via(self) -> str:
@@ -317,7 +317,8 @@ class TurnSession:
         starts = [e for e in fresh if e["method"] == "hook/started" and ours(e)]
         seen = hook_context(fresh) if self.ctx.observation == "hook" else self.model.new_since(inputs)
         via = self.observed_via
-        calls = model_tool_calls(fresh, self.thread)
+        floor = hooks[0]["_at"] if hooks else at  # the model runs after the hook: no call of it began before the hook ended
+        calls = [replace(c, floor_s=floor) for c in model_tool_calls(fresh, self.thread)]
         self.tool_calls.extend(calls)
         out = Prompt(text, at, status, hooks[0]["params"]["run"] if hooks else None,
                      starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via, tuple(calls))
@@ -338,17 +339,28 @@ def hook_context(events: list[dict[str, Any]]) -> str:
     return "\n".join(texts)
 
 
-def model_tool_calls(events: list[dict[str, Any]], thread: str) -> list[str]:
-    """The names of the MCP tools the model called on ``thread`` in ``events``: the ``tool`` of every completed ``mcpToolCall`` item
-    (``ThreadItem`` of the App Server protocol, which names ``server``, ``tool`` and ``status``). An item without a tool name is not
-    guessed at."""
-    items = [e["params"].get("item") for e in events if e["method"] == "item/completed" and e["params"].get("threadId") == thread]
-    return [str(i["tool"]) for i in items if isinstance(i, dict) and i.get("type") == "mcpToolCall" and i.get("tool")]
+def model_tool_calls(events: list[dict[str, Any]], thread: str) -> list[ModelCall]:
+    """The MCP tool calls the model made on ``thread`` in ``events``: every completed ``mcpToolCall`` item of the ``nexus`` server
+    (``ThreadItem`` of the App Server protocol, which names ``server``, ``tool``, ``status`` and ``arguments``), with the harness
+    times of its ``item/started`` and ``item/completed`` events. A call of another server, one that did not complete (failed,
+    declined, still running) or one without a tool name explains nothing and is left out. With no ``item/started`` the start is
+    the completion less the item's ``durationMs``, else the completion itself (a span of no length)."""
+    def items(method: str) -> list[tuple[dict[str, Any], float]]:
+        return [(e["params"]["item"], float(e.get("_at", 0.0))) for e in events if e["method"] == method
+                and e["params"].get("threadId") == thread and isinstance(e["params"].get("item"), dict)]
 
-
-#: The tool a model calls for each route that takes or settles mail. ``inp`` is the probe form the server does not expose as a tool.
-VERB_TOOL = {"/v1/tuples/in": "tuple_in", "/v1/tuples/ack": "tuple_ack", "/v1/tuples/nack": "tuple_nack",
-             "/v1/tuples/renew": "tuple_renew", "/v1/tuples/release": "tuple_release"}
+    begun = {str(i.get("id")): at for i, at in items("item/started") if i.get("type") == "mcpToolCall"}
+    calls: list[ModelCall] = []
+    for item, done_at in items("item/completed"):
+        if item.get("type") != "mcpToolCall" or not item.get("tool") or item.get("server") != NEXUS_SERVER \
+                or item.get("status") != "completed":
+            continue
+        ms = item.get("durationMs")
+        start = begun.get(str(item.get("id")), done_at - float(ms) / 1000 if isinstance(ms, (int, float)) else done_at)
+        args = item.get("arguments")
+        calls.append(ModelCall(str(item["tool"]), start, done_at, str(item.get("id", "")),
+                               arguments=args if isinstance(args, dict) else {}))
+    return calls
 
 
 @dataclass(frozen=True)
@@ -380,20 +392,20 @@ class Handling:
         return "; ".join(parts)
 
 
-def who_handled(engine: StubIdentityEngine, tool_calls: Sequence[str], since_s: float = 0.0) -> Handling:
-    """Match every request at or after ``since_s`` that took mail on the engine to a tool call the model made (one tool call
-    explains one request of its verb). A hook's peek reads and takes nothing, so a request left over is a hook that took mail: the
-    part's failure. A message the model itself claimed and acked is gone from the pending list and is no failure."""
-    left = Counter(tool_calls)
+def who_handled(engine: StubIdentityEngine, calls: Sequence[ModelCall], since_s: float = 0.0) -> Handling:
+    """Match every request at or after ``since_s`` that took mail on the engine to one tool call the model made: a call of the
+    request's verb whose span holds the request's time (one call explains one request, and nothing at or before the hook's end is a
+    call's) and whose claimant, subspace or claim id do not contradict the request. A hook's peek reads and takes nothing, so a
+    request left over is a hook that took mail: the part's failure. A message the model itself claimed and acked is gone from the
+    pending list and is no failure."""
+    pool = Unused(calls)
+    to = {m.id: m.to for m in engine.mail}
     by_model: list[tuple[str, Touch, str]] = []
     unexplained: list[tuple[str, Touch]] = []
     for mail, touch in engine.touches_since(since_s):
-        tool = VERB_TOOL.get(touch.route)
-        if tool and left[tool] > 0:
-            left[tool] -= 1
-            by_model.append((mail, touch, tool))
-        else:
-            unexplained.append((mail, touch))
+        body = {"claimant": touch.claimant, "subspace": f"mailbox/{to.get(mail, '')}", "claim_id": touch.claim_id}
+        call = pool.take(route_tools(touch.route), touch.at_s, body)
+        (by_model.append((mail, touch, call.tool)) if call else unexplained.append((mail, touch)))
     return Handling(by_model, unexplained)
 
 
@@ -407,11 +419,11 @@ class Taken:
     handled: Handling
 
 
-def mail_taken(engine: StubIdentityEngine, who: str, ids: Sequence[str], tool_calls: Sequence[str], origin_s: float = 0.0) -> Taken:
+def mail_taken(engine: StubIdentityEngine, who: str, ids: Sequence[str], calls: Sequence[ModelCall], origin_s: float = 0.0) -> Taken:
     """Whether the hook (or the server it runs) took any of the messages ``ids`` sent to ``who``. A request that took mail with no model
-    tool call behind it is the hook's, and fails; a message the model claimed and acked itself is gone from the pending list and is no
-    failure. A message that left the list with no request behind it fails too."""
-    handled = who_handled(engine, tool_calls)
+    tool call behind it, in time and by arguments, is the hook's, and fails; a message the model claimed and acked itself is gone from
+    the pending list and is no failure. A message that left the list with no request behind it fails too."""
+    handled = who_handled(engine, calls)
     by_model = frozenset(m for m, _ in handled.touched)
     if not handled.ok:
         why = (f"mail was taken by a request that no model tool call explains, so the hook (or the server it runs) took it: a peek must "
