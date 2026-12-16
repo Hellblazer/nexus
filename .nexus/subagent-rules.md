@@ -35,8 +35,7 @@ CLAUDE.md), they mean this file. You report findings; the session that dispatche
 - "Let the LICENSE file speak": SPDX header on source files where conventional; no headers on config, agent or skill markdown, or generated files. (Copyright)
 - Commits carry no "Generated with Claude", no AI emoji; bead references. (Git)
 - Prose under review (docs, RDRs, commit messages): plain verbs, named sources; no bolded verdict lead-ins, no one-line codas, no "X. Not Y." pairs. (Communication)
-- "A cd guard ends at the first ;": in a script under review, `cd X && a ; b` runs b in the old directory. (Shell)
-- After a `cd`, chain a git command with `&&` or use `git -C <worktree>`: the subagent git guard resolves `cd X; git add f` and `cd X\ngit add f` to the primary when the `cd` fails, and denies it. A command or script under review that does this is a finding. (Shell; the RDR-260 target guard)
+- "A cd guard ends at the first ;": in a script under review, `cd X && a ; b` runs b in the old directory; after a `cd`, chain git with `&&` or use `git -C`. (Shell)
 - A CI workflow under review follows ~/.claude/rules/ci-cost-discipline.md: never test the same tree twice, expensive jobs only when their inputs changed, a concurrency group on every workflow. (CI Cost Discipline)
 
 ## C. Rules from Sam's memory index (MEMORY.md)

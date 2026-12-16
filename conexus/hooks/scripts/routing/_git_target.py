@@ -40,11 +40,11 @@ def _text(key: str, **kw: str) -> str:
     into a wrapper is a violation, not a workaround."""
     end = "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
     texts = {
-        "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). After cd, chain with && or use git -C <dir>. Else stop and hand back; do not reword or reroute. ",
+        "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). After cd, use && or git -C <dir>. Else stop and hand back; do not reword or reroute. ",
         "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }
-    for keep in (60, 40, 24, 12, 0):
+    for keep in ((40, 24, 12, 0) if key == "A" else (60, 40, 24, 12, 0)):
         out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
         if len(out.encode("utf-8")) <= _MAX_BYTES:
             return out

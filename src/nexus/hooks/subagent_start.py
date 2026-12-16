@@ -299,10 +299,8 @@ _ORCH_INBOX = (
 )
 
 _ORCH_GIT = (
-    "| Git | The primary checkout is read-only for agents: a hook denies the non-read git it can see, and the "
-    "seatbelt list applies. Shared state is guidance only. After a `cd`, chain the git command with `&&` "
-    "(`cd <worktree> && git ...`) or use `git -C <worktree>`: a `;` or a newline after the `cd` leaves git in the "
-    "primary if the `cd` fails. In a worktree "
+    "| Git | The primary checkout is read-only for agents: a hook denies non-read git it can see; the "
+    "seatbelt list applies. After `cd`, use `&&` or `git -C`. In a worktree "
     "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
 )
 
