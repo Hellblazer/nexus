@@ -110,6 +110,15 @@ public final class OwnerDecision {
             });
         }
         List<PushChain.Node> chain = PushChain.order(in.pushes(), verdictTimes);
+        // A per-sha green whose carry was unknown when it posted is read again from its ancestors' settled rows, so a
+        // green descendant closes the reds before it once the in-flight gated run is known (LateCarry).
+        Map<String, BoardRow> newestDone = new LinkedHashMap<>();
+        for (BoardRow d : dones) {
+            if ("sha".equals(d.kind()) && d.sha() != null && !d.sha().isBlank()) {
+                newestDone.put(d.sha(), d);   // dones is in time order: the last put is the newest
+            }
+        }
+        LateCarry.resolve(chain, in.pushes(), newestDone, verdicts);
         int newest = -1;
         for (int i = chain.size() - 1; i >= 0; i--) {
             if (verdicts.containsKey(chain.get(i).sha())) {

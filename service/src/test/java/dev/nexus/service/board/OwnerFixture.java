@@ -141,6 +141,32 @@ final class OwnerFixture {
         return this;
     }
 
+    /**
+     * A done row as the adapter writes it today: {@code dims.outcome}, {@code dims.branch_outcome} when not null, and a
+     * body with {@code runs} named by workflow ({@code workflowAndConclusion} alternates name and conclusion; a null
+     * conclusion is a run not finished) and the given {@code carried} JSON (null: the key is left out).
+     */
+    OwnerFixture doneWorkflows(String sha, String outcome, String branchOutcome, String carriedJson,
+                               String... workflowAndConclusion) {
+        Map<String, String> dims = new LinkedHashMap<>();
+        dims.put("from", "github");
+        dims.put("kind", "sha");
+        dims.put("sha", sha);
+        dims.put("outcome", outcome);
+        if (branchOutcome != null) {
+            dims.put("branch_outcome", branchOutcome);
+        }
+        StringBuilder runs = new StringBuilder();
+        for (int i = 0; i < workflowAndConclusion.length; i += 2) {
+            String c = workflowAndConclusion[i + 1];
+            runs.append(i == 0 ? "" : ",").append("[").append(200 + seq * 10 + i).append(",1,\"")
+                .append(workflowAndConclusion[i]).append("\",").append(c == null ? "null" : "\"" + c + "\"").append("]");
+        }
+        dones.add(new BoardRow("d" + (++seq), tick(), dims, "{\"state\":\"concluded\",\"sha\":\"" + sha + "\",\"runs\":["
+            + runs + "]" + (carriedJson == null ? "" : ",\"carried\":" + carriedJson) + "}", null));
+        return this;
+    }
+
     /** A done row before the adapter's result dims: the verdict is in {@code runs} only. */
     OwnerFixture doneRuns(String sha, String... conclusions) {
         Map<String, String> dims = new LinkedHashMap<>();
