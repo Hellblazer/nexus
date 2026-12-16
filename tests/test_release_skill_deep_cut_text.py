@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -697,51 +698,41 @@ def test_sam_is_credited_only_for_the_schema_change_hold_not_for_the_5b_trigger_
     assert "halcyon (coordinator), 2026-12-15, under Sam's approve-all of the deep cut" in rules, "the attribution form this one matches"
 
 
-def _step_9_ledger_command() -> str:
-    blocks = re.findall(r"```bash\n(.*?)```", _text(), re.S)
-    found = [b for b in blocks if "wire-contract-pending.md" in b and "RELEASE_SHA" in b and "shipped in" in b]
-    assert len(found) == 1, "Step 9 carries one hand command for the additive test"
-    return found[0]
+_ADDITIVE_COMMAND = "uv run python scripts/check_engine_release_floor.py --client-precondition engine-service-vX.Y.Z --release vA.B.C"
 
 
-def test_step_9_additive_test_reads_this_releases_shipped_entries_at_the_release_commit() -> None:
+def test_step_9_additive_test_is_the_floor_script_given_this_release_and_says_what_its_exits_mean() -> None:
     step = _step("9")
-    assert "Step 4b has already moved" in step and "`## Shipped`" in step and "shipped in `vX.Y.Z`" in step
-    assert "`RELEASE_SHA`" in step and "never the develop tip" in step, "the tree is named"
-    assert "All wire-ledger `## Unshipped` entries carry" not in step, "Step 4b has moved this release's entries out of Unshipped"
-    assert _step_9_ledger_command() in _text()
+    assert f"`{_ADDITIVE_COMMAND}`" in step or _ADDITIVE_COMMAND in step, "Step 9 names the script's command, as the engine skill does"
+    assert "`RELEASE_SHA`" in step and "release tree" in step, "the tree it runs in is named"
+    assert "judges `## Unshipped` and this release's tagged Shipped entries together" in step, "what it reads, from _check_release_tree_ledger"
+    assert "Step 4b has moved" in step and "``shipped in `vA.B.C` ``" in step
+    for needle in ("Exit 0", "additive branch", "Exit 1", "non-additive branch", "Exit 2", "0 entries examined", "LEDGER READ REFUSED", "no wire-contract entry"):
+        assert needle in step, needle
+    assert 'grep -F "shipped in' not in step and "awk '" not in step, "the hand read is gone: the script reads the entries"
+    assert "All wire-ledger `## Unshipped` entries carry" not in step
+    assert "never the develop tip" in step, "develop's ledger lacks this release's Shipped entries"
 
 
-def test_step_9_ledger_command_flags_a_non_additive_entry_and_counts_what_it_examined(tmp_path: Path) -> None:
-    ledger = (
-        "# Wire contract\n\n## Unshipped\n"
-        "- `aaaaaaa1` -- bead b-1 -- engine-service-v0.1.9 -- [not-additive] a later commit this release does not carry\n\n"
-        "## Shipped\n"
-        "- `bbbbbbb2` -- bead b-2 -- shipped in `v9.9.9` -- engine half engine-service-v0.1.200 (deploys before the client tag) -- [additive] one\n"
-        "- `ccccccc3` -- bead b-3 -- shipped in `v9.9.9` -- engine half engine-service-v0.1.200 (deploys before the client tag) -- [additive] two\n"
-        "- `ddddddd4` -- bead b-4 -- shipped in `v9.9.8` -- engine half engine-service-v0.1.199 (deploy follows the client tag) -- [not-additive] older\n"
-    )
-    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": os.environ["PATH"], "HOME": str(tmp_path)}
+def test_the_step_9_command_and_its_flags_exist_in_the_floor_script_and_agree_with_the_engine_skill() -> None:
+    script = ROOT / "scripts" / "check_engine_release_floor.py"
+    helptext = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, check=True).stdout
+    assert "--client-precondition" in helptext and "--release" in helptext
+    refused = subprocess.run([sys.executable, str(script), "--release", "v1.2.3"], capture_output=True, text=True, check=False)
+    assert refused.returncode == 2 and "--release is only valid with --client-precondition" in refused.stderr
+    source = script.read_text(encoding="utf-8")
+    for printed in ("entries examined", "LEDGER READ REFUSED", "0 entries examined is legitimate here"):
+        assert printed in source, f"the skill quotes what the script prints: {printed}"
+    engine = _flat(ENGINE_SKILL.read_text(encoding="utf-8"))
+    assert _ADDITIVE_COMMAND in engine and _ADDITIVE_COMMAND.replace("`", "") in _flat(_text()), "both skills give the same command"
 
-    def run(name: str, text: str) -> list[str]:
-        repo = tmp_path / name
-        (repo / "docs").mkdir(parents=True)
-        (repo / "docs" / "wire-contract-pending.md").write_text(text, encoding="utf-8")
-        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "ledger"]):
-            subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
-        cmd = _step_9_ledger_command().replace("vX.Y.Z", "v9.9.9")
-        return subprocess.run(["bash", "-c", f"RELEASE_SHA={sha}\n{cmd}"], cwd=repo, env=env, capture_output=True, text=True, check=True).stdout.splitlines()
 
-    additive = run("additive", ledger)
-    assert additive[0].startswith("2 "), f"it prints how many entries it examined: {additive}"
-    assert len(additive) == 1, f"an additive release prints nothing past the count; an Unshipped or older entry does not count: {additive}"
-    mixed = run("mixed", ledger.replace("[additive] two", "[not-additive] two"))
-    assert len(mixed) == 2 and "ccccccc3" in mixed[1], mixed
-    contradicted = run("contradicted", ledger.replace("[additive] one", "[additive] one ... [not-additive] on the engine half"))
-    assert any("bbbbbbb2" in ln for ln in contradicted[1:]), "a [not-additive] anywhere on the line wins, as the ledger parser reads it"
-    none = run("none", ledger.replace("v9.9.9", "v9.9.7"))
-    assert none[0].startswith("0 ") and len(none) == 1, none
+def test_the_release_pr_ledger_only_check_is_said_to_judge_nothing_about_this_releases_entries() -> None:
+    flat = _flat(_text())
+    assert "`--ledger-only` reads `## Unshipped` only" in flat and "judges nothing about this release's own entries" in flat
+    assert "Step 9's `--client-precondition" in flat
+    source = (ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
+    assert re.search(r"if args\.ledger_only:\n\s+ledger_rc = check_client_lag_ledger\(\)\n", source), "--ledger-only passes no release, so it reads Unshipped only"
 
 
 def test_step_0_says_what_a_paired_cut_past_72_hours_does() -> None:
