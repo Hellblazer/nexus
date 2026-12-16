@@ -55,6 +55,15 @@ def test_the_search_statement_timeout_reason_equals_the_engines() -> None:
     assert match.group(1) == SEARCH_STATEMENT_TIMEOUT_REASON
 
 
+def test_the_search_fanout_exhausted_reason_equals_the_engines() -> None:
+    from nexus.db.engine_reasons import SEARCH_FANOUT_EXHAUSTED_REASON  # noqa: PLC0415 — test-local import
+
+    engine = _HTTP_UTIL.parent.parent / "vectors" / "SearchFanoutExhaustedException.java"
+    match = re.search(r'SEARCH_FANOUT_EXHAUSTED_REASON\s*=\s*"([a-z_]+)"', engine.read_text())
+    assert match, "SearchFanoutExhaustedException no longer declares SEARCH_FANOUT_EXHAUSTED_REASON"
+    assert match.group(1) == SEARCH_FANOUT_EXHAUSTED_REASON
+
+
 @pytest.mark.parametrize(
     "name",
     [

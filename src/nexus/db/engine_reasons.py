@@ -158,6 +158,13 @@ BOOT_FLOOR_REASON: str = "boot_floor"
 #: runs to the same bound again. The typed client error is ``SearchStatementTimeout``; narrowing the search is the remedy.
 SEARCH_STATEMENT_TIMEOUT_REASON: str = "search_statement_timeout"
 
+#: The partitioned search (RDR-270) ran out of arm permits or of its fan-out or request budget before every collection finished
+#: (HTTP 503 with ``Retry-After``). Also carries ``collections`` (those not yet finished), ``collection_count``, ``route`` and
+#: ``cut`` (``fanout_budget`` or ``request_budget``), plus ``bound_ms`` for a fan-out cut. Unlike ``search_statement_timeout`` a resend
+#: can succeed (permits free up as other requests finish), so the client resends it once at the engine's ``Retry-After``; it is about
+#: this request, so it records no shared hold. The typed client error is ``SearchFanoutExhausted``.
+SEARCH_FANOUT_EXHAUSTED_REASON: str = "search_fanout_exhausted"
+
 
 def error_reason(body: Any) -> str | None:
     """The ``reason`` of a decoded error body, or None when it has none.

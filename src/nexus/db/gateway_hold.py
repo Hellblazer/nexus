@@ -59,6 +59,7 @@ import structlog
 from nexus.db.engine_reasons import (
     BOOT_FLOOR_REASON,
     QUARANTINE_RESTORE_BUSY_REASON,
+    SEARCH_FANOUT_EXHAUSTED_REASON,
     SEARCH_STATEMENT_TIMEOUT_REASON,
     TENANT_CREATION_BUSY_REASON,
     error_reason,
@@ -94,6 +95,7 @@ SPREAD_WINDOW_S: float = 30.0
 #: proxy's own JSON body) is treated as the edge's.
 ENGINE_BUSY_REASONS: frozenset[str] = frozenset({
     TENANT_CREATION_BUSY_REASON, QUARANTINE_RESTORE_BUSY_REASON, BOOT_FLOOR_REASON, SEARCH_STATEMENT_TIMEOUT_REASON,
+    SEARCH_FANOUT_EXHAUSTED_REASON,
 })
 
 #: The most processes a hold names. A hold in force is replaced by the next wave,

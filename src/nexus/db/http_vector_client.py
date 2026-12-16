@@ -53,6 +53,7 @@ from nexus.db.gateway_backoff import (
     _EMBED_WRITE_504_BACKOFF_FLOOR_S,
     _GATEWAY_RETRY_CODES,
     _GATEWAY_RETRY_SLEEPS,
+    SEARCH_FANOUT_MAX_RESENDS,
     boot_floor_is_permanent,
     boot_floor_schedule,
     boot_floor_still_held,
@@ -64,12 +65,13 @@ from nexus.db.gateway_backoff import (
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.expire_sweep import ExpireIncompleteError, ExpireReport, RetiredNote, sweep_expired  # noqa: F401 — the report types are re-exported: callers import them from here
 from nexus.collection_errors import RetiredNoSuccessorError, chunk_key_refused_error_from_body, retired_no_successor_error_from_body, superseded_write_error_from_body
-from nexus.db.engine_errors.vector_errors import SearchStatementTimeout, VectorServiceError, search_statement_timeout_from_body  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
+from nexus.db.engine_errors.vector_errors import SearchFanoutExhausted, SearchStatementTimeout, VectorServiceError, search_fanout_exhausted_from_body, search_statement_timeout_from_body  # noqa: F401 — defined in a leaf module so collection_errors can subclass it; re-exported here
 from nexus.db.rows.registry_rows import by_label, is_tombstone, label_rows_map, row_key
 from nexus.db.engine_reasons import (
     BOOT_FLOOR_REASON,
     QUARANTINE_RESTORE_BUSY_REASON,
     RENAME_BUSY_REASON,
+    SEARCH_FANOUT_EXHAUSTED_REASON,
     SEARCH_STATEMENT_TIMEOUT_REASON,
     UNREGISTERED_COLLECTION_REASON,
     error_reason,
@@ -1672,6 +1674,8 @@ def _request(
                     raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
                 if reason == SEARCH_STATEMENT_TIMEOUT_REASON:
                     raise   # a search statement ran to the engine's bound: a resend runs the same statement to the same bound, and the typed error carries it on
+                if reason == SEARCH_FANOUT_EXHAUSTED_REASON and i >= SEARCH_FANOUT_MAX_RESENDS:
+                    raise   # RDR-270: out of fan-out can clear as permits free up, so it is resent, but each attempt can cost the whole fan-out budget: the typed error carries it on
                 if reason == BOOT_FLOOR_REASON and not on_floor_schedule and not no_auto_retry:
                     # nexus-p2m1x.35: a call before this one already waited out a floor; one status read says whether it is still up.
                     if boot_floor_still_held(_attempt_url()):
@@ -2121,6 +2125,10 @@ def _post(path: str, body: dict, *, tenant: str = "default", timeout: float = 12
         _timeout = search_statement_timeout_from_body(path, e.code, err, edge_refusal=bool(_edge_server(e.headers)))
         if _timeout is not None:
             raise _timeout from e
+        # The partitioned search ran out of arm permits or budget (503). Typed; the ladder resends it once, and it holds no one else.
+        _fanout = search_fanout_exhausted_from_body(path, e.code, err, edge_refusal=bool(_edge_server(e.headers)))
+        if _fanout is not None:
+            raise _fanout from e
         # nexus-8ooxn: a 401/403 body can echo the rejected credential;
         # redact where it enters the message so every renderer sees it gone.
         msg = f"POST {path} → HTTP {e.code}: {redact_credentials(str(err.get('error', err)))}"

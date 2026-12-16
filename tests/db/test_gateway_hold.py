@@ -389,10 +389,16 @@ class TestEngineReason:
         assert got == 7.0  # the engine's own Retry-After is still honoured
         assert not (cfg / gh.HOLD_FILENAME).exists()
 
-    @pytest.mark.parametrize("reason", ["tenant_creation_busy", "quarantine_restore_busy"])
-    def test_both_busy_reasons_record_nothing(self, cfg: Path, reason: str) -> None:
+    @pytest.mark.parametrize(
+        "reason", ["tenant_creation_busy", "quarantine_restore_busy", "search_statement_timeout", "search_fanout_exhausted"],
+    )
+    def test_every_busy_reason_records_nothing(self, cfg: Path, reason: str) -> None:
         assert gh.record_503(2.0, retry_after=None, url="https://edge", now=1000.0, rng=_rng(), reason=reason) == 2.0
         assert not (cfg / gh.HOLD_FILENAME).exists()
+
+    def test_search_fanout_exhausted_is_an_engine_busy_reason(self) -> None:
+        """RDR-270 Step 5: the partitioned search's retryable 503 is about one request, so it holds no one else."""
+        assert "search_fanout_exhausted" in gh.ENGINE_BUSY_REASONS
 
     @pytest.mark.parametrize("reason", ["overloaded", "some_future_reason", "x"])
     def test_any_other_reason_is_still_an_edge_hold(self, cfg: Path, reason: str) -> None:
