@@ -314,6 +314,13 @@ def help_only(verb: str, args: list[str]) -> bool:
     return len(args) == 1 and args[0] in ("-h", "--help") and verb in GIT_BUILTINS
 
 
+def _exec_prefix(flag: str) -> bool:
+    """A long flag git reads as one of ``EXEC_FLAGS`` by its prefix (``--out``, ``--ext``, ``--textc``): parse-options takes a unique
+    prefix of a long name. ``--text`` is a flag of its own and stays."""
+    name = flag[2:] if flag.startswith("--") else ""
+    return len(name) >= 3 and name != "text" and any(f[2:].startswith(name) for f in EXEC_FLAGS)
+
+
 def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, str]:
     """``(allowed, why not)``: is ``git <verb> <args>`` on the read-only allowlist, every flag included. The two
     conditioned writes (``fetch`` and ``worktree add``) are here, with their conditions. *target_exists* answers whether a
@@ -322,7 +329,7 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
         if a == "--":
             break
         low = a.split("=", 1)[0]
-        if low.startswith("-O") or low in EXEC_FLAGS:
+        if low.startswith("-O") or low in EXEC_FLAGS or _exec_prefix(low):
             return False, a
     if help_only(verb, args):
         return True, ""  # usage, or the manual page: nothing is written
@@ -397,6 +404,39 @@ def merge_file_ok(args: list[str]) -> tuple[bool, str, str]:
     if len(pos) != 3:
         return False, "merge-file operands", ""
     return True, "", "" if seen & {"-p", "--stdout"} else pos[0]
+
+
+def output_paths(verb: str, args: list[str]) -> list[str]:
+    """The words of ``git <verb> <args>`` that name a file or directory it writes outside the repository's own files: ``--output``
+    (diff, log, show, archive), ``archive -o``, ``format-patch -o`` and ``--output-directory``, the first operand of ``merge-file``
+    unless ``-p`` or ``--stdout`` sends the result to the output, and the file ``bundle create`` writes. Flags are read until ``--``."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        name = a.split("=", 1)[0][2:] if a.startswith("--") else ""
+        if len(name) >= 3 and ("output".startswith(name) or "output-directory".startswith(name)):  # git takes a unique prefix of a long name
+            if "=" in a:
+                out.append(a.split("=", 1)[1])
+            elif i < len(args):
+                out.append(args[i])
+                i += 1
+        elif verb in ("archive", "format-patch") and a.startswith("-o") and not a.startswith("--"):
+            if len(a) > 2:
+                out.append(a[2:])
+            elif i < len(args):
+                out.append(args[i])
+                i += 1
+    if verb == "merge-file":
+        ok, _why, first = merge_file_ok(args)
+        out.extend([first] if ok and first else [] if ok else [a for a in args if not a.startswith("-")])
+    elif verb == "bundle" and args[:1] == ["create"]:
+        ok, _why, first = bundle_ok(args)
+        out.extend([first] if ok and first not in ("", "-") else [] if ok else [a for a in args[1:] if not a.startswith("-")])
+    return out
 
 
 _BUNDLE_QUIET = frozenset({"-q", "--quiet", "--progress", "--no-progress"})

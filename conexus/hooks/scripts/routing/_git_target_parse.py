@@ -54,6 +54,7 @@ _DASHED = re.compile(
     r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?git-(?:" + "|".join(sorted((*GIT_BUILTINS, "lfs"), key=len, reverse=True)) + r")(?:\.exe)?(?![\w.\-/])",
     re.I,
 )
+_FD_VAR = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
 _BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 _REDIR = re.compile(r"^(?:<<<|<<-?|<>|<&|>&|>>|>\||&>>|&>|<|>)$")
 _GIT_HEADS = frozenset({"git", "git.exe", "git.cmd", "git.bat", "git.com"})
@@ -91,6 +92,14 @@ class Parsed:
     home_reassigned: bool = False  # HOME= appears anywhere in the text (prefix, env, export, a nested body)
     makes_links: bool = False  # the text makes a link anywhere (ln, symlink, mklink, cp -s, ...), nested bodies included
     fn_cmds: list = field(default_factory=list)  # commands of function bodies with no change of directory: they run wherever the shell is when called
+    trap_bodies: list = field(default_factory=list)  # the text of each `trap '<body>' SIG`: a command that may run anywhere, when the signal comes
+    aliases: dict = field(default_factory=dict)  # alias name -> text, over the whole text: a `$( )` body runs the aliases its outer text defines
+    fn_names: set = field(default_factory=set)  # every function the text defines
+    changing_fn: bool = False  # one of them changes directory
+    redefined: bool = False  # cd, pushd, popd, builtin or command is a function or an alias in the text
+    git_text: bool = False  # the command's text holds a git word anywhere
+    deferred: list = field(default_factory=list)  # `$( )` bodies held by a function body: (text, depth), read after the text, from every directory it reaches
+    trap_fn: bool = False  # a trap body names a function the text defines: that body may run anywhere too
 
 
 @dataclass
@@ -200,6 +209,9 @@ def _strip_redirects(words: list[str]) -> tuple[list[str], list[tuple[str, str]]
             i += 2
             if out and out[-1].isdigit() and len(out[-1]) <= 2:
                 out.pop()
+            elif out and (m := _FD_VAR.match(out[-1])):  # `exec {W}>f` opens a descriptor and stores its number in W
+                redirs.append(("{}", m.group(1)))
+                out.pop()
             continue
         out.append(w)
         i += 1
@@ -248,6 +260,61 @@ def _events(tokens: list[str]) -> list[tuple[str, object]]:
     return events
 
 
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ARRAY_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=$")
+
+
+def _normalise(events: list[tuple[str, object]]) -> list[tuple[str, object]]:
+    """The events with the forms the interpreter reads one way written the one way: ``function f {`` as ``f() {``; ``coproc [NAME] cmd``
+    and ``coproc [NAME] { list; }`` as a subshell (it runs in the background, and what it does to the directory and the names does
+    not reach the shell) with ``unset NAME NAME_PID`` for the names ``coproc`` sets; ``NAME=( ... )``, an array, as ``unset NAME``."""
+    out: list[tuple[str, object]] = []
+    closers: list[int] = []  # open `{` groups inside a coproc group, per coproc group: the one that closes it is rewritten to `)`
+    n = len(events)
+    for idx, (kind, val) in enumerate(events):
+        if kind == "op":
+            out.append((kind, val))
+            continue
+        words: list[str] = val  # type: ignore[assignment]
+        if closers and words[:1] in (["{"], ["}"]):
+            if words[0] == "{":
+                closers[-1] += 1
+            elif closers[-1] == 0:
+                closers.pop()
+                out.append(("op", ")"))
+                continue
+            else:
+                closers[-1] -= 1
+        nxt = events[idx + 1] if idx + 1 < n else None
+        if words[0] == "function" and len(words) >= 2:
+            out.append(("simple", [words[1]]))
+            if events[idx + 1:idx + 3] != [("op", "("), ("op", ")")]:
+                out.extend([("op", "("), ("op", ")")])
+            if words[2:]:
+                out.append(("simple", words[2:]))
+            continue
+        if words[0] == "coproc":
+            rest = words[1:]
+            if rest and _IDENT.match(rest[0]) and (len(rest) == 1 or rest[1] == "{"):
+                out.append(("simple", ["unset", rest[0], rest[0] + "_PID"]))
+                rest = rest[1:]
+            if rest[:1] == ["{"]:
+                out.append(("op", "("))
+                closers.append(0)
+                if rest[1:]:
+                    out.append(("simple", rest[1:]))
+            elif rest:
+                out.extend([("op", "("), ("simple", rest), ("op", ")")])
+            continue
+        if nxt == ("op", "(") and (m := _ARRAY_ASSIGN.match(words[-1])):
+            if words[:-1]:
+                out.append(("simple", words[:-1]))
+            out.append(("simple", ["unset", m.group(1)]))
+            continue
+        out.append((kind, val))
+    return out
+
+
 def _head(words: list[str]) -> tuple[int, dict[str, str], "str | None"]:
     """``(index of the command word, prefix assignments, env -C dir)``; the words of a wrapper and of ``env -S`` are skipped."""
     i, n = 0, len(words)
@@ -258,12 +325,19 @@ def _head(words: list[str]) -> tuple[int, dict[str, str], "str | None"]:
         base = os.path.basename(w.replace("\\", "/")).lower()
         if w in _LEADING:
             i += 1
+            if w == "time":  # bash's `time -p`
+                while i < n and words[i] in ("-p", "--"):
+                    i += 1
         elif (m := _ASSIGN.match(w)) is not None and not w.startswith("="):
             assigns[m.group(1)] = m.group(2)
             i += 1
         elif base in WRAPPERS:
             i += 1
             valued = _sb._WRAPPER_VALUE_FLAGS.get(base, frozenset())
+            if base == "exec":
+                valued = valued | {"-a"}  # `exec -a NAME cmd`
+            elif base == "time":
+                valued = valued | {"-f", "-o", "--format", "--output"}  # GNU time
             while i < n and (words[i].startswith("-") or _ASSIGN.match(words[i])):
                 f = words[i]
                 if (m := _ASSIGN.match(f)) is not None and not f.startswith("-"):
@@ -351,6 +425,7 @@ def drive_relative(word: str) -> bool:
 def parse(command: str, cwd: str) -> Parsed:
     """The simple commands of *command* with the directories each can run in. Raises :class:`ParseFailure`."""
     out = Parsed([], False, [])
+    out.git_text = has_git_word(command)
     bodies = _heredoc_bodies(command)
     cdpath = "CDPATH" in os.environ
     out.home_reassigned = HOME_ASSIGN_RE.search(command) is not None
@@ -359,9 +434,12 @@ def parse(command: str, cwd: str) -> Parsed:
     if out.fn_cmds:  # a function body without a change of directory runs wherever the shell is when it is called, a `$( )` that calls it included
         in_fn = {id(c) for c in out.fn_cmds}
         everywhere = {d for c in out.cmds if id(c) not in in_fn for d in c.dirs} | {cwd or None}
-        anywhere = tuple(sorted(everywhere, key=lambda d: (d is None, d or "")))
+        anywhere = tuple(sorted(everywhere | ({None} if out.trap_fn else set()), key=lambda d: (d is None, d or "")))
         for c in out.fn_cmds:
             c.dirs = anywhere
+        while out.deferred:
+            body, d = out.deferred.pop(0)
+            _parse_text(body, frozenset(anywhere), out, [], d, cdpath)
     return out
 
 
@@ -374,18 +452,33 @@ def _parse_text(
     toks = _sb._tokens(_sb._preprocess(blanked))
     if toks is None:
         raise ParseFailure("tokenize")
-    events = _events(toks)
+    events = _normalise(_events(toks))
     seen_dirs: set = set(start)
     holders: list[Cmd] = []  # the command each substitution placeholder sits in, in the order the placeholders appear
-    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders)
+    # `$((...))` is arithmetic in the current shell, and it can assign: a body that is wholly one parenthesised group is read as one
+    arith = {i for i, b in enumerate(sub_bodies) if re.fullmatch(r"\s*\(.*\)\s*", b, re.S)}
+    traps_from = len(out.trap_bodies)
+    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders, arith, len(sub_bodies), depth > 0)
+    for body in out.trap_bodies[traps_from:]:  # a trap body runs when the signal comes, where the shell is then: anywhere
+        before = len(out.cmds)
+        _parse_text(body, frozenset({None}), out, [], depth + 1, cdpath_env)
+        if has_git_word(body) and not any(git_call(c) is not None for c in out.cmds[before:]):  # git in a string the body runs (`sh -c "git ..."`)
+            out.cmds.append(Cmd(["git", "trap-body"], 0, {}, (None,)))
     # a substitution runs where the command that holds it runs; when the placeholders and the bodies do not pair up (a heredoc body
     # can hold substitutions that leave no placeholder), every directory the text reaches
     paired = len(holders) == len(sub_bodies)
     for i, body in enumerate(sub_bodies):
+        if paired and any(holders[i] is c for c in out.fn_cmds):  # a `$( )` in a function body runs where the function is called, as the body does:
+            out.deferred.append((body, depth + 1))  # read once the text is read, from every directory it reaches
+            continue
         _parse_text(body, (frozenset(holders[i].dirs) if paired else frozenset(seen_dirs)) or start, out, [], depth + 1, cdpath_env)
 
 
 _ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: Commands a function or an alias must not stand in for: the rest of the text cannot be placed once one does.
+_REDEF = frozenset({"cd", "pushd", "popd", "builtin", "command"})
+#: Words in a trap body that move the shell or run text.
+_TRAP_MOVERS = frozenset({"cd", "pushd", "popd", "eval", "source", "exec"})
 #: Builtins that run text or a file in the current shell: they can rewrite any name and change the directory.
 _RUNS_TEXT = frozenset({"eval", "source", ".", "exec"})
 
@@ -395,6 +488,11 @@ def _rewrites(words: list[str]) -> "set[str] | None":
     ``select``, ``let``, ``unset``, a ``for`` variable, ``declare -n``), or None when it may rewrite any of them (``eval``, ``source``,
     ``.``, a command word the shell fills in). A name the command might hold is dropped whole, so the result is a superset."""
     appended = {m.group(1) for w in words if (m := re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\+=", w))}  # `W+=x` appends: its value is not x
+    appended |= {m.group(1) for w in words if (m := re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\[", w))}  # `W[0]=x`: an element, so W is an array now
+    appended |= {m.group(1) for w in words for m in re.finditer(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?=)", w)}  # `${W:=x}` assigns W when it is empty
+    for w in words:  # arithmetic in a subscript or a substring offset assigns: `${a[W=1]}`, `${x:W=1}`
+        for m in re.finditer(r"\[([^\]]*=[^\]]*)\]|\$\{[A-Za-z_]\w*:([^}]*=[^}]*)\}", w):
+            appended |= set(_ID.findall(m.group(1) or m.group(2)))
     i = _head(words)[0]
     if i >= len(words):
         return appended
@@ -413,6 +511,8 @@ def _rewrites(words: list[str]) -> "set[str] | None":
         return None if any(a.startswith("-v") for a in rest) else appended
     if base in ("declare", "typeset", "local") and any(a.startswith("-") and "n" in a[1:] for a in rest):
         return None
+    if base in ("declare", "typeset", "local") and any(a.startswith("-") for a in rest):  # `declare -a W`, `-A W`: W is another kind of name now
+        return appended | {a for a in rest if not a.startswith("-") and _IDENT.match(a)}
     if base in ("read", "mapfile", "readarray", "getopts", "printf", "unset", "let"):
         if any(has_expansion(a) for a in rest):
             return None
@@ -521,10 +621,30 @@ def _region_facts(events: list[tuple[str, object]], flags: list[bool], fn_flags:
 
 def _interpret(
     events: list[tuple[str, object]], start: frozenset, out: Parsed, bodies: list[str], cdpath_env: bool,
-    seen_dirs: set, holders: "list[Cmd] | None" = None,
+    seen_dirs: set, holders: "list[Cmd] | None" = None, arith_subst: "set[int] | None" = None, n_bodies: int = 0,
+    inner: bool = False,
 ) -> None:
     regions, fn_flags = _regions(events)
     region_changes, in_function = _region_facts(events, regions, fn_flags)
+    # Functions the text defines, whether any of them changes the directory, and whether it redefines a command that does.
+    fn_names: set[str] = out.fn_names
+    changing_fn = out.changing_fn
+    redef_defs: set[int] = set()
+    k_cmd = 0
+    for k, (kind, val) in enumerate(events):
+        if kind != "simple":
+            continue
+        if events[k + 1:k + 3] == [("op", "("), ("op", ")")] and len(val) == 1 and re.fullmatch(r"[A-Za-z_][\w.-]*", val[0]):  # type: ignore[arg-type]
+            fn_names.add(val[0])  # type: ignore[index]
+            changing_fn = changing_fn or region_changes[k_cmd]
+            if val[0] in _REDEF:  # type: ignore[index]
+                redef_defs.add(k_cmd)
+        k_cmd += 1
+    out.changing_fn = changing_fn
+    aliases: dict[str, str] = out.aliases
+    redefined = inner and out.redefined  # cd, pushd, popd, builtin or command is a function or an alias here: nothing after it can be placed
+    arith_all = bool(arith_subst) and sum(w.count(SUBST) for kind, val in events if kind == "simple" for w in val) != n_bodies  # type: ignore[union-attr]
+    subst_seen = 0
     loops: list[tuple[frozenset, frozenset, frozenset]] = []  # (run of the header, ok after it, fail after it) of each open loop
     ok: frozenset = start
     fail: frozenset = start
@@ -593,6 +713,8 @@ def _interpret(
         in_region = regions[ci]
         ci += 1
         placeholders = sum(w.count(SUBST) for w in words)
+        holds_arith = arith_all or any(i in (arith_subst or ()) for i in range(subst_seen, subst_seen + placeholders))
+        subst_seen += placeholders
         words, redirs = _strip_redirects(words)
         if not words:
             if holders is not None and placeholders:  # a redirection with a substitution in it, and no command: runs where the shell is
@@ -630,12 +752,22 @@ def _interpret(
         if last_op not in ("|", "|&"):
             pipe_base = run
         is_cond = first in ("if", "elif", "while", "until")
+        used: set[str] = set()
+        while (h0 := _head(words)[0]) < len(words) and words[h0] in aliases and words[h0] not in used:  # an alias runs as the text it holds
+            used.add(words[h0])
+            try:
+                parts = shlex.split(aliases[words[h0]], comments=True)
+            except ValueError:
+                parts = [SUBST]
+            words = [*words[:h0], *parts, *words[h0 + 1:]]
+        if redef_defs and (ci - 1) in redef_defs:
+            redefined = out.redefined = True
         idx_head, assigns, env_chdir = _head(words)
         for name, value in assigns.items():
             out.assigns.append((name, value))
         head_word = words[idx_head] if idx_head < len(words) else ""
         base = os.path.basename(head_word.replace("\\", "/")).lower()
-        eff_run = frozenset({None}) if (in_region and region_changes[ci - 1]) else run
+        eff_run = frozenset({None}) if ((in_region and region_changes[ci - 1]) or redefined) else run
         # `$PWD` is the one directory this command runs in, when there is only one (after `cd X &&`, not after `cd X;`)
         pwd = next(iter(eff_run)) if len(eff_run) == 1 and None not in eff_run else None
         here = known if (pwd is None or pwd_set or "PWD" in known) else {**known, "PWD": pwd}
@@ -710,7 +842,41 @@ def _interpret(
         for name, _v in [(m.group(1), m.group(2)) for a in words if (m := _ASSIGN.match(a))]:
             if name in ("GIT_DIR", "GIT_WORK_TREE"):
                 out.has_dir_change = True
+        calls_changing_fn = changing_fn and idx_head < len(words) and (base in fn_names or has_expansion(head_word))
+        if base == "alias":
+            for a in words[idx_head + 1:]:
+                if "=" in a and not a.startswith("-"):
+                    name, _eq, value = a.partition("=")
+                    aliases[name] = value
+                    if name in _REDEF:
+                        redefined = out.redefined = True
+        trap_moves = False
+        if base == "trap":
+            targs = [w for w in words[idx_head + 1:]]
+            while targs and targs[0] in ("-p", "-l", "--"):
+                targs.pop(0)
+            if len(targs) >= 2 and targs[0] not in ("-", ""):
+                body = targs[0]
+                lit = expand(body, here) if has_expansion(body) else body
+                if lit is None and re.match(r"\s*[$`]", body) or SUBST in body and body.strip() == SUBST:
+                    lit = "git trap-body" if out.git_text else "true"  # the whole body is filled in at run time: it may be anything
+                body = body if lit is None else lit
+                toks = set(re.findall(r"[A-Za-z_][\w.-]*", body))
+                out.trap_bodies.append(body)
+                out.trap_fn = out.trap_fn or bool(toks & fn_names)
+                for t in sorted(toks & aliases.keys()):
+                    out.trap_bodies.append(aliases[t])
+                trap_moves = bool(toks & _TRAP_MOVERS) or bool(toks & fn_names) or re.search(r"(?:^|[;&|(\s])\.\s", " " + body) is not None
+                out.has_dir_change = out.has_dir_change or trap_moves
+                if trap_moves:  # it can fire between any two commands that follow
+                    redefined = out.redefined = True
         rewritten = _rewrites(words)
+        if rewritten is not None:
+            rewritten = rewritten | {operand for op, operand in redirs if op == "{}"}  # `exec {W}>f`
+            if assigns and idx_head < len(words) and base not in _GIT_HEADS and not base.startswith("git-"):
+                rewritten = rewritten | set(assigns)  # `W=x sh -c ...`, `env W=x cmd`: a special builtin keeps the name, and a shell may not
+        if holds_arith or any("$[" in w for w in words):
+            rewritten = None  # `$((W=1))`, and the old `$[W=1]`, assign in the current shell
         pwd_set = pwd_set or rewritten is None or "PWD" in rewritten
         if rewritten is None:
             known.clear(); known.update(home_mark)
@@ -736,7 +902,9 @@ def _interpret(
                     for name in names:
                         known.pop(name, None); maybe.pop(name, None); cond_assigned.discard(name)
         # Its effect on the directory.
-        if in_region and region_changes[ci - 1] and base in ("cd", "pushd", "popd"):
+        if redefined and base in ("cd", "pushd", "popd"):
+            c_ok = c_fail = frozenset({None})  # a function or an alias stands in for it
+        elif in_region and region_changes[ci - 1] and base in ("cd", "pushd", "popd"):
             c_ok = c_fail = run | frozenset({None})
         elif base in ("cd", "pushd"):
             c_ok = frozenset(_cd_target(words[idx_head + 1:], d, here, cdpath, out.makes_links) for d in run)
@@ -745,6 +913,8 @@ def _interpret(
             c_ok, c_fail = frozenset({None}), run
         elif base == "exit":
             c_ok = c_fail = frozenset()
+        elif calls_changing_fn or trap_moves:  # a function that changes directory, or a trap that may: where the shell is afterwards is not known
+            c_ok = c_fail = run | frozenset({None})
         else:
             c_ok = c_fail = run
         if base in ("cd", "pushd", "popd") and "!" in words[:idx_head]:

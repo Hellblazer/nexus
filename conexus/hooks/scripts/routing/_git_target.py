@@ -434,13 +434,31 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
     return None
 
 
+def _output_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str | None":
+    """For a command that runs outside the primary: the word that makes it write a file in the main checkout (``--output``, a bundle,
+    merge-file's first file, ...), else None. The path is judged where it resolves from the directory the command runs in, so
+    ``../../../f`` from a worktree nested in the primary is the primary's tree."""
+    if call.hidden_verb or call.verb is None:
+        return None
+    knowns = [cmd.known] if not cmd.maybe else [{**cmd.maybe, **cmd.known}, {**{n: "" for n in cmd.maybe}, **cmd.known}]
+    bases = t.bases or (t.directory,)
+    for word in T.output_paths(call.verb, call.args):
+        if word in ("-", ""):
+            continue
+        if any(P.expand(word, k) is None for k in knowns):
+            return "an output path the shell fills in"
+        if ctx.makes_links or any(_place(ctx, b, word, k) == "primary" for b in bases for k in knowns):
+            return "an output file in the main checkout"
+    return None
+
+
 def _row_a(ctx: Ctx) -> "Verdict | None":
     if not ctx.session:
         return None
     for cmd, call in ctx.git_cmds:
         for t in targets_of(ctx, cmd, call):
             if t.cls != "primary":
-                bad = _new_repo_in_primary(ctx, cmd, call, t)
+                bad = _new_repo_in_primary(ctx, cmd, call, t) or _output_in_primary(ctx, cmd, call, t)
                 if bad is not None:
                     what = (call.verb or "command") + " (" + bad + ")"
                     return _deny("A", ctx.res.primary or t.label, what, _text("A", what=what, target=ctx.res.primary or t.label))
