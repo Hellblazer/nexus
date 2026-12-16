@@ -40,6 +40,7 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    literal in the test reaches what the script scans. ``CENSUS_TESTS`` maps each to the paths its script reads
    (``service/src/main/java/``, ``service/src/main/resources/``, the script, its helpers, its committed census);
    a changed path under one selects that test, in both tiers.
+   ``RENDER_TESTS`` does the same for the two tests that render ``codex/`` (the sources ``build_codex_plugins.py`` reads).
 
 7. **Naming scans.** A test that walks every tracked file and holds an allowed set of engine source files (the
    ``*_no_trigger`` scans: only these classes may name a route, a table or a key) reads the files it scans, not by
@@ -137,6 +138,34 @@ CENSUS_TESTS: dict[str, tuple[str, ...]] = {
         _CENSUS_OUT + "p31-writer-census.tsv",
         _CENSUS_OUT + "p35c-i8-stored-label-census.tsv",
     ),
+}
+#: Tests that render ``codex/`` with ``scripts/build_codex_plugins.py`` and compare or walk the result (nexus-47zbg:
+#: develop went red on 9e6ebf8c2e, a ``conexus/resources/agent-shared/`` edit that left ``codex/`` stale). The tests name
+#: the builder and ``codex/``, never the source trees it renders, so neither the import closure nor the file-read rule
+#: reaches them. Taken from ``build()`` and ``_roles()``: per plugin in ``DESCRIPTIONS`` the files ``git ls-files`` lists
+#: under ``skills commands agents resources mcp registry.yaml`` of its marketplace ``source.path`` (``conexus``, ``prose-edit``),
+#: ``conexus/launch/_stdio_loop.py``, ``sn/.mcp.json``, the adapters in ``scripts/codex/``, the Claude marketplace and
+#: ``pyproject.toml`` (version); ``src/nexus/mcp/`` is the Nexus server tool list the reviewer rule is read from. The
+#: rendered ``codex/`` and ``.agents/plugins/marketplace.json`` are what the tests compare against. A sibling of
+#: CENSUS_TESTS, not an entry in it: that map's invariant reads each test's census script for ``service/`` paths.
+_CODEX_PLUGIN_SOURCES = ("skills/", "commands/", "agents/", "resources/", "mcp/")
+RENDER_TESTS: dict[str, tuple[str, ...]] = {
+    test: (
+        "codex/",
+        ".agents/plugins/marketplace.json",
+        ".claude-plugin/marketplace.json",
+        "scripts/build_codex_plugins.py",
+        "scripts/codex/",
+        "src/nexus/mcp/",
+        "pyproject.toml",
+        "conexus/.mcp.json",
+        "conexus/registry.yaml",
+        "conexus/launch/_stdio_loop.py",
+        "prose-edit/registry.yaml",
+        "sn/.mcp.json",
+        *(f"{plugin}/{sub}" for plugin in ("conexus", "prose-edit") for sub in _CODEX_PLUGIN_SOURCES),
+    )
+    for test in ("tests/test_codex_residue.py", "tests/test_codex_distribution.py")
 }
 #: An engine source file as a scan's allowed set names it, and how many of them make a set an allowed set (a dict of
 #: fixture files or a lone pinned path is not one).
@@ -786,6 +815,11 @@ def _census(changed: list[str], sel: Selection) -> None:
         for c in changed:
             if census_covers(patterns, c):
                 sel.add(test, f"census: {c} changed and this test's script scans it from a subprocess")
+                break
+    for test, patterns in RENDER_TESTS.items():
+        for c in changed:
+            if census_covers(patterns, c):
+                sel.add(test, f"render: {c} changed and scripts/build_codex_plugins.py renders it into codex/")
                 break
 
 
