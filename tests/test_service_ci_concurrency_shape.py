@@ -2,11 +2,11 @@
 # owner: release
 # guards: nexus-zzbtl.4; .github/workflows/service-ci.yml
 # class: A
-# An intentional pin of the workflow's text (Sam's ruling of 2026-12-15, rule 4: no develop cancel switch), not a behaviour test of GitHub's
+# An intentional pin of the workflow's text (design (A): no develop cancel switch, halcyon as coordinator under Sam's approve-all), not a behaviour test of GitHub's
 # concurrency; it fails when the cancel expression or a group changes, so the change is made on purpose. Report mode for the check accounting.
-"""nexus-zzbtl.4 (Sam, 2026-12-15, rule 4): Service CI for the cut never queues behind an older develop run.
+"""nexus-zzbtl.4 (Sam's approve-all of 2026-12-15, rule 4): Service CI for the cut never queues behind an older develop run.
 
-Ruling of 2026-12-15: no develop cancel switch. Service CI cancels a superseded run for pull requests only,
+Design (A), halcyon (coordinator), 2026-12-15: no develop cancel switch. Service CI cancels a superseded run for pull requests only,
 exactly as before. At the engine freeze the cutter cancels the develop runs on strict ancestors of ``TAG_SHA`` with
 ``ci_service_verdict.cancel_superseded`` (tests/test_ci_service_cancel.py), and a ``TAG_SHA`` with no run of its own (a commit
 that touches no ``service/`` file) gets a dispatched run.
