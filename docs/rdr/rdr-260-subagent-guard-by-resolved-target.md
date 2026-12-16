@@ -1653,14 +1653,14 @@ temporary log.
   failed-`cd` twin that denies; a name set after `&&` is its value or
   nothing once the chain ends; row A's deny text names the fix (chain with
   `&&` or use `git -C`). Wording added to match the reviewed code.
-- 2026-12-16: Fix round 2 (nexus-h0krx.7, two reviews of c404225f02): the `mktemp -d`
+- 2026-12-16: Fix round 2 (nexus-h0krx.7, two reviews of c77f83a8ad): the `mktemp -d`
   placement is withdrawn; a name set where it may not run is unknown (compound
   bodies, `||`, pipeline stages, background lists, subshells, `read` and the other
   rewrites); a negated `cd`, a backgrounded list and the last pipeline stage are
   read; a loop or function body that can change directory unseen is unplaced; a
   function is placed in every directory the whole text reaches. The Git row and
   the deny text name the habit as an instruction to the agent's own commands.
-- 2026-12-16: Fix round 3 (nexus-h0krx.4, .9 to .13, the confirmation review of 32f0503a7f):
+- 2026-12-16: Fix round 3 (nexus-h0krx.4, .9 to .13, the confirmation review of 32c0ed1438):
   `printf -vW` and the other joined `-v` forms, `((...))` (it runs in the current
   shell), `$((...))`, array elements, `exec {W}>`, `coproc NAME` and prefix
   assignments on other commands make a name unknown; `merge-file`, `apply`,
@@ -1671,7 +1671,7 @@ temporary log.
   output path is judged where it resolves, from a worktree too; a `trap` body is a
   command that may run anywhere (the accepted gap is withdrawn); a `$( )` inside a
   function body runs where the function is called.
-- 2026-12-16: Fix round 4 (nexus-h0krx.4, .9 to .13, the final review of 835d25f139; Sam chose to fail closed): an alias
+- 2026-12-16: Fix round 4 (nexus-h0krx.4, .9 to .13, the final review of e10b267444; Sam chose to fail closed): an alias
   value with shell syntax, a trap body with a quote, an escape or an expansion, a command word the text does not fix, and an
   unquoted expansion used as a git argument with an unknown or splitting value are unresolved text, denied when the text
   holds a git word; `-o` is read inside `archive` and `format-patch` short clusters; a wrapper's option cluster is read
@@ -1679,7 +1679,7 @@ temporary log.
   (an alias runs as words only when it holds only words), the trap row (the declined gap is withdrawn), the
   output-prefix row (three characters after the dashes, and the short clusters) and the coproc row (`NAME` belongs to the
   `{` and `(` forms).
-- 2026-12-16: Fix round 5 (nexus-h0krx.4, the review of 65a176093c; Sam: fix three, narrow check): the git-word test of the
+- 2026-12-16: Fix round 5 (nexus-h0krx.4, the review of 3a721acd58; Sam: fix three, narrow check): the git-word test of the
   unresolved-text deny removes quotes and backslashes first (`alias h='gi""t'`, `trap 'c""d x' DEBUG; g\it add f`), alias
   values and trap bodies included; `[[` opens a test only as the first word of its command, so `echo [[; $X x; git add f`
   no longer hides a command word; the guard's text trigger is the parser's own test, so the two cannot disagree on
