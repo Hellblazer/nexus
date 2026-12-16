@@ -11,7 +11,8 @@ import json
 import re
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Any
 
 import structlog
 from phase3_appserver import AppServer, hook_entries
-from phase3_engine import SilentListener, StubIdentityEngine, allow_write_env, engine_env
+from phase3_engine import SilentListener, StubIdentityEngine, Touch, allow_write_env, engine_env
 from phase3_fixture import FixtureModel
 from phase3_home import BuildSource, Capabilities, HomeError, Sandbox, skip_reason_for_hook
 from phase3_mcp import McpStdio
@@ -74,6 +75,8 @@ class Prompt:
     model_input: str
     #: Where ``model_input`` came from: the fixture model's request, or (a real model) what the hook reported injecting.
     observed_via: str = "the fixture model's request"
+    #: The MCP tools the model itself called during this prompt (Codex's ``mcpToolCall`` items), in order.
+    tool_calls: tuple[str, ...] = ()
 
     @property
     def notices(self) -> int:
@@ -277,6 +280,8 @@ class TurnSession:
     name: str = ""
     #: The sandbox and approval policy Codex reported applying to this thread.
     policy: dict[str, str] = field(default_factory=dict)
+    #: Every MCP tool the model called in this session's prompts, in order (see :func:`who_handled`).
+    tool_calls: list[str] = field(default_factory=list)
 
     @property
     def observed_via(self) -> str:
@@ -312,8 +317,10 @@ class TurnSession:
         starts = [e for e in fresh if e["method"] == "hook/started" and ours(e)]
         seen = hook_context(fresh) if self.ctx.observation == "hook" else self.model.new_since(inputs)
         via = self.observed_via
+        calls = model_tool_calls(fresh, self.thread)
+        self.tool_calls.extend(calls)
         out = Prompt(text, at, status, hooks[0]["params"]["run"] if hooks else None,
-                     starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via)
+                     starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via, tuple(calls))
         self.ctx.latencies.append({"session": self.name, "prompt": text[:48], "hook": out.hook_status, "latency_s": out.latency_s})
         return out
 
@@ -329,6 +336,65 @@ def hook_context(events: list[dict[str, Any]]) -> str:
     texts = [str(entry.get("text", "")) for e in events if e["method"] == "hook/completed" and prompt_event(e["params"].get("run", {}))
              for entry in e["params"]["run"].get("entries") or [] if entry.get("kind") == "context"]
     return "\n".join(texts)
+
+
+def model_tool_calls(events: list[dict[str, Any]], thread: str) -> list[str]:
+    """The names of the MCP tools the model called on ``thread`` in ``events``: the ``tool`` of every completed ``mcpToolCall`` item
+    (``ThreadItem`` of the App Server protocol, which names ``server``, ``tool`` and ``status``). An item without a tool name is not
+    guessed at."""
+    items = [e["params"].get("item") for e in events if e["method"] == "item/completed" and e["params"].get("threadId") == thread]
+    return [str(i["tool"]) for i in items if isinstance(i, dict) and i.get("type") == "mcpToolCall" and i.get("tool")]
+
+
+#: The tool a model calls for each route that takes or settles mail. ``inp`` is the probe form the server does not expose as a tool.
+VERB_TOOL = {"/v1/tuples/in": "tuple_in", "/v1/tuples/ack": "tuple_ack", "/v1/tuples/nack": "tuple_nack",
+             "/v1/tuples/renew": "tuple_renew", "/v1/tuples/release": "tuple_release"}
+
+
+@dataclass(frozen=True)
+class Handling:
+    """Who took mail on the stand-in engine: the requests a model tool call explains, and the ones none does."""
+
+    by_model: list[tuple[str, Touch, str]]  # (message id, request, the tool that explains it)
+    unexplained: list[tuple[str, Touch]]
+
+    @property
+    def ok(self) -> bool:
+        return not self.unexplained
+
+    @property
+    def touched(self) -> list[tuple[str, Touch]]:
+        return sorted([(m, t) for m, t, _ in self.by_model] + self.unexplained, key=lambda pair: pair[1].at_s)
+
+    def describe(self, origin_s: float = 0.0) -> str:
+        """The requests in words, with seconds after ``origin_s``: which the model made and which nothing explains."""
+        if not self.touched:
+            return "no claim, ack or hand-back reached the engine"
+
+        def one(mail: str, touch: Touch, who: str) -> str:
+            return f"{touch.route.rsplit('/', 1)[-1]} on {mail[:12]} at +{touch.at_s - origin_s:.1f} s ({who})"
+
+        parts = [one(m, t, f"the model, through its tool {tool}") for m, t, tool in self.by_model]
+        parts += [f"POST {t.route} on {m[:12]} at +{t.at_s - origin_s:.1f} s (no model tool call explains it, so the hook or the "
+                  "server it runs made it)" for m, t in self.unexplained]
+        return "; ".join(parts)
+
+
+def who_handled(engine: StubIdentityEngine, tool_calls: Sequence[str], since_s: float = 0.0) -> Handling:
+    """Match every request at or after ``since_s`` that took mail on the engine to a tool call the model made (one tool call
+    explains one request of its verb). A hook's peek reads and takes nothing, so a request left over is a hook that took mail: the
+    part's failure. A message the model itself claimed and acked is gone from the pending list and is no failure."""
+    left = Counter(tool_calls)
+    by_model: list[tuple[str, Touch, str]] = []
+    unexplained: list[tuple[str, Touch]] = []
+    for mail, touch in engine.touches_since(since_s):
+        tool = VERB_TOOL.get(touch.route)
+        if tool and left[tool] > 0:
+            left[tool] -= 1
+            by_model.append((mail, touch, tool))
+        else:
+            unexplained.append((mail, touch))
+    return Handling(by_model, unexplained)
 
 
 def _words(value: Any) -> str:

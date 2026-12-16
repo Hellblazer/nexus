@@ -6,7 +6,7 @@ import json
 from dataclasses import replace
 from typing import Any
 
-from phase3_ctx import BEAD, PROBE_THREAD, Ctx, MailPeer, Prompt, codex_identity, verdict
+from phase3_ctx import BEAD, PROBE_THREAD, Ctx, MailPeer, Prompt, codex_identity, verdict, who_handled
 from phase3_engine import StubIdentityEngine
 from phase3_lapse import ToolCall, verify_lapse_trace
 from phase3_mcp import McpStdio, tool_text
@@ -122,7 +122,15 @@ def check_hook_timeout(ctx: Ctx) -> None:
             mark = len(engine.unrouted)
             final = step("healthy prompt after the window", "ok", pending=mail)
             if mail not in final.model_input and (stray := engine.unrouted_since(mark)):
-                raise NotImplementedPart(f"the hook's read went to {sorted(set(stray))}, which the stand-in does not serve")
+                raise NotImplementedPart(f"a request in the final prompt's window went to {sorted(set(stray))}, which the stand-in does "
+                                         "not serve (the hook's read, or a tool the model called)")
+            handled = who_handled(engine, s.tool_calls)
+            if not handled.ok:
+                return Status.FAIL, (f"the peer's message {mail} was taken by a request that no model tool call explains, so the hook (or "
+                                     f"the server it runs) consumed it: a peek must not ({handled.describe(origin)})")
+            if handled.touched:  # the model claimed mail itself: a delivery by the hook cannot be shown on mail that is gone
+                raise NotImplementedPart(f"the model took the peer's message itself, so delivery by the hook cannot be examined in this "
+                                         f"run ({handled.describe(origin)})")
             if mail not in {m.id for m in engine.pending(who)}:
                 return Status.FAIL, f"the peer's message {mail} is not pending on the engine after delivery (a peek must not consume)"
         good, why = verify_breaker_trace(trace, read_deadline_s=ctx.read_deadline_s, failures=ctx.breaker_failures,

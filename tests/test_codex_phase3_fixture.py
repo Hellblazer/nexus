@@ -871,11 +871,42 @@ class TestTurnPartsAgainstTheFixture:
         ({"STUB_SKIP_S": "4"}, "hook-timeout:breaker", "breaker is open, yet the engine saw"),  # a 4 s window against the decided 8 s
         ({"STUB_READ_DEADLINE": "2.2"}, "hook-timeout:breaker", "against a 1.5 s read deadline"),
         ({"STUB_REMINT_AFTER": "2"}, "mcp-reload:turn", "after the reload"),  # the warm and the control peek are fine; the server then loses its identity
+        ({"STUB_PEEK_CLAIMS": "1"}, "mcp-reload:turn", "no model tool call explains"),  # a hook that consumes the mail it shows
     ])
     def test_a_deliberately_broken_fixture_fails(self, tmp_path: Path, peek_market: Path, env: dict[str, str], part: str, why: str) -> None:
         checks = {"hook-timeout:breaker": (hook_runs.check_hook_timeout,), "mcp-reload:turn": (runs.check_mcp_reload,)}[part]
         result = run_checks(tmp_path, peek_market, checks, **env)["results"][part]
         assert result.status == Status.FAIL and why in result.reason, f"{part}: {result.status.value}: {result.reason}"
+
+    def test_mail_the_model_itself_claims_after_the_hook_showed_it_is_no_failure_and_is_reported(self, tmp_path: Path, peek_market: Path,
+                                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+        """A model that follows the mailbox skill claims the message with ``tuple_in`` once the hook has shown it. The fixture model
+        offers no tools to Codex, so the test plays the model: after the prompt it sends the claim as the thread's identity and
+        records the tool call Codex would report. The hook's peek left the message pending for that claim, so the part passes, and it
+        says which request took the message and that the model made it."""
+        engines: list[Any] = []
+
+        class Recording(engine_mod.StubIdentityEngine):
+            def __init__(self, **kw: Any) -> None:
+                super().__init__(**kw)
+                engines.append(self)
+
+        real_prompt = ctxm.TurnSession.prompt
+
+        def prompt(self: Any, text: str, **kw: Any) -> Any:
+            out = real_prompt(self, text, **kw)
+            if text == "check mail after the reload":
+                engine = engines[-1]
+                engine.handle("POST", "/v1/tuples/in", engine.issued[0].token, {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"},
+                                                               "claimant": "i101", "lease_s": 30})
+                self.tool_calls.append("tuple_in")
+            return out
+
+        monkeypatch.setattr(runs, "StubIdentityEngine", Recording)
+        monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
+        result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,))["results"]["mcp-reload:turn"]
+        assert result.status == Status.PASS, f"{result.status.value}: {result.reason}"
+        assert "took it itself" in result.reason and "through its tool tuple_in" in result.reason
 
     def test_a_hook_that_still_runs_after_the_edit_fails_the_modified_hook_part(self, tmp_path: Path, peek_market: Path,
                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
