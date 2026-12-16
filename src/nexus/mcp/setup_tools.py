@@ -450,6 +450,12 @@ def _slim_args(slim: bool | None) -> list[str]:
 
 def run_setup(mode: str, autostart: bool, slim: bool | None = None) -> str:
     """The ``setup`` tool. Raises :class:`SetupError` for a refusal or a failure."""
+    from nexus.mcp._first_run import codex_status_answer  # noqa: PLC0415
+
+    return codex_status_answer(_run_setup(mode, autostart, slim), review_only=True)
+
+
+def _run_setup(mode: str, autostart: bool, slim: bool | None) -> str:
     if mode not in MODES:
         raise SetupError(mode_refusal(mode))
     script = setup_script()

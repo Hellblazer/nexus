@@ -177,19 +177,20 @@ def stranded_notice() -> str | None:
     return f"nexus STRANDED INSTALL — relay this to the user verbatim: {stranded.message}"
 
 
-def codex_status_answer(answer: str) -> str:
-    """*answer* of the ``setup_status`` tool, with the stranded notice appended under a Codex host (the instructions
-    of a Codex server carry no notice, :func:`apply_stranded_notice`)."""
+def codex_status_answer(answer: str, *, review_only: bool = False) -> str:
+    """Append cached hook reviews to setup. Only setup_status runs full Codex and stranded-install checks."""
     from nexus.mcp.codex_profile import is_codex_host  # noqa: PLC0415 — the profile module is cheap and imports nothing of nexus
 
     if not is_codex_host():
         return answer
-    notice = stranded_notice()
-    answer = f"{answer}\n\n{notice}" if notice else answer
     from nexus import codex_doctor  # noqa: PLC0415 — only a Codex host's setup_status reads Codex's own state
+    from nexus.mcp.setup_tools import NOTHING_MISSING  # noqa: PLC0415
 
-    rows = codex_doctor.check(codex=codex_doctor.find_codex())
-    return f"{answer}\n\n{codex_doctor.render(rows)}" if rows else answer
+    rows = codex_doctor.check(codex=None if review_only else codex_doctor.find_codex())
+    if answer == NOTHING_MISSING and any(row.review_pending for row in rows):
+        answer = "The Nexus CLI is installed and a Nexus service is configured. Setup started nothing."
+    notice = None if review_only else stranded_notice()
+    return "\n\n".join(part for part in (answer, notice, codex_doctor.render(rows)) if part)
 
 
 def apply_stranded_notice(server: object) -> bool:

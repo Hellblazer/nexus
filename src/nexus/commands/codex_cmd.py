@@ -92,6 +92,11 @@ def install_servers_cmd(home: Path | None, dry_run: bool, remove: bool, no_agent
         click.echo(f"Note: {note}")
     if profiles is not None:
         _say_agents(profiles, remove=remove)
+    if not remove and not dry_run:
+        from nexus.codex_doctor import review_notice  # noqa: PLC0415
+
+        if review := review_notice(result.path.parent):
+            click.echo(review)
     if result.status in {"written", "would-write"} or (profiles is not None and profiles.status in {"written", "would-write"}):
         click.echo("Start a new Codex session to load them.")
 

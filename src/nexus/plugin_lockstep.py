@@ -301,7 +301,7 @@ def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run
     """Refresh an installed Nexus Git marketplace once and verify every lagging Codex package, then bring the
     user-level server block that ``nx codex install-servers`` wrote up to date (its paths move when the tool is
     reinstalled, and its plugin script path moves when the plugin updates), then the agent profiles it installed
-    (they follow the plugin's cached copy). Three notices at most, joined by newlines."""
+    (they follow the plugin's cached copy). Check hook trust against the refreshed files even on a no-op upgrade."""
     if home is None:
         if os.environ.get(REGISTRY_ENV):  # isolated Claude registry, never reach the operator's Codex profile
             return None
@@ -312,6 +312,10 @@ def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run
     notices = [_converge_codex_plugins(dry_run=dry_run, home=home, run=run, codex_path=codex_path),
                refresh_servers(home, which=which, dry_run=dry_run),
                refresh_agents(home, dry_run=dry_run)]
+    if not dry_run:
+        from nexus.codex_doctor import review_notice  # noqa: PLC0415
+
+        notices.append(review_notice(home))
     return "\n".join(n for n in notices if n) or None
 
 
@@ -340,6 +344,10 @@ def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_pat
     codex = codex_path or which_off_cwd("codex", allow_batch=True)
     manual = f"codex plugin marketplace upgrade {MARKETPLACE_NAME}"
     if not codex:
+        from nexus.codex_doctor import bundled_codex  # noqa: PLC0415
+
+        if bundle := bundled_codex():
+            return f"Codex CLI absent from PATH. To update in Terminal, run `{bundle} plugin marketplace upgrade {MARKETPLACE_NAME}`."
         return f"Codex CLI unavailable. Check plugin updates with {manual}"
     target = parse_version(wheel_version())
     if not target:
