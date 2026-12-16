@@ -176,7 +176,8 @@ def _section(title: str, session: Session, now: datetime) -> list[str]:
 def answer_statuses(session: Session, record: Record | None) -> dict[str, str]:
     """Answer-record status by title for each ask a ``needs_sam: ask <id>`` line of *session* points at: the records
     ``nx ask list`` reads for open and answered, read here one title at a time (``threads.answer_title``). Empty when
-    *record* is ``None`` or no line points at a held ask, so a board with no pointers costs no read."""
+    *record* is ``None`` or no line points at a held ask, so a board with no pointers costs no read. A read that raises leaves
+    that ask out, which reads as open (not flagged); the other asks and the free-text lines are unaffected."""
     statuses: dict[str, str] = {}
     if record is None:
         return statuses
@@ -186,7 +187,11 @@ def answer_statuses(session: Session, record: Record | None) -> dict[str, str]:
             ask = held.get(pointed_ask(text))
             title = answer_title(ask) if ask is not None else ""
             if title and title not in statuses:
-                row = record(title)
+                try:
+                    row = record(title)
+                except Exception as exc:  # noqa: BLE001 -- one unreadable record leaves that ask's status unknown (open), not stale
+                    _log.warning("board_answer_record_unreadable", title=title, error=repr(exc))
+                    continue
                 if row:
                     statuses.update(record_statuses({title: row}))
     return statuses

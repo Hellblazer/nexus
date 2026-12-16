@@ -24,9 +24,11 @@ session relays, or one the user types into a different session, never reaches it
 the relaying session runs ``nx ask answer`` on the asker's ask, which closes it. A free-text line has no such path.
 
 Prompt gate. The tmux state hook (``claude-tmux-state``, its header) records that "a turn begun by a peer message or a
-task notification fires no UserPromptSubmit", so a real prompt is the only thing that reaches this hook. The prefix list in
-``_NOT_A_USER_PROMPT`` is a second guard, not a captured shape: no UserPromptSubmit payload for a peer, channel or
-task-notification turn was available to capture.
+task notification fires no UserPromptSubmit". A channel turn does fire it: every channel entry in the session transcripts
+(1146 of 1146) starts ``<channel``, so the ``<channel`` prefix in ``_NOT_A_USER_PROMPT`` is what keeps a channel message
+from being read as a prompt the user typed. The other prefixes (a task notification, a system reminder, and the peer
+line "Another Claude session sent a message") are a hedge for turns the header says fire nothing; no payload of those
+was captured.
 
 Cost: one T2 read (plus one per ask a line points at) inside a hard budget (``NX_BOARD_NEEDS_BUDGET_S``, default 2 s; each request ``NX_BOARD_NEEDS_TIMEOUT_S``,
 default 1.5 s). Over budget, or on any failure, it prints nothing and logs a warning to the hook log: a reminder never costs
@@ -71,15 +73,16 @@ _DEFAULT_BUDGET_S = 2.0
 _MAX_TEXT = 120
 #: At most this many threads are named; the rest are counted.
 _MAX_THREADS = 3
-#: A prompt that opens with one of these is the harness talking, not the user. A second guard behind the harness's own
-#: rule (see the module docstring): these prefixes are guesses, not captured payloads.
-_NOT_A_USER_PROMPT = ("<task-notification", "<channel", "<system-reminder")
+#: A prompt that opens with one of these is the harness talking, not the user. ``<channel`` is load-bearing (channel turns
+#: fire UserPromptSubmit); the others are a hedge for turns that should fire nothing (see the module docstring).
+_NOT_A_USER_PROMPT = ("<task-notification", "<channel", "<system-reminder", "Another Claude session sent a message")
 
 #: What the session reads. ``{items}`` is ``thread: needs_sam text (why it is stale)`` for each thread with such a line.
 REMINDER = (
     "Your threads board entry ({entry}) has needs_sam lines that name no open ask: {items}. "
-    "Clear each one: mcp__plugin_conexus_nexus__memory_put replaces the whole entry, so write the entry back with only "
-    "those lines changed to needs_sam: none. "
+    "Clear each one. Read the entry first with mcp__plugin_conexus_nexus__memory_get (a copy you hold from before a "
+    "compaction may be out of date), then write it back: mcp__plugin_conexus_nexus__memory_put replaces the whole entry, "
+    "so change only those lines to needs_sam: none. "
     "If a line is free text for a decision that is still waiting on the user, put the decision in an ask: block and "
     "point the line at it (needs_sam: ask <id>) instead."
 )

@@ -75,8 +75,23 @@ def test_a_free_text_line_gets_one_reminder_naming_the_thread_the_text_and_why()
     assert "Cloud dry-run: say go once the dry-run counts are back (free text)" in text
     assert "(marlowe)" in text
     assert "mcp__plugin_conexus_nexus__memory_put replaces the whole entry" in text
-    assert "only those lines changed to needs_sam: none" in text
+    assert "change only those lines to needs_sam: none" in text
     assert "put the decision in an ask: block" in text and "needs_sam: ask <id>" in text
+    assert text.index("mcp__plugin_conexus_nexus__memory_get") < text.index("mcp__plugin_conexus_nexus__memory_put")
+
+
+def test_one_unreadable_answer_record_keeps_the_free_text_and_reads_that_ask_as_open() -> None:
+    two = ENTRY.replace("## Quiet", "## Other\nneeds_sam: ask other\nask: other\nasked: 2026-11-18T08:00Z\nquestion: Q?\ncontext: c\noption: a\noption: b\nreversible: yes\nblocking: no\n## Quiet")
+    seen: list[str] = []
+
+    def record(title: str):
+        seen.append(title)
+        raise RuntimeError("engine hiccup")
+
+    text = _reminder(two, record=record)
+    assert len(seen) == 2, "both pointers were tried; neither failure stopped the other"
+    assert "Cloud dry-run: say go once the dry-run counts are back (free text)" in text
+    assert "Port choice" not in text and "Other" not in text, "an ask whose record cannot be read is not flagged as stale"
 
 
 def test_a_pointer_to_an_open_ask_gets_no_reminder_and_the_other_lines_still_do() -> None:
@@ -208,16 +223,17 @@ def test_a_real_user_prompt_gets_the_reminder_as_additional_context(board: list[
     assert board == [f"identity: {IDENT}"]
 
 
-# The harness fires no UserPromptSubmit for a turn begun by a peer message or a task notification
-# (~/.local/bin/claude-tmux-state header: "a turn begun by a peer message or a task notification fires no UserPromptSubmit"),
-# so the rows below that start with a harness tag are a second guard. No payload of a channel, peer or task-notification turn
-# was available to capture (hook.log keeps key lists for the compaction hooks only), so no shape here is a captured one.
+# Peer and task-notification turns fire no UserPromptSubmit (~/.local/bin/claude-tmux-state header: "a turn begun by a peer
+# message or a task notification fires no UserPromptSubmit"); channel turns do, and every channel entry in the transcripts
+# (1146 of 1146) starts "<channel", so that prefix is the guard that matters. The task-notification, system-reminder and
+# "Another Claude session sent a message" rows are a hedge: no payload of those turns was captured.
 @pytest.mark.parametrize("payload", [
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": ""},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "   "},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "<task-notification>done</task-notification>"},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": '<channel source="x">hi</channel>'},
+    {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": "Another Claude session sent a message: go"},
     {"hook_event_name": "Stop", "session_id": SID, "prompt": "go ahead"},
     {"hook_event_name": "UserPromptSubmit", "prompt": "go ahead"},
     {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt": 7},
