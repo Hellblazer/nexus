@@ -10,7 +10,6 @@ import dev.nexus.service.vectors.SearchPartitionSettings;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -137,19 +136,25 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
 
     // ---- TP4: exact-route anchor -----------------------------------------------------------------------------------
 
-    /** TP4 (research-26): an arm whose PCI carries an exact-route anchor below its bound takes the exact route; every other arm walks. */
+    /**
+     * TP4 (research-26): an arm whose PCI carries an exact-route anchor below its bound takes the exact route; every other arm walks.
+     * The anchored collection holds LARGE (30) rows, over the router threshold T (20): without its anchor the router would send it to the
+     * walk, as it does its two neighbours, so {@code exact=true} on it is the anchor's doing and a real choice.
+     */
     @Test
     void anExactRouteAnchorBelowItsBound_takesTheExactRoute_theOtherArmsWalk() {
-        open(p(0, 1, 2));
-        pci.anchors.put(id(P.get(1)), new PciCatalog.Anchor(Instant.now(), SMALL, 1024, PciCatalog.ORIGIN_BUILT, 7L, null, null,
-            new PciCatalog.ExactRoute(Instant.now(), 7L, SMALL, 1000)));
+        List<String> selection = List.of(L.get(0), L.get(1), L.get(2));
+        open(selection);
+        pci.anchors.put(id(L.get(1)), new PciCatalog.Anchor(NOW, LARGE, 1024, PciCatalog.ORIGIN_BUILT, 7L, null, null,
+            new PciCatalog.ExactRoute(NOW, 7L, LARGE, 1000)));
 
-        search(p(0, 1, 2));
+        search(selection);
 
         assertOneDecision("partitioned", 3);
-        assertThat(arm(P.get(1))).as("12 rows is below the anchor's 1000").containsEntry("exact", "true");
-        assertThat(arm(P.get(0))).containsEntry("exact", "false");
-        assertThat(arm(P.get(2))).containsEntry("exact", "false");
+        assertThat(arm(L.get(1))).as("30 rows is over T=20 and below the anchor's 1000: only the anchor sends it exact")
+            .containsEntry("exact", "true");
+        assertThat(arm(L.get(0))).as("no anchor: the router would walk it").containsEntry("exact", "false");
+        assertThat(arm(L.get(2))).containsEntry("exact", "false");
         assertThat(kv(partitioned().get(0))).as("an anchored arm has a valid PCI: it counts in P").containsEntry("p", "3");
     }
 
@@ -247,7 +252,7 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
     void aLeafOverItsCap_isOverCap_todaysSingleStatement() {
         open(p(0, 1, 2));
         Set<Long> set = Set.of(id(P.get(0)), id(P.get(1)), id(P.get(2)));
-        pci.snapshot = Optional.of(new LeafRequiredSet(set, 5, 3, Instant.now()));
+        pci.snapshot = Optional.of(new LeafRequiredSet(set, 5, 3, NOW));
 
         List<Map<String, Object>> page = search(p(0, 1, 2));
 
@@ -275,7 +280,7 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
         pci.snapshot = Optional.empty();
         five.add(decideOnce(selection, "no_snapshot", 4));
         pci.valid.add(id(P.get(0)));
-        pci.snapshot = Optional.of(new LeafRequiredSet(Set.of(id(P.get(0)), id(P.get(1))), 20, 16, Instant.now()));
+        pci.snapshot = Optional.of(new LeafRequiredSet(Set.of(id(P.get(0)), id(P.get(1))), 20, 16, NOW));
         five.add(decideOnce(selection, "over_cap", 4));
         five.add(decideOnce(MANY, "over_256", 257));
 
@@ -347,7 +352,7 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
     /** The first arm statement to run drops every PCI, as the sweep's next read could after the planner decided. */
     private void dropEveryPciWhenTheFirstArmStatementRuns() {
         slow.slowWhen = sql -> {
-            if (sql.contains("plain_search_384")) {
+            if (isArmStatement(sql)) {
                 pci.valid.clear();
             }
             return false;
@@ -375,22 +380,30 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
     }
 
     /**
-     * nexus-w47y6.6: forceHnsw agrees with the arm-time re-check. An arm planned with forceHnsw whose PCI is gone at arm time is no
-     * longer forced: a small collection takes the single-collection route (exact up to T) rather than walking the shared index.
+     * nexus-w47y6.6, ruling followed: the accepted RDR text (Technical Design, Arm count bound; Test Plan, "a PCI dropped after
+     * planning: that arm walks wide") has an arm whose PCI is gone at arm time walk the shared leaf index wide, whatever the size of its
+     * collection. A 12-row collection (at most T) is no exception: its arm keeps its {@code forceHnsw}, finds no PCI at arm time, skips
+     * the router probe and walks wide, and the request succeeds.
+     *
+     * <p>Exact up to T for such an arm (a small collection should not walk a 400k-row shared index) is a defensible alternative, but it
+     * would need an RDR amendment before this test could pin it.
      */
     @Test
-    void aSmallArmWhosePciIsGoneAtArmTime_isNotForcedOntoTheSharedIndex() {
+    void aSmallArmWhosePciIsGoneAtArmTime_walksWide_theRequestSucceeds() {
         open(p(0, 1, 2));
         scope.replaceFanoutArmGateForTests(1);
         dropEveryPciWhenTheFirstArmStatementRuns();
 
-        search(p(0, 1, 2));
+        List<Map<String, Object>> page = search(p(0, 1, 2));
 
+        assertThat(page).isNotEmpty();
         assertOneDecision("partitioned", 3);
         int invalid = Integer.parseInt(kv(partitioned().get(0)).get("l"));
         assertThat(invalid).isGreaterThanOrEqualTo(1);
-        long exact = arms().stream().map(PartitionSearchFixture::kv).filter(m -> "true".equals(m.get("exact"))).count();
-        assertThat(exact).as("12 rows is at most T: the re-checked arm is exact, the forced one is not").isEqualTo(invalid);
+        long wide = arms().stream().map(PartitionSearchFixture::kv).filter(m -> "true".equals(m.get("walked_wide"))).count();
+        assertThat(wide).as("12 rows is at most T, and each arm whose PCI went away still walks the shared leaf index wide").isEqualTo(invalid);
+        assertThat(arms().stream().map(PartitionSearchFixture::kv).filter(m -> "true".equals(m.get("exact"))).count())
+            .as("none of them takes the exact route").isZero();
     }
 
     // ---- TP17: the request thread holds no connection --------------------------------------------------------------
@@ -402,7 +415,7 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
         scope.replaceFanoutArmGateForTests(1);
         List<Integer> active = new java.util.concurrent.CopyOnWriteArrayList<>();
         slow.slowWhen = sql -> {
-            if (sql.contains("plain_search_384")) {
+            if (isArmStatement(sql)) {
                 active.add(svcDs.getHikariPoolMXBean().getActiveConnections());
             }
             return false;
@@ -438,7 +451,7 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
     /** TP19, nexus-w47y6.4: more than 256 collections on the batched route is today's single statement, outcome over_256. */
     @Test
     void moreThan256Collections_batchedRoute_isTodaysSingleStatement_outcomeOver256() {
-        open(MANY);
+        open(MANY, 1_000);   // within the cap, so the 256 bound is the only thing that can refuse
 
         List<Map<String, Object>> page = search(MANY);
 
@@ -463,7 +476,7 @@ class PgVectorSearchPartitionIntegrationTest extends PartitionSearchFixture {
     @Test
     void exactly256Collections_arePartitioned_256ArmsLogged() {
         List<String> n256 = MANY.subList(0, 256);
-        open(n256);
+        open(n256, 1_000);   // the leaf's per-leaf maximum: 256 qualifiers are within a cap of 1000, not of 16
 
         List<Map<String, Object>> page = search(n256);
 

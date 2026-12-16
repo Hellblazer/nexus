@@ -74,6 +74,17 @@ class SearchPartitionTimeoutHttpTest extends PartitionSearchFixture {
         return out;
     }
 
+    /**
+     * nexus-w47y6.7: a partitioned search that fails (either typed 503) still logs its one decision line, in a {@code finally}, and its
+     * outcome is {@code error}: the outcome word of the decision line for a search that threw (the partitioned-and-failed case is not
+     * {@code partitioned}).
+     */
+    private void assertOneErrorDecision(int collections) {
+        assertThat(decisions()).as("exactly one decision line, though the search failed").hasSize(1);
+        var d = kv(decisions().get(0));
+        assertThat(d).containsEntry("outcome", "error").containsEntry("collections", Integer.toString(collections));
+    }
+
     // ---- TP12: an arm's statement times out -------------------------------------------------------------------------
 
     /** TP12, nexus-w47y6.2: one arm's statement runs past its bound: typed 503 search_statement_timeout naming that collection; no rows. */
@@ -82,7 +93,7 @@ class SearchPartitionTimeoutHttpTest extends PartitionSearchFixture {
         List<String> selection = List.of(P.get(0), P.get(1), P.get(2));
         open(selection);
         PgVectorRepository.overrideSearchBoundMsForTests(1_000);
-        slow.slowWhen = sql -> sql.contains("plain_search_384");
+        slow.slowWhen = PartitionSearchFixture::isArmStatement;
         slow.sleepsMs = new long[] {1_500};
 
         var r = post(selection);
@@ -94,7 +105,8 @@ class SearchPartitionTimeoutHttpTest extends PartitionSearchFixture {
         assertThat(body.get("route").asText()).isEqualTo("partitioned:3");
         assertThat(namedCollections(body)).as("the arm that hit its bound").hasSize(1).isSubsetOf(selection);
         assertThat(body.has("results")).as("a partial page is never served").isFalse();
-        assertThat(decisions()).hasSize(1);
+        assertOneErrorDecision(3);
+        assertThat(slow.matched.get()).as("precondition: the hook saw an arm's own statement, never a plan check").isGreaterThanOrEqualTo(1);
     }
 
     // ---- TP13: permits or budget out before an arm starts -------------------------------------------------------------
@@ -107,6 +119,7 @@ class SearchPartitionTimeoutHttpTest extends PartitionSearchFixture {
     void permitsOutBeforeAnArmStarts_isFanoutExhausted_namingTheCollectionsNotYetRun() throws Exception {
         List<String> selection = List.of(P.get(0), P.get(1), P.get(2));
         open(selection);
+        slow.slowWhen = PartitionSearchFixture::isArmStatement;   // counts the arm statements that run; it sleeps none
         scope.replaceFanoutArmGateForTests(1);
         Semaphore gate = scope.fanoutArmGate(1);
         repo.overrideFanoutBudgetMsForTests(400);
@@ -125,6 +138,7 @@ class SearchPartitionTimeoutHttpTest extends PartitionSearchFixture {
         assertThat(namedCollections(body)).as("no arm ran: all three are named").containsExactlyInAnyOrderElementsOf(selection);
         assertThat(body.has("results")).isFalse();
         assertThat(slow.matched.get()).as("no arm statement ran").isZero();
+        assertOneErrorDecision(3);
     }
 
     // ---- TP14: the budget ends while an arm runs ---------------------------------------------------------------------
@@ -139,7 +153,7 @@ class SearchPartitionTimeoutHttpTest extends PartitionSearchFixture {
         open(selection);
         PgVectorRepository.overrideSearchBoundMsForTests(10_000);
         repo.overrideFanoutBudgetMsForTests(700);
-        slow.slowWhen = sql -> sql.contains("plain_search_384");
+        slow.slowWhen = PartitionSearchFixture::isArmStatement;
         slow.sleepsMs = new long[] {2_000};
 
         var r = post(selection);
@@ -150,6 +164,8 @@ class SearchPartitionTimeoutHttpTest extends PartitionSearchFixture {
         assertThat(body.get("route").asText()).isEqualTo("partitioned:3");
         assertThat(namedCollections(body)).as("the running arm's collection, the others having finished").hasSize(1).isSubsetOf(selection);
         assertThat(body.has("results")).isFalse();
+        assertOneErrorDecision(3);
+        assertThat(slow.matched.get()).as("precondition: the hook was spent on an arm's own statement, not on a plan check").isGreaterThanOrEqualTo(1);
     }
 
     // ---- success wire shape ------------------------------------------------------------------------------------------

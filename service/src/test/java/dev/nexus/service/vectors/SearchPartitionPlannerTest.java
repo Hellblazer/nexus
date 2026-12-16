@@ -5,6 +5,7 @@ package dev.nexus.service.vectors;
 import dev.nexus.service.db.PgSession.PciSettings;
 import dev.nexus.service.vectors.PciCatalog.Anchor;
 import dev.nexus.service.vectors.PciCatalog.ExactRoute;
+import dev.nexus.service.vectors.PciReconcilePlanner.Build;
 import dev.nexus.service.vectors.PciReconcilePlanner.IdPlanInputs;
 import dev.nexus.service.vectors.PciReconcilePlanner.RegistryRow;
 import dev.nexus.service.vectors.SearchPartitionPlanner.Arm;
@@ -30,6 +31,7 @@ import static dev.nexus.service.vectors.PciPlannerFixtures.MODEL;
 import static dev.nexus.service.vectors.PciPlannerFixtures.TENANT;
 import static dev.nexus.service.vectors.PciPlannerFixtures.leaf;
 import static dev.nexus.service.vectors.PciPlannerFixtures.settings;
+import static dev.nexus.service.vectors.PciPlannerFixtures.valid;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -455,5 +457,68 @@ class SearchPartitionPlannerTest {
 
         assertThat(set).isPresent();
         assertThat(set.get().collectionIds()).contains(2L);
+    }
+
+    /**
+     * nexus-w47y6.11, the name-index carve-out ({@code PciReconcilePlanner.planWithIds}: {@code nameIndexed && (n == 0 || n * 2 >= b)}):
+     * a collection that still has a name index is required below B, at B/2 rows and at zero rows (a counting failure is never a drop),
+     * because gate 3 needs an id index for every collection with a valid name index. Below B/2 the name plan drops its index, and with
+     * no name index the same counts are not required.
+     */
+    @Test
+    void theRequiredSet_carvesOutACollectionWithAKeptNameIndex_belowB() {
+        var registry = List.of(liveWithId("half", 1), liveWithId("zero", 2), liveWithId("under", 3),
+            liveWithId("bareHalf", 4), liveWithId("bareZero", 5), liveWithId("big", 6));
+        Map<String, Integer> counts = Map.of("half", B / 2, "under", B / 2 - 1, "bareHalf", B / 2, "big", B);
+
+        var set = required(counts, registry, settings(16), GATE2, valid("half"), valid("zero"), valid("under"));
+
+        assertThat(set).isPresent();
+        assertThat(set.get().collectionIds()).as("with a name index: B/2 rows and zero rows are in; one below B/2 is not; "
+            + "without a name index neither B/2 nor zero rows is in").containsExactlyInAnyOrder(1L, 2L, 6L);
+    }
+
+    /**
+     * nexus-w47y6.11: the required set and the planner's id builds are two implementations of one candidate filter, so they are held
+     * together here. With budget to spare the set is exactly the build targets plus the collections already holding their id index;
+     * under a cap that trims the builds, every build target is still in the set.
+     */
+    @Test
+    void everyIdBuildThePlannerChooses_isInTheRequiredSet_andTheSetHoldsNothingElseWhenTheBudgetIsAmple() {
+        var registry = List.of(liveWithId("big1", 1), liveWithId("big2", 2), liveWithId("big3", 3), liveWithId("big4", 4),
+            liveWithId("nameHalf", 5), liveWithId("nameZero", 6), liveWithId("under", 7), liveWithId("done", 8),
+            liveWithId("unstamped", 9), new RegistryRow("noid", "live", ""), new RegistryRow("quar", "quarantine", "", 10L),
+            new RegistryRow("old", "live", "big1", 11L));
+        Map<String, Integer> counts = new HashMap<>();
+        counts.put("big1", B + 1);
+        counts.put("big2", B);
+        counts.put("big3", B);
+        counts.put("big4", B);
+        counts.put("nameHalf", B / 2);
+        counts.put("under", B - 1);
+        counts.put("done", B);
+        counts.put("unstamped", B);
+        counts.put("noid", B);
+        counts.put("quar", B);
+        counts.put("old", B);
+        var leaf = leaf(valid("nameHalf"), valid("nameZero"), validId(8));
+        var ids = new IdPlanInputs(true, Set.of("unstamped"));
+
+        for (int cap : new int[] {16, 3}) {
+            var settings = settings(cap);
+            Set<Long> builds = PciReconcilePlanner.planWithIds(leaf, counts, registry, Set.of(), null, settings, ids).actions().stream()
+                .filter(a -> a instanceof Build b && b.byId()).map(a -> ((Build) a).collectionId()).collect(Collectors.toSet());
+            var set = LeafRequiredSet.of(leaf, counts, registry, settings, ids, NOW);
+
+            assertThat(builds).as("non-vacuity at cap %d: the planner builds ids", cap).isNotEmpty();
+            assertThat(set).isPresent();
+            assertThat(set.get().collectionIds()).as("every id build target is required, at cap %d", cap).containsAll(builds);
+            if (cap == 16) {
+                Set<Long> expected = new HashSet<>(builds);
+                expected.add(8L);
+                assertThat(set.get().collectionIds()).as("nothing else is required: the build targets and the one already indexed")
+                    .isEqualTo(expected);
+            }
+        }
     }
 }

@@ -67,6 +67,18 @@ abstract class PartitionSearchFixture {
     static final int T = 20;
     static final int SMALL = 12;
     static final int LARGE = 30;
+    /** The fixed clock reading every snapshot and anchor the tests build carries (the stub never ages them). */
+    static final Instant NOW = Instant.parse("2026-12-16T00:00:00Z");
+
+    /**
+     * The SQL of an arm's own search statement: it names the per-model search table, and it is not an {@code EXPLAIN} of it. The plan
+     * check ({@code PciPlanCheck.sample}) runs {@code EXPLAIN} on the arm's connection, and that statement names the same table, so a
+     * hook that matched on the name alone would be spent on the first plan check of an index and the arm's own statement would escape
+     * it: the test would then depend on which test of the class touched an index first.
+     */
+    static boolean isArmStatement(String sql) {
+        return sql.contains("plain_search_384") && !sql.stripLeading().regionMatches(true, 0, "explain", 0, "explain".length());
+    }
 
     static String col(String tag) {
         return "knowledge__rdr270-" + tag + "__" + MODEL + "__v1";
@@ -241,12 +253,17 @@ abstract class PartitionSearchFixture {
 
     /** Every named collection has a valid index and is in the leaf's snapshot (cap 16): the gate is open for any selection of them. */
     void open(List<String> names) {
+        open(names, 16);
+    }
+
+    /** As {@link #open(List)} with the leaf's cap {@code cap} (the per-leaf maximum is 1000, {@code PgSession.java:883}). */
+    void open(List<String> names, int cap) {
         Set<Long> set = new HashSet<>();
         for (String n : names) {
             pci.valid.add(id(n));
             set.add(id(n));
         }
-        pci.snapshot = Optional.of(new LeafRequiredSet(set, set.size(), 16, Instant.now()));
+        pci.snapshot = Optional.of(new LeafRequiredSet(set, set.size(), cap, NOW));
     }
 
     // ---- searching and reading the log ------------------------------------------------------------------------------

@@ -3,11 +3,17 @@
 package dev.nexus.service.vectors;
 
 import dev.nexus.service.db.PgSession.PciSettings;
+import dev.nexus.service.vectors.PciReconciler.PassReport;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static dev.nexus.service.jooq.nexus.Tables.CATALOG_COLLECTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,8 +28,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (nexus-w47y6.14), so each test fails at its first present-snapshot assertion.
  *
  * <p>Pinned rules: nexus-w47y6.8 (the row survives a restart, no_snapshot is only a never-computed leaf, a row older than its age
- * bound reads as absent), nexus-w47y6.9 (published at the pass's end, after its builds), nexus-w47y6.11 (the id-half candidates). A
- * test that pins one is revised if that residual is re-ruled.
+ * bound reads as absent), nexus-w47y6.9 (published at the pass's end, after its builds, and listing every qualifier whether or not its
+ * build landed: a member with no valid index keeps the gate shut until a later pass builds it), nexus-w47y6.11 (the id-half
+ * candidates). A test that pins one is revised if that residual is re-ruled.
  */
 @Tag("integration")
 class PciLeafRequiredSetSnapshotIntegrationTest extends PciIdIndexSupport {
@@ -59,7 +66,8 @@ class PciLeafRequiredSetSnapshotIntegrationTest extends PciIdIndexSupport {
     /**
      * Technical Design, Leaf gate: the pass publishes, per leaf, the qualifying set, the qualifying count and the cap, and the read half
      * on another engine reads them back. nexus-w47y6.9 and Test Plan 9: a collection that reaches B is built in that pass and the
-     * snapshot published at the pass's end lists it, so the gate is shut only until the build succeeds.
+     * snapshot published at the pass's end lists it. The order is pinned by {@link #theSnapshotIsPublishedAtThePassesEnd_notBeforeItsBuilds}
+     * and the no-slot member by {@link #aLeafPastItsCap_publishesTheWholeQualifyingCount_andTheCap}; this test reads the end state.
      */
     @Test
     void thePassPublishesTheRequiredSet_atItsEnd_andAnotherEngineReadsItBack() throws Exception {
@@ -113,9 +121,9 @@ class PciLeafRequiredSetSnapshotIntegrationTest extends PciIdIndexSupport {
     @Test
     void aLeafPastItsCap_publishesTheWholeQualifyingCount_andTheCap() throws Exception {
         String tenant = newTenant("cap");
-        collection(tenant, name("c1"), B + 10);
-        collection(tenant, name("c2"), B + 20);
-        collection(tenant, name("c3"), B + 30);
+        long c1 = collection(tenant, name("c1"), B + 10);
+        long c2 = collection(tenant, name("c2"), B + 20);
+        long c3 = collection(tenant, name("c3"), B + 30);
         gate2 = true;
         PciSettings s = settings(2);
         var clock = new PciReconcilerIntegrationTest.MutableClock();
@@ -124,10 +132,68 @@ class PciLeafRequiredSetSnapshotIntegrationTest extends PciIdIndexSupport {
 
         PciIndexSweep other = otherEngine(s, clock);
         other.refresh();
+        Set<Long> built = validIdIndexed(tenant);
+        Set<Long> noSlot = new HashSet<>(Set.of(c1, c2, c3));
+        noSlot.removeAll(built);
+        assertThat(built).as("non-vacuity: the cap's worth of id indexes was built in this pass").hasSize(2);
+        assertThat(noSlot).as("the one qualifier that won no slot").hasSize(1);
+        assertThat(other.hasValidIdIndex(M384, tenant, noSlot.iterator().next()))
+            .as("a member that won no slot has no valid id index on the other engine either").isFalse();
         var set = other.requiredSet(M384, tenant);
         assertThat(set).isPresent();
         assertThat(set.get().qualifyingCount()).as("three qualify, whatever the cap built").isEqualTo(3);
         assertThat(set.get().cap()).isEqualTo(2);
+    }
+
+    private boolean builderRunningCreateIndex() {
+        try {
+            return asSuperuser(su -> su.fetchExists(DSL.selectOne()
+                .from(DSL.table(DSL.name("pg_catalog", "pg_stat_activity")))
+                .where(DSL.field(DSL.name("application_name"), String.class)
+                    .eq(PciBuilderSession.builderApplicationName(NONCE)))
+                .and(DSL.field(DSL.name("state"), String.class).eq("active"))
+                .and(DSL.field(DSL.name("query"), String.class).likeIgnoreCase("CREATE INDEX%"))));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * nexus-w47y6.9, the order: the snapshot is published at the pass's end, after its builds. A build held open on the tenant's leaf
+     * (a concurrent write holds {@code CREATE INDEX CONCURRENTLY}) is the pass part-way through its builds: the catalog row must not
+     * be there yet, for the other engine's read or for anyone's. Once the pass ends the row is there and lists the collection. A pass
+     * that published first would show the row mid-build, and the gate would be open on a member whose index is still being made.
+     */
+    @Test
+    void theSnapshotIsPublishedAtThePassesEnd_notBeforeItsBuilds() throws Exception {
+        String tenant = newTenant("order");
+        long a = collection(tenant, name("a"), B + 100);
+        PciSettings s = settings(16);
+        var clock = new PciReconcilerIntegrationTest.MutableClock();
+        PciReconciler r = reconcilerAt(s, clock);
+        r.reconcileOnce();   // gate 2 is false: the name index is built and no snapshot is published (see beforeGate2 below)
+        gate2 = true;
+        PciIndexSweep other = otherEngine(s, clock);
+        PassReport ended;
+
+        try (HeldWrite held = new HeldWrite(tenant)) {
+            CompletableFuture<PassReport> pass = CompletableFuture.supplyAsync(r::reconcileOnce, async);
+            await(this::builderRunningCreateIndex, "the id build's CREATE INDEX CONCURRENTLY");
+            other.refresh();
+
+            assertThat(pass).as("non-vacuity: the pass is part-way through its build").isNotDone();
+            assertThat(validIdIndexed(tenant)).as("the build has not landed").isEmpty();
+            assertThat(other.requiredSet(M384, tenant)).as("nothing is published before the pass's builds are done").isEmpty();
+
+            held.close();
+            ended = pass.get(60, TimeUnit.SECONDS);
+        }
+
+        assertThat(ended.ranToEnd()).isTrue();
+        assertThat(validIdIndexed(tenant)).containsExactly(a);
+        other.refresh();
+        assertThat(other.requiredSet(M384, tenant)).as("published once the pass is over").isPresent();
+        assertThat(other.requiredSet(M384, tenant).get().collectionIds()).containsExactly(a);
     }
 
     /** nexus-w47y6.8: the snapshot is a catalog row, so an engine that boots after the pass has it on its first read. */
