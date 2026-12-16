@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -845,3 +846,27 @@ def test_mailbox_peek_returns_while_the_first_bind_is_stalled_and_recovers(monke
     finally:
         identities.shutdown()
         mail_peek.reset_for_tests()
+
+
+def test_a_failed_peek_bind_leaves_no_stale_entry_and_the_next_peek_binds_again() -> None:
+    """GH-1711: a bind that raises releases its waiters, drops its in-flight entry and unpins, so the next peek of the
+    thread starts a fresh bind instead of joining a finished one."""
+    attempts: list[str] = []
+
+    def build(thread_id: str) -> _FakeLease:
+        attempts.append(thread_id)
+        if len(attempts) == 1:
+            raise RuntimeError("engine refused the bind")
+        return _FakeLease(thread_id)
+
+    identities = thread_identity.ThreadIdentities(build, host="codex")
+
+    async def run() -> None:
+        await identities.ensure_for_call(THREAD_A, time.monotonic() + 5)
+        assert THREAD_A not in identities._peek_binds and identities.lease(THREAD_A) is None
+        await identities.ensure_for_call(THREAD_A, time.monotonic() + 5)
+
+    asyncio.run(run())
+    assert attempts == [THREAD_A, THREAD_A], "the second peek joined the failed bind instead of binding again"
+    assert identities.lease(THREAD_A) is not None and THREAD_A not in identities._peek_binds
+    assert identities._busy[THREAD_A] == 0, "the failed bind left its pin"
