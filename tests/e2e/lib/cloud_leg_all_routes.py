@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The refusals of ``cloud_leg.py --all-routes`` (nexus-clfse.1), the local pre-tag sweep of every ROUTE_MAP route.
+"""The refusals of ``cloud_leg.py --all-routes`` (nexus-clfse.1), the local deploy-gate sweep of every ROUTE_MAP route.
 Each function answers the refusal text, or ``None``; ``cloud_leg`` raises its own ``Refusal`` with it."""
 from __future__ import annotations
 

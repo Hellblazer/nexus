@@ -25,7 +25,7 @@
 #   any other failure on it stays FAIL, and a PASS on it fails the run. --plan-only prints the plan and stops (a cloud
 #   run has read GET /version for it, the only cloud contact).
 #   tests/e2e/cloud-leg.sh --local-vs-local --wheel <candidate.whl>     # plumbing self-test, no cloud, no window
-#   tests/e2e/cloud-leg.sh --local-vs-local --all-routes --wheel <candidate.whl>   # the pre-tag sweep (nexus-clfse.1)
+#   tests/e2e/cloud-leg.sh --local-vs-local --all-routes --wheel <candidate.whl>   # the deploy-gate sweep (nexus-clfse.1)
 #   --all-routes drives the fixed core plus EVERY mapped route (ROUTE_MAP), whatever the wire ledger names, against the
 #   engine jar this tree's scripts/build-gate-jar.sh built. Only with --local-vs-local; refused with --core-only,
 #   --require-deployed, --release, --ledger, --accept-skip, --no-ledger-entries-ok and --expect-red (it reads no ledger
