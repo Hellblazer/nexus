@@ -2998,8 +2998,11 @@ print(json.dumps({"reads": reads, "misses": misses, "epochs": len(epochs), "erro
         for r in results:
             assert r["errors"] == [], f"a reader raised: {r}"
             assert r["misses"] == 0, f"a reader saw no lease while one was being replaced: {r}"
-            # Non-vacuity: the readers were genuinely reading while the lease changed.
-            assert r["reads"] >= 50 and r["epochs"] >= 3, f"a reader barely overlapped the writer: {r}"
+            # Non-vacuity: the reader saw at least three different leases, so it
+            # read while the writer replaced them. The read count only shows the
+            # reader ran; a fixed floor near the run's own count failed on a
+            # loaded CI host (49 reads, 47 epochs, 0 misses), so it stays small.
+            assert r["epochs"] >= 3 and r["reads"] >= 5, f"a reader barely overlapped the writer: {r}"
 
 
 # ---------------------------------------------------------------------------
