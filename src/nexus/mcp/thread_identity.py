@@ -194,8 +194,9 @@ class ThreadIdentities:
         lease.ensure_live()
         return lease
 
-    async def ensure_for_call(self, thread_id: str, deadline: float | None) -> None:
-        """Wait for the identity, bounded by the read deadline for a mailbox peek."""
+    async def ensure_for_call(self, thread_id: str, deadline: float | None) -> bool:
+        """Wait for the identity, bounded by the read deadline for a mailbox peek. False when the bind was still running
+        at the deadline."""
         async def bind() -> None:
             try:
                 await asyncio.to_thread(self.ensure, thread_id)
@@ -204,7 +205,7 @@ class ThreadIdentities:
 
         if deadline is None:
             await bind()
-            return
+            return True
 
         task = self._peek_binds.get(thread_id)
         if task is None:
@@ -218,7 +219,8 @@ class ThreadIdentities:
             # Keep the lease pinned until the bind actually finishes, even if the prompt stops waiting.
             self.pin(thread_id)
             task = self._peek_binds[thread_id] = asyncio.create_task(bind_for_peek())
-        await asyncio.wait({task}, timeout=max(0.0, deadline - time.monotonic()))
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, deadline - time.monotonic()))
+        return task in done
 
     def _make_lease(self, thread_id: str, making: concurrent.futures.Future) -> Any | None:
         """Build the lease of *thread_id* with no lock held and publish it. A lease finished after :meth:`shutdown` is shut
@@ -599,7 +601,11 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
     identities.pin(thread_id)  # before the lease is made: nothing can let the thread go between its bind and its call
     try:
         with budget as deadline:
-            await identities.ensure_for_call(thread_id, deadline)
+            skipping = deadline is not None and mail_peek.breaker_open()
+            if skipping:
+                deadline = time.monotonic()  # the peek will not ask the engine: start or join the bind, do not wait on it
+            if not await identities.ensure_for_call(thread_id, deadline) and not skipping:
+                mail_peek.bind_timed_out()
             token, tree_token = _THREAD.set(thread_id), _TREE.set(tree_id)
             identities.enter(tree_id)
             try:
