@@ -204,3 +204,49 @@ def test_every_release_the_real_ledger_tags_is_read_in_full() -> None:
         if gate._tagged_shipped_lines(path, r) != sum(1 for e in ledger.shipped_entries if e.shipped_in == r)
     }
     assert not mismatched, f"raw tagged lines vs parsed entries per release: {mismatched}"
+
+
+_ROW_TAG = "engine-service-v9.9.9"
+_ROW = {_ROW_TAG: {_SHA_A: "a hand-filled precondition row"}}
+
+
+def _precondition_run(path, release, latest, *, argv=False) -> tuple[int, list[tuple[str, str]]]:
+    """Run --client-precondition for a tag that HAS a precondition row; latest_release_tag() is faked to ``latest``."""
+    checked: list[tuple[str, str]] = []
+
+    def fake_is_ancestor(commit: str, tag: str) -> bool:
+        checked.append((commit, tag))
+        return True
+
+    with patch.object(gate._wire_ledger, "DEFAULT_LEDGER_PATH", path), \
+         patch.object(gate, "ENGINE_CLIENT_PRECONDITIONS", _ROW), \
+         patch.object(gate, "check_data_effect_relay", return_value=0), \
+         patch.object(gate, "latest_release_tag", return_value=latest), \
+         patch.object(gate, "is_ancestor", side_effect=fake_is_ancestor):
+        if argv:
+            rc = gate.main(["--client-precondition", _ROW_TAG, "--release", release])
+        else:
+            rc = gate.check_client_precondition(_ROW_TAG, release=release)
+    return rc, checked
+
+
+def test_a_precondition_row_does_not_replace_the_release_the_ledger_read_judges(tmp_path, capsys) -> None:
+    """The row compares its commits against the newest released client; that must not become the release whose
+    tagged Shipped entries the ledger read judges."""
+    bad_here = _ledger(tmp_path, shipped=_shipped(_SHA_B, "nexus-bad", _RELEASE, "[not-additive]"))
+    rc, checked = _precondition_run(bad_here, _RELEASE, _OTHER)
+    assert rc == 1, "a non-additive entry tagged with --release must refuse"
+    assert "nexus-bad" in capsys.readouterr().err
+    assert checked == [(_SHA_A, _OTHER)], "the row still compares against the newest released client"
+
+    bad_elsewhere = _ledger(tmp_path, shipped=_shipped(_SHA_B, "nexus-old", _OTHER, "[not-additive]"))
+    rc, _ = _precondition_run(bad_elsewhere, _RELEASE, _OTHER)
+    assert rc == 0, "an entry tagged only with the other version is not judged"
+    assert "nexus-old" not in capsys.readouterr().err
+
+
+def test_main_with_a_precondition_row_still_hands_the_release_argument_to_the_ledger_read(tmp_path, capsys) -> None:
+    path = _ledger(tmp_path, shipped=_shipped(_SHA_B, "nexus-bad", _RELEASE, "[not-additive]"))
+    assert _precondition_run(path, _RELEASE, _OTHER, argv=True)[0] == 1
+    path = _ledger(tmp_path, shipped=_shipped(_SHA_B, "nexus-old", _OTHER, "[not-additive]"))
+    assert _precondition_run(path, _RELEASE, _OTHER, argv=True)[0] == 0

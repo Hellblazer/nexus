@@ -809,12 +809,17 @@ def test_an_unpaired_or_slipped_cut_records_its_relay_attestation_in_the_engine_
     assert "reads the file from the working tree of the checkout the script runs in" in skill_6
     assert "A slipped cut whose Part 1 was already recorded in the client release worktree records again" in skill_6
     assert "the unpaired cut's single relay reuses its table and attestation" not in skill_6, "the attestation does not travel"
+    assert "On an unpaired cut this step runs right after the single relay's DATA EFFECTS paste" in skill_6
+    assert "on a slipped two-part cut it runs at slip time, because that cut's DATA EFFECTS paste was Part 1" in skill_6
+    assert "Right after its single relay's DATA EFFECTS paste" not in skill_6, "a slipped cut pasted in Part 1; the old timing named a paste it never makes"
     machine_check = " ".join(_skill().split())
     assert "on an unpaired or slipped cut run it in the engine checkout" in machine_check
     assert "runs it in `--client-precondition` and in its paired modes" in machine_check
     for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
         flat = _flat(doc)
         assert "engine checkout" in flat and "before `--client-precondition`" in flat, doc.name
+        assert "at slip time" in flat and "was Part 1" in flat, doc.name
+        assert "right after its single relay's DATA EFFECTS paste" not in flat and "right after the single relay's DATA EFFECTS paste, committed there" not in flat, doc.name
         assert "reuses its table and attestation" not in flat and "reuses it." not in flat, doc.name
     assert "`verify_relay_attestation` reads the working tree it is run in" in _flat(ENGINE_RELEASE_AUTHORITY)
 

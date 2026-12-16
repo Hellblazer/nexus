@@ -1445,7 +1445,8 @@ def check_client_precondition(engine_tag: str, release: str | None = None) -> in
 
     ``release`` (``vX.Y.Z``) is the run in that client release's own tree: the
     ledger read also judges the ``## Shipped`` entries tagged with it
-    (:func:`check_client_lag_ledger`). Without it nothing changes.
+    (:func:`check_client_lag_ledger`). Without it nothing changes. A precondition row compares its commits
+    against the newest released client (``latest``), a different value; it never replaces ``release``.
     """
     relay_rc = check_data_effect_relay(engine_tag)
     if relay_rc != 0:
@@ -1454,19 +1455,19 @@ def check_client_precondition(engine_tag: str, release: str | None = None) -> in
     required = ENGINE_CLIENT_PRECONDITIONS.get(engine_tag, {})
     if required:
         try:
-            release = latest_release_tag()
+            latest = latest_release_tag()
         except RuntimeError as e:
             print(f"CANNOT VERIFY: {e}", file=sys.stderr)
             return 2
         missing = []
         for commit, why in required.items():
             try:
-                ok = is_ancestor(commit, release)
+                ok = is_ancestor(commit, latest)
             except RuntimeError as e:
                 print(f"CANNOT VERIFY {commit}: {e}", file=sys.stderr)
                 return 2
             status = "in" if ok else "MISSING FROM"
-            print(f"  {commit}  {status} {release}  ({why.splitlines()[0]}...)")
+            print(f"  {commit}  {status} {latest}  ({why.splitlines()[0]}...)")
             if not ok:
                 missing.append((commit, why))
         if missing:
@@ -1474,14 +1475,14 @@ def check_client_precondition(engine_tag: str, release: str | None = None) -> in
             print(
                 "\n"
                 f"BLOCKED: {engine_tag} must not deploy -- {len(missing)} required client "
-                f"commit(s) absent from the latest release {release}:\n"
+                f"commit(s) absent from the latest release {latest}:\n"
                 f"{commits}\n"
                 "\n"
                 f"{_PRECONDITION_REMEDY}",
                 file=sys.stderr,
             )
             return 1
-        print(f"OK: all client preconditions for {engine_tag} are in {release}")
+        print(f"OK: all client preconditions for {engine_tag} are in {latest}")
 
     parsed = _wire_ledger.parse_ledger(_wire_ledger.DEFAULT_LEDGER_PATH)
     ledger_vacuous = not parsed.unshipped and not (

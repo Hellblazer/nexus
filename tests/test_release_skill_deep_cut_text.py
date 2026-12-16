@@ -712,6 +712,8 @@ def test_step_9_additive_test_is_the_floor_script_given_this_release_and_says_wh
     assert 'grep -F "shipped in' not in step and "awk '" not in step, "the hand read is gone: the script reads the entries"
     assert "All wire-ledger `## Unshipped` entries carry" not in step
     assert "never the develop tip" in step, "develop's ledger lacks this release's Shipped entries"
+    assert "reads nothing of them" not in step, "without --release the check reads ## Unshipped, which on develop still lists this release's entries"
+    assert "without `--release` the check reads `## Unshipped`, so on develop it would judge them there" in step
 
 
 def test_the_step_9_command_and_its_flags_exist_in_the_floor_script_and_agree_with_the_engine_skill() -> None:
