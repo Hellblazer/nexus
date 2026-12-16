@@ -43,6 +43,33 @@ def _board_budget_s() -> float:
         return 2.5
 
 
+def _reminder_on() -> bool:
+    """The user's ``board_reminder`` setting (default on), read through the plugin's own ``_audience``."""
+    try:
+        try:
+            from _audience import board_reminder_enabled as _enabled  # noqa: PLC0415 -- the plugin's own copy; stdlib
+        except BaseException:  # noqa: BLE001 -- the reminder adds text, so a helper that cannot load leaves it on
+            def _enabled() -> bool:
+                return True
+
+        return _enabled()
+    except Exception:  # noqa: BLE001 -- a setting that cannot be read is no reminder
+        return False
+
+
+def wants_nexus() -> bool:
+    """Whether the drain should ask :mod:`_interpreter` for an interpreter that can import ``nexus``, decided before stdin is
+    read: the setting is on AND this machine has at least one identity token file (a listing of the directory ``_identity_lookup``
+    reads, no parsing, no session id). A machine with no identity, or with the reminder off, pays no second interpreter start;
+    one with identities pays it even for a session that has none. Any failure here is False, the default rule."""
+    try:
+        import _endpoint_resolve  # noqa: PLC0415 -- a stdlib sibling; the drain imports it again after this
+        identity_dir = _endpoint_resolve.default_config_dir() / "identity"
+        return _reminder_on() and any(p.name.endswith(".token") for p in identity_dir.iterdir())
+    except Exception:  # noqa: BLE001 -- the gate must never touch mail
+        return False
+
+
 def _is_user_prompt(payload: object) -> bool:
     """Whether *payload* is a ``UserPromptSubmit`` for a prompt the user typed (the gate of ``board_needs._is_user_prompt``)."""
     if not isinstance(payload, dict) or payload.get("hook_event_name") not in (None, "UserPromptSubmit"):
@@ -69,13 +96,7 @@ class _Board:
         try:
             if not _is_user_prompt(payload):
                 return
-            try:
-                from _audience import board_reminder_enabled as _enabled  # noqa: PLC0415 -- the plugin's own copy; stdlib
-            except BaseException:  # noqa: BLE001 -- the reminder adds text, so a helper that cannot load leaves it on
-                def _enabled() -> bool:
-                    return True
-
-            if not _enabled():
+            if not _reminder_on():
                 return
             from nexus.hooks.board_needs import reminder_from_rows  # noqa: PLC0415 -- the only import of nexus in this file
             search, record = self._open_reads(self._left)

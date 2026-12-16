@@ -134,6 +134,6 @@ def test_only_the_mailbox_drain_asks_for_nexus() -> None:
     callers = {
         p.relative_to(SCRIPTS).as_posix()
         for p in SCRIPTS.rglob("*.py")
-        if "reexec_if_needed(needs_nexus=True)" in p.read_text(encoding="utf-8") and p.name != "_interpreter.py"
+        if "reexec_if_needed(needs_nexus=" in p.read_text(encoding="utf-8") and p.name != "_interpreter.py"
     }
     assert callers == {"mailbox_drain.py"}

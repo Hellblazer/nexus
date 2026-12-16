@@ -120,9 +120,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # or `nexus` is imported. See _interpreter.py for what is at stake.
 import _interpreter  # noqa: E402 -- must follow the sys.path insert
 
-_interpreter.reexec_if_needed(needs_nexus=True)  # the board reminder imports nexus: a venv on our base python is not us
-
 import _board_reminder  # noqa: E402 -- the board reminder thread; its one import of nexus is guarded there
+
+# The board thread imports nexus, so a venv on our own base python is not us; the gate (reminder on, an identity on this machine)
+# keeps every other machine on the cheap rule. It cannot read stdin first: the exec would take the payload with it.
+_interpreter.reexec_if_needed(needs_nexus=_board_reminder.wants_nexus())
+
 import _endpoint_resolve as _ep  # noqa: E402
 import _identity_lookup  # noqa: E402 -- RDR-253 Step 5: the session's identity, stdlib only
 import _tuple_size_limits as _sz  # noqa: E402

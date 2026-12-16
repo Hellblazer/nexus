@@ -562,18 +562,21 @@ def test_the_hook_imports_only_the_standard_library_and_its_five_siblings() -> N
 
 def test_the_board_thread_imports_nexus_once_inside_its_read() -> None:
     """The one exception (Sam's decision, 2026-12-15, nexus-xmqr2): ``_board_reminder._Board._read`` imports
-    ``nexus.hooks.board_needs`` and the plugin's ``_audience`` setting reader, and nothing else in the file names either."""
+    ``nexus.hooks.board_needs``, and ``_reminder_on`` imports the plugin's ``_audience`` setting reader; nothing else in the file
+    names either."""
     tree = ast.parse(_BOARD.read_text(encoding="utf-8"), filename=str(_BOARD))
     tops = {n.split(".")[0] for n, _l in _imports(tree)}
-    assert tops - {"nexus", "_audience"} <= set(sys.stdlib_module_names), tops
+    assert tops - {"nexus", "_audience", "_endpoint_resolve"} <= set(sys.stdlib_module_names), tops  # the sibling gives wants_nexus the config dir
     read = next(
         n for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == "_Board"
         for n in c.body if isinstance(n, ast.FunctionDef) and n.name == "_read"
     )
-    inside = {(n, line) for n, line in _imports(read)}
+    setting = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_reminder_on")
+    inside = {(n, line) for n, line in _imports(read) + _imports(setting)}
     outside = [(n, line) for n, line in _imports(tree) if n.split(".")[0] in {"nexus", "_audience"} and (n, line) not in inside]
-    assert outside == [], f"imports of nexus or _audience outside _Board._read: {outside}"
-    assert sorted(n for n, _l in inside if n.split(".")[0] == "nexus") == ["nexus.hooks.board_needs"]
+    assert outside == [], f"imports of nexus or _audience outside _Board._read and _reminder_on: {outside}"
+    assert sorted(n for n, _l in _imports(read) if n.split(".")[0] == "nexus") == ["nexus.hooks.board_needs"]
+    assert sorted(n for n, _l in _imports(setting)) == ["_audience"]
 
 
 def _functions(tree: ast.Module) -> dict[str, ast.AST]:
