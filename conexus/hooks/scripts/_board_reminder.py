@@ -9,6 +9,12 @@ elsinore); it comes after the prompt gate and the ``board_reminder`` setting, so
 that is off, imports nothing. Any failure here (an ImportError on a box with no client included) leaves the reminder silent
 and never reaches the mail.
 
+On Windows the ``nexus`` package's ``__init__`` replaces ``ssl.SSLContext`` with truststore's subclass. A context the drain's
+request thread built from the old class while that swap landed fails its next property set with RecursionError (CPython's
+setters reach the base through ``super(SSLContext, SSLContext)``, a lookup of the module global), the request thread dies
+and the drain reads the empty outcome as no mail. So on Windows the thread imports the package first and ``_Board`` returns,
+and the drain starts, only once that import has finished or the board budget has run out, whichever comes first.
+
 The drain waits for the thread: ``finish`` joins until the thread's deadline, which is the board budget
 (``NX_BOARD_NEEDS_BUDGET_S``, default 2 s, at most 4 s) plus 0.5 s, so a hung board holds the hook's exit by up to 2.5 s by
 default and 4.5 s at most. Mail is written and flushed before the join, so it is never lost or changed; the model reads it
@@ -19,6 +25,7 @@ Stdlib only, apart from the one guarded import.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -30,6 +37,9 @@ _MAX_BUDGET_S = 4.0
 #: A prompt that opens with one of these is the harness talking, not the user. A copy of ``board_needs._NOT_A_USER_PROMPT``,
 #: kept here so the gate runs before ``nexus`` is imported; tests/hooks/test_board_needs.py pins the two together.
 _NOT_A_USER_PROMPT = ("<task-notification", "<channel", "<system-reminder", "Another Claude session sent a message")
+
+#: Whether importing the ``nexus`` package swaps ``ssl.SSLContext``: ``nexus/__init__`` injects truststore on Windows only.
+_PACKAGE_SWAPS_SSL: bool = sys.platform == "win32"
 
 #: ``open_reads(left)`` -> ``(search, record)``: the drain's stdlib reads, given a callable that says how many seconds remain.
 OpenReads = Callable[[Callable[[], float]], tuple[Callable[[str], Any], Callable[[str], Any]]]
@@ -86,19 +96,29 @@ class _Board:
         self._text = ""
         self._open_reads = open_reads
         self._deadline = time.monotonic() + _board_budget_s()
-        self._thread = threading.Thread(target=self._read, args=(payload, identity), name="board-needs", daemon=True)
+        self._package_imported = threading.Event()
+        try:
+            wanted = _is_user_prompt(payload) and _reminder_on()
+        except Exception:  # noqa: BLE001 -- nothing here raises into the drain
+            wanted = False
+        self._thread = threading.Thread(target=self._read, args=(payload, identity, wanted), name="board-needs", daemon=True)
         self._thread.start()
+        if wanted and _PACKAGE_SWAPS_SSL:
+            # nexus-xmqr2: the ssl class swap lands before any drain thread builds a context (module docstring).
+            self._package_imported.wait(max(0.0, self._left()))
 
     def _left(self) -> float:
         return self._deadline - 0.5 - time.monotonic()
 
-    def _read(self, payload: dict[str, Any], identity: str) -> None:
+    def _read(self, payload: dict[str, Any], identity: str, wanted: bool) -> None:
         try:
-            if not _is_user_prompt(payload):
+            if not wanted:
                 return
-            if not _reminder_on():
-                return
-            from nexus.hooks.board_needs import reminder_from_rows  # noqa: PLC0415 -- the only import of nexus in this file
+            try:
+                import nexus  # noqa: F401,PLC0415 -- the package init alone: on Windows it swaps ssl.SSLContext
+            finally:
+                self._package_imported.set()
+            from nexus.hooks.board_needs import reminder_from_rows  # noqa: PLC0415 -- the reminder's own import of nexus
             search, record = self._open_reads(self._left)
             self._text = reminder_from_rows(payload, identity=identity, search=search, record=record) or ""
         except BaseException:  # noqa: BLE001 -- no reminder is the whole cost of any failure here, an ImportError included

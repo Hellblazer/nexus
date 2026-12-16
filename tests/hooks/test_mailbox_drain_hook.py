@@ -114,10 +114,10 @@ def _nexus_module_file(name: str) -> Path | None:
     return Path(spec.origin)
 
 
-#: The nexus imports a plugin script makes that the watch set does not follow: the board thread's one guarded import (Sam's
-#: decision 2026-12-15, nexus-xmqr2), by file and name; and every import in ``_audience.py``, whose wheel-side fallbacks ("the
+#: The nexus imports a plugin script makes that the watch set does not follow: the board thread's one guarded import, the
+#: package first and then ``board_needs`` (Sam's decision 2026-12-15, nexus-xmqr2), by file and name; and every import in ``_audience.py``, whose wheel-side fallbacks ("the
 #: wheel's" helpers) run only where nexus is importable. Any other nexus import from a plugin file is followed.
-_UNFOLLOWED_NEXUS_IMPORTS = frozenset({("_board_reminder.py", "nexus.hooks.board_needs")})
+_UNFOLLOWED_NEXUS_IMPORTS = frozenset({("_board_reminder.py", "nexus"), ("_board_reminder.py", "nexus.hooks.board_needs")})
 
 
 def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:

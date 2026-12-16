@@ -13,9 +13,12 @@ directory (plain, or one whose ``conexus.json`` turns the reminder off).
 """
 from __future__ import annotations
 
+import importlib.abc
+import importlib.util
 import json
 import re
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -380,3 +383,190 @@ def test_the_board_deadline_is_clamped_to_four_and_a_half_seconds(scripts_on_pat
     else:
         monkeypatch.setenv("NX_BOARD_NEEDS_BUDGET_S", value)
     assert _board_module()._board_budget_s() == expected
+
+
+class _NexusStandIn(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Serves ``nexus``, ``nexus.hooks`` and ``nexus.hooks.board_needs`` from the import system, so the board thread's first
+    ``import nexus`` runs ``init`` (the stand-in for ``nexus/__init__``) and nothing short-cuts it through ``sys.modules``."""
+
+    def __init__(self, init) -> None:  # noqa: ANN001 -- a callable run as the package init
+        self._init = init
+        self.entered = threading.Event()
+        self.done = threading.Event()
+
+    def find_spec(self, name, path=None, target=None):  # noqa: ANN001 -- the MetaPathFinder signature
+        if name == "nexus" or name.startswith("nexus."):
+            return importlib.util.spec_from_loader(name, self, is_package=name != "nexus.hooks.board_needs")
+        return None
+
+    def create_module(self, spec):  # noqa: ANN001 -- the Loader signature
+        return None
+
+    def exec_module(self, module) -> None:  # noqa: ANN001 -- the Loader signature
+        if module.__name__ == "nexus":
+            self.entered.set()
+            try:
+                self._init()
+            finally:
+                self.done.set()
+        elif module.__name__ == "nexus.hooks.board_needs":
+            module.reminder_from_rows = lambda *_a, **_k: ""
+
+
+@pytest.fixture
+def nexus_standin(scripts_on_path, monkeypatch):
+    """``stand_in(init, swaps=..., on=...)`` -> the ``_NexusStandIn`` serving the ``nexus`` package, plus the board module with its
+    gates set. Every ``nexus*`` entry of ``sys.modules`` and the ssl class are put back afterwards."""
+    import ssl  # noqa: PLC0415
+
+    saved = {k: v for k, v in sys.modules.items() if k == "nexus" or k.startswith("nexus.")}
+    original_context = ssl.SSLContext
+    board_mod = _board_module()
+
+    def stand_in(init, *, swaps: bool, on: bool = True) -> _NexusStandIn:
+        monkeypatch.setattr(board_mod, "_PACKAGE_SWAPS_SSL", swaps, raising=False)
+        monkeypatch.setattr(board_mod, "_reminder_on", lambda: on)
+        monkeypatch.delenv("NX_BOARD_NEEDS_BUDGET_S", raising=False)
+        for key in saved:
+            sys.modules.pop(key, None)
+        finder = _NexusStandIn(init)
+        monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+        return finder
+
+    yield stand_in
+    ssl.SSLContext = original_context  # a test that swapped the class must not leave it swapped
+    for key in [k for k in sys.modules if k == "nexus" or k.startswith("nexus.")]:
+        del sys.modules[key]
+    sys.modules.update(saved)
+
+
+def _make_board(board_mod=None):
+    board_mod = board_mod or _board_module()
+    return board_mod._Board(_user_payload(), IDENTITY, lambda _left: (lambda _q: [], lambda _t: None))
+
+
+@pytest.mark.parametrize("swaps", [True, False], ids=["windows", "posix"])
+def test_the_drain_starts_only_after_the_package_init_that_swaps_the_ssl_class(nexus_standin, swaps) -> None:
+    """nexus-xmqr2: on Windows ``nexus/__init__`` replaces ``ssl.SSLContext`` with truststore's class. Done in the board thread
+    while the drain's request thread was between ``ssl.SSLContext(...)`` and its first property set, the set recursed to
+    RecursionError and the mail read as absent (native Windows, test_drain_credential_binding, 2026-12-16). The drain starts when
+    ``_Board`` returns, so on Windows the package init is over by then; elsewhere it swaps nothing and ``_Board`` does not wait."""
+    package = nexus_standin(lambda: time.sleep(0.3), swaps=swaps)
+    board = _make_board()
+    try:
+        assert package.done.is_set() is swaps, "_Board returned before the package init" if swaps else "_Board waited off Windows"
+    finally:
+        board.finish()
+
+
+def test_a_context_built_by_the_drain_after_the_board_returns_survives_the_class_swap_on_any_os(nexus_standin) -> None:
+    """The race of nexus-xmqr2 on any OS (the Windows-only part is only that the real init swaps): the package init rebinds
+    ``ssl.SSLContext`` 0.1 s in, and the drain's request thread builds its context through the real
+    ``_endpoint_resolve.bearer_ssl_context`` while a pre-swap class is still bound and slow to construct (0.3 s), as it is when the
+    swap lands between ``ssl.SSLContext(...)`` and the first property set. With the board waiting, the request thread starts after
+    the swap and builds from the swapped class; without it the property set recurses (RecursionError, the thread dies, no body)."""
+    import _ssl  # noqa: PLC0415
+    import ssl  # noqa: PLC0415
+
+    import _endpoint_resolve  # noqa: PLC0415 -- scripts_on_path put the plugin's scripts first
+
+    pre_swap = ssl.SSLContext
+
+    class _Lagging(pre_swap):  # the pre-swap class, with a construction slow enough for the swap to land inside it
+        def __init__(self, *args, **kwargs) -> None:  # noqa: ANN002,ANN003 -- the SSLContext signature
+            super().__init__()
+            time.sleep(0.3)
+
+    class _Swapped(pre_swap):  # as truststore's class is: a subclass of the interpreter's own that sets these on the C base
+        @property
+        def minimum_version(self):  # noqa: ANN202 -- the ssl property
+            return super().minimum_version
+
+        @minimum_version.setter
+        def minimum_version(self, value) -> None:  # noqa: ANN001
+            _ssl._SSLContext.minimum_version.__set__(self, value)
+
+        @property
+        def verify_flags(self):  # noqa: ANN202 -- the ssl property
+            return super().verify_flags
+
+        @verify_flags.setter
+        def verify_flags(self, value) -> None:  # noqa: ANN001
+            _ssl._SSLContext.verify_flags.__set__(self, value)
+
+    def swap_the_class() -> None:
+        time.sleep(0.1)
+        ssl.SSLContext = _Swapped
+
+    ssl.SSLContext = _Lagging
+    package = nexus_standin(swap_the_class, swaps=True)
+    board = _make_board()
+    built: dict[str, object] = {}
+
+    def request_thread() -> None:  # the drain's ``_do``, which dies on anything outside its except tuple
+        try:
+            built["context"] = _endpoint_resolve.bearer_ssl_context()
+        except BaseException as exc:  # noqa: BLE001 -- recorded for the assertion
+            built["error"] = exc
+
+    try:
+        thread = threading.Thread(target=request_thread, daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    finally:
+        board.finish()
+    assert package.done.is_set()
+    assert "error" not in built, f"the request thread died: {built.get('error')!r}"
+    assert type(built["context"]) is _Swapped, "the context was built before the class swap"
+
+
+def test_the_board_does_not_wait_for_the_package_off_windows(nexus_standin) -> None:
+    """With ``_PACKAGE_SWAPS_SSL`` False ``_Board`` returns while the package init is still running."""
+    release = threading.Event()
+    package = nexus_standin(lambda: release.wait(10), swaps=False)
+    t0 = time.monotonic()
+    board = _make_board()
+    try:
+        assert time.monotonic() - t0 < 1.0, "_Board waited for the package init off Windows"
+        assert not package.done.is_set()
+    finally:
+        release.set()
+        board.finish()
+
+
+def test_the_board_does_not_wait_or_import_when_the_reminder_is_off_or_the_prompt_is_not_the_users(nexus_standin) -> None:
+    """On Windows ``_Board`` waits only for a thread that will import the package: a reminder that is off, or a prompt that is not
+    a user prompt, imports nothing and returns at once."""
+    board_mod = _board_module()
+    release = threading.Event()
+    package = nexus_standin(lambda: release.wait(10), swaps=True, on=False)
+    t0 = time.monotonic()
+    board = _make_board(board_mod)
+    try:
+        assert time.monotonic() - t0 < 1.0
+    finally:
+        board.finish()
+    notice = board_mod._Board({"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "<task-notification>x"}, IDENTITY,
+                              lambda _left: (lambda _q: [], lambda _t: None))
+    try:
+        assert time.monotonic() - t0 < 1.0
+    finally:
+        release.set()
+        notice.finish()
+    assert not package.entered.is_set(), "the package was imported for a reminder that was never wanted"
+
+
+def test_the_board_does_not_wait_out_its_budget_when_the_package_import_fails(nexus_standin) -> None:
+    """The ``_read`` thread sets the package event on every exit, an ImportError included, so the drain is not held."""
+    def failing_init() -> None:
+        raise ImportError("no nexus on this box")
+
+    package = nexus_standin(failing_init, swaps=True)
+    t0 = time.monotonic()
+    board = _make_board()
+    try:
+        assert time.monotonic() - t0 < 1.0, "_Board waited out its budget after a failed import"
+        assert package.entered.is_set()
+    finally:
+        board.finish()

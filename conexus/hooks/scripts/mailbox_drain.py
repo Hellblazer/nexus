@@ -601,7 +601,11 @@ def _post(base_url: str, token: str, route: str, body: dict[str, Any],
             f"engine returned HTTP {outcome['status']} on {route}; the outcome is "
             f"UNKNOWN, so nothing is treated as confirmed and any pending record is kept",
         )
-    return outcome.get("body")
+    if "body" not in outcome:
+        # nexus-xmqr2: the thread ended on an exception outside its except tuple (a RecursionError from the Windows
+        # ssl class swap): no answer, so not the 404 that ``None`` stands for.
+        raise _Skip(f"{route}: the request thread ended with no result; the outcome is UNKNOWN")
+    return outcome["body"]
 
 
 def _get(base_url: str, token: str, route: str, params: dict[str, str],
@@ -643,7 +647,9 @@ def _get(base_url: str, token: str, route: str, params: dict[str, str],
         raise _Skip(f"transport failure on {route}: {_transport_error_text(outcome['error'])}")
     if "status" in outcome:
         raise _Skip(f"engine returned HTTP {outcome['status']} on {route}")
-    return outcome.get("body")
+    if "body" not in outcome:
+        raise _Skip(f"{route}: the request thread ended with no result; the outcome is UNKNOWN")  # nexus-xmqr2, as in _post
+    return outcome["body"]
 
 
 # --- the ask branch (RDR-245 Step 4) --------------------------------------------------------------
