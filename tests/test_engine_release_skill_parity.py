@@ -45,6 +45,7 @@ import check_engine_release_floor as gate
 import pytest
 import yaml
 
+from nexus import ci_service_verdict as v
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -714,7 +715,6 @@ def test_step_2_says_what_each_cancel_exit_means() -> None:
     assert "`cancel` exits 3 when it cannot read the freeze" in step_2
     assert "exits 4 for a `TAG_SHA` that is not a full 40-hex sha" in step_2
     assert "a clone that cannot answer exits 3, never" not in step_2, "the old sentence put every cause at exit 3"
-    from nexus import ci_service_verdict as v
 
     assert v.main(["cancel", "not-a-sha", "--dry-run"]) == 4, "the code returns 4 for a sha that is not 40-hex"
     assert v.cancel_superseded("o/r", "a" * 40, dry_run=True, has_commit=lambda c: False) is None, "a clone without the sha cannot answer: exit 3"
@@ -728,3 +728,22 @@ def test_the_deploy_relay_has_a_named_trigger_before_the_client_tag_and_the_depl
     assert "The client tag itself waits for conexus to confirm the redeploy is staged" in flat
     assert "the deploy relay fires at client-tag push" not in flat
     assert "before or at client-tag push" in _flat(RULES_DOC), "the rules file is the wording this matches"
+
+
+CLIENT_RELEASE_SKILL = REPO_ROOT / ".claude" / "skills" / "release" / "SKILL.md"
+SHARED_RELAY_TRIGGER = "a changeset or a data-shape change"
+SHARED_RELAY_FIGURES = (
+    "the floor, the seed count, the row-count reconciliation, the `nx upgrade` time and WAL figure, "
+    "the wall time of each start, and the engine named on each start line"
+)
+
+
+def test_both_release_skills_hold_the_deploy_request_on_the_same_trigger_and_quote_the_same_figures() -> None:
+    """Phase 4 review: the engine skill and the client release skill stated the 6e relay hold with different triggers
+    and different figure lists. Both now say the deploy request (Part 2) waits for client 6e on a paired cut that meets
+    engine Step 5b's trigger, and quotes one six-item figure list. A change to either skill alone fails here."""
+    for doc in (SKILL, CLIENT_RELEASE_SKILL):
+        text = _flat(doc)
+        assert SHARED_RELAY_TRIGGER in text, f"{doc.name} ({doc.parent.name}) must name the shared 6e relay trigger"
+        assert SHARED_RELAY_FIGURES in text, f"{doc.name} ({doc.parent.name}) must quote the shared 6e figure list"
+        assert "Part 2" in text and "Part 1" in text, f"{doc.name} ({doc.parent.name}) must name the two relay parts"
