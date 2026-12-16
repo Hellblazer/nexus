@@ -310,6 +310,37 @@ def test_leg_b_is_not_described_as_deleted_where_the_ruling_brought_it_back() ->
     assert not re.search(r"leg B", _text()), "the client skill states nothing about leg B beyond the table row"
 
 
+def test_each_rule_whose_script_is_not_on_develop_yet_names_a_procedure_that_works_today() -> None:
+    """nexus-zzbtl.8, .16 and .17 land after this text. A releaser reading develop must never meet a step they cannot carry out."""
+    section = _section("## The go and the rules of a cut")
+    # rule 1: the go check is a hand gh api reading today, and stays valid after the script lands
+    rule1 = section[section.index("1. "):section.index("2. ")]
+    assert "gh api" in rule1 and "Until nexus-zzbtl.17 lands" in rule1 and "stays valid after" in rule1
+    # rule 8: the stress run by hand
+    rule8 = section[section.index("8. "):]
+    assert "Until that script lands (nexus-zzbtl.8)" in rule8
+    assert "may be skipped only with a stated reason" in rule8 and "cut bead" in rule8
+    text = _text()
+    block = text[text.index("FILES=$(git diff --name-only --diff-filter=AM origin/develop...HEAD"):]
+    block = block[: block.index("```")]
+    for needle in ("lab-remote --host chas! -c lab-4c8g", "seq 16", "seq 25", "NX_TEST_SIGNAL_FENCE=fail", "-n 4",
+                   "--junit-xml=output/stress-integration.xml", "scripts/assert_integration_affected_ran.py",
+                   "--selected output/stress-selected.txt", '--collected "$n"'):
+        assert needle in block, needle
+    # the hand block leaves its files in git-ignored output/ so the gated-tree check stays clean
+    assert "output/" in (ROOT / ".gitignore").read_text(encoding="utf-8")
+    checker = (ROOT / "scripts" / "assert_integration_affected_ran.py").read_text(encoding="utf-8")
+    for flag in ("--junit", "--selected", "--collected"):
+        assert f'"{flag}"' in checker, flag
+    assert "NX_TEST_SIGNAL_FENCE" in (ROOT / "tests" / "_signal_fence.py").read_text(encoding="utf-8")
+    # 11b: the comparison is by hand today
+    step = _step("11b")
+    assert "Until the comparison command lands" in step
+    assert "git diff --name-only <green-sha> HEAD" in step
+    assert "make the proof" in step and "cut bead" in step
+    assert "An unverified equivalence is no proof" in step
+
+
 def test_the_go_is_two_goes_and_the_prep_commit_is_defined() -> None:
     section = _section("## The go and the rules of a cut")
     rule1 = section[section.index("1. "):section.index("2. ")]
