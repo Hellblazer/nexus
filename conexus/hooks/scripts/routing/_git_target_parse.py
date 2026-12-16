@@ -90,6 +90,7 @@ class Parsed:
     assigns: list[tuple[str, str]]  # every VAR=value seen, in order (prefix, standalone, export)
     home_reassigned: bool = False  # HOME= appears anywhere in the text (prefix, env, export, a nested body)
     makes_links: bool = False  # the text makes a link anywhere (ln, symlink, mklink, cp -s, ...), nested bodies included
+    fn_cmds: list = field(default_factory=list)  # commands of function bodies with no change of directory: they run wherever the shell is when called
 
 
 @dataclass
@@ -148,46 +149,6 @@ def expand(word: str, known: dict[str, str]) -> "str | None":
             return home + out[1:]
         return None
     return out
-
-
-_FRESH_N = 0
-
-
-def _fresh_dir(body: str) -> "str | None":
-    """The path ``$(mktemp -d ...)`` makes, as far as it can be placed: a new directory under ``TMPDIR`` (or the temp default), or
-    under the absolute template's own directory. None when the body is anything else, or names a template that is relative or that
-    the shell fills in. The name is made up (the run-time one is random); what is read from it is the directory around it."""
-    global _FRESH_N
-    try:
-        words = shlex.split(body)
-    except ValueError:
-        return None
-    if not words or os.path.basename(words[0]) != "mktemp" or "-d" not in words[1:] and "--directory" not in words[1:]:
-        return None
-    rest = [w for w in words[1:] if w not in ("-d", "--directory")]
-    under_tmp = "-t" in rest
-    rest = [w for w in rest if w != "-t"]
-    if len(rest) > 1 or any(w.startswith("-") or "$" in w or "`" in w or SUBST in w or any(c in w for c in "*?[{") for w in rest):
-        return None
-    import tempfile  # noqa: PLC0415
-    tmp = os.environ.get("TMPDIR") or tempfile.gettempdir()
-    _FRESH_N += 1
-    if not rest:
-        return os.path.join(tmp, f"nx-fresh-{_FRESH_N}")
-    if under_tmp:
-        return os.path.join(tmp, rest[0]) if "/" not in rest[0] and "\\" not in rest[0] else None
-    return rest[0] if _is_abs(rest[0]) else None
-
-
-def _fill_fresh_dirs(blanked: str, bodies: list[str]) -> tuple[str, list[str]]:
-    """*blanked* with each substitution that is a ``mktemp -d`` replaced by the directory it makes, and the bodies that are left. Only
-    when the placeholders and the bodies pair up one to one (a heredoc body can hold substitutions that leave no placeholder)."""
-    if SUBST not in blanked or blanked.count(SUBST) != len(bodies):
-        return blanked, bodies
-    paths = [_fresh_dir(b) for b in bodies]
-    it = iter(paths)
-    text = re.sub(re.escape(SUBST), lambda m: next(it) or SUBST, blanked)
-    return text, [b for b, p in zip(bodies, paths) if p is None]
 
 
 def _procsub(text: str) -> str:
@@ -395,6 +356,12 @@ def parse(command: str, cwd: str) -> Parsed:
     out.home_reassigned = HOME_ASSIGN_RE.search(command) is not None
     out.makes_links = LINKS_RE.search(command) is not None
     _parse_text(command, frozenset({cwd or None}), out, bodies, 0, cdpath)
+    if out.fn_cmds:  # a function body without a change of directory runs wherever the shell is when it is called, a `$( )` that calls it included
+        in_fn = {id(c) for c in out.fn_cmds}
+        everywhere = {d for c in out.cmds if id(c) not in in_fn for d in c.dirs} | {cwd or None}
+        anywhere = tuple(sorted(everywhere, key=lambda d: (d is None, d or "")))
+        for c in out.fn_cmds:
+            c.dirs = anywhere
     return out
 
 
@@ -404,7 +371,6 @@ def _parse_text(
     if depth > _sb._MAX_DEPTH:
         raise ParseFailure("substitution nesting")
     blanked, sub_bodies = _sb._split_substitutions(_procsub(text))
-    blanked, sub_bodies = _fill_fresh_dirs(blanked, sub_bodies)
     toks = _sb._tokens(_sb._preprocess(blanked))
     if toks is None:
         raise ParseFailure("tokenize")
@@ -417,6 +383,53 @@ def _parse_text(
     paired = len(holders) == len(sub_bodies)
     for i, body in enumerate(sub_bodies):
         _parse_text(body, (frozenset(holders[i].dirs) if paired else frozenset(seen_dirs)) or start, out, [], depth + 1, cdpath_env)
+
+
+_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: Builtins that run text or a file in the current shell: they can rewrite any name and change the directory.
+_RUNS_TEXT = frozenset({"eval", "source", ".", "exec"})
+
+
+def _rewrites(words: list[str]) -> "set[str] | None":
+    """The names a simple command may rewrite other than by a plain ``NAME=value`` (``read``, ``printf -v``, ``mapfile``, ``getopts``,
+    ``select``, ``let``, ``unset``, a ``for`` variable, ``declare -n``), or None when it may rewrite any of them (``eval``, ``source``,
+    ``.``, a command word the shell fills in). A name the command might hold is dropped whole, so the result is a superset."""
+    appended = {m.group(1) for w in words if (m := re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\+=", w))}  # `W+=x` appends: its value is not x
+    i = _head(words)[0]
+    if i >= len(words):
+        return appended
+    head = words[i]
+    if has_expansion(head):
+        return None
+    base = os.path.basename(head.replace("\\", "/")).lower()
+    rest = words[i + 1:]
+    if base in ("command", "builtin") and rest:
+        base, rest = os.path.basename(rest[0]).lower(), rest[1:]
+    if base in _RUNS_TEXT:
+        return None
+    if base == "for" or base == "select":
+        return ({rest[0]} if rest else set()) | appended
+    if base == "printf" and "-v" not in rest:
+        return appended
+    if base in ("declare", "typeset", "local") and any(a.startswith("-") and "n" in a[1:] for a in rest):
+        return None
+    if base in ("read", "mapfile", "readarray", "getopts", "printf", "unset", "let"):
+        if any(has_expansion(a) for a in rest):
+            return None
+        names = {m for a in rest if not a.startswith("-") or base == "let" for m in _ID.findall(a)}
+        return appended | names | {"REPLY", "OPTARG", "OPTIND", "MAPFILE"}
+    return appended
+
+
+def _body_runs_unknown(words: list[str]) -> bool:
+    """A command in a loop, function or ``case`` body that can change the directory without naming ``cd``: its command word is filled
+    in by the shell (``$CD $d``, ``c=cd; $c $d``) or it runs text or a file (``eval``, ``source``, ``.``)."""
+    i = _head(words)[0]
+    if i >= len(words):
+        return False
+    head = words[i]
+    base = os.path.basename(head.replace("\\", "/")).lower()
+    return has_expansion(head) or base in _RUNS_TEXT or (base in ("command", "builtin") and i + 1 < len(words) and words[i + 1] in _RUNS_TEXT)
 
 
 def _regions(events: list[tuple[str, object]]) -> tuple[list[bool], list[bool]]:
@@ -481,7 +494,7 @@ def _cmd_changes_dir(words: list[str]) -> bool:
             return True
         if w.startswith(("GIT_DIR=", "GIT_WORK_TREE=")) or "cd " in w:
             return True
-    return False
+    return _body_runs_unknown(words)
 
 
 def _region_facts(events: list[tuple[str, object]], flags: list[bool], fn_flags: list[bool]) -> tuple[list[bool], list[bool]]:
@@ -512,7 +525,6 @@ def _interpret(
 ) -> None:
     regions, fn_flags = _regions(events)
     region_changes, in_function = _region_facts(events, regions, fn_flags)
-    fn_cmds: list[Cmd] = []  # function bodies with no change of directory: they run wherever the shell is when called
     loops: list[tuple[frozenset, frozenset, frozenset]] = []  # (run of the header, ok after it, fail after it) of each open loop
     ok: frozenset = start
     fail: frozenset = start
@@ -523,8 +535,15 @@ def _interpret(
     stack: list[tuple[frozenset, frozenset, str]] = []
     cond_stack: list[tuple[frozenset, frozenset]] = []
     known: dict[str, str] = {HOME_MARK: "1"} if out.home_reassigned else {}
-    cond_assigned: set[str] = set()  # names assigned in a command that only runs when the one before it succeeds (or fails)
+    cond_assigned: set[str] = set()  # names assigned in a command that only runs when the one before it succeeds
     maybe: dict[str, str] = {}
+    lst_ok: frozenset = start  # where the shell is at the start of the current and/or list: a list ended by `&` runs in a subshell
+    lst_fail: frozenset = start
+    snaps: list[tuple[dict, dict, set]] = []  # names as they were at each open `(`: a subshell's assignments do not outlive it
+    if_depth = 0
+    pwd_set = False  # PWD was assigned or rewritten: `$PWD` is no longer the directory the last cd reached
+    cmd_words = [val for kind, val in events if kind == "simple"]
+    home_mark = {HOME_MARK: "1"} if out.home_reassigned else {}
     cdpath = cdpath_env
     last_op = ";"
     ci = 0
@@ -535,12 +554,18 @@ def _interpret(
             op = val  # type: ignore[assignment]
             if op == "(":
                 stack.append((ok, fail, "sub"))
+                snaps.append((dict(known), dict(maybe), set(cond_assigned)))
                 last_op = "("
                 continue
             if op == ")":
                 if stack:
                     s_ok, s_fail, _mode = stack.pop()
                     ok, fail = s_ok, s_fail
+                if snaps:
+                    k0, m0, c0 = snaps.pop()
+                    known.clear(); known.update(k0)
+                    maybe.clear(); maybe.update(m0)
+                    cond_assigned.clear(); cond_assigned.update(c0)
                 last_op = ";"
                 continue
             if op == AND:
@@ -549,6 +574,9 @@ def _interpret(
                 acc = acc | ok
             elif op in (";", ";;"):
                 acc = frozenset()
+                lst_ok, lst_fail = ok, fail
+            elif op == "&":
+                ok, fail = lst_ok, lst_fail  # the whole list before `&` ran in a subshell: nothing it did reaches what follows
             last_op = op  # type: ignore[assignment]
             continue
         words: list[str] = val  # type: ignore[assignment]
@@ -570,13 +598,13 @@ def _interpret(
         elif last_op == "||":
             run = fail
         elif last_op == "&":
-            run = prev_r
+            run = ok | fail
         else:
             run = ok | fail
         first = words[0]
-        if cond_assigned and last_op not in (AND, "||", "|", "|&"):
-            # past the end of its chain, such a name has its value only when the whole chain ran: after `cd X && W=$PWD; ...` a failed
-            # cd leaves W unset, and `git -C "$W"` is then `git -C ""`, which stays where it is
+        if cond_assigned and last_op not in (AND, "|", "|&"):
+            # past the end of its chain, such a name has its value only when the whole chain ran: after `cd X && W=$PWD; ...` or on the
+            # right of `||` a failed cd leaves W unset, and `git -C "$W"` is then `git -C ""`, which stays where it is
             for name in cond_assigned:
                 if name in known:
                     maybe[name] = known.pop(name)
@@ -600,7 +628,15 @@ def _interpret(
         eff_run = frozenset({None}) if (in_region and region_changes[ci - 1]) else run
         # `$PWD` is the one directory this command runs in, when there is only one (after `cd X &&`, not after `cd X;`)
         pwd = next(iter(eff_run)) if len(eff_run) == 1 and None not in eff_run else None
-        here = known if (pwd is None or "PWD" in known) else {**known, "PWD": pwd}
+        here = known if (pwd is None or pwd_set or "PWD" in known) else {**known, "PWD": pwd}
+        in_fn_body = in_region and in_function[ci - 1]
+        if in_fn_body:  # a function runs later, with the names as they are then: nothing assigned before its definition is read in it
+            here = dict(home_mark)
+        lead = _lead(words)
+        if lead == "if":
+            if_depth += 1
+        elif first == "fi" and if_depth:
+            if_depth -= 1
         if idx_head < len(words) and has_expansion(head_word):
             literal = expand(head_word, here)
             parts: "list[str] | None" = None
@@ -617,9 +653,9 @@ def _interpret(
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
         cmd = Cmd(words, idx_head, assigns, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
                   env_chdir=env_chdir,
-                  known=dict(here), maybe=dict(maybe))
+                  known=dict(here), maybe={} if in_fn_body else dict(maybe))
         if in_region and in_function[ci - 1] and not region_changes[ci - 1]:
-            fn_cmds.append(cmd)
+            out.fn_cmds.append(cmd)
         for op, _operand in redirs:
             if op in ("<<", "<<-") and body_queue:
                 body_queue.pop(0)  # a heredoc body is text for the command that reads it, never a command of ours
@@ -635,17 +671,20 @@ def _interpret(
                 if m:
                     pairs.append((m.group(1), m.group(2)))
                     out.assigns.append((m.group(1), m.group(2)))
+            # a plain assignment that runs for certain, in the current shell, sets the name; anywhere else (a compound body, a group, a
+            # pipeline or background stage, the right of `||`, an `if`) the name may be unset or old afterwards, so it is dropped
+            sure = not (in_region or if_depth or stack or discard or last_op in ("|", "|&", "||"))
             for name, value in pairs:
                 maybe.pop(name, None)
-                if last_op in (AND, "||"):
-                    cond_assigned.add(name)
-                else:
-                    cond_assigned.discard(name)
+                cond_assigned.discard(name)
+                pwd_set = pwd_set or name == "PWD"
                 if name == "HOME":
                     known[HOME_MARK] = "1"  # a reassigned HOME: a bare cd and a ~ no longer name the account's home
-                lit = expand(value, here)
+                lit = expand(value, here) if sure else None
                 if lit is not None:
                     known[name] = lit
+                    if last_op == AND:
+                        cond_assigned.add(name)
                 else:
                     known.pop(name, None)
                 if name == "CDPATH":
@@ -661,6 +700,31 @@ def _interpret(
         for name, _v in [(m.group(1), m.group(2)) for a in words if (m := _ASSIGN.match(a))]:
             if name in ("GIT_DIR", "GIT_WORK_TREE"):
                 out.has_dir_change = True
+        rewritten = _rewrites(words)
+        pwd_set = pwd_set or rewritten is None or "PWD" in rewritten
+        if rewritten is None:
+            known.clear(); known.update(home_mark)
+            maybe.clear(); cond_assigned.clear()
+        else:
+            for name in rewritten:
+                known.pop(name, None); maybe.pop(name, None); cond_assigned.discard(name)
+        if lead in _LOOP_OPEN:  # a name rewritten anywhere in the loop is unknown at its first pass too
+            depth_l = 0
+            for body_words in cmd_words[ci - 1:]:
+                bl = _lead(body_words)
+                if bl in _LOOP_OPEN:
+                    depth_l += 1
+                if "done" in body_words[:1]:
+                    depth_l -= 1
+                    if depth_l <= 0:
+                        break
+                body_rw = _rewrites(body_words)
+                if body_rw is None:
+                    known.clear(); known.update(home_mark); maybe.clear(); cond_assigned.clear()
+                else:
+                    names = body_rw | {m.group(1) for w in body_words if (m := _ASSIGN.match(w))}
+                    for name in names:
+                        known.pop(name, None); maybe.pop(name, None); cond_assigned.discard(name)
         # Its effect on the directory.
         if in_region and region_changes[ci - 1] and base in ("cd", "pushd", "popd"):
             c_ok = c_fail = run | frozenset({None})
@@ -673,6 +737,8 @@ def _interpret(
             c_ok = c_fail = frozenset()
         else:
             c_ok = c_fail = run
+        if base in ("cd", "pushd", "popd") and "!" in words[:idx_head]:
+            c_ok, c_fail = c_fail, c_ok  # `! cd X`: the command after `&&` runs when the cd FAILED
         if is_cond:
             cond_stack.append((c_ok, c_fail))
         if first == "fi" and cond_stack:
@@ -686,7 +752,12 @@ def _interpret(
         if discard:
             c_ok = c_fail = run
         if last_op in ("|", "|&"):
-            c_ok, c_fail = ok, fail  # a later stage of a pipeline moves nothing: the chain's fallback (a failed `cd X &&`) stays
+            # a later stage of a pipeline moves nothing (the chain's fallback, a failed `cd X &&`, stays) except in the shells that run the
+            # last stage in the current one (zsh, bash with lastpipe): there a `cd` may take effect
+            if base in ("cd", "pushd", "popd") and not discard:
+                c_ok = c_fail = ok | fail | c_ok | c_fail
+            else:
+                c_ok, c_fail = ok, fail
         # Combine with the operator in front.
         if last_op == AND:
             ok, fail = c_ok, and_fail | c_fail
@@ -706,10 +777,6 @@ def _interpret(
         seen_dirs.update(fail)
         if idx_head < len(words) and base == "trap":
             out.has_dir_change = out.has_dir_change or any("cd " in w for w in words)
-    if fn_cmds:  # a function body without a change of directory runs wherever the shell is when it is called
-        anywhere = tuple(sorted(seen_dirs, key=lambda d: (d is None, d or "")))
-        for c in fn_cmds:
-            c.dirs = anywhere
 
 
 def git_call(cmd: Cmd) -> "GitCall | None":
