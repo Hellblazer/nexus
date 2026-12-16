@@ -38,6 +38,7 @@ The go is Sam's instruction to cut a named release (Step 4), and the freeze happ
 TAG_SHA=$(git rev-parse origin/develop)      # the tip, only when it is green; else the newest green commit the go names
 gh api --paginate "repos/Hellblazer/nexus/commits/$TAG_SHA/check-runs?per_page=100" \
   -q '.check_runs[] | select(.conclusion != "success" and .conclusion != "skipped") | .name + " " + (.conclusion // .status)'   # empty = green
+gh api "repos/Hellblazer/nexus/commits/$TAG_SHA/check-runs?per_page=1" -q .total_count   # 0 = CI has not queued yet: not green
 git worktree add --detach ../nexus-wt/engine-cut-"$TAG_SHA" "$TAG_SHA"
 TAG_TREE=$(cd ../nexus-wt/engine-cut-"$TAG_SHA" && pwd)
 ```
@@ -383,9 +384,9 @@ its build lease is its own: it does not queue behind Step 3h's legs, which build
 `--accept-skip`, `--no-ledger-entries-ok` and `--expect-red`: it reads no ledger and has no way to skip or excuse a route.
 Two tenants share one loopback engine, so nothing leaves the machine and no window or credential is involved. Any `FAIL`,
 a route the client never called, or a report that ends `CLOUD LEG FAILED` holds the deploy and the client tag, not the
-engine tag, and the fix rides a successor cut (Step 4). A probe that fails here is a stale probe or an engine
-regression: read the step's status before deciding which, and fix the probe in
-`tests/e2e/lib/cloud_leg_route_snippets.py` rather than excusing it. Paste the report, from the `examined` line to the
+engine tag. A probe that fails here is a stale probe or an engine regression: read the step's status before deciding
+which. A stale probe is fixed in `tests/e2e/lib/cloud_leg_route_snippets.py`, never excused, and 3j is rerun against
+the same engine tag. An engine regression rides a successor cut (Step 4). Paste the report, from the `examined` line to the
 verdict line, onto the cut bead. This step does not test the edge, the CDN or the deployed engine: the release skill's
 Step 6f runs the cloud leg against them once, after the deploy, with `--require-deployed`.
 
@@ -583,12 +584,14 @@ Two legs added by nexus-wbfpw.50 cover the RDR-192 surface through the same edge
 
 Client version to run it from: the working tree (`HEAD`) — this script has no separate published-client mode. This step's job is edge-contract visibility, not client-write compatibility.
 
-An unpaired cut also runs the cloud leg once, now (a paired cut's client release runs it as its Step 6f, after this deploy): no client release follows to run it, and a pre-tag run cannot show a route or header the cut adds. Run it in an announced window against the cloud test tenant only, with the candidate wheel and gate jar built from the tag tree. `--require-deployed` fails on any route the cloud still lacks; paste the report, from the `examined` line to the verdict line, onto the cut bead:
+An unpaired cut also runs the cloud leg once, now (a paired cut's client release runs it as its Step 6f, after this deploy): no client release follows to run it, and a pre-tag run cannot show a route or header the cut adds. Run it in an announced window against the cloud test tenant only, with the candidate wheel and gate jar built from the tag tree. `--require-deployed` fails on any route the cloud still lacks. An unpaired cut's wire ledger has no `## Unshipped` entry, or only `[additive]` ones, so the leg drives the fixed core and needs `--no-ledger-entries-ok` with that reason; drop the flag when the ledger lists routes for this cut. Paste the report, from the `examined` line to the verdict line, onto the cut bead:
 
 ```bash
+cd "$TAG_TREE"
 rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/
 scripts/build-gate-jar.sh
-tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-*.whl --window <id> --require-deployed
+tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-*.whl --window <id> --require-deployed \
+  --no-ledger-entries-ok "unpaired cut: no Unshipped ledger entry for this engine"
 ```
 
 ### 6.2. Post-deploy cloud backup round trip (MANDATORY, in the deploy window)
