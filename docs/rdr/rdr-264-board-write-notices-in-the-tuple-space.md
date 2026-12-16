@@ -325,7 +325,7 @@ files (`AuthFilter`, `BoardReadGuard`), `MemoryHandler` (the board-read refusal 
   reconciles, at 2026-12-16 03:21:38Z, which the next ordinary notice pass named
   1 to 3 s later: the reconcile ran ahead of delivery, which is not the
   late-commit window. The bench is the only support for this assumption.
-  **Disposition**: pending Sam's decision (board ask rdr264-assumption4, 2026-12-16).
+  **Disposition**: accepted unverified at close by Sam, 2026-12-16 (in session, ask rdr264-assumption4: "Accept unverified"), on the bench's margin (3.09 s against 35 s) and a first week with no skipped notice.
 - [x] The extra statements on a `threads` or `asks` write cost little. —
   **Status**: Measured in Phase 1 Step 4 (`MemoryNoticesMeasurementTest`, one run
   on chas `lab-m`, 2026-12-06; nexus-mm7xj.4 comment): a `threads` put with a
