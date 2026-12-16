@@ -1190,10 +1190,18 @@ The two reader scenarios above belong to the consumer, the labrun board panel, w
    **Expected**: over the first week the panel's hourly reconcile finds no
    change the notices missed, or each one it finds is explained by a
    `memory_notice_failed` line, a `memory_notice_cap` line, or the late-commit window.
-   **Status at close (2026-12-16)**: not ticked. The week-one report is recorded
-   on nexus-mm7xj.9; the engine-log cross-check (`memory_notice_failed`,
-   `memory_notice_cap`) and the cause of the 2026-12-12 02:06-15:04 PST stretch
-   of 503s are still open.
+   **Status at close (2026-12-16)**: met. The week-one report is recorded on
+   nexus-mm7xj.9. Over 124 hourly reconciles one found changes (2026-12-16
+   03:21:38Z, six writes), and the next ordinary notice pass named all six 1 to
+   3 s later: the reconcile ran ahead of delivery, and no notice was missed. The
+   cloud engine log (CloudWatch `/conexus/dev/engine`, 2026-12-09 14:37Z to
+   2026-12-16 16:00Z, read in a window Sam opened) has 0 `memory_notice_failed`
+   and 0 `memory_notice_cap` lines; the positive control, the engine's boot line
+   `tuple_template_registry_loaded`, appears 8 times in the same window. The
+   panel's 505 503s of 2026-12-12 10:06Z-23:04Z did not come from the engine:
+   its access log for that span shows 45,585 `POST /v1/tuples/wait` answered
+   200, 3 answered 401 and none answered 503, so they were returned in front
+   of the engine, by the edge or its proxy.
 
 ### Performance Expectations
 
