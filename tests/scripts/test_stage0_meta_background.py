@@ -243,10 +243,22 @@ def test_a_tip_that_is_not_head_is_judged_in_the_push_not_unverified(tmp_path: P
     assert not inline.ok and inline.detail.startswith("UNVERIFIED") and "tip is not HEAD" in inline.detail
 
 
-def test_a_stale_manifest_is_still_unverified_in_the_push_and_defers_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    always = {f"tests/t{i}.py": "not in the manifest (new since the build): surface unknown" for i in range(5)}
-    stale = (0, json.dumps({"always": always, "selected": {}, "known": 5, "changed": ["x"]}))
-    result, seen = _run_meta_leg(_ctx(tmp_path, meta_background=True), monkeypatch, select=stale)
+STALE = (0, json.dumps({"always": {f"tests/t{i}.py": "not in the manifest (new since the build): surface unknown" for i in range(5)},
+                        "selected": {}, "known": 5, "changed": ["x"]}))
+
+
+def test_a_stale_manifest_defers_the_job_to_run_all_meta_tests_instead_of_running_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every known meta-test listed as run-all used to make the leg a red UNVERIFIED with nothing run. The job is detached now (no push waits for
+    it), and ``meta_tests.py run`` runs the run-all tests, so the leg defers like any other and names what the job will do."""
+    result, seen = _run_meta_leg(_ctx(tmp_path, meta_background=True), monkeypatch, select=STALE)
+    assert result.deferred and not result.ok and not result.detail.startswith("UNVERIFIED") and len(seen) == 1
+    assert "all 5 meta-tests are run-all" in result.detail and "runs all of them" in result.detail
+    text = s0.render_report(_ctx(tmp_path), {"meta-tests": result}, {}, 1.0, "enforce", [])
+    assert "PUSH_STAGE0_DEFERRED meta-tests" in text and "all 5 meta-tests are run-all" in text and "PUSH_STAGE0_RED" not in text
+
+
+def test_a_stale_manifest_is_still_unverified_inline_where_running_them_all_would_outlast_the_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, seen = _run_meta_leg(_ctx(tmp_path), monkeypatch, select=STALE)
     assert not result.ok and not result.deferred and result.detail.startswith("UNVERIFIED") and len(seen) == 1
 
 
@@ -310,13 +322,21 @@ def test_stage_0_with_the_flag_defers_the_leg_writes_the_launch_note_and_starts_
     assert not scratch.rec.exists(), "and the meta-tests were not run"
 
 
-def test_a_stage_0_that_defers_nothing_writes_no_note(scratch: Scratch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                      capsys: pytest.CaptureFixture[str]) -> None:
-    always = {f"tests/t{i}.py": "not in the manifest (new since the build): surface unknown" for i in range(5)}
-    monkeypatch.setattr(s0, "_exec", lambda argv, cwd, cost: (0, json.dumps({"always": always, "selected": {}, "known": 5, "changed": ["x"]})))
+def test_a_stage_0_with_a_stale_manifest_writes_the_note_so_the_job_runs_all(scratch: Scratch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                              capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(s0, "_exec", lambda argv, cwd, cost: STALE)
     note = tmp_path / "launch.txt"
     code, out = _stage0_main(scratch, tmp_path, capsys, "--meta-background", "--launch-note", str(note))
-    assert code == 0 and "PUSH_STAGE0_RED meta-tests" in out and not note.exists(), "an UNVERIFIED leg is a red, and nothing is launched for it"
+    assert code == 0 and "PUSH_STAGE0_DEFERRED meta-tests" in out and "PUSH_STAGE0_RED" not in out
+    assert note.read_text().splitlines() == [f"tip={scratch.tip}", f"tree={scratch.tree}", f"base={scratch.base}"]
+
+
+def test_a_stage_0_with_no_deferred_leg_writes_no_note(scratch: Scratch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                       capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(s0, "_exec", lambda argv, cwd, cost: (2, "boom"))
+    note = tmp_path / "launch.txt"
+    code, out = _stage0_main(scratch, tmp_path, capsys, "--meta-background", "--launch-note", str(note))
+    assert code == 0 and "PUSH_STAGE0_RED meta-tests" in out and not note.exists(), "an UNVERIFIED selection is a red, and nothing is launched for it"
 
 
 def test_the_flag_needs_the_note_it_writes_to(scratch: Scratch, tmp_path: Path) -> None:

@@ -5,17 +5,20 @@ Each test here fails without its fix. They are in their own file because test_st
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 import stage0_checks as s0
+from nexus.ci_service_verdict import RunRecord
 
 REPO = Path(__file__).resolve().parents[2]
 _TICK = threading.Event()   # never set: a bounded pause between polls that sleep_ratchet.py does not count
@@ -236,3 +239,110 @@ def test_the_maven_run_waits_for_the_lease_for_less_than_the_legs_bound(tmp_path
     assert s0.lease_wait_s() == 7, "a caller's smaller wait wins"
     monkeypatch.setenv("NX_BUILD_LEASE_WAIT", "99999")
     assert s0.lease_wait_s() == wait, "a larger one does not lift the bound"
+
+
+# ── F1: the develop livelock line prints from stage 0 ────────────────────────
+
+NOW = datetime(2026, 12, 16, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _develop_run(run_id: int, *, age_h: float, status: str = "queued", conclusion: str | None = None) -> RunRecord:
+    created = NOW - timedelta(hours=age_h)
+    return RunRecord(run_id, "Service CI", "push", "a" * 40, "develop", status, conclusion, created, created)
+
+
+def _line(runs, **kw) -> str:
+    ctx = s0.Ctx(repo=Path("."), tree=Path("."), base="b", tip="t" * 40, base_sha="b" * 40, tree_sha="e" * 40, paths=set(), python="python3")
+    return s0.livelock_line(ctx, fetch=lambda _repo: runs, now=NOW, **kw)
+
+
+def test_a_develop_run_waiting_over_four_hours_prints_fired_yes() -> None:
+    line = _line([_develop_run(11, age_h=5.0), _develop_run(10, age_h=9.0, status="completed", conclusion="success")])
+    assert line.startswith("SERVICE_CI_LIVELOCK mode=report owner=release fired=yes") and "oldest_waiting_hours=5.0" in line, line
+
+
+def test_a_recent_wait_prints_fired_no_with_the_counts_it_read() -> None:
+    line = _line([_develop_run(11, age_h=1.0)])
+    assert " fired=no " in line and "runs_waiting=1" in line and "runs_read=1" in line, line
+
+
+def test_an_unreadable_listing_prints_unchecked_never_nothing() -> None:
+    line = _line(None)
+    assert line.startswith("SERVICE_CI_LIVELOCK") and "unchecked" in line and "fired=" not in line, line
+
+
+def test_the_line_is_in_the_report_and_never_a_red(clone, capsys) -> None:
+    """Through the real advisory table and ``main``: the line is in the one report block, a firing alarm is a report line and not a refusal."""
+    work, tip = clone
+    code = s0.main(["--repo", str(work), "--tip", tip, "--base", "refs/remotes/origin/develop", "--enforce"], legs_factory=lambda _ctx: ([], {}))
+    out = capsys.readouterr().out
+    assert code == 0 and "PUSH_STAGE0_ADVISORY SERVICE_CI_LIVELOCK mode=report owner=release unchecked" in out, out
+    assert out.index("PUSH_STAGE0_ADVISORY SERVICE_CI_LIVELOCK") < out.index("PUSH_STAGE0_REPORT_END")
+
+
+def test_the_firing_line_reaches_the_report_through_the_advisory_table(clone, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    fired = "SERVICE_CI_LIVELOCK mode=report owner=release fired=yes oldest_waiting_hours=5.0 last_verdict_run=10 runs_waiting=1 runs_read=2 window_hours=4"
+    monkeypatch.setattr(s0, "livelock_line", lambda _ctx: fired)
+    monkeypatch.setattr(s0, "ADVISORIES", (s0.livelock_line,))
+    work, tip = clone
+    code = s0.main(["--repo", str(work), "--tip", tip, "--base", "refs/remotes/origin/develop", "--enforce"], legs_factory=lambda _ctx: ([], {}))
+    assert code == 0 and f"PUSH_STAGE0_ADVISORY {fired}" in capsys.readouterr().out
+
+
+def test_a_python_without_the_nexus_package_prints_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+    real_import = builtins.__import__
+
+    def no_nexus(name, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003
+        if name == "nexus":
+            raise ModuleNotFoundError("No module named 'structlog'")      # what the system Python gives: the package's own dependency is absent
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_nexus)
+    line = _line([])
+    assert "unchecked" in line and "not importable" in line, line
+
+
+def test_the_github_read_is_bounded_by_the_module_and_off_in_the_tests() -> None:
+    from nexus import ci_service_verdict as verdicts
+    assert verdicts._GH_TIMEOUT_S <= 60, "the one gh call stage 0 makes is bounded"
+    ctx = s0.Ctx(repo=Path("."), tree=Path("."), base="b", tip="t" * 40, base_sha="b" * 40, tree_sha="e" * 40, paths=set(), python="python3")
+    assert "the GitHub read is off" in s0.livelock_line(ctx), "the autouse fixture keeps every stage 0 test off the network"
+
+
+# ── M-h: the staleness advisory reuses the meta-tests leg's selection ────────
+
+def test_the_staleness_advisory_reuses_the_selection_the_meta_tests_leg_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The advisory ran ``meta_tests.py staleness`` after the legs, which selects again (about 13 s on the real tree). The leg's ``select --json``
+    now carries the report; the advisory reads it and runs nothing."""
+    alarm = {"alarm": True, "line": "meta-surfaces staleness (report mode, owner release): ALARM (40.0 days old)"}
+    picked = json.dumps({"always": {}, "selected": {"tests/a.py": "x"}, "known": 5, "changed": ["x"], "java": {}, "java_known": 0, "staleness": alarm})
+    verbs: list[str] = []
+
+    def fake_exec(argv, cwd, cost, extra_env=None):  # noqa: ANN001
+        verbs.append(argv[2])
+        return (0, picked) if argv[2] == "select" else (0, "meta-tests ran in 1.0s (exit 0)\n")
+
+    monkeypatch.setattr(s0, "_exec", fake_exec)
+    tree = tmp_path / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "scripts" / "meta_tests.py").write_text("")
+    ctx = s0.Ctx(repo=tmp_path, tree=tree, base="b", tip="t" * 40, base_sha="b" * 40, tree_sha="e" * 40, paths={"src/nexus/a.py"}, python="python3",
+                 meta_background=True)
+    leg = next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "meta-tests")
+    s0.run_leg(leg, ctx)
+    assert verbs == ["select"] and ctx.selection_staleness == alarm
+    assert s0.staleness_line(ctx) == alarm["line"] and verbs == ["select"], "no second selection"
+    ctx.selection_staleness = {"alarm": False, "line": "ok"}
+    assert s0.staleness_line(ctx) is None and verbs == ["select"], "under the lines: silent, still no second selection"
+
+
+def test_the_advisory_still_runs_the_staleness_command_when_no_selection_carried_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older tip's meta_tests.py has no ``staleness`` key in its select output, and a range with no meta-tests leg has no selection."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(s0, "_exec", lambda argv, cwd, cost, extra_env=None: (seen.append(list(argv)) or (0, json.dumps({"alarm": False, "line": "ok"}))))
+    tree = tmp_path / "tree"
+    (tree / "scripts").mkdir(parents=True)
+    (tree / "scripts" / "meta_tests.py").write_text("")
+    ctx = s0.Ctx(repo=tmp_path, tree=tree, base="b", tip="t" * 40, base_sha="b" * 40, tree_sha="e" * 40, paths=set(), python="python3")
+    assert s0.staleness_line(ctx) is None and [a[2] for a in seen] == ["staleness"]

@@ -67,6 +67,7 @@ import threading
 import time
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -173,6 +174,7 @@ class Ctx:
     java_lab_class: str = ""
     meta_background: bool = False          # the meta-tests leg is deferred to a detached job the push script launches after PUSH_OK (a hand run: inline)
     artifact_dir: Path | None = None       # the hand-over file's private directory, where the detached job's files are (the last-job advisory reads it)
+    selection_staleness: dict | None = None  # the "staleness" object of the meta-tests leg's ``select --json`` on the tip's tree (alarm, line); the advisory reuses it
 
 
 # ── running a command ───────────────────────────────────────────────────────
@@ -227,6 +229,9 @@ def _census_leg(name: str, script: str) -> Leg:
     return Leg(name, CHEAP, run, needs=(script,), reproduce=reproduce)
 
 
+DEFERRED_DETAIL = "the detached job starts after the push lands"
+
+
 def _unusable_selection_detail(picked: dict) -> str | None:
     """Why ``meta_tests.py select`` offers nothing to select by (every known meta-test is listed as "run whatever the diff"), else None.
     meta_tests gives the same reason text for a stale build and for a changed shared helper or conftest, so the cause is named by what it
@@ -258,11 +263,18 @@ def _meta_leg(ctx: Ctx) -> Leg:
             picked = None
         if not isinstance(picked, dict):
             return _red(f"UNVERIFIED: scripts/meta_tests.py select gave no readable selection (exit {code}).\n{_clip(out)}", reproduce)
+        if deferred or (ctx.clean and ctx.head_is_tip):      # the selection read the tip's tree: the staleness advisory need not select again
+            reading = picked.get("staleness")
+            ctx.selection_staleness = reading if isinstance(reading, dict) else None
         unusable = _unusable_selection_detail(picked)
-        if unusable:
+        if unusable and not deferred:
             return _red(unusable, reproduce)
         if deferred:
-            return LegResult(False, "the detached job starts after the push lands", deferred=True, reproduce=reproduce)
+            # A manifest that selects nothing by the diff (every test is listed as run-all) is not a reason to run nothing: the detached job runs
+            # all of them, as ``meta_tests.py run`` does for tests whose surface it cannot trace. The staleness advisory carries the alarm.
+            detail = DEFERRED_DETAIL if not unusable else (f"the manifest selects nothing by the diff: all {picked.get('known')} meta-tests are run-all, "
+                                                            "so the detached job runs all of them (rebuild with scripts/meta_tests.py build)")
+            return LegResult(False, detail, deferred=True, reproduce=reproduce)
         code, out = _exec([ctx.python, "scripts/meta_tests.py", "run", "--base", ctx.base, "--repo", str(ctx.repo), *meta_bg.META_ARGS], ctx.repo, MEDIUM)
         problem = meta_bg.run_problem(code, out)
         return _red(problem, reproduce) if problem else LegResult(True, reproduce=reproduce)
@@ -605,6 +617,9 @@ def staleness_line(ctx: Ctx) -> str | None:
     or the tree has no meta_tests.py. Report mode: an alarm prints, it never refuses."""
     if not (ctx.tree / "scripts" / "meta_tests.py").is_file():
         return None
+    cached = ctx.selection_staleness
+    if isinstance(cached, dict) and isinstance(cached.get("alarm"), bool):      # the meta-tests leg's selection already carried it (about 13 s saved)
+        return str(cached.get("line") or "meta-surfaces staleness: ALARM (no report line)") if cached["alarm"] else None
     code, out = _exec([ctx.python, "scripts/meta_tests.py", "staleness", "--repo", str(ctx.tree), "--json"], ctx.tree, CHEAP)
     report = _first_json_object(out)
     if report is None or not isinstance(report.get("alarm"), bool):
@@ -627,10 +642,22 @@ def _first_json_object(text: str) -> dict | None:
     return None
 
 
-def livelock_line(ctx: Ctx) -> str | None:
-    """HOME of the develop-CI livelock alarm (nexus-zzbtl.4): the no-verdict-for-4-hours line prints from stage 0, the one place a pusher
-    reads. Return one line, or None."""
-    return None
+LIVELOCK_MARKER = "SERVICE_CI_LIVELOCK"
+
+
+def livelock_line(ctx: Ctx, *, fetch: Callable[[str], list | None] | None = None, now: datetime | None = None) -> str:
+    """The develop Service CI livelock line (nexus-zzbtl.4, ``nexus.ci_service_verdict.livelock_line``): fired=yes when a develop push run has waited
+    longer than four hours for a verdict, fired=no with the counts it read otherwise. One line every run, so a stage 0 that read nothing is
+    visible. Report mode: it never refuses. Bounded by the module's own 30 s gh read; an unreadable listing or a Python without ``nexus`` is an
+    ``unchecked`` line, never a quiet one. *fetch* and *now* are for tests; ``NX_STAGE0_NO_LIVELOCK_READ=1`` (the tests set it) skips the GitHub read
+    and says so in the line."""
+    if fetch is None and os.environ.get("NX_STAGE0_NO_LIVELOCK_READ"):
+        return f"{LIVELOCK_MARKER} mode=report owner=release unchecked: the GitHub read is off (NX_STAGE0_NO_LIVELOCK_READ)"
+    try:
+        from nexus import ci_service_verdict as verdicts
+    except ImportError as exc:     # the push script's Python may be a system one without the package's dependencies
+        return f"{LIVELOCK_MARKER} mode=report owner=release unchecked: the nexus package is not importable here ({type(exc).__name__}: {exc})"
+    return verdicts.livelock_line(verdicts.DEFAULT_REPO, now or datetime.now(timezone.utc), fetch or verdicts.fetch_develop_runs)
 
 
 def last_background_line(ctx: Ctx) -> str | None:
@@ -691,7 +718,8 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
     greens = [f"{n}({r.seconds:.1f}s)" for n, r in results.items() if r.ok and r.note != "reused"]
     if greens:
         lines.append("PUSH_STAGE0_GREEN " + " ".join(greens))
-    lines += [f"PUSH_STAGE0_DEFERRED {n}: the detached job starts after PUSH_OK (git-push-develop.sh); a refused or print-only push starts none" for n in deferred]
+    lines += [f"PUSH_STAGE0_DEFERRED {n}: the detached job starts after PUSH_OK (git-push-develop.sh); a refused or print-only push starts none"
+              + (f" ({results[n].detail})" if results[n].detail and results[n].detail != DEFERRED_DETAIL else "") for n in deferred]
     lines += [f"PUSH_STAGE0_REUSED {n} (green earlier on this tree)" for n in reused]
     lines += [f"PUSH_STAGE0_SKIPPED {n} reason={why}" for n, why in skipped.items()]
     lines += [line if line.startswith("PUSH_STAGE0_") else f"PUSH_STAGE0_ADVISORY {line}"       # a line with its own token (the last-job line) stands alone

@@ -400,11 +400,9 @@ def test_the_first_run_triage_gate_reads_the_two_closed_statuses_only() -> None:
 
 # ── the two named spots other beads fill ─────────────────────────────────────
 
-def test_the_livelock_line_has_its_named_home_and_prints_nothing_yet(tmp_path: Path) -> None:
+def test_the_staleness_advisory_has_nothing_to_say_on_a_tree_with_no_meta_tests(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path)
     assert s0.staleness_line(ctx) is None, "a tree with no scripts/meta_tests.py has no staleness to report"
-    assert s0.livelock_line(ctx) is None, "nexus-zzbtl.4 fills this"
-    assert "PUSH_STAGE0_ADVISORY" not in s0.render_report(ctx, {}, {}, 0.0, "report")
 
 
 def test_the_staleness_line_prints_the_alarm_and_stays_silent_under_the_lines(tmp_path: Path) -> None:
