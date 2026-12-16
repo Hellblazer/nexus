@@ -674,7 +674,7 @@ def test_a_start_note_is_no_evidence_of_a_running_job(scratch: Scratch) -> None:
     scratch.files.verdict.unlink()
     fd = mb._open_lock(scratch.files.lock)
     try:
-        assert mb._try_lock(fd)
+        _wait(lambda: mb._try_lock(fd), "the first job to exit and release its lock (it writes the verdict before it exits)")
         _done, line = _launch_in_child(scratch, scratch.env())
         assert line.endswith("(already running)"), f"a non-numeric note neither crashes the launch nor invents a pid: {line}"
         assert "result=aborted" not in mb.last_background_line(scratch.directory), "and the advisory copes with it too"
