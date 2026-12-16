@@ -266,8 +266,10 @@ def test_o34_watch_hook_logs_a_base_then_same_and_flags_every_kind_of_change_in_
     env = _build_o34(tmp_path)
     cfg = yaml.safe_load((O34 / "case.yaml").read_text(encoding="utf-8"))
     assert cfg["plugins"] == ["../..", "repo-watch"]
-    manifest = json.loads((O34 / "repo-watch" / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    assert manifest["name"] == "repo-watch", "the mini-plugin names itself, so a ${CLAUDE_PLUGIN_ROOT} ref resolves against it"
+    assert not (O34 / "repo-watch" / ".claude-plugin").exists(), (
+        "the mini-plugin carries no manifest: claude.ai refuses a nested plugin.json (GH #1708); "
+        "Claude Code names it after its directory"
+    )
     hooks = json.loads((O34 / "repo-watch" / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
     assert set(hooks) == {"PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"}, "a reading before and after every call, and at the end"
     _watch(tmp_path, env, "PreToolUse")
