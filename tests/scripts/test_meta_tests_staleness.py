@@ -277,3 +277,22 @@ def test_the_tracing_run_keeps_report_mode_class_a_tests_in_so_their_surface_is_
     assert "class_a" not in argv
     assert "(lint or census)" in argv and "not integration and not slow" in argv
     assert "tests._surface_trace" in argv and seen[0][-1] == "tests/test_scan.py"
+
+
+def test_a_naive_now_is_read_as_utc_not_a_type_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``--now 2026-12-15T12:00:00`` (no offset) used to raise TypeError comparing a naive clock with the manifest's aware timestamp."""
+    _write_manifest(repo, built_at=NOW - timedelta(days=40))
+    assert mt.main(["staleness", "--repo", str(repo), "--json", "--now", "2026-12-15T12:00:00"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["age_days"] == pytest.approx(40.0) and data["alarm"] is True
+    assert mt.staleness(repo, now=NOW.replace(tzinfo=None)).age_days == pytest.approx(40.0), "the function takes a naive clock too"
+
+
+def test_select_json_carries_the_staleness_report_so_a_runner_need_not_select_twice(repo: Path, capsys: pytest.CaptureFixture[str],
+                                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_manifest(repo, built_at=NOW - timedelta(days=40))
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert mt.main(["select", "--repo", str(repo), "--names-from-stdin", "--json"]) == 0
+    picked = json.loads(capsys.readouterr().out)
+    assert picked["staleness"]["alarm"] is True and picked["staleness"]["line"].startswith("meta-surfaces staleness"), picked["staleness"]
+    assert picked["known"] == 3

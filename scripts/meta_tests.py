@@ -593,6 +593,11 @@ def _built_at(repo: Path, manifest: dict) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
+def _aware(when: datetime) -> datetime:
+    """A naive timestamp is UTC: comparing it with the aware ones the module holds raises TypeError."""
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
 def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = None,
               sel: Selection | None = None) -> Staleness:
     """Manifest age and the tests that fall to run-all, against the alarm lines. The run-all alarm counts every
@@ -605,7 +610,7 @@ def staleness(repo: Path, manifest: dict | None = None, now: datetime | None = N
     if manifest is None:
         mpath = repo / MANIFEST
         manifest = load_manifest(mpath) if mpath.is_file() else {}
-    now = now or datetime.now(timezone.utc)
+    now = _aware(now) if now else datetime.now(timezone.utc)
     if sel is None:
         # An empty diff reaches no test, so what remains in ``always`` is every test that runs whatever the diff.
         sel = select(repo, [], "", manifest)
@@ -650,7 +655,9 @@ def cmd_select(args: argparse.Namespace) -> int:
     if args.json:
         json.dump(
             {"selected": sel.selected, "always": sel.always, "java": sel.java, "changed": sel.changed,
-             "known": len(sel.known), "java_known": len(sel.java_known)},
+             "known": len(sel.known), "java_known": len(sel.java_known),
+             # the staleness report over the same selection, so stage 0 prints its alarm without selecting a second time
+             "staleness": {"alarm": (st := staleness(repo, sel=sel)).alarm, "line": st.line()}},
             sys.stdout, indent=1, sort_keys=True,
         )
         print()
@@ -883,7 +890,7 @@ def main(argv: list[str] | None = None) -> int:
     st = sub.add_parser("staleness", help="manifest age and the run-all count against the alarm lines (report mode)")
     st.add_argument("--repo", default=".")
     st.add_argument("--json", action="store_true")
-    st.add_argument("--now", help="the clock as an aware ISO-8601 time (a replay or a test); default: now")
+    st.add_argument("--now", help="the clock as an ISO-8601 time, a naive one read as UTC (a replay or a test); default: now")
     args = parser.parse_args(argv)
     return {"select": cmd_select, "run": cmd_run, "build": cmd_build, "staleness": cmd_staleness}[args.cmd](args)
 
