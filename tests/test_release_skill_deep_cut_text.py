@@ -290,7 +290,7 @@ def test_the_rules_of_a_cut_are_stated_once() -> None:
 
 def test_6e_gates_the_engine_relay_of_a_paired_cut_with_a_schema_change() -> None:
     step = _step("6e")
-    for needle in ("paired cut", "engine Step 5b's trigger", "engine-release Step 6", "relay part 2 waits for this 6e", "quotes",
+    for needle in ("paired cut", "engine Step 5b's trigger", "engine-release Step 6", "Part 2 of the relay waits", "quotes",
                    "additive"):
         assert needle in step, needle
     assert "nexus/sam-ruling-engine-skill-legb-relay-2026-12-16" in _text()
@@ -475,33 +475,33 @@ def _rule(number: int) -> str:
 def test_the_relay_of_a_paired_cut_goes_in_two_parts_so_no_step_waits_on_a_later_one() -> None:
     """The walk's B1 deadlock: stage 0 needs the attestation, the attestation needs the relay, the relay waited for 6e, 6e waits for stage 0."""
     five_a = _step("5a")
-    assert "relay part 1" in five_a and "relay part 2" in five_a
+    assert "Part 1 of the relay" in five_a and "Part 2 of the relay" in five_a
     assert "--record-relay-attestation" in five_a and "before the pin commit" in five_a
     assert "right after the paste" in five_a, "the attestation is recorded where the engine skill records it, after the paste"
     assert "no step here waits" in five_a, "part 2 is the only part that waits for 6e"
     assert "Before the commit, run `uv run python scripts/list_data_effects.py" not in five_a, "the client does not record it ahead of the paste"
     six_e = _step("6e")
-    assert "relay part 1" in six_e and "does not wait for 6e" in six_e
-    assert "relay part 2" in six_e
+    assert "Part 1" in six_e and "does not wait for 6e" in six_e
+    assert "Part 2 of the relay" in six_e and "the deploy request" in six_e
     rule2 = _rule(2)
-    assert "relay part 1" in rule2, "the pin commit follows part 1 and takes the attestation it recorded"
+    assert "Part 1 of the relay" in rule2, "the pin commit follows part 1 and takes the attestation it recorded"
     stage0 = _step("8")
     assert "--paired-deploy" in stage0
     order = _text()[_text().index("## Order: one gated sha") : _text().index("## What a change voids")]
-    assert "relay part 1" in order and "relay part 2" in order
+    assert "Part 1 of the relay" in order and "Part 2" in order
     # the scripts the text names: part 1's record flag exists, and stage 0's paired form is what reads it
     assert "--record-relay-attestation" in (ROOT / "scripts" / "list_data_effects.py").read_text(encoding="utf-8")
     floor = (ROOT / "scripts" / "check_engine_release_floor.py").read_text(encoding="utf-8")
     assert "check_data_effect_relay" in floor and "--paired-deploy" in floor
     # no remaining wording says the relay as a whole waits for 6e
     flat = _flat(_text())
-    assert "the relay waits for this 6e" not in flat and "relay waits for this 6e" not in flat.replace("relay part 2 waits for this 6e", "")
+    assert not re.search(r"(?<!Part \d of )the relay waits for this 6e", flat), "only Part 2 of the relay waits for 6e"
 
 
 def test_paired_means_a_client_release_will_pin_this_tag_and_the_owner_decides_at_the_go() -> None:
     rule2 = _rule(2)
-    assert "paired" in rule2 and "will pin this engine tag" in rule2
-    assert "release owner decides" in rule2 and "at the go" in rule2 and "cut bead" in rule2
+    assert "paired" in rule2 and "will pin this tag" in rule2
+    assert "The owner decides which at the go and records it on the cut bead" in rule2 and "no longer pins this tag" in rule2
     assert "unpaired" in rule2 and "Step 5b.1" in rule2 and "Step 3h" in rule2, "a slip makes the cut unpaired and the unpaired-only items run"
     # the client skill states nothing about leg B beyond the table row (test_leg_b_is_not_described_as_deleted...): say it without the label
     assert not re.search(r"leg B", _text())
@@ -511,10 +511,10 @@ def test_paired_means_a_client_release_will_pin_this_tag_and_the_owner_decides_a
 
 def test_the_relay_hold_trigger_is_engine_step_5b_and_the_figures_are_the_union() -> None:
     six_e = _step("6e")
-    assert "a new Liquibase changeset" in six_e and "data shape" in six_e
+    assert "meets engine Step 5b's trigger (a changeset or a data-shape change)" in six_e
     assert "paired cut that carries a schema change" not in _text()
-    for figure in ("the floor", "seed count", "row-count reconciliation", "`nx upgrade` time", "WAL figure", "wall time of each start",
-                   "engine on each start line"):
+    for figure in ("the floor, the seed count, the row-count reconciliation, the `nx upgrade` time and WAL figure, the wall time of each start, "
+                   "and the engine named on each start line",):
         assert figure in six_e, figure
     engine = _flat(ENGINE_SKILL.read_text(encoding="utf-8"))
     assert "Trigger: `service/` since the last engine tag includes a new Liquibase changeset, or any change to a data shape" in engine
@@ -660,3 +660,9 @@ def test_the_lane_document_says_which_rules_of_a_cut_apply() -> None:
     block = lane[lane.index("The rules of a cut on this lane"):][:1800]
     for needle in ("Rule 1", "Rules 2 and 3", "Rules 4 to 6", "Rules 7 and 8", "--base vX.Y.Z", "no develop sha"):
         assert needle in block, needle
+
+
+def test_step_9_names_the_non_additive_relay_and_deploy_order() -> None:
+    step = _step("9")
+    assert "the relay goes out with a named trigger before the client tag, and the deploy fires at the tag" in step
+    assert "waits for conexus to confirm the redeploy is staged" in step
