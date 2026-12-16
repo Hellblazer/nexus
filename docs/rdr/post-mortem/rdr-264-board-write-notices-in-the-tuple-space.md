@@ -21,8 +21,7 @@ Implemented. All three gaps are delivered. The engine side shipped in
 engine-service-v0.1.209, and the panel ran on notices from 2026-12-09 16:33Z
 with the one-minute poll as its fallback. One item stays open:
 Critical Assumption 4 (the late-commit look-back) has no production evidence,
-and its disposition is pending Sam's board ask `rdr264-assumption4`. This
-post-mortem does not decide it.
+and Sam accepted it unverified at close on 2026-12-16 (ask `rdr264-assumption4`).
 
 ## What was implemented as planned
 
@@ -140,7 +139,7 @@ commit latency plus the consumer's look-back interval is under 60 s. It is
 still unchecked in production. The only support is the Step 4 bench (one run,
 one host). The week-one reconcile that was meant to be the production check
 never exercised the window. Whether to accept it unverified or measure it in the
-cloud is Sam's call (board ask `rdr264-assumption4`, pending).
+cloud was Sam's call; he accepted it unverified on 2026-12-16 (ask `rdr264-assumption4`).
 
 ## Drift Classification
 
