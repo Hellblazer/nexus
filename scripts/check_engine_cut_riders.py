@@ -25,8 +25,8 @@ release with them off is checked exactly as before.
 Placement. ``sizes`` is BLOCKING in ``scripts/promote_engine_release.sh``, the
 draft-to-published gate (engine-service-release.yml's promote-release job): an
 oversized binary leaves the release a DRAFT instead of publishing an immutable
-tag whose only remedy is a re-cut. The skill's Step 5c re-runs it against the
-published release as a second read.
+tag whose only remedy is a re-cut. Step 5 of the skill names this check; the
+post-publish re-read was dropped on 2026-12-15 as a duplicate of it.
 """
 from __future__ import annotations
 
