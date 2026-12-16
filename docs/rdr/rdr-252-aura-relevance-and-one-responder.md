@@ -535,8 +535,10 @@ cancelled is no verdict. A row without `branch_outcome` whose body carries a
 null `carried` (the carry read failed), a `carried` list with an entry whose
 conclusion is not `success` or cannot be read, or a `carried_n` above the
 list's length (entries trimmed; an absent list counts as empty) has no verdict
-when its per-sha result is success; a body with neither `carried` nor
-`carried_n` reads as before. A carried entry passes only on `success`: a
+of its own when its per-sha result is success; a null, unreadable or trimmed
+carry (`carry_failed`) is read again from the ancestors' rows (the late carry
+read, below), a carried non-success (`carried_not_green`) is not; a body with
+neither `carried` nor `carried_n` reads as before. A carried entry passes only on `success`: a
 skipped or neutral latest run of a workflow must not clear an earlier red,
 while the sha's own runs keep `success`, `neutral` and `skipped`. A workflow
 whose develop push runs start concluding skipped or neutral would therefore
@@ -567,11 +569,40 @@ develop's state, and a red from either would hold an open red or raise one
 them is inferred, not read. This RDR does not decide whether they should hold
 pushes; that is the same review's call. `outcome` stays the tip's own result. A verdict counts only if its tip is
 the newest tip in the chain with a verdict. A late red for an older tip is
-history, not a block; a late green for an older tip does not clear a block a
-newer red raised. When a push's `base` matches no recorded tip (a hand push, a
+history, not a block (except through the late carry read above, which a red row
+for a sha between can withdraw); a late green for an older tip does not clear a
+block a newer red raised. When a push's `base` matches no recorded tip (a hand push, a
 release back-merge), the chain has a gap: the stamper orders by the CI post's
 own times past the gap, and the owner of a red across a gap is the leader,
 `reason=chain_gap`.
+
+**The late carry read (`LateCarry`, nexus-xmqr2).** The adapter writes
+`carried: null` when a gated workflow's latest run is still in flight on an
+earlier sha, and its nonce makes the row final, so the tip would stay without a
+verdict and a green on it would never close a red on an ancestor (2026-12-16:
+the red at 78754fad47 stood after 02a3bbe17a went green, with Service CI still
+running on 26692cd178 between them). On each evaluation the engine reads such a
+tip again from the settled rows of the shas before it, and gives it a success
+verdict only when all of this holds: the tip's own runs concluded success,
+neutral or skipped; the push records link it, base by base, to a sha that has a
+success verdict; every sha between has a done row whose runs all concluded;
+every workflow the tip succeeded on is the tip's own answer; and every other
+workflow named between is `success` on the newest sha that ran it (a skipped
+run of a workflow covers nothing; a red between that names no failing run and no
+non-success carry blocks; a workflow no sha between ran stands as the green
+left it). A missing push record, a hand push, an unfinished run or a `runs` list
+with fewer entries than its `n` leaves no verdict, as before. It only turns an
+unknown into a success on the rows read at that moment, so a red row posted
+later for a sha between (a rerun that fails) withdraws it and can open the red
+again. The adapter is not in this repository, and this read assumes what it
+writes: a red row names its failing run or a non-success carry, `runs` is
+complete when `n` equals its size, a workflow carries one name across rows (cut
+to 64 characters), and early rows carry null conclusions until the runs settle.
+Where one of these does not hold the engine reads no verdict, never a false one.
+The root fix is an adapter re-post of the tip's done row (a new nonce) once the
+carried run settles; the late read is the engine-side backstop for an adapter
+that does not. The engine logs `event=board_late_carry tip=<sha> from=<sha>`
+when a derived verdict decides an evaluation.
 
 **The owner, stamped once.** On each `--done` write, the
 stamper (Java, in the engine, run on that write; Sam, 2026-11-16, refining
@@ -1389,3 +1420,4 @@ directory, now by RDR-253's identity); S4, trust the engine's stamp only.
 - 2026-11-22: wording matched to the push script's post-close audit fixes (nexus-igea9; grant 3): the push record is written by the shared `nx ci record-push` and the hold checked by the shared `nx ci check-hold` (any repo's push script can call them; `git-push-develop.sh` is the first caller and passes `--base nexus-develop`; the base is an argument or derived as `<repo>-<branch>` from the remote URL and branch, and a base that cannot be derived is refused naming `--base`, never defaulted); the record's `from` is the pusher's identity id, else `unknown`; a skipped or failed record is reported on the script's standard output as well as standard error; a failed stamped write is retried once as a minimal unstamped record (base, tip, from) so the chain keeps its link; the "Hold your pushes" line is enforced (`PUSH_REFUSED_DEVELOP_RED`, exit 13, unless the pusher owns the red or pushed a suspect, or passes `--red-fix '<reason>'`, which is written into the push record body as `red_fix`); a caller with no identity is held like any other; a failed read of the red warns and does not refuse.
 - 2026-11-22: post-close amendment added (Sam authorised this edit to the closed record, T2 `nexus/sam-ruling-finish-252-no-257-2026-11-22`; nexus-igea9): what was missing at the close, what the RDR now covers (the audit fixes, the hold, the seven owner paths, every repository), and the status note.
 - 2026-11-22: engine wording matched to the reviewed engine fix rounds (nexus-igea9; grant 3): a live member's or earlier owner's push holds the deadline until its own verdict; stall rows carry `open_minutes` and `stalled_sign`.
+- 2026-12-16: wording matched to the engine's late carry read (nexus-xmqr2; `LateCarry`): a per-sha success with an unknown carry (`carry_failed`) is read again from the settled rows of the shas before it and can clear an earlier red; `carried_not_green` is not; the adapter is the source of the rows and a re-post of the done row is the root fix.

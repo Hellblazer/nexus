@@ -52,6 +52,9 @@ dimensions:
   # A per-sha failure is never overridden, and a value other than success, failure
   # or cancelled is no verdict. A row without it whose body carries a null, trimmed
   # or not-all-success carried list has no verdict for a per-sha success: no clear.
+  # A null, unreadable or trimmed carry (carry_failed) is read again from the
+  # settled rows of the shas before it on every evaluation (LateCarry), so it can
+  # clear later; a carried non-success (carried_not_green) is not.
   branch_outcome:
     type: string
 

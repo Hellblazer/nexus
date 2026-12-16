@@ -189,7 +189,9 @@ things to avoid carefully; they are impossible.
    `board_done_no_verdict` with `reason=carry_failed` (null, unreadable or
    trimmed carry data), `carried_not_green` (a carried entry is present and
    not success, so develop holds a red), `cancelled` or `unknown`; a per-sha
-   failure still counts. For a truncated
+   failure still counts. A `carry_failed` row is read again from the settled
+   rows of the shas before it, and can clear later (see `LateCarry`);
+   `carried_not_green` is not. For a truncated
    list, or a missing conclusion, read the `kind=run` rows or the check runs,
    and a cancelled run per the rule below. The
    wake is best-effort: the adapter drops it without retry on a GitHub or
