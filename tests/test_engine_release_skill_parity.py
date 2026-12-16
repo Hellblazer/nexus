@@ -473,7 +473,6 @@ def _section(text: str, start_marker: str, end_marker: str) -> str:
     "pattern",
     [
         r"\b3i\b",                        # the pre-tag cloud leg
-        r"\b[Ll]egs? B\b",                # 3h leg B ("leg B3" in Step 6.1 is another thing)
         r"\b5c\b",                        # the post-publish size re-read
         r"re-read after publish",
     ],
@@ -486,18 +485,27 @@ def test_no_engine_doc_names_a_deleted_step(doc: Path, pattern: str) -> None:
 def test_the_skill_has_no_pre_tag_cloud_leg_command() -> None:
     skill = _skill()
     assert "### 3i" not in skill
-    fenced = "\n".join(_FENCE_RE.findall(skill))
-    assert "cloud-leg.sh --wheel" not in fenced, "the cut's own pre-tag cloud leg command is gone; Step 6f of the release skill runs it"
-    assert "--expect-red" not in fenced
+    before_deploy = "\n".join(_FENCE_RE.findall(skill[: skill.index("### 6.")]))
+    assert "cloud-leg.sh --wheel" not in before_deploy, "the cut has no pre-tag cloud leg command; the run is after the deploy (Step 6.1)"
+    assert "--expect-red" not in "\n".join(_FENCE_RE.findall(skill))
 
 
-def test_step_3h_runs_legs_a_and_c_only() -> None:
+def test_step_3h_leg_b_returns_for_an_unpaired_cut_only() -> None:
+    """Sam 2026-12-16: leg B (graceful restart mid-queue) is a deploy gate for an UNPAIRED cut only."""
     skill = _skill()
     block = _section(skill, "### 3h.", "### 3j.")
-    assert "# Leg A" in block and "# Leg C" in block
-    assert "# Leg B" not in block and "output/gate/B.json" not in block
-    assert "for L in A C" in block, "the host worktrees are made for the two legs that run"
-    assert "restart-mode graceful" not in block, "the graceful restart leg is gone; the 7.76.0 start of Step 6e covers it"
+    assert "# Leg A" in block and "# Leg B" in block and "# Leg C" in block
+    leg_b = next(ln for ln in block.splitlines() if ln.lstrip().startswith("# Leg B"))
+    assert "UNPAIRED cut only" in leg_b, leg_b
+    flat = " ".join(block.split())
+    assert "A paired cut skips leg B" in flat and "Step 6e" in flat
+    assert 'LEGS="A C"' in block and 'LEGS="A B C"' in block, "the worktrees follow the paired/unpaired choice"
+
+
+def _sentence(text: str, start: str) -> str:
+    flat = " ".join(text.split())
+    i = flat.index(start)
+    return flat[i : flat.index(". ", i) + 1]
 
 
 def test_steps_3h_and_3j_gate_the_deploy_not_the_engine_tag() -> None:
@@ -512,43 +520,106 @@ def test_steps_3h_and_3j_gate_the_deploy_not_the_engine_tag() -> None:
         assert "not the engine tag" in step, f"Step {name} must say its result does not block the engine tag"
         assert "client tag" in step, f"Step {name} must say its result blocks the client tag"
     step_2b = _section(skill, "### 2b.", "### 3b.")
-    assert "Steps 3h and 3j" in step_2b and "start at the go" in step_2b
-    step_4 = _section(skill, "### 4.", "### 5.")
-    assert "Steps 3h and 3j" in step_4, "Step 4's preconditions must name the deploy gates and which tag they hold"
-    step_6 = _section(skill, "### 6. Relay", "### 6.1.")
-    assert "Steps 3h and 3j" in step_6, "the deploy relay must wait on the deploy gates"
+    tag_gates = _sentence(step_2b, "The tag gates are")
+    deploy_gates = _sentence(step_2b, "The deploy gates are")
+    assert "Step 2" in tag_gates and "3e" in tag_gates and "wire-pairing check" in tag_gates, tag_gates
+    assert "3h" not in tag_gates and "3j" not in tag_gates, f"a deploy gate listed among the tag gates: {tag_gates}"
+    assert "3h and 3j" in deploy_gates and "3b" in deploy_gates, deploy_gates
+    flat_2b = " ".join(step_2b.split())
+    assert "do not block the engine tag" in flat_2b and "block the Step 6 relay and the client tag" in flat_2b
+    assert "whether the engine tag exists yet or not" in flat_2b, "a red before the tag still holds the deploy"
+    step_4 = " ".join(_section(skill, "### 4.", "### 5.").split())
+    assert "does not hold the engine tag; it holds the deploy and the client tag" in step_4, "Step 4 must say which tag a deploy gate holds"
+    assert "pushes the engine tag once the tag gates are green" in step_4
+    step_6 = " ".join(_section(skill, "### 6. Relay", "### 6.1.").split())
+    assert "A red or a missing result holds the deploy" in step_6, "the deploy relay must hold on a red or missing 3h/3j result"
+    assert "Steps 3h and 3j block the relay" in step_6
+
+
+def test_a_red_deploy_gate_has_a_remedy_per_cause() -> None:
+    skill = _skill()
+    flat = " ".join(_section(skill, "### 2b.", "### 3b.").split())
+    assert "engine regression rides a successor cut" in flat
+    assert "stale probe in Step 3j" in flat and "rerun against the same engine tag" in flat
+    step_3h = " ".join(_section(skill, "### 3h.", "### 3j.").split())
+    assert "engine regression rides a successor cut" in step_3h and "against the same engine tag" in step_3h
 
 
 def test_step_5_carries_the_size_check_and_no_post_publish_reread() -> None:
     skill = _skill()
     step_5 = _section(skill, "### 5. POST-PUBLISH", "### 5b.")
     assert "promote_engine_release.sh" in step_5 and "check_engine_cut_riders.py sizes" in step_5
-    assert "DRAFT" in step_5, "an oversized binary leaves the release a draft: say so where the re-read was"
+    assert "BLOCKING" in step_5 and "DRAFT" in step_5
+    assert "rerun the failed legs, or fix and re-cut" in " ".join(step_5.split()), "the remedy the old 5c gave"
     fenced = "\n".join(_FENCE_RE.findall(skill))
     assert "check_engine_cut_riders.py sizes" not in fenced, "the post-publish re-read command is deleted"
 
 
-def test_step_1b_freezes_at_the_go_on_green_commits() -> None:
+def test_step_1b_freezes_at_the_go_on_a_green_commit() -> None:
     skill = _skill()
     heading = next(ln for ln in skill.splitlines() if ln.startswith("### 1b."))
     assert "at the go" in heading, heading
     step = _section(skill, "### 1b.", "### 2.")
-    assert "already green" in step and "Service CI" in step
-    assert "ci_service_verdict" in _section(skill, "### 2.", "### 2b."), "Step 2 keeps the nexus-zzbtl.4 Service CI commands"
+    flat = " ".join(step.split())
+    assert flat.startswith("### 1b.") and "The go is Sam's instruction" in flat, "the go is defined at its first use"
+    assert "the go names the newest green commit" in flat and "a red or pending commit is never tagged" in flat
+    assert 'gh api --paginate "repos/Hellblazer/nexus/commits/$TAG_SHA/check-runs?per_page=100"' in step
+    assert "the one exception is Step 2's Java verdict" in flat, "1b's 'every gate starts again' has its one exception"
+    step_2 = " ".join(_section(skill, "### 2.", "### 2b.").split())
+    assert "ci_service_verdict" in step_2, "Step 2 keeps the nexus-zzbtl.4 Service CI commands"
+    assert "Pending and not found are the exception path" in step_2
+
+
+def test_a_paired_cut_is_defined_and_its_rehearsal_and_relay_follow_it() -> None:
+    skill = _skill()
+    start = skill.index("### 5b.")
+    item_1 = " ".join(skill[start : skill.index("\n2. ", start)].split())
+    assert "A cut is paired when a client release is in flight whose branch sets `REQUIRED_ENGINE_VERSION` to this tag" in item_1
+    assert "when none is, the cut is unpaired" in item_1
+    assert "If the client release slips after this item was skipped" in item_1 and "the item runs before the relay" in item_1
+    assert "the paired client release's branch" not in item_1, "the paired-branch option is gone"
+    assert "engine-time run is iteration" not in item_1
+    flat_6 = " ".join(_section(skill, "### 6. Relay", "### 6.1.").split())
+    assert "waits until the client release's Step 6e has passed" in flat_6, "Sam 2026-12-16: a paired schema cut's relay waits for 6e"
+    assert "the floor, the actual seed count, each start's `nx upgrade` time and WAL figure" in flat_6
+    assert "does not wait for 6e" in flat_6, "an additive paired cut is unaffected"
+
+
+def test_the_pairing_check_is_named_wire_pairing_everywhere() -> None:
+    skill = _skill()
+    assert not re.search(r"(?<!wire-)pairing check", skill), "Step 4's script is the wire-pairing check; 'paired' means a client release in flight"
+
+
+def test_the_machinery_rehearsal_reference_names_no_release_step_number() -> None:
+    skill = _skill()
+    assert "Step 0c" not in skill and "paragraph on changes to the cut or release machinery" in skill
+
+
+def test_an_unpaired_cut_runs_the_cloud_leg_once_after_the_deploy() -> None:
+    skill = _skill()
+    step = _section(skill, "### 6.1.", "### 6.2.")
+    flat = " ".join(step.split())
+    assert "An unpaired cut also runs the cloud leg once, now" in flat
+    fenced = "\n".join(_FENCE_RE.findall(step))
+    assert "tests/e2e/cloud-leg.sh --wheel" in fenced and "--require-deployed" in fenced
+    assert "--expect-red" not in fenced, "no pre-tag red expectations: the deploy has happened"
 
 
 def test_engine_pushes_batch_through_one_integration_branch() -> None:
-    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC, SKILL):
         text = doc.read_text(encoding="utf-8")
         assert "one integration branch" in text, f"{doc.name} must say engine work batches through one integration branch"
-        assert "one census regen, one proof set and one push" in text, doc.name
+        flat = " ".join(text.split())
+        assert "one census regen" in flat and "one proof set" in flat and "one push" in flat, doc.name
+    authority = ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8")
+    assert "a change that is not ready stays off it" not in authority, "unapproved sentence"
 
 
-def test_gate_equivalence_is_a_rule_and_names_no_script() -> None:
+def test_gate_equivalence_is_a_rule_that_carries_only_step_2_until_inputs_are_listed() -> None:
     for doc in (SKILL, ENGINE_RELEASE_AUTHORITY):
-        text = doc.read_text(encoding="utf-8")
+        text = " ".join(doc.read_text(encoding="utf-8").split())
         assert "is not run again" in text and "gated inputs" in text, f"{doc.name} must state the gate-equivalence rule"
-    for doc in ENGINE_DOCS:
-        assert "gate_equivalence" not in doc.read_text(encoding="utf-8"), (
-            f"{doc.name} names scripts/gate_equivalence.py, which is not on develop (nexus-zzbtl.16)"
-        )
+        assert "until each gate's inputs are listed" in text or "Until each gate's inputs are listed" in text, f"{doc.name} must say why only Step 2 carries over for now"
+        assert "Every other" in text and "reruns on a new `TAG_SHA`" in text, doc.name
+    assert "docs proof after a rebase" in " ".join(ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8").split())
+    assert "the proofs of a push" not in ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8")

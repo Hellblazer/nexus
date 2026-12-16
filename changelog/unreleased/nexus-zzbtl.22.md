@@ -1,3 +1,3 @@
 ### Changed
 
-- The engine-release skill dropped its pre-tag cloud leg, leg B of the upgrade-boot write gate and the post-publish size re-read, and a paired cut skips the engine-time upgrade rehearsal. Step 3h legs A and C and Step 3j now start at the go and block the deploy and the client tag, not the engine tag, and the freeze happens at the go on commits whose CI and Service CI are green (nexus-zzbtl.22).
+- The engine-release skill dropped its pre-tag cloud leg and the post-publish size re-read, and a paired cut skips the engine-time upgrade rehearsal (the relay of a paired cut with a schema change waits for the client release's Step 6e). Leg B of Step 3h now runs on an unpaired cut only. Step 3h and Step 3j start at the go and block the deploy and the client tag, not the engine tag, and the freeze happens at the go on a commit whose CI and Service CI are green (nexus-zzbtl.22).

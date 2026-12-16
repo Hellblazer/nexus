@@ -227,10 +227,10 @@ def _leg_parts(leg: str) -> tuple[list[str], list[str], dict[str, str | None]]:
 _BOUND = "67108864"  # 64 MiB, Sam 2026-11-10 (halcyon)
 
 
-def test_step_3h_has_exactly_legs_a_and_c_each_with_its_own_bound() -> None:
-    """Leg B was deleted (Sam 2026-12-15): its graceful restart rule is the release skill's 6e 7.76.0 keep check."""
+def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
+    """Leg B runs on an UNPAIRED cut only (Sam 2026-12-16): a paired cut's graceful case is the release skill's 6e 7.76.0 keep check."""
     legs = _legs()
-    assert sorted(legs) == ["A", "C"], f"Step 3h legs: {sorted(legs)}"
+    assert sorted(legs) == ["A", "B", "C"], f"Step 3h legs: {sorted(legs)}"
     old = {
         "--prev-client": "7.76.0",
         "--new-jar-commit": "$TAG",
@@ -251,6 +251,7 @@ def test_step_3h_has_exactly_legs_a_and_c_each_with_its_own_bound() -> None:
             "--ceiling-reboot": _BOUND,
             "--json": "output/gate/A.json",
         },
+        "B": {**old, "--restart-mode": "graceful", "--json": "output/gate/B.json"},
         "C": {**old, "--restart-mode": "kill", "--json": "output/gate/C.json"},
     }
     for name, leg in legs.items():
@@ -265,6 +266,17 @@ def test_step_3h_has_exactly_legs_a_and_c_each_with_its_own_bound() -> None:
         assert opts == expected[name], f"Leg {name} harness options differ:\n{opts}\n!=\n{expected[name]}"
 
 
+def test_step_3h_marks_leg_b_unpaired_only_and_makes_its_worktree_only_then() -> None:
+    raw = _step_3h_raw()
+    leg_b_line = next(ln for ln in raw.splitlines() if re.match(r"\s*# Leg B\b", ln))
+    assert "UNPAIRED cut only" in leg_b_line, leg_b_line
+    assert 'LEGS="A C"' in raw and 'LEGS="A B C"' in raw and "for L in $LEGS" in raw, (
+        "the host worktrees are made for A and C, and for B too on an unpaired cut"
+    )
+    s = " ".join(raw.split())
+    assert "leg B on an UNPAIRED cut only" in s and "A paired cut skips leg B" in s
+
+
 def test_step_3h_scopes_the_bounds_and_names_what_it_does_not_cover() -> None:
     s = _step_3h()
     assert "64 MiB" in s and "UPGRADE boot only" in s
@@ -274,7 +286,7 @@ def test_step_3h_scopes_the_bounds_and_names_what_it_does_not_cover() -> None:
     assert "TAG_TREE" in s and "engine tree equals the tag commit's" in s and "new_jar_identity" in s
 
 
-@pytest.mark.parametrize("leg_name", ["A", "C"])
+@pytest.mark.parametrize("leg_name", ["A", "B", "C"])
 def test_each_step_3h_leg_parses_under_the_harnesss_own_argument_parser(leg_name: str, tmp_path: Path) -> None:
     """Run each leg's harness options through scripts/upgrade_boot_writes.py itself, with a jar that does not exist.
 
