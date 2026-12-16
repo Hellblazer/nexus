@@ -495,7 +495,7 @@ def java_command(sel: Selection) -> str | None:
     classes = ",".join(sorted(java_class(t) for t in sel.java))
     return (
         "scripts/mvnw-leased.sh --lab-run lab-m -q test -Dnexus.ddl.suite=main"
-        f" -Dsurefire.failIfNoSpecifiedTests=false -Dtest={shlex.quote(classes)}"
+        f" -Dsurefire.failIfNoSpecifiedTests=false -Dsurefire.skipAfterFailureCount=5 -Dtest={shlex.quote(classes)}"
     )
 
 

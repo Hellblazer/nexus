@@ -210,6 +210,7 @@ def test_the_meta_tests_job_starts_after_push_ok_and_its_line_is_in_the_summary(
     end = time.monotonic() + 60
     while not verdict.exists() and time.monotonic() < end:
         _TICK.wait(0.1)
+    assert verdict.exists(), f"the detached meta-tests job wrote no verdict in 60 s: {verdict}"
     body = json.loads(verdict.read_text())
     assert body["result"] == "green" and body["tip"] == sha, "the job judged the pushed tip, from the base the push replaced"
     assert body["base"] == _git("rev-parse", "HEAD~1", cwd=work), "stage 0's base, not the remote ref the push has since moved"

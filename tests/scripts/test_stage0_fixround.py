@@ -346,3 +346,20 @@ def test_the_advisory_still_runs_the_staleness_command_when_no_selection_carried
     (tree / "scripts" / "meta_tests.py").write_text("")
     ctx = s0.Ctx(repo=tmp_path, tree=tree, base="b", tip="t" * 40, base_sha="b" * 40, tree_sha="e" * 40, paths=set(), python="python3")
     assert s0.staleness_line(ctx) is None and [a[2] for a in seen] == ["staleness"]
+
+
+# ── M-e: the hand Maven lines stop early ─────────────────────────────────────
+
+def test_the_hand_maven_lines_the_selectors_print_carry_the_early_stop(tmp_path: Path) -> None:
+    """A hand run of the engine classes stops scheduling after five failures, as stage 0's own Maven line does; CI's lines are untouched."""
+    import meta_tests as mt
+    import select_affected_tests as sat
+
+    sel = mt.Selection(known={}, java_known=[], java={"service/src/test/java/dev/nexus/service/db/RawSqlGateTest.java": "walks"})
+    line = mt.java_command(sel)
+    assert line is not None and "-Dsurefire.skipAfterFailureCount=5" in line and "-Dtest=" in line
+
+    picked = sat.Selection()
+    sat._service(tmp_path, sat.Index(files={}), ["service/src/test/java/dev/nexus/service/AFooTest.java"], picked, {}, False, sat.Selection(), sat.Selection())
+    (note,) = [n for n in picked.notes if n.startswith("service/ changed: run the touched engine classes")]
+    assert "-Dsurefire.skipAfterFailureCount=5" in note and "-Dtest=AFooTest" in note
