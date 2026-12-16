@@ -784,7 +784,7 @@ def test_the_attestation_is_recorded_in_the_client_release_worktree_and_part_1_s
     step_6 = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
     assert "in the client release worktree (the tree the pin commit is made in" in step_6
     assert "a file written in the tag tree is not in a tree the pin commit carries" in step_6
-    assert "If the client release slips, Part 1 stands: it is not withdrawn, and the unpaired cut's single relay reuses its table and attestation" in step_6
+    assert "If the client release slips, Part 1 stands: it is not withdrawn, and the unpaired cut's single relay reuses its table. The attestation does not travel with it" in step_6
     for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
         flat = _flat(doc)
         assert "Part 1 stands" in flat, f"{doc.name} must say Part 1 stands when the client release slips"
@@ -797,6 +797,26 @@ def test_the_cloud_leg_is_not_said_to_be_gated_by_6_1_on_a_paired_cut() -> None:
     step_3e = " ".join(_section(_skill(), "### 3e.", "### 3f.").split())
     assert "Step 6.1 is what gates the paired client release" not in step_3e
     assert "Step 6.1's run on an unpaired cut, the client release's Step 6f on a paired cut (which never blocks the client tag)" in step_3e
+
+
+def test_an_unpaired_or_slipped_cut_records_its_relay_attestation_in_the_engine_checkout_before_client_precondition() -> None:
+    """Final walk B2: `--client-precondition` runs verify_relay_attestation for every tag, and that reads the working tree it
+    runs in. The text recorded the attestation only in the client release worktree, so an unpaired cut, or a paired cut whose
+    client release slipped, with a data-effecting changeset could never pass."""
+    skill_6 = " ".join(_section(_skill(), "### 6. Relay", "### 6.1.").split())
+    assert "records the attestation in the engine checkout" in skill_6
+    assert "before it runs `--client-precondition`" in skill_6 and "and commits `docs/data-effect-relay/<tag>.json` there" in skill_6
+    assert "reads the file from the working tree of the checkout the script runs in" in skill_6
+    assert "A slipped cut whose Part 1 was already recorded in the client release worktree records again" in skill_6
+    assert "the unpaired cut's single relay reuses its table and attestation" not in skill_6, "the attestation does not travel"
+    machine_check = " ".join(_skill().split())
+    assert "on an unpaired or slipped cut run it in the engine checkout" in machine_check
+    assert "runs it in `--client-precondition` and in its paired modes" in machine_check
+    for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
+        flat = _flat(doc)
+        assert "engine checkout" in flat and "before `--client-precondition`" in flat, doc.name
+        assert "reuses its table and attestation" not in flat and "reuses it." not in flat, doc.name
+    assert "`verify_relay_attestation` reads the working tree it is run in" in _flat(ENGINE_RELEASE_AUTHORITY)
 
 
 def test_the_deploy_fires_at_the_client_tag_only_on_the_non_additive_paired_branch() -> None:
