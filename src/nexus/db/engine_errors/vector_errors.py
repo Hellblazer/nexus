@@ -116,7 +116,7 @@ class SearchFanoutExhausted(VectorServiceError):
     ``collections`` are the engine's own figures when one response raises it (``collections`` is then the ones not yet finished), and
     are ``None`` when the body omits them. An error raised from an all-failed aggregate carries the call's failed collections as
     ``collections`` and their number as ``collection_count``. No partial page is served. The client resends it once, paced by the
-    longer of 2 s and the engine's ``Retry-After``; the gateway hold ignores it, and the combined search does not split it into
+    longer of the ladder's next step (2 s on a first refusal) and the engine's ``Retry-After``; the gateway hold ignores it, and the combined search does not split it into
     per-collection calls (the engine is already out of fan-out).
     """
 

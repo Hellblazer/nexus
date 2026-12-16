@@ -34,7 +34,7 @@ _GATEWAY_RETRY_CODES = frozenset({502, 503, 504})
 
 #: RDR-270: how many times one call resends a ``search_fanout_exhausted`` 503. The engine cut the search at its fan-out budget (20 s by
 #: default), so each attempt can cost that whole budget again, and at production bounds a slow or cold collection answers it every time;
-#: the 2/5/10 s ladder would spend four budgets. One resend (paced by the response's ``Retry-After``) rides out a busy moment of permits.
+#: the 2/5/10 s ladder would spend four budgets. One resend (paced by the longer of the ladder's next step, 2 s on a first refusal, and the response's ``Retry-After``) rides out a busy moment of permits.
 SEARCH_FANOUT_MAX_RESENDS: int = 1
 
 #: RDR-229 P4.0 (nexus-p2m1x.34): how long a client keeps asking through a ``boot_floor`` 503, in total. The engine serves
