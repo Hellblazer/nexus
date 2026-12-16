@@ -140,7 +140,7 @@ def test_nx_ask_list_has_a_stale_group_for_free_text_gone_and_answered_lines_and
     assert "Hold only" not in stale and "Prose about the user" not in stale
     # the legacy group keeps its meaning (everything that waits on the user) and its heading
     assert "Legacy asks (" in r.output and "name no open ask" not in r.output.split("Stale needs_sam")[0]
-    data = json.loads(w.run("list", "--json").output)
+    data = json.loads(w.run("list", "--json").stdout)
     assert {(x["thread"], x["kind"]) for x in data["stale_needs"]} == {
         ("Free text", "free"), ("Points at an ask that is gone", "gone"), ("Names an open ask", "answered"),
         ("Value on the next line", "free"),
@@ -150,6 +150,6 @@ def test_nx_ask_list_has_a_stale_group_for_free_text_gone_and_answered_lines_and
 def test_nx_ask_list_does_not_flag_a_pointer_to_an_open_ask() -> None:
     w = World()
     w.t2.add("threads", "linda", ENTRY.replace(IDENT, "i9"))
-    data = json.loads(w.run("list", "--json").output)
+    data = json.loads(w.run("list", "--json").stdout)
     assert ("Names an open ask", "open") not in {(x["thread"], x["kind"]) for x in data["stale_needs"]}
     assert all(x["thread"] != "Names an open ask" for x in data["stale_needs"])

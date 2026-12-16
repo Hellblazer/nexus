@@ -56,7 +56,7 @@ def test_the_running_interpreter_is_its_own_environment_in_both_modes() -> None:
 
 def test_a_venv_is_current_when_the_process_runs_inside_it(tmp_path, monkeypatch) -> None:
     exe = _fake_venv(tmp_path / "generation", venv=True)
-    monkeypatch.setattr(sys, "prefix", str(tmp_path / "generation"))
+    setattr_in(monkeypatch, _interpreter, "sys.prefix", str(tmp_path / "generation"))
     assert _interpreter._is_current(exe, needs_nexus=True) is True
 
 
@@ -125,7 +125,7 @@ def test_the_marker_still_stops_a_second_pass(tmp_path, monkeypatch, execs) -> N
 def test_a_hook_already_in_the_target_environment_does_not_exec(tmp_path, monkeypatch, execs) -> None:
     other = _fake_venv(tmp_path / "generation", venv=True)
     monkeypatch.setattr(_interpreter, "resolve", lambda needs_nexus=False: other)
-    monkeypatch.setattr(sys, "prefix", str(tmp_path / "generation"))
+    setattr_in(monkeypatch, _interpreter, "sys.prefix", str(tmp_path / "generation"))
     _run_as_main(tmp_path, "reexec_if_needed(needs_nexus=True)")
     assert execs == []
 
