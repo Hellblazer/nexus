@@ -250,7 +250,7 @@ def _mutate(text: str, old: str, new: str) -> str:
 _CHECK_HEAD = ("- name: DDL/bytes ratchet, this shard (advisory; the gate is the fan-in in pytest-gate)\n"
                "        if: success() && matrix.python-version == '3.12'")
 _UPLOAD_IF = ("- name: Upload this shard's DDL report (read by the fan-in in pytest-gate)\n"
-              "        if: ${{ !cancelled() && matrix.python-version == '3.12' }}")
+              "        if: ${{ !cancelled() && matrix.python-version == '3.12' && steps.carry.outputs.carried != 'true' }}")
 _GATE_NAME = "Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)"
 _FAN_IN_IF = f"- name: {_GATE_NAME}\n        if: needs.changes.outputs.code == 'true'"
 _NO_FILES = "${{ job.status == 'success' && 'error' || 'warn' }}"

@@ -893,16 +893,6 @@ jobs:
         python-version: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') && fromJSON('["3.12", "3.13"]') || fromJSON('["3.12"]') }}
 
     steps:
-      # nexus-zzbtl.9 (owner: release): a release-PR carry names the units whose result stands from the previous head
-      # (scripts/release_pr_carry.py, the `changes` job's carry_units). A carried shard leg still starts, finds its own name
-      # here, skips every later step and ends success, so its check run stands as proof for the next push.
-      - name: Carried from the previous head? (nexus-zzbtl.9)
-        id: carry
-        env:
-          NX_CARRY_UNITS: ${{ needs.changes.outputs.carry_units }}
-          NX_UNIT: pytest (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/6)
-        run: |
-          python3 -c 'import json,os; print("carried=" + ("true" if os.environ["NX_UNIT"] in json.loads(os.environ.get("NX_CARRY_UNITS") or "[]") else "false"))' | tee -a "$GITHUB_OUTPUT"
       # labrun-owz: fail at once, naming the binary, when the pool host lacks one this job
       # needs, instead of a red deep in the run (a missing uuidgen reached the tests first).
       # Linux pool (lab-6c18g); every name checked on chas and qwent 2026-11-11. Runs on the pool only: a hosted fallback (NX_CI_POOL=off, a fork PR, a hosted
@@ -915,7 +905,7 @@ jobs:
       #   uuidgen: the session-id tests (the labrun-owz incident); shellcheck: the gates that fail on CI without it
       #   sha256sum: bundle and artifact digests. lsof is absent on chas; the tests that use it guard for it
       - name: Host binaries present (labrun-owz)
-        if: runner.environment == 'self-hosted' && steps.carry.outputs.carried != 'true'
+        if: runner.environment == 'self-hosted'
         shell: bash
         env:
           NX_CI_HOST_BINARIES: bash git curl tar gzip xz unzip python3 rg ps pgrep setsid flock timeout ipcs uuidgen shellcheck sha256sum
@@ -927,6 +917,22 @@ jobs:
             command -v "$b" >/dev/null 2>&1 || { echo "host missing: $b"; missing=1; }
           done
           exit "$missing"
+      # nexus-zzbtl.9 (owner: release): a release-PR carry names the units whose result stands from the previous head
+      # (scripts/release_pr_carry.py, the `changes` job's carry_units). A carried shard leg still starts, runs the host probe above
+      # (which tests/test_ci_host_probe.py keeps first and unconditional), finds its own name here, skips every later step and ends
+      # success, so its check run stands as proof for the next push. Plain bash on purpose: tests/scripts/test_ci_pyc_shm_lint.py
+      # allows no Python or uv step before the bytecode prefix is exported.
+      - name: Carried from the previous head? (nexus-zzbtl.9)
+        id: carry
+        env:
+          NX_CARRY_UNITS: ${{ needs.changes.outputs.carry_units }}
+          NX_UNIT: pytest (Python ${{ matrix.python-version }}, shard ${{ matrix.shard }}/6)
+        run: |
+          set -euo pipefail
+          case "${NX_CARRY_UNITS:-}" in
+            *"\"$NX_UNIT\""*) echo "carried=true" ;;
+            *) echo "carried=false" ;;
+          esac | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         if: steps.carry.outputs.carried != 'true'
         # NO fetch-tags/fetch-depth here, deliberately (nexus-dhs30). The
@@ -1423,7 +1429,7 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - name: Host binaries present (labrun-owz)
-        if: runner.environment == 'self-hosted' && needs.changes.outputs.test_changed_files != ''
+        if: runner.environment == 'self-hosted'
         shell: bash
         env:
           NX_CI_HOST_BINARIES: bash git curl tar gzip xz unzip python3 rg ps pgrep setsid flock timeout ipcs uuidgen shellcheck sha256sum
@@ -2068,7 +2074,11 @@ jobs:
           NX_CARRY_UNITS: ${{ needs.changes.outputs.carry_units }}
           NX_UNIT: pytest (integration, affected, shard ${{ matrix.shard }}/${{ strategy.job-total }})
         run: |
-          python3 -c 'import json,os; print("carried=" + ("true" if os.environ["NX_UNIT"] in json.loads(os.environ.get("NX_CARRY_UNITS") or "[]") else "false"))' | tee -a "$GITHUB_OUTPUT"
+          set -euo pipefail
+          case "${NX_CARRY_UNITS:-}" in
+            *"\"$NX_UNIT\""*) echo "carried=true" ;;
+            *) echo "carried=false" ;;
+          esac | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         if: steps.carry.outputs.carried != 'true'
 
@@ -2323,7 +2333,11 @@ jobs:
           NX_CARRY_UNITS: ${{ needs.changes.outputs.carry_units }}
           NX_UNIT: integration release floor (all shards)
         run: |
-          python3 -c 'import json,os; print("carried=" + ("true" if os.environ["NX_UNIT"] in json.loads(os.environ.get("NX_CARRY_UNITS") or "[]") else "false"))' | tee -a "$GITHUB_OUTPUT"
+          set -euo pipefail
+          case "${NX_CARRY_UNITS:-}" in
+            *"\"$NX_UNIT\""*) echo "carried=true" ;;
+            *) echo "carried=false" ;;
+          esac | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v5
         if: steps.carry.outputs.carried != 'true'
       - name: Fetch every shard's files and JUnit
@@ -2715,8 +2729,9 @@ jobs:
             tests/_shard_collection.py
           sparse-checkout-cone-mode: false
 
+      # nexus-zzbtl.9: unguarded on a carry on purpose (a pattern that matches no artifact downloads nothing and succeeds); the gate step below skips itself.
       - name: Fetch every shard's DDL report
-        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.changes.outputs.carry != 'true' }}
+        if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
           pattern: ddl-report-shard-*
@@ -2761,10 +2776,16 @@ jobs:
       #    split, and the legs would run overlapping groups with a gap while each still passed. Each shard's
       #    workers record the split's input and the group they kept (tests/_shard_collection_plugin.py); this
       #    checks the inputs agree and the groups partition them.
+      # nexus-zzbtl.9: the fan-in needs all six shard reports, which a release-PR carry does not produce; the next full run judges it.
+      # The skip is the first line of the run, not the step's `if`: the wiring lints (test_ddl_ratchet_wiring.py,
+      # test_storage_touch_fan_in_wiring.py) mutate that `if` line, so it stays as it was.
       - name: Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)
-        # nexus-zzbtl.9: the fan-in needs all six shard reports, which a release-PR carry does not produce; the next full run judges it.
-        if: needs.changes.outputs.code == 'true' && needs.changes.outputs.carry != 'true'
-        run: python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports --suite python_unit --shards 6 ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '--bytes-advisory' || '' }} --storage-touch-history storage-touch-history/history.json --storage-touch-summary "$GITHUB_STEP_SUMMARY" --ddl-history storage-touch-history/ddl-history.json --ddl-summary "$GITHUB_STEP_SUMMARY"
+        if: needs.changes.outputs.code == 'true'
+        env:
+          NX_CARRY: ${{ needs.changes.outputs.carry }}
+        run: |
+          if [ "$NX_CARRY" = "true" ]; then echo "release-PR carry: shard reports are not all produced; the next full run judges the fan-in"; exit 0; fi
+          python3 scripts/ci_gate_fan_in.py --reports-dir ddl-reports --suite python_unit --shards 6 ${{ (vars.NX_CI_POOL == 'off' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '--bytes-advisory' || '' }} --storage-touch-history storage-touch-history/history.json --storage-touch-summary "$GITHUB_STEP_SUMMARY" --ddl-history storage-touch-history/ddl-history.json --ddl-summary "$GITHUB_STEP_SUMMARY"
 
       # nexus-2jomg.2: a red run never reaches the gate step, so its storage-touch value was unreported (29 of 29 red
       # pytest-gate runs 2026-11-28 to 12-10). This step runs only when the verdict step failed, prints the value from

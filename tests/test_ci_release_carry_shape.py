@@ -57,6 +57,7 @@ PINNED_NAMES: dict[str, str] = {
 }
 
 GUARD = "steps.carry.outputs.carried != 'true'"
+HOST_PROBE = "Host binaries present (labrun-owz)"
 
 #: job id -> the check-run name its first step looks itself up under in the ``carry_units`` output.
 CARRY_UNITS: dict[str, str] = {
@@ -200,11 +201,14 @@ def test_every_carry_output_is_declared_on_the_changes_job(output: str):
 @pytest.mark.parametrize("job,unit", sorted(CARRY_UNITS.items()))
 def test_a_carry_capable_job_looks_itself_up_first_and_guards_every_later_step(job: str, unit: str):
     steps = JOBS[job]["steps"]
-    first = steps[0]
+    # The host probe (tests/test_ci_host_probe.py: first and unconditional in every pool job) is the one step ahead of the lookup.
+    at = 1 if str(steps[0].get("name", "")).startswith(HOST_PROBE) else 0
+    first = steps[at]
+    assert all(s.get("id") != "carry" for s in steps[:at] + steps[at + 1:])
     assert first["id"] == "carry" and first["env"]["NX_UNIT"] == unit
     assert first["env"]["NX_CARRY_UNITS"] == "${{ needs.changes.outputs.carry_units }}"
     assert "changes" in JOBS[job]["needs"]
-    unguarded = [str(s.get("name") or s.get("uses")) for s in steps[1:] if not _guarded(str(s.get("if", "")), GUARD)]
+    unguarded = [str(s.get("name") or s.get("uses")) for s in steps[at + 1:] if not _guarded(str(s.get("if", "")), GUARD)]
     assert not unguarded, f"{job}: steps that would run on a carried unit: {unguarded}"
 
 
@@ -227,18 +231,23 @@ def test_the_first_step_names_itself_by_the_job_name_so_the_proof_lookup_matches
 ])
 def test_the_lookup_step_answers_true_only_for_a_named_unit(units: str, unit: str, expected: str):
     env = dict(os.environ, NX_CARRY_UNITS=units, NX_UNIT=unit)
-    out = subprocess.run(["bash", "-c", JOBS["test"]["steps"][0]["run"].replace("| tee -a \"$GITHUB_OUTPUT\"", "")],
+    out = subprocess.run(["bash", "-c", next(s for s in JOBS["test"]["steps"] if s.get("id") == "carry")["run"].replace("| tee -a \"$GITHUB_OUTPUT\"", "")],
                          env=env, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == expected
 
 
-def test_the_whole_run_fan_in_and_its_download_are_skipped_when_shards_were_carried():
+def test_the_whole_run_fan_in_skips_itself_and_its_download_is_harmless_when_shards_were_carried():
     steps = JOBS["pytest-gate"]["steps"]
     fan = next(s for s in steps if str(s.get("name", "")).startswith("Whole-run gate"))
     dl = next(s for s in steps if str(s.get("name", "")).startswith("Fetch every shard's DDL report"))
-    assert "needs.changes.outputs.carry != 'true'" in fan["if"]
-    assert "needs.changes.outputs.carry != 'true'" in dl["if"]
+    # The fan-in skips itself on the first line of its run (its `if` is pinned by the DDL and storage-touch wiring lints); the
+    # download of a pattern that matches no artifact succeeds with nothing, so it keeps its pinned `if` too.
+    assert fan["env"]["NX_CARRY"] == "${{ needs.changes.outputs.carry }}"
+    first = fan["run"].splitlines()[0]
+    assert first.startswith('if [ "$NX_CARRY" = "true" ]; then') and first.rstrip().endswith("exit 0; fi")
+    assert fan["run"].index("exit 0; fi") < fan["run"].index("scripts/ci_gate_fan_in.py")
+    assert "carry" not in dl["if"]
 
 
 # --- the check-run names the script's proof is keyed by ------------------------------------------------------
@@ -381,7 +390,7 @@ def _test_job_setup_steps() -> list[dict]:
     names = [str(s.get("name")) for s in steps]
     lo = next(i for i, n in enumerate(names) if n.startswith(SETUP_FIRST))
     hi = next(i for i, n in enumerate(names) if n.startswith(SETUP_LAST))
-    return [s for s in steps[lo:hi + 1] if not str(s.get("name", "")).startswith(SETUP_SKIPPED)]
+    return [s for s in steps[lo:hi + 1] if not str(s.get("name", "")).startswith(SETUP_SKIPPED) and s.get("id") != "carry"]
 
 
 def test_the_readers_job_starts_on_every_release_pr_run_while_carry_is_on_and_not_on_a_carry_alone():
@@ -414,7 +423,11 @@ def test_the_readers_job_setup_steps_are_the_test_jobs_with_only_the_guard_chang
 
 
 def test_every_readers_job_step_is_skipped_when_there_are_no_files_so_the_job_still_ends_success():
+    # The host probe is the exception: tests/test_ci_host_probe.py requires it first and unconditional in every pool job.
     for s in JOBS["test-carry-changed"]["steps"]:
+        if str(s.get("name", "")).startswith(HOST_PROBE):
+            assert s["if"] == "runner.environment == 'self-hosted'"
+            continue
         assert _guarded(str(s.get("if", "")), NEW_GUARD), s.get("name") or s.get("uses")
 
 
