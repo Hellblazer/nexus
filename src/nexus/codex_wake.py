@@ -83,7 +83,7 @@ def exclusive(directory: Path, thread: str) -> Iterator[None]:
     fd = open_private(directory / f"codex-wake-{thread}.lock", os.O_WRONLY | os.O_CREAT)
     try:
         try:
-            lock_fd(fd, blocking=False)
+            lock_fd(fd, blocking=False)  # lifecycle-gate-allow: one foreground watcher per Desktop thread, no daemon election
         except BlockingIOError as exc:
             raise WakeError("A watcher is already armed for this thread.") from exc
         try:
