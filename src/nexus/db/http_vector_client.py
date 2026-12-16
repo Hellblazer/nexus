@@ -1606,6 +1606,7 @@ def _request(
         schedule: tuple[float | None, ...] = (*_GATEWAY_RETRY_SLEEPS, None)
         on_floor_schedule = False   # RDR-229 P4.0: a boot_floor 503 swaps in the longer, Retry-After-paced schedule once
         i = -1   # the index into schedule, and the attempt count the log lines show less one
+        fanout_resends = 0   # RDR-270: fan-out cuts resent so far in this call, counted apart from the ladder index and the boot-floor reset
         while True:
             i += 1
             delay = schedule[i]
@@ -1630,8 +1631,11 @@ def _request(
                     raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
                 if reason == SEARCH_STATEMENT_TIMEOUT_REASON:
                     raise   # a search statement ran to the engine's bound: a resend runs the same statement to the same bound, and the typed error carries it on
-                if reason == SEARCH_FANOUT_EXHAUSTED_REASON and i >= SEARCH_FANOUT_MAX_RESENDS:
-                    raise   # RDR-270: out of fan-out can clear as permits free up, so it is resent, but each attempt can cost the whole fan-out budget: the typed error carries it on
+                if reason == SEARCH_FANOUT_EXHAUSTED_REASON:
+                    # RDR-270: out of fan-out can clear as permits free up, so it is resent, but each attempt can cost the whole fan-out budget: the typed error carries it on
+                    if fanout_resends >= SEARCH_FANOUT_MAX_RESENDS:
+                        raise
+                    fanout_resends += 1
                 if reason == BOOT_FLOOR_REASON and not on_floor_schedule and not no_auto_retry:
                     # nexus-p2m1x.35: a call before this one already waited out a floor; one status read says whether it is still up.
                     if boot_floor_still_held(_attempt_url()):

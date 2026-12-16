@@ -1375,6 +1375,7 @@ def _is_permanent_poisoning_error(exc: VectorServiceError) -> bool:
     dimension mismatch as for other bad-request shapes, and ``code`` is
     ``None`` for every transport-level failure regardless of cause.
     """
+    # Defence in depth: the batch handler below returns for the two typed 503s before it asks this, so they do not reach it today.
     return not isinstance(exc, (RetiredNoSuccessorError, SearchStatementTimeout, SearchFanoutExhausted)) and "dim" in str(exc).lower()  # its text names a collection, which may contain "dim"
 
 
