@@ -19,11 +19,13 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
 * the five RDR-229 censuses in drift-check mode (``--check``): p31 writer, p31 move-template, p35b reader, p35c Java reader, p35c i8;
 * the light legs of ``scripts/push_check_gate.py`` the outbound range selects (file-size, changelog, context-budget, ruff,
   wire-ledger), built from its ``select`` and ``SPECS`` and run by its ``run_check``, so the two cannot disagree;
-* ``scripts/meta_tests.py run --base <base> -- -n 4`` (the lint and census meta-tests the diff reaches). While the meta-surface manifest is
+* ``scripts/meta_tests.py run --base <base> -- -n 4`` (the lint and census meta-tests the diff reaches; with no ``lab-run`` on PATH and no
+  ``NX_LOCAL_HEAVY`` it goes through ``lab-remote -c lab-m ... -- -n auto``, see below). While the meta-surface manifest is
   stale (every meta-test is listed as "run whatever the diff") a hand run's inline leg reports UNVERIFIED and runs nothing, naming the
   cause, and the push's detached job runs every meta-test instead; a rebuild
   (``scripts/meta_tests.py build``, a lab run) clears it. An empty outbound range skips it (``PUSH_STAGE0_SKIPPED``); a docs-only one does not
-  (lint and census meta-tests read docs/ and CI's docs-only lane runs neither). A hand run runs it inline on this checkout. With
+  (lint and census meta-tests read docs/ and CI's docs-only lane runs neither). A hand run runs it inline on this checkout (on a laptop through lab-remote, as the detached job does: from this checkout when it is clean
+  and at the tip, else from the job's worktree of the tip; a lab-remote that did not run it is UNVERIFIED, never red). With
   ``--meta-background --launch-note FILE`` (the push passes both) it is not run here: the leg runs ``meta_tests.py select`` on the TIP's tree
   (a pure leg, so a tip that is not HEAD is judged too), reports the leg as ``deferred`` (neither green nor red; ``--enforce`` does not refuse
   on it) and writes ``tip=``, ``tree=`` and ``base=`` lines to the note. ``git-push-develop.sh`` starts the detached job
@@ -43,7 +45,7 @@ Report mode (the default) exits 0 whatever the legs found; ``--enforce`` exits 1
 or SIGTERM stops the legs' children and exits 128 + the signal (130, 143): a caller reads that as "the user stopped it", never as a failure to
 run (``git-push-develop.sh`` aborts the push on it).
 
-The pure legs judge the TIP's tree, materialised as a detached worktree as the push gate does. The others (the meta-tests run inline, the
+The pure legs judge the TIP's tree, materialised as a detached worktree as the push gate does. The others (the meta-tests run inline on a lab host or with ``NX_LOCAL_HEAVY=1``, the
 Java run, the release legs) read this checkout, so they say the same thing as the tip only when the tip is HEAD: when it is not, each is red
 (UNVERIFIED) and does not run.
 
@@ -254,12 +256,17 @@ def _unusable_selection_detail(picked: dict) -> str | None:
 
 def _meta_leg(ctx: Ctx) -> Leg:
     """The meta-tests leg. Deferred (the push): ``select`` on the tip's tree, so a tip that is not HEAD is judged too (the leg is pure), and the
-    run itself left to the detached job. Inline (a hand run): select and run on this checkout."""
+    run itself left to the detached job. Inline (a hand run): select and run on this checkout, locally at ``-n 4`` on a lab host or with
+    ``NX_LOCAL_HEAVY=1``; anywhere else (a laptop) through ``lab-remote`` by the job's rules (``stage0_meta_bg.meta_route``): from this checkout
+    when it is clean and at the tip, else from a worktree of the tip, and then the leg reads only the tip's tree like the deferred one."""
     reproduce = "uv run python scripts/meta_tests.py run --base <base>"
     deferred = ctx.meta_background
+    route, lab_remote = meta_bg.meta_route()
+    remote = not deferred and route != "local"
+    reads_tip = deferred or remote
 
     def run(ctx: Ctx) -> LegResult:
-        root = ctx.tree if deferred else ctx.repo
+        root = ctx.tree if reads_tip else ctx.repo
         code, out = _exec([ctx.python, "scripts/meta_tests.py", "select", "--base", ctx.base, "--repo", str(root), "--json"], root, CHEAP)
         try:
             picked = json.loads(out) if code == 0 else None
@@ -267,7 +274,7 @@ def _meta_leg(ctx: Ctx) -> Leg:
             picked = None
         if not isinstance(picked, dict):
             return _red(f"UNVERIFIED: scripts/meta_tests.py select gave no readable selection (exit {code}).\n{_clip(out)}", reproduce)
-        if deferred or (ctx.clean and ctx.head_is_tip):      # the selection read the tip's tree: the staleness advisory need not select again
+        if reads_tip or (ctx.clean and ctx.head_is_tip):      # the selection read the tip's tree: the staleness advisory need not select again
             reading = picked.get("staleness")
             ctx.selection_staleness = reading if isinstance(reading, dict) else None
         unusable = _unusable_selection_detail(picked)
@@ -279,11 +286,27 @@ def _meta_leg(ctx: Ctx) -> Leg:
             detail = DEFERRED_DETAIL if not unusable else (f"the manifest selects nothing by the diff: all {picked.get('known')} meta-tests are run-all, "
                                                             "so the detached job runs all of them (rebuild with scripts/meta_tests.py build)")
             return LegResult(False, detail, deferred=True, reproduce=reproduce)
+        if remote:
+            return _meta_remote(ctx, route, lab_remote, reproduce)
         code, out = _exec([ctx.python, "scripts/meta_tests.py", "run", "--base", ctx.base, "--repo", str(ctx.repo), *meta_bg.META_ARGS], ctx.repo, MEDIUM)
         problem = meta_bg.run_problem(code, out)
         return _red(problem, reproduce) if problem else LegResult(True, reproduce=reproduce)
 
-    return Leg("meta-tests", MEDIUM, run, needs=("scripts/meta_tests.py",), pure=deferred, reproduce=reproduce)
+    return Leg("meta-tests", MEDIUM, run, needs=("scripts/meta_tests.py",), pure=reads_tip, reproduce=reproduce)
+
+
+def _meta_remote(ctx: Ctx, route: str, lab_remote: str, reproduce: str) -> LegResult:
+    """The inline meta-tests run through lab-remote, mapped as the detached job maps it (``stage0_meta_bg.run_remote_inline``): UNVERIFIED, neither
+    green nor red, when lab-remote is missing or did not run it, within the leg's own bound."""
+    if route == "missing":
+        return LegResult(False, "UNVERIFIED: this machine has no lab-run and lab-remote is not on PATH, so the meta-tests were not run (an -n run is not run on a "
+                                "laptop). Run the line below from a lab-remote machine, or set NX_LOCAL_HEAVY=1 to run them here: "
+                                f"{meta_bg.remote_reproduce(ctx.base_sha)}", unverified=True, reproduce=reproduce)
+    result, detail = meta_bg.run_remote_inline(lambda argv, cwd: _exec(argv, cwd, MEDIUM), ctx.repo, ctx.tip, ctx.base_sha, lab_remote, timeout_s(MEDIUM),
+                                               in_place=ctx.clean and ctx.head_is_tip, directory=ctx.artifact_dir or meta_bg.default_dir())
+    if result == "green":
+        return LegResult(True, reproduce=reproduce)
+    return LegResult(False, f"UNVERIFIED: {detail}" if result == "unverified" else detail, unverified=result == "unverified", reproduce=reproduce)
 
 
 def java_walker_classes(root: Path) -> tuple[list[str], list[str]]:

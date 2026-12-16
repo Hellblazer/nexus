@@ -58,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -364,10 +365,10 @@ def _env_seconds(name: str, default: int) -> int:
     return int(text) if text.isdigit() and int(text) > 0 else default
 
 
-def remote_command(lab_remote: str, base_sha: str) -> list[str]:
-    """The lab-remote line: a wait for the host's copy of half the job's bound (at least a minute), no ``--host``, and the meta-tests' own ``-n auto``
-    (inside the grant it follows the grant)."""
-    wait = max(1, _timeout_s() // 120)
+def remote_command(lab_remote: str, base_sha: str, bound_s: int | None = None) -> list[str]:
+    """The lab-remote line: a wait for the host's copy of half the bound (the job's, or *bound_s*; at least a minute), no ``--host``, and the
+    meta-tests' own ``-n auto`` (inside the grant it follows the grant)."""
+    wait = max(1, (bound_s or _timeout_s()) // 120)
     return [lab_remote, "-c", REMOTE_CLASS, "--wait", str(wait), "--", "uv", "run", "python", "scripts/meta_tests.py", "run", "--base", base_sha, *REMOTE_ARGS]
 
 
@@ -454,17 +455,50 @@ def _run_meta(tree: Path, base_sha: str, keep: tuple[int, ...], lab_remote: str 
         _CHILD.clear()
 
 
-def remote_unverified(code: int | None, out: str, base_sha: str) -> dict | None:
+def remote_unverified(code: int | None, out: str, base_sha: str, bound_s: int | None = None) -> dict | None:
     """The verdict fields when a lab-remote run did not judge the meta-tests (its own exit codes, a killed run, the time bound), else None."""
     again = f"Reproduce from a checkout of the tip: {remote_reproduce(base_sha)}"
     if code is None:
         return {"result": "unverified", "exit_code": None,
-                "detail": f"lab-remote ran past {_timeout_s()}s and was stopped (a queue behind CI, or a slow run: nothing was judged). {again}"}
+                "detail": f"lab-remote ran past {bound_s or _timeout_s()}s and was stopped (a queue behind CI, or a slow run: nothing was judged). {again}"}
     why = LAB_REMOTE_NOT_RUN.get(code) or ("the run was killed (a signal; the grant's memory cap is one cause)" if code > 128 else None)
     if why is None:
         return None
     return {"result": "unverified", "exit_code": code,
             "detail": f"lab-remote exited {code}: {why}. The meta-tests did not run to a verdict, so nothing was judged. {again}\n{clip(out)}"}
+
+
+def run_remote_inline(runner: Callable[[list[str], Path], tuple[int, str]], repo: Path, tip: str, base_sha: str, lab_remote: str, bound_s: int, *,
+                      in_place: bool, directory: Path) -> tuple[str, str]:
+    """A hand run's meta-tests through lab-remote, synchronously: ``("green" | "red" | "unverified", detail)``, judged by the job's own rules
+    (:func:`remote_unverified`, :func:`run_problem`). *runner* runs the command in a directory and returns its exit code and output (stage 0's own,
+    so a signal to stage 0 stops it), raising ``subprocess.TimeoutExpired`` past *bound_s*. With *in_place* the checkout is the tip and runs as it is;
+    otherwise the run is from a worktree of the tip at the job's fixed path (:func:`remote_slot`; a path of its own when that is taken), removed after."""
+    workdir: Path | None = None
+    tree: gate.Tree | None = None
+    slot_fd: int | None = None
+    try:
+        cwd = repo
+        if not in_place:
+            workdir = Path(tempfile.mkdtemp(prefix="stage0-meta."))
+            tree, slot_fd = _make_tree(repo, tip, workdir, directory, "remote" if handover.private_dir(directory) else "unique")
+            cwd = tree.__enter__()
+        try:
+            code, out = runner(remote_command(lab_remote, base_sha, bound_s), cwd)
+        except subprocess.TimeoutExpired:
+            code, out = None, ""
+        unjudged = remote_unverified(code, out, base_sha, bound_s)
+        if unjudged is not None:
+            return "unverified", unjudged["detail"]
+        problem = run_problem(code, out)
+        return ("red", problem) if problem else ("green", "")
+    finally:
+        if tree is not None:
+            tree.__exit__(None, None, None)
+        if workdir is not None:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if slot_fd is not None:
+            os.close(slot_fd)
 
 
 def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, log: Path, lock: Path, lock_fd: int | None = None) -> int:

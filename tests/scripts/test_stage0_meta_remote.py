@@ -20,12 +20,14 @@ from pathlib import Path
 import pytest
 from test_stage0_meta_background import (  # noqa: F401 -- `scratch` is a fixture
     Scratch,
+    _git,
     _start_job,
     _verdict,
     _wait,
     scratch,
 )
 
+import stage0_checks as s0
 import stage0_handover as ho
 import stage0_meta_bg as mb
 from tests._child_process import pid_alive
@@ -245,3 +247,98 @@ def test_the_advisory_shows_an_unverified_job_as_unverified(tmp_path: Path) -> N
     assert ho.write_private_json(files.verdict, {"tip": "t", "tree": "a" * 40, "base": "b" * 40, "result": "unverified"})
     assert "result=unverified " in mb.last_background_line(d)
     assert "unverified" in mb._RESULTS
+
+
+# ── the hand run's inline leg uses the same route ────────────────────────────
+
+def _inline(s: Scratch, monkeypatch: pytest.MonkeyPatch, *, clean: bool, head_is_tip: bool = True, lab_remote: bool = True, lab_run: bool = False,
+            **env: str) -> s0.LegResult:
+    """stage 0's meta-tests leg, inline (no --meta-background), on the scratch repo, with a laptop's PATH and the fake lab-remote."""
+    for key, value in _env(s, lab_remote=lab_remote, lab_run=lab_run, **env).items():
+        if key in ("PATH", "STUB_REC", "NX_STAGE0_TIMEOUT_S") or key.startswith("FAKE_"):
+            monkeypatch.setenv(key, value)
+    monkeypatch.delenv("NX_LOCAL_HEAVY", raising=False)
+    s.directory.mkdir(mode=0o700, exist_ok=True)
+    tip_tree = s.tmp.parent / "tip-tree"
+    if not tip_tree.exists():
+        _git("worktree", "add", "-q", "--detach", str(tip_tree), s.tip, cwd=s.work)
+    ctx = s0.Ctx(repo=s.work, tree=tip_tree, base=s.base, tip=s.tip, base_sha=s.base, tree_sha=s.tree, paths={"marker.txt"}, python=sys.executable,
+                 clean=clean, head_is_tip=head_is_tip, artifact_dir=s.directory)
+    leg = next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "meta-tests")
+    return s0.run_leg(leg, ctx)
+
+
+def test_inline_on_a_laptop_a_clean_checkout_at_the_tip_runs_lab_remote_from_the_checkout(scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _inline(scratch, monkeypatch, clean=True)
+    assert result.ok and not result.unverified, result.detail
+    (call,) = _calls(scratch)
+    assert call["argv"] == _command(scratch.base, wait=7), "lab-m, no --host, -n auto; the wait is half the leg's 900 s bound"
+    assert Path(call["cwd"]).resolve() == scratch.work.resolve(), "the checkout the leg judges"
+    assert not scratch.rec.exists(), "meta_tests.py did not run on this machine"
+
+
+@pytest.mark.parametrize("clean, head_is_tip", [(False, True), (True, False)])
+def test_inline_a_dirty_checkout_or_one_not_at_the_tip_uses_the_jobs_slot_worktree_of_the_tip(scratch: Scratch, monkeypatch: pytest.MonkeyPatch, clean: bool,
+                                                                                            head_is_tip: bool) -> None:
+    before = scratch.worktrees()
+    result = _inline(scratch, monkeypatch, clean=clean, head_is_tip=head_is_tip)
+    assert result.ok and not result.detail.startswith("UNVERIFIED"), result.detail
+    (call,) = _calls(scratch)
+    assert call["marker"] == "tip" and Path(call["cwd"]).name == "nexus-meta-tests", "the tip's worktree at the job's fixed path, not the dirty checkout"
+    assert Path(call["cwd"]).resolve() == mb.remote_slot(scratch.directory, scratch.work)[1].resolve()
+    assert len(scratch.worktrees()) == len(before) + 1, "only the test's own tip-tree worktree is left: the slot worktree was removed"
+
+
+def test_inline_a_real_failure_is_red_and_an_exit_zero_with_no_verdict_line_is_red(scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
+    failed = _inline(scratch, monkeypatch, clean=True, FAKE_EXIT="1", FAKE_OUT="1 failed")
+    assert not failed.ok and not failed.unverified and "exited 1" in failed.detail and "1 failed" in failed.detail
+    silent = _inline(scratch, monkeypatch, clean=True, FAKE_EXIT="0", FAKE_OUT="nothing to say")
+    assert not silent.ok and not silent.unverified and "without a verdict line" in silent.detail
+
+
+@pytest.mark.parametrize("code", [98, 97, 75, 255, 130, 137])
+def test_inline_a_lab_remote_that_did_not_run_it_is_unverified_never_red(scratch: Scratch, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    result = _inline(scratch, monkeypatch, clean=True, FAKE_EXIT=str(code), FAKE_OUT="lab-remote: something went wrong")
+    assert not result.ok and result.unverified, "neither green nor red"
+    assert f"lab-remote exited {code}" in result.detail and "something went wrong" in result.detail
+    text = s0.render_report(s0.Ctx(repo=scratch.work, tree=scratch.work, base="b", tip="t", base_sha="b", tree_sha="e", paths=set(), python="p"),
+                            {"meta-tests": result}, {}, 1.0, "enforce", [])
+    assert "PUSH_STAGE0_UNVERIFIED" in text and s0.verdict({"meta-tests": result}, True) == s0.EXIT_OK, "--enforce does not refuse on it"
+
+
+def test_inline_with_no_lab_remote_on_path_is_unverified_and_runs_nothing(scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _inline(scratch, monkeypatch, clean=True, lab_remote=False)
+    assert result.unverified and not result.ok and "lab-remote is not on PATH" in result.detail and "NX_LOCAL_HEAVY=1" in result.detail
+    assert not _calls(scratch) and not scratch.rec.exists()
+
+
+def test_inline_past_the_legs_bound_is_unverified_and_the_run_is_stopped(scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _inline(scratch, monkeypatch, clean=True, FAKE_HOLD=str(scratch.release), NX_STAGE0_TIMEOUT_S="1")
+    assert result.unverified and not result.ok and "ran past 1s" in result.detail
+    (call,) = _calls(scratch)
+    assert call["argv"][:4] == ["-c", "lab-m", "--wait", "1"]
+    _wait(lambda: not pid_alive(call["pid"]), "the stopped lab-remote to be gone")
+
+
+@pytest.mark.parametrize("how", ["lab-run on PATH", "NX_LOCAL_HEAVY=1"])
+def test_inline_on_a_lab_host_or_with_the_opt_out_stays_local_at_four_workers(scratch: Scratch, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    seen: list[list[str]] = []
+
+    def fake_exec(argv, cwd, cost, extra_env=None):  # noqa: ANN001
+        seen.append(list(argv))
+        return (0, json.dumps({"always": {}, "selected": {"t.py": "x"}, "known": 9, "changed": ["x"]})) if argv[2] == "select" else (0, "meta-tests ran in 1s (exit 0)\n")
+
+    monkeypatch.setattr(s0, "_exec", fake_exec)
+    for key, value in _env(scratch, lab_run=how == "lab-run on PATH").items():
+        if key in ("PATH", "FAKE_REC"):
+            monkeypatch.setenv(key, value)
+    if how == "NX_LOCAL_HEAVY=1":
+        monkeypatch.setenv("NX_LOCAL_HEAVY", "1")
+    else:
+        monkeypatch.delenv("NX_LOCAL_HEAVY", raising=False)
+    ctx = s0.Ctx(repo=scratch.work, tree=scratch.work, base=scratch.base, tip=scratch.tip, base_sha=scratch.base, tree_sha=scratch.tree, paths={"x"},
+                 python=sys.executable)
+    result = s0.run_leg(next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "meta-tests"), ctx)
+    assert result.ok, result.detail
+    (run,) = [a for a in seen if a[2] == "run"]
+    assert run[-3:] == ["--", "-n", "4"] and "lab-remote" not in " ".join(run) and not _calls(scratch)

@@ -68,6 +68,13 @@ def _stage0_reads_no_github_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NX_STAGE0_NO_LIVELOCK_READ", "1")
 
 
+@pytest.fixture(autouse=True)
+def _stage0_runs_heavy_work_here_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off a lab host stage 0's meta-tests (the inline leg and the detached job) and its Java leg go through lab-remote (nexus-zzbtl.5), which would
+    send a test's scratch tree to a pool host. The tests of the legs themselves run their stubs here; the tests of the route clear this."""
+    monkeypatch.setenv("NX_LOCAL_HEAVY", "1")
+
+
 @pytest.fixture
 def push_record_nx_stub(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A no-op ``nx`` (it prints the status line of ``nx ci record-push``) first on PATH, for the git-push-develop.sh tests that predate its push record (RDR-252
