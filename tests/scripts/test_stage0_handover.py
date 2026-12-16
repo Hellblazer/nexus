@@ -158,3 +158,42 @@ def test_a_write_prunes_old_files_and_leftover_temp_files_and_leaves_the_rest(tm
     assert not stale_json.exists() and not stale_tmp.exists()
     assert fresh_tmp.exists(), "a temp file a concurrent writer may still hold is left"
     assert outside.exists(), "pruning unlinks a link, never its target"
+
+
+# ── the private-file helpers the meta-tests job shares (scripts/stage0_meta_bg.py) ──
+
+def test_a_private_json_file_round_trips_and_is_read_only_from_a_private_place(tmp_path: Path) -> None:
+    path = tmp_path / "nx-stage0-1" / "t.meta.verdict.json"
+    assert ho.write_private_json(path, {"result": "green", "exit_code": 0})
+    assert ho.read_json(path) == {"result": "green", "exit_code": 0}
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700 and stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+    path.chmod(0o666)
+    assert ho.read_json(path) == {}, "a group- or world-writable file is not trusted"
+    path.unlink()
+    assert ho.read_json(path) == {} and ho.read_json(None) == {}
+    path.write_text("[1, 2]")
+    assert ho.read_json(path) == {}, "only a JSON object counts"
+
+
+def test_a_private_json_write_does_not_go_through_a_link_or_into_a_shared_directory(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert not ho.write_private_json(link / "v.json", {"a": 1}) and list(real.iterdir()) == []
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    assert not ho.write_private_json(shared / "v.json", {"a": 1}) and not ho.private_dir(shared)
+
+
+def test_a_write_prunes_an_old_job_log_beside_the_json(tmp_path: Path) -> None:
+    d = tmp_path / "d"
+    _write(d / "t.json")
+    old = time.time() - ho.KEEP_SECONDS - 60
+    stale_log, fresh_log = d / "x.meta.log", d / "y.meta.log"
+    for p in (stale_log, fresh_log):
+        p.write_text("output")
+    os.utime(stale_log, (old, old))
+    _write(d / "t.json", tip="P2")
+    assert not stale_log.exists() and fresh_log.exists()

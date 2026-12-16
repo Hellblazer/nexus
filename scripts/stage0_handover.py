@@ -124,7 +124,7 @@ def _prune(directory: Path, keep: Path) -> None:
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(st.st_mode) or Path(entry.path) == keep:
                     continue
-                stale_json = entry.name.endswith(".json") and st.st_mtime < now - KEEP_SECONDS
+                stale_json = entry.name.endswith((".json", ".log")) and st.st_mtime < now - KEEP_SECONDS
                 stale_tmp = entry.name.startswith(".") and entry.name.endswith(".tmp") and st.st_mtime < now - KEEP_TMP_SECONDS
                 if stale_json or stale_tmp:
                     os.unlink(entry.path)
@@ -132,26 +132,48 @@ def _prune(directory: Path, keep: Path) -> None:
                 continue
 
 
-def write(path: Path, tree: str, base: str, tip: str, legs: dict[str, dict], *, clean: bool, head_is_tip: bool) -> None:
-    """Write the file atomically into a private directory; remove stale siblings. Never raises: a hand-over that cannot be written
-    costs the gate a rerun, no more."""
+def read_json(path: Path | None) -> dict:
+    """The JSON object in *path* when its directory and the file are private (see the module docstring), else ``{}``."""
+    text = _read_private(path)
+    try:
+        data = json.loads(text) if text is not None else None
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def private_dir(path: Path) -> bool:
+    """Make *path* a private directory (0700, this user's) when it is absent; whether it is one now."""
+    return _make_private_dir(Path(path))
+
+
+def write_private_json(path: Path, body: dict) -> bool:
+    """Write *body* to *path* atomically into a private directory: an exclusive, no-follow, randomly named temp file, then a rename.
+    Stale siblings are removed. Never raises; False when it could not write."""
     path = Path(path)
-    body = {"version": VERSION, "tree": tree, "base": base, "tip": tip, "clean": clean, "head_is_tip": head_is_tip,
-            "written": time.time(), "legs": legs}
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     created = False
     try:
         if not _make_private_dir(path.parent):
-            return
+            return False
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
         created = True
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(body, sort_keys=True))
         os.replace(tmp, path)
         _prune(path.parent, path)
+        return True
     except OSError:
         if created:  # only a file this call made: a name another process planted is left where it is
             try:
                 os.unlink(tmp)
             except OSError:
                 pass
+        return False
+
+
+def write(path: Path, tree: str, base: str, tip: str, legs: dict[str, dict], *, clean: bool, head_is_tip: bool) -> None:
+    """Write the file atomically into a private directory; remove stale siblings. Never raises: a hand-over that cannot be written
+    costs the gate a rerun, no more."""
+    write_private_json(path, {"version": VERSION, "tree": tree, "base": base, "tip": tip, "clean": clean, "head_is_tip": head_is_tip,
+                              "written": time.time(), "legs": legs})

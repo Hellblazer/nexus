@@ -19,17 +19,20 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
 * the five RDR-229 censuses in drift-check mode (``--check``): p31 writer, p31 move-template, p35b reader, p35c Java reader, p35c i8;
 * the light legs of ``scripts/push_check_gate.py`` the outbound range selects (file-size, changelog, context-budget, ruff,
   wire-ledger), built from its ``select`` and ``SPECS`` and run by its ``run_check``, so the two cannot disagree;
-* ``scripts/meta_tests.py run --base <base>`` (the lint and census meta-tests the diff reaches). While the meta-surface manifest is stale
-  (every meta-test is listed as "run whatever the diff") this leg reports UNVERIFIED and runs nothing, naming the cause; a rebuild
-  (``scripts/meta_tests.py build``, a lab run) clears it;
+* ``scripts/meta_tests.py run --base <base> -- -n 4`` (the lint and census meta-tests the diff reaches). While the meta-surface manifest is
+  stale (every meta-test is listed as "run whatever the diff") this leg reports UNVERIFIED and runs nothing, naming the cause; a rebuild
+  (``scripts/meta_tests.py build``, a lab run) clears it. An empty or docs-only outbound range skips it (``PUSH_STAGE0_SKIPPED``). A hand run
+  runs it inline. With ``--meta-background`` (the push passes it) it is not run here: ``scripts/stage0_meta_bg.py`` starts it as a detached
+  job on the TIP's tree and the leg returns at once, printing ``PUSH_STAGE0_BACKGROUND meta-tests log=<path> verdict=<path>``. That leg is
+  neither green nor red in the report, and ``--enforce`` does not refuse on it; the verdict file is read by hand;
 * when ``service/`` is in the range, the seven Java source-walker classes in one ``scripts/mvnw-leased.sh`` run;
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
 
 Report mode (the default) exits 0 whatever the legs found; ``--enforce`` exits 1 on any red. Exit 2 is stage 0's own failure to run.
 
-The pure legs judge the TIP's tree, materialised as a detached worktree as the push gate does. The others (the meta-tests, the Java
-run, the release legs) read this checkout, so they say the same thing as the tip only when the tip is HEAD: when it is not, each is red
+The pure legs judge the TIP's tree, materialised as a detached worktree as the push gate does. The others (the meta-tests run inline, the
+Java run, the release legs) read this checkout, so they say the same thing as the tip only when the tip is HEAD: when it is not, each is red
 (UNVERIFIED) and does not run.
 
 HAND-OVER (``--handover FILE``): stage 0 writes what each leg did, keyed by the tip commit, its tree and the base commit
@@ -61,6 +64,7 @@ from typing import Callable
 
 import push_check_gate as gate
 import stage0_handover as handover
+import stage0_meta_bg as meta_bg
 
 EXIT_OK = 0
 EXIT_RED = 1
@@ -71,12 +75,12 @@ CHEAP, MEDIUM, HEAVY = 0, 1, 2
 #: a seconds-scale leg that has run five minutes is wedged (the push gate's own bound is the same 300 s), the medium legs (the meta-tests,
 #: the release pytest lines) take minutes, and the one Maven run may need a cold build. A leg past its bound is stopped alone and is a red.
 TIMEOUT_S = {CHEAP: 300, MEDIUM: 900, HEAVY: 1800}
-MAX_DETAIL_LINES = 20
+MAX_DETAIL_LINES = meta_bg.MAX_DETAIL_LINES
 #: How long the main thread waits for the legs before it looks at pending signals again (see run_legs).
 SIGNAL_SLICE_S = 0.05
 #: A leg that reports (green, with a finding the push gate lists) is shown in full by that leg's own command; the block keeps its first lines.
 MAX_REPORTED_LINES = 6
-MAX_DETAIL_CHARS = 300
+MAX_DETAIL_CHARS = meta_bg.MAX_DETAIL_CHARS
 
 #: The RDR-229 censuses, each with a ``<tree-root> --check`` command. The move-template census's violations are also the writer census's
 #: ``template_violations`` red (the writer census imports it); both legs run, so a violation shows under each name.
@@ -114,6 +118,7 @@ class LegResult:
     detail: str = ""             # why it is red, or (reported) what it reported
     seconds: float = 0.0
     reported: bool = False       # green, and the leg reported a finding that does not block (the push gate's PUSH_CHECK_REPORT)
+    background: str = ""         # the PUSH_STAGE0_BACKGROUND line of a leg started as a detached job: not green, not red, nothing judged yet
     note: str = ""
     reproduce: str = ""
 
@@ -147,6 +152,8 @@ class Ctx:
     paired_deploy: str = ""
     require_windows: str = ""
     java_lab_class: str = ""
+    meta_background: bool = False          # the meta-tests leg starts a detached job and returns (the push), instead of running inline (a hand run)
+    artifact_dir: Path | None = None       # where the job's log, verdict and start note go (the hand-over file's private directory)
 
 
 # ── running a command ───────────────────────────────────────────────────────
@@ -164,9 +171,7 @@ def _exec(command: list[str], cwd: Path, cost: int, extra_env: dict[str, str] | 
     return gate._run_child(command, cwd, env, timeout_s(cost))
 
 
-def _clip(text: str) -> str:
-    lines = [ln.rstrip()[:MAX_DETAIL_CHARS] for ln in text.splitlines() if ln.strip()]
-    return "\n".join(lines[-MAX_DETAIL_LINES:])
+_clip = meta_bg.clip
 
 
 def _red(detail: str, reproduce: str = "") -> LegResult:
@@ -195,10 +200,6 @@ def _census_leg(name: str, script: str) -> Leg:
         return _red(f"{script} --check exited {code}: the committed census differs from a fresh run (regenerate it with --write).\n{_clip(out)}", reproduce)
 
     return Leg(name, CHEAP, run, needs=(script,), reproduce=reproduce)
-
-
-_META_VERDICTS = ("no Python meta-test selected", "no meta-test collected from the picked files")
-_META_RAN = re.compile(r"^meta-tests ran in .*\(exit 0\)", re.M)
 
 
 def _unusable_selection_detail(picked: dict) -> str | None:
@@ -231,13 +232,15 @@ def _meta_leg() -> Leg:
         unusable = _unusable_selection_detail(picked)
         if unusable:
             return _red(unusable, reproduce)
-        code, out = _exec([ctx.python, "scripts/meta_tests.py", "run", "--base", ctx.base, "--repo", str(ctx.repo)], ctx.repo, MEDIUM)
-        if code != 0:
-            return _red(f"scripts/meta_tests.py run exited {code}.\n{_clip(out)}", reproduce)
-        if not (_META_RAN.search(out) or any(line in out for line in _META_VERDICTS)):
-            return _red(f"scripts/meta_tests.py run exited 0 without a verdict line (it ran the meta-tests, or said none was selected or collected).\n"
-                        f"{_clip(out)}", reproduce)
-        return LegResult(True, reproduce=reproduce)
+        if ctx.meta_background:
+            try:
+                started = meta_bg.launch(ctx.repo, ctx.python, ctx.base_sha, ctx.tip, ctx.tree_sha, ctx.artifact_dir or meta_bg.default_dir())
+            except OSError as exc:
+                return _red(f"could not start the background meta-tests job: {exc}", reproduce)
+            return LegResult(False, started.line, background=started.line, reproduce=reproduce)
+        code, out = _exec([ctx.python, "scripts/meta_tests.py", "run", "--base", ctx.base, "--repo", str(ctx.repo), *meta_bg.META_ARGS], ctx.repo, MEDIUM)
+        problem = meta_bg.run_problem(code, out)
+        return _red(problem, reproduce) if problem else LegResult(True, reproduce=reproduce)
 
     return Leg("meta-tests", MEDIUM, run, needs=("scripts/meta_tests.py",), pure=False, reproduce=reproduce)
 
@@ -414,7 +417,10 @@ def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
         elif selected or not any(leg.name == "push-gate-selection" for leg in legs):
             skipped[name] = "no path of the outbound range selects it (scripts/push_check_gate.py select)"
     legs.extend(_census_leg(name, script) for name, script in CENSUSES)
-    legs.append(_meta_leg())
+    if reason := meta_bg.skip_reason(ctx.paths):
+        skipped["meta-tests"] = reason
+    else:
+        legs.append(_meta_leg())
     if ctx.with_java or any(p.startswith("service/") for p in ctx.paths):
         legs.append(_java_leg())
     else:
@@ -497,7 +503,8 @@ def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None,
             try:
                 result = run_leg(leg, ctx)
                 with lock:
-                    print(f"PUSH_STAGE0_LEG {leg.name} {'green' if result.ok else 'RED'} ({result.seconds:.1f}s)", file=out, flush=True)
+                    state = "green" if result.ok else "background" if result.background else "RED"
+                    print(f"PUSH_STAGE0_LEG {leg.name} {state} ({result.seconds:.1f}s)", file=out, flush=True)
                 return result
             finally:
                 finished.append(leg.name)
@@ -573,7 +580,7 @@ ADVISORIES: tuple[Callable[[Ctx], str | None], ...] = (staleness_line, livelock_
 # ── the report ──────────────────────────────────────────────────────────────
 
 def verdict(results: dict[str, LegResult], enforce: bool) -> int:
-    return EXIT_RED if enforce and any(not r.ok for r in results.values()) else EXIT_OK
+    return EXIT_RED if enforce and any(not r.ok and not r.background for r in results.values()) else EXIT_OK
 
 
 def advisory_lines(ctx: Ctx) -> list[str]:
@@ -593,10 +600,11 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
                   advisories: list[str] | None = None) -> str:
     """The one ``PUSH_STAGE0_REPORT`` block: its header counts, every red with its detail and how to reproduce it, what was reported, reused and
     skipped, then the advisory lines other beads own."""
-    reds = {n: r for n, r in results.items() if not r.ok}
+    reds = {n: r for n, r in results.items() if not r.ok and not r.background}
+    background = [r.background for r in results.values() if r.background]
     reused = [n for n, r in results.items() if r.note == "reused"]
     lines = [f"PUSH_STAGE0_REPORT tree={ctx.tree_sha[:12]} base={ctx.base_sha[:12]} mode={mode} examined={len(results)} red={len(reds)} "
-             f"reused={len(reused)} skipped={len(skipped)} in {elapsed:.1f}s"]
+             f"reused={len(reused)} skipped={len(skipped)}{f' background={len(background)}' if background else ''} in {elapsed:.1f}s"]
     for name, result in reds.items():
         lines.append(f"PUSH_STAGE0_RED {name} ({result.seconds:.1f}s)")
         lines += [f"  {ln}" for ln in result.detail.splitlines()] or ["  (no detail)"]
@@ -612,6 +620,7 @@ def render_report(ctx: Ctx, results: dict[str, LegResult], skipped: dict[str, st
     greens = [f"{n}({r.seconds:.1f}s)" for n, r in results.items() if r.ok and r.note != "reused"]
     if greens:
         lines.append("PUSH_STAGE0_GREEN " + " ".join(greens))
+    lines += background
     lines += [f"PUSH_STAGE0_REUSED {n} (green earlier on this tree)" for n in reused]
     lines += [f"PUSH_STAGE0_SKIPPED {n} reason={why}" for n, why in skipped.items()]
     lines += [f"PUSH_STAGE0_ADVISORY {line}" for line in (advisory_lines(ctx) if advisories is None else advisories)]
@@ -630,12 +639,23 @@ def _build_ctx(args: argparse.Namespace, tree: Path) -> Ctx:
         python=args.python, release=args.release, enforce=args.enforce,
         clean=not gate._git(repo, "status", "--porcelain").strip(), head_is_tip=gate._git(repo, "rev-parse", "HEAD").strip() == tip,
         hand=not os.environ.get("GITHUB_ACTIONS"), with_java=args.with_java, paired_deploy=args.paired_deploy,
-        require_windows=args.require_windows, java_lab_class=args.java_lab_class)
+        require_windows=args.require_windows, java_lab_class=args.java_lab_class, meta_background=args.meta_background,
+        artifact_dir=args.handover.parent if args.handover else None)
 
 
 def _handover_entries(legs: list[Leg], results: dict[str, LegResult]) -> dict[str, dict]:
     pure = {leg.name: leg.pure for leg in legs}
     return {n: {"ok": r.ok, "reported": r.reported, "seconds": round(r.seconds, 2), "pure": pure.get(n, True)} for n, r in results.items()}
+
+
+def _write_background_note(path: Path | None, lines: list[str]) -> None:
+    """Best effort: the push script repeats these lines in its summary; a note that cannot be written costs it only that repeat."""
+    if path is None or not lines:
+        return
+    try:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[list[Leg], dict[str, str]]] | None = None) -> int:
@@ -652,6 +672,10 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
     parser.add_argument("--only", action="append", default=[], metavar="LEG", help="run only the named leg (repeatable; no hand-over is written)")
     parser.add_argument("--handover", type=Path, default=None, metavar="FILE", help="write what each leg did here, for the push gate (scripts/stage0_handover.py)")
     parser.add_argument("--reuse-green", action="store_true", help="with --handover: skip a leg the file records green for this tree and base")
+    parser.add_argument("--meta-background", action="store_true",
+                        help="start the meta-tests as a detached job on the tip's tree and return (the push passes it); without it they run inline")
+    parser.add_argument("--background-note", type=Path, default=None, metavar="FILE",
+                        help="write the PUSH_STAGE0_BACKGROUND line(s) here, for the push script's summary")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
     parser.add_argument("--python", default=sys.executable, help="the interpreter the legs run under")
     args = parser.parse_args(argv)
@@ -707,6 +731,7 @@ def _run_main(args: argparse.Namespace, legs_factory: Callable[[Ctx], tuple[list
         sys.stdout.write(f"PUSH_STAGE0_ERROR stage 0 could not run: {type(exc).__name__}: {exc}\n")
         return EXIT_ERROR
     sys.stdout.write(render_report(ctx, results, skipped, time.monotonic() - started, "enforce" if args.enforce else "report", advisories) + "\n")
+    _write_background_note(args.background_note, [r.background for r in results.values() if r.background])
     return verdict(results, args.enforce)
 
 

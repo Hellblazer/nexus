@@ -47,6 +47,9 @@ STUB = '''\
 import json, os, sys
 with open(os.environ["FAKE_NX_LOG"], "a") as fh:
     fh.write(json.dumps(["@stage0", sys.argv[1:]]) + "\\n")
+if os.environ.get("STUB_STAGE0_BG") and "--background-note" in sys.argv:
+    with open(sys.argv[sys.argv.index("--background-note") + 1], "w") as note:
+        note.write(os.environ["STUB_STAGE0_BG"] + "\\n")
 print("PUSH_STAGE0_REPORT stub red=" + os.environ.get("STUB_STAGE0_RED", "0"))
 sys.exit(int(os.environ.get("STUB_STAGE0_EXIT", "0")))
 '''
@@ -60,7 +63,7 @@ def _kit(root: Path, *, stub: bool) -> Path:
     shutil.copytree(REPO_ROOT / "scripts" / "lib", kit / "scripts" / "lib")
     (kit / "tests" / "e2e" / "lib").mkdir(parents=True)
     shutil.copy(REPO_ROOT / "tests" / "e2e" / "lib" / "commit_scope_audit.sh", kit / "tests" / "e2e" / "lib")
-    for name in ("push_check_gate.py", "stage0_handover.py", "ledger_mode.py"):      # the check gate runs after stage 0 and imports these
+    for name in ("push_check_gate.py", "stage0_handover.py", "stage0_meta_bg.py", "ledger_mode.py"):      # the check gate runs after stage 0 and imports these
         shutil.copy(REPO_ROOT / "scripts" / name, kit / "scripts")
     if stub:
         (kit / "scripts" / "stage0_checks.py").write_text(STUB)
@@ -156,6 +159,25 @@ def test_stage_0_is_handed_the_base_the_tip_and_the_checkout(stubbed) -> None:
     assert args[args.index("--tip") + 1] == sha and args[args.index("--base") + 1] == "refs/remotes/origin/develop"
     assert Path(args[args.index("--repo") + 1]).resolve() == work.resolve()
     assert "--handover" in args and "--reuse-green" in args and "--enforce" not in args
+    assert "--meta-background" in args, "in the push the meta-tests are a detached job: the push never waits for them (nexus-zzbtl.1)"
+    assert "--background-note" in args
+
+
+def test_the_summary_after_push_ok_repeats_the_background_line_stage_0_noted(stubbed) -> None:
+    kit, origin, work, fake = stubbed
+    sha = _commit(work, "a")
+    line = "PUSH_STAGE0_BACKGROUND meta-tests log=/t/x.meta.log verdict=/t/x.meta.verdict.json"
+    proc = _run(kit, work, fake, sha, env={"STUB_STAGE0_BG": line})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stderr.splitlines()
+    assert lines.count(line) == 1, "stage 0's stub only wrote the note; the one printed line is the push script's"
+    assert "PUSH_OK" in proc.stdout and lines.index(line) < next(i for i, ln in enumerate(lines) if ln.startswith("PUSH_WAIT")), "with the PUSH_WAIT lines"
+
+
+def test_no_background_line_is_printed_when_stage_0_started_no_job(stubbed) -> None:
+    kit, origin, work, fake = stubbed
+    proc = _run(kit, work, fake, _commit(work, "a"))
+    assert proc.returncode == 0 and "PUSH_STAGE0_BACKGROUND" not in proc.stderr + proc.stdout
 
 
 # ── report mode and enforce mode ─────────────────────────────────────────────

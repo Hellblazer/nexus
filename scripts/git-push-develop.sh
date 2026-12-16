@@ -157,6 +157,10 @@
 # check gate and the lock: scripts/stage0_checks.py runs the seconds-scale checks together (the five RDR-229 census --check scripts, the
 # check gate's light legs, scripts/meta_tests.py, and the Java source walkers when service/ is in the range) and prints every red in one
 # PUSH_STAGE0_REPORT block on stderr. REPORT MODE: the push goes on after the report (--stage0 enforce refuses a red with exit 16).
+# The meta-tests (390 s serial, 179 s at -n 4) are not run in the push: stage 0 starts them as a detached job on the TIP's tree (its own
+# worktree, new session, output in a log, a verdict file when it ends) and prints PUSH_STAGE0_BACKGROUND meta-tests log=<path> verdict=<path>,
+# which this script repeats on stderr after PUSH_OK. The job's verdict is read by hand; the push never waits for it and no mode refuses on
+# it. An empty or docs-only outbound range skips the leg (PUSH_STAGE0_SKIPPED meta-tests reason=...).
 # Armed by the remote branch (it carries scripts/stage0_checks.py), as the check gate is. The runner writes a hand-over file for the tip's
 # tree (<TMPDIR>/nx-stage0-<uid>/<tree>.json); the check gate skips a light leg green in it, and a second run on the same tree (the second
 # step of --allowed-paths-from-range) reuses a green leg. Develop only.
@@ -672,6 +676,7 @@ _check_python_find() {
   return 1
 }
 _stage0_results=""   # the hand-over file stage 0 wrote for this tree; the check gate skips the light legs it holds green
+_s0_bg_line=""       # stage 0's PUSH_STAGE0_BACKGROUND line (the meta-tests job it started), repeated after PUSH_OK
 if [[ "$branch" == "develop" ]]; then
   _s0_mode="${_STAGE0_MODE:-report}"
   _s0_code=0
@@ -697,7 +702,12 @@ if [[ "$branch" == "develop" ]]; then
       _s0_args=(--repo "$_s0_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_s0_py")
       [[ -z "$_stage0_results" ]] || _s0_args+=(--handover "$_stage0_results" --reuse-green)
       [[ "$_s0_mode" != "enforce" ]] || _s0_args+=(--enforce)
+      # The meta-tests run as a detached job on the tip's tree, never in the push: stage 0 prints their PUSH_STAGE0_BACKGROUND line and
+      # leaves a copy of it in the note file, which the summary after PUSH_OK repeats.
+      _s0_note="$_check_workdir/meta-background.txt"
+      _s0_args+=(--meta-background --background-note "$_s0_note")
       "$_s0_py" "$_script_dir/stage0_checks.py" "${_s0_args[@]}" >&2 || _s0_code=$?
+      [[ ! -f "$_s0_note" ]] || _s0_bg_line="$(head -n 1 "$_s0_note" 2>/dev/null || true)"
       _check_cleanup
     fi
     if (( _s0_code != 0 )); then
@@ -1313,6 +1323,7 @@ _write_push_record || true
 # stderr (stdout keeps its PUSH_OK contract). A session with the channel subscribes
 # to the --done topic; one without runs nx ci wait as a background command, whose
 # exit is the wake and whose one line is the result.
+[[ -z "$_s0_bg_line" ]] || echo "$_s0_bg_line" >&2
 echo "PUSH_WAIT channel: tuple_subscribe(\"board/ci/nexus-${branch}--done\"); a wake for this push carries sha=\"$tip\"" >&2
 echo "PUSH_WAIT no channel: run as a background command: nx ci wait $tip --branch $branch" >&2
 

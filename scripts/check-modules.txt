@@ -46,6 +46,7 @@ scripts/rdr229_p35c_java_reader_census.py
 scripts/scrub_check.py
 scripts/stage0_checks.py
 scripts/stage0_handover.py
+scripts/stage0_meta_bg.py
 scripts/select_docs_reader_tests.py
 scripts/skill_routing_census.py
 scripts/sleep_ratchet.py

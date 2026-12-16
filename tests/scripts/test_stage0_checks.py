@@ -124,7 +124,7 @@ def _meta_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, select: tuple[int
         return select if argv[2] == "select" else run
 
     monkeypatch.setattr(s0, "_exec", fake_exec)
-    ctx = _ctx(tmp_path)
+    ctx = _ctx(tmp_path, paths={"src/nexus/cli.py"})   # a docs-only range skips the leg (tests/scripts/test_stage0_meta_background.py)
     leg = next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "meta-tests")
     return s0.run_leg(dataclasses.replace(leg, needs=()), ctx), verbs
 
@@ -587,6 +587,9 @@ def test_the_gate_runs_every_leg_with_no_handover_file(gate_repo, tmp_path: Path
 
 # ── a leg that reads the checkout must not judge another tree ────────────────
 
+CODE_PATHS = {"src/nexus/cli.py"}   # a range with a code path: the meta-tests leg is not skipped as docs-only
+
+
 def _checkout_legs(ctx: s0.Ctx) -> dict[str, s0.Leg]:
     return {leg.name: leg for leg in s0.build_legs(ctx)[0] if not leg.pure}
 
@@ -597,7 +600,7 @@ CHECKOUT_LEGS = ["meta-tests", "java-walkers", "release-floor", "release-step8-g
 
 @pytest.mark.parametrize("name", CHECKOUT_LEGS)
 def test_a_leg_that_reads_the_checkout_is_unverified_when_the_tip_is_not_head(tmp_path: Path, name: str) -> None:
-    ctx = _ctx(tmp_path, head_is_tip=False, release=True, with_java=True)
+    ctx = _ctx(tmp_path, head_is_tip=False, release=True, with_java=True, paths=CODE_PATHS)
     ran: list[str] = []
     leg = dataclasses.replace(_checkout_legs(ctx)[name], run=lambda _c: ran.append(name) or s0.LegResult(True))
     result = s0.run_leg(leg, ctx)
@@ -607,7 +610,7 @@ def test_a_leg_that_reads_the_checkout_is_unverified_when_the_tip_is_not_head(tm
 
 @pytest.mark.parametrize("name", CHECKOUT_LEGS)
 def test_the_same_leg_runs_when_the_tip_is_head(tmp_path: Path, name: str) -> None:
-    ctx = _ctx(tmp_path, head_is_tip=True, release=True, with_java=True)
+    ctx = _ctx(tmp_path, head_is_tip=True, release=True, with_java=True, paths=CODE_PATHS)
     ran: list[str] = []
     leg = dataclasses.replace(_checkout_legs(ctx)[name], needs=(), run=lambda _c: ran.append(name) or s0.LegResult(True))
     assert s0.run_leg(leg, ctx).ok and ran == [name]
@@ -615,7 +618,7 @@ def test_the_same_leg_runs_when_the_tip_is_head(tmp_path: Path, name: str) -> No
 
 def test_every_non_pure_leg_is_one_of_the_guarded_kinds(tmp_path: Path) -> None:
     """A new checkout-reading leg must join CHECKOUT_LEGS (and so get a guard test), not slip in unguarded."""
-    assert sorted(_checkout_legs(_ctx(tmp_path, release=True, with_java=True))) == sorted(CHECKOUT_LEGS)
+    assert sorted(_checkout_legs(_ctx(tmp_path, release=True, with_java=True, paths=CODE_PATHS))) == sorted(CHECKOUT_LEGS)
 
 
 def test_a_pure_leg_does_not_care_where_head_is(tmp_path: Path) -> None:
