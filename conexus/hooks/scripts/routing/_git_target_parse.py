@@ -569,7 +569,7 @@ def _interpret(
         if discard:
             c_ok = c_fail = run
         if last_op in ("|", "|&"):
-            c_ok = c_fail = pipe_base
+            c_ok, c_fail = ok, fail  # a later stage of a pipeline moves nothing: the chain's fallback (a failed `cd X &&`) stays
         # Combine with the operator in front.
         if last_op == AND:
             ok, fail = c_ok, and_fail | c_fail
