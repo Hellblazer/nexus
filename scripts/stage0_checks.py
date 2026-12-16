@@ -32,7 +32,9 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
 
-Report mode (the default) exits 0 whatever the legs found; ``--enforce`` exits 1 on any red. Exit 2 is stage 0's own failure to run.
+Report mode (the default) exits 0 whatever the legs found; ``--enforce`` exits 1 on any red. Exit 2 is stage 0's own failure to run. A SIGINT
+or SIGTERM stops the legs' children and exits 128 + the signal (130, 143): a caller reads that as "the user stopped it", never as a failure to
+run (``git-push-develop.sh`` aborts the push on it).
 
 The pure legs judge the TIP's tree, materialised as a detached worktree as the push gate does. The others (the meta-tests run inline, the
 Java run, the release legs) read this checkout, so they say the same thing as the tip only when the tip is HEAD: when it is not, each is red
@@ -72,6 +74,7 @@ import stage0_meta_bg as meta_bg
 EXIT_OK = 0
 EXIT_RED = 1
 EXIT_ERROR = 2
+EXIT_SIGNAL_BASE = 128
 
 CHEAP, MEDIUM, HEAVY = 0, 1, 2
 #: How long one leg may run, by cost; ``NX_STAGE0_TIMEOUT_S`` (a positive whole number) replaces all three. These are bounds, not alarm lines:
@@ -469,19 +472,25 @@ _DEFER = [False]
 _PENDING: list[int] = []
 
 
+def signal_exit(signum: int) -> int:
+    """The exit code of a run stopped by *signum*: 128 + the signal, as a shell reports a process the signal killed. It is never 2 (stage 0's
+    own failure to run), because the push script goes on after that in report mode and must not after a Ctrl-C."""
+    return EXIT_SIGNAL_BASE + int(signum)
+
+
 def _stop(signum: int, _frame: object) -> None:
-    """The SIGINT and SIGTERM handler (it runs in the main thread): kill what the legs started, then exit, or, while the main thread is in
-    the pool's code, leave the exit to run_legs (``_check_interrupt``), which does it at a point where no lock is held."""
+    """The SIGINT and SIGTERM handler (it runs in the main thread): kill what the legs started, then exit with ``signal_exit``, or, while
+    the main thread is in the pool's code, leave the exit to run_legs (``_check_interrupt``), which does it at a point where no lock is held."""
     gate.stop_children()
     if _DEFER[0]:
         _PENDING.append(signum)
         return
-    raise SystemExit(EXIT_ERROR)
+    raise SystemExit(signal_exit(signum))
 
 
 def _check_interrupt() -> None:
     if _PENDING:
-        raise SystemExit(EXIT_ERROR)
+        raise SystemExit(signal_exit(_PENDING[0]))
 
 
 def run_legs(legs: list[Leg], ctx: Ctx, *, reuse: dict[str, dict] | None = None, out=sys.stderr) -> dict[str, LegResult]:

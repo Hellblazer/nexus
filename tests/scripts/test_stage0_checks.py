@@ -668,7 +668,7 @@ def test_while_a_run_is_live_the_signal_handler_is_stage_0s_and_it_kills_the_chi
     assert killed == []
     with pytest.raises(SystemExit) as stop:
         handler(sig, None)
-    assert stop.value.code == s0.EXIT_ERROR and killed == [1]
+    assert stop.value.code == 128 + sig and killed == [1], "128 + the signal, as a shell reports a process it killed, never stage 0's error code 2"
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
@@ -694,7 +694,7 @@ def test_a_signal_that_lands_on_a_leg_thread_still_stops_the_run_before_the_leg_
 
     with pytest.raises(SystemExit) as stop:
         _main(clone, [s0.Leg("slow", s0.CHEAP, interrupted)], capsys=capsys)
-    assert stop.value.code == s0.EXIT_ERROR
+    assert stop.value.code == 128 + sig
     assert left_before_the_handler == [False], "main ran the handler while the leg was still running"
     assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
 
@@ -712,7 +712,7 @@ def test_a_signal_that_lands_inside_the_pools_own_code_is_recorded_and_acted_on_
     log: list[str] = []
     with pytest.raises(SystemExit) as stop:
         _run([_fake("a", s0.CHEAP, True, log)], _ctx(tmp_path))
-    assert stop.value.code == s0.EXIT_ERROR and log == [], "no leg starts once a signal is recorded"
+    assert stop.value.code == 128 + signal.SIGINT and log == [], "no leg starts once a signal is recorded"
 
 
 class _SignalInSubmitPool(concurrent.futures.ThreadPoolExecutor):
@@ -749,7 +749,7 @@ def test_a_signal_during_the_submit_loop_starts_no_more_checks_and_leaves_none_a
     started = time.monotonic()
     with pytest.raises(SystemExit) as stop:
         _run([s0.Leg("a", s0.CHEAP, sleeper), s0.Leg("b", s0.CHEAP, sleeper)], _ctx(tmp_path))
-    assert stop.value.code == s0.EXIT_ERROR and pool.raised == [], "the handler recorded the signal and raised nothing inside submit"
+    assert stop.value.code == 128 + signal.SIGINT and pool.raised == [], "the handler recorded the signal and raised nothing inside submit"
     assert time.monotonic() - started < 5, "the run did not wait for a 30 s child"
     alive = subprocess.run(["pgrep", "-f", f"sleep {marker}"], capture_output=True, text=True).stdout.split()
     assert alive == [] and not gate._CHILDREN, "no child is left running"
@@ -786,7 +786,7 @@ def test_the_handler_only_records_while_the_pool_is_submitting_and_while_it_is_j
     log: list[str] = []
     with pytest.raises(SystemExit) as stop:
         _run([_fake("a", s0.CHEAP, True, log)], _ctx(tmp_path))
-    assert stop.value.code == s0.EXIT_ERROR and submit_pool.raised == [], "nothing raised inside submit"
+    assert stop.value.code == 128 + signal.SIGINT and submit_pool.raised == [], "nothing raised inside submit"
 
 
 def test_a_second_signal_during_the_join_raises_nothing_inside_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -812,7 +812,7 @@ def test_a_second_signal_during_the_join_raises_nothing_inside_shutdown(tmp_path
     legs = [s0.Leg("a", s0.CHEAP, lambda _c: (release.wait(30), s0.LegResult(True))[1])]
     with pytest.raises(SystemExit) as stop:
         _run(legs, _ctx(tmp_path))
-    assert stop.value.code == s0.EXIT_ERROR and pool.raised == [], "nothing raised inside shutdown"
+    assert stop.value.code == 128 + signal.SIGINT and pool.raised == [], "nothing raised inside shutdown"
 
 
 def test_a_signal_recorded_while_the_last_leg_ends_still_ends_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -824,7 +824,7 @@ def test_a_signal_recorded_while_the_last_leg_ends_still_ends_the_run(tmp_path: 
 
     with pytest.raises(SystemExit) as stop:
         _run([s0.Leg("last", s0.CHEAP, last)], _ctx(tmp_path))
-    assert stop.value.code == s0.EXIT_ERROR
+    assert stop.value.code == 128 + signal.SIGINT
 
 
 def test_the_handlers_come_back_after_a_normal_run_too(clone, capsys) -> None:

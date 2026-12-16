@@ -17,6 +17,7 @@ import json
 import os
 import stat
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -56,6 +57,11 @@ if os.environ.get("STUB_STAGE0_LAUNCH") and "--launch-note" in sys.argv:    # wh
     rev = lambda ref: subprocess.run(["git", "rev-parse", ref], capture_output=True, text=True, check=True).stdout.strip()
     with open(arg("--launch-note"), "w") as note:
         note.write(f"tip={rev(arg('--tip'))}\\ntree={rev(arg('--tip') + '^{tree}')}\\nbase={rev(arg('--base'))}\\n")
+if os.environ.get("STUB_STAGE0_WAIT"):    # a stage 0 that is still running: what the real one does on a Ctrl-C is exit 128 + the signal
+    import signal, time
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+    open(os.environ["STUB_STAGE0_WAIT"], "w").write("ready")
+    time.sleep(60)
 print("PUSH_STAGE0_REPORT stub red=" + os.environ.get("STUB_STAGE0_RED", "0"))
 sys.exit(int(os.environ.get("STUB_STAGE0_EXIT", "0")))
 '''
@@ -229,6 +235,37 @@ def test_a_refused_push_the_print_only_step_and_a_stage_0_with_nothing_deferred_
     assert [p for p in _meta_files(tmpd) if not p.name.endswith(".json") or ".meta." in p.name] == [], "no log, lock, start note or verdict was made"
     if how != "no-note":
         assert _ran_stage0(fake[1]), "stage 0 did run and wrote its note; it is the launch that waits for PUSH_OK"
+
+
+# ── a Ctrl-C during stage 0 ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("mode", [[], ["--stage0", "enforce"]])
+def test_a_ctrl_c_during_stage_0_stops_the_push_in_report_mode_too(stubbed, tmp_path: Path, mode: list[str]) -> None:
+    """The terminal sends the INT to the whole process group, as here. Stage 0 exits 128 + 2 (130); the script used to read any nonzero exit
+    as "stage 0 did not run to a verdict, report mode, the push goes on", and went on to the lock and the push after the user had stopped it."""
+    kit, origin, work, fake = stubbed
+    before = _git("rev-parse", "refs/heads/develop", cwd=origin)
+    sha = _commit(work, "a")
+    ready = tmp_path / "stage0-ready"
+    nx_dir, log = fake
+    env = _rec._env(work, nx_dir, log, {"NX_PUSH_CHECK_PYTHON": sys.executable, "NX_PUSH_SKIP_SCOPE_AUDIT": "stage 0 test", "STUB_STAGE0_WAIT": str(ready)})
+    proc = subprocess.Popen([str(kit / "scripts" / "git-push-develop.sh"), *mode, sha], cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, start_new_session=True)
+    try:
+        end = time.monotonic() + 60
+        while not ready.exists() and time.monotonic() < end and proc.poll() is None:
+            _TICK.wait(0.05)
+        assert ready.exists(), "stage 0 never started"
+        os.killpg(proc.pid, signal.SIGINT)
+        out, err = proc.communicate(timeout=60)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    assert proc.returncode == 130, out + err
+    assert "PUSH_ABORTED_STAGE0" in err and "PUSH_OK" not in out and "PUSH_REFUSED" not in out
+    assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before, "nothing was pushed"
+    assert _order(log) == ["stage0"], "no hold check and no lock after the stop"
 
 
 # ── report mode and enforce mode ─────────────────────────────────────────────

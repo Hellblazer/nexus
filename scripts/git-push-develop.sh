@@ -327,6 +327,8 @@
 #                               the check gate could not run (no usable Python, a temp directory it could not make, a
 #                               worktree it could not add); --skip-check-gate '<reason>' pushes past it, on the record
 #  16  PUSH_REFUSED_STAGE0     --stage0 enforce, and stage 0 found a red or could not run (--skip-stage0 '<reason>' skips it, on the record)
+# 129,130,143 PUSH_ABORTED_STAGE0
+#                               stage 0 was stopped by a HUP, Ctrl-C or TERM: the push stops with that code, in report mode too; nothing was pushed
 #  64  PUSH_REFUSED_USAGE      a flag is unknown, lacks its value, or flags that
 #                               cannot combine were combined; nothing was fetched
 #  11  PUSH_LOCK_RELEASE_FAILED a claim was taken (nx tuple in succeeded)
@@ -717,6 +719,12 @@ if [[ "$branch" == "develop" ]]; then
         _s0_launch_base="$(sed -n '/^base=/{s/^base=//p;q;}' "$_s0_note" 2>/dev/null)" || _s0_launch_base=""
       fi
       _check_cleanup
+    fi
+    if (( _s0_code == 129 || _s0_code == 130 || _s0_code == 143 )); then
+      # Stage 0 exits 128 + the signal when a HUP, Ctrl-C or TERM stopped it. That is the pusher stopping the push, not stage 0 failing to run:
+      # report mode must not go on to the lock and the push (it did while stage 0 exited 2 on a Ctrl-C).
+      echo "PUSH_ABORTED_STAGE0 stage 0 was stopped by a signal (exit $_s0_code); nothing was pushed." >&2
+      exit "$_s0_code"
     fi
     if (( _s0_code != 0 )); then
       if [[ "$_s0_mode" == "enforce" ]]; then
