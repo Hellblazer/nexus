@@ -8,12 +8,15 @@ light leg that stage 0 already ran green on the same tree (the push script half 
 """
 from __future__ import annotations
 
+import concurrent.futures
 import dataclasses
 import io
+import os
 import json
 import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -21,8 +24,22 @@ import pytest
 import push_check_gate as gate
 import stage0_checks as s0
 import stage0_handover as ho
+from tests._module_seam import setattr_in
 
 _GIT_ID = ["-c", "user.email=t@t", "-c", "user.name=t"]
+
+
+@pytest.fixture(autouse=True)
+def _checks_may_start_again():
+    """stop_children() refuses new checks for the rest of the process (production never resets it), and a run that ends on a signal can leave
+    the handler's deferral state set; every test starts and ends with both cleared."""
+    gate._STOPPING[0] = False
+    s0._DEFER[0] = False
+    s0._PENDING.clear()
+    yield
+    gate._STOPPING[0] = False
+    s0._DEFER[0] = False
+    s0._PENDING.clear()
 
 
 def _git(*args: str, cwd: Path) -> str:
@@ -626,8 +643,9 @@ def test_a_signal_that_lands_on_a_leg_thread_still_stops_the_run_before_the_leg_
     left_before_the_handler: list[bool] = []
 
     def interrupted(_ctx: s0.Ctx) -> s0.LegResult:
+        time.sleep(0.3)                        # main is in its wait by now: the signal cannot land before the wait begins
         signal.raise_signal(sig)               # taken by this worker thread, not main
-        left_before_the_handler.append(not handler_ran.wait(60))
+        left_before_the_handler.append(not handler_ran.wait(30))
         return s0.LegResult(True)
 
     with pytest.raises(SystemExit) as stop:
@@ -651,6 +669,106 @@ def test_a_signal_that_lands_inside_the_pools_own_code_is_recorded_and_acted_on_
     with pytest.raises(SystemExit) as stop:
         _run([_fake("a", s0.CHEAP, True, log)], _ctx(tmp_path))
     assert stop.value.code == s0.EXIT_ERROR and log == [], "no leg starts once a signal is recorded"
+
+
+class _SignalInSubmitPool(concurrent.futures.ThreadPoolExecutor):
+    """A pool whose first submit is followed by the signal handler, as when a Ctrl-C lands while the main thread is in the submit loop."""
+    raised: list[BaseException] = []
+    count = 0
+
+    def submit(self, *args, **kwargs):  # noqa: ANN002, ANN003
+        future = super().submit(*args, **kwargs)
+        type(self).count += 1
+        if type(self).count == 1:
+            try:
+                s0._stop(signal.SIGINT, None)
+            except BaseException as exc:  # noqa: BLE001 -- the point of the test: the handler must not raise here
+                type(self).raised.append(exc)
+        return future
+
+
+def _pool_class(base: type, **fresh: object) -> type:
+    return type(base.__name__, (base,), {"raised": [], "count": 0, **fresh})
+
+
+def test_a_signal_during_the_submit_loop_starts_no_more_checks_and_leaves_none_alive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The handler's kill sees only the children running when it fires. A leg submitted after it must not start one, or the join waits for
+    it (a heavy leg: half an hour). Two legs run a real child that sleeps 30 s; the handler fires right after the first submit."""
+    marker = f"30.{os.getpid()}"
+    pool = _pool_class(_SignalInSubmitPool)
+    setattr_in(monkeypatch, s0, "concurrent.futures.ThreadPoolExecutor", pool)
+
+    def sleeper(_ctx: s0.Ctx) -> s0.LegResult:
+        gate._run_child(["sleep", marker], tmp_path, os.environ.copy(), 60)
+        return s0.LegResult(True)
+
+    started = time.monotonic()
+    with pytest.raises(SystemExit) as stop:
+        _run([s0.Leg("a", s0.CHEAP, sleeper), s0.Leg("b", s0.CHEAP, sleeper)], _ctx(tmp_path))
+    assert stop.value.code == s0.EXIT_ERROR and pool.raised == [], "the handler recorded the signal and raised nothing inside submit"
+    assert time.monotonic() - started < 5, "the run did not wait for a 30 s child"
+    alive = subprocess.run(["pgrep", "-f", f"sleep {marker}"], capture_output=True, text=True).stdout.split()
+    assert alive == [] and not gate._CHILDREN, "no child is left running"
+
+
+def test_a_check_is_refused_once_the_children_are_stopped_and_one_registered_late_is_killed(tmp_path: Path) -> None:
+    gate.stop_children()
+    with pytest.raises(RuntimeError, match="stopping"):
+        gate._run_child(["true"], tmp_path, os.environ.copy(), 10)
+    # a stop that lands between Popen and the registration: the child is killed as soon as it is registered
+    gate._STOPPING[0] = False
+    flag_at_add = []
+
+    class StopOnAdd(set):
+        def add(self, child):  # noqa: ANN001
+            super().add(child)
+            gate._STOPPING[0] = True
+            flag_at_add.append(child)
+
+    real = gate._CHILDREN
+    gate._CHILDREN = StopOnAdd()
+    try:
+        started = time.monotonic()
+        code, _out = gate._run_child(["sleep", "30"], tmp_path, os.environ.copy(), 60)
+    finally:
+        gate._CHILDREN = real
+    assert flag_at_add and code != 0 and time.monotonic() - started < 5, "killed on registration, not left to run 30 s"
+
+
+def test_the_handler_only_records_while_the_pool_is_submitting_and_while_it_is_joined(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both are deferral windows (_DEFER): a SystemExit raised from the handler inside submit or shutdown can leave a pool lock half-taken."""
+    submit_pool = _pool_class(_SignalInSubmitPool)
+    setattr_in(monkeypatch, s0, "concurrent.futures.ThreadPoolExecutor", submit_pool)
+    log: list[str] = []
+    with pytest.raises(SystemExit) as stop:
+        _run([_fake("a", s0.CHEAP, True, log)], _ctx(tmp_path))
+    assert stop.value.code == s0.EXIT_ERROR and submit_pool.raised == [], "nothing raised inside submit"
+
+
+def test_a_second_signal_during_the_join_raises_nothing_inside_shutdown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class SignalInShutdownPool(concurrent.futures.ThreadPoolExecutor):
+        raised: list[BaseException] = []
+
+        def shutdown(self, *args, **kwargs):  # noqa: ANN002, ANN003
+            release.set()
+            try:
+                s0._stop(signal.SIGINT, None)  # the second Ctrl-C, while the first one's exit joins the legs
+            except BaseException as exc:  # noqa: BLE001
+                type(self).raised.append(exc)
+            return super().shutdown(*args, **kwargs)
+
+    release = threading.Event()
+    pool = _pool_class(SignalInShutdownPool)
+    setattr_in(monkeypatch, s0, "concurrent.futures.ThreadPoolExecutor", pool)
+
+    def first_signal_in_the_wait(_seconds: float) -> None:
+        s0._stop(signal.SIGINT, None)          # the wait is where the handler may raise: nothing is held there
+
+    setattr_in(monkeypatch, s0, "time.sleep", first_signal_in_the_wait)
+    legs = [s0.Leg("a", s0.CHEAP, lambda _c: (release.wait(30), s0.LegResult(True))[1])]
+    with pytest.raises(SystemExit) as stop:
+        _run(legs, _ctx(tmp_path))
+    assert stop.value.code == s0.EXIT_ERROR and pool.raised == [], "nothing raised inside shutdown"
 
 
 def test_a_signal_recorded_while_the_last_leg_ends_still_ends_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
