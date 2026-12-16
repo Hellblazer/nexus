@@ -58,11 +58,13 @@ fired; the post-tag bare re-run of this script is the human VERIFY, and it is
 required.
 
 **Ledger-only mode** (``--ledger-only``, nexus-55r6o): just the tree-static
-ledger read, for release-branch PR CI. In a release tree (pyproject's version newer than the newest ``v*`` tag, the test of
-``check_wire_contract_pairing.release_tree_verdict``) the client's Step 4b has moved that release's entries to
-``## Shipped``, so the read also judges the entries tagged ``shipped in `v<pyproject version>```, prints how many it
-examined and refuses on tagged lines the parser did not read (:func:`check_ledger_only`, nexus-zzbtl.22). On any other tree
-the read is ``## Unshipped`` only. The version comes from pyproject, never from the branch name.
+ledger read, for release-branch PR CI. It reads ``## Unshipped`` only, on every tree: the release PR is the client half
+shipping, so a non-additive paired cut's own ``## Shipped`` entries must not block its merge. On a release tree
+(pyproject's version newer than the newest ``v*`` tag, the test of ``check_wire_contract_pairing.release_tree_verdict``)
+it prints ``N Unshipped examined; M Shipped for v<pyproject version>, judged at Step 9``: those Shipped entries are judged
+at the deploy gate, ``--client-precondition <tag> --release vA.B.C`` (:func:`_check_release_tree_ledger`), which decides
+whether the engine may deploy before the client tag. The version comes from pyproject, never from the branch name
+(:func:`check_ledger_only`, nexus-zzbtl.22).
 
 **Note-URI floor** (RDR-231, nexus-bivz3.15/.16): ``--ledger-only`` and the bare/auto-paired forms
 also fail when ``REQUIRED_ENGINE_VERSION`` is below ``NOTE_URI_MIN_ENGINE_VERSION``
@@ -705,34 +707,35 @@ def check_client_lag_ledger(release: str | None = None) -> int:
 
 
 def check_ledger_only(repo_root: pathlib.Path | None = None) -> int:
-    """The ``--ledger-only`` ledger read (nexus-zzbtl.22): ``## Unshipped`` alone on any tree but a release tree.
+    """The ``--ledger-only`` ledger read (nexus-zzbtl.22): ``## Unshipped`` alone, on every tree.
 
-    A release tree is the one ``check_wire_contract_pairing.release_tree_verdict`` names (pyproject's version newer than
-    the newest ``v*`` tag): there the client's Step 4b has emptied ``## Unshipped`` into ``## Shipped``, so the read
-    judges the entries tagged ``shipped in `v<pyproject version>``` too (:func:`check_client_lag_ledger`). The version is
-    pyproject's, not the branch name's, so a hand-named release branch is read like any other. Returns ``2`` when git
-    cannot establish whether this is a release tree (no readable tag or pyproject version): the Unshipped-only
-    reading is never the fallback, since it is the vacuous one.
+    ``--ledger-only`` is release-branch PR CI, and the release PR is the client half shipping: a non-additive paired cut's
+    own ``## Shipped`` entries must not block it from merging. Whether the engine may deploy before the client tag is
+    decided at the deploy gate, Step 9's ``--client-precondition <tag> --release vA.B.C``
+    (:func:`_check_release_tree_ledger`). On a release tree (:func:`check_wire_contract_pairing.release_tree_verdict`,
+    for reporting only) this prints how many ``## Unshipped`` entries it examined and how many ``## Shipped`` entries
+    carry pyproject's version, which Step 9 judges. The version is pyproject's, not the branch name's. When release
+    status cannot be established (no ``v*`` tag, no pyproject version) the run says so and reads ``## Unshipped`` alone
+    all the same: it needs no release status to judge that section.
     """
     verdict = _wire_ledger.release_tree_verdict(repo_root=repo_root)
     if verdict is _wire_ledger.GIT_UNAVAILABLE:
-        print(
-            "LEDGER READ REFUSED: could not establish whether this is a release tree (need a readable pyproject version "
-            "and at least one v* tag; a shallow checkout needs its tags). On a release tree the ## Unshipped section is "
-            "empty and the entries to judge are in ## Shipped, so the read cannot go on without knowing.",
-            file=sys.stderr,
-        )
-        return 2
+        print("ledger-only: release status not established (no readable pyproject version or v* tag); reading ## Unshipped only")
+        return check_client_lag_ledger()
     assert isinstance(verdict, _wire_ledger.ReleaseTreeVerdict)
     if not verdict.applicable:
         print(f"ledger-only: not a release tree ({verdict.reason}); reading ## Unshipped only")
         return check_client_lag_ledger()
     release = _release_tag(_wire_ledger.pyproject_version(repo_root) or "")
+    ledger = _wire_ledger.parse_ledger(_wire_ledger.DEFAULT_LEDGER_PATH)
+    shipped = sum(1 for e in ledger.shipped_entries if e.shipped_in == release)
+    print(f"ledger-only: release tree ({verdict.reason}); reading ## Unshipped only")
+    print(f"{len(ledger.unshipped)} Unshipped examined; {shipped} Shipped for {release}, judged at Step 9")
     print(
-        f"ledger-only: release tree ({verdict.reason}); reading ## Unshipped plus the ## Shipped entries "
-        f"tagged shipped in `{release}`"
+        f"  Step 9: check_engine_release_floor.py --client-precondition <engine tag> --release {release} judges those "
+        "Shipped entries before the engine deploys"
     )
-    return check_client_lag_ledger(release)
+    return check_client_lag_ledger()
 
 
 def _check_release_tree_ledger(ledger: _wire_ledger.Ledger, release: str) -> int:
@@ -1087,7 +1090,7 @@ def _paired_below_floor_path(
     print(
         f"PAIRED MODE: cloud reports release_version {deployed_version!r}, behind "
         f"floor v{floor}. Expected pre-deploy under the paired-release "
-        "choreography -- the deploy fires at client-tag push (AGENTS.md § Cutting "
+        "choreography -- on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it (AGENTS.md § Cutting "
         "a release, step 0), not before this tag exists. Pairing AUTO-derived "
         "from REQUIRED_ENGINE_VERSION (--paired-deploy-auto, nexus-gc9ir) -- no "
         "explicit --paired-deploy given.\n"
@@ -1307,7 +1310,7 @@ def check_floor(
             print(
                 f"PAIRED MODE: cloud reports release_version {deployed!r}, behind floor v"
                 f"{floor}. Expected pre-deploy under the paired-release choreography -- "
-                "the deploy fires at client-tag push (.claude/rules/releases-and-engine.md § Cutting a release, step "
+                "on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it (.claude/rules/releases-and-engine.md § Cutting a release, step "
                 "0), not before this tag exists. Pairing named via --paired-deploy.\n"
                 "POST-TAG VERIFY REQUIRED: re-run this script WITHOUT --paired-deploy "
                 "once the deploy lands, to confirm the cloud engine actually converged -- "
@@ -1350,7 +1353,7 @@ def check_floor(
             print(
                 f"PAIRED MODE: cloud reports release_version {caps.release_version!r}, "
                 f"behind floor v{floor}. Expected pre-deploy under the paired-release "
-                "choreography -- the deploy fires at client-tag push (AGENTS.md § Cutting "
+                "choreography -- on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it (AGENTS.md § Cutting "
                 "a release, step 0), not before this tag exists. Pairing named via "
                 "--paired-deploy.\n"
                 "POST-TAG VERIFY REQUIRED: re-run this script WITHOUT --paired-deploy "
@@ -1397,7 +1400,7 @@ _PRECONDITION_REMEDY = (
     "Remedy: this blocks the DEPLOY only -- the engine tag cuts whenever the "
     "tree is green (a tag gates delivery, not work). Pair the deploy with the "
     "conexus release that carries the listed commit(s) AND bumps the floor to "
-    "this tag: deploy fires at client-tag push, in parallel with the PyPI "
+    "this tag: on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it, in parallel with the PyPI "
     "publish (docs/agents/engine-service-release.md, paired-release "
     "choreography). Then re-run this check."
 )
