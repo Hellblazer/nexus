@@ -127,8 +127,22 @@ def has_expansion(word: str) -> bool:
     return "$" in word or "`" in word or SUBST in word or _BRACE.search(word) is not None
 
 
-def has_git_word(text: str) -> bool:
+#: A backslash-newline (a line continuation), a quote or a backslash: what the shell removes from a word, so ``gi""t``, ``g\it`` and ``"gi"t`` are ``git``.
+_QUOTING = re.compile(r"\\\n|[\\'\"]")
+
+
+def unquote(text: str) -> str:
+    """*text* with every quote and backslash removed (round 5): a word the shell reads whole may be spelled in pieces. The git-word test runs
+    on the text as written and on this, so a word split by quoting is found, and nothing else is joined (blanks stay)."""
+    return _QUOTING.sub("", text)
+
+
+def _git_word(text: str) -> bool:
     return GIT_WORD.search(text) is not None or _DASHED.search(text) is not None
+
+
+def has_git_word(text: str) -> bool:
+    return _git_word(text) or ((plain := unquote(text)) != text and _git_word(plain))
 
 
 #: A command word that is an expansion or a glob, followed by a git verb: ``$G add f`` and ``/usr/bin/gi[t] add f`` hold git whatever the word is.
@@ -140,8 +154,12 @@ _ANSI_ESCAPE = re.compile(r"\$'(?:[^'\\]|\\.)*\\")
 
 
 def has_git_text(text: str) -> bool:
-    """A git word, an expansion or a glob followed by a git verb, or a word spelled with an ANSI-C escape: the text may run git."""
-    return has_git_word(text) or EXPANSION_VERB.search(text) is not None or _ANSI_ESCAPE.search(text) is not None
+    """A git word, an expansion or a glob followed by a git verb, or a word spelled with an ANSI-C escape: the text may run git. Quotes and
+    backslashes are removed from the text and it is read again (``gi""t``, ``g\\it``, ``"$G" add f``). The gate's trigger is this function."""
+    if has_git_word(text) or EXPANSION_VERB.search(text) is not None or _ANSI_ESCAPE.search(text) is not None:
+        return True
+    plain = unquote(text)
+    return plain != text and EXPANSION_VERB.search(plain) is not None
 
 
 def expand(word: str, known: dict[str, str]) -> "str | None":
@@ -580,7 +598,9 @@ def parse(command: str, cwd: str) -> Parsed:
             _parse_text(body, frozenset(anywhere), out, [], d, cdpath)
     if out.trap_words & out.aliases.keys():  # an alias the text defines, named in a trap body: it may be anything, wherever the shell is then
         unresolve(out, "trap-text")
-    if out.unresolved and out.git_text:  # text that cannot be followed, with a git word in it: one git command that runs where it cannot be placed
+    # text that cannot be followed, with a git word in it (or a git command the reader assembled from names, `G=gi; H=t; $G$H add f`): one
+    # git command that runs where it cannot be placed
+    if out.unresolved and (out.git_text or any(c.head < len(c.words) and git_call(c) is not None for c in out.cmds)):
         out.cmds.append(Cmd(["git", out.unresolved[0]], 0, {}, (None,)))
     return out
 
@@ -600,7 +620,7 @@ def _parse_text(
     # `$((...))` is arithmetic in the current shell, and it can assign: a body that is wholly one parenthesised group is read as one
     arith = {i for i, b in enumerate(sub_bodies) if re.fullmatch(r"\s*\(.*\)\s*", b, re.S)}
     traps_from = len(out.trap_bodies)
-    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders, arith, len(sub_bodies), depth > 0, _arith_opens(blanked))
+    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders, arith, len(sub_bodies), depth > 0, _arith_opens(blanked), _dbrack_opens(blanked))
     for body in out.trap_bodies[traps_from:]:  # a trap body runs when the signal comes, where the shell is then: anywhere
         before = len(out.cmds)
         _parse_text(body, frozenset({None}), out, [], depth + 1, cdpath_env)
@@ -643,6 +663,41 @@ def _arith_opens(text: str) -> int:
             i += 1
         i += 1
     return n
+
+
+def _dbrack_opens(text: str) -> int:
+    """How many words of *text* are an unquoted, unescaped ``[[`` that stands alone (a blank, an operator or the start in front, a blank or
+    the end behind). ``echo [[`` counts too: the text cannot say which of them stands first in its command, so the reader opens a test
+    only when this count equals the number of commands that start with ``[[``; a quoted or escaped one makes the two differ."""
+    n = i = 0
+    sq = dq = ansi = False
+    while i < len(text):
+        c = text[i]
+        if sq:
+            if ansi and c == "\\":
+                i += 1
+            elif c == "'":
+                sq = ansi = False
+        elif c == "\\":
+            i += 1
+        elif dq:
+            dq = c != '"'
+        elif c == "'":
+            sq, ansi = True, text[i - 1:i] == "$"
+        elif c == '"':
+            dq = True
+        elif text.startswith("[[", i) and (i == 0 or text[i - 1] in " \t\n;&|(") and (i + 2 >= len(text) or text[i + 2] in " \t\n;&|()"):
+            n += 1
+            i += 1
+        i += 1
+    return n
+
+
+def _opens_test(words: list[str]) -> bool:
+    """Is the first word of this command the ``[[`` that opens a test: after nothing but ``if``, ``!``, ``{`` and the like. A prefix assignment
+    or a wrapper (``X=1 [[``, ``env [[``) makes it an ordinary command that the shell cannot find."""
+    i = _head(words)[0]
+    return i < len(words) and words[i] == "[[" and all(w in _LEADING for w in words[:i])
 
 
 _ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -793,7 +848,7 @@ def _region_facts(events: list[tuple[str, object]], flags: list[bool], fn_flags:
 def _interpret(
     events: list[tuple[str, object]], start: frozenset, out: Parsed, bodies: list[str], cdpath_env: bool,
     seen_dirs: set, holders: "list[Cmd] | None" = None, arith_subst: "set[int] | None" = None, n_bodies: int = 0,
-    inner: bool = False, text_arith: int = 0,
+    inner: bool = False, text_arith: int = 0, text_dbrack: int = 0,
 ) -> None:
     n_ev = len(events)
     regions, fn_flags = _regions(events)
@@ -837,6 +892,9 @@ def _interpret(
     # `((` read as arithmetic only when every `(` `(` in the events is a `((` in the text: a spaced `( (` is two subshells, and a command
     arith_pairs = sum(1 for k in range(n_ev) if events[k] == ("op", "(") and k + 1 < n_ev and events[k + 1] == ("op", "(") and (k == 0 or events[k - 1] != ("op", "(")))
     arith_real = arith_pairs == text_arith
+    # a `[[` opens a test only as the first word of its command; the text's own count of unquoted ones must match the commands that start with
+    # one, else some `[[` is quoted, escaped or an argument (`echo [[`, `"[["`, `test [[`) and none is read as a test
+    dbrack_real = sum(1 for kind, val in events if kind == "simple" and _opens_test(_strip_redirects(val)[0])) == text_dbrack
     dbrack = False  # inside `[[ ... ]]`: the words are operands of a test
     arm_pat = False  # between `;;` (or `case x in`) and the `)` that ends a `case` pattern: the words are patterns
     pwd_set = False  # PWD was assigned or rewritten: `$PWD` is no longer the directory the last cd reached
@@ -973,8 +1031,9 @@ def _interpret(
                 head_word = parts[0]
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
         # words that are not commands: operands of `[[ ]]`, a `case` pattern, arithmetic, the elements of an array
-        not_command = dbrack or arm_pat or out.arith_depth > 0 or (arith_real and any(arith)) or "[[" in words[:3]
-        if "[[" in words[:3]:
+        opens_test = dbrack_real and _opens_test(words)
+        not_command = dbrack or arm_pat or out.arith_depth > 0 or (arith_real and any(arith)) or opens_test
+        if opens_test:
             dbrack = "]]" not in words
         elif dbrack and "]]" in words:
             dbrack = False

@@ -818,3 +818,64 @@ def test_a_wrappers_option_cluster_is_read_letter_by_letter(flag: str, valued: s
 ])
 def test_output_paths_reads_o_inside_a_short_cluster(verb: str, args: list, expected: list) -> None:
     assert T.output_paths(verb, args) == expected
+
+
+# ---- round 5 (nexus-h0krx.4): a git word hidden by quotes or backslashes; `[[` as an argument; the gate and the parser read git the same way ----
+
+
+@pytest.mark.parametrize("text", [
+    'gi""t add f', "g\\it add f", "\"gi\"t add f", "g'i't add f", "alias h='gi\"\"t'", "/usr/bin/gi\"\"t add f", "\"/usr/bin/\"g\\it add f", "gi\\\nt add f",
+])
+def test_a_git_word_split_by_quotes_or_backslashes_is_a_git_word(text: str, monkeypatch) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert P.has_git_text(text) and P.has_git_word(text), text
+    monkeypatch.setattr(P, "unquote", lambda t: t)  # revert the stripping: the same text holds no git word
+    assert not P.has_git_text(text) and not P.has_git_word(text), text
+
+
+@pytest.mark.parametrize("text", ['echo "gi" "t"', "echo gi t", 'echo "digit" l\\s', "ls 'x'\"y\"", "github.com/x", "echo '.git'", 'echo "a-git"', "echo gi; echo t"])
+def test_the_stripping_does_not_join_words_or_find_a_git_word_in_other_names(text: str) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert not P.has_git_text(text), text
+
+
+def test_an_alias_value_or_a_trap_body_with_a_quote_split_git_word_makes_the_text_a_git_command() -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    for text in ("alias h='gi\"\"t'; cd /p; h add f", "alias h='cd /p;echo'; h; gi\"\"t add f", "trap 'c\"\"d /p' DEBUG; g\\it add f"):
+        parsed = P.parse(text, "/work")
+        assert parsed.unresolved and parsed.git_text, text
+        assert [c.words for c in parsed.cmds if c.words[:1] == ["git"] and c.words[1:2] == [parsed.unresolved[0]]], text
+    assert not P.parse("alias h='\"ls\"'; h -l", "/work").git_text
+
+
+@pytest.mark.parametrize("command", [
+    "/usr/bin/gi? add f", "$'\\x67it' add f", '"$G" add f', "$G$H add f", 'gi""t add f', "g\\it add f", "$G add f", "ls -la", "cd /p && git add f", "echo $'a\\nb'",
+    "/usr/bin/gi[t] add f", "{git,-C,/p,add,f}", "git-add f", "env FOO=1 \"git\" add f", "echo ok", "",
+])
+def test_the_gate_trigger_and_the_parsers_git_text_agree(command: str) -> None:
+    """The gate skips the rule when its trigger finds no git in the text: it must read the text as the parser does, or a command the parser
+    would deny never reaches it."""
+    import _git_target_gate as GT  # noqa: PLC0415
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert GT.trigger(command) is P.has_git_text(command) is G.verdict_relevant(command), command
+    if command in ("/usr/bin/gi? add f", "$'\\x67it' add f", 'gi""t add f', "g\\it add f", "$G add f"):
+        assert GT.trigger(command), command
+
+
+def test_a_double_bracket_opens_a_test_only_as_the_first_word_of_a_command() -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    def synthetic(text: str) -> list:
+        return [c for c in P.parse(text, "/work").cmds if c.words[:2] == ["git", "command-word"]]
+
+    for text in ("echo [[; $X /p; git add f", "read G; : [[ ; $G add f", "read G; printf %s [[ ; $G add f", 'read G; "[[" ; $G add f',
+                 "read G; test [[ ; $G add f", "read G; X=1 [[ ; $G add f", "read G; [[ x ]]; \"[[\"; $G add f", "read G; echo [[; [[ x ]]; $G add f"):
+        assert synthetic(text), text
+    for text in ("[[ -n $a && $b == x ]] && git status", "if [[ -n $a && $b == x ]]; then git status; fi", "! [[ -n $a && $b == x ]] && git status",
+                 "[[ x ]] && [[ -n $a && $b == y ]]; git status"):
+        assert not synthetic(text), text
+    assert P._dbrack_opens("[[ a ]]; echo [[ ; \"[[\"; '[[' x; \\[[ ; a[[ ; ${x}[[") == 2
