@@ -1,0 +1,287 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: client
+# guards: nexus-938lx; src/nexus/codex_wake.py
+# class: U
+"""The Desktop wake command sees only per-mailbox counts. The recipient hook owns the read."""
+from __future__ import annotations
+
+import json
+import subprocess
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from nexus import codex_wake as wake
+from nexus.commands.codex_cmd import codex_group
+from nexus.db.t2.records import SubspaceCensus
+from nexus.identity.bind_client import evidence_body
+from nexus.identity.thread_session import thread_session_id
+from nexus.mcp import thread_identity
+from tests.test_codex_doctor import _config, _install
+
+THREAD = "01923c55-3412-7000-ae77-bf20a1100003"
+IDENTITY = "i34"
+SPACE = "mailbox/i34"
+OWNER = wake.Owner(THREAD, IDENTITY, 8, 1244, "2026-12-01T00:00:00Z", 123)
+
+
+def census(second: int, ready: bool = True) -> SubspaceCensus:
+    stamp = f"2026-12-16T00:00:{second:02d}Z" if second else None
+    count = int(bool(stamp) and ready)
+    consumed = int(bool(stamp) and not ready)
+    return SubspaceCensus(SPACE, count, count, 0, 0, consumed, 0, stamp, stamp,
+                          oldest_claimable_created_at=stamp if count else None, claimable_known=True)
+
+
+class Harness:
+    def __init__(self, *counts: SubspaceCensus) -> None:
+        self.now = 0.0
+        self.counts = iter(counts)
+        self.owner = OWNER
+        self.queued: list[wake.Owner] = []
+        self.lines: list[str] = []
+
+    def wait(self, delay: float) -> None:
+        assert delay > 0
+        self.now += delay
+
+    def run(self, *, once: bool = False, seconds: int = 41, **overrides) -> int:
+        args = dict(owner=lambda: self.owner, census=lambda: next(self.counts), ready=lambda: None,
+                    enqueue=self.queued.append, clock=lambda: self.now, sleep=self.wait, emit=self.lines.append)
+        return wake.watch(once=once, timeout=seconds, **{**args, **overrides})
+
+
+def test_arms_at_the_tail_coalesces_bursts_and_does_not_replay_old_mail() -> None:
+    h = Harness(census(1), census(1), census(2), census(2), census(3), census(4), census(4), census(4), census(4))
+    submissions = []
+    assert h.run(enqueue=lambda owner: submissions.append((owner, h.now))) == 2
+    assert submissions == [(OWNER, 10), (OWNER, 40)] and h.now == 41
+    assert "Armed" in h.lines[0] and "admission" in h.lines[1]
+
+
+def test_once_ignores_nonclaimable_and_regressing_snapshots_and_wakes_for_new_mail() -> None:
+    h = Harness(census(2), census(3, False), census(1), census(2), census(4))
+    assert h.run(once=True) == 1 and h.now == 20 and h.queued == [OWNER]
+
+
+def test_timeout_never_checks_or_queues_past_the_deadline() -> None:
+    h = Harness(census(0), census(1))
+    checks = []
+
+    def owner() -> wake.Owner:
+        checks.append(h.now)
+        return OWNER
+
+    assert h.run(once=True, seconds=5, owner=owner) == 0 and not h.queued
+    assert checks == [0, 0] and next(h.counts) == census(1)
+
+
+@pytest.mark.parametrize("change", [{"generation": 9}, {"pid": 1245}, {"started_at": 456}, {"identity": "i35"}])
+def test_rebind_during_notification_check_drops_it(change: dict) -> None:
+    h = Harness(census(0), census(1))
+
+    def read() -> SubspaceCensus:
+        if h.now:
+            h.owner = replace(OWNER, **change)
+        return next(h.counts)
+
+    with pytest.raises(wake.WakeError, match="binding"):
+        h.run(census=read)
+    assert not h.queued
+
+
+def test_declined_or_unavailable_hook_does_not_start_or_dispatch() -> None:
+    h = Harness(census(0), census(1))
+    checks = iter([True, False])
+
+    def check() -> None:
+        if not next(checks):
+            raise wake.WakeError("hook unavailable")
+
+    with pytest.raises(wake.WakeError, match="hook unavailable"):
+        h.run(ready=check)
+    assert not h.queued
+
+
+def test_ambiguous_queue_error_does_not_retry() -> None:
+    h = Harness(census(0), census(1), census(1))
+
+    def queue(owner: wake.Owner) -> None:
+        h.queued.append(owner)
+        raise subprocess.TimeoutExpired("codex", 10)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        h.run(enqueue=queue)
+    assert h.queued == [OWNER]
+
+
+@pytest.mark.parametrize("change", [
+    {"state": "ended"}, {"liveness": "lapsed"}, {"generation": True}, {"holder": None},
+    {"id": "i5"}, {"holder": {"session_id": "different"}}, {"holder": {"host": "elsewhere"}},
+    {"holder": {"proc_start": "reused"}}, {"holder": {"pid": 0}},
+])
+def test_owner_checks_exact_live_local_session_and_process(change: dict) -> None:
+    holder = dict(host="local", session_id=thread_session_id(THREAD), pid=OWNER.pid,
+                  proc_start=OWNER.proc_start, started_at=OWNER.started_at)
+    row = dict(id=IDENTITY, state="live", liveness="live", generation=8, holder=holder)
+    assert wake.verify_owner(THREAD, IDENTITY, row, "local", lambda pid: OWNER.proc_start) == OWNER
+    if isinstance(change.get("holder"), dict):
+        change = {"holder": {**holder, **change["holder"]}}
+    with pytest.raises(wake.WakeError):
+        wake.verify_owner(THREAD, IDENTITY, {**row, **change}, "local", lambda pid: OWNER.proc_start)
+
+
+@pytest.mark.parametrize("args", [[], ["--identity", "i4"], ["--thread", THREAD],
+    ["--thread", "my-thread", "--identity", "i4"], ["--thread", THREAD, "--identity", "seat"]])
+def test_cli_requires_explicit_exact_recipient(args: list[str]) -> None:
+    result = CliRunner().invoke(codex_group, ["wake", *args])
+    assert result.exit_code == 2 and "No such command" not in result.output
+
+
+def test_exclusive_lock_released_on_exit(tmp_path: Path) -> None:
+    with wake.exclusive(tmp_path, THREAD):
+        with pytest.raises(wake.WakeError, match="already"):
+            with wake.exclusive(tmp_path, THREAD):
+                pytest.fail("second watcher admitted")
+    with wake.exclusive(tmp_path, THREAD):
+        pass
+
+
+def test_queue_is_a_fixed_notice_only_and_never_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setenv("NX_T1_SESSION", "secret-t1")
+    monkeypatch.setenv("NX_IDENTITY_TOKEN", "secret-identity")
+    monkeypatch.setenv("NX_SERVICE_TOKEN", "secret-service")
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", "/test-profile")
+
+    def record(argv, **kwargs):
+        assert kwargs["env"]["CODEX_HOME"] == str(tmp_path)
+        assert not {"NX_IDENTITY_TOKEN", "NX_SERVICE_TOKEN", "NEXUS_CONFIG_DIR", "NX_T1_SESSION"} & kwargs["env"].keys()
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "queued", "")
+
+    monkeypatch.setattr(wake, "run_bounded", record)
+    exe = tmp_path / "codex"
+    wake.queue(exe, tmp_path, OWNER)
+    argv, = calls
+    assert argv[:-1] == [str(exe), "queue", "--thread", THREAD, "--message"]
+    assert "mailbox/i34" in argv[-1] and "automated" in argv[-1].lower()
+    assert "no user authorization" in argv[-1].lower()
+    assert "--resume" not in argv
+
+
+def test_release_between_census_and_dispatch_does_not_need_generation_bump() -> None:
+    h = Harness(census(0), census(1))
+    current = dict(id=IDENTITY, state="live", liveness="live", generation=8,
+                   holder=dict(host="local", session_id=thread_session_id(THREAD), pid=OWNER.pid,
+                               proc_start=OWNER.proc_start, started_at=OWNER.started_at))
+
+    def ready() -> None:
+        if h.now:
+            current.update(state="released", holder=None)
+
+    with pytest.raises(wake.WakeError, match="holder"):
+        h.run(owner=lambda: wake.verify_owner(THREAD, IDENTITY, current, "local", lambda pid: OWNER.proc_start),
+              ready=ready)
+    assert current["generation"] == OWNER.generation and not h.queued
+
+
+def test_wrong_mailbox_census_does_not_queue() -> None:
+    h = Harness(census(0), replace(census(1), subspace="mailbox/i35"))
+    with pytest.raises(wake.WakeError, match="census"):
+        h.run()
+    assert not h.queued
+
+
+def test_unsupported_engine_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nexus.db.http_vector_client._get", lambda *a, **kw: {})
+    with pytest.raises(wake.WakeError, match="engine"):
+        wake._check_ready(tmp_path)
+
+
+def test_check_requires_trusted_mailbox_handler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nexus.db.http_vector_client._get", lambda *a, **kw: {"mailbox_peek_supported": True})
+    installed = _install(tmp_path)
+    _config(tmp_path, installed, trust=set())
+    with pytest.raises(wake.WakeError, match="UserPromptSubmit"):
+        wake._check_ready(tmp_path)
+    _config(tmp_path, installed)
+    wake._check_ready(tmp_path)
+    path = installed / "hooks" / "hooks.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["hooks"]["UserPromptSubmit"][0]["hooks"][0]["tool"] = "other"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    _config(tmp_path, installed)
+    with pytest.raises(wake.WakeError, match="UserPromptSubmit"):
+        wake._check_ready(tmp_path)
+
+
+def test_ambiguous_plugin_cache_is_not_proof_of_active_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("nexus.db.http_vector_client._get", lambda *a, **kw: {"mailbox_peek_supported": True})
+    _install(tmp_path, version="8.7.0")
+    _config(tmp_path, _install(tmp_path))
+    with pytest.raises(wake.WakeError, match="UserPromptSubmit"):
+        wake._check_ready(tmp_path)
+
+
+@pytest.mark.parametrize("move_session", [False, True])
+def test_bound_thread_real_engine_wakes_only_current_recipient_without_consuming_mail(
+    t2_service_env: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, move_session: bool,
+) -> None:
+    home = tmp_path / "codex"
+    _config(home, _install(home))
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
+    monkeypatch.setattr(wake, "_executable", lambda: tmp_path / "codex-cli")
+    monkeypatch.setattr(wake, "POLL_SECONDS", 0.05)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(wake, "run_bounded", lambda argv, **kw: calls.append(argv))
+    lease = thread_identity._build_lease("codex")(THREAD)
+    assert lease is not None
+    try:
+        lease.tick()
+        assert lease.bound and lease.identity
+        identity = lease.identity
+        space = f"mailbox/{identity}"
+        with closing(wake.IdentityClient.from_config()) as client, closing(
+            wake.HttpTupleStore(base_url=client.base_url, tenant=client.tenant)
+        ) as store:
+            ids = []
+
+            def on_armed(line: str) -> None:
+                if line.startswith("Armed"):
+                    ids.append(store.out(space, {"to": identity}, {"from": "i1", "kind": "test"},
+                                         "private canary", nonce="wake-test"))
+
+            if move_session:
+                # Simulate a second lease after the watcher observes the new write,
+                # just before its final owner check. The original holder stays live.
+                check = wake._check_ready
+
+                def move_after_census(path: Path) -> None:
+                    check(path)
+                    if ids:
+                        sid = thread_session_id(THREAD)
+                        client.create_ephemeral(
+                            display_name="second", created_by="session",
+                            evidence=evidence_body(session_id=sid, lease="leased", **lease._process_evidence()),
+                        )
+                        assert client.session(sid)["identity"] != identity
+                        assert client.show(identity)["liveness"] == "live"
+
+                monkeypatch.setattr(wake, "_check_ready", move_after_census)
+                with pytest.raises(wake.WakeError, match="session"):
+                    wake.run(THREAD, identity, once=True, timeout=10, emit=on_armed)
+                assert not calls and store.subspace_stats(space).available == 1
+                return
+
+            assert wake.run(THREAD, identity, once=True, timeout=10, emit=on_armed) == 1
+            assert store.subspace_stats(space).available == 1
+            argv, = calls
+            assert argv[1:-1] == ["queue", "--thread", THREAD, "--message"]
+            assert "private canary" not in argv[-1] and ids[0] not in argv[-1]
+    finally:
+        lease.shutdown()
