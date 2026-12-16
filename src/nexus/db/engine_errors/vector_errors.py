@@ -7,7 +7,7 @@ engine's 409 keeps working. ``nexus.db.http_vector_client.VectorServiceError`` i
 """
 from __future__ import annotations
 
-from nexus.db.engine_reasons import SEARCH_STATEMENT_TIMEOUT_REASON
+from nexus.db.engine_reasons import SEARCH_FANOUT_EXHAUSTED_REASON, SEARCH_STATEMENT_TIMEOUT_REASON
 
 
 class VectorServiceError(RuntimeError):
@@ -102,4 +102,76 @@ def search_statement_timeout_from_body(
     )
     return SearchStatementTimeout(
         message, bound_ms=bound_ms, collection_count=count, route=route, edge_refusal=edge_refusal, engine_body=body,
+    )
+
+
+class SearchFanoutExhausted(VectorServiceError):
+    """The engine's 503 ``search_fanout_exhausted``: the partitioned search ran out of arm permits or budget before every collection finished.
+
+    A ``VectorServiceError`` with ``code=503`` and ``reason="search_fanout_exhausted"``, a sibling of
+    :class:`SearchStatementTimeout`, not a subclass: that one is final and this one is retryable. ``cut`` (``fanout_budget`` or
+    ``request_budget``), ``bound_ms`` (the fan-out budget in force, a fan-out cut only), ``collection_count``, ``route`` and
+    ``collections`` (the ones not yet finished) are the engine's own figures and are ``None`` when the body omits them. No partial
+    page is served. The client resends it once, at the engine's ``Retry-After``; the gateway hold ignores it, and the combined search
+    does not split it into per-collection calls (the engine is already out of fan-out).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        cut: str | None = None,
+        bound_ms: int | None = None,
+        collection_count: int | None = None,
+        route: str | None = None,
+        collections: tuple[str, ...] | None = None,
+        edge_refusal: bool = False,
+        engine_body: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message, code=503, edge_refusal=edge_refusal, reason=SEARCH_FANOUT_EXHAUSTED_REASON, engine_body=engine_body,
+        )
+        self.cut = cut
+        self.bound_ms = bound_ms
+        self.collection_count = collection_count
+        self.route = route
+        self.collections = collections
+
+
+def search_fanout_exhausted_from_body(
+    path: str, status: int | None, body: object, *, edge_refusal: bool = False,
+) -> SearchFanoutExhausted | None:
+    """The typed error for the engine's 503 ``search_fanout_exhausted`` body, else ``None``. Never raises.
+
+    Keyed on the status and the body's ``reason`` (an edge's own 503 carries none). A detail field of the wrong type reads as absent;
+    a ``collections`` entry that is not a string is dropped.
+    """
+    if status != 503 or not isinstance(body, dict) or body.get("reason") != SEARCH_FANOUT_EXHAUSTED_REASON:
+        return None
+
+    def _int(key: str) -> int | None:
+        v = body.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+    def _str(key: str) -> str | None:
+        v = body.get(key)
+        return v if isinstance(v, str) else None
+
+    raw = body.get("collections")
+    collections = tuple(c for c in raw if isinstance(c, str)) if isinstance(raw, list) else None
+    cut, route, bound_ms, count = _str("cut"), _str("route"), _int("bound_ms"), _int("collection_count")
+    over = f" over {count} collection{'' if count == 1 else 's'}" if count is not None else ""
+    which = {
+        "fanout_budget": " (the fan-out budget" + (f", {bound_ms / 1000:g} s" if bound_ms is not None else "") + ")",
+        "request_budget": " (the request budget)",
+    }.get(cut or "", "")
+    engine_said = body.get("error")
+    said = f" Engine: {engine_said.strip()}" if isinstance(engine_said, str) and engine_said.strip() else ""
+    message = (
+        f"POST {path} -> HTTP 503: the search ran out of fan-out{which}{over}.{said} "
+        "Try again shortly, or narrow the search."
+    )
+    return SearchFanoutExhausted(
+        message, cut=cut, bound_ms=bound_ms, collection_count=count, route=route, collections=collections,
+        edge_refusal=edge_refusal, engine_body=body,
     )

@@ -41,6 +41,7 @@ from nexus.corpus import LOCAL_EMBEDDING_MODELS, candidate_content_type, resolve
 from nexus.db.http_vector_client import (
     HttpVectorClient,
     PerCollectionEnvelopeError,
+    SearchFanoutExhausted,
     SearchStatementTimeout,
     SensitivityExcludeUnavailable,
     VectorServiceError,
@@ -1374,7 +1375,7 @@ def _is_permanent_poisoning_error(exc: VectorServiceError) -> bool:
     dimension mismatch as for other bad-request shapes, and ``code`` is
     ``None`` for every transport-level failure regardless of cause.
     """
-    return not isinstance(exc, (RetiredNoSuccessorError, SearchStatementTimeout)) and "dim" in str(exc).lower()  # its text names a collection, which may contain "dim"
+    return not isinstance(exc, (RetiredNoSuccessorError, SearchStatementTimeout, SearchFanoutExhausted)) and "dim" in str(exc).lower()  # its text names a collection, which may contain "dim"
 
 
 def _failed_part(col: str, exc: VectorServiceError) -> dict:
@@ -1385,6 +1386,8 @@ def _failed_part(col: str, exc: VectorServiceError) -> dict:
     kind = {"error_kind": "collection_retired"} if isinstance(exc, RetiredNoSuccessorError) else {}
     if isinstance(exc, SearchStatementTimeout):
         kind = {"error_kind": "search_statement_timeout", "timeout": exc}
+    elif isinstance(exc, SearchFanoutExhausted):
+        kind = {"error_kind": "search_fanout_exhausted", "timeout": exc}
     return {"col": col, "error": str(exc), **kind}
 
 
@@ -1959,7 +1962,8 @@ def search_cross_corpus(
             # fan-out gave for free by construction. Fall back to isolated
             # per-collection calls for THIS batch only; the common
             # (no-failure) case never reaches here.
-            if isinstance(exc, SearchStatementTimeout):
+            if isinstance(exc, (SearchStatementTimeout, SearchFanoutExhausted)):
+                # (A fan-out cut is exempt too: the engine is out of arm permits or budget, and eight more searches would ask for more.)
                 # The engine's ONE statement over this whole batch ran past its bound. A per-collection call is another
                 # statement over the same tables, so the fan-out below would send up to eight more of them (and each may
                 # run to the bound too) while the engine is already struggling. The batch is reported failed, once; the
@@ -2509,12 +2513,12 @@ def search_cross_corpus(
     # single orphaned collection is. See
     # nexus.errors.SearchEmbeddingProfileMismatchError's docstring.
     model_unavailable_cols: dict[str, str] = {}
-    timed_out: dict[str, SearchStatementTimeout] = {}
+    timed_out: dict[str, SearchStatementTimeout | SearchFanoutExhausted] = {}
     for part in partials:
         col = part["col"]
         if part.get("error") is not None:
             failed_collections[col] = part["error"]
-            if isinstance(part.get("timeout"), SearchStatementTimeout):
+            if isinstance(part.get("timeout"), (SearchStatementTimeout, SearchFanoutExhausted)):
                 timed_out[col] = part["timeout"]
             # nexus-tu8wp.2: the per-collection route names its failure with a
             # stable error_kind; the batched path has only text, so a part
@@ -2626,6 +2630,19 @@ def search_cross_corpus(
             # distinct batch (the engine's counts are per statement), not once per collection.
             first = next(iter(timed_out.values()))
             said = list(dict.fromkeys(str(e) for e in timed_out.values()))
+            # A mix raises the retryable class: a statement timeout is not resent and a fan-out cut is (nexus-w47y6.17).
+            cut = next((e for e in timed_out.values() if isinstance(e, SearchFanoutExhausted)), None)
+            if cut is not None:
+                raise SearchFanoutExhausted(
+                    f"all {len(failed_collections)} collections failed: " + "; ".join(said),
+                    cut=cut.cut,
+                    bound_ms=cut.bound_ms,
+                    collection_count=len(failed_collections),
+                    route=cut.route,
+                    collections=tuple(failed_collections),
+                    edge_refusal=cut.edge_refusal,
+                    engine_body=cut.engine_body,
+                )
             raise SearchStatementTimeout(
                 f"all {len(failed_collections)} collections failed: " + "; ".join(said),
                 bound_ms=first.bound_ms,
