@@ -19,13 +19,13 @@ Every gate judges one commit, the release commit, and the cut bead records it be
 | 2 | 0 | Engine freshness. A release that pairs with a new engine tag moves the engine pin and `tests/ddl_ceiling.toml` here |
 | 3 | 2, 3, 4, 4a, 4b, 5 | Docs audit, the eight version targets, the changelog fold, the privacy date, the wire-ledger move to Shipped, `uv sync` and the constraints regen |
 | 4 | 5a | One `chore(release)` commit holds all of it, the relay attestation included. Record `RELEASE_SHA` and its tree on the cut bead |
-| 5 | 8, 7b (push and open) | Cheap checks first: the version greps and the parity and constraints tests, then push and open the release PR, so PR CI runs beside the gates and not after them |
-| 6 | 0c, 8b, 1 | Preflight, the MinerU weights upload (only when 0c's `mineru-weights-published` leg is red; otherwise a no-op), the battery |
-| 7 | 6d, 6e, 6f | Migration branch (conditional), upgrade rehearsal, cloud leg |
-| 8 | 7b (merge), 8a, 9 | Merge when the gates and PR CI are green, optional `source.sha`, tag |
-| 9 | 10, 11, 11b, 11c, 12, 12a | Publish, back-merge, post-publish gates, local install, curation report |
+| 5 | 8, 7b (push and open) | Stage 0 on the release commit (the version greps, the parity and constraints tests, the floor check, the first-run gate and the plugins static pass in one report), then push and open the release PR, so PR CI runs beside the gates and not after them |
+| 6 | 8b, 1 | The MinerU weights upload (only when the PR's `release-preflight-unique` job reports `mineru-weights-published` red; otherwise a no-op), the battery |
+| 7 | 6e | Upgrade rehearsal; it carries the decisions for a release that ships a data migration |
+| 8 | 7b (merge), 9 | Merge when the gates and PR CI are green; the hand check of the required contexts; tag |
+| 9 | 10, 11, 11b, 11c, 11d, 6f, 12, 12a | Publish, back-merge, published-bytes gates, meta-test manifest rebuild, the cloud leg after the deploy, local install, curation report |
 
-Before every gate run (0c, each battery leg, 6e, 6f) run this in the release worktree, and paste the sha with the gate's evidence on the bead:
+Before every gate run (stage 0, each battery leg, 6e) run this in the release worktree, and paste the sha with the gate's evidence on the bead:
 
 ```bash
 : "${RELEASE_SHA:?set it from the cut bead}"
@@ -36,10 +36,10 @@ Each Bash call starts without your variables, so read the sha from the cut bead 
 
 Why the release commit comes first. These are measured from the scripts, not guessed:
 
-- `wire-ledger-shipped` is NOT-APPLICABLE until `pyproject.toml` is newer than the newest `v*` tag, so before the bump it passes over nothing; it only checks Step 4b's work on the bumped tree.
-- `tests/test_engine_version.py::test_pinned_floor_is_current` reads the engine pairing from the newest released `CHANGELOG.md` section: a pin bump with no section yet is red at 0c.
-- The cheap checks (Step 8's greps and the parity and constraints tests) and the PR's CI run on the release commit too, and they cost far less than a gate, so they go before the long gates: a red there is fixed like any gate red, under the table below, before 6e is started.
-- 6e refuses a wheel whose version is already on PyPI (exit 2), so it needs the bump. 6f reads the `## Shipped` ledger entries Step 4b writes.
+- The `wire-ledger-shipped` leg (the `release-preflight-unique` job on the PR, Step 8) is NOT-APPLICABLE until `pyproject.toml` is newer than the newest `v*` tag, so before the bump it passes over nothing; it only checks Step 4b's work on the bumped tree.
+- `tests/test_engine_version.py::test_pinned_floor_is_current` reads the engine pairing from the newest released `CHANGELOG.md` section: a pin bump with no section yet is red at stage 0.
+- Stage 0 (Step 8: the version greps, the parity and constraints tests, the floor check) and the PR's CI run on the release commit too, and they cost far less than a gate, so they go before the long gates: a red there is fixed like any gate red, under the table below, before 6e is started.
+- 6e refuses a wheel whose version is already on PyPI (exit 2), so it needs the bump. 6f runs later, on the tag's tree, and reads the `## Shipped` ledger entries Step 4b writes.
 
 The tag lands on the merge commit of the PR. When `origin/main` has no commit the branch lacks, that merge commit's tree equals the gated tree; Step 9 refuses to tag otherwise. When main has moved, merge it into the branch again and treat what it brought as a change class below.
 
@@ -47,40 +47,38 @@ The tag lands on the merge commit of the PR. When `origin/main` has no commit th
 
 A commit made after a gate ran voids the gates its row marks. A voided gate reruns, whole, on the new `RELEASE_SHA` before the tag; the bead then names the new sha and the gates that reran. A commit that touches several classes voids the union. A partial run (`--only`, `--from-version`) is an iteration and voids nothing it did not judge, but it clears nothing either (see "Iterate, then gate").
 
-The battery's other legs left the table with the legs (nexus-zzbtl.15): `lsg` and `dual` run in the nightly local-service workflow, `pkgup` runs at Step 11c on the published package, and the constraints resolve is PR CI's `constraints-resolve-gate`. None of them is a gate of the cut, so no row voids them.
+The battery's other legs left the table with the legs (nexus-zzbtl.15): `lsg` and `dual` run in the nightly local-service workflow, `pkgup` runs at Step 11c on the published package, and the constraints resolve is PR CI's `constraints-resolve-gate`. The hand preflight left with them, and 6f runs once, after the deploy, on the tag's tree, so no commit can follow it before the tag. None of them is a column here; stage 0 and PR CI rerun on every new sha, and the column that says so is the first.
 
 `V` = rerun. `-` = the gate does not read that input. `?` = judgment: rerun unless you can name, on the cut bead, why the changed lines are outside what the gate exercises.
 
-| Change class | 0c | mvv | plugins | 6e | 6f |
-|---|---|---|---|---|---|
-| Engine pin (`src/nexus/engine_version.py`) | V | V | V | V | V |
-| Upgrade-path code (`src/nexus/upgrade*`, `upgrade_ladder`, `upgrade_data_move_wait`, daemon spawn env) | V | V | V | V | ?(1) |
-| Other wheel code (`src/nexus`, and the wheel-shipped `conexus/plans`, `conexus/daemon`, `dt/scripts`) | V | V | V | ?(2) | V |
-| `pyproject.toml` beyond the version lines, `uv.lock`, `constraints.txt`, `overrides.txt` | V | V | ?(5) | V | V |
-| `service/` (engine source) (3) | V | - | - | - | V |
-| `scripts/build-gate-jar.sh` | V | - | - | - | V |
-| `scripts/check_wire_contract_pairing.py` (0c's pairing check; `tests/e2e/lib/cloud_leg.py` imports it) | V | - | - | - | V |
-| `scripts/check_*.py` other than that one (the preflight's own checks; the row above is not covered by this glob) | V | - | - | - | - |
-| Plugin surface (`conexus/` except `plans/` and `daemon/`, `sn/`, `tool-spill/`, `prose-edit/`, `marketplace.json`) | V | - | V | - | - |
-| `tests/plugin-audience.yaml` | V | - | V | - | - |
-| `mcpb/` | V | ?(6) | - | - | - |
-| `.github/` (CI runs it on the PR) | V | - | - | - | - |
-| Docs or changelog only | V | - | - | - | ?(4) |
-| Tests only (other than the two rows above) | V | - | - | - | - |
+| Change class | stage 0 and PR CI | mvv | plugins | 6e |
+|---|---|---|---|---|
+| Engine pin (`src/nexus/engine_version.py`) | V | V | V | V |
+| Upgrade-path code (`src/nexus/upgrade*`, `upgrade_ladder`, `upgrade_data_move_wait`, daemon spawn env) | V | V | V | V |
+| Other wheel code (`src/nexus`, and the wheel-shipped `conexus/plans`, `conexus/daemon`, `dt/scripts`) | V | V | V | ?(1) |
+| `pyproject.toml` beyond the version lines, `uv.lock`, `constraints.txt`, `overrides.txt` | V | V | ?(2) | V |
+| `service/` (engine source) (3) | V | - | - | - |
+| `scripts/build-gate-jar.sh` | V | - | - | - |
+| `scripts/check_wire_contract_pairing.py` (the ledger check; `tests/e2e/lib/cloud_leg.py` imports it) | V | - | - | - |
+| `scripts/check_*.py` other than that one (the checks stage 0 and CI run; the row above is not covered by this glob) | V | - | - | - |
+| Plugin surface (`conexus/` except `plans/` and `daemon/`, `sn/`, `tool-spill/`, `prose-edit/`, `marketplace.json`) | V | - | V | - |
+| `tests/plugin-audience.yaml` | V | - | V | - |
+| `mcpb/` | V | ?(4) | - | - |
+| `.github/` (CI runs it on the PR) | V | - | - | - |
+| Docs or changelog only | V | - | - | - |
+| Tests only (other than the two rows above) | V | - | - | - |
 
 A change class with no row here voids every gate. That includes any other file under `scripts/`, `tests/e2e/` aside from a gate's own files (below), and a new top-level directory.
 
-0c reruns on every new sha: its checks read the ledger, the changelog, the pin and the tests. Reading each column from the scripts:
+Stage 0 and PR CI rerun on every new sha: their checks read the ledger, the changelog, the pin and the tests. Reading each column from the scripts:
 
-- `mvv` and 6e install the tree's wheel and the pinned, published engine bytes, not the jar. `plugins` runs the four plugins' static checks and, for conexus, its hooks with the checkout's `nx` (`plugin-out-of-repo-gate.sh`'s behaviour pass), judged against `tests/plugin-audience.yaml`, so it reads the wheel's code as well as the plugin directories. 6f installs the candidate wheel, boots the gate jar for its local slot and reads `docs/wire-contract-pending.md`.
+- `mvv` and 6e install the tree's wheel and the pinned, published engine bytes, not the jar. `plugins` runs the four plugins' static checks and, for conexus, its hooks with the checkout's `nx` (`plugin-out-of-repo-gate.sh`'s behaviour pass), judged against `tests/plugin-audience.yaml`, so it reads the wheel's code as well as the plugin directories.
 - The plugin-surface row is the plugin-only battery's own rule (`release-battery.sh --plugin-only` skips `mvv` for a diff that leaves the plugin surface; the battery has only `mvv` and `plugins`, nexus-zzbtl.15).
 
-1. 6f installs the wheel and drives write paths and ledger routes; it does not run `nx upgrade`, but its local slot boots an engine through the daemon spawn path. Judgment.
-2. 6e reaches upgrade, init-convergence, doctor and search. `conexus/plans` and `conexus/daemon` are package data the wheel ships, not command modules (init seeds the plans; the daemon install reads its templates), so a change there is judgment on the same terms. A change to a command module they do not call is unlikely to change their verdict, but no script enforces that: name the module and the reason on the bead, or rerun.
+1. 6e reaches upgrade, init-convergence, doctor and search. `conexus/plans` and `conexus/daemon` are package data the wheel ships, not command modules (init seeds the plans; the daemon install reads its templates), so a change there is judgment on the same terms. A change to a command module they do not call is unlikely to change their verdict, but no script enforces that: name the module and the reason on the bead, or rerun.
+2. The hooks run in the environment `uv run` resolves from `uv.lock`; a lock change that touches nothing the hooks import is judgment.
 3. A release tree carries no engine source past the pinned tag (Step 7b), so on a release branch this class cannot stand: it means a new engine cut and the engine-pin row. The cells say what the gates read.
-4. A ledger edit (`docs/wire-contract-pending.md`) voids 6f, which selects its routes from the `## Shipped` entries; a changelog edit does not.
-5. The hooks run in the environment `uv run` resolves from `uv.lock`; a lock change that touches nothing the hooks import is judgment.
-6. `mvv` drives the wheel and its install shapes, not `mcpb/`, but a parity test pins `mcpb/src/bootstrap.py` against its retry signature; a change under `mcpb/src` is judgment, a version-line change is not.
+4. `mvv` drives the wheel and its install shapes, not `mcpb/`, but a parity test pins `mcpb/src/bootstrap.py` against its retry signature; a change under `mcpb/src` is judgment, a version-line change is not.
 
 A change to a gate's own script, library or fixture voids that gate whatever its row says: `tests/e2e/*` and `tests/e2e/lib/*` for the leg, `scripts/upgrade_rehearsal*.py` and `scripts/upgrade_boot_writes.py` (the seeder, which is also part of the seed-cache key) for 6e, `tests/fixtures/bft-to-smr.pdf` for `mvv`, `tests/e2e/plugin-out-of-repo-allowlist.txt` for `plugins`. The table covers commits. PyPI and package indexes change with time too (`mvv` reads them); a rerun for that reason is the releaser's call. The cells come from the scripts as of this commit: a gate that grows a new input changes its column, so update the row in the same change.
 
@@ -94,7 +92,20 @@ A gate run clears the tag only when it runs on the sha you mean to tag. Everythi
 - Battery rounds (Sam, 2026-09-06, T2 `nexus/qo7ie.36-census-feedback_test_runs_before_push`, after a day of one stale pin per hour-long gate): run the whole battery to completion and collect every red, fix once, then rerun only the reds. Each leg is its own background job, so a red at minute 25 is triaged while the rest run. A fix is a commit: the table decides which already-green legs it also voids, and those rerun with the reds in the one final run.
 - Sam, 2026-12-14: "you run the rehearsal N times and another release is N + 1."
 
-6e specifically. A gate run is every start on `RELEASE_SHA`, as the serial run or the parallel form (Sam's ruling, T2 `nexus/sam-ruling-parallel-6e-2026-12-14`; Step 6e). A red start is iterated alone: `--from-version 7.76.0` for the PCI start, `--from-version 8.2.0+engine-first` for the constructed bundle start, and so on; a start that passes that way is a trial and the gate still has to run. Do not start the gate run while any fix for a red start is in review, and finish the fixes before it, because a code change after it voids it (the table: upgrade-path code and other wheel code both mark 6e). An engine-time run of this gate, which engine-release Step 5b.1 asks for, is iteration; the client-time run on `RELEASE_SHA` is the gate. A development run with `--engine-jar` is iteration too. A hand `--from-version` run carries no run id and never merges, so it stays a trial; only the parts the parallel script launches under one run id clear the gate.
+6e specifically. A gate run is every start on `RELEASE_SHA`, as the serial run or the parallel form (Sam's ruling, T2 `nexus/sam-ruling-parallel-6e-2026-12-14`; Step 6e). A red start is iterated alone: `--from-version 7.76.0` for the PCI start, `--from-version 8.2.0+engine-first` for the constructed bundle start, and so on; a start that passes that way is a trial and the gate still has to run. Do not start the gate run while any fix for a red start is in review, and finish the fixes before it, because a code change after it voids it (the table: upgrade-path code and other wheel code both mark 6e). An engine-time run of this gate, if the engine cut made one, is iteration; the client-time run on `RELEASE_SHA` is the gate. A development run with `--engine-jar` is iteration too. A hand `--from-version` run carries no run id and never merges, so it stays a trial; only the parts the parallel script launches under one run id clear the gate.
+
+## The go and the rules of a cut
+
+Sam, 2026-12-15, "approve all" (T2 `nexus/sam-ruling-release-deep-cut-approve-all-2026-12-15`, built from the design of record `nexus/release-process-deep-cut-analysis-2026-12-15`). On the 8.9.0 cut the go came about 4.4 hours before the last engine content and about 7 hours before the last client content reached develop, so the clock counted development; four release-PR CI restarts then cost two hours: a non-vacuity miss, a changelog-only commit that reran all 40 checks, a stdin race under CI load and a signal-fence failure that exists only on Linux. A run before the push would have caught three of them, and rule 6 removes the fourth. Eleven of the 24 release PRs since 2026-11-15 had a red first sha. The rules:
+
+1. The go means both commits are frozen and green. They are the engine `TAG_SHA` and the client release PR head into main, each read on its own sha (no moving ref, no parent's verdict borrowed): `pytest-gate` for CI, and for `TAG_SHA` also `Java tests + jOOQ codegen drift guard` for Service CI. A `TAG_SHA` whose `service/` tree equals that of a commit with a green Service CI run counts as green. Read it by hand with `gh api "repos/Hellblazer/nexus/commits/<sha>/check-runs?per_page=100&filter=latest" --paginate --jq '.check_runs[] | [.name, .conclusion] | @tsv'` and record both shas and the readings on the cut bead. A client-only cut has one commit.
+2. A paired cut cannot have a green release commit at the go. Step 0 moves the engine pin and `tests/ddl_ceiling.toml` into the release commit from the new engine tag's bundle canary, which exists only after the engine publishes. So the go judges `TAG_SHA` and the client PR head as it stands (the prep head), and the client half's green, with the pin bump, is judged at Step 7b on PR CI after the engine tag. Open the release PR on the prep head before the engine tag where you can, so PR CI runs beside the engine gates instead of after them; the commit that moves the pin is pushed only once the tag is published (Step 7b).
+3. Service CI for the cut never queues behind an older develop run. At the freeze the engine cutter cancels the older develop runs and reads the verdict for `TAG_SHA` as `.claude/rules/ci-and-runners.md` (§ CI Cost Discipline, the Service CI bullet) says; the engine skill carries the steps.
+4. A release fix lands on the release branch, as a commit under the table above; develop gets it from the back-merge (Step 11b). On 8.9.0 each fix went to develop first, so develop's CI ran beside the release PR's on one runner pool and half the unit shards queued about 14 minutes.
+5. Develop pushes wait while release-PR CI runs. `nx ci check-hold --release-pr-ci` (the develop push script passes it) prints one `PUSH_HOLD_REPORT release-pr-ci` line for each queued or running CI run of an open `release/*` PR into main. It is report mode: the push goes on, so say on the bus that develop pushes wait and push only what cannot.
+6. What a push to the release PR reruns. A changelog-only commit reruns only the jobs that failed on the previous head, while the repository variable `NX_RELEASE_PR_CARRY` is `on` (`scripts/release_pr_carry.py`; the paths it allows are `changelog/unreleased/*.md`, `CHANGELOG.md` and `conexus/CHANGELOG.md`, and the lint family and the changelog readers always rerun). Any other path, a `tests/` file included, gets the full run, because a changed test file moves the shard partition; a tests-only fix therefore costs a full CI run, which rules 7 and 8 exist to prevent. A note that comes after the gates (a release-note line, a caveat) goes in the GitHub release body (`gh release edit vX.Y.Z --notes-file <file>`) and in the back-merge, never in a new release-branch commit.
+7. Run what the diff reaches before a push to the release branch: `lab-remote -- uv run python scripts/watched_pytest.py --stall 180 --status affected.json -- uv run pytest -n auto $(uv run python scripts/select_affected_tests.py --base origin/develop)`, the selection AGENTS.md's quick start gives, with the release branch's own diff over develop (the bump, the fold, the fix). The red first shas of the 24 were text pins of this skill, of changelog fragments and of hook floors, and load-timing flakes; the selection finds the first kind.
+8. Stress a new or changed test file before it is pushed (nexus-zzbtl.8). Run each such `tests/**/test_*.py` file 25 times on a Linux lab host (`lab-remote --host chas! -c lab-4c8g`), under `-n`, with 16 busy loops loading the host and `NX_TEST_SIGNAL_FENCE=fail`; then once in the CI shape: the integration-marked files with their optional tool (codex) off `PATH`, their junit fed to `scripts/assert_integration_affected_ran.py`. The signal fence reads `/proc` and counts a test's own grandchild kill as foreign only on Linux, and `lab-remote` can place a class on hellmini (macOS), so pin the host. On 8.9.0 this would have caught the integration test that was vacuous without its tool, the stderr race that failed 1 run in 25 under load, the stdin EOF under CI load and the Linux-only fence.
 
 ## Rulings this skill carries
 
@@ -103,10 +114,10 @@ The Sam rulings found that the steps rely on (T2 was searched for each row; "non
 | Ruling | T2 title or source | Date | Standing | Step |
 |---|---|---|---|---|
 | The pin is one engine identity, not a minimum (Sam; older records say Hal) | `engine-release` skill, `docs/agents/engine-service-release.md` | 2026-07-15 | standing | 0 |
-| First-run UX gate: no cut with an untriaged first-run finding | `nexus/first-run-ux-triage` (the record) | 2026-11-10 | standing | 0c |
-| Rehearse a change to the cut machinery in isolation; build the missing rehearsal, do not file it | memory `feedback_release_and_develop_ci` | 2026-08-30 | standing | 0c |
-| A peer's held-back finished item goes to Sam in one line at the cut announcement | memory `feedback_release_and_develop_ci` | 2026-10-25 | standing | 0c |
-| No lint bucket in the preflight; no hand unit suite and no integration family in the battery | `nexus/release-pipeline-audit-2026-11-10` (nexus-jh1f2 audit, cuts 3 to 5) | 2026-11-10 | standing | 0c, 1 |
+| First-run UX gate: no cut with an untriaged first-run finding | `nexus/first-run-ux-triage` (the record) | 2026-11-10 | standing | 8 |
+| Rehearse a change to the cut machinery in isolation; build the missing rehearsal, do not file it | memory `feedback_release_and_develop_ci` | 2026-08-30 | standing | 7 |
+| A peer's held-back finished item goes to Sam in one line at the cut announcement | memory `feedback_release_and_develop_ci` | 2026-10-25 | standing | 7 |
+| No lint bucket in the cut's hand checks; no hand unit suite and no integration family in the battery | `nexus/release-pipeline-audit-2026-11-10` (nexus-jh1f2 audit, cuts 3 to 5) | 2026-11-10 | standing | 8, 1 |
 | Paired-acceptance rows are advisory | none found in T2 | 2026-09-04 | standing | 1 |
 | Battery rounds: collect every red, fix once, rerun the reds | `nexus/qo7ie.36-census-feedback_test_runs_before_push` | 2026-09-06 | standing | 1, iterate |
 | Formula-PDF check on the candidate wheel before the tag | `nexus/sam-ruling-855-go-2026-11-21` | 2026-11-21 | standing | 1, 11c |
@@ -119,15 +130,17 @@ The Sam rulings found that the steps rely on (T2 was searched for each row; "non
 | Local data-move pace near 0; a measured run before the tag | `nexus/sam-ruling-880-local-move-pacing-2026-12-14` | 2026-12-14 | pace standing; the measured run is the cut that ships it, and 6e records it | 6e |
 | The 6e gate may be per-start runs on different hosts whose verdicts a merge combines | `nexus/sam-ruling-parallel-6e-2026-12-14` | 2026-12-14 | standing | 6e |
 | Iteration: "you run the rehearsal N times and another release is N + 1" | halcyon's session (none found in T2) | 2026-12-14 | standing | iterate |
-| Cloud leg on the candidate, in an announced window, test tenant only | `nexus/sam-ruling-cloud-leg-and-test-seats-2026-11-19` | 2026-11-19 | standing | 6f |
-| The plugin ledger check (pinned-tag freshness, `conexus/PENDING_RELEASE.md`) blocks a PR into main; `NX_LEDGER_MODE=block` rests on it | `nexus/sam-ruling-rdr258-plugin-ledger-release-gate-2026-11-27` | 2026-11-27 | standing | 0c |
+| Cloud leg in an announced window, test tenant only (run once, after the deploy, since 2026-12-15) | `nexus/sam-ruling-cloud-leg-and-test-seats-2026-11-19` | 2026-11-19 | standing | 6f |
+| The plugin ledger check (pinned-tag freshness, `conexus/PENDING_RELEASE.md`) blocks a PR into main; `NX_LEDGER_MODE=block` rests on it | `nexus/sam-ruling-rdr258-plugin-ledger-release-gate-2026-11-27` | 2026-11-27 | standing | 7b |
 | Plugin-only lane: no hand unit suite, PR opens before the battery | `nexus/sam-ruling-fast-lane-trim-2026-11-18` | 2026-11-18 | standing | fast lane |
 | One version across sessions; a restart keeps names; ready replies are one-way; no `uv cache clean` | memory `feedback_release_and_develop_ci` § coordinated_upgrade_restart | 2026-10-22, 10-31, 11-19 | standing | 12 |
 | The releaser is Sam; his go for a named release lets the AI push that release's tags | `engine-release` skill Step 4 | standing | standing | 9 |
+| Release process deep cut: stage 0, no hand preflight, no source.sha PR, no pre-tag cloud leg, two battery legs, the canary at 11c, the migration branch step inside 6e, process rules 1 to 5 | `nexus/sam-ruling-release-deep-cut-approve-all-2026-12-15` (Sam's "Approve all" of `nexus/release-process-deep-cut-analysis-2026-12-15`) | 2026-12-15 | standing | the go, 8, 1, 6e, 6f, 11b, 11c |
+| The six-item package it folds in: stage 0 report-all, census rows without lines, gate equivalence, the meta-test manifest rebuilt and its staleness alarmed | `nexus/sam-ruling-release-process-cuts-2026-12-15` | 2026-12-15 | standing | 8, 11b, 11d |
 
 ## Steps
 
-**Numbering note.** Cleanup step 11 (nexus-0r1uz) removed Step 1c, Step 6, Step 6b and Step 6c with the scripts they ran; the numbers were left as they were. The battery is two legs: the fresh-install MVV (mvv) and the plugin out-of-repo gate (plugins); it runs no preflight (nexus-zzbtl.15: lsg and dual run in the nightly local-service workflow, pkgup's published form at Step 11c, the constraints resolve in PR CI). Steps that remain, in the order they run (the Order table above is the same list, and a test keeps the two equal; 7b appears twice, its push-and-open half and its merge half): 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 8, 7b, 0c, 8b, 1, 6d, 6e, 6f, 7b, 8a, 9, 10, 11, 11b, 11c, 12, 12a.
+**Numbering note.** Cleanup step 11 (nexus-0r1uz) removed Step 1c, Step 6, Step 6b and Step 6c with the scripts they ran, and the 2026-12-15 deep cut removed three more steps and put the cheap checks of the old Step 8 and the old preflight into stage 0 (the history file names each and why); the numbers were left as they were, and Step 8 now names stage 0. The battery is two legs: the fresh-install MVV (mvv) and the plugin out-of-repo gate (plugins); it runs no preflight (nexus-zzbtl.15: lsg and dual run in the nightly local-service workflow, pkgup's published form at Step 11c, the constraints resolve in PR CI). Steps that remain, in the order they run (the Order table above is the same list, and a test keeps the two equal; 7b appears twice, its push-and-open half and its merge half): 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 8, 7b, 8b, 1, 6e, 7b, 9, 10, 11, 11b, 11c, 11d, 6f, 12, 12a.
 
 **RDR-237 prerequisite (the release that first carries MinerU-only extraction).** That release (every PDF through MinerU, the old extractor removed, no default-on MinerU end-to-end check in PR CI) has one more prerequisite, checked before Step 1 and not discovered at Step 11c: the RDR-237 Minimum Viable Validation (nexus-tr1rj.6, real MinerU on the laptop and chas, numbers in T2 `nexus_rdr/237-mvv-<date>`) must be done and its bead closed before the tag. After the publish, Step 11c's formula-PDF check on the published bytes is required as well (default-on; a skip needs a recorded reason). Later releases need only Step 11c's check.
 
@@ -165,6 +178,10 @@ git merge origin/main   # resolve: changelogs = union (fold main's released
 ```
 
 Also expect develop's manifests and engine pin to be OLDER than the last release (they were never bumped on develop): Step 3 bumps from whatever is present, so bump by pattern, not by exact-previous-version string match.
+
+**When this release changes the cut or release machinery itself** (`release.yml`, the cut and floor scripts, the battery), rehearse the whole flow end to end in isolation before the real run: a fake target (bare origin, fork, container) with the real scripts and CI's real checkout shape (depth-1, explicit tag fetches, event payloads, `GITHUB_ACTIONS` set), with the source's uncommitted work committed into the sandbox so fixes are rehearsed before they land. A rehearsal that passed on a full clone has not rehearsed CI. When you find the gap, build the rehearsal now; do not file it (Sam, 2026-08-30, after the RDR-197 cut refused three times). Source: memory `feedback_release_and_develop_ci` § release_and_ci_mechanics.
+
+**At the cut announcement, list every finished item a peer is holding back from this release, and ask Sam in one line whether each ships now (pulled in before the cut) or waits.** Never accept a hold silently: what ships is Sam's call, and a peer's caution about merge conflicts is a reason to sequence the work, not to drop it from the release. A plugin-only item that waits can still ship after the client tag through the Plugin-only fast lane below: offer that. The retired `plugin-vX.Y.Z-n` tags are not an option; do not revive them. Source: memory `feedback_release_and_develop_ci` § peer_holdouts_from_a_release_go_to_sam.
 
 ### 0. Engine-freshness gate (PREREQUISITE — the two-lifecycle check)
 
@@ -205,7 +222,7 @@ git log --oneline <last-engine-tag>..HEAD -- service/        # cloud-relevant dr
 2. If `service/` has drifted with cloud-relevant changes (pooler/RLS, pgvector, catalog conformance, aspect queue, batch endpoints), cut a fresh engine FIRST — see **`docs/agents/engine-service-release.md`** — bump `REQUIRED_ENGINE_VERSION` to it IN THIS release (this alone also moves `PINNED_SERVICE_TAG` — nothing else to bump), gate the release battery against that engine, and arm the deploy relay to fire at client-tag push, parallel with the PyPI publish (paired-release choreography; send the relay to the conexus instance DIRECTLY — tuple mailbox or cross-session `SendMessage`, both reach it — and never frame the cross-instance deploy as autonomous: a relay carries the tag, the gate evidence and what changed, never authorization. The engine cut is NOT luxe6-gated, so refreshing it never blocks on the develop boundary, and it is never blocked by client-release preconditions either — those gate the DEPLOY, and pairing satisfies them the instant the client tag exists.
 3. The engine cut itself: full `service/` suite green on the tagged commit (confirm the `service/` tree equals a green-`service-ci` commit — the Java CI `Java tests + jOOQ codegen drift guard` is a required check on `main` and `develop`, so a PR into either is gated on it, but a direct push to `develop` is not and a run can be cancelled or time out, so verify the tree), then Sam pushes `engine-service-vX.Y.Z`, or the AI does on Sam's go for the release (`engine-release` skill Step 4).
 
-Run on the release branch (Step 7 has cut it). Whatever this step moves (`REQUIRED_ENGINE_VERSION`, `tests/ddl_ceiling.toml`) goes into the Step 5a release commit, so 0c and the legs judge the pin they ship. The gate here reads the cloud and the tags, and is run again at Step 7b before the PR and after the tag.
+Run on the release branch (Step 7 has cut it). Whatever this step moves (`REQUIRED_ENGINE_VERSION`, `tests/ddl_ceiling.toml`) goes into the Step 5a release commit, so stage 0 and the legs judge the pin they ship. The gate here reads the cloud and the tags, and is run again at Step 7b before the PR and after the tag.
 
 ### 2. Audit docs against changes since last tag
 
@@ -236,7 +253,7 @@ CI enforces parity on all but one of these (`conexus/PENDING_RELEASE.md` is a dr
 - **Codex install gate (BLOCKING, by hand, pre-tag).** CI hosts have no Codex CLI, so `tests/test_codex_install_gate.py` skip-passes there and nothing in CI runs the gate against a real Codex. Run it on the laptop in the release worktree before Step 7, with the ChatGPT app's bundled CLI: `PATH=/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin:$PATH NX_CODEX_GATE_REQUIRED=1 uv run pytest -o addopts= -m integration tests/test_codex_install_gate.py` (`NX_CODEX_BIN=<path>` names a CLI that is not on PATH; `NX_CODEX_GATE_REQUIRED=1` turns an absent CLI into a failure instead of a skip). Paste the gate's counts (plugins installed, skills listed, servers started, tools measured) into the release record; a pass with a skipped test is not a pass. Installing Codex on a CI host is Sam's decision, not a release step.
 - `conexus/PENDING_RELEASE.md`: **empty the pending list.** Not a version field (nothing here equals `X.Y.Z`) — a drift LEDGER. Advancing `source.ref` is exactly what makes those plugin changes live, so the ledger's entries stop being pending at this step. `tests/test_plugin_release_drift_ledger.py` FAILS on a stale entry, so a forgotten clear blocks the release rather than rotting silently. The list you are deleting is also the honest "what becomes active in this release" note for the CHANGELOG (nexus-mk3tw / the 2026-07-25 inert-guard incident: three guards were merged, closed as "mechanized", and protecting nothing because the pin had not moved).
 
-Optional but recommended: also bump `plugins[].source.sha` to the 40-char SHA of the release commit, for protection against tag force-push. Add post-commit (Step 8a, see below).
+Do not add `plugins[].source.sha`: the post-merge pin PR that carried it is deleted (2026-12-15, the history file says why), and the release commit's sha does not exist before the merge.
 
 **Engine-service pin (conditional 9th target — nexus-3rq00).** The Python/Java boundary rides one more constant that sits OUTSIDE the seven-manifest parity gate: `PINNED_SERVICE_TAG` in `src/nexus/daemon/binary_install.py`, the `engine-service-vX.Y.Z` release this build auto-installs. It is DERIVED from `REQUIRED_ENGINE_VERSION`, so it is never hand-edited (it was, before the derivation): moving the engine identity moves the pin by construction. Two invariants the `TestEnginePinParity` test enforces: (1) `PINNED_SERVICE_TAG`'s numeric version must be `>= REQUIRED_ENGINE_VERSION` (`src/nexus/engine_version.py`) — never ship a client that auto-installs an engine it then refuses as too old; (2) at the 6.0 release boundary the pin must be non-None (it is intentionally `None` pre-6.0). A release that bumps pyproject to 6.x without setting a real pin trips CI. **The pin's VALUE is asserted in exactly one test** — `tests/test_engine_version.py::TestRequiredEngineVersion::test_pinned_floor_is_current` — and since nexus-9gggv (2026-09-08) it is DERIVED, not typed: the floor must equal the first `engine-service-vX.Y.Z` the newest released `CHANGELOG.md` section names. So a `REQUIRED_ENGINE_VERSION` bump needs no test edit; it needs the release's CHANGELOG section to name its engine pairing as the FIRST `engine-service-v` mention in that section (a `was engine-service-vX` aside goes after the pairing, never before it; every released section to date satisfies this, 358 checked), and a bump without that line, or that line without the bump, is the red. Add the bump's reason to the test's comment trail for provenance.
 
@@ -282,7 +299,7 @@ List the entries this release carries:
 git merge-base --is-ancestor <sha> HEAD   # for each ## Unshipped sha; true = it ships in this release
 uv run python scripts/check_wire_contract_pairing.py   # must report clean after the move
 ```
-`tests/e2e/release-preflight.sh` enforces this: its `wire-ledger-shipped` leg (`check_wire_contract_pairing.py --release-tree`, nexus-mm3u5) fails a release tree (pyproject newer than the newest `v*` tag) that still carries an `## Unshipped` entry whose commit is an ancestor of HEAD, naming each sha and bead. It reports NOT-APPLICABLE on any other tree.
+The `wire-ledger-shipped` leg (the `release-preflight-unique` job of PR CI, Step 8) enforces this: (`check_wire_contract_pairing.py --release-tree`, nexus-mm3u5) fails a release tree (pyproject newer than the newest `v*` tag) that still carries an `## Unshipped` entry whose commit is an ancestor of HEAD, naming each sha and bead. It reports NOT-APPLICABLE on any other tree.
 
 ### 5. Refresh `uv.lock`
 
@@ -304,7 +321,7 @@ Every install path hands `src/nexus/_install/constraints.txt` to `uv pip install
 
 Stage ALL EIGHT bump targets from Step 3 (`uv.lock` among them), both changelogs and the cleared `conexus/PENDING_RELEASE.md` ledger, plus what Steps 0, 2, 4a, 4b and 5 changed: the engine pin and `tests/ddl_ceiling.toml` when Step 0 moved them, the relay attestation `docs/data-effect-relay/<engine-tag>.json` when a paired release's engine range carries a data-effecting changeset (below), the doc drift fixes, the `docs/wire-contract-pending.md` move, `docs/privacy-policy.md`, `src/nexus/_install/constraints.txt` and the deleted changelog fragments. `mcpb/pyproject.toml` and `mcpb/manifest.json` are the easy-to-miss pair; omitting either fails CI's mcpb-manifest-version parity check.
 
-**A paired release whose engine range carries a data-effecting changeset needs its relay attestation in THIS branch's tree.** Before the commit, run `uv run python scripts/list_data_effects.py <prev-engine-tag> <engine-tag> --record-relay-attestation` (it writes `docs/data-effect-relay/<engine-tag>.json`) and stage that file with the rest. `release.yml` and its `workflow_dispatch` retry both check out the tagged tree and a tag is immutable, so a file landed on develop or after the tag can never satisfy the check for that tag (v7.83.0 was tagged without it and cost a whole new release, 7.83.1; v7.97.0 was refused the same way). The battery does not run this check; only the release workflow does, so Step 7b re-runs Step 0's `--paired-deploy engine-service-vX.Y.Z` form before the PR is handed over.
+**A paired release whose engine range carries a data-effecting changeset needs its relay attestation in THIS branch's tree.** Before the commit, run `uv run python scripts/list_data_effects.py <prev-engine-tag> <engine-tag> --record-relay-attestation` (it writes `docs/data-effect-relay/<engine-tag>.json`) and stage that file with the rest. `release.yml` and its `workflow_dispatch` retry both check out the tagged tree and a tag is immutable, so a file landed on develop or after the tag can never satisfy the check for that tag (v7.83.0 was tagged without it and cost a whole new release, 7.83.1; v7.97.0 was refused the same way). The battery does not run this check; only the release workflow does, so stage 0 (`--paired-deploy`) and Step 7b re-run Step 0's `--paired-deploy engine-service-vX.Y.Z` form before the PR is handed over.
 
 ```bash
 git add pyproject.toml uv.lock CHANGELOG.md conexus/CHANGELOG.md \
@@ -321,57 +338,42 @@ git status --porcelain                                         # must print noth
 RELEASE_SHA=$(git rev-parse HEAD); git rev-parse HEAD^{tree}   # write both on the cut bead
 ```
 
-Steps 0c to 6f judge this commit. Step 8's greps and tests and the push that opens the PR (Step 7b, part 1) come next, before any long gate. A further commit voids gates per "What a change voids"; if one lands, record the new `RELEASE_SHA` on the bead with the gates it voided.
+Stage 0 (Step 8), the battery and 6e judge this commit. Stage 0 and the push that opens the PR (Step 7b, part 1) come next, before any long gate. A further commit voids gates per "What a change voids"; if one lands, record the new `RELEASE_SHA` on the bead with the gates it voided.
 
 
-### 0c. PREFLIGHT — run the cheap blockers FIRST, all of them
+### 8. Stage 0 on the release commit (report mode, owner release)
 
-> Budget a few minutes. The `-m lint` bucket is NOT in it any more (nexus-jh1f2
-> cut 3, Sam 2026-11-10): it was about 15 of the old ~19 minutes, and PR CI's
-> `test-lint` job runs it on the release PR and feeds `pytest-gate`, main's
-> required check.
+Stage 0 is the old Step 8's version greps and the cheap half of the old hand preflight, run as one report by `scripts/stage0_checks.py` (the runner `scripts/git-push-develop.sh` runs first on a develop push). Run it on `RELEASE_SHA`, in the release worktree, on the laptop (two legs read `nx` and T2), right after Step 5a and before the push, so one run lists every red and a red costs seconds, not a CI cycle:
 
 ```bash
-./tests/e2e/release-preflight.sh
+: "${RELEASE_SHA:?set it from the cut bead}"
+{ [ "$(git rev-parse HEAD)" = "$RELEASE_SHA" ] && [ -z "$(git status --porcelain)" ]; } || { echo "not the gated tree"; exit 1; }
+uv run python scripts/stage0_checks.py --release --enforce
 ```
 
-Run this on `RELEASE_SHA` (Step 5a made it), BEFORE step 1 and before any expensive leg, ONCE: the battery no longer runs a preflight, so this is the only run on the tree (nexus-zzbtl.15). It is the ONE preflight (the former pin-sweep script is folded into it) and it evaluates every seconds-scale, deterministic, release-BLOCKING check in one pass without aborting on the first red -- it reports every failure it finds, so one cycle surfaces the whole fix list. The checks:
+A paired release adds `--paired-deploy engine-service-vX.Y.Z` (Step 0's paired form), and a release that pins a NEW engine tag also adds `--require-windows engine-service-vX.Y.Z`, the strict published check Step 7b asks for before the PR is opened. `--release` adds six legs to what a develop push runs (the five RDR-229 census `--check` scripts, the push gate's light legs, the meta-tests and the Java source walkers its range reaches):
 
-- `wire-contract-ledger` -- `check_engine_release_floor.py --ledger-only`, which is MERGE-BLOCKING on every PR to main, not just at tag time. It also fails when `REQUIRED_ENGINE_VERSION` is below `NOTE_URI_MIN_ENGINE_VERSION` (RDR-231: a release must pin an engine that can hold `nx-note://`; the floor leads the pin on develop, which no develop run checks), and when it is below `SENSITIVITY_EXCLUDE_MIN_ENGINE_VERSION` (RDR-243 Phase 2: a release must pin an engine with vectors-055, or every `nx_answer` search step is refused), and when it is below `RESOLVE_SENSITIVE_MIN_ENGINE_VERSION` (RDR-193 Step 6: a release must pin an engine whose `resolve_or_register` accepts `sensitive`, or every sensitive titled put and curator register is refused with a 400), and when it is below `CATALOG_PHASE2_ROUTES_MIN_ENGINE_VERSION` (RDR-241 Phase 2: a release must pin an engine with the catalog routes, or author search, `list --meta`, `gc` and `--check-references` answer errors and operator dispatch drops its file tools);
-- `wire-ledger-shipped` -- on a release tree (pyproject newer than the newest `v*` tag), no `## Unshipped` wire-ledger entry may ship in it (Step 4b); `check_wire_contract_pairing.py --release-tree`, NOT-APPLICABLE on any other tree;
-- `ci-evidence-contexts` -- the required-context drift tests, run with `-m ""` so the integration-marked live branch-protection check actually executes;
-- `mandatory-pins` -- the GitHub-backed `mandatory_regression_pin` tests under the operator's REAL HOME (they need `gh` auth, so they cannot run inside the local-service gate's fenced HOME), exact count asserted, zero skip budget;
-- the pin sweep -- the pin tests that are not lint-marked, `check_wire_contract_pairing.py`, and `ruff check src`. The lint-marked ones run in PR CI's `test-lint`; a lint red shows there about 12 minutes into the PR's run. The sweep pins `NX_LEDGER_MODE=block`: the plugin ledger, the changelog fragments and the cloud-leg route ledger report on develop and block on a release, so run any of them by hand for a release with `NX_LEDGER_MODE=block` (RDR-258 Phase 4).
-- `mineru-weights-published` -- the MinerU weights tag (`WEIGHTS_ASSET_TAG`, F35) serves this tree's pinned `MANIFEST.tsv` and every asset at its pinned size: one GET and one HEAD per asset against the public download URL, so it needs the network (offline reads UNVERIFIED). An absent tag or asset FAILS with step 8b's upload as the fix; a tag serving other bytes FAILS with "new tag and pins" as the fix, since the upload never overwrites.
+- `release-floor` is Step 0's `check_engine_release_floor.py` (`release-floor-windows` is its `--require-windows` form);
+- `release-step8-greps` checks that every version string the release carries equals `pyproject.toml`'s and every marketplace `source.ref` is `vX.Y.Z`, and fails when `nx --version` already prints X.Y.Z, because the reinstall comes after the tag (Step 12);
+- `release-step8-pytest` runs the constraints and engine-pin parity tests and `TestMarketplaceVersion`;
+- `release-first-run-triage` is the first-run gate below;
+- `release-plugins-static` is `tests/e2e/plugin-out-of-repo-gate.sh --static-only`, the plugins' deterministic static pass.
 
+Stage 0 runs every leg whatever an earlier one found and lists every red in one `PUSH_STAGE0_REPORT` block. `--enforce` makes the exit code say it (exit 1 on any red); without it the run is report mode and exits 0. A leg whose tool is absent (no `nx`, no `uv`) reports UNVERIFIED, which is red: "could not check" is never "fine". A red is fixed like any gate red, under the table above, and stage 0 runs again on the new sha.
 
-Exit codes: `0` PREFLIGHT PASSED, `1` PREFLIGHT FAILED (fix everything listed, then re-run), `2` PREFLIGHT UNVERIFIED (a dependency was absent; "could not check" is never "fine").
+Where the old preflight's other checks run now:
 
-The engine-identity check (`check_engine_release_floor.py` bare form) is NOT in the preflight; Step 0 above runs it by hand.
+- `wire-contract-ledger` is PR CI's `release-ledger-gate` job, merge-blocking on every PR into main. It also fails when `REQUIRED_ENGINE_VERSION` is below one of the four `*_MIN_ENGINE_VERSION` floors in `src/nexus/engine_version.py` (the note URI, sensitivity exclude, resolve-sensitive and catalog phase 2 routes), so a release pins an engine that carries the routes the client calls.
+- `wire-ledger-shipped` and `mineru-weights-published` are the two legs nothing else runs, now the `release-preflight-unique` job of PR CI on a PR into main. It is a report job, not a required check: read its job summary on the release PR, and by hand run `tests/e2e/release-preflight.sh --only wire-ledger-shipped,mineru-weights-published` (exit 1 a leg failed, 2 unverified). A red `wire-ledger-shipped` means Step 4b was missed; a red `mineru-weights-published` is Step 8b's trigger.
+- `mandatory-pins` run in the nightly local-service workflow under the job token, and PR CI deselects them. `ci-evidence-contexts` is the one pin the nightly cannot run (it skips on a 403 for want of an admin-scoped token), so it stays a hand step at tag time: Step 9.
+- The pin sweep is PR CI's unit shards and its `test-lint` job; `ruff check src` and the wire-ledger check are push gate legs that stage 0 runs when the range reaches them. The plugin ledger, the changelog fragments and the cloud-leg route ledger report on develop and block on a release: PR CI runs them with `NX_LEDGER_MODE=block` (RDR-258 Phase 4), and a hand run for a release sets it too.
+- The engine-identity check is Step 0's `release-floor` leg, here and by hand.
 
-Do not let this file grow into a second battery. Admission requires: genuinely release-blocking and deterministic (no service, no sandbox HOME).
-
-**The first-run gate (Sam 2026-11-10, nexus-f3yqd.6): no cut while a known first-run or upgrade UX problem is untriaged.** Every finding lives in T2 `nexus/first-run-ux-triage`, one line each: `F<n> | <status> | <owner> | <reason>`. The cut may proceed only when every line reads `fixed <sha>` or `accepted (Sam
-<date>[, where he gave it])`. A `fix-<version>` line is open work for this release, and a
-`proposed-accept` line is waiting on Sam; either blocks. A first-run finding that turns up during the cut is added there before the cut goes on, never noted elsewhere. Run it with the preflight:
-
-```bash
-t=$(nx memory get -p nexus -t first-run-ux-triage) || { echo "UNVERIFIED: the triage record could not be read"; exit 2; }
-n=$(printf '%s\n' "$t" | grep -cE '^F[0-9]+ \| ')
-[ "$n" -gt 0 ] || { echo "UNVERIFIED: no finding lines in the triage record"; exit 2; }
-open=$(printf '%s\n' "$t" | grep -E '^F[0-9]+ \| ' | grep -vE '^F[0-9]+ \| (fixed [0-9a-f]{7,}|accepted \(Sam [0-9]{4}-[0-9]{2}-[0-9]{2}(, [^)]*)?\)) \|')
-[ -z "$open" ] && echo "first-run gate clear ($n findings)" || { printf 'CUT BLOCKED, first-run findings not fixed or accepted:\n%s\n' "$open"; exit 1; }
-```
-
-The check passes only on the two closed statuses, so a misspelt or new status blocks too.
-
-**When this release changes the cut or release machinery itself** (`release.yml`, the cut and floor scripts, the battery), rehearse the whole flow end to end in isolation before the real run: a fake target (bare origin, fork, container) with the real scripts and CI's real checkout shape (depth-1, explicit tag fetches, event payloads, `GITHUB_ACTIONS` set), with the source's uncommitted work committed into the sandbox so fixes are rehearsed before they land. A rehearsal that passed on a full clone has not rehearsed CI. When you find the gap, build the rehearsal now; do not file it (Sam, 2026-08-30, after the RDR-197 cut refused three times). Source: memory `feedback_release_and_develop_ci` § release_and_ci_mechanics.
-
-**At the cut announcement, list every finished item a peer is holding back from this release, and ask Sam in one line whether each ships now (pulled in before the cut) or waits.** Never accept a hold silently: what ships is Sam's call, and a peer's caution about merge conflicts is a reason to sequence the work, not to drop it from the release. A plugin-only item that waits can still ship after the client tag through the Plugin-only fast lane below: offer that. The retired `plugin-vX.Y.Z-n` tags are not an option; do not revive them. Source: memory `feedback_release_and_develop_ci` § peer_holdouts_from_a_release_go_to_sam.
+**The first-run gate (Sam 2026-11-10, nexus-f3yqd.6): no cut while a known first-run or upgrade UX problem is untriaged.** Every finding lives in T2 `nexus/first-run-ux-triage`, one line each: `F<n> | <status> | <owner> | <reason>`. The cut may proceed only when every line reads `fixed <sha>` or `accepted (Sam <date>[, where he gave it])`. A `fix-<version>` line is open work for this release, and a `proposed-accept` line is waiting on Sam; either blocks. A record with no finding line, or one that cannot be read, is UNVERIFIED and blocks too. A first-run finding that turns up during the cut is added there before the cut goes on, never noted elsewhere. The `release-first-run-triage` leg reads the record with `nx memory get -p nexus -t first-run-ux-triage` and passes only on the two closed statuses, so a misspelt or new status blocks.
 
 ### 8b. Publish the MinerU weights assets (F35, nexus-7t3w1; BEFORE the tag, under the release's go)
 
-The preflight's `mineru-weights-published` leg (step 0c) fails on any tree that carries it until the tag serves every asset, because a client cut without the tag ships broken fresh installs. Run this step only when 0c's `mineru-weights-published` leg is red (dry run, then the upload under the release's go), then re-run the preflight. Otherwise the tag already carries every asset, the leg passes and this step is a no-op. A plugin-only lane runs no preflight (its battery has none); the `release-preflight-unique` job reports this leg on its PR into main, and a lane off a later tag finds the weights already published.
+The `mineru-weights-published` leg (the `release-preflight-unique` job of PR CI on the release PR, Step 8) fails on any tree that carries it until the tag serves every asset, because a client cut without the tag ships broken fresh installs. Run this step only when that leg is red or unverified (dry run, then the upload under the release's go), then run `tests/e2e/release-preflight.sh --only mineru-weights-published` by hand until it exits 0: the CI job is a report job and does not block the merge, so the tag does not go until the leg is green. Otherwise the tag already carries every asset, the leg passes and this step is a no-op. A plugin-only lane runs no hand preflight (its battery has none); the same job reports this leg on its PR into main, and a lane off a later tag finds the weights already published.
 
 A fresh install fetches MinerU's pipeline weights (about 1.2 GB) from the release assets of the immutable tag `mineru-pipeline-ed6b654c` (`WEIGHTS_ASSET_TAG` in `src/nexus/mineru_weights.py`), never from Hugging Face. The wheel Step 9 publishes needs those assets to exist, so they go up first. Run it from the release commit; the pinned files and their digests are `MANIFEST` in that module, the one source the client, the gate and this script share:
 
@@ -393,15 +395,15 @@ An existing license or notice asset that differs from the repo's text is not a r
 ### 1. Run the release battery
 
 ```bash
-tests/e2e/release-battery.sh   # runs the two legs below (mvv, plugins) in ONE parallel run: per-leg logs, verdict table, exit 1 on any red
+NX_BATTERY_PLUGIN_GATE_LIVE=0 tests/e2e/release-battery.sh   # runs the two legs below (mvv, plugins) in ONE parallel run: per-leg logs, verdict table, exit 1 on any red; the plugins leg runs its static pass only, so the closing line reads RELEASE BATTERY PASSED (plugins leg static pass only: ...) and that is the expected line of a release
 # The lines below are WHAT THE BATTERY RUNS, for reading and for rerunning one red leg alone. Do not run them as well.
 # lsg, pkgup, dual and resolve left the battery (nexus-zzbtl.15): the nightly local-service workflow runs lsg and dual, Step 11c runs pkgup on the published bytes, PR CI's constraints-resolve-gate runs the resolve.
 tests/e2e/fresh-install-mvv.sh       # leg mvv: VIRGIN-journey gate (nexus-nolqs), and the formula-PDF check through MinerU on the CANDIDATE wheel with an empty model cache (F34, nexus-7t3w1): its row in the verdict table names that check's status; a skip needs NX_MVV_FORMULA_PDF_CHECK=0 plus NX_MVV_FORMULA_PDF_SKIP_REASON and reads as SKIPPED there — see below
-tests/e2e/plugin-out-of-repo-gate.sh --all   # leg plugins: the four plugin dirs run from a project outside any nexus checkout (nexus-z7ddd): the static pass plus a canary (a fixture plugin with random nonces that measures what Claude Code substitutes, judged on events not prose; six live runs, so UNVERIFIED is red: rerun, never waive); no per-target model sweep; where claude is absent the leg is --static-only, and its row AND the battery's closing line say "static pass only": run it again on the laptop; offline self-test tests/e2e/plugin_out_of_repo_gate_test.sh
+tests/e2e/plugin-out-of-repo-gate.sh --all   # leg plugins: the four plugin dirs run from a project outside any nexus checkout (nexus-z7ddd): the static pass, which stage 0 already ran on the same tree (`release-plugins-static`), plus a canary that the release runs at Step 11c instead (see below); with NX_BATTERY_PLUGIN_GATE_LIVE=0 the leg is --static-only; offline self-test tests/e2e/plugin_out_of_repo_gate_test.sh
 tests/e2e/hook-cli-skew/run.sh       # every hooks.json entry vs every published CLI from 7.55.0 (nexus-rcoze); not a leg of the full battery, it is the `skew` leg only in `--plugin-only` mode (Plugin-only fast lane below)
 ```
 
-All must pass.
+All must pass. The battery is two legs. `plugins` repeats stage 0's static pass on the same tree and stays a leg because the plugin-only lane reads it. The canary (a fixture plugin with random nonces that measures what Claude Code substitutes, judged on events and not prose; six live `claude -p` runs) moved to Step 11c, where it runs against the plugins as the marketplace installed them: it had no recorded catch before a tag in the audit window, the static pass is the deterministic part, and a canary red after the publish is a plugin patch release. `NX_BATTERY_PLUGIN_GATE_LIVE=0` is how the battery leaves it out; a battery run without it on a laptop with `claude` runs the canary as well, which is not wrong, only slower.
 
 **No hand unit suite, and no integration pytest family here** (nexus-jh1f2 cuts 4 and 5, Sam 2026-11-10). PR CI runs both on the release tree: the 12 unit shards (3.12 and 3.13) and, on a pull request into main, EVERY integration file (`pytest (integration, affected, shard k/3)`, about 1180 tests), with the same non-vacuity check as on develop. A hand unit suite on the same tree is the "never test the same tree twice" duplicate (nexus-fp7ez). The nightly local-service gate still runs the whole pytest family with the local-service gate's floor, skip budget and carve-out counts. What the move gives up: a run on the laptop's platform (PR CI is Linux) with the operator's substrates, and the `NX_GATE_SERVICE_EXPECTED` pin that turns `test_mcp_server_round_trip`'s no-service skip into a failure. On a release PR whose `service/` is byte-identical to the pinned engine tag, service-ci skips the Java suite (cut 6), but only when it finds a green `Java tests + jOOQ codegen drift guard` run on a commit with that tree; otherwise the suite runs. A change to `service-ci.yml` on the release branch also runs it.
 
@@ -423,24 +425,6 @@ This invocation is the LOCAL WHEEL layer only: dependencies resolve from this ch
 The gate runs the local service keyless (nexus-w6h2m): no `NX_VOYAGE_API_KEY` reaches it, so it embeds with bge-768 and `keyed_voyage` tests are deselected. Only the dual-embedder gate (`tests/e2e/dual-embedder-gate.sh`, in the nightly local-service workflow and by hand, not in the battery) boots the local service keyed. Two markers carve tests out, each with an exact-count guard: `lived_in` (tests that dispatch real `claude -p` or need seeded lived-in corpora) and `keyed_voyage`. A guard trip or any new hard failure is real signal: compensate with live validation of the release's changed paths.
 
 If a PR CI unit shard on Py3.13 (the release runs no hand unit suite) surfaces a nexus-9eaz-family flake (`test_stop_claiming_on_running_worker_causes_exit` is the one that remains; the `@_skip_on_gha_flake` skip helper was retired in RDR-120 P3b, so nothing skips it on main): that is signal, not noise. Investigate before proceeding.
-
-### 6d. Migration-release branch (CONDITIONAL — this release ships a data migration)
-
-Trigger: this release carries a schema or data migration — a new `upgrade_ladder` rung (`src/nexus/upgrade_ladder/registry.py`), or any client-side change to a shape data already has to conform to (T2 [22511] gap 9). Skip this step entirely when the release carries no such change.
-
-1. **Representative-scale rehearsal.** Run the populated-store upgrade rehearsal against a corpus seeded ABOVE a stated floor, not the harness's default toy seed (10-30 docs in `rehearse_package_upgrade.sh` / `rehearse_acquire.sh`, which is what Step 1's `--package-upgrade` leg uses, so it does not satisfy this item). Pre-tag, that is Step 6e's `tests/e2e/upgrade-rehearsal.sh` (seeded above its 50,000-row floor). Post-publish, Step 11c's published-bytes `--package-upgrade` run proves the PUBLISHED bytes upgrade, with the same toy seed, so it closes the loop on identity and not on scale:
-   ```bash
-   NEXUS_TARGET_RELEASE=X.Y.Z tests/e2e/migration-rehearsal/run.sh --package-upgrade
-   ```
-   Name the floor and the actual seed count used in the release relay. RDR-191's cloud 385,484-row unify-chunks migration (T2 [22485]) remains the only at-scale proof this project has produced for a comparable change — and it ran in PRODUCTION. If the rehearsal cannot be brought to a genuinely representative scale before tagging, say so explicitly rather than letting a toy-scale pass stand in for one.
-
-2. **Rollback decision point, settled before the release branch is committed.** Determine whether this migration can be rolled back on an already-upgraded install. When the answer is no, write **IRREVERSIBLE** in the release notes / relay verbatim, and have the substitute in hand: a written rollback/abort runbook with exact statements and named abort criteria — the RDR-191 `nexus-o8dil.22` pattern.
-
-3. **Freeze-window derivation.** Only applies when this migration is coupled to a server-side schema change (an engine tag deploying alongside this release). If so, do not re-derive the window math here — it lives in `.claude/skills/engine-release/SKILL.md` Step 5b; confirm that step ran and its threshold/abort condition are recorded before this release's tag pushes.
-
-4. **Post-deploy data-integrity verification, beyond version identity.** Once Step 11c's published-bytes rehearsal lands, verify data integrity beyond a version match: exact row-count reconciliation, not just `/version` naming X.Y.Z — the T2 [22485] pattern ("ROW INVARIANT EXACT: 385,484 pre == post ... ANALYZE fired").
-
-Full rationale and evidence citations: `docs/contributing.md` § Schema/data-migration releases.
 
 ### 6e. Upgrade rehearsal from the user's seat (BLOCKING, nexus-f3yqd.5)
 
@@ -526,52 +510,27 @@ Preparing a store takes about 13 minutes for each 86,000-row start and about 20 
 
 Seed cache (preparation only; no criterion, ceiling, limit, judgment or exit code changes). Once a start's store is prepared, the driver saves it on the run host under `~/.cache/lab-remote/upgrade-rehearsal-seeds/` (`$NEXUS_UPGRADE_REHEARSAL_SEED_CACHE` moves the root; never the work dir or the repo), keyed on the previous release, its engine tag, the platform, the Python, the prepare command and the sha256 of the seeder scripts, and restores it in place of the seeder when the key matches and the entry checks out; any doubt seeds in full. An entry unused for 30 days is removed. The wall-time sentence above describes a cache miss. The prepare row of each table is a setup row that reads `store restored from cache <key> (saved <date>)` on a hit and `seeded (cache miss, saved <key>)` on a miss; say which in the relay. The cache is on by default, so a run that uses it is still the release gate (Sam, 2026-11-16, by dialog in halcyon's session: "On by default, counts as the gate"). `--no-seed-cache` seeds every start in full and, like any option set to other than its default, makes a pass NOT THE RELEASE GATE; a custom `--prepare-cmd` bypasses the cache. What a hit changes for the judged steps, and the restore conditions, are in the history file and in the header of `tests/e2e/upgrade-rehearsal.sh`.
 
+**A release that ships a data migration.** The trigger is a schema or data migration in this release: a new `upgrade_ladder` rung (`src/nexus/upgrade_ladder/registry.py`), or any client-side change to a shape data already has to conform to (T2 [22511] gap 9). A release with none skips this paragraph. 6e is the representative-scale rehearsal such a release needs: it seeds above its 50,000-row floor, which the toy seed of the published-bytes `--package-upgrade` run at Step 11c (10 to 30 documents) does not reach, so 11c closes the loop on identity and not on scale. Name the floor and the actual seed counts in the release relay. If the rehearsal cannot be brought to a genuinely representative scale for this migration, say so before tagging rather than letting a toy-scale pass stand in for one; RDR-191's 385,484-row unify-chunks migration (T2 [22485]) is the only at-scale proof this project has produced for a comparable change, and it ran in production. Three decisions go with it:
+
+1. The rollback decision, settled before the release branch is committed. Determine whether this migration can be rolled back on an already-upgraded install. When it cannot, write **IRREVERSIBLE** in the release notes and the relay verbatim, and have the substitute in hand: a written rollback and abort runbook with exact statements and named abort criteria (the RDR-191 `nexus-o8dil.22` pattern).
+2. The freeze window, only when the migration is coupled to a server-side schema change (an engine tag deploying alongside this release). Do not re-derive the window math here: it lives in `.claude/skills/engine-release/SKILL.md` Step 5b. Confirm that step ran and its threshold and abort condition are recorded before this release's tag is pushed.
+3. Data integrity after the deploy, beyond version identity. Once Step 11c's published-bytes rehearsal lands, verify exact row-count reconciliation, not `/version` naming X.Y.Z (the T2 [22485] pattern: "ROW INVARIANT EXACT: 385,484 pre == post ... ANALYZE fired").
+
+Full rationale and evidence citations: `docs/contributing.md` § Schema/data-migration releases.
+
 The plugin-only fast lane does not run it: the wheel and engine that lane ships are the base tag's, apart from the version, so there is nothing new to rehearse.
-
-### 6f. Cloud leg on the release candidate (BLOCKING; the cloud test tenant only)
-
-Sam, 2026-11-19: 8.5.0 shipped two faults only cloud mode showed (the CDN stripped `X-Nexus-Identity-Token`, so identity-line board writes answered 403; the laptop's data credential could not create seats), and every gate ran against a local engine. After Step 4b has moved this release's ledger entries to `## Shipped`, and before the tag, run `tests/e2e/cloud-leg.sh` on `RELEASE_SHA`, inside an announced cloud window, against the cloud test tenant only (run `scripts/build-gate-jar.sh` first: the local slot boots the gate jar):
-
-```bash
-rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/   # output/ is git-ignored
-tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-X.Y.Z-py3-none-any.whl --window <window-id> --release vX.Y.Z
-```
-
-It installs the wheel into a scratch HOME, drives the core write paths (identity-line T2 write, seat and identity, mailbox send and claim, T1, T3 round trip) and each route of THIS release's `## Shipped` wire-ledger entries (`docs/wire-contract-pending.md`, selected by `--release`) through the real client, once on a local engine and once through the public edge, and FAILS on any 4xx or 5xx the cloud run returns that the local run does not. It also fails on an unmapped ledger route (map it in `ROUTE_MAP`, or `--accept-skip "<route>:<reason>"`) and on zero ledger entries (a release with none says `--no-ledger-entries-ok "<reason>"`). A route whose engine half the cloud does not run yet (read from `GET /version`) is SKIPPED, not driven, and the verdict reads `NOT A RELEASE PASS` (nexus-h4hge): that report does not clear the tag. The run that clears it passes `--require-deployed`, which fails on any such skip. When every paired entry is `[additive]` the engine deploys first and that run precedes the tag; when a non-additive entry holds the deploy for the client tag, the leg cannot drive those routes before the tag, so say so on the cut bead and run the `--require-deployed` leg right after the deploy. A red in the run before the tag blocks the tag; a red in the rerun after the deploy is a release fault, to roll forward or escalate, since the tag already stands. It refuses without the window marker (`~/.config/nexus-cloud-windows/<id>.window`, mode 0600, at most 4 h, written by the releaser after announcing the window: it records an announcement and does not verify one), on any credential but the `release-test` tenant's (1Password item `nexus cloud test tenant (release-test)`, read with `op-auto`), and on any edge but `api.conexus-nexus.com`. `--local-vs-local` proves the plumbing with no cloud. Run no other cloud walk outside a window. Paste the report, from the `examined` line to the verdict line (counts, `ledger entries driven`, window id, run id, `PASSED`), onto the cut bead.
-
-### 8. Pre-push verification (do NOT skip)
-
-Run from the release branch BEFORE pushing, right after Step 5a, before any long gate (measured once, 2026-12-14, warm, on the laptop: about 3 s for the two pytest lines together; the greps are instant):
-
-```bash
-git diff --name-only main..HEAD          # all release files must appear
-nx --version                             # must NOT yet print X.Y.Z (reinstall happens post-tag)
-grep '^version' pyproject.toml           # must equal X.Y.Z
-grep '"version"' .claude-plugin/marketplace.json    # every plugin entry must equal X.Y.Z
-grep '"version"' conexus/.claude-plugin/plugin.json # must equal X.Y.Z
-grep '"version"' sn/.claude-plugin/plugin.json      # must equal X.Y.Z
-grep '"version"' tool-spill/.claude-plugin/plugin.json  # must equal X.Y.Z
-grep '"version"' prose-edit/.claude-plugin/plugin.json  # must equal X.Y.Z
-grep '"ref"' .claude-plugin/marketplace.json        # every plugin entry must equal "vX.Y.Z"
-grep '"version"' mcpb/manifest.json                 # must equal X.Y.Z
-grep '^version' mcpb/pyproject.toml                 # must equal X.Y.Z
-NX_TEST_T2_SUBSTRATE=none uv run pytest tests/test_install_constraints_pin.py tests/test_engine_version.py -q   # the constraints and engine-pin parity
-NX_TEST_T2_SUBSTRATE=none uv run pytest tests/test_plugin_structure.py -q -m "" -k TestMarketplaceVersion  # marketplace version and ref parity; the file is lint-marked, so -m "" is needed or nothing is selected
-```
-
-The version+ref strings must all line up. CI's `TestMarketplaceVersion` parity checks (version field AND `source.ref` field, looped over EVERY plugin marketplace.json lists — not a fixed count) fail the build if any mismatch. Add one more `grep '"version"' <plugin>/.claude-plugin/plugin.json` line here for each plugin marketplace.json gains; the four shown are today's set (conexus, sn, tool-spill, prose-edit), not a ceiling.
 
 ### 7b. Push, open the release PR, merge (nexus-mkj6u: replaces direct-to-main)
 
-Part 1 (push and open the PR) runs right after Step 8, before 0c: `git rev-parse HEAD` equals `RELEASE_SHA` and Step 8 has passed. Part 2 (merge) runs after Steps 0c to 6f are green on `RELEASE_SHA` and PR CI is green. A commit made in between, for a gate red or a CI red, is a change class in "What a change voids"; push it and rerun what the table marks.
+Part 1 (push and open the PR) runs right after Step 8 and before the battery: `git rev-parse HEAD` equals `RELEASE_SHA` and stage 0 has passed. Part 2 (merge) runs after the battery and 6e are green on `RELEASE_SHA` and PR CI is green. A commit made in between, for a gate red or a CI red, is a change class in "What a change voids"; push it and rerun what the table marks.
 
-**When this release pins a NEW engine tag, open the PR only after that tag is published** (draft=false, every asset attached):
+**When this release pins a NEW engine tag, the commit that moves the pin is pushed only after that tag is published** (draft=false, every asset attached). The PR itself may open earlier, on the prep head (the go's paired-cut rule above): PR CI then runs on the prep tree beside the engine gates, and the pin bump is one more commit on the open branch, judged by PR CI at this step:
 ```bash
-uv run python scripts/check_engine_release_floor.py --require-windows engine-service-vA.B.C   # exit 0 before `gh pr create` or any push to the open release branch
+uv run python scripts/check_engine_release_floor.py --require-windows engine-service-vA.B.C   # exit 0 before the pin commit is pushed, and before `gh pr create` when the PR opens on the pin head
 ```
-`--require-windows` is the strict form of "published": it always requires the six Windows assets (36 in all, 27 for a tag cut before the POSIX engine archives), so a tag cut with `NX_WINDOWS_RELEASE_LEGS` off fails it even though it is published (30 assets). That is intended for a client that must carry Windows: the recovery is another engine cut with the switch on, never a pin on the Windows-less tag. A cut that deliberately ships without Windows is Sam's call; confirm it by hand (`gh release view <tag> --json isDraft,assets`: not a draft, the 30 assets) and say so on the cut bead. PR CI, the hellmini suite and the battery all boot the engine substrate, which downloads the PINNED tag's PG bundle. Before the tag is published every substrate-backed test fails at setup, and a refused or failed CI run is a wasted round: check first. Opening a PR, or pushing to a branch that has one, IS a long run for this reason.
+`--require-windows` is the strict form of "published": it always requires the six Windows assets (36 in all, 27 for a tag cut before the POSIX engine archives), so a tag cut with `NX_WINDOWS_RELEASE_LEGS` off fails it even though it is published (30 assets). That is intended for a client that must carry Windows: the recovery is another engine cut with the switch on, never a pin on the Windows-less tag. A cut that deliberately ships without Windows is Sam's call; confirm it by hand (`gh release view <tag> --json isDraft,assets`: not a draft, the 30 assets) and say so on the cut bead. PR CI, the hellmini suite and the battery all boot the engine substrate, which downloads the PINNED tag's PG bundle. Before the tag is published every substrate-backed test fails at setup, and a refused or failed CI run is a wasted round: a head that pins an unpublished engine tag is never pushed. Opening a PR, or pushing to a branch that has one, IS a long run for this reason.
 
-**A paired release's relay attestation is already in this branch's tree (Step 5a).** Before handing over the PR, in the release worktree, re-run Step 0's `--paired-deploy engine-service-vX.Y.Z` form: it runs the same relay check as the workflow's `--paired-deploy-auto` whenever the cloud is still below the floor. The battery does not run this check; only the release workflow does.
+**A paired release's relay attestation is already in this branch's tree (Step 5a).** Before handing over the PR, in the release worktree, re-run Step 0's `--paired-deploy engine-service-vX.Y.Z` form (stage 0 runs it with `--paired-deploy`): it runs the same relay check as the workflow's `--paired-deploy-auto` whenever the cloud is still below the floor. The battery does not run this check; only the release workflow does.
 
 **The release tree carries no engine source past the pinned tag.** The floor gate's source-ancestry arm refuses a tree whose `service/src/main` differs from the pinned engine tag. A release branch based on develop can carry such source, so before stacking beads on it run `git diff --stat engine-service-vX.Y.Z HEAD -- service/src/main`: anything non-empty waits until after the client tag. A patch release with no new code is based on main, not develop. The same arm runs in the post-tag bare verify (Steps 0 and 12), and a develop checkout after the release has engine source past the pin: run the post-tag verifies from a worktree at the client tag. A client that ships with engine source its pinned engine lacks has features its engine does not (the 7.1.0/v0.1.62 inversion).
 
@@ -584,7 +543,7 @@ The body follows `docs/contributing.md` § Git Workflow: two or three plain sent
 
 A PR body closes an issue only with `Closes #N`, `Fixes #N` or `Resolves #N`, one per line; a plain reference leaves the issue open (PR #254). If the release PR is meant to close issues, write the keyword lines in the opening lines of the body file.
 
-PR CI now runs beside the gates. A CI red is fixed like any gate red: a fix commit, a new `RELEASE_SHA` on the bead, and the gates the table marks rerun.
+PR CI now runs beside the gates, and develop pushes wait while it runs (rule 5 of "The go and the rules of a cut"). A CI red is fixed like any gate red, on the release branch: a fix commit, a new `RELEASE_SHA` on the bead, and the gates the table marks rerun. The rules for what a push reruns, and the runs before the push, are rules 6 to 8 there. For a paired cut this is where the client half's green is judged: PR CI on the head that carries the pin bump, after the engine tag.
 
 Part 2. When the gates are green on the final `RELEASE_SHA` and CI is green on the same head, merge:
 
@@ -597,34 +556,9 @@ git fetch origin main     # the merge commit is now origin/main; nothing checks 
 
 Never `gh pr merge --auto` on a release PR: it fires when the required checks pass, including while a non-required check is red, and squashes only the tip at that moment, orphaning later pushes (three times, 2026-05 to 2026-06). Merge by hand, after CI is green.
 
-Why merge-not-squash: tag-push (Step 9) must reference the release commit by SHA. Squash rewrites the SHA; merge preserves it. The optional `source.sha` field in marketplace.json (if you added it pre-tag) would point at the original branch SHA, not the squashed one.
+Why merge-not-squash: tag-push (Step 9) must reference the release commit by SHA. Squash rewrites the SHA; merge preserves it. A `source.sha` field in marketplace.json would have pointed at the original branch SHA, not the squashed one.
 
 If you forgot something — say you missed the `source.ref` bump — push another commit to the release branch and re-CI. No rebase needed; CI re-runs.
-
-### 8a. Optional: bump source.sha post-merge (defends against tag force-push)
-
-After Step 7b's merge lands on main, the release commit has a known SHA. Optionally add it to marketplace.json's `plugins[].source.sha`. Main takes changes through PRs only, so this is a second, small release PR; there is no direct push to main:
-
-```bash
-git fetch origin main
-MERGE_SHA=$(git rev-parse origin/main)  # the merge commit Step 7b produced
-git switch -c release/vX.Y.Z-pin-sha origin/main   # in the release worktree
-# Edit .claude-plugin/marketplace.json: add "sha": "$MERGE_SHA" alongside "ref": "vX.Y.Z" for every plugin the file lists
-git add .claude-plugin/marketplace.json
-git commit -m "chore(release): pin sha for vX.Y.Z"
-PIN_SHA=$(git rev-parse HEAD)   # write it on the cut bead
-git push -u origin release/vX.Y.Z-pin-sha
-gh pr create --base main --title "release: pin sha for vX.Y.Z" --body-file <body.md>
-```
-
-Wait for CI green and merge by hand with `gh pr merge <N> --merge` (never `--auto`), as in Step 7b. Step 9 then tags the NEW merge commit on main, not `MERGE_SHA`. Record the pin PR's head as `PIN_SHA` on the cut bead (`git rev-parse HEAD` on the pin branch): Step 9 compares main's tree with `PIN_SHA`'s when this step ran, and `RELEASE_SHA` stays the gated sha.
-
-Tradeoff: an extra PR cycle and commit on main, and for that whole CI cycle main's marketplace.json already names a `vX.Y.Z` that is not tagged yet, so a plugin install in that window fails. It guards against someone force-pushing the `vX.Y.Z` tag. For solo / small-team projects the `ref` alone is usually fine; skip this step unless the force-push risk outweighs that window. This commit is plugin surface (`marketplace.json`) after the gates ran, so by "What a change voids" it voids 0c and the plugins leg: run `tests/e2e/release-preflight.sh`, then `tests/e2e/release-battery.sh --only plugins`, after the check below, which stands in for the `RELEASE_SHA` check for this one rerun, and write `PIN_SHA` beside the result on the bead, or say on the cut bead why the `source.sha` field is outside what they read.
-
-```bash
-: "${PIN_SHA:?set it from the cut bead}"
-{ [ "$(git rev-parse HEAD)" = "$PIN_SHA" ] && [ -z "$(git status --porcelain)" ]; } || { echo "not the pin branch head"; exit 1; }
-```
 
 ### 9. Tag and push IMMEDIATELY after merge (triggers Release workflow + PyPI publish via OIDC)
 
@@ -635,14 +569,19 @@ Tradeoff: an extra PR cycle and commit on main, and for that whole CI cycle main
 
 Authority for the protocol: `docs/agents/engine-service-release.md` (nexus-1emxn refinement paragraph) — this step carries the operational form; on any wording conflict, that file wins.
 
-The releaser pushes the tag: Sam, or the AI on Sam's go for the named release (`engine-release` skill Step 4). After Step 7b's PR merges (or, when you ran Step 8a, the pin PR's merge commit), fetch and tag `origin/main`, with no checkout of main. When Step 8a ran, set `PIN_SHA` from the cut bead before the block (the pin PR's head tree is what main carries now); when it did not run, leave `PIN_SHA` unset and the check compares against `RELEASE_SHA`:
+The releaser pushes the tag: Sam, or the AI on Sam's go for the named release (`engine-release` skill Step 4). After Step 7b's PR merges, fetch and tag `origin/main`, with no checkout of main. First the one hand check no job can run (the nightly's token gets a 403 on branch protection, so it skips; exit 2 means unverified, never a pass):
+
+```bash
+tests/e2e/release-preflight.sh --only ci-evidence-contexts   # test_required_check_contexts_matches_live_branch_protection: the contexts the evidence gate requires equal the live branch protection
+```
+
+Then the tag:
 
 ```bash
 git fetch origin main
 TAG_TARGET=$(git rev-parse origin/main)  # the merge commit you mean to tag; write it on the bead
 : "${RELEASE_SHA:?set it from the cut bead}"
-EXPECT_SHA="${PIN_SHA:-$RELEASE_SHA}"
-[ "$(git rev-parse "$TAG_TARGET^{tree}")" = "$(git rev-parse "$EXPECT_SHA^{tree}")" ] || { echo "main's tree is not the gated tree: name what differs and run the gates the table marks"; exit 1; }
+[ "$(git rev-parse "$TAG_TARGET^{tree}")" = "$(git rev-parse "$RELEASE_SHA^{tree}")" ] || { echo "main's tree is not the gated tree: name what differs and run the gates the table marks"; exit 1; }
 git tag -a vX.Y.Z -m "conexus X.Y.Z" "$TAG_TARGET"
 git push origin vX.Y.Z
 ```
@@ -712,7 +651,7 @@ diff <(git show vX.Y.Z:CHANGELOG.md | sed -n '/^## \[X.Y.Z\]/,/^## \[[0-9]/p') \
      <(sed -n '/^## \[X.Y.Z\]/,/^## \[[0-9]/p' CHANGELOG.md)   # must be empty
 ```
 
-Move every extra entry (with its `###` heading) back under `## [Unreleased]` in this same merge commit. The fast lane below hand-resolves this merge, but its CHANGELOG order carries the same risk: run this check there too.
+A post-gate note (rule 6) is the one difference allowed: the diff must show that note and nothing else, and the note stays under the release heading. Move every other extra entry (with its `###` heading) back under `## [Unreleased]` in this same merge commit. The fast lane below hand-resolves this merge, but its CHANGELOG order carries the same risk: run this check there too.
 
 Push from that worktree with `--source HEAD`, which pushes the worktree's commits and leaves the local `develop` (the primary's) alone:
 
@@ -727,15 +666,17 @@ scripts/git-push-develop.sh --source HEAD --allowed-paths-from-range=<digest> "$
 
 Three things stand between the merge and `PUSH_OK`, none of them optional:
 
-- **The check gate runs against the pushed tree.** Beyond the always-on checks, this merge carries `pyproject.toml`, `uv.lock`, docs and plugin files, so it needs BOTH heavy proofs: the docs-readers selection and the write-seam gate, each a `scripts/watched_pytest.py --status` file made on this merge's own tree sha and passed with `--proof <file>` (repeatable). Step 1 stops at the scope audit (exit 7, the list and the digest) before the check gate runs, so it shows no proof refusal. The refusal comes on step 2: a missing proof refuses (`PUSH_REFUSED_DOCS_READERS` / `PUSH_REFUSED_WRITE_SEAM`, exit 14) and prints the three-step chas recipe and the whole re-push line with `--proof` added. To avoid the extra round, make both proofs on the merge commit `M` before step 2 (the tree must be clean at `M`; a later commit changes the tree and voids them). The other way is `--skip-docs-readers '<reason>' --skip-write-seam '<reason>'`; each reason goes on stdout and into the push record, so write the real one (what the same files already passed in, with the run) and never a placeholder.
+- **The check gate runs against the pushed tree.** Beyond the always-on checks, this merge carries `pyproject.toml`, `uv.lock`, docs and plugin files, so it needs BOTH heavy proofs: the docs-readers selection and the write-seam gate, each a `scripts/watched_pytest.py --status` file made on this merge's own tree sha and passed with `--proof <file>` (repeatable). Step 1 stops at the scope audit (exit 7, the list and the digest) before the check gate runs, so it shows no proof refusal. The refusal comes on step 2: a missing proof refuses (`PUSH_REFUSED_DOCS_READERS` / `PUSH_REFUSED_WRITE_SEAM`, exit 14) and prints the three-step chas recipe and the whole re-push line with `--proof` added. To avoid the extra round, make both proofs on the merge commit `M` before step 2 (the tree must be clean at `M`; a later commit changes the tree and voids them). A proof may also be taken by gate equivalence (Sam, 2026-12-15): a leg (docs-readers, write-seam) whose inputs this merge leaves unchanged since a complete green run of the same leg needs no new run. Compare the files the merge brings with that leg's input list, and record the leg, the green run's sha and the comparison on the bead. When the diff misses every input of that leg, pass the green run's status file with `--proof` and say so on the bead. The comparison covers Git inputs only: the green run must be of the same leg with the same external inputs, and a leg whose inputs you cannot list is not equivalent, it takes a real run. The comparison is one command once nexus-zzbtl.16 lands (`--leg <name> <green> HEAD`, printing EQUIVALENT, DIFFERS or UNVERIFIED; read the word, not the exit status). The other way is `--skip-docs-readers '<reason>' --skip-write-seam '<reason>'`; each reason goes on stdout and into the push record, so write the real one (what the same files already passed in, with the run) and never a placeholder.
 - **The develop-red hold.** While a red is open on `board/ci/nexus-develop--owner`, a push from anyone but the red's owner or a suspect's pusher is refused (`PUSH_REFUSED_DEVELOP_RED`, exit 13). The back-merge is not a fix for it, so say so on the bus and wait for the red to clear when you can; `--red-fix '<reason>'` pushes past the hold, on the record, and is for a merge that touches nothing the red names (state that in the reason). A develop red that the merge could worsen is Sam's call.
 - **The primary follows.** Once the push lands, fast-forward the primary in the same breath (`git -C <primary> merge --ff-only origin/develop`, worktree rule 9), and read the pushed sha's develop CI before cutting anything else on it (rule 7).
 
 Why mandatory: from 6.12.0 through 6.17.0 no release was merged back, develop's seven manifests froze together at 6.11.0, and every parity test stayed green on a coherent lie. Do it every release, zero-change releases included; the incident text is in the history file.
 
+A note that came after the gates (rule 6: a release-note line, a caveat) goes in this merge too, under the release heading, in the same commit that carries it into develop's CHANGELOG, and in the GitHub release body (`gh release edit vX.Y.Z --notes-file <file>`). The release body is where users read it. The diff check above then shows that note and nothing else, and it is the only difference between the tag's section and develop's the check accepts.
+
 ### 11c. Post-publish: published-bytes UPGRADE journey (nexus-86mx2, 2026-08-14)
 
-The first two commands below drive the just-published PyPI bytes, not the working tree — "identical tree" is an argument that the pre-tag battery already ran this; it is not a run of the actual published artifact. The third drives the published plugins as the marketplace installed them. Run them once Step 11 confirms PyPI shows the new version.
+The first two commands below drive the just-published PyPI bytes, not the working tree — "identical tree" is an argument that the pre-tag battery already ran this; it is not a run of the actual published artifact. The third drives the published plugins as the marketplace installed them, and it is where the plugin canary lives since 2026-12-15: the battery's `plugins` leg is the static pass only, so this is the canary's first and only run for the release. Run them once Step 11 confirms PyPI shows the new version.
 
 ```bash
 tests/e2e/fresh-install-mvv.sh --published X.Y.Z    # FRESH-install axis, published bytes
@@ -760,7 +701,7 @@ Without the reason the script refuses (exit 2) before it does anything. With it,
 
 **Plugin out-of-repo gate (nexus-z7ddd).** A user's project has no nexus checkout, so a relative `../resources` link, `conexus/registry.yaml` or a repo script that opens inside the checkout fails there. Two runs, with different standing:
 
-- **The pre-tag battery's `plugins` leg is the static pass plus a live canary.** `--all` runs the static pass over the four plugin directories of the checkout (every file reference classified; the allowlist and its stale check; deterministic) plus a canary: a fixture plugin the gate builds with random nonces, six short `claude -p` runs judged on the Read events, the text Claude Code delivered and each run's init event. The model's prose is not consulted, except that a session has to print its nonce. The canary loads its own fixture through `--plugin-dir`; it does not measure the plugins as the marketplace installed them, and whether the two substitute alike is not measured. It measures what the static classes assume (the plugin-root variable is substituted in an agent, a skill's SKILL.md and a command, and is NOT substituted in a file the model Reads, in an agent's frontmatter description, or when written without braces; a skill's base directory is announced and a relative link resolves against it) and fails when Claude Code says otherwise. A model that skips a step leaves a measurement missing: that session is retried twice with a pause, and then the leg is UNVERIFIED. UNVERIFIED is red: rerun the leg (an API error, a rate limit or an outage looks the same), never waive it. No per-target model sweep is in the battery. On chas or in CI (no `claude`) the leg is static only, and both its row and the battery's closing line say so: run it again on the laptop.
+- **The pre-tag battery's `plugins` leg is the static pass, which stage 0 runs too (`release-plugins-static`).** It runs `--all` with `NX_BATTERY_PLUGIN_GATE_LIVE=0`: the static pass over the four plugin directories of the checkout (every file reference classified; the allowlist and its stale check; deterministic) and no canary. The canary runs here, once, after publish: a fixture plugin the gate builds with random nonces, six short `claude -p` runs judged on the Read events, the text Claude Code delivered and each run's init event. The model's prose is not consulted, except that a session has to print its nonce. The canary loads its own fixture through `--plugin-dir`; it does not measure the plugins as the marketplace installed them, and whether the two substitute alike is not measured. It measures what the static classes assume (the plugin-root variable is substituted in an agent, a skill's SKILL.md and a command, and is NOT substituted in a file the model Reads, in an agent's frontmatter description, or when written without braces; a skill's base directory is announced and a relative link resolves against it) and fails when Claude Code says otherwise. A model that skips a step leaves a measurement missing: that session is retried twice with a pause, and then the run is UNVERIFIED. UNVERIFIED is red: rerun it (an API error, a rate limit or an outage looks the same), never waive it. On chas or in CI (no `claude`) a run is static only, and its row says so: run it again on the laptop. A canary red after publish is a plugin defect in the shipped copy: a plugin-only patch release, and it goes to Sam.
 - **`--installed X.Y.Z --sweep` after publish is advisory.** It runs the static pass over what the marketplace delivered, `~/.claude/plugins/cache/nexus-plugins/<plugin>/X.Y.Z` for `conexus`, `sn`, `conexus-tool-spill` and `conexus-prose-edit`, plus the same fixture canary (the canary does not load the installed copies), then the sweep: one `claude -p` per agent and loadable skill, the model quoting and Reading each reference. Update the marketplace first (`/plugin marketplace update nexus-plugins`, then update each of the four) so all four directories exist at X.Y.Z, with a `plugin.json` that names that plugin and that version; a plugin missing there, mislabelled or hollow fails the run, it is never skipped.
 
 Read the verdict as follows:
@@ -772,6 +713,32 @@ Read the verdict as follows:
 - A red result is a plugin defect in the published copy: fix forward as a plugin-only patch release and take it to Sam. A reference that must stay as written goes in `tests/e2e/plugin-out-of-repo-allowlist.txt` with a written reason; that file ships empty, and a stale entry fails the gate.
 
 Logs for a run you want to keep: add `--out <dir>` (one subdirectory per plugin holds the stream-json events and `gate.log`).
+
+### 11d. Rebuild the meta-test manifest (Sam, 2026-12-15; owner release; never blocks)
+
+The release owner rebuilds `tests/meta_surfaces.json.gz` after the 11b back-merge has landed, on a clean worktree off `origin/develop`. The file maps each meta-test to the surfaces it reads, and a push runs a meta-test when its surface changed; an entry made stale by a release's changes makes that meta-test run on every push until someone rebuilds. Pushers never rebuild between cuts: one rebuild per release is the whole cost.
+
+```bash
+git fetch origin develop
+git worktree add -b meta-manifest/vX.Y.Z ../nexus-wt/<session>-meta origin/develop   # clean: the build refuses a dirty tree
+cd ../nexus-wt/<session>-meta    # everything below runs here
+lab-remote --host chas! -c lab-m --fetch tests/meta_surfaces.json.gz -- uv run python scripts/meta_tests.py build   # background run, output to a file; about 16 minutes
+uv run python scripts/meta_tests.py staleness --repo .   # expect 0 stale, with 2 run-all by design
+```
+
+The build refuses a host that is not Linux (`scripts/meta_tests.py` says so), and `lab-remote` with no `--host` can place a `lab-m` run on hellmini (macOS), so the host is pinned to chas (`chas!` means no fallback to another host). The staleness line reads 0 stale and 2 run-all: `test_docs_reference_rot` skips without `bd` on the lab host, and `test_e2e_bash32_brace_expansion_lint` skips on bash 5, so both run on every push by design. More than 30 run-all or an entry older than 14 days is the alarm; it is report mode. Commit the file alone (`git add tests/meta_surfaces.json.gz`), and push it as an ordinary develop push with `scripts/git-push-develop.sh --source HEAD` from that worktree. The step never blocks the release: if the build fails or the host is busy, say so on the cut bead and run it before the next cut. It runs after every client release, the plugin-only lane included.
+
+### 6f. Cloud leg, once, after the deploy (off the tag path; the cloud test tenant only)
+
+Sam, 2026-11-19: 8.5.0 shipped two faults only cloud mode showed (the CDN stripped `X-Nexus-Identity-Token`, so identity-line board writes answered 403; the laptop's data credential could not create seats), and every gate ran against a local engine. Sam, 2026-12-15: the leg runs once, after the deploy lands, and never blocks the tag. The pre-tag run reached only the local half of its routes whenever a paired release held the deploy for the client tag, and the pre-tag header-class guard is engine-release Step 3e. Run it from a worktree at the client tag (`git switch --detach vX.Y.Z` in the release worktree) once the bare `uv run python scripts/check_engine_release_floor.py` exits 0, which says the cloud serves the pinned engine, inside an announced cloud window and against the cloud test tenant only (run `scripts/build-gate-jar.sh` first: the local slot boots the gate jar):
+
+```bash
+scripts/build-gate-jar.sh
+rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/   # output/ is git-ignored
+tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-X.Y.Z-py3-none-any.whl --window <window-id> --release vX.Y.Z --require-deployed
+```
+
+It installs the wheel into a scratch HOME, drives the core write paths (identity-line T2 write, seat and identity, mailbox send and claim, T1, T3 round trip) and each route of THIS release's `## Shipped` wire-ledger entries (`docs/wire-contract-pending.md`, selected by `--release`) through the real client, once on a local engine and once through the public edge, and FAILS on any 4xx or 5xx the cloud run returns that the local run does not. It also fails on an unmapped ledger route (map it in `ROUTE_MAP`, or `--accept-skip "<route>:<reason>"`) and on zero ledger entries (a release with none says `--no-ledger-entries-ok "<reason>"`). A route whose engine half the cloud does not run yet (read from `GET /version`) is SKIPPED, not driven, and the verdict reads `NOT A RELEASE PASS` (nexus-h4hge); `--require-deployed` fails on any such skip, so the run that closes the release is this one, after the deploy. The tag stands whatever it reads, so a red is a release fault: roll forward or escalate to Sam. The leg refuses without the window marker (`~/.config/nexus-cloud-windows/<id>.window`, mode 0600, at most 4 h, written by the releaser after announcing the window: it records an announcement and does not verify one), on any credential but the `release-test` tenant's (1Password item `nexus cloud test tenant (release-test)`, read with `op-auto`), and on any edge but `api.conexus-nexus.com`. `--local-vs-local` proves the plumbing with no cloud. Run no other cloud walk outside a window. Paste the report, from the `examined` line to the verdict line (counts, `ledger entries driven`, window id, run id, `PASSED`), onto the cut bead.
 
 ### 12. Reinstall local tool and verify
 
@@ -841,8 +808,8 @@ A patch release that ships plugin-surface content (`conexus/`, `sn/`, `tool-spil
 
 - **Holding a release on the curation report (Step 12a).** The report never blocks: a red section, a non-zero exit or a missing verb goes in the ship record and the release is done. Acting on what it lists is Sam's decision, not a release step.
 - **Freehanding a version surface or a tag from memory of AGENTS.md instead of invoking this skill.** It skips the pre-push and post-publish verification that catches a failed publish (v4.32.13: the tag's workflow failed, PyPI was skipped, and the release was declared done anyway). Invoke `release` (or `engine-release`) before touching either.
-- **Bumping only `pyproject.toml` and missing the four plugin manifests.** CI parity check catches this late. Run the Step 8 pre-push check.
-- **Running a gate before the release commit exists, or on a tree that has moved since** ("Order: one gated sha"). The battery, 6e and 6f judge `RELEASE_SHA`; a commit after them voids what "What a change voids" marks.
+- **Bumping only `pyproject.toml` and missing the four plugin manifests.** CI parity check catches this late. Run stage 0 (Step 8) before the push.
+- **Running a gate before the release commit exists, or on a tree that has moved since** ("Order: one gated sha"). Stage 0, the battery and 6e judge `RELEASE_SHA` (6f judges the tag's tree after the deploy); a commit after them voids what "What a change voids" marks.
 - **Starting a gate run while a fix for one of its reds is in review** ("Iterate, then gate"). Iterate on the failing leg or start alone, then run each voided gate once on the final sha.
 - **Merging a release PR whose integration shards did not all run.** On a pull request into main, CI runs every integration file in three shards (nexus-jh1f2 cut 4); `pytest-gate` needs all three green. A release PR CI where `pytest (integration, affected, shard k/3)` is missing or skipped is not evidence: re-run it.
 - **Running the full unit suite CONCURRENTLY with the E2E gates** (neither the full release path nor the plugin-only lane runs one by hand any more: nexus-jh1f2 cut 5, and Sam's 2026-11-18 ruling for the lane; the lane's battery runs beside the PR's CI, which runs on the CI runners, not on the box the battery runs on). (2026-08-17, 7.9.0 battery.) The E2E gates parallelize safely among THEMSELVES, but their teardown phases (`nx daemon service stop --with-pg`, gate cleanup, the engine-substrate orphan sweep) share a machine-wide blast radius with the unit suite's self-provisioned engine substrates — the suite ran clean to ~75% then block-failed the moment a sandbox teardown fired. Sequence: E2E gates in parallel, the unit suite SERIAL (before or after). A block-shaped mass failure under concurrency is contention-shaped, but the quiet re-run of the failed set is mandatory evidence either way.
@@ -851,6 +818,7 @@ A patch release that ships plugin-surface content (`conexus/`, `sn/`, `tool-spil
 - **Forgetting the coordinated install after tag-push (Step 12).** Local `nx` stays on the old version; the post-merge "verify locally" step lies. The opposite slip is also a mistake: running `scripts/reinstall-tool.sh` or `nx upgrade` in one session while others are live.
 - **Pushing the tag before the version-bump commit.** Tag points at the wrong commit; the Release workflow's version-match step fails (`tag != pyproject.toml version`).
 - **Running `uv publish` or `twine upload` manually.** The Release workflow handles PyPI via OIDC; manual publish either duplicates or fights the workflow.
+- **Pushing new or changed tests, or a release fix, without running what they reach.** Three of 8.9.0's four release-PR CI restarts came from test files nobody had stressed or run in the CI shape (rule 8 of "The go and the rules of a cut"). A tests-only fix gets a full CI run.
 - **Declaring "release done" after `git push origin vX.Y.Z`.** Step 11 (PyPI + GitHub release verification) is what closes the loop. The tag-push only TRIGGERS the workflow; if one of its gates refuses (check-run evidence, engine floor, relay attestation), publish is skipped.
 - **Closing follow-on beads as "done" before Step 11 confirms PyPI publication.** Bead-close before publish-verified == the publish-was-skipped class of failure goes undetected.
 
@@ -858,6 +826,6 @@ A patch release that ships plugin-surface content (`conexus/`, `sn/`, `tool-spil
 
 - `.claude/rules/releases-and-engine.md` § Cutting a release (a pointer to this file; this file is canonical for the procedure)
 - `docs/agents/release-gates-history.md` (history, incident narrative and measurements moved out of this file) and `docs/agents/plugin-only-fast-lane.md`
-- `docs/contributing.md#release-process` (long form: the Break-glass subsection for retry / yank / revert / tag-retraction procedures, and the Schema/data-migration releases subsection Step 6d above draws its rationale from)
+- `docs/contributing.md#release-process` (long form: the Break-glass subsection for retry / yank / revert / tag-retraction procedures, and the Schema/data-migration releases subsection Step 6e's migration paragraph draws its rationale from)
 - `feedback_release_and_develop_ci` (memory entry, merged 2026-10-29: the release and CI mechanics, engine-cut, develop-CI and restart rules cited above, plus the parts that stay Sam's)
 - `.claude/rules/ci-and-runners.md` § GitHub Actions traps and `docs/agents/worktrees.md` rules 7 and 8 (develop CI reads and push batching)

@@ -133,7 +133,7 @@ def test_the_hand_check_of_the_required_contexts_is_a_step_9_command_before_the_
     assert step.index(command) < step.index("git tag -a vX.Y.Z"), "the hand check comes before the tag"
     assert "test_required_check_contexts_matches_live_branch_protection" in step
     assert "403" in step and "nightly" in step, "the text says why it stays a hand step"
-    assert "EXPECT_SHA=\"$RELEASE_SHA\"" in _text(), "with no pin PR, main's tree is compared with the gated tree"
+    assert '"$(git rev-parse "$RELEASE_SHA^{tree}")"' in step, "main's tree is compared with the gated tree, no pin PR in between"
 
 
 def test_the_battery_is_two_legs_and_the_canary_moved_to_11c() -> None:
