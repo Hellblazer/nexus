@@ -62,7 +62,7 @@ final class PciRequiredSetStore {
                 }
             });
         } catch (RuntimeException e) {
-            log.warn("event=pci_required_set_read_failed cause=\"{}\" detail=\"the previous required sets stand until a read succeeds\"",
+            log.warn("event=pci_required_set_read_failed cause=\"{}\" detail=\"the previous required sets stand until a read succeeds or they pass their age bound\"",
                 e.getMessage());
             return null;
         }
@@ -90,7 +90,9 @@ final class PciRequiredSetStore {
      * The pass's publication (nexus-w47y6.9): every leaf the pass reconciled, in ONE transaction on the pass's admin connection, stamped
      * {@code now}. Called when the pass ran to its end, after the last build, so a collection building in the pass is an outside-set arm and
      * the gate shuts only over a candidate whose build failed, is backed off or won no slot. A pass that did not run to its end publishes
-     * nothing and the older rows age out; a failed write is logged and never fails the pass.
+     * nothing and the older rows age out; a leaf the pass skipped, or whose computed set is empty, gets no new row either, and its older
+     * row ages out the same way ({@code 3 * period + readBound}), because this only upserts; a failed write is logged and never fails the
+     * pass.
      */
     static void publishPass(PciBuilderSession.Pass pass, Map<PciCatalog.Leaf, LeafRequiredSet> sets, Instant now) {
         if (sets.isEmpty() || !pass.live()) {

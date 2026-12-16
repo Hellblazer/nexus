@@ -23,7 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * RDR-270 (nexus-w47y6.14, critique SB3): a leaf whose gate 2 holds and whose collections are all too small to qualify has a computed required
  * set of zero ids. Published, it would open the gate over no collection, and a multi-collection search the router sends to the walk (the
  * sum is over T although every collection is small) would answer as exact arms: the exact bins of Alternative 3, rejected on warm cost. The
- * computed-empty set publishes nothing, so the leaf reads {@code no_snapshot} and the search takes today's single statement.
+ * computed-empty set publishes nothing new (the pass only upserts, so an older row of the leaf ages out after {@code 3 * period + readBound}),
+ * and once there is no row the leaf reads {@code no_snapshot} and the search takes today's single statement.
  */
 class LeafRequiredSetComputedEmptyTest {
 

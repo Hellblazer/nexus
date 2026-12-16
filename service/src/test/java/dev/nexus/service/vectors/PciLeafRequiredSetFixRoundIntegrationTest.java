@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <ul>
  *   <li>M1: a leaf the pass skipped publishes nothing and keeps its older row;</li>
- *   <li>SB3: a leaf of small collections computes an empty set and publishes none;</li>
+ *   <li>SB3: a leaf of small collections computes an empty set and publishes nothing new (an older row of it ages out);</li>
  *   <li>a failed required-set read keeps the index snapshot and the sets the engine already held;</li>
  *   <li>a failed publish never fails the pass, and the pass is still recorded;</li>
  *   <li>the per-leaf line of the row counts of the collections with no index (nexus-w47y6.15).</li>
@@ -130,8 +130,8 @@ class PciLeafRequiredSetFixRoundIntegrationTest extends PciIdIndexSupport {
     // ---- SB3 ---------------------------------------------------------------------------------------------------------
 
     /**
-     * SB3 (critique): a leaf whose collections are all below B has an empty required set; the pass publishes no row for it, so it reads
-     * no_snapshot and the planner answers it as such. The other leaf of the same pass, with a collection at B, is the control: it has a row.
+     * SB3 (critique): a leaf whose collections are all below B has an empty required set; the pass publishes no new row for it (it only
+     * upserts, so an older row would age out), so a leaf that never had one reads no_snapshot and the planner answers it as such. The other leaf of the same pass, with a collection at B, is the control: it has a row.
      */
     @Test
     void aLeafOfSmallCollections_publishesNoRow_andThePlannerReadsNoSnapshot() throws Exception {
