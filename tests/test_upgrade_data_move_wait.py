@@ -772,3 +772,96 @@ def test_the_engine_is_not_restarted_while_the_leaf_index_pass_builds() -> None:
     w = World(at, restart_s=10.0)
     w.run(stall_s=500.0)
     assert w.restart_calls == 1 and w._restart_began is not None and w._restart_began >= 100.0
+
+
+# -- swap-autovacuum: an on_complete that waits only on autovacuum is a plain blocked move, retried every 60 s --
+
+#: The engine's attempts after a real strike: 30 s doubling to 15 min (``MoveRetryPolicy.backoff``); the autovacuum-only cadence is a fixed 60 s.
+_LADDER_ATTEMPTS_S = (0.0, 30.0, 90.0, 210.0, 450.0, 930.0, 1830.0)
+
+
+def _blocked_swap(attempts_at: Callable[[float], int], open_at: float, *, words: str = "") -> Callable[[World, float], dict | None]:
+    """The swap as a plain ``blocked:`` move (no needs-an-operator entry), its public text carrying the retry count the engine writes
+    (``MoveReasons.publicForm``: ``retry N: on_complete did not complete sqlstate=55P03``) and *words* after it."""
+    def at(_w: World, t: float) -> dict | None:
+        if t >= open_at:
+            return {"boot_floor": OPEN, "boot_work": []}
+        entry = _move(SWAP, "blocked", 10, 10)
+        entry["what"] = f"blocked: retry {attempts_at(t)}: on_complete did not complete sqlstate=55P03{words}"
+        return {"boot_floor": CLOSED, "boot_work": [entry]}
+    return at
+
+
+def test_an_autovacuum_only_move_retried_every_60_s_is_not_a_stall_for_thirty_minutes_without_any_exemption() -> None:
+    """The engine's cadence alone keeps the client's 150 s rule satisfied: the text carries no autovacuum words, so only the count moving counts."""
+    w = World(_blocked_swap(lambda t: 1 + int(t // 60), open_at=1800.0))
+    w.run(stall_s=150.0)
+    assert w.t >= 1800.0
+    assert any("collection routes are open" in line for _, line in w.lines)
+
+
+def test_the_backoff_ladder_of_a_real_strike_does_stall_the_same_move() -> None:
+    """The contrast: attempts at 0, 30, 90, 210, 450 s leave the text still for 240 s between the fourth and the fifth, so the wait ends at
+    about t=360 s. That is what the ladder did to an autovacuum-blocked move before the 60 s cadence."""
+    w = World(_blocked_swap(lambda t: sum(1 for a in _LADDER_ATTEMPTS_S if a <= t), open_at=1800.0))
+    with pytest.raises(DataMoveWaitError, match="stopped progressing"):
+        w.run(stall_s=150.0)
+    assert 350.0 <= w.t < 380.0
+
+
+def test_a_move_whose_public_text_says_it_is_blocked_by_autovacuum_is_not_stalled_while_its_count_advances_slowly() -> None:
+    """Belt and braces for a slow worker cycle: the words in the public text exempt the move from the 150 s stall rule while the retry count
+    goes on advancing, here at the ladder's gaps (up to 480 s) that the 60 s cadence replaced."""
+    w = World(_blocked_swap(lambda t: sum(1 for a in _LADDER_ATTEMPTS_S if a <= t), open_at=900.0, words="; blocked by autovacuum"))
+    w.run(stall_s=150.0)
+    assert w.t >= 900.0
+
+
+def test_the_autovacuum_exemption_lapses_when_the_retry_count_stands_still() -> None:
+    """A frozen text: the worker stopped, so the count never moves. The exemption ends after 600 s and the stall rule 150 s later."""
+    w = World(_blocked_swap(lambda _t: 3, open_at=10**9, words="; blocked by autovacuum"))
+    with pytest.raises(DataMoveWaitError, match="stopped progressing"):
+        w.run(stall_s=150.0)
+    assert 600.0 <= w.t < 800.0
+
+
+def test_a_real_strike_after_a_long_autovacuum_chain_does_not_stall_the_8_0_client() -> None:
+    """The mixed sequence: 25 autovacuum retries at 60 s, then real strikes on the ladder from its first rung (30 s doubling), the text
+    carrying no autovacuum words after the first real strike. Every gap is inside the 150 s rule; the engine that
+    keyed the ladder on the row's count would have waited 15 min from the first strike."""
+    strike_at = (1500.0, 1530.0, 1590.0, 1710.0)   # the 26th..29th attempts: 30 s, 60 s, 120 s gaps
+
+    def count(t: float) -> int:
+        return 1 + int(min(t, 1500.0) // 60) + sum(1 for a in strike_at[1:] if a <= t)
+
+    def at(_w: World, t: float) -> dict | None:
+        if t >= 1840.0:
+            return {"boot_floor": OPEN, "boot_work": []}
+        entry = _move(SWAP, "blocked", 10, 10)
+        words = "; blocked by autovacuum" if t < 1500.0 else ""
+        entry["what"] = f"blocked: retry {count(t)}: on_complete did not complete sqlstate=55P03{words}"
+        return {"boot_floor": CLOSED, "boot_work": [entry]}
+
+    w = World(at)
+    w.run(stall_s=150.0)
+    assert w.t >= 1840.0
+
+
+def test_the_autovacuum_exemption_covers_its_own_move_not_another_stuck_one() -> None:
+    def at(w: World, t: float) -> dict | None:
+        status = _blocked_swap(lambda _t: 3, open_at=10**9, words="; blocked by autovacuum")(w, t)
+        assert status is not None
+        status["boot_work"].append(_move("rdr229-p41-idnn-topic_assignments", "working", 5, 10))
+        return status
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError, match="stopped progressing"):
+        w.run(stall_s=150.0)
+    assert 150.0 <= w.t < 170.0
+
+
+def test_the_ceiling_still_bounds_a_move_blocked_by_autovacuum() -> None:
+    w = World(_blocked_swap(lambda t: 1 + int(t // 60), open_at=10**9, words="; blocked by autovacuum"))
+    with pytest.raises(DataMoveWaitError, match="did not finish within"):
+        w.run(ceiling_s=1000.0)
+    assert 1000.0 <= w.t < 1100.0

@@ -109,22 +109,36 @@ public final class DataMoveFailureHandler implements FailureHandler {
 
     private Disposition transientFailure(Failure f, DataMoveFailureClassifier.Verdict verdict, Instant now) {
         String reason = verdict.reason();
-        OptionalInt retries = withAdmin(f, ctx -> MoveFailureRecords.recordTransient(ctx, f.move().label(), now, reason));
+        // an on_complete lock timeout whose only holders were ordinary autovacuum workers is not a strike (swap-autovacuum): the row's count still
+        // goes up (the 20 rule and the ceiling read it), the run of bounds is left as it was, the retry comes MoveRetryPolicy.AUTOVACUUM_RETRY
+        // later (the row's last_transient carries the mark the backoff and the next attempt read), and MoveRetryPolicy.AUTOVACUUM_CEILING bounds it
+        var autovacuum = f.autovacuum() != null && f.stage() == Stage.ON_COMPLETE && "55P03".equals(verdict.sqlstate())
+            ? f.autovacuum() : null;
+        DataMove prior = f.move();
+        String recorded = MoveRetryPolicy.recordedText(reason, prior, autovacuum != null);
+        OptionalInt retries = withAdmin(f, ctx -> MoveFailureRecords.recordTransient(ctx, f.move().label(), now, recorded));
         if (retries.isEmpty()) {
             return Disposition.blocked(reason, verdict.sqlstate(), Disposition.NOT_COUNTED);
         }
         int count = retries.getAsInt();
         var run = runs.record(f.move().label(), count, MoveRetryPolicy.isOnCompleteBound(f.stage(), verdict.sqlstate()),
-            DataMoveFailureClassifier.operatorObject(f.move().label(), f.stage(), verdict.sqlstate()));
-        boolean needs = MoveRetryPolicy.needsOperator(count, run.latched());
+            DataMoveFailureClassifier.operatorObject(f.move().label(), f.stage(), verdict.sqlstate()), autovacuum != null, now);
+        if (autovacuum != null) {
+            MoveEvents.blockedByAutovacuum(f.move().label(), MoveRetryPolicy.step(f.stage()), autovacuum.pids(), autovacuum.relations());
+        }
+        // the 20 rule counts the failures that were not autovacuum-only (MoveRetryPolicy.strikes): the row's count includes the others, which the
+        // ceiling bounds instead
+        int strikesNow = Math.max(0, count - MoveRetryPolicy.avTotal(prior) - (autovacuum != null ? 1 : 0));
+        boolean needs = MoveRetryPolicy.needsOperator(strikesNow, run.latched());
         // exactly one failure enters the state (the count is bumped by one UPDATE and the run by one thread per move); the
         // worker logs the page on it, through the announce set it shares with the status sampler
-        boolean entered = MoveRetryPolicy.entersNeedsOperator(count - 1, run.latchedBefore(), count, run.latched());
+        boolean entered = MoveRetryPolicy.entersNeedsOperator(MoveRetryPolicy.strikes(prior), run.latchedBefore(), strikesNow, run.latched());
         // ended by the finisher, at the point it does (terminateOrThrow), not guessed from the stage or the run
         var page = new PageInfo(needs, entered, MoveRetryPolicy.step(f.stage()),
-            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate(), reason), f.indexBuildsEnded());
-        return Disposition.blocked(MoveRetryPolicy.blockedReason(count, run.latched(), page.terminatesIndexBuilds(), now,
-            reason), verdict.sqlstate(), count, page);
+            MoveRetryPolicy.boundMs(f.stage(), f.move(), verdict.sqlstate(), reason), f.indexBuildsEnded(),
+            run.ceiling() ? MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM : null);
+        return Disposition.blocked(MoveRetryPolicy.blockedReason(count, needs, page.terminatesIndexBuilds(), now,
+            reason, autovacuum, run.ceilingLatched()), verdict.sqlstate(), count, page);
     }
 
     @Override

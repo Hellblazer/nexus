@@ -1,0 +1,487 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The run context of the RDR-268 Phase 3 checks: part runner, gates, hook trust, and the turn session (nexus-c6t9v).
+
+A turn session is a fresh throwaway home with the build installed, its hooks trusted by exact hash, a local fixture model
+provider (no credential, no network) and, when a check asks for it, a ``nexus`` server pointed at a harness-started stand-in
+engine. Prompts run through it and come back as :class:`Prompt` records.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+import tomllib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import structlog
+from phase3_appserver import AppServer, hook_entries
+from phase3_engine import SilentListener, StubIdentityEngine, allow_write_env, engine_env
+from phase3_fixture import FixtureModel
+from phase3_home import BuildSource, Capabilities, HomeError, Sandbox, skip_reason_for_hook
+from phase3_mcp import McpStdio
+from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, HOOK_TIMEOUT_S, NOTICE_RE, READ_DEADLINE_S, NotImplementedPart,
+                          Result, Skip, Status, Tier)
+
+log = structlog.get_logger(__name__)
+
+NO_AUTH = "no auth in throwaway CODEX_HOME (pass --auth-file)"
+PHASE = "nexus-c6t9v.3"
+#: Seconds of life the stand-in engine gives a token. The client stops sending a token in its last 5 s, so this leaves it
+#: 5 s of use for the baseline call; the lapse then costs about this long in real time.
+LEASE_LIFE_S = 10.0
+#: A Codex thread id, as ``_meta.threadId`` carries it: the server binds one identity per thread.
+BEAD = {"reload": "nexus-c6t9v.3.5", "restart": "nexus-c6t9v.3.6", "resume": "nexus-c6t9v.3.7", "fail": "nexus-c6t9v.3.8",
+        "timeout": "nexus-c6t9v.3.9", "lapse": "nexus-c6t9v.3.10", "write": "nexus-c6t9v.3.11", "disabled": "nexus-c6t9v.3.12"}
+#: The .3.5 parts (Step 14) run in a workspace-write thread, the policy a working session has; the others read-only.
+SANDBOX_OF = {BEAD["reload"]: "workspace-write"}
+PROBE_THREAD = "019b0000-aaaa-7bbb-8ccc-000000000001"
+PEER_THREAD = "019b0000-aaaa-7bbb-8ccc-000000000002"
+#: Seconds of silence the breaker check waits after its last hung prompt: a retry that begins after the read deadline lands there.
+STRAGGLER_WAIT_S = 20.0
+#: The breaker check's late probe: a prompt this long before the end of the skip window must still find the read skipped.
+WINDOW_PROBE_MARGIN_S = 5.0
+Part = Callable[[], tuple[Status, str]]
+
+
+def ok(reason: str) -> tuple[Status, str]:
+    return Status.PASS, reason
+
+
+def verdict(condition: bool, good: str, bad: str) -> tuple[Status, str]:
+    return (Status.PASS, good) if condition else (Status.FAIL, bad)
+
+
+class TurnFailed(Exception):
+    """A turn did not complete: the prompt did not stay usable."""
+
+
+@dataclass
+class Prompt:
+    """One prompt: when it was sent, how its hook ended, and what reached the (fixture) model."""
+
+    text: str
+    at_s: float
+    turn_status: str
+    hook: dict[str, Any] | None
+    hook_started_s: float | None
+    hook_completed_s: float | None
+    #: What THIS prompt added to the model's conversation. Every request replays the whole history, so reading the whole input
+    #: would find an earlier prompt's notice or reference; only the items the prompt added count.
+    model_input: str
+    #: Where ``model_input`` came from: the fixture model's request, or (a real model) what the hook reported injecting.
+    observed_via: str = "the fixture model's request"
+
+    @property
+    def notices(self) -> int:
+        """How many times the fixed notice reached the model through this prompt."""
+        return len(NOTICE_RE.findall(self.model_input))
+
+    @property
+    def latency_s(self) -> float | None:
+        """The hook's own duration; ``None`` when Codex reported none (never read as 0)."""
+        ms = (self.hook or {}).get("durationMs")
+        return float(ms) / 1000 if isinstance(ms, (int, float)) else None
+
+    @property
+    def hook_status(self) -> str:
+        return str((self.hook or {}).get("status", "missing"))
+
+    @property
+    def hook_ran(self) -> bool:
+        """Codex ran the hook: it reports a completed run. A hook Codex refused to run (its trust lapsed) is reported ``failed``
+        with a zero duration and an entry that says approval is needed, and did not run."""
+        return self.hook_status == "completed"
+
+    @property
+    def window(self) -> tuple[float, float]:
+        """When the hook ran, on the harness clock: its start (from its duration when Codex sent no start event) and its end."""
+        end = self.hook_completed_s if self.hook_completed_s is not None else self.at_s
+        start = self.hook_started_s if self.hook_started_s is not None else end - (self.latency_s or 0.0)
+        return start, end
+
+
+@dataclass
+class Ctx:
+    sb: Sandbox
+    caps: Capabilities
+    roots: dict[str, Path]
+    source: BuildSource | None = None
+    dry_run: bool = False
+    real_model: bool = False
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], None] = time.sleep
+    hook_timeout_s: float = HOOK_TIMEOUT_S
+    read_deadline_s: float = READ_DEADLINE_S
+    breaker_failures: int = BREAKER_FAILURES
+    breaker_skip_s: float = BREAKER_SKIP_S
+    primary_parent: Path | None = None
+    repo_root: Path | None = None
+    #: The token life the stand-in engine grants in the lapsed-lease check.
+    lease_life_s: float = LEASE_LIFE_S
+    #: A fixture server (command and arguments) in place of the build's ``nx-mcp-codex``: for the harness's own tests only.
+    server_cmd: tuple[str, ...] | None = None
+    #: Settings of that fixture server (``STUB_*``): the breaker's timings and any deliberate defect.
+    server_env_extra: dict[str, str] = field(default_factory=dict)
+    #: How long the breaker check stays silent after its last hung prompt, to see a retry that starts after the read deadline.
+    straggler_wait_s: float = STRAGGLER_WAIT_S
+    #: The sandbox policy of a thread, by part group; recorded in the report so a result says what it ran under.
+    thread_sandbox: str = "read-only"
+    approval_policy: str = "never"
+    #: What ``Prompt.model_input`` is read from: ``model`` (the fixture model's request), ``hook`` (the context entries Codex
+    #: reports on the hook run) or ``auto``: ``hook`` with ``--real-model``, whose request the harness never sees, else ``model``.
+    model_input_from: str = "auto"
+    #: How long before the end of the skip window the breaker check probes for a read that must still be skipped.
+    window_probe_margin_s: float = WINDOW_PROBE_MARGIN_S
+    #: Requested and applied sandbox and approval policy of every thread the checks started (read back from ``thread/start``).
+    policies: list[dict[str, str]] = field(default_factory=list)
+    #: Every prompt's hook, for the latency table of the report.
+    latencies: list[dict[str, Any]] = field(default_factory=list)
+    #: id -> (bead, tier) of every legal part; when set, a part outside it is a harness bug and raises.
+    table: dict[str, tuple[str, Tier]] | None = None
+    results: list[Result] = field(default_factory=list)
+    extras: dict[str, Any] = field(default_factory=dict)
+
+    def part(self, ident: str, bead: str, tier: Tier, fn: Part) -> Result:
+        if self.table is not None and self.table.get(ident) != (bead, tier):
+            raise KeyError(f"part {ident!r} ({bead}, {tier.value}) is not in the catalog as such")
+        started = self.clock()
+        implemented = True
+        try:
+            status, reason = fn()
+        except Skip as exc:
+            status, reason, implemented = Status.SKIP, str(exc), exc.implemented
+        except Exception as exc:  # noqa: BLE001  (a harness error must fail the part, never end the run)
+            log.warning("phase3_part_error", part=ident, error=repr(exc))
+            status, reason = Status.FAIL, f"{type(exc).__name__}: {exc}"
+        result = Result(ident, bead, status, reason, self.clock() - started, tier, implemented)
+        self.results.append(result)
+        return result
+
+    # -- gates ---------------------------------------------------------------------------------------------------
+
+    def turn_gate(self, *, hook: str | None = "UserPromptSubmit", peek: bool = True, extra: str | None = None) -> None:
+        """Raise ``Skip`` naming every reason a part that runs a model turn cannot run. A turn goes to the local fixture model
+        and needs no credential; only ``--real-model`` needs the auth file."""
+        reasons: list[str] = []
+        if self.dry_run:
+            reasons.append("dry-run: no model turns")
+        if self.sb.codex is None:
+            reasons.append("no codex binary")
+        if hook and (why := skip_reason_for_hook(self.caps, hook)):
+            reasons.append(why)
+        if peek and "mailbox_peek" not in self.caps.tools:
+            reasons.append("build has no mailbox_peek tool")
+        if extra:
+            reasons.append(extra)
+        if self.real_model and not self.sb.has_auth:
+            reasons.append(NO_AUTH)
+        if reasons:
+            raise Skip("; ".join(reasons))
+
+    def server_env(self, state: str = "none", port: int | None = None, **extra: str) -> dict[str, str]:
+        base = {"NX_MCP_HOST": "codex", **engine_env(state, port), **(self.server_env_extra if self.server_cmd else {}), **extra}
+        return self.sb.env(base)
+
+    def engine_server_env(self, engine: StubIdentityEngine | SilentListener, **extra: str) -> dict[str, str]:
+        """The environment of a Nexus server that talks to a harness-started stand-in engine. ``NX_ALLOW_PROD_WRITE`` is set
+        here and only here, and :func:`allow_write_env` refuses anything that is not a running stand-in."""
+        return self.server_env("stub", engine.port, **allow_write_env(engine), **extra)
+
+    @property
+    def observation(self) -> str:
+        """``model`` or ``hook``: what a prompt's ``model_input`` is read from (see :attr:`model_input_from`)."""
+        if self.model_input_from not in ("auto", "model", "hook"):
+            raise ValueError(f"model_input_from is {self.model_input_from!r}")
+        return ("hook" if self.real_model else "model") if self.model_input_from == "auto" else self.model_input_from
+
+    def thread(self, app: AppServer, box: Sandbox, sandbox: str | None = None, label: str = "") -> tuple[str, dict[str, str]]:
+        """Start a thread, read back the sandbox and approval policy Codex applied, and record both. A policy that differs from
+        the request raises (the part fails): a thread that ran under a wider sandbox than asked proves nothing about the sandbox."""
+        thread, policy = start_thread(app, box, sandbox or self.thread_sandbox, self.approval_policy)
+        self.policies.append({"thread": label, **policy})
+        return thread, policy
+
+    def sandbox_for(self, bead: str) -> str:
+        return SANDBOX_OF.get(bead, self.thread_sandbox)
+
+    def server_command(self, box: Sandbox | None = None) -> list[str]:
+        """The command of the ``nexus`` server: the fixture's, else the build's own ``nx-mcp-codex`` (never the one on the ambient
+        PATH, which is some other build: ``Skip`` says so)."""
+        if self.server_cmd:
+            return list(self.server_cmd)
+        exe = (box or self.sb).which("nx-mcp-codex")
+        if not exe:
+            raise Skip((box or self.sb).missing_reason("nx-mcp-codex"))
+        return [exe]
+
+    def start_mcp(self, env: dict[str, str]) -> McpStdio:
+        return McpStdio(self.server_command(), env, self.sb.project, clock=self.clock)
+
+    def app(self, sb: Sandbox | None = None, *extra: str) -> AppServer:
+        box = sb or self.sb
+        assert box.codex is not None
+        return AppServer(box.codex, box.env(), box.project, box.logs / "app-server.log", extra_args=extra, clock=self.clock)
+
+    def fresh_home(self, name: str) -> tuple[Sandbox, dict[str, Path]]:
+        """A new empty throwaway home with the build installed. A variant copied from the main home would point its plugin
+        paths at the main home, and its hook keys would not match."""
+        if self.source is None:
+            raise Skip("no build source to install into a fresh home")
+        box = self.sb.variant(name, empty=True)
+        return box, box.install(self.source, plugins=list(self.roots) or None)
+
+    def prepared_home(self, name: str, model: FixtureModel, *, engine: StubIdentityEngine | SilentListener | None = None,
+                      trust: bool = True, server_config: str | None = None) -> tuple[Sandbox, dict[str, Path]]:
+        """A fresh home for turns: the build installed, the fixture model configured, optionally a ``nexus`` server on the
+        stand-in engine, and the build's hooks trusted by exact hash."""
+        box, roots = self.fresh_home(name)
+        if not self.real_model:
+            box.write_config(model.config())
+        # before any server or turn starts: Codex must read the fixture provider at the top level, never a real provider
+        parsed = tomllib.loads((box.codex_home / "config.toml").read_text(encoding="utf-8")) if not self.real_model else {}
+        if not self.real_model and (parsed.get("model_provider") != "fixture" or not str(
+                parsed.get("model_providers", {}).get("fixture", {}).get("base_url", "")).startswith("http://127.0.0.1:")):
+            raise HomeError("the throwaway config does not select the loopback fixture model: a turn would reach a real provider")
+        if server_config is not None:
+            box.write_config(server_config)
+        elif engine is not None:
+            box.write_config(nexus_server_config(self.server_command(box), self.engine_server_env(engine)))
+        if trust:
+            trust_hooks(self, box)
+        return box, roots
+
+    @contextmanager
+    def turn_session(self, name: str, *, engine: StubIdentityEngine | SilentListener | None = None, trust: bool = True,
+                     extra_args: tuple[str, ...] = (), server_config: str | None = None,
+                     sandbox: str | None = None) -> Iterator[TurnSession]:
+        """A fresh home, hooks trusted, the fixture model, and (with ``engine``) a ``nexus`` server on the stand-in engine."""
+        with FixtureModel() as model:
+            box, roots = self.prepared_home(name, model, engine=engine, trust=trust, server_config=server_config)
+            with self.app(box, *extra_args) as app:
+                thread, policy = self.thread(app, box, sandbox, name)
+                yield TurnSession(self, box, app, model, thread, roots, name, policy)
+
+
+@dataclass
+class TurnSession:
+    ctx: Ctx
+    sb: Sandbox
+    app: AppServer
+    model: FixtureModel
+    thread: str
+    roots: dict[str, Path]
+    name: str = ""
+    #: The sandbox and approval policy Codex reported applying to this thread.
+    policy: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def observed_via(self) -> str:
+        """What this session's ``model_input`` is read from, in words for a result's text."""
+        return ("the context entries Codex reported on the hook runs (the real model's request is not visible)"
+                if self.ctx.observation == "hook" else "the fixture model's request")
+
+    def hook_keys(self) -> set[tuple[str, int]]:
+        """``(source path, display order)`` of the build's prompt hook: the one whose run a prompt reports. ``mailbox_peek``'s hook
+        when the build has one, else every plugin prompt hook. Empty when none is listed (hooks disabled), and then any prompt hook
+        run that appears counts as a run."""
+        listed = [h for h in plugin_hooks(self.app, self.sb) if str(h.get("eventName", "")).lower() == "userpromptsubmit"]
+        peek = [h for h in listed if h.get("tool") == "mailbox_peek"]
+        return {(str(h.get("sourcePath")), int(h.get("displayOrder", 0))) for h in (peek or listed)}
+
+    def prompt(self, text: str, *, timeout: float = 120.0) -> Prompt:
+        """One prompt in this thread. The turn must complete, or the prompt did not stay usable (``TurnFailed``)."""
+        app, clock = self.app, self.ctx.clock
+        keys = self.hook_keys()
+        seen, inputs, at = len(app.events), len(self.model), clock()
+        app.rpc("turn/start", {"threadId": self.thread, "input": [{"type": "text", "text": text}]})
+        done = app.until(lambda m: m.get("method") == "turn/completed" and m.get("params", {}).get("threadId") == self.thread,
+                         timeout)
+        status = str(done["params"].get("turn", {}).get("status"))
+        if status != "completed":
+            raise TurnFailed(f"the turn ended {status}: {str(done['params'].get('turn', {}).get('error'))[:200]}")
+        fresh = app.events[seen:]
+        def ours(event: dict[str, Any]) -> bool:
+            run = event["params"].get("run", {})
+            return prompt_event(run) and (not keys or (str(run.get("sourcePath")), int(run.get("displayOrder", 0))) in keys)
+
+        hooks = [e for e in fresh if e["method"] == "hook/completed" and ours(e)]
+        starts = [e for e in fresh if e["method"] == "hook/started" and ours(e)]
+        seen = hook_context(fresh) if self.ctx.observation == "hook" else self.model.new_since(inputs)
+        via = self.observed_via
+        out = Prompt(text, at, status, hooks[0]["params"]["run"] if hooks else None,
+                     starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via)
+        self.ctx.latencies.append({"session": self.name, "prompt": text[:48], "hook": out.hook_status, "latency_s": out.latency_s})
+        return out
+
+
+def prompt_event(run: dict[str, Any]) -> bool:
+    return str(run.get("eventName", "")).lower() == "userpromptsubmit"
+
+
+def hook_context(events: list[dict[str, Any]]) -> str:
+    """What every prompt hook that completed in ``events`` says it injected: the ``context`` entries of ``hook/completed`` (Codex
+    0.178 lists them in the run's ``entries``). With a real model the harness sees no request, so this is the nearest view of
+    what reached the model: what Codex itself reports adding. An ``error`` entry (a refused hook) is not context."""
+    texts = [str(entry.get("text", "")) for e in events if e["method"] == "hook/completed" and prompt_event(e["params"].get("run", {}))
+             for entry in e["params"]["run"].get("entries") or [] if entry.get("kind") == "context"]
+    return "\n".join(texts)
+
+
+def _words(value: Any) -> str:
+    return re.sub(r"[^a-z]", "", str(value).lower())
+
+
+def applied_policy(response: dict[str, Any]) -> dict[str, str]:
+    """The sandbox and approval policy a ``thread/start`` response says Codex applied (``{"type": "workspaceWrite"}`` and
+    ``"never"`` on 0.178); an answer without them is an error, not a pass."""
+    sandbox = response.get("sandbox")
+    kind = sandbox.get("type") if isinstance(sandbox, dict) else sandbox
+    approval = response.get("approvalPolicy")
+    if not kind or approval is None:
+        raise AssertionError(f"thread/start did not report the policy it applied (sandbox {sandbox!r}, approvalPolicy {approval!r})")
+    return {"sandbox": str(kind), "approval": str(approval)}
+
+
+def start_thread(app: AppServer, sb: Sandbox, sandbox: str = "read-only", approval: str = "never") -> tuple[str, dict[str, str]]:
+    """``thread/start`` with a sandbox and approval policy; returns the thread id and the policy read back from the answer.
+    Raises when Codex applied a different policy from the one requested."""
+    answer = app.rpc("thread/start", {"cwd": str(sb.project), "sandbox": sandbox, "approvalPolicy": approval})
+    got = applied_policy(answer)
+    if _words(got["sandbox"]) != _words(sandbox) or _words(got["approval"]) != _words(approval):
+        raise AssertionError(f"asked for sandbox {sandbox} with approval {approval}, but Codex applied sandbox {got['sandbox']} "
+                             f"with approval {got['approval']}")
+    return answer["thread"]["id"], {"requested_sandbox": sandbox, "requested_approval": approval,
+                                    "applied_sandbox": got["sandbox"], "applied_approval": got["approval"]}
+
+
+def new_thread(app: AppServer, sb: Sandbox, sandbox: str = "read-only", approval: str = "never") -> str:
+    return start_thread(app, sb, sandbox, approval)[0]
+
+
+def latency_table(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every prompt's hook latency and its min, median (the p50) and max. A prompt whose hook reported no duration has no row
+    in the figures and is counted apart: a missing duration is never read as zero."""
+    values = sorted(float(r["latency_s"]) for r in rows if isinstance(r.get("latency_s"), (int, float)))
+    middle = (values[(len(values) - 1) // 2] + values[len(values) // 2]) / 2 if values else None
+    return {"prompts": rows, "n": len(rows), "measured": len(values), "unmeasured": len(rows) - len(values),
+            "min_s": values[0] if values else None, "median_s": middle, "p50_s": middle, "max_s": values[-1] if values else None}
+
+
+def fmt_s(value: float | None) -> str:
+    return "no duration" if value is None else f"{value:.2f} s"
+
+
+def nexus_server_config(cmd: list[str] | str, env: dict[str, str]) -> str:
+    """A ``[mcp_servers.nexus]`` that replaces the plugin's: the same ``nx-mcp-codex``, with the stand-in engine's environment
+    (the throwaway home's own ``env`` plus only the keys that point at the engine)."""
+    keys = ("NX_MCP_HOST", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN", "NX_STORAGE_BACKEND", "NX_ALLOW_PROD_WRITE",
+            "NEXUS_CONFIG_DIR", "HOME", "TMPDIR")
+    parts = [cmd] if isinstance(cmd, str) else list(cmd)
+    keys = keys + tuple(k for k in env if k.startswith("STUB_"))
+    lines = "".join(f"{k} = {json.dumps(env[k])}\n" for k in keys if k in env)
+    return (f"\n[mcp_servers.nexus]\ncommand = {json.dumps(parts[0])}\nargs = {json.dumps(parts[1:])}\nstartup_timeout_sec = 24\n"
+            f"[mcp_servers.nexus.env]\n{lines}")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Hook trust (RDR-268 research-2: an untrusted or modified hook does not run; trust is by exact hash)
+
+
+def plugin_hooks(app: AppServer, sb: Sandbox) -> list[dict[str, Any]]:
+    return [h for h in hook_entries(app.rpc("hooks/list", {"cwds": [str(sb.project)]})) if h.get("source") == "plugin"]
+
+
+def trust_block(hooks: list[dict[str, Any]]) -> str:
+    block = ""
+    for h in hooks:
+        decl, _, content = h["currentHash"].partition("/")
+        block += f'\n[hooks.state.{json.dumps(h["key"])}]\ntrusted_hash = {json.dumps(decl)}\ntrusted_content_hash = {json.dumps(content)}\n'
+    return block
+
+
+def trust_hooks(ctx: Ctx, sb: Sandbox) -> list[dict[str, Any]]:
+    """Trust every plugin hook the build declares, by its exact current hash, and return the listing. Every hook must then
+    list ``trustStatus == "trusted"``: a hook that stays untrusted does not run, and every turn check would pass or fail for
+    that reason. A build that lists no hook raises ``Skip`` (nothing to trust, nothing to examine)."""
+    with ctx.app(sb) as app:
+        listed = plugin_hooks(app, sb)
+    if not listed:
+        raise Skip("the installed build lists no plugin hook, so there is nothing to trust and no hook to run")
+    sb.write_config(trust_block(listed))
+    with ctx.app(sb) as app:
+        after = plugin_hooks(app, sb)
+    bad = [(h.get("eventName"), h.get("trustStatus")) for h in after if h.get("trustStatus") != "trusted"]
+    if bad or len(after) != len(listed):
+        raise HomeError(f"exact trust did not enable the build's hooks: {bad or 'a hook disappeared'}; no hook would run")
+    return after
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The peer: a second Nexus server that writes mail to the stand-in engine
+
+
+class MailPeer:
+    """A second ``nx-mcp-codex`` process with a thread of its own, writing to the stand-in engine with ``mailbox_send``: the
+    Claude peer's side of the mail checks. (Its protocol is the same tool the real peer calls.)"""
+
+    def __init__(self, ctx: Ctx, engine: StubIdentityEngine) -> None:
+        self.ctx, self.engine = ctx, engine
+        self.mcp = ctx.start_mcp(ctx.engine_server_env(engine))
+
+    def __enter__(self) -> MailPeer:
+        self.mcp.initialize()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.mcp.close()
+
+    def send(self, to: str, body: str) -> str:
+        """Send ``body`` to identity ``to``; return the tuple id the engine stored. A stand-in that cannot tell who the message
+        is for (the tuple body names its recipient under a key it does not know) cannot show delivery, so that is not a pass."""
+        result = self.mcp.reply(self.mcp.call_async("mailbox_send", {"to": to, "body": body}, meta={"threadId": PEER_THREAD}), 30)
+        if result.get("isError"):
+            raise TurnFailed(f"the peer's mailbox_send failed: {str(result)[:160]}")
+        mail = self.engine.mail[-1] if self.engine.mail else None
+        if mail is None or mail.to != to:
+            keys = sorted(mail.body) if mail and isinstance(mail.body, dict) else None
+            raise NotImplementedPart(f"the stand-in cannot read the recipient of a tuples/out body (keys {keys}): it reads "
+                                     "keys.to, then the tail of the subspace (mailbox_send's shape)")
+        return mail.id
+
+
+def only_identity(engine: StubIdentityEngine, who: str, since_s: float, what: str) -> int:
+    """Every mailbox read the engine saw at or after ``since_s`` carried the token of ``who`` (the Codex thread's identity), and
+    there was at least one. Another identity in the engine's issue list (the peer's) is no failure: only the reads count. Returns
+    how many reads were examined."""
+    reads = engine.peeks_since(since_s)
+    if not reads:
+        raise AssertionError(f"{what}: the engine saw no mailbox read in the window, so no identity was examined")
+    seen = [engine.token_identity(r.token) for r in reads]
+    if foreign := sorted({str(i) for i in seen if i != who}):
+        raise AssertionError(f"{what}: {len(reads)} mailbox read(s) in the window, and some carried {foreign} instead of {who}")
+    return len(reads)
+
+
+def codex_identity(engine: StubIdentityEngine) -> str:
+    """The identity the Codex thread's server bound: the first the stand-in minted (the thread's prompt runs before the peer)."""
+    if not engine.issued:
+        raise NotImplementedPart("the Codex thread's server never reached the stand-in engine, so there is no identity to mail")
+    return engine.issued[0].identity
+
+
+def expect_delivery(engine: StubIdentityEngine, prompt: Prompt, tuple_id: str, what: str, *, unrouted_before: int = 0) -> None:
+    """The reference of ``tuple_id`` must be in what THIS prompt added to the model. When it is not and a request in this
+    prompt's window (``unrouted_before`` is ``len(engine.unrouted)`` taken before the prompt) went to a route the stand-in does
+    not serve, that is the stand-in's gap (not implemented), not the build's failure; an unrouted request from an earlier
+    window says nothing about this one."""
+    if tuple_id in prompt.model_input:
+        return
+    if stray := engine.unrouted_since(unrouted_before):
+        raise NotImplementedPart(f"{what}: a request in this prompt's window went to {sorted(set(stray))}, which the stand-in does "
+                                 "not serve")
+    raise AssertionError(f"{what}: the reference {tuple_id} never reached the model (hook {prompt.hook_status}, "
+                         f"{prompt.latency_s} s); the model saw {prompt.model_input[:120]!r}")

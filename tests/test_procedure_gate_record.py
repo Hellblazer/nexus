@@ -32,6 +32,10 @@ KINDS = ("review", "critique", "confirm", "fix-check")
 
 
 def _run(**args: object) -> dict:
+    return _run_source(SOURCE, args)
+
+
+def _run_source(source: bytes, args: dict) -> dict:
     rt = lua54.LuaRuntime(register_eval=False, register_builtins=False, unpack_returned_tuples=False)
     build = rt.execute(
         """
@@ -52,7 +56,7 @@ def _run(**args: object) -> dict:
         rt.table_from(sorted(sc.BASE_FUNCTIONS)),
         rt.table_from({lib: rt.table_from(sorted(m)) for lib, m in sc.LIB_MEMBERS.items()}),
     )
-    loaded = rt.eval("load")(SOURCE.decode("ascii"), "=gate_record", "t", env)
+    loaded = rt.eval("load")(source.decode("ascii"), "=gate_record", "t", env)
     fn = loaded[0] if isinstance(loaded, tuple) else loaded
     return dict(fn(rt.table_from(args)).items())
 
@@ -66,8 +70,8 @@ def test_the_header_parses_and_the_static_check_passes_with_no_grants() -> None:
     h = hd.parse(SOURCE, name="gate_record")
     assert [(a.name, a.type, a.optional) for a in h.args] == [
         ("kind", "string", False), ("bead", "string", False), ("rdr", "integer", True), ("sha", "string", False),
-        ("outcome", "string", False), ("body", "string", False), ("round", "integer", True), ("now", "string", False),
-        ("repo", "string", False)]
+        ("outcome", "string", False), ("body", "string", False), ("round", "integer", True), ("role", "string", True),
+        ("now", "string", False), ("repo", "string", False)]
     assert h.grants == frozenset()
     assert sc.check(SOURCE, h.grants) == frozenset()
 
@@ -93,7 +97,8 @@ def test_a_small_rdr_number_is_padded_to_three_as_the_tag_convention_writes_it()
 @pytest.mark.parametrize("kind", KINDS)
 def test_each_kinds_title_is_matched_by_the_audit_tag_table(kind: str) -> None:
     patterns = tomllib.loads(AUDIT_TAGS.read_text(encoding="utf-8"))
-    found = [p for p in _title_patterns(patterns) if re.search(p, _run(**{**ARGS, "kind": kind})["title"])]
+    title = _run(**{**ARGS, "kind": kind, "role": "code-review-expert"})["title"]
+    found = [p for p in _title_patterns(patterns) if re.search(p, title)]
     assert found, kind
 
 
@@ -149,6 +154,19 @@ def test_the_body_comes_back_verbatim_after_the_fields() -> None:
     ("rdr", 10000, "rdr must be a positive integer up to 9999"),
     ("round", 0, "round must be"),
     ("round", 100, "round must be"),
+    ("role", "Code Reviewer", "role must be"),
+    ("role", "code-review-expert,x", "role must be"),
+    ("role", "-critic", "role must be"),
+    ("role", "r2", "role must"),
+    ("role", "p3", "role must"),
+    ("role", "p3a", "role must"),
+    ("role", "code-review-r12", "role must"),
+    ("role", "r1-critic", "role must"),
+    ("role", "critic-p4-x", "role must"),
+    ("role", "phase-3", "role must"),
+    ("role", "critic-phase-2", "role must"),
+    ("role", "phase3", "role must"),
+    ("role", "", "role must be"),
     ("body", "  \n ", "body must not be empty"),
     ("now", "yesterday", "now must be"),
 ])
@@ -173,7 +191,7 @@ def test_the_scripts_vocabulary_is_the_review_agents() -> None:
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_every_kind_is_accepted(kind: str) -> None:
-    assert _run(**{**ARGS, "kind": kind})["title"].startswith(f"{kind}-9687b6cd8-")
+    assert _run(**{**ARGS, "kind": kind, "role": "code-review-expert"})["title"].startswith(f"{kind}-9687b6cd8-")
 
 
 # ---- the reserved arguments, as run_script applies them (RDR-240 gate r2 Significant 1) ----
@@ -243,3 +261,147 @@ def test_a_disagreeing_last_verdict_line_is_refused(body: str) -> None:
     with pytest.raises(lua54.LuaError) as e:
         _run(**{**ARGS, "outcome": "partial", "body": body})
     assert "disagrees" in str(e.value)
+
+
+# ---- gh1706: two reviewer roles confirm one commit and must not share a title ----
+
+CONFIRM = {**ARGS, "kind": "confirm", "round": 2, "outcome": "justified",
+           "body": "CONFIRMED-CLOSED\n\n- **outcome**: justified\n"}
+REVIEWER = "code-review-expert"
+CRITIC = "substantive-critic"
+
+
+def test_two_roles_confirming_one_commit_get_two_titles() -> None:
+    reviewer = _run(**{**CONFIRM, "role": REVIEWER})
+    critic = _run(**{**CONFIRM, "role": CRITIC})
+    assert reviewer["title"] != critic["title"]
+    # What memory_put does with the pair: one row per title, the later write replacing the earlier.
+    rows = {r["title"]: r["content"] for r in (reviewer, critic)}
+    assert len(rows) == 2
+    assert rows[reviewer["title"]] is reviewer["content"] and rows[critic["title"]] is critic["content"]
+
+
+def test_the_same_role_confirming_twice_keeps_one_title() -> None:
+    first = _run(**{**CONFIRM, "role": REVIEWER})
+    again = _run(**{**CONFIRM, "role": REVIEWER, "body": "CONFIRMED-CLOSED, reworded\n"})
+    assert first["title"] == again["title"]
+
+
+def test_the_confirm_title_still_leads_with_its_kind_and_carries_the_round_and_role() -> None:
+    title = _run(**{**CONFIRM, "role": CRITIC})["title"]
+    assert title == f"confirm-9687b6cd8-nexus-qo7ie.34-2026-11-08-r2-{CRITIC}"
+
+
+def test_the_role_is_a_header_field_of_the_record() -> None:
+    out = _run(**{**CONFIRM, "role": CRITIC})
+    assert "role: substantive-critic" in out["content"].split("\n\n", 1)[0].splitlines()
+    assert rdr_cmd._preamble_parse_t2_field(out["content"], "role") == CRITIC
+
+
+UNKNOWN_ROLE = "role: not given"
+
+
+def test_a_confirm_without_a_role_is_accepted_and_says_the_role_was_not_given() -> None:
+    out = _run(**CONFIRM)
+    assert re.fullmatch(r"confirm-9687b6cd8-nexus-qo7ie\.34-2026-11-08-r2-b[0-9a-f]{8}", out["title"])
+    assert UNKNOWN_ROLE in out["content"].split("\n\n", 1)[0].splitlines()
+    assert out["tags"] == "kind:gate,bead:nexus-qo7ie.34,rdr:240"
+
+
+def test_two_role_less_confirms_with_different_bodies_get_two_titles() -> None:
+    reviewer = _run(**CONFIRM)
+    critic = _run(**{**CONFIRM, "body": "CONFIRMED-CLOSED, per the critic\n\n- **outcome**: justified\n"})
+    assert reviewer["title"] != critic["title"]
+
+
+def test_an_identical_role_less_repeat_keeps_one_title() -> None:
+    assert _run(**CONFIRM)["title"] == _run(**dict(CONFIRM))["title"]
+
+
+def test_the_digest_suffix_is_never_a_round_or_a_role() -> None:
+    title = _run(**CONFIRM)["title"]
+    assert re.search(r"-r(\d+)(?=-|$)", title).group(1) == "2"
+    assert re.fullmatch(r"b[0-9a-f]{8}", title.rsplit("-", 1)[1])
+    # No round: the digest still ends the title and is no round.
+    bare = _run(**{k: v for k, v in CONFIRM.items() if k != "round"})["title"]
+    assert re.fullmatch(r"confirm-9687b6cd8-nexus-qo7ie\.34-2026-11-08-b[0-9a-f]{8}", bare)
+
+
+def test_the_digest_follows_the_whole_body() -> None:
+    long_a = "x" * 20000 + "\n- **outcome**: justified\n"
+    long_b = "x" * 19999 + "y\n- **outcome**: justified\n"
+    assert _run(**{**CONFIRM, "body": long_a})["title"] != _run(**{**CONFIRM, "body": long_b})["title"]
+
+
+def test_a_given_role_wins_over_the_digest() -> None:
+    assert _run(**{**CONFIRM, "role": CRITIC})["title"].endswith(f"-r2-{CRITIC}")
+
+
+@pytest.mark.parametrize("kind", ["review", "critique", "fix-check"])
+def test_a_kind_that_does_not_collide_needs_no_role_and_keeps_its_title(kind: str) -> None:
+    assert _run(**{**ARGS, "kind": kind})["title"] == f"{kind}-9687b6cd8-nexus-qo7ie.34-2026-11-08"
+
+
+def test_the_rollup_reads_the_round_and_both_confirmations_from_the_role_titles() -> None:
+    from nexus.memory_curate import gate_ttl
+
+    recs = [_run(**{**CONFIRM, "role": r}) for r in (REVIEWER, CRITIC)]
+    recs.append(_run(**CONFIRM))
+    entries = [{"title": r["title"], "bead": "nexus-qo7ie.34", "verdict": "justified", "id": i}
+               for i, r in enumerate(recs, 1)]
+    assert [gate_ttl._explicit_round(e) for e in entries] == [2, 2, 2]
+    _, newest = gate_ttl.chain(entries, {r["title"]: r["content"] for r in recs})
+    assert sorted(e["title"] for e in newest) == sorted(r["title"] for r in recs)
+    assert len({r["title"] for r in recs}) == 3
+
+
+@pytest.mark.parametrize("role", [CRITIC, None])
+def test_the_rollup_header_reader_still_reaches_outcome_and_date_past_the_role_line(role: str | None) -> None:
+    from nexus.memory_curate import gate_rollup
+
+    args = {**CONFIRM, **({"role": role} if role else {})}
+    head = gate_rollup.header_fields(_run(**args)["content"])
+    assert (head["outcome"], head["date"], head["sha"]) == ("justified", "2026-11-08", "9687b6cd8")
+    assert head["role"] == (role or "not given")
+
+
+# ---- the digest of a role-less confirm: a known answer, and arithmetic that cannot drift ----
+
+def _fnv1a_64_folded(text: str) -> str:
+    """FNV-1a over the UTF-8 bytes, 64-bit, folded to 32 bits (xor of the high and low halves), as b<8 hex>."""
+    h = 0xCBF29CE484222325
+    for byte in text.encode("utf-8"):
+        h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "b%08x" % ((h ^ (h >> 32)) & 0xFFFFFFFF)
+
+
+DIGEST_BODY = "CONFIRMED-CLOSED\n\n- **outcome**: justified\n"
+#: The reference value, computed once by an independent FNV-1a-64 (offset basis 0xcbf29ce484222325, prime
+#: 0x100000001b3) folded to 32 bits; the second line of the test recomputes it so the constant cannot rot unseen.
+DIGEST_EXPECTED = "b25315d8e"
+
+
+def _digest_of(source: bytes) -> str:
+    return _run_source(source, {**CONFIRM, "body": DIGEST_BODY})["title"].rsplit("-", 1)[1]
+
+
+def test_the_digest_of_a_fixed_body_is_the_reference_value() -> None:
+    assert _digest_of(SOURCE) == _fnv1a_64_folded(DIGEST_BODY)
+    assert _digest_of(SOURCE) == DIGEST_EXPECTED
+    # A one-line and a multi-byte body, so the byte loop and the fold both matter.
+    for body in ("x\n- **outcome**: justified\n", "caf\u00e9\n- **outcome**: justified\n"):
+        got = _run_source(SOURCE, {**CONFIRM, "body": body})["title"].rsplit("-", 1)[1]
+        assert got == _fnv1a_64_folded(body)
+
+
+@pytest.mark.parametrize("name,old,new", [
+    ("no multiply", "(h ~ string.byte(text, i)) * 0x100000001b3", "(h ~ string.byte(text, i))"),
+    ("wrong prime", "* 0x100000001b3", "* 0x100000001b5"),
+    ("no fold", "(h ~ (h >> 32)) & 0xffffffff", "h & 0xffffffff"),
+    ("additive sum", "(h ~ string.byte(text, i)) * 0x100000001b3", "(h + string.byte(text, i)) * 0x100000001b3"),
+    ("wrong basis", "0xcbf29ce484222325", "0xcbf29ce484222326"),
+])
+def test_a_change_to_the_digest_arithmetic_fails_the_known_answer(name: str, old: str, new: str) -> None:
+    text = SOURCE.decode("ascii")
+    assert text.count(old) == 1, f"mutation {name!r} does not apply to the script"
+    assert _digest_of(text.replace(old, new).encode("ascii")) != DIGEST_EXPECTED, name

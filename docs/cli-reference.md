@@ -3238,10 +3238,12 @@ Acknowledges a red develop: posts the owner's `kind=ack` row on `board/ci/<topic
 ### nx ci check-hold
 
 ```
-nx ci check-hold [--base <repo>-<branch> | --remote origin --branch <branch>] [--tip <sha> ...] [--red-fix <reason>]
+nx ci check-hold [--base <repo>-<branch> | --remote origin --branch <branch>] [--tip <sha> ...] [--red-fix <reason>] [--release-pr-ci]
 ```
 
 Says whether this session may push now (RDR-252, the push script's hold-your-pushes check; `scripts/git-push-develop.sh` is its first caller and passes `--base nexus-develop`). While a red is open on `board/ci/<base>--owner` (the red `nx ci ack` reads), only its owner and the pusher of one of its suspects may push. A suspect's pusher is the identity the push record's sender-session stamp maps to; `from` on a push record is never read. A caller with no identity is held like any other non-owner, and the refusal says so and names `nx identity show`; a caller whose identity could not be read (a delegated child whose parent is unreadable, a failed token read, or a failed read of its identity record, which `nx ci ack` still answers with the token's own id) is not that caller and is never refused: one `PUSH_GATE_UNCHECKED` line on standard error says what failed. Anyone else gets `PUSH_REFUSED_DEVELOP_RED` on standard output (naming the owner and the red's sha) and exit code 13; a suspect whose push record is missing, or whose stamp is no session id or one the session index does not hold (its own 404), is named as unattributed with the way out (`--red-fix`) and does not stop the rest of the check; only a real read or lookup failure (an exception or a transport error) makes the check unchecked. `--red-fix <reason>` overrides it (a reason that is blank once cleaned counts as no flag: the push is refused and told to give one): the command prints one `PUSH_RED_FIX_APPLIED <reason> (...; the hold was overridden)` line and exits 0, or one `PUSH_RED_FIX_UNNEEDED <reason> (not needed: ...)` line when nothing held the push; the reason is cleaned to one line first. The push script matches `PUSH_RED_FIX_APPLIED ` exactly as a line prefix to decide the reason goes into the push record. A failed read of the red or of the push records is one `PUSH_GATE_UNCHECKED` line on standard error and exit 0. `--base` is never defaulted, and one you give is lower-cased like a derived one (so are `nx ci ack --base` and `--topic`): without it the base is derived as `<repo>-<branch>` from the `--remote` URL's repo name and `--branch` (`nexus-develop` for Hellblazer/nexus pushing develop), and a base that cannot be derived (no such remote, an unparseable URL, no `--branch`) is refused with exit 2, naming `--base`.
+
+`--release-pr-ci` also reports an open PR into main from a `release/*` branch whose CI is queued or running, read through `gh` after the red: one `PUSH_HOLD_REPORT release-pr-ci <run>` line on standard output for each such run, naming the PR, the workflow and `gh run watch <run>`. Report mode, owner release: it never refuses a push. The `gh` calls share a 5 s deadline, and a read that fails is one `PUSH_GATE_UNCHECKED release-pr-ci` line on standard error. `scripts/git-push-develop.sh` passes the flag, and runs the check again without it when the installed nx predates it.
 
 ### nx ci record-push
 
@@ -3258,7 +3260,7 @@ Setup for the Codex CLI and app.
 ### nx codex install-servers
 
 ```
-nx codex install-servers [--home DIR] [--dry-run] [--remove]
+nx codex install-servers [--home DIR] [--dry-run] [--remove] [--no-agents]
 ```
 
 Writes the Nexus MCP servers into Codex's user config, `$CODEX_HOME/config.toml` (default `~/.codex`; `--home` names another). Codex hides an agent plugin's MCP tools beyond a shared budget (8,000 bytes a tool spec, 64,000 bytes for all plugin servers) and times a tool call out at 300 s, and a plugin's `mcp.json` cannot change either. A `[mcp_servers.<name>]` table of the same name in `config.toml` replaces the plugin's server and has neither limit, so this command writes `nexus` (the `nx-mcp-codex` entry point, `NX_MCP_HOST=codex`, `tool_timeout_sec = 600`), `nexus-catalog` (`nx-mcp-catalog`, `NX_MCP_HOST=codex`) and, when the sn plugin is enabled, `serena` (the sn plugin's cached arguments, started with the absolute `uvx`). `sequential-thinking` stays the plugin's own server: its cached path carries the plugin version and would dangle when Codex upgrades the plugin. Paths are absolute, so the servers start without a `PATH`.
@@ -3266,6 +3268,45 @@ Writes the Nexus MCP servers into Codex's user config, `$CODEX_HOME/config.toml`
 Everything is written between two marker lines (`# >>> conexus: Codex MCP servers ... >>>` and `# <<< conexus: Codex MCP servers <<<`). The rest of the file is never rewritten. The file is copied to `config.toml.nexus-backup-<UTC time>` before a write and parsed with `tomllib` after it; a failed check restores the copy. The newest five backups are kept. A `config.toml` that is a symlink is written through the link, so a dotfiles checkout keeps its file. An entry point found inside an activated virtual environment, a development checkout's for example, is not written into the global config: the tool install's copy under `~/.local/bin` is used, or the command stops and says so. A file that does not parse, a damaged marker pair, or a missing `nx-mcp-codex` on `PATH` is refused with nothing written. A server the user already defines outside the block (`[mcp_servers.nexus]`, for instance) is left alone and named in a note, and `serena` is skipped with a note when `uvx` or the plugin's cached copy is missing. A second run with nothing changed writes nothing and makes no backup. `--dry-run` reports and writes nothing; `--remove` takes the block out and leaves the rest of the file.
 
 `nx upgrade` refreshes the block when it exists (the paths change when the tool is reinstalled); it never creates one. Start a new Codex session after a change.
+
+The same command copies the plugin's agent profiles into `$CODEX_HOME/agents` (see `nx codex install-agents`); `--no-agents` leaves them alone and `--remove` takes them out with the block.
+
+### nx codex install-agents
+
+```
+nx codex install-agents [--home DIR] [--project DIR] [--dry-run] [--remove]
+```
+
+A Codex plugin cannot ship agents, so this copies the conexus plugin's cached `agents/nexus-<role>.toml` files (the ten conexus roles, and the prose-edit line editor when that plugin is enabled) into `$CODEX_HOME/agents`, or into `DIR/.codex/agents` with `--project` (Codex reads a project's agents only when it trusts the project). The user directory is the default because it works in every project; `--project` is for one project only. The plugin must be enabled in `config.toml`; without it the command stops and says so. Each file's first line is a marker (`# conexus-managed role file`). A marked file is refreshed when the plugin's copy changes, removed when a release drops the role, and removed by `--remove`. A file without the marker is the user's: it is never overwritten, pruned or removed, and a profile of the same name is not installed over it (a note names the file). A second run with nothing changed writes nothing. When only one of the two plugins is enabled, the marked profiles of the other are pruned; when neither is enabled, nothing is written and nothing is pruned. Pass a profile's name as `agent_type` to `spawn_agent` (`nexus-code-review-expert`, `nexus-substantive-critic`, `nexus-developer` and the rest); the rendered dispatch skills do this when `spawn_agent` lists the type.
+
+`nx upgrade` refreshes the marked profiles in the user directory and in each project directory that `--project` installed into, and never creates a profile. The project directories are recorded in `codex-agent-projects.json` in the Nexus config directory (`--project` adds one, `--project --remove` drops it); a recorded directory that no longer exists is skipped and dropped from the record. A project directory that was filled some other way (a copied file, another machine) is not in the record, so `nx upgrade` leaves it alone: run `nx codex install-agents --project DIR` again to refresh it. Start a new Codex session after a change.
+
+### nx codex review-brief
+
+```
+nx codex review-brief --role code-review-expert|substantive-critic --worktree DIR --task TEXT --ship-when TEXT [--pin FILE]... [--committed-only]
+```
+
+Prints the brief for one of the two named Codex reviewers, for the parent's `spawn_agent` message (dispatch with `fork_turns` set to `none`, so the child has no conversation to learn its scope from). The brief names the task, the physical worktree (`--worktree`, required, symlinks resolved; the parent's own directory may be another checkout), the full HEAD revision, the acceptance condition (`--ship-when`) and the SHA-256 of each pinned uncommitted file (`--pin FILE`, relative to the worktree, repeatable; HEAD alone does not say which bytes were reviewed; a tracked file deleted in the work tree is pinned as `DELETED`, and the child reviews the removal against HEAD). A changed, staged, deleted, renamed or untracked file (`git status --porcelain`) that is not pinned is refused with the files named: pin it, or pass `--committed-only` to review the committed tree alone, which the brief then says and the child's check honours. The brief gives the child the `nx codex review-check` command to run before it reads code, tells it to review only that target, tells it to write nothing into the work tree (another reviewer may share it, and its check reports a new file as an uncommitted change), and names the handback: a `## Verdict` block and a `## Gate record` section in the final message, which the parent stores. A role other than the two reviewers, a pin outside the worktree and a pin that is not a file are refused.
+
+### nx codex review-check
+
+```
+nx codex review-check --worktree PATH --head REVISION [--pin PATH=SHA256]... [--committed-only]
+```
+
+Run by the reviewer child from its own directory. Prints `TARGET_OK` and exits 0 only when the work tree it is in has exactly the brief's physical path and full HEAD, every `--pin` file has the brief's name and SHA-256, and no changed or untracked file is left unpinned, compared whole: a sibling checkout that shares the path as a prefix, an abbreviated revision, a different file name with the same digest, and an uncommitted file the brief does not name all fail. With `--committed-only` the uncommitted changes are ignored. Anything else prints `TARGET_MISMATCH` with each difference and exits 1, and so does a directory that is not in a git work tree. The reviewer's profile tells it to stop and return the output when it is not `TARGET_OK`.
+
+### nx codex review-collect
+
+```
+nx codex review-collect --child ID [--child ID]... [--sent ID]...            (messages on standard input)
+nx codex review-collect --state FILE [--child ID]... [--record ID] [--failed ID]
+```
+
+The parent's side of a review pair. `--child` names the dispatched children (their `task_name`s). The stateless form, which the rendered review skills use, writes no file and so works in a read-only parent: every final message received so far goes on standard input, each after a header line `=== verdict ID ===` (`=== failed ID ===` for a child that closed or errored with no verdict), and the parent calls it again with all the messages it then holds. `--sent ID` names each child whose message is piped in, and the headers in the input must be exactly those children: a child's own text can contain a line that imitates another child's header, so a header that `--sent` does not name, a `--sent` child with no header, and a header that appears twice are refused with the child named. `--sent` belongs to this form only. Pipe them in with `printf %s '<text>' | nx codex review-collect ...`: a here document fails under a read-only sandbox, because zsh makes a temporary file for it. The stateful form keeps a JSON file between calls (`--record ID` reads one child's final message from standard input, `--failed ID` marks a child with no verdict); put the file outside the reviewed work tree, where inside one it counts as an uncommitted change (the command says so on standard error).
+
+After each call the first word printed is the instruction: `HOLD` (a message has a line that begins `TARGET_MISMATCH`: triage nothing, fix the target, dispatch again), `FAILED` (a child ended with no verdict, or its final message has neither a `## Verdict` block nor a mismatch line, such as an empty message or `nx: command not found`), `WAIT` (call `wait_agent` again for the children named) or `DONE` (every verdict is in; each follows with its first line). `HOLD` outranks `FAILED`, which outranks `WAIT`. The exit status is 0 for `DONE` and 1 for the rest. A verdict from a child that was not named, a second different verdict from one child, a child named twice and a state file this command did not write are refused.
 
 ## nx collection
 
@@ -4052,10 +4093,15 @@ own result, `nx doctor` additionally runs the cheap, read-only subset of the
 `--check-*` diagnostics inline: `resources`, `plan-library`, `taxonomy`,
 `aspect-queue`, `t1`, `engine-activity`, `index-failures`, `fanout-floor`,
 `ghost-sweep`, `harness-grant`, `docs-aspects-config`, `sensitive-in-aspect-eligible`, `sensitive-with-aspects`,
-`sensitive-in-external-embedder`, `sensitivity-mcp-output`, `uri-residue`
-(the last nine have no `--check-*` flag of their own, `fanout-floor` through
-`uri-residue`: they only run as part of this supplementary set. `t1` does have
+`sensitive-in-external-embedder`, `sensitivity-mcp-output`, `uri-residue`, `codex`
+(the last ten have no `--check-*` flag of their own, `fanout-floor` through
+`codex`: they only run as part of this supplementary set. `t1` does have
 `--check-t1`).
+`codex` (RDR-268 Step 4, nexus-c6t9v.1.9) prints rows only when a Codex CLI is on the machine (`NX_CODEX_BIN`, `codex` on `PATH`, or the ChatGPT
+app's copy), and one line saying so otherwise: the Codex version against the verified floor (0.177.4) and whether the conexus hooks are
+trusted, untrusted or changed since trusted (Codex skips the last two without a message). The trust is recomputed from `config.toml` in
+`$CODEX_HOME` and the installed plugin; the only Codex process started is `codex --version`, run in an empty temporary `CODEX_HOME` that is removed afterwards (the real Codex writes under its home even for that), and the whole row is bounded at 3 s. It warns
+and never gates. The Codex `setup_status` answer carries the same rows.
 `docs-aspects-config` (nexus-l46pu round 2) warns when a local
 `aspects.docs_collections` glob matches a registered `docs__` collection
 whose engine `aspects_enabled` is not yet `True` — the engine is
@@ -4146,7 +4192,7 @@ nx doctor --fix-paths --dry-run # Preview migration without applying
 
 | Flag | Description |
 |------|-------------|
-| `--check-search` | Run probes 3a and 3b: the name-resolution canary from `src/nexus/name_canaries.py`, then a retrieval probe that queries each collection with one of its own chunks and checks that some other chunk survives the distance threshold. A collection whose nearest real neighbours all fall past its threshold is a warning row naming that distance, the threshold, and the sample it rests on. Exits 2 only when a surface raises or a collection's registered embedding model disagrees with the model its own catalog row's content type calls for: a row-consistency check, not a compare against the label's model token, which is not authority once the one-row rename is live (8.5.6 and later, after the engine's restart, a rename changes only the label); a collection whose row has no content type is judged by its label (RDR-087 Phase 3) |
+| `--check-search` | Run probes 3a and 3b: the name-resolution canary from `src/nexus/name_canaries.py`, then a retrieval probe that queries each collection with one of its own chunks and checks that some other chunk survives the distance threshold. A collection whose nearest real neighbours all fall past its threshold is a warning row naming that distance, the threshold, and the sample it rests on. Exits 2 when a surface raises, when a collection's registered embedding model is not one its own catalog row's content type allows, or when the model check judged nothing. The expected model follows the install's embedding posture (bge-768 on a local bge install, Voyage on the voyage profile and in cloud mode), and either family's model is accepted for a content type, since bge and Voyage collections can coexist (RDR-210): the posture's model, the Voyage canonical for that type, or the local bge token. Any other model (`voyage-code-3` on a docs collection) is `model_drift`. It is a row-consistency check, not a compare against the label's model token, which is not authority once the one-row rename is live (8.5.6 and later, after the engine's restart, a rename changes only the label); a collection whose row has no content type is judged by its label, and a collection with no content type in either (an engine-minted `c<id>`) is counted as unjudged and printed in a `Model check:` line (`model_check` in `--json`). When every examined collection is unjudged the line says NOT RUN and the exit is 2: nothing was compared, so it is not a pass (RDR-087 Phase 3; GH #1702) |
 | `--check-resources` | Probe POSIX semaphore headroom and count orphan multiprocessing trackers (MinerU workers and trackers re-parented to init after ungraceful MCP shutdowns; each holds POSIX semaphores until it exits). Exits 2 with `Errno 28` when the namespace is exhausted. Only your own processes are counted: another user's tracker is neither counted nor named. Zero is a green row. Any orphan is a warning that names the owner, the first ten pids and the total count, and prints a `kill -TERM` line for those pids (never SIGKILL a tracker; run the check again for the rest). At 1000 or more the row is marked URGENT and printed on stderr |
 | `--check-index-runs` | Run only the three index-run rows (they also run in the default sweep), read from the engine's census routes (engine 0.1.189 or later; an older engine prints them not checked): stale index-run fences, failed index runs with hidden chunks, and tumbler allocator drift (which counts tombstoned children, as the engine's own sweep does). Exits as the default sweep does on a failing row |
 | `--check-taxonomy` | Verify the `topic_links` ≡ projection-assignment invariant (GH #252) against the ENGINE. Exits 1 on drift or an engine-side error, 2 when no engine answers or the deployed engine lacks the `/links/drift` route (unverifiable is not a pass; the frozen-SQLite fallback was deleted 2026-08-29 — there is no path back to that era) |

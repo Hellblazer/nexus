@@ -103,8 +103,9 @@ AUDIENCE_MODULE_NAMES = ("_audience", "nexus.hooks._audience")
 #: A module-level string constant this long is text somebody can read; shorter ones are names and fragments.
 CENSUS_MIN_CHARS = 40
 HOOK_DIRS = ("conexus/hooks/scripts", "src/nexus/hooks")
-EXTRA_MODULES = ("src/nexus/session_start_guidance.py",)
+EXTRA_MODULES = ("src/nexus/session_start_guidance.py", "src/nexus/codex_doctor.py", "src/nexus/_hook_runtime/codex_adapter.py")
 MIN_REGISTRATIONS = 22
+MIN_CODEX_REGISTRATIONS = 5
 MAX_DECISION = 13
 
 _ENTRY_FIELDS = ("audience", "gate", "evidence", "target_state", "phase")
@@ -132,6 +133,45 @@ def registrations(hooks_json: dict) -> list[dict]:
             for hook in group.get("hooks", []):
                 key, argv = registration_key(event, hook)
                 out.append({"key": key, "event": event, "matcher": group.get("matcher", ""), "argv": argv, "hook": hook})
+    return out
+
+
+def codex_registrations(hooks_json: dict) -> list[dict]:
+    """The registrations of the Codex package's ``hooks/hooks.json`` (RDR-268 Step 4). A command hook is a ``command`` string, not an
+    argv list, and an ``mcp_tool`` one names a server and a tool; the key is the event plus either."""
+    out = []
+    for event, groups in hooks_json["hooks"].items():
+        for group in groups:
+            for hook in group.get("hooks", []):
+                what = f"mcp_tool {hook['server']} {hook['tool']}" if hook.get("type") == "mcp_tool" else str(hook.get("command", ""))
+                out.append({"key": f"{event} {what}", "event": event, "hook": hook})
+    return out
+
+
+def codex_problems(manifest: dict, codex_hooks_json: dict, repo: Path) -> list[str]:
+    """Every disagreement between the manifest's ``codex_registrations`` and the Codex package's hooks file. A registration the
+    manifest does not name, a stale entry, a missing field or module, and a hollow file (fewer than the floor) all fail."""
+    out: list[str] = []
+    live = codex_registrations(codex_hooks_json)
+    if len(live) < MIN_CODEX_REGISTRATIONS:
+        out.append(f"the Codex hooks file has {len(live)} registrations, fewer than the floor {MIN_CODEX_REGISTRATIONS}")
+    declared = {str(d.get("key")): d for d in manifest.get("codex_registrations") or []}
+    for r in live:
+        d = declared.get(r["key"])
+        if d is None:
+            out.append(f"the Codex hooks file registration {r['key']!r} has no codex_registrations entry")
+            continue
+        if d.get("event") != r["event"]:
+            out.append(f"codex registration {r['key']!r}: event differs from the hooks file")
+        out += _entry_problems(f"codex registration {r['key']!r}", d)
+        if not d.get("modules"):
+            out.append(f"codex registration {r['key']!r}: names no implementing module")
+        for m in d.get("modules") or []:
+            if not module_file(repo, m).is_file():
+                out.append(f"codex registration {r['key']!r}: module {m} does not exist")
+    for key in declared:
+        if key not in {r["key"] for r in live}:
+            out.append(f"codex_registrations names {key!r}, which the Codex hooks file does not have")
     return out
 
 

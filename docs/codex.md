@@ -94,6 +94,20 @@ Codex context) and Context7. `conexus-prose-edit` brings the prose-edit
 skills. Commands and agent roles from the Claude plugins appear in Codex as
 skills, named `$plugin:skill`, for example `$conexus:rdr-gate`.
 
+### Trust the hooks
+
+The conexus plugin registers five Codex hooks: session notes, the mail check at each
+prompt, a checkpoint before a compaction, an optional review check at stop, and a
+flush of flagged scratch at session end. Codex runs a plugin hook only after you
+trust it, and it skips an untrusted hook without a message, so a fresh install has
+none of them running. Open `/hooks` in Codex and trust the conexus hooks.
+
+Codex distrusts them again whenever a plugin file changes, so trust them again after
+each plugin upgrade. `nx doctor` shows whether the hooks are trusted, untrusted or
+changed since you trusted them. The hooks are `nx-hook` commands that Codex starts
+with its own `PATH`; if `command -v nx-hook` finds nothing in a login shell, they do
+nothing. [MCP hosts](mcp-hosts.md#hooks-and-trusting-them) lists each hook.
+
 ### Write the servers into your Codex config
 
 Run this once, after you add the plugins, so that it can see whether `sn` is
@@ -122,7 +136,7 @@ builds a second copy that Nexus does not use.
 
 If `nx upgrade` reports that it could not update the Codex plugins, run
 `codex plugin marketplace upgrade nexus-plugins` yourself. Start a new session
-after an update.
+after an update, and [trust the hooks](#trust-the-hooks) again.
 
 ## Servers in your own Codex config: `nx codex install-servers`
 
@@ -191,11 +205,28 @@ restarts. Threads that share one server process keep their identities apart.
 Address mail to a thread's identity (`i` and digits), as for a Claude session.
 The mailbox skill describes how.
 
-Mail does not appear by itself yet. To look at your mail, call `tuple_rd` on
-your own mailbox (`mailbox/i…`). To take a message, claim it with `tuple_in`,
-then finish with `tuple_ack`. The mailbox and peer-messaging skills walk
-through it. The check that shows new mail when you send a prompt comes with
-the Codex hooks, which this release does not include.
+Once you have [trusted the hooks](#trust-the-hooks), the plugin looks at your
+mail each time you send a prompt. A hook calls the `mailbox_peek` tool of the
+`nexus` server, which lists your thread's pending messages by reference and
+sender label and never shows a message body. When mail waits, the model sees one
+notice naming each sender and message reference. When none waits, the prompt
+goes through with nothing added. A message you have been told about is not
+listed again until the server restarts. The exact text and the failure cases are
+in the [`mailbox_peek` contract](mcp-hosts.md#mailbox_peek-contract). If the
+check cannot run (no usable identity, a slow or failing engine), the notice says
+that mail could not be checked, and your prompt is not held up for more than the
+hook's 3 second timeout.
+
+To read a message, claim it with `tuple_in`, then finish with `tuple_ack`;
+reading it there is what takes it off the list. To look at your mailbox
+yourself, call `tuple_rd` on `mailbox/i…`. The mailbox and peer-messaging
+skills walk through it.
+
+`mailbox_peek` needs engine-service v0.1.213 or later. On an older engine it says
+once that it cannot list mailbox references, and then adds nothing. Restart Codex
+after an engine upgrade: the nx-mcp server caches the capability answer for the
+life of its process, and the threads of one Codex instance share that process, so
+a new thread does not reset it.
 
 Mail a Codex thread sends is labelled `[unverified]` on a receiver whose CLI
 and plugin are older than this release, because older receivers cannot look
@@ -236,6 +267,33 @@ active agents in all, and you are one of them, so at most three children run
 at once. The skills carry these instructions, so a skill that dispatches a
 reviewer already does this.
 
+### Agent profiles and the two reviewers
+
+A Codex plugin cannot ship agent profiles, so run `nx codex install-agents` once
+(`nx codex install-servers` does it too). It copies the roles' profiles into
+`$CODEX_HOME/agents`, or into a project's `.codex/agents` with `--project`, and
+`nx upgrade` refreshes them. With a profile installed, name it in `spawn_agent`'s
+`agent_type`, for example `nexus-code-review-expert`, and the child starts with
+that role's instructions. Pass the role's effort in `reasoning_effort` when
+`spawn_agent` accepts it. Without a profile, the child reads the role's skill
+instead.
+
+For an independent review, dispatch both `nexus-code-review-expert` and
+`nexus-substantive-critic`, each with `fork_turns` set to `"none"`:
+
+1. `nx codex review-brief` builds each reviewer's brief: the task, the worktree,
+   the full revision, a digest for each uncommitted file and the condition for
+   shipping.
+2. The reviewer runs `nx codex review-check` first and goes on only when it prints
+   `TARGET_OK`, so it reviews the tree the brief names.
+3. You pass both final messages to `nx codex review-collect`. It says WAIT until
+   both are in, HOLD when a reviewer saw a different tree, and FAILED for a child
+   that ended without a `## Verdict` block.
+
+Codex has no per-role tool limits, so the reviewers' read-only rule is advice in
+their instructions. The commands are in the [CLI reference](cli-reference.md#nx-codex-install-agents)
+and the rules in [MCP hosts](mcp-hosts.md#servers-in-your-own-codex-config-nx-codex-install-servers).
+
 ## What differs from Claude Code
 
 - **No per-role tool limits.** Codex ignores the tool settings in a role
@@ -247,11 +305,18 @@ reviewer already does this.
   agent ends its turn and your answer arrives as your next message. When the
   tool is not in the agent's tool list, the agent asks in plain text and ends
   its turn.
-- **Claude-only parts.** Claude hooks, automatic dispatch, channel
-  notifications and Tool Spill do not apply in Codex.
+- **Claude-only parts.** Claude's hook events, automatic dispatch, channel
+  notifications and Tool Spill do not apply in Codex. The package registers
+  five hooks of its own, which you [trust](#trust-the-hooks) before they run.
 - **Serena.** Activate your project in Serena explicitly.
 
 ## Troubleshooting
+
+**Mail does not show up when you send a prompt.** The conexus hooks are untrusted
+or changed since you trusted them (run `nx doctor`, then trust them in `/hooks`),
+`nx-hook` is not on the `PATH` Codex was started with, or the engine is older than
+v0.1.213 (the notice says it cannot list mailbox references). After an engine
+upgrade, restart Codex.
 
 **A Nexus or Serena tool is missing.** The tool budget is full, and Codex has
 hidden the tool. Run `nx codex install-servers` and start a new session. To see

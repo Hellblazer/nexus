@@ -1,0 +1,69 @@
+{
+ "codex": "0.177.4 hooks/list currentHash, declaration half",
+ "hooks": {
+  "PreCompact": {
+   "group": {
+    "hooks": [
+     {
+      "command": "nx-hook codex-compact --codex",
+      "timeout": 10,
+      "type": "command"
+     }
+    ]
+   },
+   "hash": "sha256:a99ae661b1cb15d8bbd449213d2acd2b19ecd7674f2c9f72a7c460bd2c4f8877"
+  },
+  "SessionEnd": {
+   "group": {
+    "hooks": [
+     {
+      "command": "nx-hook codex-session-end --codex",
+      "timeout": 3,
+      "type": "command"
+     }
+    ]
+   },
+   "hash": "sha256:2c3670c54de9a84d850fc6ea587e424c3ef85977b4b27f801f44932071b10181"
+  },
+  "SessionStart": {
+   "group": {
+    "hooks": [
+     {
+      "additionalContextLimit": 6000,
+      "command": "nx-hook codex-session-start --codex",
+      "statusMessage": "Loading conexus session notes",
+      "timeout": 10,
+      "type": "command"
+     }
+    ]
+   },
+   "hash": "sha256:92cf47ab7c6d859b5f0a8da7e946786d2cf9786688ef7f4c2658a6a9daca5871"
+  },
+  "Stop": {
+   "group": {
+    "hooks": [
+     {
+      "command": "nx-hook codex-stop-review --codex",
+      "timeout": 10,
+      "type": "command"
+     }
+    ]
+   },
+   "hash": "sha256:ff7e1e43213e6854b302aaa38f9ecec0a61a2bd4079d47aa86eeec039d4a0613"
+  },
+  "UserPromptSubmit": {
+   "group": {
+    "hooks": [
+     {
+      "input": {},
+      "server": "nexus",
+      "timeout": 3,
+      "tool": "mailbox_peek",
+      "type": "mcp_tool"
+     }
+    ]
+   },
+   "hash": "sha256:30970b7e86bf905c20931a4b394c7ff294362e97ea0ab36bc3f1929b82c7319b"
+  }
+ }
+}

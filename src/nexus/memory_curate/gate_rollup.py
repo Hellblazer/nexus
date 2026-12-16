@@ -38,7 +38,7 @@ WRITER = "nx-memory-gate-rollup"
 #: The verdict vocabulary the review agents mandate (``gate_record.lua`` OUTCOMES).
 VERDICTS = frozenset({"justified", "partial", "not-justified"})
 
-_HEADER_LINE = re.compile(r"^(kind|bead|rdr|sha|outcome|date):[ \t]*(.*?)\s*$")
+_HEADER_LINE = re.compile(r"^(kind|bead|rdr|role|sha|outcome|date):[ \t]*(.*?)\s*$")
 #: An outcome line of an older record: ``- **outcome**: justified``, ``**outcome:** `partial```, ``outcome: justified``.
 #: The last one in the body is the verdict, as in ``gate_record.lua``.
 _OUTCOME_LINE = re.compile(r"^[ \t]*[-*]?[ \t]*(?:\*\*outcome:?\*\*:?|outcome:)[ \t]*[`*]*([A-Za-z-]+)", re.MULTILINE | re.IGNORECASE)
@@ -120,7 +120,7 @@ def title_in_phase(title: str, phase: str) -> bool:
 
 
 def header_fields(content: str) -> dict[str, str]:
-    """The field lines ``gate_record`` writes at the top of a record (kind, bead, rdr, sha, outcome, date).
+    """The field lines ``gate_record`` writes at the top of a record (kind, bead, rdr, role, sha, outcome, date).
 
     Reading stops at the first blank or non-field line, so a line of the body never stands in for a header field;
     the first occurrence of a key wins. An older record has no header and yields ``{}``."""

@@ -128,6 +128,56 @@ final class Rdr229P40bPciSupport {
         PgContainerHelper.ownChunks(su, tenant, coll, hex);
     }
 
+    /**
+     * The mean recall below which a canary run fails. It is not a pin on this index's recall; {@code PciCanaryTest} and
+     * {@code PciPlanAndRecallIntegrationTest} hold recall on other fixtures. Inferred from {@code PciCanary}'s scoring, not observed: a mean near 0 means the
+     * HNSW page came back empty while the exact page did not; an error, an unused index and an empty exact page (a wrong schema or target) read UNMEASURED,
+     * which fails separately. Observed on this fixture, 130 canary readings on chas (90 from 30 workers-test runs of three shapes each, 40 from 10 runs of the
+     * workers and tombstone tests after this change): the lowest mean recall was 0.9946, the lowest single-query recall 0.9333, and none read RED. The one
+     * RED seen is CI run 49629198152: queries=10, top1_misses=1, min_recall 0.9750, mean_recall 0.9986, with the plan on the intended id index, 10 hits and
+     * ef 600; that run's CONTROL shape read the same min and mean with no top-1 miss, GREEN. 0.9 is a chosen value, below the lowest mean seen and above the
+     * weak-graph means measured in nexus-p2m1x.35 (0.30 to 0.82 for m 4, ef_construction 8); it is a judgement, not derived.
+     */
+    static final double CANARY_RECALL_FLOOR = 0.9;
+
+    /**
+     * The most queries of the ring of {@link #QUERIES} that may miss their top-1 in a RED run. The CI red had 1 and no local run had one. 2 is a chosen
+     * value resting on that one observation; a run that loses the top-1 of more than a fifth of its queries fails as a broad loss. How often a build
+     * gives 3 or more such misses is unmeasured, so this cap can itself fail on a rare build.
+     */
+    static final int CANARY_MAX_TOP1_MISSES = 2;
+
+    /**
+     * The failures of a canary run that matter to a test whose subject is that the workers run on a schema: the run measured (not UNMEASURED, whose reason
+     * says an error, an unused index or too few queries), it ran queries, its mean recall is at or above {@link #CANARY_RECALL_FLOOR}, and it has at most
+     * {@link #CANARY_MAX_TOP1_MISSES} top-1 misses. GREEN and RED are both accepted: the policy's red line (any top-1 miss, or a mean under 0.99) is
+     * the canary's own tests' subject. On a RED the reconciler does not REINDEX a fresh index ({@code PciReindexPolicy.RED_REINDEX_MIN_INTERVAL} is
+     * 24 hours from the build), so the result the caller reads is the one measured after the build ({@link #afterBuildCanaryFailures} checks it).
+     */
+    static List<String> canaryFailures(String what, PciCanary.Result result) {
+        List<String> out = new ArrayList<>();
+        if (result.state() == PciCanary.State.UNMEASURED) {
+            out.add(what + ": the canary did not measure: " + PciCanary.line(result));
+        } else if (result.meanRecall() == null || result.meanRecall() < CANARY_RECALL_FLOOR) {
+            out.add(what + ": the canary's recall is below " + CANARY_RECALL_FLOOR + ": " + PciCanary.line(result));
+        } else if (result.top1Misses() > CANARY_MAX_TOP1_MISSES) {
+            out.add(what + ": the canary missed the top-1 of more than " + CANARY_MAX_TOP1_MISSES + " queries: " + PciCanary.line(result));
+        }
+        if (result.queries() < 1) {
+            out.add(what + ": the canary ran no queries (the ring reader read none)");
+        }
+        return out;
+    }
+
+    /** {@link #canaryFailures}, and the result is the one measured right after the build, not a later re-measure that replaced it. */
+    static List<String> afterBuildCanaryFailures(String what, PciCanary.Result result) {
+        List<String> out = canaryFailures(what, result);
+        if (!"after_build".equals(result.trigger())) {
+            out.add(what + ": the result read is not the one measured after the build (a re-measure replaced it): " + PciCanary.line(result));
+        }
+        return out;
+    }
+
     /** What the canary's statement does for {@code target}: routed exact or HNSW, the ef, and the plan, for the message of a failure that is a defect of the harness. */
     static String diagnose(PciCanary.Statements statements, PciCanary.Target target) {
         try {

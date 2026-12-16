@@ -458,7 +458,7 @@ class PciCanaryEfDiagnosisTest {
     /** Minor note: the first re-measure of an index the engine rebuilt at other parameters is diagnosed, beside the red_unfixed run before it. */
     @Test
     void aRedRunOfAnIndexRebuiltAtOtherParameters_isDiagnosed_withNoRedUnfixedQueryListed() {
-        PciCatalog.Anchor rebuilt = PLAIN.withBuildParams(new PciCatalog.BuildParams(32, 200));
+        PciCatalog.Anchor rebuilt = PLAIN.withBuildParams(new PciCatalog.BuildParams(16, 200));
         Result r = canary(redScript(), t -> rebuilt).run(TARGET, "daily");
 
         assertThat(r.state()).isEqualTo(State.RED);

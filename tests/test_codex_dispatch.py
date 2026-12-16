@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_codex_plugins as builder  # noqa: E402
 
 TREE = ROOT / "codex"
-ROLES = {"developer": ("conexus", "do not call the Serena tools (`mcp__serena__*`)"),
+ROLES: dict[str, tuple[str, ...]] = {"developer": ("conexus", "do not call the Serena tools (`mcp__serena__*`)"),
          "line-editor": ("conexus-prose-edit", "use only the read, search and file-listing tools and change nothing")}
 
 
@@ -25,7 +25,7 @@ def test_role_dispatch_becomes_an_independent_spawn_with_the_role_skill_and_rest
     out = builder.translate(text, ROLES)
     assert "Agent tool" not in out and "subagent_type" not in out
     assert "`spawn_agent`" in out and '`fork_turns` set to `"none"`' in out
-    assert "tells the child to open and follow the `conexus:developer` role skill" in out and "`wait_agent`" in out
+    assert "tell the child to open and follow the `conexus:developer` role skill" in out and "`wait_agent`" in out
     assert ROLES["developer"][1] in out
     assert out.endswith("carries the following relay. Go.")
 
@@ -140,3 +140,93 @@ def test_the_guidance_says_what_to_do_when_the_question_tool_is_not_listed() -> 
     restricted (spec_plan.rs): without it the skill asks in plain text and ends the turn."""
     text = _skill_text("conexus", "review-code")
     assert "If `request_user_input_async` is not in your tool list, ask in plain text and end your turn" in text
+
+
+# --- agent profiles (nexus-c6t9v.2.6, .2.7): spawn_agent's `agent_type` names the installed profile ------------------------
+
+AGENT_TYPE = re.compile(r"`agent_type` set to `(nexus-[\w-]+)`")
+
+
+PROFILE_BRANCH = re.compile(r"When `spawn_agent` lists the `(nexus-[\w-]+)` agent type(.*?)When `spawn_agent` does not list it(.*?)Either way", re.S)
+
+
+def test_a_role_dispatch_names_the_profile_and_keeps_the_role_skill_as_the_fallback() -> None:
+    out = builder.translate("Dispatch the **developer** agent (Agent tool, `subagent_type: conexus:developer`) with the following relay.",
+                            ROLES)
+    branch = PROFILE_BRANCH.search(out)
+    assert branch, out
+    assert "pass `agent_type` set to `nexus-developer`" in branch[2] and "nx codex install-agents" in branch[2]
+    assert "open and follow" not in branch[2], "the profile branch never sends the child to the role skill"
+    assert "open and follow the `conexus:developer` role skill" in branch[3]
+    assert "omit `agent_type`" in branch[3]
+    assert "review-brief" not in out, "only the two reviewers get a brief builder"
+
+
+def test_the_profile_branch_gives_the_child_the_brief_alone_and_only_the_fallback_names_the_role_skill() -> None:
+    """A child with the profile already has the role as its instructions: the text must not also send it to the role skill,
+    whose body (before the trims) asks for writes. The two branches are separate sentences, one per case."""
+    out = builder.translate("Dispatch the **code-review-expert** agent (Agent tool, `subagent_type: conexus:code-review-expert`) with the following relay.",
+                            {**ROLES, "code-review-expert": ("conexus", "read-only", "high")})
+    profile_side, fallback_side = out.split("When `spawn_agent` does not list it", 1)
+    assert "role skill" in profile_side and "does not name a role skill" in profile_side
+    assert "open and follow" not in profile_side
+    assert "open and follow the `conexus:code-review-expert` role skill" in fallback_side and "omit `agent_type`" in fallback_side
+
+
+def test_a_reviewer_dispatch_builds_its_brief_with_the_review_command_and_holds_for_every_verdict() -> None:
+    roles = {**ROLES, "code-review-expert": ("conexus", "read-only", "high")}
+    out = builder.translate("Dispatch the **code-review-expert** agent (Agent tool, `subagent_type: conexus:code-review-expert`) with the following relay.",
+                            roles)
+    assert "pass `agent_type` set to `nexus-code-review-expert`" in out
+    assert "nx codex review-brief --role code-review-expert" in out
+    assert "--worktree <the checkout under review>" in out, "the brief builder is told which checkout, not left to the current directory"
+    assert "--committed-only" in out and "uncommitted changes you did not pin" in out
+    assert "nx codex review-collect --child" in out and "--state" not in out, "the skill's form is the stateless one"
+    assert "--sent <task_name>" in out and "refuses input whose headers are not exactly those children" in out
+    assert "=== verdict <task_name> ===" in out and "=== failed <task_name> ===" in out
+    assert "printf %s" in out and "no here document" in out, "a read-only parent's zsh cannot create a here document's temporary file"
+    assert "writes no file, so it runs in a read-only parent" in out
+    assert "HOLD" in out and "FAILED" in out and "WAIT" in out and "DONE" in out
+    assert "pinned with `--pin` as DELETED" in out and "leave nothing in it while they run" in out
+    assert "Hold on every verdict until it prints DONE" in out
+
+
+def test_a_dispatch_passes_the_source_agents_effort_and_the_two_reviewers_pass_high() -> None:
+    """The profile leaves effort to the dispatch (a role's own would lock it, 268-research-18), so the text must pass it."""
+    real = builder._roles(ROOT)
+    for reviewer in ("code-review-expert", "substantive-critic"):
+        out = builder.translate(f"Dispatch the **{reviewer}** agent (Agent tool, `subagent_type: conexus:{reviewer}`) with the following relay.", real)
+        assert "`reasoning_effort` set to `high` when the tool lists that property" in out, reviewer
+        assert "does not list it keeps the child on your effort, so omit it there" in out, reviewer
+    for stem, (plugin, _restrict, *rest) in real.items():
+        source = ROOT / ("prose-edit" if plugin == "conexus-prose-edit" else "conexus") / "agents" / f"{stem}.md"
+        declared = re.search(r"^effort: (\w+)$", source.read_text(encoding="utf-8").split("---\n", 2)[1], re.M)
+        assert rest == ([declared[1]] if declared else []), stem
+    assert any(not rest for _p, _r, *rest in real.values()), "a role whose source sets no effort passes none"
+    plain = builder.translate("Dispatch the **developer** agent (Agent tool, `subagent_type: conexus:developer`) with the following relay.", ROLES)
+    assert "reasoning_effort" not in plain.split("`wait_agent`")[0]
+
+
+def test_the_rendered_review_skills_pass_the_reviewers_effort() -> None:
+    text = _skill_text("conexus", "review-code")
+    assert "`reasoning_effort` set to `high`" in text and "review-collect" in text and "--worktree <the checkout under review>" in text
+
+
+def test_a_dispatch_with_no_role_names_no_profile() -> None:
+    out = builder.translate("Use the Agent tool with `subagent_type=\"general-purpose\"`. Go.", ROLES)
+    assert "agent_type" not in out
+
+
+def test_every_profile_a_rendered_skill_names_is_a_generated_profile() -> None:
+    named: set[str] = set()
+    for path in TREE.glob("*/skills/*/SKILL.md"):
+        named.update(AGENT_TYPE.findall(path.read_text(encoding="utf-8")))
+    generated = {p.stem for p in TREE.glob("*/agents/*.toml")}
+    assert len(named) >= 5, "the scan examined real dispatches"
+    assert named <= generated, named - generated
+
+
+def test_the_shared_guidance_tells_the_parent_to_pass_the_agent_type_when_it_is_listed() -> None:
+    text = (ROOT / "scripts/codex/guidance.md").read_text(encoding="utf-8")
+    assert "nexus-<role>" in text and "`agent_type`" in text and "role skill" in text
+    assert "nexus-<role>" in _skill_text("conexus", "implement")

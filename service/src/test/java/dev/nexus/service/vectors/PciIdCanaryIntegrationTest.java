@@ -162,7 +162,8 @@ class PciIdCanaryIntegrationTest extends PciIdIndexSupport {
         var before = r.canaryResults();
         assertThat(before).as("control, before the latch: the canary ran against the name index").containsKey(nameIndex);
         assertThat(before).as("and not against the id index").doesNotContainKey(idIndex);
-        assertThat(before.get(nameIndex).state()).as(PciCanary.line(before.get(nameIndex))).isEqualTo(PciCanary.State.GREEN);
+        assertThat(Rdr229P40bPciSupport.canaryFailures("control, name index", before.get(nameIndex))).as(PciCanary.line(before.get(nameIndex))).isEmpty();
+        assertThat(before.get(nameIndex).queries()).isEqualTo(QUERIES);
         assertThat(before.get(nameIndex).target().collectionId()).as("a name target carries no id").isNull();
 
         // after the latch: the name family retires, and the canary measures the id index
@@ -176,7 +177,7 @@ class PciIdCanaryIntegrationTest extends PciIdIndexSupport {
         PciCanary.Result result = after.get(idIndex);
         assertThat(result.target().collectionId()).isEqualTo(id);
         assertThat(result.target().collection()).as("the id's current label, for the ring").isEqualTo(coll);
-        assertThat(result.state()).as(PciCanary.line(result)).isEqualTo(PciCanary.State.GREEN);
+        assertThat(Rdr229P40bPciSupport.canaryFailures("id index", result)).as(PciCanary.line(result)).isEmpty();
         assertThat(result.queries()).isEqualTo(QUERIES);
         assertThat(result.meanRecall()).as("the recall is recorded").isNotNull().isGreaterThan(0.0);
 

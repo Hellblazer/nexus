@@ -279,6 +279,7 @@ final class PciReindexPhase {
      * ({@link PciRedRemedy#DEFAULTS}; the anchor holds no earlier {@code build} to restore, since the rebuild's anchor replaced it) and
      * re-measure. Green is cured; red is held as the first rollback would have held it; anything else records nothing, and the index
      * is no longer at the remedy's numbers, so this trigger does not fire again.
+     * The hold's reason names the pair the anchor records (the one the planner skipped), which may be a pair the policy has left.
      *
      * @return whether the rollback's REINDEX finished
      */
@@ -294,7 +295,12 @@ final class PciReindexPhase {
                 + "label for the id, so the rollback could not be re-measured; it is tried again a day on\"", name);
             return false;
         }
-        PciCatalog.BuildParams tried = PciRedRemedyPolicy.current().rebuildAt();
+        // This restores 16/64 (the rebuild's anchor held no earlier build), not the policy's pair. If the hold it writes names a pair other
+        // than the one the remedy would now try, that hold is stale and the remedy retries at the policy's pair a day later.
+        // the pair the planner skipped is the one the anchor records (the rebuild wrote it), which the policy may have left since
+        PciCatalog.Anchor standing = marks.anchor(leaf, name);
+        PciCatalog.BuildParams tried = standing != null && standing.buildParams() != null
+            ? standing.buildParams() : PciRedRemedyPolicy.current().rebuildAt();
         log.info("event=pci_red_remedy_rollback_retry index={} leaf={} collection={} detail=\"an earlier rollback did not land; the "
             + "index is still at the remedy's numbers, which the planner does not use\"", name, PciReconciler.leafId(leaf),
             r.collection());
@@ -503,7 +509,7 @@ final class PciReindexPhase {
         Leaf leaf = subject.leaf();
         String name = r.name();
         PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.DEFAULTS;
-        String reason = PciRedRemedy.ROLLED_BACK + " m=" + tried.m() + " ef_construction=" + tried.efConstruction();
+        String reason = PciRedRemedy.rolledBackReason(tried);
         log.warn("event=pci_red_remedy_rollback index={} leaf={} collection={} tried_m={} tried_ef_construction={} m={} "
             + "ef_construction={} detail=\"the planner does not use the rebuilt index; restoring the earlier parameters\"", name,
             PciReconciler.leafId(leaf), r.collection(), tried.m(), tried.efConstruction(), back.m(), back.efConstruction());

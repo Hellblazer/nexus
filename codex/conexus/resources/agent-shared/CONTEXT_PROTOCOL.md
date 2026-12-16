@@ -18,7 +18,7 @@ These agents **MUST proactively search** for context before starting:
 
 **Search Sources in Order**:
 1. **Bead**: where the project has a `.beads/` directory, `bd show <id>` for task context, design field, dependencies
-2. **Project Infrastructure**: Codex runs no start hook, so a dispatched agent starts without injected T2 context: read it on demand with `nx brief <topic>` or the `brief` tool)
+2. **Project Infrastructure**: this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested): read it on demand with `nx brief <topic>` or the `brief` tool)
 3. **T3 store**: mcp__nexus__search( `query="[topic]", corpus="knowledge", limit=5`
 4. **Catalog link graph**: `mcp__nexus__query( question="[topic]", follow_links="implements" )` — the `query` tool automatically boosts results from documents with precise `implements` links
 5. **T2 memory**: mcp__nexus__memory_get( `project="{project}", title="ACTIVE_INDEX.md"`
@@ -405,7 +405,7 @@ mcp__nexus__memory_get( project="{project}", title=""
 
 ## Usage in Agent Files
 
-Agents should reference this protocol instead of duplicating. `<plugin-root>` in the block stands for the plugin-root variable, spelled exactly as [agents/developer.md](../../agents/developer.md) spells it on its "This agent follows the Shared Context Protocol" line (copy that line's link target). This file is opened with `Read`, which does not substitute the variable, so it is not written out here.
+Agents should reference this protocol instead of duplicating. `<plugin-root>` in the block stands for the plugin-root variable, spelled exactly as [skills/developer/SKILL.md](../../skills/developer/SKILL.md) spells it on its "This agent follows the Shared Context Protocol" line (copy that line's link target). This file is opened with `Read`, which does not substitute the variable, so it is not written out here.
 
 ```markdown
 ## Context Protocol

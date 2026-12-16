@@ -347,6 +347,9 @@ final class VerifyingFinisher implements MoveFinisher {
         boolean completed;
         // set once terminateOrThrow has run in this transaction: a failure after it reports that the builds are already ended
         boolean[] buildsEnded = {false};
+        // set immediately before the move's own on_complete text runs: a lock timeout raised earlier (the registry row, the re-check) waited on
+        // something other than the chunk table's locks, and is not read for autovacuum
+        boolean[] onCompleteStarted = {false};
         try {
             completed = admin.transactionResult(cfg -> {
                 DSLContext tx = cfg.dsl();
@@ -376,7 +379,11 @@ final class VerifyingFinisher implements MoveFinisher {
                     tx.connection(c -> MoveSql.runOnComplete(c, dev.nexus.service.vectors.Rdr229ChunksFk.leafClaimCheck(move.label())));
                 }
                 if (onComplete != null && !move.unbounded()) {
-                    if (ChunkFamily.endsIndexBuilds(move) && !isAdoption(move)) {   // the adoption ends builders itself, once it holds its lock and is about to add
+                    // per move kind: the chunks swap ends the builds on its first attempt and on a retry after a real strike, and on none after an autovacuum-only
+                    // failure (the builds were ended before, and a builder that started since is a holder the next read sees). The adoption ends builders itself,
+                    // and only when its own lock times out with every blocker a builder (Rdr229ChunksFk, AdoptionBuilders): with an autovacuum holder it ends
+                    // none. A per-leaf validation ends none (this branch is bounded moves only)
+                    if (ChunkFamily.endsIndexBuilds(move) && !isAdoption(move) && !MoveRetryPolicy.lastWasAutovacuum(move)) {
                         // only now: the move is known to complete, so no pause or supersede ends a build for nothing
                         // best effort: a savepoint keeps a refused signal from aborting the transaction
                         try {
@@ -388,6 +395,7 @@ final class VerifyingFinisher implements MoveFinisher {
                         }
                     }
                     P41DropBuilds.grant(tx, move, builds);
+                    onCompleteStarted[0] = true;
                     tx.connection(c -> MoveSql.runOnComplete(c, onComplete));
                 }
                 return true;
@@ -422,7 +430,7 @@ final class VerifyingFinisher implements MoveFinisher {
                 move.drivingSchema(), move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage()), admin, buildsEnded[0]));
+                        : e.getMessage()), admin, buildsEnded[0], onCompleteStarted[0] ? autovacuumHolders(admin, move, raised) : null));
         }
         if (!completed) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
@@ -481,7 +489,7 @@ final class VerifyingFinisher implements MoveFinisher {
      * @return null on success, otherwise the result that ends the finish
      */
     private Result validateBeforeClaim(DSLContext admin, DataMove move, Context context) {
-        if (ChunkFamily.endsIndexBuilds(move) && !isLeafValidation(move)) {
+        if (ChunkFamily.endsIndexBuilds(move) && !isLeafValidation(move) && !MoveRetryPolicy.lastWasAutovacuum(move)) {
             Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
             if (now.isEmpty()) {
                 return Result.gone();
@@ -497,6 +505,7 @@ final class VerifyingFinisher implements MoveFinisher {
         }
         MoveReporter reporter = context.reporter();
         CompletionWatch[] watch = new CompletionWatch[1];
+        boolean[] onCompleteStarted = {false};   // see the bounded path: only a lock timeout of the move's own on_complete text is read for autovacuum
         try {
             boolean[] stoppedBefore = new boolean[1];
             admin.transaction(cfg -> {
@@ -524,6 +533,7 @@ final class VerifyingFinisher implements MoveFinisher {
                     return;
                 }
                 P41DropBuilds.grant(tx, move, builds);
+                onCompleteStarted[0] = true;
                 tx.connection(c -> MoveSql.runOnComplete(c, move.onComplete()));
             });
             if (stoppedBefore[0]) {
@@ -539,10 +549,11 @@ final class VerifyingFinisher implements MoveFinisher {
                 Optional<DataMove> now = DataMoveRegistry.reload(admin, move.label());
                 return now.isPresent() && now.get().paused() ? Result.paused(now.get()) : now.isEmpty() ? Result.gone() : Result.leftOpen();
             }
-            return Result.report(failure(admin, move, FailureHandler.Stage.ON_COMPLETE, null, raised,
+            return Result.report(new FailureHandler.Failure(move, FailureHandler.Stage.ON_COMPLETE, null, move.drivingSchema(),
+                move.drivingTable(), null, 0, raised,
                 "on_complete of " + move.label() + " did not complete: "
                     + FailureHandler.oneLine(raised != null ? "sqlstate=" + raised.getSQLState() + " " + raised.getMessage()
-                        : e.getMessage())));
+                        : e.getMessage()), admin, false, onCompleteStarted[0] ? autovacuumHolders(admin, move, raised) : null));
         } finally {
             if (watch[0] != null) {
                 watch[0].close();
@@ -784,6 +795,24 @@ final class VerifyingFinisher implements MoveFinisher {
     }
 
     // ── failures ───────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Test seam: the read of who holds the chunk table and its leaves; null reads the server ({@link AutovacuumBlockers#read}). */
+    java.util.function.Function<DSLContext, List<AutovacuumBlockers.Holder>> holdersReader;
+
+    /**
+     * After an {@code on_complete} that raised {@code raised}: for a lock timeout the server raised (55P03, not a refusal the move's own text raised) of a
+     * move whose lock target is the chunk table or its leaves ({@link AutovacuumBlockers#lockTarget}), who held the lock, read on the pass's session
+     * after the transaction rolled back and cancelling nothing ({@link AutovacuumBlockers}). Non-null only when every holder is an ordinary autovacuum
+     * worker; any doubt (no holder, another holder, a wraparound vacuum, a failed read) is null, and the failure is counted as before.
+     */
+    AutovacuumBlockers.Hold autovacuumHolders(DSLContext admin, DataMove move, SQLException raised) {
+        if (raised == null || !LOCK_NOT_AVAILABLE.equals(raised.getSQLState())
+                || (raised.getMessage() != null && raised.getMessage().contains(MoveRetryPolicy.MOVE_REFUSAL_MARKER))) {
+            return null;
+        }
+        var reader = holdersReader;
+        return reader == null ? AutovacuumBlockers.read(admin, move) : AutovacuumBlockers.read(admin, move, reader);
+    }
 
     private static FailureHandler.Failure failure(DSLContext admin, DataMove move, FailureHandler.Stage stage,
                                                   String tenant, SQLException raised, String detail) {

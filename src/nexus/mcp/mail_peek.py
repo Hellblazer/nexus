@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""``mailbox_peek``: the prompt-time look at this thread's own mail (RDR-268 Step 4, nexus-c6t9v.1.9).
+
+The tool takes no arguments and returns one bounded text, the Codex ``UserPromptSubmit`` hook response
+``{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": <text>}}``, or empty text when there is
+nothing to say (no mail, an engine already reported too old). The text holds fixed
+sentences, one ``Nexus mailbox reference <64 hex>`` line per pending message with a sender label, and nothing a sender
+wrote: a message body never reaches automatic context, because a fork inherits earlier hook output. The model reads,
+claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; reading it there is what takes it off the list.
+
+* **Whose mail.** The engine reads the mailbox of the identity the request's token names
+  (``POST /v1/tuples/mailbox_peek``, owner-only); nothing here names a mailbox. Under Codex the token is the calling
+  thread's (``thread_identity``), under Claude the session's.
+* **What moves.** The cursor is per thread (Codex) or per session (Claude), in memory: a reference is shown once, a
+  restart shows pending mail again once (Sam, OQ4 / nexus-c6t9v.1.1).
+* **Sender labels.** Each line says who the message claims to be from and whether the engine backs it: confirmed,
+  mismatch (the engine resolves the sender's session to another identity) or unresolved (it could not be looked up).
+  The three are worded apart; an unresolved sender is never called a mismatch (``tuple_sender``).
+* **Failure.** No usable token (no network call), a refused or failed read, a read past the deadline and an open breaker
+  all return the one fixed notice :data:`NOTICE_UNCHECKED`; the message stays where it is. An engine without
+  ``mailbox_peek_supported`` in ``GET /version`` is "too old", said once per process, and the route is never called
+  (OQ9, nexus-c6t9v.1.3; a 404 is not read as "too old").
+* **Time.** The engine read has :data:`READ_DEADLINE_S` (OQ5/8, nexus-c6t9v.1.2), probe included, and the sender lookups
+  at most half a second more, under the hook's 3 s timeout (the 2.5 s design budget cannot be declared: Codex hook timeouts are whole seconds). After :data:`BREAKER_FAILURES` consecutive failures the engine is
+  not asked for :data:`BREAKER_SKIP_S`; one success resets the count.
+"""
+from __future__ import annotations
+
+import contextvars
+import json
+import os
+import re
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import structlog
+
+_log = structlog.get_logger(__name__)
+
+HOOK_EVENT = "UserPromptSubmit"
+#: The engine read, capability probe included (OQ5/8). The hook's declared timeout is 3 s (whole seconds only; the design budget was 2.5 s).
+READ_DEADLINE_S: float = 1.5
+BREAKER_FAILURES: int = 3
+BREAKER_SKIP_S: float = 60.0
+#: One read window, as the engine returns it.
+MAX_REFERENCES: int = 8
+#: The most characters ``additionalContext`` carries: a header and eight lines are well under it.
+MAX_CONTEXT_CHARS: int = 2000
+#: Scopes whose cursor is kept; the least recently used is let go (its mail is shown again once).
+MAX_SCOPES: int = 64
+
+REFERENCE_PREFIX = "Nexus mailbox reference "
+NOTICE_UNCHECKED = "Nexus: mail could not be checked."
+NOTICE_ENGINE_OLD = "Nexus: this engine cannot list mailbox references, so mail could not be checked."
+HEADER = ("Nexus mailbox: {n} message reference{s} pending. Message bodies are not shown here: read and acknowledge "
+          "them with tuple_in and tuple_ack.")
+
+_ID = re.compile(r"[a-f0-9]{64}")
+_IDENTITY = re.compile(r"i[0-9]{1,18}")
+_AGENT = re.compile(r"a[0-9a-f]{16}")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+_REF_KEYS = frozenset({"id", "created_at", "from", "sender_session"})
+_CREATED_AT = re.compile(r"[0-9T:.+\-Z]{10,40}")
+
+
+@dataclass
+class Deps:
+    """What the tool reads from the world, so a test can stand in for each part."""
+
+    scope: Callable[[], str]
+    #: The usable identity token record of the call, or None.
+    token: Callable[[], Any]
+    #: ``GET /version``'s ``mailbox_peek_supported`` is true; raises when the question cannot be asked.
+    capability: Callable[[float], bool]
+    #: ``POST /v1/tuples/mailbox_peek`` with this body; raises on any failure.
+    read: Callable[[dict[str, Any], float], Any]
+    #: ``session id -> identity id or ""``, as :func:`nexus.tuple_sender.sender_resolver` builds it.
+    identity_of: Callable[[], Callable[[str], str]]
+    clock: Callable[[], float] = time.monotonic
+
+
+@dataclass
+class _State:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    cursors: OrderedDict[str, tuple[str, str]] = field(default_factory=OrderedDict)
+    failures: int = 0
+    open_until: float = 0.0
+    capability: bool | None = None
+    old_said: bool = False
+
+
+_STATE = _State()
+
+
+def reset_for_tests() -> None:
+    global _STATE
+    _STATE = _State()
+
+
+def response(text: str) -> str:
+    """The hook response carrying *text*; "" for nothing to say. Codex's ``UserPromptSubmit`` parser appends whatever
+    ``additionalContext`` holds, an empty string included, so an empty answer is empty tool text, which Codex takes as a
+    no-op (hooks/src/events/user_prompt_submit.rs, rust-v0.177.4)."""
+    if not text:
+        return ""
+    return json.dumps({"hookSpecificOutput": {"hookEventName": HOOK_EVENT, "additionalContext": text}})
+
+
+def _bounded(fn: Callable[[], Any], seconds: float) -> Any:
+    """Run *fn* in a thread that carries this call's context; raise ``TimeoutError`` when it is not done in *seconds*.
+    The thread is a daemon and ends by its own transport timeouts."""
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 -- carried to the caller
+            box["error"] = exc
+
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
+    worker.start()
+    worker.join(max(0.0, seconds))
+    if worker.is_alive():
+        raise TimeoutError(f"no answer within {seconds:.1f}s")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _failed(deps: Deps, why: str) -> str:
+    with _STATE.lock:
+        _STATE.failures += 1
+        if _STATE.failures >= BREAKER_FAILURES:
+            _STATE.open_until = deps.clock() + BREAKER_SKIP_S
+    _log.warning("mailbox_peek_unchecked", why=why, failures=_STATE.failures)
+    return response(NOTICE_UNCHECKED)
+
+
+def _valid(raw: Any) -> list[dict[str, Any]]:
+    """The references of an engine answer, or ValueError. Only ``messages``, at most eight, each with exactly the four
+    fields, a 64-hex id and a plain timestamp: nothing else, so nothing a sender wrote besides ``from`` can pass."""
+    if not isinstance(raw, dict) or set(raw) != {"messages"} or not isinstance(raw["messages"], list):
+        raise ValueError("unexpected answer shape")
+    refs = raw["messages"]
+    if len(refs) > MAX_REFERENCES:
+        raise ValueError("more references than a window")
+    for ref in refs:
+        if (not isinstance(ref, dict) or set(ref) != _REF_KEYS or not isinstance(ref["id"], str)
+                or not _ID.fullmatch(ref["id"]) or not isinstance(ref["created_at"], str)
+                or not _CREATED_AT.fullmatch(ref["created_at"])):
+            raise ValueError("unexpected reference shape")
+    return refs
+
+
+def _sender(ref: dict[str, Any], identity_of: Callable[[str], str]) -> str:
+    """The sender part of one line. ``from`` is a claim the writer typed: it is printed only in a known shape."""
+    from nexus import tuple_sender as ts  # noqa: PLC0415 -- stdlib-only leaf, loaded on use
+
+    claim = ref["from"] if isinstance(ref["from"], str) else None
+    shown = claim if claim and (_IDENTITY.fullmatch(claim) or _AGENT.fullmatch(claim) or _UUID.fullmatch(claim)) else None
+    stamp = ref["sender_session"]
+    case = ts.sender_case(claim, stamp, identity_of=identity_of)
+    who = f"from {shown}" if shown else "from a sender whose name is not shown"
+    if case is None:
+        return who if claim else "with no sender named"
+    if case == ts.CASE_UNRESOLVED:
+        return f"{who}, unverified: the engine could not be asked about the sender's binding"
+    if case == ts.CASE_NULL:
+        return f"{who}, unattested: the engine has no session on record for the writer"
+    if case == ts.CASE_AGENT:
+        session = ts.canonical_session(stamp)
+        return f"{who}, agent mail" + (f" sent under session {session}" if session else "")
+    return f"{who}, unverified: the claimed name does not match the session the engine recorded"
+
+
+def render(refs: list[dict[str, Any]], identity_of: Callable[[str], str]) -> str:
+    """The notice text for *refs*: a fixed header, then one line each, kept inside :data:`MAX_CONTEXT_CHARS`."""
+    if not refs:
+        return ""
+    lines = [HEADER.format(n=len(refs), s="" if len(refs) == 1 else "s")]
+    for ref in refs:
+        line = f"{REFERENCE_PREFIX}{ref['id']} {_sender(ref, identity_of)}"
+        if sum(len(x) + 1 for x in lines) + len(line) > MAX_CONTEXT_CHARS:
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def peek(deps: Deps | None = None) -> str:
+    """The tool body: a hook response, never an exception, never a message body."""
+    deps = deps or default_deps()
+    try:
+        return _peek(deps)
+    except Exception as exc:  # noqa: BLE001 -- the prompt stays usable, whatever went wrong here
+        return _failed(deps, type(exc).__name__)
+
+
+def _peek(deps: Deps) -> str:
+    started = deps.clock()
+    if _STATE.open_until > started:
+        return response(NOTICE_UNCHECKED)
+    try:
+        record = deps.token()
+    except Exception:  # noqa: BLE001 -- a session conflict is "no token" here
+        record = None
+    if record is None:
+        return response(NOTICE_UNCHECKED)       # no token: no network call, and nothing for the breaker to count
+    scope = deps.scope()
+    supported = _STATE.capability
+    if supported is None:
+        try:
+            supported = bool(_bounded(lambda: deps.capability(READ_DEADLINE_S), READ_DEADLINE_S))
+        except Exception as exc:  # noqa: BLE001 -- not asked, not cached: the next prompt asks again
+            return _failed(deps, f"capability:{type(exc).__name__}")
+        _STATE.capability = supported
+    if not supported:
+        with _STATE.lock:
+            first = not _STATE.old_said
+            _STATE.old_said = True
+        return response(NOTICE_ENGINE_OLD if first else "")
+    payload: dict[str, Any] = {}
+    with _STATE.lock:
+        cursor = _STATE.cursors.get(scope)
+    if cursor is not None:
+        payload["since"] = {"created_at": cursor[0], "id": cursor[1]}
+    left = READ_DEADLINE_S - (deps.clock() - started)
+    try:
+        refs = _valid(_bounded(lambda: deps.read(payload, max(left, 0.05)), left))
+    except Exception as exc:  # noqa: BLE001
+        return _failed(deps, f"read:{type(exc).__name__}")
+    with _STATE.lock:
+        _STATE.failures = 0
+        _STATE.open_until = 0.0
+        if refs:
+            _STATE.cursors[scope] = (refs[-1]["created_at"], refs[-1]["id"])
+            _STATE.cursors.move_to_end(scope)
+            while len(_STATE.cursors) > MAX_SCOPES:
+                _STATE.cursors.popitem(last=False)
+    return response(render(refs, deps.identity_of()))
+
+
+# ── the production wiring ────────────────────────────────────────────────────
+
+
+def _scope() -> str:
+    from nexus.mcp import thread_identity  # noqa: PLC0415
+
+    thread = thread_identity.current_thread()
+    if thread:
+        return f"thread:{thread}"
+    return "session:" + (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("NX_SESSION_ID") or "process")
+
+
+def _token() -> Any:
+    from nexus.identity import token_header  # noqa: PLC0415
+
+    return token_header.verified_current()
+
+
+def _capability(timeout: float) -> bool:
+    from nexus.db.http_vector_client import _get  # noqa: PLC0415 -- the one /version reader the capability flags use
+
+    info = _get("/version", timeout=timeout)
+    if not isinstance(info, dict):
+        raise ValueError("/version did not answer an object")
+    return info.get("mailbox_peek_supported") is True
+
+
+def _read(payload: dict[str, Any], timeout: float) -> Any:
+    from nexus.db.data_token import mint_deadline  # noqa: PLC0415
+    from nexus.mcp_infra import t2_ctx  # noqa: PLC0415
+
+    with mint_deadline(timeout), t2_ctx() as db:
+        return db.tuples._post("/mailbox_peek", payload, mutates=False, timeout=timeout)
+
+
+def _identity_of() -> Callable[[str], str]:
+    from nexus.mcp.push_notices import _sender_lookup  # noqa: PLC0415 -- the receiver lookup nexus-didxm added
+
+    return _sender_lookup()
+
+
+def default_deps() -> Deps:
+    return Deps(scope=_scope, token=_token, capability=_capability, read=_read, identity_of=_identity_of)

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Search a repository you know well, save a decision and pick up where you stopped in a new Claude Code session.">
+<meta name="description" content="Search a repository you know well, save a decision and pick up where you stopped in a new Claude Code or Codex session.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="assets/dome.svg">
 <title>Nexus Getting Started</title>
@@ -34,6 +34,7 @@
     <li><a href="#l5">5. Record a decision with an RDR</a></li>
     <li><a href="#handoff">6. Pick up where you stopped</a></li>
     <li><a href="#l7">7. Check and update Nexus</a></li>
+    <li><a href="#codex">8. Use Nexus from Codex</a></li>
     <li><a href="#appendix">How sessions use memory</a></li>
     <li><a href="#complete">What to try next</a></li>
   </ol>
@@ -44,6 +45,7 @@
 <p class="lede">Nexus gives Claude a way to search the code and documents in your project and to keep what you learn about them from one session to the next. You can start with the files you already have in a Git repository.</p>
 <p>Choose a project you know reasonably well and start Claude Code there. For the first few searches it helps to have some idea of what Claude ought to find. Later you’ll add some material of your own, record a design decision and start a fresh session to see what Claude can pick up from the work you’ve done.</p>
 <p class="note">You’ll need the Nexus plugin for Claude Code. The <a href="./">installation guide</a> walks you through setting it up. If you chose CLI only during installation, type <code>/conexus:setup</code> first.</p>
+<p class="note">If you use Codex on macOS or Linux, <a href="#codex">lesson 8</a> sets it up. Where the lessons show <code>/conexus:</code> commands, type <code>$conexus:</code> in Codex. Two parts are for Claude Code only: the guided tutorial prompt below, which uses <code>/mcp</code> and Reconnect, and the session block in the appendix.</p>
 <p>To work at your own pace, <a href="#l1">start with lesson 1</a>. Replace anything in <span class="ph">&lt;ANGLE BRACKETS&gt;</span> with a name or path from your project.</p>
 
 <details class="gloss" id="paste-prompt">
@@ -269,6 +271,54 @@ Which files deal with <span class="ph">&lt;A CONCEPT&gt;</span>, and how are the
 <div class="further"><p class="ttl">Investigate further</p><ul>
 <li><a href="https://github.com/Hellblazer/nexus/blob/main/docs/getting-started.md#troubleshooting">Getting started: troubleshooting</a>: more problems and their fixes.</li>
 </ul></div>
+</section>
+
+<!-- ============ 8 ============ -->
+<section class="lesson" id="codex">
+<div class="lhead"><span class="lnum">8</span><h2>Use Nexus from Codex</h2></div>
+<p class="why">Codex can use Nexus in the CLI or in the Codex app. The steps below are for macOS and Linux, because no one has run Codex with Nexus on Windows yet. You need Codex 0.177.4 or newer. Claude hooks, automatic agent dispatch and channel notifications work only in Claude Code.</p>
+<p>Run <code>codex --version</code> to check the version. The copy of Codex that comes with the ChatGPT app isn’t on your PATH. On a Mac it is at <code>/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex</code>, so run it by that path or add its folder to your PATH.</p>
+
+<h3>Check the CLI first</h3>
+<p>The plugin starts Nexus with <code>nx-mcp-codex</code>, a command that comes with <code>nx</code>. Without it the plugin’s skills load, but the Nexus tools never appear. If you haven’t installed <code>nx</code>, open the <a href="./">installation guide</a>, choose the Codex tab, and answer <strong>1) local</strong> at the prompt.</p>
+<div class="see">What you type in a terminal</div>
+<div class="cmd"><pre>command -v nx-mcp-codex nx-mcp-catalog uv</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="see">What you see</div>
+<p>One path for each command. If <code>nx-mcp-codex</code> is missing, your <code>nx</code> is older than Codex support, and the <a href="./#update">update commands</a> fix that.</p>
+
+<h3>Add the Nexus plugins</h3>
+<div class="see">What you type in a terminal</div>
+<div class="cmd"><pre>codex plugin marketplace add https://github.com/Hellblazer/nexus.git
+codex plugin add conexus@nexus-plugins</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="see">What happens</div>
+<p>The first command adds the Nexus marketplace, which Codex calls <code>nexus-plugins</code>, and it needs Git because Codex clones the repository. The <code>conexus</code> plugin brings Nexus, the catalog and Sequential Thinking.</p>
+<p>Two more plugins are optional. The <code>sn</code> plugin brings Serena and Context7, and <code>conexus-prose-edit</code> is the prose editor.</p>
+<div class="cmd"><pre>codex plugin add sn@nexus-plugins
+codex plugin add conexus-prose-edit@nexus-plugins</pre><button class="copy" type="button" hidden>Copy</button></div>
+
+<h3>Write the servers into your Codex config</h3>
+<p>Run this once, after you add the plugins, so it can see whether you enabled <code>sn</code>.</p>
+<div class="see">What you type in a terminal</div>
+<div class="cmd"><pre>nx codex install-servers</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="see">What happens</div>
+<p>The command copies the Nexus servers into <code>~/.codex/config.toml</code>, between two marker lines, with full paths and a 10-minute timeout for <code>nexus</code>. It adds Serena too if <code>sn</code> is enabled. It backs up the file first and leaves every line outside the markers alone. Add <code>--dry-run</code> to see the change without writing it. Later, <code>nx upgrade</code> refreshes the block and <code>--remove</code> takes it out.</p>
+<details class="gloss out"><summary>Output of nx codex install-servers --dry-run</summary><pre class="out">Would write <span class="ph">&lt;HOME&gt;</span>/.codex/config.toml (nexus, nexus-catalog)
+Start a new Codex session to load them.</pre></details>
+
+<h3>Start a new chat and check</h3>
+<div class="see">What you type in a new Codex chat</div>
+<div class="cmd"><pre>Which Nexus tools can you use? List their names.</pre><button class="copy" type="button" hidden>Copy</button></div>
+<div class="see">What you see</div>
+<p>Codex lists the Nexus tools, with names such as <code>search</code>, <code>store_put</code> and <code>memory_put</code>. Now try the prompt from <a href="#l1">lesson 1</a>. To update the plugins later, run <code>codex plugin marketplace upgrade nexus-plugins</code> and start a new chat.</p>
+
+<details class="gloss" id="codex-missing"><summary>If Nexus tools are missing</summary><div style="padding:0 14px 6px">
+<p>Codex limits the size of the tool descriptions it shows the model, and every plugin you enable shares that limit. Nexus fits by itself. With <code>sn</code> enabled, some Nexus tools no longer fit and Codex hides them. Run <code>nx codex install-servers</code> and start a new chat. Codex doesn’t count the servers in your own config.</p>
+<p>The same command helps when <code>nx</code> works in your terminal but the Codex app can’t start the server. An app launched from an icon may not have <code>~/.local/bin</code> on its PATH, and the command writes full paths.</p>
+</div></details>
+
+<details class="gloss" id="codex-approval"><summary>If Codex asks for approval</summary><div style="padding:0 14px 6px">
+<p>The local Nexus tools run without a prompt. The tools that delete things still ask. So do <code>setup</code>, which installs from the network, and the catalog’s <code>register</code>, which can fetch a web address. In <code>codex exec</code> a call that needs approval is cancelled, so use an interactive session for those.</p>
+</div></details>
 </section>
 
 <!-- ============ appendix ============ -->

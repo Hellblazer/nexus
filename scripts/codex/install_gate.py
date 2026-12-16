@@ -4,15 +4,19 @@
 
 The gate builds this tree's wheel into a throwaway tool environment, renders the Codex packages into a throwaway
 marketplace, installs them into a throwaway ``CODEX_HOME`` with the Codex CLI, and checks what Codex then shows the
-model and starts. It calls no model. Every Codex process gets a fresh ``CODEX_HOME`` and ``HOME`` under the work
-directory and a minimal environment built from scratch, so the user's own Codex config, skills and credentials are
-never read or written.
+model and starts. It calls no model unless step 6 is asked for. Every Codex process gets a fresh ``CODEX_HOME`` and ``HOME``
+under the work directory and a minimal environment built from scratch, so the user's own Codex config and skills are
+never read or written, and the user's credentials only in step 6, where they are linked and not copied.
 
 Steps (each reports its checks):
 
 1. wheel   ``uv build`` this tree, ``uv tool install`` it into a temp UV_TOOL_DIR / UV_TOOL_BIN_DIR; the installed
            ``nexus`` files must equal this tree's, so ``nx-mcp-codex`` and ``nx-mcp-catalog`` come from here.
 2. install ``build_codex_plugins.py --local``, ``codex plugin marketplace add``, ``codex plugin add`` for every plugin.
+   hooks   the rendered manifest declares ``extensions["com.openai"].hooks``; Codex's own ``hooks/list`` (``codex app-server``) shows
+           the five conexus hooks loaded from the installed plugin, all untrusted in a fresh home and all trusted once each listed
+           hash is written to ``config.toml``; each command hook is run as Codex would (installed ``nx-hook`` on PATH, ``PLUGIN_ROOT``
+           set) on a sample input and its output held to the generated output schema of its event.
 3. prompt  ``codex debug prompt-input``: the conexus skills appear namespaced, the user-only skills do not, and no
            Claude-only construct shows.
 4. servers ``codex mcp list --json`` resolves the plugin servers; each is started with the entry's command, args, env
@@ -24,11 +28,23 @@ Steps (each reports its checks):
            parameters in Codex, so the gate also fails it as collapsed.
 5. user    ``nx codex install-servers --home <CODEX_HOME>``; ``codex mcp list --json`` then shows the user-level
            entries in place of the plugin's (``tool_timeout_sec`` 600 on nexus), the servers start from them, a second
-           run changes nothing, and ``--remove`` brings the plugin's entries back.
+           run changes nothing, and ``--remove`` brings the plugin's entries back. The same command copies the
+           plugin's agent profiles into ``CODEX_HOME/agents`` and ``--remove`` takes them out.
 
-What it cannot check: anything that needs a model (that the model calls a tool, that a skill is followed), a running
-engine (``tools/call``), and a server that needs the network to start (context7 is HTTP; serena starts only when uv
-has it cached, and the gate runs uv offline).
+6. mail    only with ``--live-mail`` (or ``NX_CODEX_GATE_LIVE_MAIL=1``), because it spends two model turns. A second throwaway
+           home holds the installed conexus plugin with only its ``UserPromptSubmit`` hook trusted (the ``mcp_tool`` hook that
+           calls ``mailbox_peek``), a user-level ``nexus`` server that is the real ``nx-mcp-codex`` with the engine side of ``mail_peek`` (identity
+           token, capability flag, mailbox read and sender lookup) replaced by a file of synthetic references
+           (``mail_hook_launcher.py``), and the signed-in credentials *linked* in just before the turns, never copied, with
+           ``cli_auth_credentials_store = "file"`` pinned. Turn one has an empty mailbox and the turn must carry no mail
+           message; turn two has one synthetic reference and the model must be shown its line. The step records the real
+           file's digest and mtime first and fails unless the digest is unchanged and the link is still a link to it; a
+           link Codex replaced with a file is never deleted (its bytes are moved over the real file when that is unchanged,
+           or kept beside it), and the link is removed. The step does not run when an earlier check has failed.
+
+What it cannot check: a running engine (``tools/call``) and the engine's own mailbox route (the identity tests cover it),
+that a skill is followed, and a server that needs the network to start (context7 is HTTP; serena starts only when uv has it
+cached, and the gate runs uv offline). It calls no model unless ``--live-mail`` asks for the two turns of step 6.
 
 Exit status: 0 passed, 1 failed, 3 no Codex CLI (1 instead when ``--require`` or ``NX_CODEX_GATE_REQUIRED=1``).
 """
@@ -39,13 +55,16 @@ import hashlib
 import importlib.util
 import json
 import os
+import pwd
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +75,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CODEX_BIN_ENV = "NX_CODEX_BIN"
 REQUIRED_ENV = "NX_CODEX_GATE_REQUIRED"
+LIVE_MAIL_ENV = "NX_CODEX_GATE_LIVE_MAIL"
+LIVE_MODEL_ENV = "NX_CODEX_GATE_MODEL"
+#: Fast and cheap; the reviewer live test uses the same default.
+LIVE_MODEL = "gpt-6-luna"
+LAUNCHER = Path(__file__).with_name("mail_hook_launcher.py")
+#: One synthetic reference, in the shape of the engine's ``mailbox_peek`` answer; the sender is not a real session.
+SYNTHETIC_REF = "ab" * 32
+SYNTHETIC_MAIL = {"messages": [{"id": SYNTHETIC_REF, "created_at": "2026-12-15T00:00:00Z", "from": "a0123456789abcdef", "sender_session": None}]}
+NO_MAIL = {"messages": []}
 #: Where the ChatGPT app keeps the Codex CLI on macOS; used only when ``NX_CODEX_BIN`` is unset and PATH has no codex.
 MAC_APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
 EXIT_NO_CODEX = 3
@@ -75,6 +103,8 @@ PLUGINS = ("conexus", "sn", "conexus-prose-edit")
 MARKETPLACE = "nexus-local"
 #: The plugin servers the gate must see start (sn's serena and context7 are measured when they can start).
 CORE_SERVERS = ("nexus", "nexus-catalog", "sequential-thinking")
+#: The two review profiles install-servers copies into CODEX_HOME/agents; the build renders one profile per shared role.
+AGENT_ROLES = {"nexus-code-review-expert", "nexus-substantive-critic"}
 #: What install-servers writes for the conexus plugin; sequential-thinking stays the plugin's (its cached path carries the version).
 USER_SERVERS = ("nexus", "nexus-catalog")
 
@@ -116,6 +146,53 @@ class Report:
         failed = [c for c in self.checks if not c.ok]
         lines.append(f"{len(self.checks)} checks, {len(failed)} failed: {'PASS' if self.ok else 'FAIL'}")
         return "\n".join(lines)
+
+
+
+def hooks_listing(codex: Path, cwd: Path, timeout: float, env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The ``hooks/list`` answer of a short-lived ``codex app-server`` for *cwd*, or None when it did not come in time. It starts
+    app-server, which syncs plugins and creates databases in ``CODEX_HOME``: *env* must name a throwaway home. The shipped doctor
+    never does this; the gate uses it as the reference the doctor's own trust computation is checked against."""
+    proc = subprocess.Popen([str(codex), "app-server", "--listen", "stdio://"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1, env=dict(env))
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=pump, daemon=True).start()
+    try:
+        assert proc.stdin is not None
+        for message in ({"id": 1, "method": "initialize",
+                         "params": {"clientInfo": {"name": "nx-gate", "version": "1"}, "capabilities": {"experimentalApi": True}}},
+                        {"method": "initialized"},
+                        {"id": 2, "method": "hooks/list", "params": {"cwds": [str(cwd)]}}):
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                line = lines.get(timeout=max(0.01, end - time.monotonic()))
+            except queue.Empty:
+                return None
+            if line is None:
+                return None
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(reply, dict) and reply.get("id") == 2:
+                result = reply.get("result")
+                return result if isinstance(result, dict) else None
+    finally:
+        try:
+            proc.stdin.close()  # type: ignore[union-attr]
+            proc.wait(timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            proc.kill()
 
 
 class GateAbort(Exception):
@@ -335,6 +412,70 @@ class StdioServer:
 # The gate
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Hooks (RDR-268 Steps 4 and 7)
+
+#: What the conexus hooks file declares: the event names of ``hooks/list`` and how many handlers each has.
+HOOK_EVENTS: dict[str, int] = {"sessionStart": 1, "userPromptSubmit": 1, "preCompact": 1, "stop": 1, "sessionEnd": 1}
+#: An input for each hook event, with the fields of the generated input schemas (codex-rs/hooks/schema/generated).
+HOOK_SAMPLES: dict[str, dict[str, Any]] = {
+    "SessionStart": {"hook_event_name": "SessionStart", "source": "startup", "model": "m", "permission_mode": "default"},
+    "PreCompact": {"hook_event_name": "PreCompact", "trigger": "manual", "turn_id": "t", "model": "m"},
+    "Stop": {"hook_event_name": "Stop", "turn_id": "t", "stop_hook_active": False, "last_assistant_message": "done", "model": "m",
+             "permission_mode": "default"},
+    "SessionEnd": {"hook_event_name": "SessionEnd", "reason": "other"},
+}
+SAMPLE_THREAD = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"
+SAMPLE_TURN = "019b7c2e-5000-7c11-8d3e-000000000001"
+#: A turn that edited a file and dispatched no review: the one input on which the Stop hook, with ``NX_CODEX_REQUIRE_REVIEWS=1``,
+#: prints something. Without both the sample's output check would be an empty string passing a schema it never met.
+SAMPLE_ROLLOUT_LINE = {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "c",
+                                                           "input": "*** Begin Patch\n*** End Patch\n",
+                                                           "internal_chat_message_metadata_passthrough": {"turn_id": SAMPLE_TURN}}}
+OUTPUT_SCHEMAS = ROOT / "tests" / "fixtures" / "codex_hooks"
+_EVENT_SLUG = {"SessionStart": "session-start", "PreCompact": "pre-compact", "Stop": "stop", "UserPromptSubmit": "user-prompt-submit"}
+
+
+def hook_problems(manifest: Mapping[str, Any], hooks_file: Mapping[str, Any], listed: list[dict[str, Any]], installed: Path) -> list[str]:
+    """What is wrong between the plugin manifest, its hooks file and what Codex listed for it; empty when nothing is."""
+    problems: list[str] = []
+    declared = ((manifest.get("extensions") or {}).get("com.openai") or {}).get("hooks")
+    if declared != "./hooks/hooks.json":
+        problems.append(f"the manifest declares hooks {declared!r}, not './hooks/hooks.json'")
+    elif not (installed / declared).is_file():
+        problems.append(f"the declared hooks file {declared} is not in the installed plugin")
+    file_events = {event for event, groups in (hooks_file.get("hooks") or {}).items() for group in groups for _ in group.get("hooks", [])}
+    if len(file_events) != len(HOOK_EVENTS):
+        problems.append(f"the hooks file names {len(file_events)} events, expected {len(HOOK_EVENTS)}")
+    counts = Counter(h.get("eventName") for h in listed)
+    if dict(counts) != HOOK_EVENTS:
+        problems.append(f"Codex lists {dict(counts)}, expected {HOOK_EVENTS}")
+    for hook in listed:
+        if hook.get("source") != "plugin" or not str(hook.get("pluginId", "")).startswith("conexus@"):
+            problems.append(f"{hook.get('key')}: not a conexus plugin hook")
+        source = Path(str(hook.get("sourcePath", "")))
+        if not source.resolve().is_relative_to(installed.resolve()):
+            problems.append(f"{hook.get('key')}: loaded from {source}, outside the installed plugin")
+    return problems
+
+
+def hook_output_problems(event: str, stdout: str) -> list[str]:
+    """Whether *stdout* is a response Codex accepts for *event*: nothing, or a JSON object that matches the event's output schema."""
+    if not stdout.strip():
+        return []
+    slug = _EVENT_SLUG.get(event)
+    if slug is None:
+        return [f"{event} takes no output, got {stdout[:80]!r}"]
+    try:
+        body = json.loads(stdout)
+    except json.JSONDecodeError:
+        return [f"{event}: output is not JSON: {stdout[:80]!r}"]
+    import jsonschema  # noqa: PLC0415 -- only a hooks check needs it
+
+    schema = json.loads((OUTPUT_SCHEMAS / f"{slug}.command.output.schema.json").read_text(encoding="utf-8"))
+    return [f"{event}: {e.message}" for e in jsonschema.Draft7Validator(schema).iter_errors(body)]
+
+
 def _load_residue_denylist() -> dict[str, tuple[str, str]]:
     """The Claude-only constructs the package tests refuse, read from tests/test_codex_residue.py (one list, not two)."""
     path = ROOT / "tests" / "test_codex_residue.py"
@@ -387,8 +528,116 @@ def prompt_skills(prompt_input: list[dict[str, Any]]) -> tuple[str, list[str]]:
     raise GateAbort("the prompt input has no <skills_instructions> block")
 
 
+@dataclass(frozen=True)
+class AuthSnapshot:
+    """What the gate records of the real credentials file before step 6: its bytes' digest, its mtime and its mode."""
+
+    digest: str
+    mtime_ns: int
+    mode: int
+
+
+def snapshot_auth(path: Path) -> AuthSnapshot:
+    info = path.stat()
+    return AuthSnapshot(hashlib.sha256(path.read_bytes()).hexdigest(), info.st_mtime_ns, info.st_mode & 0o777)
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """Create *path* (never over an existing file) with mode 600 and *data*, flushed to disk."""
+    from nexus._winsec import open_private  # noqa: PLC0415 -- the repo's own helper, so the credential file is owner-only on every platform
+
+    fd = open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    with os.fdopen(fd, "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def _write_private_new(directory: Path, names: Callable[[int], str], data: bytes) -> Path:
+    """Write *data* to the first of ``names(0)``, ``names(1)``... in *directory* that does not exist yet (a collision picks the next name)."""
+    for n in range(1000):
+        path = directory / names(n)
+        try:
+            _write_private(path, data)
+        except FileExistsError:
+            continue
+        return path
+    raise FileExistsError(f"no free name in {directory} after 1000 tries")
+
+
+def _drop_link(link: Path) -> str:
+    """Remove *link* if it is a symlink (a link only, never its target). The reason it could not be removed, else an empty string."""
+    try:
+        if link.is_symlink():
+            link.unlink()
+    except OSError as exc:
+        return f"the link {link} could not be removed: {exc}"
+    return ""
+
+
+def settle_credentials(link: Path, real: Path, before: AuthSnapshot, *, linked: bool) -> tuple[bool, str]:
+    """After step 6: whether the real credentials file came through untouched, and what was done when it did not.
+
+    It never raises: it runs in a ``finally``, and an error here must not hide the turns' own result. It passes only when the
+    real file's digest and mode are the recorded ones and, if the link was made, the link is still a link to the real file (the
+    link is then removed, never its target; it is removed even when the real file is gone). The mtime is recorded in the report
+    line and not compared. Codex may rotate a token while the home is linked. When it replaces the link with a regular file,
+    that file is never deleted, since it may hold the only copy of the new token: if the real file still has the recorded
+    digest the new file's bytes are moved over it (mode 600, atomically, in the real file's own directory) so the sign-in
+    survives, otherwise they are written to a 600 file beside the real one. A write through the link changes the real file in
+    place; that is reported and left as Codex wrote it. Each case fails the step."""
+    notes: list[str] = []
+    ok = True
+    try:
+        was_link = linked and link.is_symlink()
+        if was_link and (target := os.readlink(link)) != str(real):
+            ok = False
+            notes.append(f"the link now points to {target}, not to {real}")
+        if linked and (reason := _drop_link(link)):
+            ok = False
+            notes.append(reason)
+        now = snapshot_auth(real) if real.is_file() else None
+        if now is None:
+            return False, "; ".join([f"the real credentials file {real} is gone", *notes])
+        if linked and not was_link:
+            if link.exists():
+                ok = False
+                data = link.read_bytes()
+                if now.digest == before.digest:
+                    scratch = _write_private_new(real.parent, lambda n: f".{real.name}.nx-gate-{os.getpid()}-{n}", data)
+                    os.replace(scratch, real)
+                    notes.append(f"Codex replaced the link with a regular file; its bytes were moved over {real} (mode 600) so the sign-in survives, "
+                                 f"and the file is left in place at {link}")
+                    now = snapshot_auth(real)
+                else:
+                    stamp = time.strftime("%Y%m%dT%H%M%S")
+                    beside = _write_private_new(real.parent, lambda n: f"{real.name}.nx-gate-{stamp}" + (f"-{n}" if n else ""), data)
+                    notes.append(f"Codex replaced the link with a regular file and the real file changed as well; the new bytes are in {beside} (mode 600) "
+                                 f"and the file is left in place at {link}; nothing was moved over the real file")
+            elif not any("could not be removed" in n for n in notes):
+                ok = False
+                notes.append(f"the link {link} is gone and nothing replaced it")
+        moved = any("moved over" in n for n in notes)
+        if now.digest != before.digest and not moved:
+            ok = False
+            notes.append(f"the real file's digest changed ({before.digest[:12]} to {now.digest[:12]}): Codex wrote through the link, so it holds "
+                         "Codex's refreshed bytes and was not reverted")
+        if now.mode != before.mode and not moved:
+            ok = False
+            notes.append(f"the real file's mode changed from {oct(before.mode)} to {oct(now.mode)}")
+    except OSError as exc:
+        ok = False
+        notes.append(f"settling the credentials failed: {exc}")
+    detail = (f"digest {before.digest[:12]}, mode {oct(before.mode)}, mtime {before.mtime_ns} (recorded, not compared)"
+              + ("; " + "; ".join(notes) if notes else ""))
+    return ok, detail
+
+
 class Gate:
-    def __init__(self, workdir: Path, codex: Path, report: Report, *, root: Path = ROOT) -> None:
+    def __init__(self, workdir: Path, codex: Path, report: Report, *, root: Path = ROOT, live_mail: bool = False,
+                 auth: Path | None = None) -> None:
+        self.live_mail = live_mail
+        self.auth = auth
         self.work = workdir.resolve()
         self.codex = codex
         self.root = root
@@ -402,6 +651,7 @@ class Gate:
         self.project = self.work / "project"
         self.real_path = os.environ.get("PATH", "")
         self._uv_dirs: dict[str, str] = {}
+        self.installed: dict[str, Path] = {}
         for path in (self.home, self.fake_home, self.config_dir, self.tool_dir, self.bin_dir, self.market, self.project):
             path.mkdir(parents=True, exist_ok=True)
 
@@ -491,6 +741,7 @@ class Gate:
         for plugin in PLUGINS:
             done = self.codex_json("plugin", "add", f"{plugin}@{MARKETPLACE}", "--json")
             path = Path(done.get("installedPath", ""))
+            self.installed[plugin] = path
             r.add("install", f"codex plugin add {plugin}", done.get("pluginId") == f"{plugin}@{MARKETPLACE}"
                   and (path / "plugin.json").is_file() and path.resolve().is_relative_to(self.home.resolve()),
                   f"{done.get('pluginId')} {done.get('version')} at {path}")
@@ -498,6 +749,122 @@ class Gate:
         text = (self.home / "config.toml").read_text(encoding="utf-8")
         r.add("install", "config.toml enables all three plugins",
               all(f'[plugins."{p}@{MARKETPLACE}"]' in text for p in PLUGINS) and text.count("enabled = true") == 3)
+
+    # -- step 2b: the hooks ----------------------------------------------------------------------------------------
+
+    def step_hooks(self) -> None:
+        r = self.report
+        sys.path.insert(0, str(self.root / "src"))
+        from nexus import codex_doctor  # noqa: PLC0415 -- the tree under test, for its trust computation
+
+        installed = self.installed["conexus"]
+        manifest = json.loads((installed / "plugin.json").read_text(encoding="utf-8"))
+        hooks_file = json.loads((installed / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        answer = hooks_listing(self.codex, self.project, 30.0, self.env())
+        if not r.add("hooks", "codex app-server answers hooks/list", answer is not None):
+            raise GateAbort("no hooks/list answer")
+        group = answer["data"][0]
+        listed = [h for h in group["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
+        problems = hook_problems(manifest, hooks_file, listed, installed)
+        r.add("hooks", "Codex loads exactly the hooks the manifest declares, from the installed plugin", not problems,
+              f"{len(listed)} hooks listed" + (f"; {problems}" if problems else ""))
+        r.add("hooks", "Codex reports no hook error or warning", not group.get("errors") and not group.get("warnings"),
+              f"errors {group.get('errors')}, warnings {group.get('warnings')}")
+        r.add("hooks", "a fresh home leaves every hook untrusted (Codex skips them until the user trusts)",
+              {h["trustStatus"] for h in listed} == {"untrusted"}, f"{Counter(h['trustStatus'] for h in listed)}")
+        r.count("hooks listed", len(listed))
+        mail = [h for h in listed if h.get("eventName") == "userPromptSubmit"]
+        r.add("hooks", "the prompt hook is an mcp_tool hook that calls the nexus server's mailbox_peek within 3 s",
+              len(mail) == 1 and (mail[0].get("handlerType"), mail[0].get("server"), mail[0].get("tool"), mail[0].get("timeoutSec"))
+              == ("mcpTool", "nexus", "mailbox_peek", 3), json.dumps([{k: h.get(k) for k in ("handlerType", "server", "tool", "timeoutSec")} for h in mail]))
+        self._doctor_vs_codex(codex_doctor, installed, listed, "untrusted")
+        self._trust(listed)
+        trusted = hooks_listing(self.codex, self.project, 30.0, self.env())
+        after = [h for h in (trusted or {"data": [{"hooks": []}]})["data"][0]["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
+        r.add("hooks", "trusting each listed hash makes every hook trusted", len(after) == len(listed) and
+              {h["trustStatus"] for h in after} == {"trusted"}, f"{Counter(h['trustStatus'] for h in after)}")
+        self._doctor_vs_codex(codex_doctor, installed, after, "trusted")
+        rows = codex_doctor.check(codex=self.codex, home=self.home, run=lambda argv, t: self._run(argv, env=self.env(), check=False,
+                                                                                               timeout=t).stdout)
+        r.add("hooks", "the doctor row reads the same trust and the version floor", any("conexus hooks trusted" in x.text for x in rows)
+              and rows[0].level == "ok", "; ".join(x.text for x in rows)[:200])
+        guidance = installed / "hooks" / "guidance.md"
+        original = guidance.read_text(encoding="utf-8")
+        guidance.write_text(original + "\nchanged\n", encoding="utf-8")
+        try:
+            changed = hooks_listing(self.codex, self.project, 30.0, self.env())
+            moved = [h for h in (changed or {"data": [{"hooks": []}]})["data"][0]["hooks"] if str(h.get("pluginId", "")).startswith("conexus@")]
+            r.add("hooks", "a changed plugin file makes Codex call every trusted hook modified",
+                  len(moved) == len(listed) and {h["trustStatus"] for h in moved} == {"modified"}, f"{Counter(h['trustStatus'] for h in moved)}")
+            self._doctor_vs_codex(codex_doctor, installed, moved, "modified")
+        finally:
+            guidance.write_text(original, encoding="utf-8")
+        self._run_hook_scripts(hooks_file, installed)
+
+    def _doctor_vs_codex(self, codex_doctor: Any, installed: Path, listed: list[dict[str, Any]], expected: str) -> bool:
+        """The doctor's own computation (reads ``config.toml`` and the installed plugin, starts no Codex) against the ``trustStatus`` of
+        the real Codex listing, hook by hook: the one proof its re-implementation of Codex's two hashes is the same as Codex's."""
+        r = self.report
+        found = codex_doctor.hook_trust(self.home, time.monotonic() + 30.0)
+        mine = sorted((t.event, t.status) for t in (found[1] if found else []))
+        theirs = sorted((str(h["eventName"]), {"managed": "trusted"}.get(str(h["trustStatus"]), str(h["trustStatus"]))) for h in listed)
+        # Codex names events in camel case in the listing, the doctor in the hooks file's own spelling.
+        norm = lambda pairs: sorted((e[:1].lower() + e[1:], s) for e, s in pairs)  # noqa: E731
+        same = norm(mine) == norm(theirs) and {s for _, s in mine} == {expected}
+        r.add("hooks", f"the doctor's trust computation agrees with Codex's hooks/list ({expected})", same,
+              f"doctor {Counter(s for _, s in mine)}; codex {Counter(s for _, s in theirs)}")
+        r.count("doctor trust answers compared to codex", len(mine))
+        return same
+
+    def _trust(self, listed: list[dict[str, Any]], home: Path | None = None) -> None:
+        """What the user does when they trust the hooks: one ``hooks.state`` table per hook with its hashes (plugin hooks carry
+        a declaration hash and a content hash, joined by a slash in ``currentHash``)."""
+        text = ""
+        for hook in listed:
+            declaration, _, content = hook["currentHash"].partition("/")
+            text += f'\n[hooks.state.{json.dumps(hook["key"])}]\ntrusted_hash = {json.dumps(declaration)}\n'
+            if content:
+                text += f"trusted_content_hash = {json.dumps(content)}\n"
+        config = (home or self.home) / "config.toml"
+        config.write_text((config.read_text(encoding="utf-8") if config.exists() else "") + text, encoding="utf-8")
+
+    def _run_hook_scripts(self, hooks_file: Mapping[str, Any], installed: Path) -> None:
+        """Run each command hook of the file as Codex would (the first word from PATH, ``PLUGIN_ROOT`` set) on a sample input."""
+        r = self.report
+        env = {**self.env(), "PLUGIN_ROOT": str(installed), "CLAUDE_PLUGIN_ROOT": str(installed)}
+        ran = 0
+        for event, groups in hooks_file["hooks"].items():
+            for group in groups:
+                for handler in group["hooks"]:
+                    if handler["type"] != "command":
+                        continue
+                    words = shlex.split(handler["command"])
+                    exe = shutil.which(words[0], path=env["PATH"])
+                    if not r.add("hooks", f"{event}: {words[0]} is on the hook's PATH", exe is not None and
+                                 Path(exe).parent.resolve() == self.bin_dir.resolve(), str(exe)):
+                        continue
+                    payload = {"session_id": SAMPLE_THREAD, "transcript_path": None, "cwd": str(self.project), **HOOK_SAMPLES[event]}
+                    hook_env = env
+                    if event == "Stop":
+                        rollout = self.work / "sample-rollout.jsonl"
+                        rollout.write_text(json.dumps(SAMPLE_ROLLOUT_LINE) + "\n", encoding="utf-8")
+                        payload.update(transcript_path=str(rollout), turn_id=SAMPLE_TURN)
+                        hook_env = {**env, "NX_CODEX_REQUIRE_REVIEWS": "1"}
+                    done = subprocess.run([exe, *words[1:]], input=json.dumps(payload), env=hook_env, cwd=self.project, capture_output=True,
+                                          text=True, encoding="utf-8", timeout=float(handler["timeout"]) + 20, check=False)
+                    problems = hook_output_problems(event, done.stdout)
+                    if event == "Stop" and not problems:
+                        problems += [] if (json.loads(done.stdout or "{}").get("decision") == "block") else [
+                            "the Stop hook did not continue an edit turn that dispatched no review, so its output was never checked"]
+                    if event == "SessionStart":
+                        context = (json.loads(done.stdout).get("hookSpecificOutput") or {}).get("additionalContext", "") if not problems else ""
+                        problems += [] if "Running this workflow in Codex" in context and "location of this" not in context else [
+                            "the session context lacks the Codex guidance or still carries the SKILL.md sentence"]
+                    r.add("hooks", f"{event}: `{handler['command']}` exits 0 and prints what Codex accepts",
+                          done.returncode == 0 and not problems, f"exit {done.returncode}; {problems or 'output ok'}; {done.stderr.strip()[-200:]}")
+                    ran += 1
+        r.count("hook scripts run", ran)
+        r.add("hooks", "every command hook of the file was run", ran == 4, f"{ran} of 4")
 
     # -- step 3: what the model sees -----------------------------------------------------------------------------
 
@@ -646,15 +1013,150 @@ class Gate:
         sizes = self.measure({n: e for n, e in entries.items() if n in replaced}, "user", plugin_only=False)
         r.add("user", "the user-level servers start", set(USER_SERVERS) <= set(sizes), f"{sorted(sizes)}")
         r.sizes["user"] = {s: [t.spec_bytes for t in tools] for s, tools in sizes.items()}
+        roles = sorted(path.stem for path in (self.home / "agents").glob("*.toml"))
+        r.add("user", "install-servers copied the plugin's agent profiles into CODEX_HOME/agents (a plugin cannot ship agents)",
+              AGENT_ROLES <= set(roles) and len(roles) >= 10, f"{len(roles)} profiles")
         again = self._run([nx, "codex", "install-servers", "--home", str(self.home)], env=self.env(), cwd=self.project, check=False)
         r.add("user", "a second install-servers changes nothing", again.returncode == 0 and "Already up to date" in again.stdout,
               again.stdout.strip()[:120])
         removed = self._run([nx, "codex", "install-servers", "--home", str(self.home), "--remove"], env=self.env(),
                             cwd=self.project, check=False)
+        r.add("user", "--remove takes the managed agent profiles out", not list((self.home / "agents").glob("*.toml")),
+              f"{len(list((self.home / 'agents').glob('*.toml')))} left")
         back = self.mcp_entries()
         r.add("user", "--remove brings the plugin's entries back", removed.returncode == 0
               and all("PLUGIN_ROOT" in (back.get(n, {}).get("transport", {}).get("env") or {}) for n in CORE_SERVERS),
               removed.stdout.strip()[:120])
+
+    # -- step 6: the mail hook, with a model ---------------------------------------------------------------------
+
+    def _model_turn(self, env: Mapping[str, str], prompt: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+        """One ``codex exec`` turn with the model: the process, its thread id and its final answer. Stdin is closed, because
+        Codex otherwise waits to read more of the prompt from it."""
+        done = subprocess.run([str(self.codex), "exec", "--json", "--skip-git-repo-check", "-C", str(self.project), "-s", "read-only", prompt],
+                              env=dict(env), cwd=self.project, capture_output=True, text=True, encoding="utf-8",
+                              stdin=subprocess.DEVNULL, timeout=300, check=False)
+        thread, answer = "", ""
+        for line in done.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "thread.started":
+                thread = str(event.get("thread_id", ""))
+            elif event.get("type") == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
+                answer = str((event["item"]).get("text", "")).strip()
+        return done, thread, answer
+
+    @staticmethod
+    def _hook_messages(home: Path, thread: str) -> tuple[list[str], str]:
+        """The messages Codex added to the thread from a hook (``hooks.additional_context``), and the model the thread ran."""
+        rollouts = sorted((home / "sessions").rglob(f"rollout-*{thread}.jsonl")) if thread else []
+        texts: list[str] = []
+        model = ""
+        for rollout in rollouts:
+            for line in rollout.read_text(encoding="utf-8", errors="replace").splitlines():
+                record = json.loads(line)
+                payload = record.get("payload") or {}
+                meta = payload.get("internal_chat_message_metadata_passthrough") or {}
+                if "hooks.additional_context" in (meta.get("content_item_kinds") or []):
+                    texts += [str(part.get("text", "")) for part in payload.get("content", [])]
+                if record.get("type") == "turn_context":
+                    model = str(payload.get("model", model))
+        return texts, model
+
+    def step_mail_hook(self) -> None:
+        """Step 6: Codex's own ``mcp_tool`` hook, installed from the plugin and trusted alone, calls ``mailbox_peek`` on the real
+        ``nx-mcp-codex`` (the engine side of ``mail_peek`` replaced by a file) before each prompt, and a model turn shows what that adds."""
+        r = self.report
+        if not self.live_mail:
+            r.skipped.append(f"mail hook: two model turns not asked for (--live-mail or {LIVE_MAIL_ENV}=1)")
+            return
+        if failed := [c for c in r.checks if not c.ok]:
+            r.skipped.append(f"mail hook: not run, {len(failed)} earlier check(s) failed, so no credentials were linked")
+            return
+        auth = self.auth or Path(pwd.getpwuid(os.getuid()).pw_dir) / ".codex" / "auth.json"
+        if not r.add("mail", "the signed-in credentials exist, to be linked and never copied", auth.is_file(), str(auth)):
+            return
+        before = snapshot_auth(auth)
+        model = os.environ.get(LIVE_MODEL_ENV) or LIVE_MODEL
+        home = self.work / "live-home"
+        home.mkdir()
+        link = home / "auth.json"
+        config = home / "config.toml"
+        # Pinned before Codex runs in this home: where the key was read from is the binary's own config field and sample, not a live
+        # keyring run. With "file", a sign-in is read from CODEX_HOME/auth.json (the link) and not from the OS keyring.
+        config.write_text(f'cli_auth_credentials_store = "file"\nmodel = {json.dumps(model)}\nmodel_reasoning_effort = "low"\n', encoding="utf-8")
+        env = {**self.env(), "CODEX_HOME": str(home)}
+        refs, calls = self.work / "mail-refs.json", self.work / "mail-calls.log"
+        linked = False
+        try:
+            self._run([str(self.codex), "plugin", "marketplace", "add", str(self.market), "--json"], env=env, cwd=self.project)
+            self._run([str(self.codex), "plugin", "add", f"conexus@{MARKETPLACE}", "--json"], env=env, cwd=self.project)
+            listing = hooks_listing(self.codex, self.project, 30.0, env)
+            hooks = [h for h in ((listing or {"data": [{"hooks": []}]})["data"][0]["hooks"]) if str(h.get("pluginId", "")).startswith("conexus@")]
+            mail = [h for h in hooks if h.get("eventName") == "userPromptSubmit"]
+            if not r.add("mail", "the live home lists the conexus hooks, one of them the prompt hook", len(hooks) == len(HOOK_EVENTS) and len(mail) == 1,
+                         f"{len(hooks)} hooks"):
+                raise GateAbort("no mail hook in the live home")
+            self._trust(mail, home)
+            python = self.tool_dir / "conexus" / "bin" / "python"
+            server_env = {"NX_GATE_MAIL_REFS": str(refs), "NX_GATE_MAIL_CALLS": str(calls), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": "1",
+                          "NX_SERVICE_TOKEN": "install-gate-token", "NEXUS_CONFIG_DIR": str(self.config_dir), "HOME": str(self.fake_home)}
+            config.write_text(
+                config.read_text(encoding="utf-8")
+                + f'\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'
+                + f'[mcp_servers.nexus]\ncommand = {json.dumps(str(python))}\nargs = [{json.dumps(str(LAUNCHER))}]\n[mcp_servers.nexus.env]\n'
+                + "".join(f"{k} = {json.dumps(v)}\n" for k, v in server_env.items()), encoding="utf-8")
+            if not r.add("mail", 'the throwaway config pins cli_auth_credentials_store = "file", so the sign-in is the linked auth.json',
+                         'cli_auth_credentials_store = "file"' in config.read_text(encoding="utf-8")):
+                raise GateAbort("the throwaway config lost its credentials-store pin, so no credentials are linked and no turn runs")
+            after = hooks_listing(self.codex, self.project, 30.0, env)
+            status = {h["eventName"]: h["trustStatus"] for h in ((after or {"data": [{"hooks": []}]})["data"][0]["hooks"])
+                      if str(h.get("pluginId", "")).startswith("conexus@")}
+            r.add("mail", "only the prompt hook is trusted (the other four are skipped, so they add nothing to the turn)",
+                  status.get("userPromptSubmit") == "trusted" and sorted(set(status.values())) == ["trusted", "untrusted"]
+                  and sum(v == "trusted" for v in status.values()) == 1, f"{status}")
+            nexus = self.codex_json_env(env, "mcp", "list", "--json")
+            entry = next((e for e in nexus if e["name"] == "nexus"), {})
+            r.add("mail", "the user-level nexus entry (the real nx-mcp-codex behind the launcher) replaces the plugin's",
+                  (entry.get("transport") or {}).get("command") == str(python) and "PLUGIN_ROOT" not in ((entry.get("transport") or {}).get("env") or {}),
+                  json.dumps((entry.get("transport") or {}).get("args")))
+            ask = ("Answer in one line. This turn you may have been given a notice that says Nexus mailbox reference followed by a 64-character "
+                   "hex id. If you were, reply with exactly that hex id and nothing else. If you were given no such notice, reply exactly NONE. "
+                   "Do not use any tool.")
+            link.symlink_to(auth)  # a link only, and only now that the model turns are next: the credentials are never copied
+            linked = True
+            for label, body in (("no mail", NO_MAIL), ("one reference", SYNTHETIC_MAIL)):
+                refs.write_text(json.dumps(body), encoding="utf-8")
+                calls.write_text("", encoding="utf-8")
+                done, thread, answer = self._model_turn(env, ask)
+                added, ran = self._hook_messages(home, thread)
+                made = len([line for line in calls.read_text(encoding="utf-8").splitlines() if line.strip()])
+                r.count("model turns", 1)
+                r.count("mailbox_peek calls made by Codex's hook", made)
+                r.add("mail", f"{label}: the turn completes on the model asked for", done.returncode == 0 and bool(thread) and ran == model,
+                      f"exit {done.returncode}; thread {thread or 'none'}; model {ran or 'unknown'}" + (f"; {done.stderr.strip()[-300:]}" if done.returncode else ""))
+                r.add("mail", f"{label}: Codex's hook called mailbox_peek on the server before the prompt (not a vacuous pass)", made >= 1, f"{made} call(s)")
+                if body is NO_MAIL:
+                    r.add("mail", "no mail: the turn gets no added message, and the model says it was given no notice",
+                          added == [] and answer == "NONE", f"{len(added)} hook message(s); answer {answer!r}")
+                else:
+                    line = f"Nexus mailbox reference {SYNTHETIC_REF}"
+                    r.add("mail", "one reference: Codex adds one hook message carrying the reference line, and the model reports its id",
+                          len(added) == 1 and line in added[0] and answer == SYNTHETIC_REF, f"{len(added)} hook message(s); answer {answer!r}")
+        finally:
+            settled, detail = settle_credentials(link, auth, before, linked=linked)
+            r.add("mail", "the real credentials file is unchanged and the link was still a link to it (a replaced or rewritten sign-in fails the step)",
+                  settled, detail)
+            r.add("mail", "no credentials symlink is left in the throwaway home", not link.is_symlink())
+
+    def codex_json_env(self, env: Mapping[str, str], *args: str) -> Any:
+        done = self._run([str(self.codex), *args], env=env, cwd=self.project)
+        try:
+            return json.loads(done.stdout)
+        except json.JSONDecodeError as exc:
+            raise GateAbort(f"codex {' '.join(args)} did not print JSON: {done.stdout[:300]!r}") from exc
 
     # -- the run -------------------------------------------------------------------------------------------------
 
@@ -664,7 +1166,8 @@ class Gate:
             r.codex_version = self.run_codex("--version").stdout.strip()
             r.add("setup", "the Codex CLI answers --version", bool(r.codex_version), r.codex_version)
             r.add("setup", "uv is on PATH", shutil.which("uv") is not None)
-            for step in (self.step_wheel, self.step_install, self.step_prompt, self.step_servers, self.step_user_level):
+            for step in (self.step_wheel, self.step_install, self.step_hooks, self.step_prompt, self.step_servers, self.step_user_level,
+                         self.step_mail_hook):
                 step()
         except GateAbort as exc:
             r.add("abort", "the gate could not go on", False, str(exc))
@@ -673,9 +1176,9 @@ class Gate:
         return r
 
 
-def run_gate(workdir: Path, codex: Path, *, root: Path = ROOT) -> Report:
+def run_gate(workdir: Path, codex: Path, *, root: Path = ROOT, live_mail: bool = False) -> Report:
     """Run every step in *workdir* (created empty by the caller) with *codex*; the report says what passed."""
-    return Gate(workdir, codex, Report(), root=root).run()
+    return Gate(workdir, codex, Report(), root=root, live_mail=live_mail).run()
 
 
 def main(argv: list[str] | None = None, *, stdout: Callable[[str], Any] = print) -> int:
@@ -684,6 +1187,8 @@ def main(argv: list[str] | None = None, *, stdout: Callable[[str], Any] = print)
                         help="work directory (default: .codex-gate/run-<pid> under the repository, which is gitignored)")
     parser.add_argument("--keep", action="store_true", help="keep the work directory after a pass")
     parser.add_argument("--require", action="store_true", help=f"fail, not skip, when no Codex CLI is found ({REQUIRED_ENV}=1 does too)")
+    parser.add_argument("--live-mail", action="store_true",
+                        help=f"also run step 6, two model turns with the signed-in credentials linked in ({LIVE_MAIL_ENV}=1 does too)")
     parser.add_argument("--json", type=Path, default=None, help="also write the report here as JSON")
     args = parser.parse_args(argv)
     required = args.require or os.environ.get(REQUIRED_ENV) == "1"
@@ -699,7 +1204,7 @@ def main(argv: list[str] | None = None, *, stdout: Callable[[str], Any] = print)
     if work.exists() and any(work.iterdir()):
         stdout(f"codex install gate: {work} is not empty")
         return 1
-    report = run_gate(work, codex)
+    report = run_gate(work, codex, live_mail=args.live_mail or os.environ.get(LIVE_MAIL_ENV) == "1")
     stdout(report.render())
     if args.json:
         args.json.write_text(json.dumps({"ok": report.ok, "version": report.codex_version, "counts": report.counts,

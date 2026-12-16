@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    swap-autovacuum (Sam's rule, nexus-zrcj7: no SQL strings in Java, tests included): ALTER SYSTEM SET ${setting} = ${value} and
+    ALTER SYSTEM RESET ${setting}, then pg_reload_conf(). jOOQ has no ALTER SYSTEM. Run through AutovacuumTestSupport#alterSystemSet and
+    #alterSystemReset, which accept only the names on their allowlist and a plain number; ALTER SYSTEM cannot run inside a transaction
+    block, hence runInTransaction="false". runAlways; the bookkeeping is a table of its own, one per statement.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="alter-system-${verb}" author="swap-autovacuum" runAlways="true" runInTransaction="false">
+        <sql>ALTER SYSTEM ${statement}</sql>
+    </changeSet>
+</databaseChangeLog>

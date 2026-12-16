@@ -18,11 +18,14 @@ written). One row per (writer, table) of ``service/src/test/resources/rdr229/p31
 There is no ``violates`` row: a site that violated I8 is fixed in the same change, and ``tests/test_rdr229_p35c_i8_census.py`` pins that the
 census covers every writer of the writer census and says nothing else.
 
-Usage: rdr229_p35c_i8_census.py <tree-root> [--write]   (default: print totals; --write rewrites the file)
+Usage: rdr229_p35c_i8_census.py <tree-root> [--write] [--check]   (default and --check: print totals and exit 1 when the committed file differs from
+a fresh run, the sites column aside: a writer whose sites only moved prints CENSUS_LINES_STALE <n> and exits 0; --write rewrites the file)
 """
 import collections
 import pathlib
 import sys
+
+import _census_rows
 
 ROOT = pathlib.Path(sys.argv[1]).resolve()
 SRC = ROOT / "service/src/test/resources/rdr229/p31-writer-census.tsv"
@@ -106,4 +109,10 @@ holds = sum(1 for r in rows if r[3] == "holds")
 print(f"i8 rows {len(rows)} holds {holds} n/a {len(rows) - holds}")
 if "--write" in sys.argv:
     OUT.write_text(text)
-sys.exit(0 if OUT.exists() and OUT.read_text() == text else 1)
+def normalize_row(r):
+    """A census row without the numbers of its ``sites`` column (the lines of the writer's sites in the writer census; the commas stay, so the
+    count of sites does)."""
+    return tuple(_census_rows.blank_number_list(c) if i == 2 else c for i, c in enumerate(r))
+
+
+sys.exit(_census_rows.check_exit([(OUT, text, normalize_row)]))

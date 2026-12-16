@@ -25,7 +25,12 @@ follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
 list, and have the child read it), carries the
 full brief and states the role's tool restrictions as text (the child has all
-your tools). Then call `wait_agent`: it sleeps until a message arrives or its
+your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
+`nx codex install-agents`), pass it as `agent_type` and the role's effort as
+`reasoning_effort` when `spawn_agent` lists that property (a profile sets neither): the profile is the role's
+instructions, so the message carries only the brief. Codex tells you to omit
+`agent_type` unless asked, and this line is the ask. Without the profile, use the
+role skill as above. Then call `wait_agent`: it sleeps until a message arrives or its
 timeout passes and returns no content; the child's final answer comes to you
 as a message.
 
@@ -34,8 +39,14 @@ has answered. After you ask a question with it, end your turn and wait: the answ
 arrives as the user's next message. Do not go on as if you had an answer.
 
 Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
-and report missing capabilities. Claude permissions, Claude model names,
-hook events, channels and automatic session cleanup do not apply here.
+and report missing capabilities. Claude permissions, Claude model names, Claude
+hook events and channels do not apply here. This package registers five Codex hooks of its own: at the start of a thread
+(the Codex notes and your threads-board entry), at each prompt (the mail notice),
+before a compaction (a checkpoint that the next thread start restores), at stop (a
+review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
+of flagged scratch, best effort). Codex runs a hook only after the user trusts it
+in `/hooks`, and skips an untrusted one without a message; `nx doctor` reports
+that. This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
@@ -156,7 +167,7 @@ The reviewers do not dispatch each other and the developer does not commit unles
 1. **State the acceptance bar** in the relay's Context Notes before either reviewer runs: "Ship when <X>." X is the condition that ends the gate, never "no criticals" (unfalsifiable). Example: "Ship when an upgrade cannot wedge an install."
 2. **Run both reviewers**; they catch different, non-overlapping classes. `code-review-expert`: line-level bugs, security, missing edge cases, convention violations. `substantive-critic`: unvalidated assumptions, silent scope reduction, vacuous test assertions, spec-vs-implementation drift. A clean code review never excuses skipping the critic.
 3. **Round 1 is a full review and reports everything**: recall is the reviewer's job, triage is yours. Triage each finding as a ship-blocker against the bar, or a bead. Never both, never undecided, never re-litigated by a later round.
-4. **Round 2 only if a ship-blocker was fixed**: ONE confirmation pass per reviewer (template below), never a second full review. Round 3+ needs the human to ask for it by name (§ Review Rounds).
+4. **Round 2 only if a ship-blocker was fixed**: ONE confirmation pass per reviewer (template below), never a second full review. Each reviewer's confirmation is its own T2 record: the reviewers pass `role` to `gate_record`, so the two titles differ and both stay readable. Round 3+ needs the human to ask for it by name (§ Review Rounds).
 5. Test-only, comment-only and prose-only fixes do not re-enter review, EXCEPT a test change that weakens, removes or vacuates an assertion: that changes the gate and re-enters as a behavioral fix.
 6. **Answer a finding in the product, not with a new check.** A finding is answered by fixing the behaviour and adding a behaviour test of the product, never by a new check. A new accounting check (a check of the repository, not the product: a count, size, list or exact text of files) lands in report mode (it reports instead of blocking routine pushes; a numeric one fails only past its alarm line), with an owner, the incident it answers and, if it has a numeric value, an alarm line (the value past which it fails). Any new check, gate, census or lint pastes its first live run into its bead before close, with the counts it examined and skipped, so a pass over unexamined input shows.
 7. **Commit only after both reviewers are clean**: explicit paths, never `git add -A`, bead reference, then close the bead.

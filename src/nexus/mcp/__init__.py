@@ -52,6 +52,7 @@ from nexus.mcp.core import (  # noqa: F401
     tuple_unsubscribe,
     tuple_subscriptions,
     mailbox_send,
+    mailbox_peek,
     # Demoted (plain functions)
     store_delete,
     collection_info,

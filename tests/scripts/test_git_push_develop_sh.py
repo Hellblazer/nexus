@@ -974,7 +974,9 @@ esac
         assert _remote_tip(origin) == before, "a claim whose id could not be parsed must not let the push through"
 
         log_text = stub_log.read_text() if stub_log.exists() else ""
-        assert "release" not in log_text, (
+        # One argv per line; the release verb is `tuple release`, never a substring (the hold check's --release-pr-ci
+        # flag is in this log too: develop red on e22e9cfc1d).
+        assert not any(ln.startswith("tuple release") for ln in log_text.splitlines()), (
             f"nx tuple release must never be called with no parseable claim id:\n{log_text}"
         )
         assert "tuple in" in log_text, f"the stub must have actually been asked to claim:\n{log_text}"

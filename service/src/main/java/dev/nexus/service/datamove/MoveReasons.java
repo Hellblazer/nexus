@@ -149,11 +149,25 @@ final class MoveReasons {
         if (needsOperator) {
             body = body.substring(0, operator.start());
         }
+        // the autovacuum note the retry policy adds ("; blocked_by_autovacuum pids=.. relations=.."): the words survive, the pids and the leaf names do not
+        body = AV_TOTAL_NOTE.matcher(body).replaceAll("");   // the running count of autovacuum-only retries: bookkeeping of the row
+        Matcher autovacuum = AUTOVACUUM_NOTE.matcher(body);
+        boolean blockedByAutovacuum = autovacuum.find();
+        String ceilingMinutes = blockedByAutovacuum ? autovacuum.group(1) : null;
+        if (blockedByAutovacuum) {
+            body = body.substring(0, autovacuum.start()) + body.substring(autovacuum.end());
+        }
         boolean indexBuilds = body.contains("; " + MoveRetryPolicy.INDEX_BUILDS_NOTE);
         if (indexBuilds) {   // a fixed note the retry policy adds: kept, and the run's own text is read without it
             body = body.replace("; " + MoveRetryPolicy.INDEX_BUILDS_NOTE, "");
         }
-        out.append(phrase(body));
+        out.append(blockedByAutovacuum ? autovacuumPhrase(body) : phrase(body));
+        if (blockedByAutovacuum) {
+            out.append("; ").append(PUBLIC_BLOCKED_BY_AUTOVACUUM);
+            if (ceilingMinutes != null) {   // the page came from the ceiling, not from real failures: say how long
+                out.append(" for ").append(ceilingMinutes).append(" minutes");
+            }
+        }
         if (indexBuilds) {
             out.append("; ").append(MoveRetryPolicy.INDEX_BUILDS_NOTE);
         }
@@ -191,6 +205,17 @@ final class MoveReasons {
 
     private static String duration(long minutes) {
         return minutes >= 60 ? (minutes / 60) + " h " + (minutes % 60) + " m" : minutes + " m";
+    }
+
+    /** What the public text says of an on_complete that waited only on autovacuum ({@link MoveRetryPolicy#BLOCKED_BY_AUTOVACUUM}); the client and {@code nx doctor} read these words. */
+    static final String PUBLIC_BLOCKED_BY_AUTOVACUUM = "blocked by autovacuum";
+    private static final Pattern AUTOVACUUM_NOTE = Pattern.compile(
+        ";\\s*" + MoveRetryPolicy.BLOCKED_BY_AUTOVACUUM + "(?: pids=[0-9,]*)?(?: relations=[^;\\s]*)?(?:; autovacuum_ceiling=([0-9]{1,4})m)?");
+    private static final Pattern AV_TOTAL_NOTE = Pattern.compile("; av_total=[0-9]{1,9}");
+
+    /** What the retry's own text said is dropped: the words that follow say why it waited. */
+    private static String autovacuumPhrase(String body) {
+        return "on_complete did not complete" + sqlstate(body);
     }
 
     private static String phrase(String text) {

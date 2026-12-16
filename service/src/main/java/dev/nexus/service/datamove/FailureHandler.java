@@ -125,10 +125,18 @@ public interface FailureHandler {
      * @param boundMs              the bound the step missed, or {@link #NO_BOUND}: only a timeout (55P03, 57014) has one
      * @param terminatesIndexBuilds whether the failed attempt ended the in-flight index builds
      *                             ({@link Failure#indexBuildsEnded}, set by the finisher at the point it does)
+     * @param cause                {@link MoveRetryPolicy#BLOCKED_BY_AUTOVACUUM} when the move entered the state because on_complete
+     *                             met autovacuum alone for {@link MoveRetryPolicy#AUTOVACUUM_CEILING}; null otherwise
      */
-    record PageInfo(boolean needsOperator, boolean entered, String step, int boundMs, boolean terminatesIndexBuilds) {
+    record PageInfo(boolean needsOperator, boolean entered, String step, int boundMs, boolean terminatesIndexBuilds,
+                    String cause) {
         /** {@code boundMs} of a failure that missed no bound. */
         public static final int NO_BOUND = -1;
+
+        /** A page with no cause beyond the count. */
+        public PageInfo(boolean needsOperator, boolean entered, String step, int boundMs, boolean terminatesIndexBuilds) {
+            this(needsOperator, entered, step, boundMs, terminatesIndexBuilds, null);
+        }
     }
 
     /**
@@ -151,14 +159,25 @@ public interface FailureHandler {
      * @param indexBuildsEnded whether the attempt that failed had already ended the in-flight index builds
      *                      ({@code PciBuilders.terminateOrThrow}): only the finisher's {@code on_complete} transaction does, and
      *                      only after its completion UPDATE and re-check, so a failure before that point reports false
+     * @param autovacuum    for an {@code on_complete} that timed out on a lock (55P03): the autovacuum workers that were the only
+     *                      holders of a conflicting lock on the chunk table or a leaf when the finisher read them ({@link
+     *                      AutovacuumBlockers}); null when there was no such read, no holder, any other holder, a wraparound vacuum
+     *                      or a read that failed. A failure that carries one is not counted toward the three strikes
      */
     record Failure(DataMove move, Stage stage, String runLabel, String drivingSchema, String drivingTable,
                    String tenant, long errorMark, SQLException raised, String detail, DSLContext admin,
-                   boolean indexBuildsEnded) {
+                   boolean indexBuildsEnded, AutovacuumBlockers.Hold autovacuum) {
         /** A failure that ended no index build (every stage but a late {@code on_complete}). */
         public Failure(DataMove move, Stage stage, String runLabel, String drivingSchema, String drivingTable,
                 String tenant, long errorMark, SQLException raised, String detail, DSLContext admin) {
-            this(move, stage, runLabel, drivingSchema, drivingTable, tenant, errorMark, raised, detail, admin, false);
+            this(move, stage, runLabel, drivingSchema, drivingTable, tenant, errorMark, raised, detail, admin, false, null);
+        }
+
+        /** A failure with no autovacuum read. */
+        public Failure(DataMove move, Stage stage, String runLabel, String drivingSchema, String drivingTable,
+                String tenant, long errorMark, SQLException raised, String detail, DSLContext admin,
+                boolean indexBuildsEnded) {
+            this(move, stage, runLabel, drivingSchema, drivingTable, tenant, errorMark, raised, detail, admin, indexBuildsEnded, null);
         }
 
         /** This failure with the engine's credentials removed from its text; the same instance when it holds none. */
@@ -166,7 +185,7 @@ public interface FailureHandler {
             String clean = SecretMask.mask(detail);
             return Objects.equals(clean, detail) ? this
                 : new Failure(move, stage, runLabel, drivingSchema, drivingTable, tenant, errorMark, raised, clean, admin,
-                    indexBuildsEnded);
+                    indexBuildsEnded, autovacuum);
         }
     }
 

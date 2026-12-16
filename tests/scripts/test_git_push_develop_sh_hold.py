@@ -174,6 +174,42 @@ def test_a_clean_push_has_exactly_the_push_ok_line_on_stdout(repos, fake_nx) -> 
     assert proc.stdout == f"PUSH_OK n=1 tip={a}\n", proc.stdout
 
 
+RELEASE_REPORT = ("PUSH_HOLD_REPORT release-pr-ci 11 PR #1704 (release/v8.9.0) has CI run CI in_progress "
+                  "(https://github.com/o/r/actions/runs/11); develop pushes take runners from it. Report mode, owner release: "
+                  "this push goes on; hold your next develop push until `gh run watch 11` ends.")
+
+
+def test_the_script_asks_for_the_release_pr_report_and_passes_its_line_into_the_summary(repos, fake_nx) -> None:
+    """nexus-zzbtl.10: the script passes --release-pr-ci, prints the PUSH_HOLD_REPORT line on stdout, and the push lands."""
+    origin, work = repos
+    nx_dir, log = fake_nx
+    a = _commit(work, "a")
+    proc = _run(work, a, nx_dir=nx_dir, log=log, env={"FAKE_NX_GATE_OUT": RELEASE_REPORT})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert _origin_develop(origin) == a
+    assert RELEASE_REPORT in proc.stdout.splitlines(), proc.stdout
+    (gate,) = _gate_calls(log)
+    assert "--release-pr-ci" in gate
+
+
+@pytest.mark.parametrize("refusal", ["Error: No such option: --release-pr-ci",
+                                     # the installed client's own words, 2026-12-15 (develop push e22e9cfc1d)
+                                     "Error: No such option '--release-pr-ci'."])
+def test_an_nx_without_the_release_flag_is_asked_again_without_it(repos, fake_nx, refusal: str) -> None:
+    """An installed nx older than --release-pr-ci exits 2 "No such option" (worded either way by click version); the script
+    asks again without the flag, so the red hold is still checked by that nx."""
+    _origin, work = repos
+    nx_dir, log = fake_nx
+    old = f"Usage: nx ci check-hold [OPTIONS]\nTry 'nx ci check-hold --help' for help.\n\n{refusal}"
+    proc = _run(work, _commit(work, "a"), nx_dir=nx_dir, log=log, env={"FAKE_NX_GATE_OUT": old, "FAKE_NX_GATE_EXIT": "2"})
+    first, second = _gate_calls(log)
+    assert "--release-pr-ci" in first and "--release-pr-ci" not in second
+    assert second == [a for a in first if a != "--release-pr-ci"]
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert any(ln.startswith("PUSH_GATE_UNCHECKED release-pr-ci the installed client predates --release-pr-ci")
+               for ln in proc.stderr.splitlines()), proc.stderr
+
+
 def test_the_record_command_gets_the_nexus_base_and_the_push_shas(repos, fake_nx) -> None:
     _origin, work = repos
     nx_dir, log = fake_nx

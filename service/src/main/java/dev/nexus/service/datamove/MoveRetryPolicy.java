@@ -36,6 +36,92 @@ final class MoveRetryPolicy {
      * {@link #NEEDS_OPERATOR_AT} would keep killing builds for hours.
      */
     static final int NEEDS_OPERATOR_AT_ON_COMPLETE = 3;
+    /**
+     * How long on_complete may keep timing out behind autovacuum alone, from the first such attempt in an unbroken chain, before the move
+     * needs an operator with the reason {@link #BLOCKED_BY_AUTOVACUUM}. <b>The ceiling, its length and the reason are the engine author's
+     * choice, not part of Sam's ruling</b> (2026-12-14, item 2, option 2: an autovacuum-only {@code on_complete} 55P03 does not count toward the three
+     * strikes); <b>30 minutes is a judgement, not a measurement.</b> the HNSW vacuums measured on file took 367.6 s, 145.0 s (on a PITR fork, with
+     * autovacuum's throttle) and 61.4 s (RDR-230), and no measurement approaches 30 minutes, but a vacuum longer than the ceiling is not ruled out;
+     * the page then says what the move waits for ("blocked by autovacuum") and the move keeps retrying, and
+     * an operator decides. The failures in the chain are not counted toward {@link #NEEDS_OPERATOR_AT_ON_COMPLETE}, and the row's count of them does not
+     * page the move either ({@link #pagedByCount}). The chain, and so the clock, is held in memory: an engine restart starts the 30 minutes again.
+     *
+     * <p><b>What the retries cost.</b> The retry is {@link #AUTOVACUUM_RETRY} apart, so up to about 30 attempts in the ceiling. An attempt that
+     * follows an autovacuum-only failure does not end the in-flight index builds ({@link #lastWasAutovacuum}; {@link VerifyingFinisher}); the
+     * first attempt, one that follows a real strike and one that follows a failure whose holders included a builder do, as before. If a builder
+     * starts during the gap, the retry meets 55P03, the read sees the builder among the holders, the failure counts as a strike, and the next
+     * retry ends builds as it always did.
+     */
+    static final Duration AUTOVACUUM_CEILING = Duration.ofMinutes(30);
+    /**
+     * The retry cadence after an autovacuum-only failure, in place of the ladder ({@link #backoff}): the public text of the move changes with every
+     * retry, and the 8.8.0 client ({@code upgrade_data_move_wait.py}) stops an {@code nx upgrade} whose text stood still for 150 s. A fixed 60 s keeps
+     * the retry count moving inside that window, and the move completes at most this long after the autovacuum ends. A real strike keeps the ladder.
+     */
+    static final Duration AUTOVACUUM_RETRY = Duration.ofSeconds(60);
+    /** The reason an on_complete that only autovacuum blocked gives, and the reason class of the page when {@link #AUTOVACUUM_CEILING} passes. */
+    static final String BLOCKED_BY_AUTOVACUUM = "blocked_by_autovacuum";
+    /** What the failure handler appends to {@code last_transient} for an autovacuum-only failure, so the next attempt and the next backoff read it from the row. */
+    static final String AUTOVACUUM_MARK = "; " + BLOCKED_BY_AUTOVACUUM;
+    /**
+     * What the failure handler appends to {@code last_transient} after every failure of a count that has had an autovacuum-only one in it: how many of the
+     * row's {@code transient_retries} are autovacuum-only. The row's count is the retry count the public text shows (it must move every minute), so it
+     * includes them; the ladder and the 20 rule read {@link #strikes} instead, the count without them.
+     */
+    static final String AV_TOTAL_PREFIX = "; av_total=";
+    private static final java.util.regex.Pattern AV_TOTAL = java.util.regex.Pattern.compile("; av_total=([0-9]{1,9})\\z");
+
+    /** How many of the row's retries were autovacuum-only: read from the row, zero for a cleared count. */
+    static int avTotal(DataMove move) {
+        if (move.transientRetries() <= 0 || move.lastTransient() == null) {
+            return 0;
+        }
+        var m = AV_TOTAL.matcher(move.lastTransient());   // anchored at the end: the suffix the handler appended, never text inside the reason
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+    }
+
+    /** The row's retries that were not autovacuum-only: what the ladder and the 20 rule count. */
+    static int strikes(DataMove move) {
+        return Math.max(0, move.transientRetries() - avTotal(move));
+    }
+
+    /**
+     * The text the handler records in {@code last_transient} for a failure that follows {@code prior}: {@code reason}, the {@link #AUTOVACUUM_MARK} when it
+     * is autovacuum-only, and the running {@link #AV_TOTAL_PREFIX} while there is one. A real failure keeps the total and drops the mark.
+     */
+    static String recordedText(String reason, DataMove prior, boolean autovacuumOnly) {
+        int total = avTotal(prior) + (autovacuumOnly ? 1 : 0);
+        // a reason that carries the marker words (server text can) must not read as the handler's own suffix
+        String plain = reason.replace(AV_TOTAL_PREFIX, ";av_total=").replace(AUTOVACUUM_MARK, ";blocked_by_autovacuum");
+        return plain + (autovacuumOnly ? AUTOVACUUM_MARK : "") + (total > 0 ? AV_TOTAL_PREFIX + total : "");
+    }
+
+    /** Whether the move's last transient failure was an autovacuum-only one: read from the row, so a restart changes nothing. */
+    static boolean lastWasAutovacuum(DataMove move) {
+        if (move.transientRetries() <= 0 || move.lastTransient() == null) {
+            return false;
+        }
+        // the mark is the suffix, just before the running total when there is one: the text is {@code reason [mark] [total]}
+        String text = move.lastTransient();
+        var total = AV_TOTAL.matcher(text);
+        String head = total.find() ? text.substring(0, total.start()) : text;
+        return head.endsWith(AUTOVACUUM_MARK);
+    }
+
+    /**
+     * {@link #backoff(int)} for a move: {@link #AUTOVACUUM_RETRY} after an autovacuum-only failure, the ladder otherwise, keyed on the move's
+     * {@link #strikes}: the first real failure after a long autovacuum chain waits the first rung, not the top of the ladder.
+     */
+    static Duration backoff(DataMove move) {
+        return lastWasAutovacuum(move) ? AUTOVACUUM_RETRY : backoff(strikes(move));
+    }
+
+    /** {@link #due(Instant, int, Instant)} for a move. */
+    static boolean due(DataMove move, Instant now) {
+        Instant last = move.lastTransientAt() == null ? null : move.lastTransientAt().toInstant();
+        return last == null || !now.isBefore(last.plus(backoff(move)));
+    }
+
     /** The words a reason carries, before "needs an operator", when each retry ends in-flight index builds. */
     static final String INDEX_BUILDS_NOTE = "each retry ends in-flight index builds (PCI, leaf, id-unique)";
 
@@ -64,8 +150,29 @@ final class MoveRetryPolicy {
      * operator" last.
      */
     static String blockedReason(int retries, boolean latched, boolean indexBuilds, Instant last, String error) {
+        return blockedReason(retries, latched, indexBuilds, last, error, null);
+    }
+
+    /** As above; {@code autovacuum} (null: not blocked by autovacuum) adds {@code blocked_by_autovacuum pids= relations=} after the error. */
+    static String blockedReason(int retries, boolean latched, boolean indexBuilds, Instant last, String error,
+                                AutovacuumBlockers.Hold autovacuum) {
+        // for an autovacuum-only failure the caller passes the whole verdict as latched: the row's count includes them and does not page it
+        return blockedReason(retries, autovacuum != null ? latched : needsOperator(retries, latched), indexBuilds, last, error, autovacuum, false);
+    }
+
+    /**
+     * The full form: {@code needs} is the caller's verdict on the needs-an-operator state (the handler counts strikes, not the row's retries);
+     * {@code ceiling} (with an autovacuum hold) says the state was latched by {@link #AUTOVACUUM_CEILING}, and adds {@code autovacuum_ceiling=<minutes>m}.
+     */
+    static String blockedReason(int retries, boolean needs, boolean indexBuilds, Instant last, String error,
+                                AutovacuumBlockers.Hold autovacuum, boolean ceiling) {
         String base = "retry " + retries + ", last " + last + ": " + error;
-        boolean needs = needsOperator(retries, latched);
+        if (autovacuum != null) {
+            base += "; " + BLOCKED_BY_AUTOVACUUM + " pids=" + autovacuum.pids() + " relations=" + autovacuum.relations();
+            if (ceiling) {
+                base += "; autovacuum_ceiling=" + AUTOVACUUM_CEILING.toMinutes() + "m";
+            }
+        }
         if (needs && indexBuilds) {
             base += "; " + INDEX_BUILDS_NOTE;
         }
@@ -74,6 +181,15 @@ final class MoveRetryPolicy {
 
     /** The reason the page's log event gives: what each retry costs when it ends index builds, else the count. */
     static String pageReason(int retries, boolean indexBuilds) {
+        return pageReason(retries, indexBuilds, null);
+    }
+
+    /** As above; {@code cause} {@link #BLOCKED_BY_AUTOVACUUM} says the page is the autovacuum ceiling's. */
+    static String pageReason(int retries, boolean indexBuilds, String cause) {
+        if (BLOCKED_BY_AUTOVACUUM.equals(cause)) {
+            return BLOCKED_BY_AUTOVACUUM + ": on_complete has timed out behind autovacuum alone for " + AUTOVACUUM_CEILING.toMinutes()
+                + " minutes and keeps retrying";
+        }
         return indexBuilds ? INDEX_BUILDS_NOTE
             : "the move has failed transiently " + retries + " times in a row and keeps retrying";
     }
@@ -101,6 +217,15 @@ final class MoveRetryPolicy {
         return retries >= NEEDS_OPERATOR_AT || latched;
     }
 
+    /**
+     * Whether the row's count alone puts the move in the needs-an-operator state: {@link #NEEDS_OPERATOR_AT} transients that were not autovacuum-only
+     * ({@link #strikes}). Every autovacuum-only retry adds one to the row's count (the retry text reads it), so at the 60 s cadence the row's count passes 20
+     * after 20 minutes, inside the {@link #AUTOVACUUM_CEILING} that is the rule for them; the 20 rule leaves them out, and so does the ladder.
+     */
+    static boolean pagedByCount(DataMove move) {
+        return strikes(move) >= NEEDS_OPERATOR_AT;
+    }
+
     /** Whether a failure making the counts {@code retries} and {@code latched} enters the state: held after it, not before. */
     static boolean entersNeedsOperator(int retriesBefore, boolean latchedBefore, int retries, boolean latched) {
         return needsOperator(retries, latched) && !needsOperator(retriesBefore, latchedBefore);
@@ -114,26 +239,61 @@ final class MoveRetryPolicy {
      * {@link #NEEDS_OPERATOR_AT_ON_COMPLETE} the move is LATCHED, and stays so, whatever else fails, until continuity breaks
      * or the entry is dropped ({@link #forget}, {@link #retainOnly}) when the move completes or leaves the open set. So one
      * other transient after the page does not clear it, and three more timeouts do not page again. Held per label in memory
-     * only: a restart starts the run again (the 20 rule is read from the row and does not).
+     * only: a restart starts the run again (the 20 rule is read from the row and does not). The same holds for the clock of
+     * {@link #AUTOVACUUM_CEILING}.
      */
     static final class OnCompleteRuns {
-        private record Run(int retries, int count, boolean latched) { }
+        private record Run(int retries, int count, boolean latched, Instant autovacuumSince, boolean ceilingLatched) { }
 
-        /** What one failure did: whether the move was latched before it, whether it is after, and the run's length now. */
-        record Step(boolean latchedBefore, boolean latched, int run) { }
+        /**
+         * What one failure did: whether the move was latched before it, whether it is after, and the run's length now.
+         * {@code ceiling} is true on the failure that latched it because {@link #AUTOVACUUM_CEILING} passed.
+         */
+        record Step(boolean latchedBefore, boolean latched, int run, boolean ceiling, boolean ceilingLatched) {
+            Step(boolean latchedBefore, boolean latched, int run, boolean ceiling) {
+                this(latchedBefore, latched, run, ceiling, ceiling);
+            }
+
+            Step(boolean latchedBefore, boolean latched, int run) {
+                this(latchedBefore, latched, run, false, false);
+            }
+        }
 
         private final Map<String, Run> byLabel = new ConcurrentHashMap<>();
 
         /** Records the transient that made the row's count {@code retries}; {@code bound} is whether it is a bound failure. */
         Step record(String label, int retries, boolean bound, boolean immediate) {
+            return record(label, retries, bound, immediate, false, Instant.EPOCH);
+        }
+
+        /**
+         * As above for a failure that may be autovacuum's alone ({@code autovacuum}, see {@link AutovacuumBlockers}, {@code now} the
+         * handler's injected clock). Such a failure counts nothing: it neither extends the run of bounds nor zeroes it (two real strikes
+         * then autovacuum still stand at two), and it keeps the latch as it was. The first of an unbroken chain of them starts the ceiling's
+         * clock; once {@link #AUTOVACUUM_CEILING} has passed since it, the move latches (same state as three bounds) and {@link Step#ceiling}
+         * says why. Any other chained failure ends the chain, so a later autovacuum starts the clock afresh.
+         *
+         * <p>The chain is held here in memory only, like the run: a restart of the engine starts the clock again, so a move that has
+         * waited behind autovacuum for 29 minutes when the engine restarts gets another 30.
+         */
+        Step record(String label, int retries, boolean bound, boolean immediate, boolean autovacuum, Instant now) {
             Step[] out = new Step[1];
             byLabel.compute(label, (k, prior) -> {
                 boolean chained = prior != null && prior.retries() == retries - 1;
-                int run = immediate ? NEEDS_OPERATOR_AT_ON_COMPLETE : bound ? (chained ? prior.count() : 0) + 1 : 0;
                 boolean before = chained && prior.latched();
+                if (autovacuum) {
+                    int run = chained ? prior.count() : 0;
+                    Instant since = chained && prior.autovacuumSince() != null ? prior.autovacuumSince() : now;
+                    boolean ceiling = !before && !now.isBefore(since.plus(AUTOVACUUM_CEILING));
+                    boolean latched = before || ceiling;
+                    boolean ceilingLatched = ceiling || (before && prior.ceilingLatched());
+                    out[0] = new Step(before, latched, run, ceiling, ceilingLatched);
+                    return new Run(retries, run, latched, since, ceilingLatched);
+                }
+                int run = immediate ? NEEDS_OPERATOR_AT_ON_COMPLETE : bound ? (chained ? prior.count() : 0) + 1 : 0;
                 boolean latched = before || run >= NEEDS_OPERATOR_AT_ON_COMPLETE;
                 out[0] = new Step(before, latched, run);
-                return new Run(retries, run, latched);
+                return new Run(retries, run, latched, null, false);
             });
             return out[0];
         }
@@ -160,7 +320,7 @@ final class MoveRetryPolicy {
      * {@link MoveStates.State#needsOperator()} as well; this is the persisted half.
      */
     static boolean needsOperator(DataMove move) {
-        return !move.paused() && needsOperator(move.transientRetries(), false) && move.lastTransientAt() != null;
+        return !move.paused() && pagedByCount(move) && move.lastTransientAt() != null;
     }
 
     /** The step a failure arose in, as the event and the doctor name it: the stage in lower case ({@code on_complete}). */

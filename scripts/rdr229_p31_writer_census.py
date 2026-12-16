@@ -15,7 +15,8 @@ version, so a row the stamp has not reached (collection set, collection_id NULL)
 
 Usage: rdr229_p31_writer_census.py <tree-root> [--write] [--check]
   default: print totals only; --write rewrites service/src/test/resources/rdr229/p31-writer-census.tsv;
-  --check exits 1 when the committed file differs from a fresh run (a drift check for stage 2b).
+  --check exits 1 when the committed file differs from a fresh run (a drift check for stage 2b), the line fields aside: a row that only
+  moved prints CENSUS_LINES_STALE <n> and exits 0 (report only; --write refreshes the lines).
 """
 import collections
 import pathlib
@@ -23,6 +24,8 @@ import re
 
 import changelog_text  # scripts/ is on sys.path when a script here is run or imported by the tests
 import sys
+
+import _census_rows
 
 ROOT = pathlib.Path(sys.argv[1]).resolve()
 JAVA = ROOT / "service/src/main/java"
@@ -311,6 +314,12 @@ MOVES = MT.parse_tree(ROOT)
 rows.extend(tuple(r) + ("move", "") for r in MT.census_rows(MOVES, GUARDED))
 template_violations = MT.violations(MOVES, GUARDED)
 
+def normalize_row(r):
+    """A census row without its line numbers: the ``line`` column (a bare number) and the changelog line a function or data-move row names in
+    brackets in its ``file_or_function`` column."""
+    return tuple(_census_rows.blank_number(c) if i == 3 else _census_rows.blank_bracket_line(c) if i == 2 else c for i, c in enumerate(r))
+
+
 HEAD = ("family", "table", "file_or_function", "line", "op", "kind", "name_columns_written", "id_columns", "has_check", "note", "registry", "method")
 rows = sorted(set(rows), key=lambda r: (r[0], r[1], r[2], int(r[3]), r[4]))
 text = "# RDR-229 P3.1 stage 2a (nexus-p2m1x.17): every write site stage 2b must make set collection_id.\n"
@@ -343,7 +352,8 @@ if "--check" in sys.argv:
         print(f"VIOLATION {m.label} [{m.file}:{m.template_line}]: {why}")
     if unproven > ceiling:
         print(f"UNPROVEN {unproven} write sites prove no registry read, over the ceiling {ceiling}")
-    sys.exit(0 if OUT.exists() and OUT.read_text() == text and not template_violations and unproven <= ceiling else 1)
+    lines_rc = _census_rows.check_exit([(OUT, text, normalize_row)])
+    sys.exit(0 if lines_rc == 0 and not template_violations and unproven <= ceiling else 1)
 
 by_family = collections.Counter(r[0] for r in rows)
 by_table = collections.Counter(r[1] for r in rows)

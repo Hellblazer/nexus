@@ -46,9 +46,9 @@ class _ListingT3:
         return _Col()
 
 
-def _check_search(monkeypatch, capsys, rows: list, meta: dict[str, str] | None = None):
-    """``run_check_search`` over *rows* with the real probe and a stubbed search: (the printed JSON's outcomes by name,
-    the exit code, the fake client). *meta* maps a name to the ``embedding_model`` its metadata reports."""
+def _check_search_raw(monkeypatch, capsys, rows: list, meta: dict[str, str] | None = None, *, json_out: bool = True):
+    """``run_check_search`` over *rows* with the real probe and a stubbed search: (the printed output, the exit code,
+    the fake client). *meta* maps a name to the ``embedding_model`` its metadata reports."""
     import nexus.doctor_search as ds
 
     t3 = _ListingT3(rows)
@@ -64,11 +64,16 @@ def _check_search(monkeypatch, capsys, rows: list, meta: dict[str, str] | None =
     )
     code = 0
     try:
-        ds.run_check_search(json_out=True)
+        ds.run_check_search(json_out=json_out)
     except SystemExit as exc:
         code = int(exc.code or 0)
-    payload = json.loads(capsys.readouterr().out)
-    retrieval = next(p for p in payload["probes"] if p["probe"] == "retrieval_quality")
+    return capsys.readouterr().out, code, t3
+
+
+def _check_search(monkeypatch, capsys, rows: list, meta: dict[str, str] | None = None):
+    """(the printed JSON's outcomes by name, the exit code, the fake client)."""
+    out, code, t3 = _check_search_raw(monkeypatch, capsys, rows, meta)
+    retrieval = next(p for p in json.loads(out)["probes"] if p["probe"] == "retrieval_quality")
     return {r["name"]: r["outcome"] for r in retrieval["results"]}, code, t3
 
 
@@ -171,10 +176,11 @@ def test_a_row_with_no_content_type_is_judged_by_its_label(monkeypatch, capsys) 
 
 @_cloud
 def test_an_unknown_content_type_falls_back_to_the_label_rather_than_raising() -> None:
+    # The label names no canonical type either, so there is no model to expect: "" is "no basis", not a guess (GH #1702).
     from nexus.doctor_search import _model_for_rows
 
     model_for = _model_for_rows([{"name": "weird__x", "content_type": "not-a-type", "owner_id": "1-1"}])
-    assert model_for("weird__x") == "voyage-code-3"  # the label rule, as before
+    assert model_for("weird__x") == ""
 
 
 # ── one listing, and rows the engine could send malformed ────────────────────────────────────────────────────────────────

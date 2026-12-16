@@ -300,15 +300,18 @@ def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run
                    codex_path: str | None = None, which: Callable[[str], str | None] | None = None) -> str | None:
     """Refresh an installed Nexus Git marketplace once and verify every lagging Codex package, then bring the
     user-level server block that ``nx codex install-servers`` wrote up to date (its paths move when the tool is
-    reinstalled, and its plugin script path moves when the plugin updates). Two notices at most, joined by a newline."""
+    reinstalled, and its plugin script path moves when the plugin updates), then the agent profiles it installed
+    (they follow the plugin's cached copy). Three notices at most, joined by newlines."""
     if home is None:
         if os.environ.get(REGISTRY_ENV):  # isolated Claude registry, never reach the operator's Codex profile
             return None
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    from nexus.codex_servers import refresh_servers  # noqa: PLC0415 — deferred, CLI cold start
+    from nexus.codex_agents import refresh_agents  # noqa: PLC0415 — deferred, CLI cold start
+    from nexus.codex_servers import refresh_servers  # noqa: PLC0415
 
     notices = [_converge_codex_plugins(dry_run=dry_run, home=home, run=run, codex_path=codex_path),
-               refresh_servers(home, which=which, dry_run=dry_run)]
+               refresh_servers(home, which=which, dry_run=dry_run),
+               refresh_agents(home, dry_run=dry_run)]
     return "\n".join(n for n in notices if n) or None
 
 

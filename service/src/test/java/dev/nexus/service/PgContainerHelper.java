@@ -1376,8 +1376,8 @@ public final class PgContainerHelper {
 
     /** The storage parameters {@link #setTableStorageParams} and {@link #resetTableStorageParams} accept. */
     private static final Set<String> STORAGE_PARAM_ALLOWLIST = Set.of(
-        "autovacuum_enabled", "autovacuum_vacuum_scale_factor", "autovacuum_vacuum_threshold",
-        "autovacuum_vacuum_insert_scale_factor", "autovacuum_analyze_scale_factor", "fillfactor");
+        "autovacuum_enabled", "autovacuum_vacuum_scale_factor", "autovacuum_vacuum_threshold", "autovacuum_vacuum_cost_delay",
+        "autovacuum_vacuum_insert_scale_factor", "autovacuum_analyze_scale_factor", "fillfactor", "autovacuum_vacuum_cost_limit");
 
     private static void requireStorageParamName(String name) {
         if (!STORAGE_PARAM_ALLOWLIST.contains(name)) {
@@ -1424,6 +1424,28 @@ public final class PgContainerHelper {
         runSuperuserTestChangelog(conn, "db/changelog-test/db.changelog-test-table-storage-reset.xml",
             "databasechangelog_test_table_storage_reset", Map.of(
                 "table", renderTableParam(DSL.using(conn, SQLDialect.POSTGRES), table), "options", String.join(", ", names)));
+    }
+
+    /** The server settings {@link #alterSystemSet} and {@link #alterSystemReset} accept (swap-autovacuum). */
+    private static final java.util.Set<String> ALTER_SYSTEM_SETTINGS = java.util.Set.of("autovacuum_naptime");
+
+    /** {@code ALTER SYSTEM SET setting = value} and a reload, through {@code db.changelog-test-alter-system.xml}; the setting is on an allowlist, the value a number. */
+    public static void alterSystemSet(Connection su, String setting, int value) throws Exception {
+        runAlterSystem(su, setting, "set", "SET " + setting + " = " + value);
+    }
+
+    /** {@code ALTER SYSTEM RESET setting} and a reload. */
+    public static void alterSystemReset(Connection su, String setting) throws Exception {
+        runAlterSystem(su, setting, "reset", "RESET " + setting);
+    }
+
+    private static void runAlterSystem(Connection su, String setting, String verb, String statement) throws Exception {
+        if (!ALTER_SYSTEM_SETTINGS.contains(setting)) {
+            throw new IllegalArgumentException("not a setting the tests change: " + setting);
+        }
+        runSuperuserTestChangelog(su, "db/changelog-test/db.changelog-test-alter-system.xml",
+            "databasechangelog_test_alter_system", Map.of("verb", verb, "statement", statement));
+        DSL.using(su, SQLDialect.POSTGRES).select(DSL.function("pg_reload_conf", Boolean.class)).fetch();
     }
 
     /**

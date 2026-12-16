@@ -444,8 +444,7 @@ public final class DataMoveWorker implements AutoCloseable {
 
     /** The row's backoff (nexus-f3yqd.2.15) has passed; a move with no retry on its row has none to wait out. */
     private boolean backedOff(DataMove move) {
-        return MoveRetryPolicy.due(move.lastTransientAt() == null ? null : move.lastTransientAt().toInstant(),
-            move.transientRetries(), clock.instant());
+        return MoveRetryPolicy.due(move, clock.instant());
     }
 
     private void workMove(DataMove listed) {
@@ -730,7 +729,7 @@ public final class DataMoveWorker implements AutoCloseable {
             states.blocked(move, d.reason(), page);
             if (page != null && page.entered() && states.announce(move.label())) {
                 MoveEvents.needsOperator(move.label(), page.step(), sqlstate, page.boundMs(), retries,
-                    page.terminatesIndexBuilds(), MoveRetryPolicy.pageReason(retries, page.terminatesIndexBuilds()));
+                    page.terminatesIndexBuilds(), MoveRetryPolicy.pageReason(retries, page.terminatesIndexBuilds(), page.cause()));
             }
         }
         return false;

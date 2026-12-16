@@ -55,9 +55,9 @@ def main() -> int:
     gate, loading, detaching = threading.Event(), threading.Event(), threading.Event()
     real_detach = subscriptions.detach_cached
 
-    def detach(session_id: str):
+    def detach(session_id: str, **kwargs):
         detaching.set()
-        return real_detach(session_id)
+        return real_detach(session_id, **kwargs)
 
     subscriptions.detach_cached = detach
 

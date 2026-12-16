@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The thread registry's lock and the subscription cache's lock are never held together (nexus-hxa24, round 9).
+"""The subscription cache's lock may take the thread registry's lock, never the reverse (nexus-hxa24, round 9).
 
 A call loads its subscription set under the cache lock and, inside that load, reads the token header, which asks the
-registry for the call's lease and so takes the registry lock. Letting a thread go used to take the cache lock under the
-registry lock: each held one and wanted the other, and an ``unpin`` on the event loop stopped the server."""
+registry for the call's lease and so takes the registry lock; the detach asks ``_came_back`` the same way. Letting a
+thread go used to take the cache lock under the registry lock: each held one and wanted the other, and an ``unpin`` on
+the event loop stopped the server."""
 from __future__ import annotations
 
 import os

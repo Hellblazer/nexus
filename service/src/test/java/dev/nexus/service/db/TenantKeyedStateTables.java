@@ -244,6 +244,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("VerifyingFinisher.inFlight", "the backend pid of the validation in flight (a move with no statement bound runs its "
             + "on_complete before its claim) and the engine's own admin values, kept so a stop can cancel it; no per-tenant state, "
             + "cleared when the statement ends");
+        notKeyed.put("VerifyingFinisher.holdersReader", "a test seam: the function that reads the holders of a lock timeout, null in production; "
+            + "no per-tenant state");
         notKeyed.put("LeafCatalog.TenantLeaf.tenant", PRINCIPAL);
         notKeyed.put("MoveTenants.TENANT_ID", JOOQ_COLUMN);
         notKeyed.put("FailureHandler.Failure.tenant", PRINCIPAL);
@@ -974,6 +976,8 @@ final class TenantKeyedStateTables {
             + "the per-tenant state is the timer's armed map, which has its own evictor");
         notKeyed.put("AckDeadlineTimer.Key.tenant", "the tenant component of the key of the armed map, a record "
             + "that exists only as that map's key; the map itself is listed as keyed");
+        notKeyed.put("TupleHandler.testOnlyMailboxPeekAfterRead", "a test seam: a Runnable a test installs to run between "
+            + "mailbox_peek's read and its second owner check; null in production, and it holds no tenant's state");
         notKeyed.put("BoardOwnerTenants.tokenTenants", "a supplier of the token tenants, read once per rebuild attempt; "
             + "it holds no tenant's state");
         notKeyed.put("BoardOwnerTenants.tupleTenants", "a supplier of the tuple_tenants rows, read once per rebuild "

@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._module_seam import setattr_in
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import install_gate as gate  # noqa: E402
@@ -117,6 +119,57 @@ def test_the_skills_block_is_found_in_the_prompt_input_and_its_names_are_read() 
     assert names == ["imagegen", "conexus:analyze", "sn:symbol-and-docs"]
     with pytest.raises(gate.GateAbort):
         gate.prompt_skills([{"type": "message", "content": [{"text": "no skills here"}]}])
+
+
+# -- the hooks checks --------------------------------------------------------------------------------------------------
+
+
+def _listed(plugin_dir: Path, events: dict[str, int] | None = None) -> list[dict]:
+    return [{"key": f"conexus@nexus-local:hooks/hooks.json:{e}:0:{i}", "eventName": e, "source": "plugin", "pluginId": "conexus@nexus-local",
+             "sourcePath": str(plugin_dir / "hooks/hooks.json"), "trustStatus": "untrusted"}
+            for e, n in (events or gate.HOOK_EVENTS).items() for i in range(n)]
+
+
+def _plugin(tmp_path: Path) -> tuple[Path, dict, dict]:
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks/hooks.json").write_text("{}")
+    manifest = {"extensions": {"com.openai": {"hooks": "./hooks/hooks.json"}}}
+    hooks_file = {"hooks": {e: [{"hooks": [{}]}] for e in ("SessionStart", "UserPromptSubmit", "PreCompact", "Stop", "SessionEnd")}}
+    return tmp_path, manifest, hooks_file
+
+
+def test_a_consistent_manifest_file_and_listing_have_no_hook_problem(tmp_path) -> None:
+    plugin, manifest, hooks_file = _plugin(tmp_path)
+    assert gate.hook_problems(manifest, hooks_file, _listed(plugin), plugin) == []
+
+
+@pytest.mark.parametrize("defect", ["no-declaration", "missing-file", "missing-event", "extra-event", "foreign-source", "outside"])
+def test_each_hook_defect_is_named(tmp_path, defect) -> None:
+    plugin, manifest, hooks_file = _plugin(tmp_path)
+    listed = _listed(plugin)
+    if defect == "no-declaration":
+        manifest = {}
+    elif defect == "missing-file":
+        (plugin / "hooks/hooks.json").unlink()
+    elif defect == "missing-event":
+        listed = [h for h in listed if h["eventName"] != "stop"]
+    elif defect == "extra-event":
+        listed += _listed(plugin, {"stop": 1})
+    elif defect == "foreign-source":
+        listed[0]["pluginId"] = "other@market"
+    elif defect == "outside":
+        listed[0]["sourcePath"] = "/elsewhere/hooks.json"
+    assert gate.hook_problems(manifest, hooks_file, listed, plugin), defect
+
+
+def test_a_hook_output_is_held_to_the_event_schema() -> None:
+    ok = json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "x"}})
+    assert gate.hook_output_problems("SessionStart", ok) == []
+    assert gate.hook_output_problems("SessionStart", "") == []
+    bad = json.dumps({"reason": "x", "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "x"}})
+    assert gate.hook_output_problems("SessionStart", bad), "the Claude envelope with a reason key is the failure Codex reports"
+    assert gate.hook_output_problems("Stop", "not json")
+    assert gate.hook_output_problems("SessionEnd", "{}"), "SessionEnd takes no output"
 
 
 # -- finding Codex and the exit codes ---------------------------------------------------------------------------------
@@ -306,7 +359,285 @@ def test_the_install_gate_passes_on_a_real_codex(tmp_path) -> None:
     assert report.ok, report.render()
     # a gate that examined nothing passes on nothing: every count below is what a full run looks at
     assert report.counts["plugins installed"] == 3
+    assert report.counts["hooks listed"] == 5 and report.counts["hook scripts run"] == 4
     assert report.counts["skills listed"] >= 50 and report.counts["user-only skills checked"] == 11
     assert report.counts["servers started"] >= 6  # three servers in the plugin's form, three again at user level
     assert report.counts["tools measured"] >= 100
     assert len(report.checks) >= 40
+
+
+def test_the_gates_stop_sample_is_an_input_the_hook_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate runs the Stop hook on this rollout with the review switch on and expects a continuation, so its output check is
+    made on something the hook printed. A sample that stopped being an edit turn would make the check vacuous again."""
+    from nexus.hooks import codex_stop_review  # noqa: PLC0415 -- the tree under test
+
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(json.dumps(gate.SAMPLE_ROLLOUT_LINE) + "\n", encoding="utf-8")
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
+    monkeypatch.setenv("NX_CODEX_REQUIRE_REVIEWS", "1")
+    payload = {"session_id": gate.SAMPLE_THREAD, "turn_id": gate.SAMPLE_TURN, "transcript_path": str(rollout), "stop_hook_active": False}
+    out = codex_stop_review.run(payload).stdout
+    assert out is not None and json.loads(out)["decision"] == "block"
+    assert gate.hook_output_problems("Stop", out) == []
+    monkeypatch.delenv("NX_CODEX_REQUIRE_REVIEWS")
+    assert codex_stop_review.run(payload).stdout is None, "off by default: the sample is not an answer without the switch"
+
+
+# -- the mail hook step (RDR-268 Step 4, nexus-c6t9v.1.9) ------------------------------------------------------------------
+
+
+def test_the_mail_step_is_skipped_in_plain_sight_when_the_model_turns_are_not_asked_for(tmp_path: Path) -> None:
+    report = gate.Report()
+    work = tmp_path / "work"
+    gate.Gate(work, Path("codex"), report).step_mail_hook()
+    assert [c for c in report.checks if c.step == "mail"] == []
+    assert len(report.skipped) == 1 and "mail hook" in report.skipped[0] and gate.LIVE_MAIL_ENV in report.skipped[0]
+    assert not (work / "live-home").exists(), "no home, and so no credentials link, is made without the flag"
+
+
+def test_the_hook_messages_of_a_thread_are_the_ones_codex_added_from_a_hook(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    day = home / "sessions" / "2026" / "12" / "15"
+    day.mkdir(parents=True)
+
+    def message(role: str, text: str, kind: str) -> dict:
+        return {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}],
+                                                     "internal_chat_message_metadata_passthrough": {"content_item_kinds": [kind]}}}
+
+    lines = [message("user", "the prompt", "user.text"), message("developer", "Nexus mailbox reference " + "ab" * 32, "hooks.additional_context"),
+             {"type": "turn_context", "payload": {"model": "gpt-x"}}]
+    (day / "rollout-2026-12-15T00-00-00-thread-1.jsonl").write_text("\n".join(json.dumps(x) for x in lines), encoding="utf-8")
+    (day / "rollout-2026-12-15T00-00-01-thread-2.jsonl").write_text(json.dumps(message("developer", "other", "hooks.additional_context")), encoding="utf-8")
+    texts, model = gate.Gate._hook_messages(home, "thread-1")
+    assert texts == ["Nexus mailbox reference " + "ab" * 32] and model == "gpt-x"
+    assert gate.Gate._hook_messages(home, "thread-none") == ([], ""), "a thread with no rollout is no messages, not another thread's"
+
+
+def test_the_launcher_answers_mailbox_peek_from_its_file_and_logs_each_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import mail_hook_launcher as launcher  # noqa: PLC0415 -- scripts/codex is on the path above
+
+    from nexus.mcp import mail_peek  # noqa: PLC0415
+
+    refs, calls = tmp_path / "refs.json", tmp_path / "calls.log"
+    monkeypatch.setenv("NX_GATE_MAIL_REFS", str(refs))
+    monkeypatch.setenv("NX_GATE_MAIL_CALLS", str(calls))
+    mail_peek.reset_for_tests()
+    refs.write_text(json.dumps(gate.NO_MAIL), encoding="utf-8")
+    assert mail_peek.peek(launcher.synthetic_deps()) == "", "no mail is empty tool text, which Codex takes as a no-op"
+    refs.write_text(json.dumps(gate.SYNTHETIC_MAIL), encoding="utf-8")
+    mail_peek.reset_for_tests()
+    text = json.loads(mail_peek.peek(launcher.synthetic_deps()))["hookSpecificOutput"]["additionalContext"]
+    assert f"Nexus mailbox reference {gate.SYNTHETIC_REF}" in text
+    assert len(calls.read_text(encoding="utf-8").splitlines()) == 2, "each read is logged, which is how the gate knows the hook called"
+    mail_peek.reset_for_tests()
+
+
+# -- the credentials of step 6, against a stub codex ----------------------------------------------------------------------
+
+#: A stand-in ``codex`` that answers what step 6 asks before the model turns and then does what ``mode`` (a file beside it) says in
+#: ``exec``. It reads and writes only under ``CODEX_HOME``, and the real credentials file of these tests is a file in ``tmp_path``.
+_STUB = """#!{python}
+import json, os, sys
+from pathlib import Path
+here = Path(__file__).parent
+home = Path(os.environ["CODEX_HOME"])
+args = sys.argv[1:]
+EVENTS = ("sessionStart", "userPromptSubmit", "preCompact", "stop", "sessionEnd")
+if args[:1] == ["app-server"]:
+    config = (home / "config.toml").read_text() if (home / "config.toml").exists() else ""
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("method") == "initialize":
+            print(json.dumps({{"id": msg["id"], "result": {{}}}}), flush=True)
+        elif msg.get("method") == "hooks/list":
+            hooks = []
+            for event in EVENTS:
+                key = "conexus@nexus-local:hooks/hooks.json:" + event + ":0:0"
+                hooks.append({{"key": key, "eventName": event, "pluginId": "conexus@nexus-local", "currentHash": "sha256:a/sha256:b",
+                              "trustStatus": "trusted" if json.dumps(key) in config else "untrusted"}})
+            print(json.dumps({{"id": msg["id"], "result": {{"data": [{{"hooks": hooks}}]}}}}), flush=True)
+    sys.exit(0)
+if args[:2] == ["plugin", "add"] and (here / "mode").read_text().strip() == "droppin":
+    (home / "config.toml").write_text('model = "x"')
+if args[:1] == ["exec"]:
+    mode = (here / "mode").read_text().strip()
+    link = home / "auth.json"
+    with open(here / "execs", "a") as log:
+        log.write("exec")
+    if mode == "exit1":
+        sys.exit(1)
+    if mode == "through":
+        link.write_text("refreshed-token")
+    if mode == "chmod":
+        os.chmod(os.readlink(link), 0o644)
+    if mode == "retarget":
+        link.unlink()
+        link.symlink_to(here / "elsewhere.json")
+    if mode == "gone":
+        Path(os.readlink(link)).unlink()
+    if mode in ("swap", "swap_and_change_real"):
+        if mode == "swap_and_change_real":
+            Path(os.readlink(link)).write_text("other-token")
+        link.unlink()
+        link.write_text("rotated-token")
+        os.chmod(link, 0o600)
+    print(json.dumps({{"type": "thread.started", "thread_id": "t1"}}))
+    print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": "NONE"}}}}))
+    sys.exit(0)
+if args[:2] == ["mcp", "list"]:
+    print("[]")
+else:
+    print("{{}}")
+"""
+
+
+def _stub_gate(tmp_path: Path, mode: str) -> tuple[gate.Gate, gate.Report, Path, Path]:
+    stub = tmp_path / "bin" / "codex"
+    stub.parent.mkdir()
+    stub.write_text(_STUB.format(python=sys.executable), encoding="utf-8")
+    stub.chmod(0o755)
+    (stub.parent / "mode").write_text(mode, encoding="utf-8")
+    real = tmp_path / "real-home" / "auth.json"
+    real.parent.mkdir()
+    real.write_text("original-token", encoding="utf-8")
+    real.chmod(0o600)
+    report = gate.Report()
+    work = tmp_path / "work"
+    g = gate.Gate(work, stub, report, live_mail=True, auth=real)
+    return g, report, real, work / "live-home" / "auth.json"
+
+
+def _credentials_check(report: gate.Report) -> gate.Check:
+    return next(c for c in report.checks if c.name.startswith("the real credentials file is unchanged"))
+
+
+def test_a_codex_that_exits_1_leaves_the_real_credentials_and_no_link(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "exit1")
+    g.step_mail_hook()
+    assert real.read_text(encoding="utf-8") == "original-token" and (real.stat().st_mode & 0o777) == 0o600
+    assert not link.is_symlink() and not link.exists(), "the link is removed"
+    assert _credentials_check(report).ok, _credentials_check(report).detail
+    assert any(c.name.endswith("the turn completes on the model asked for") and not c.ok for c in report.checks), "the failed turn is reported"
+    assert 'cli_auth_credentials_store = "file"' in (g.work / "live-home" / "config.toml").read_text(encoding="utf-8")
+
+
+def test_a_link_swapped_for_a_file_is_kept_and_its_bytes_are_moved_over_an_unchanged_real_file(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "swap")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "moved over" in check.detail, check.detail
+    assert real.read_text(encoding="utf-8") == "rotated-token" and (real.stat().st_mode & 0o777) == 0o600, "the new sign-in survives, mode 600"
+    assert link.is_file() and not link.is_symlink() and link.read_text(encoding="utf-8") == "rotated-token", "Codex's file is never deleted"
+    assert not list(real.parent.glob(".auth.json.nx-gate-*")), "no scratch file is left"
+
+
+def test_a_link_swapped_for_a_file_after_the_real_file_changed_goes_to_a_600_file_beside_it(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "swap_and_change_real")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "nothing was moved over the real file" in check.detail, check.detail
+    assert real.read_text(encoding="utf-8") == "other-token", "the real file is left as it was when the step ended"
+    beside = list(real.parent.glob("auth.json.nx-gate-*"))
+    assert len(beside) == 1 and beside[0].read_text(encoding="utf-8") == "rotated-token" and (beside[0].stat().st_mode & 0o777) == 0o600
+    assert str(beside[0]) in check.detail, "the report says where the new bytes are"
+    assert link.read_text(encoding="utf-8") == "rotated-token", "Codex's file is never deleted"
+
+
+def test_a_write_through_the_link_fails_the_step_and_is_not_reverted(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "through")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "wrote through the link" in check.detail, check.detail
+    assert real.read_text(encoding="utf-8") == "refreshed-token", "what Codex wrote is kept: it may be the only valid token"
+    assert not link.is_symlink() and not link.exists(), "the link itself is removed"
+    assert not report.ok
+
+
+def test_a_link_that_now_points_elsewhere_fails_the_step_and_is_removed_without_touching_either_file(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "retarget")
+    other = tmp_path / "bin" / "elsewhere.json"
+    other.write_text("other-sign-in", encoding="utf-8")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "now points to" in check.detail and str(other) in check.detail, check.detail
+    assert real.read_text(encoding="utf-8") == "original-token" and other.read_text(encoding="utf-8") == "other-sign-in"
+    assert not link.is_symlink() and not link.exists(), "the link is removed"
+
+
+def test_a_changed_mode_fails_the_step_and_the_mtime_is_only_reported(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "chmod")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "mode changed from 0o600 to 0o644" in check.detail and "recorded, not compared" in check.detail, check.detail
+    (tmp_path / "again").mkdir()
+    g2, report2, real2, _ = _stub_gate(tmp_path / "again", "exit1")
+    os.utime(real2, (1, 1))  # an mtime moved with the same bytes and mode is not a failure
+    g2.step_mail_hook()
+    assert _credentials_check(report2).ok
+
+
+def test_a_real_file_that_vanished_still_has_its_link_removed(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "gone")
+    g.step_mail_hook()
+    check = _credentials_check(report)
+    assert not check.ok and "is gone" in check.detail, check.detail
+    assert not link.is_symlink() and not link.exists()
+
+
+def test_a_name_collision_beside_the_real_file_picks_a_new_name_and_never_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = tmp_path / "auth.json"
+    real.write_text("changed", encoding="utf-8")
+    real.chmod(0o600)
+    link = tmp_path / "home" / "auth.json"
+    link.parent.mkdir()
+    link.write_text("new-token", encoding="utf-8")
+    before = gate.AuthSnapshot(digest="0" * 64, mtime_ns=1, mode=0o600)
+    setattr_in(monkeypatch, gate, "time.strftime", lambda fmt: "T")
+    (tmp_path / "auth.json.nx-gate-T").write_text("squatter", encoding="utf-8")
+    ok, detail = gate.settle_credentials(link, real, before, linked=True)
+    assert not ok and "auth.json.nx-gate-T-1" in detail, detail
+    assert (tmp_path / "auth.json.nx-gate-T").read_text(encoding="utf-8") == "squatter"
+    assert (tmp_path / "auth.json.nx-gate-T-1").read_text(encoding="utf-8") == "new-token"
+    assert link.read_text(encoding="utf-8") == "new-token"
+
+
+def test_an_os_error_while_settling_is_reported_and_not_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = tmp_path / "auth.json"
+    real.write_text("x", encoding="utf-8")
+    real.chmod(0o600)
+    before = gate.snapshot_auth(real)
+    link = tmp_path / "link.json"
+    link.symlink_to(real)
+    monkeypatch.setattr(gate, "snapshot_auth", lambda path: (_ for _ in ()).throw(PermissionError("denied")))
+    ok, detail = gate.settle_credentials(link, real, before, linked=True)
+    assert not ok and "denied" in detail and not link.is_symlink()
+
+
+def test_a_lost_pin_aborts_before_any_link_or_turn(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "droppin")
+    with pytest.raises(gate.GateAbort, match="pin"):
+        g.step_mail_hook()
+    assert not (tmp_path / "bin" / "execs").exists(), "no model turn ran"
+    assert not link.is_symlink() and not link.exists()
+    assert real.read_text(encoding="utf-8") == "original-token"
+
+
+def test_the_mail_step_does_not_link_credentials_when_an_earlier_check_failed(tmp_path: Path) -> None:
+    g, report, real, link = _stub_gate(tmp_path, "exit1")
+    report.add("hooks", "an earlier check", False)
+    g.step_mail_hook()
+    assert not (g.work / "live-home").exists() and any("not run" in s for s in report.skipped)
+    assert real.read_text(encoding="utf-8") == "original-token"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(os.environ.get("RDR268_LIVE") != "1", reason="spends two real model turns: set RDR268_LIVE=1")
+def test_the_install_gate_mail_step_on_a_real_codex_and_a_real_model(tmp_path: Path) -> None:
+    codex = gate.locate_codex()
+    if codex is None:
+        pytest.skip("no Codex CLI")
+    report = gate.run_gate(tmp_path / "work", codex, live_mail=True)
+    assert report.ok, report.render()
+    assert report.counts["model turns"] == 2 and report.counts["mailbox_peek calls made by Codex's hook"] >= 2
+    assert len([c for c in report.checks if c.step == "mail"]) >= 12 and not [s for s in report.skipped if "mail hook" in s]
+

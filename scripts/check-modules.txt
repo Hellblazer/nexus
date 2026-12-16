@@ -2,6 +2,7 @@
 # (nexus-2jomg.1). scripts/check_headers.py reads this list, one repo-relative path per line, '#' starts a comment.
 # Test modules that apply pytest.mark.lint or pytest.mark.census are found by the marker, not listed here.
 # Add a new gate, ratchet or floor here when it lands; docs/agents/check-classes.md says how to class it.
+scripts/_census_rows.py
 scripts/agent-worktree-preflight.sh
 scripts/assert_bge_gates_ran.py
 scripts/assert_ca3_ran.py
@@ -114,6 +115,7 @@ tests/test_plugin_release_drift_ledger.py
 tests/test_q81g7_manager_tripwire.py
 tests/test_rdr155_p4b_deletion_gate.py
 tests/test_rdr188_tripwires.py
+tests/test_rdr229_census_line_free.py
 tests/test_rdr229_p31_writer_census.py
 tests/test_rdr229_p35b_reader_census.py
 tests/test_rdr229_p35c_i8_census.py

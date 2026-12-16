@@ -8,7 +8,9 @@ a virtual environment, an installed plugin or an untracked local skill.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -23,6 +25,8 @@ DESCRIPTIONS: dict[str, str] = {
     "sn": "Navigate symbols with Serena and look up current library documentation with Context7.",
     "conexus-prose-edit": "Propose and review line edits with Nexus memory and MarkupEditor.",
 }
+#: The packages that declare hooks (RDR-268 Steps 4 and 7); the hooks live in scripts/codex/hooks.json.
+HOOK_PACKAGES: frozenset[str] = frozenset({"conexus"})
 
 
 def _json(value: object) -> str:
@@ -34,12 +38,16 @@ ARGUMENTS_BLOCK: str = ("The user's request text: the words that follow the skil
                         "(ask for them when there are none).")
 
 
-def _adapt(text: str, roles: dict[str, tuple[str, str]] | None = None) -> str:
+def _adapt(text: str, roles: dict[str, tuple[str, ...]] | None = None) -> str:
     """Rewrite names and paths; with roles, also translate Claude-only constructs (see RULES)."""
     text = re.sub(r"mcp__plugin_(?:conexus|sn)_([a-zA-Z0-9-]+)",
                   lambda m: "mcp__" + m[1].replace("-", "_"), text)
     text = re.sub(r"\$\{?CLAUDE_PLUGIN_ROOT\}?/agents/([\w-]+)\.md",
                   r"${PLUGIN_ROOT}/skills/\1/SKILL.md", text)
+    # A relative link to an agent file lands on the role skill: Codex has no agents/ directory.
+    text = re.sub(r"\[agents/([\w-]+)\.md\]\(((?:\.\./)+)agents/\1\.md\)",
+                  r"[skills/\1/SKILL.md](\2skills/\1/SKILL.md)", text)
+    text = re.sub(r"\]\(((?:\.\./)+)agents/([\w-]+)\.md(#[^)]*)?\)", r"](\1skills/\2/SKILL.md\3)", text)
     text = re.sub(r"\$\{?CLAUDE_PLUGIN_ROOT\}?", "${PLUGIN_ROOT}", text)
     text = re.sub(r"^!(`nx [^`]+`)$", r"Run \1 to gather context.", text, flags=re.M)
     # A Codex skill takes no arguments: the model reads what follows the skill name in the user's message.
@@ -63,9 +71,9 @@ _DENIED = {"mcp__plugin_sn_serena": "the Serena tools (`mcp__serena__*`)",
            "mcp__plugin_sn_context7": "the Context7 tools (`mcp__context7__*`)"}
 
 
-def _roles(root: Path) -> dict[str, tuple[str, str]]:
-    """role name -> (plugin that ships it, tool restrictions in words)."""
-    roles: dict[str, tuple[str, str]] = {}
+def _roles(root: Path) -> dict[str, tuple[str, ...]]:
+    """role name -> (plugin that ships it, tool restrictions in words[, the source agent's effort when it sets one])."""
+    roles: dict[str, tuple[str, ...]] = {}
     for plugin, directory in (("conexus", "conexus/agents"), ("conexus-prose-edit", "prose-edit/agents")):
         for path in sorted((root / directory).glob("*.md")):
             front = path.read_text(encoding="utf-8").split("---\n", 2)[1]
@@ -74,9 +82,12 @@ def _roles(root: Path) -> dict[str, tuple[str, str]]:
             rules = []
             if allowed:
                 rules.append("use only the read, search and file-listing tools and change nothing")
+            if path.stem in READ_ONLY_ROLES:
+                rules.append("read-only: change no file and make no Nexus write, because your parent stores every record")
             if denied:
                 rules.extend("do not call " + _DENIED[t.strip()] for t in denied[1].split(",") if t.strip() in _DENIED)
-            roles[path.stem] = (plugin, "; ".join(rules) or "no tool restrictions")
+            effort = re.search(r"^effort: (\w+)$", front, re.M)
+            roles[path.stem] = (plugin, "; ".join(rules) or "no tool restrictions") + ((effort[1],) if effort else ())
     return roles
 
 
@@ -84,20 +95,45 @@ _WAIT = ("then call `wait_agent`: it sleeps until a message arrives or its timeo
          "because the child's final answer comes to you as a message (if it woke without one, call it again)")
 
 
-def _spawn(role: str | None, roles: dict[str, tuple[str, str]]) -> str:
-    """The Codex form of dispatching a role: independent child, role skill, brief, restrictions, wait."""
+def _spawn(role: str | None, roles: dict[str, tuple[str, ...]]) -> str:
+    """The Codex form of dispatching a role: independent child, agent profile or role skill, brief, restrictions, wait."""
     base = 'call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence)'
     if role not in roles:
         return base + f", a `message` that carries the full brief, {_WAIT}"
-    plugin, restrict = roles[role]
+    plugin, restrict, *rest = roles[role]
     name = role.replace("-", "_")
+    profile = ROLE_PREFIX + role
+    # A profile sets no effort (a role's own would lock the child's), so the effort the source agent states is passed here.
+    effort = (f", `reasoning_effort` set to `{rest[0]}` when the tool lists that property (the role's effort; the profile leaves it to "
+              f"this call; a `spawn_agent` that does not list it keeps the child on your effort, so omit it there)" if rest else "")
+    brief = (f"Build the brief with `nx codex review-brief --role {role} --worktree <the checkout under review> --task <task> "
+             f"--ship-when <acceptance> [--pin <uncommitted file>]... [--committed-only]` (it names the worktree, the full "
+             f"revision and a digest of each pinned file, it refuses a tree with uncommitted changes you did not pin unless you "
+             f"pass `--committed-only` for a review of the committed tree alone, and the child checks all of it before it "
+             f"reviews; a tracked file you deleted is pinned with `--pin` as DELETED). The reviewers may share the worktree, "
+             f"so leave nothing in it while they run. When you dispatch both reviewers, pass what has come back to `nx codex "
+             f"review-collect --child <task_name> --child <task_name> --sent <task_name>...` with every final message on standard "
+             f"input, each after a header line `=== verdict <task_name> ===` (`=== failed <task_name> ===` for a child that closed "
+             f"or errored with no verdict). Name with `--sent` each child whose message you pipe in, and no other: the command "
+             f"refuses input whose headers are not exactly those children, because a child's own text may contain a line that "
+             f"imitates another child's header. Pipe it with `printf %s '<text>' | nx codex review-collect ...` (write each `'` inside the text as "
+             f"`'\\''`; use no here document, because a read-only parent's shell cannot create the temporary file it needs). It "
+             f"writes no file, so it runs in a read-only parent; call "
+             f"it again with all the messages known each time. Act on the first word it prints: HOLD (a target mismatch), "
+             f"FAILED (no verdict, or no `## Verdict` block), WAIT (call `wait_agent` again) or DONE. Hold on every verdict "
+             f"until it prints DONE. " if role in READ_ONLY_ROLES else "")
     return (base + f", a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, "
             f"so each dispatch needs its own) that begins `{name}_` and ends with the round number, `{name}_r1` for the first "
-            f"dispatch and `{name}_r2` for a confirmation pass (never reuse a name), and a `message` that tells the child to "
-            f"open and follow the `{plugin}:{role}` role skill (Codex reads no `$skill` mention in a spawn message, so name "
-            f"the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), "
-            f"carries the full brief and states the role's tool restrictions as text (the child has "
-            f"all your tools; {restrict}), {_WAIT}")
+            f"dispatch and `{name}_r2` for a confirmation pass (never reuse a name){effort}, and a `message` as follows. "
+            f"{brief}"
+            f"When `spawn_agent` lists the `{profile}` agent type (the profile is installed with `nx codex install-agents`; "
+            f"the tool says to omit `agent_type` unless asked, and this is the ask), pass `agent_type` set to `{profile}`: "
+            f"the profile is already the child's whole role, so the message carries the brief alone and does not name a role "
+            f"skill. When `spawn_agent` does not list it, omit `agent_type` and have the message tell the child to open and "
+            f"follow the `{plugin}:{role}` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, "
+            f"give the path of that skill's SKILL.md from your own skill list, and have the child read it), then carry the "
+            f"brief. Either way the message states the role's tool restrictions as text (the child has all your tools; "
+            f"{restrict}), {_WAIT}")
 
 
 def _by_role(template: str):
@@ -171,11 +207,11 @@ RULES: list[tuple[str, str, object]] = [
     ("tier-word-capital", r"\b(Opus|Sonnet|Haiku)\b(?! \d)",
      lambda m, roles: TIER_EFFORT[m[1].lower()].capitalize() + "-effort"),
     # -- Claude hooks that Codex does not run for these packages
-    ("hook-relay", r"The SubagentStart hook lists its fields and ", "Codex runs no start hook that lists the relay fields; "),
+    ("hook-relay", r"The SubagentStart hook lists its fields and ", "This package registers no hook at the start of a dispatched agent to list the fields; "),
     ("hook-context",
      r"the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart prints only an index "
      r"\(read the rest on demand with",
-     "Codex runs no start hook, so a dispatched agent starts without injected T2 context: read it on demand with"),
+     "this package registers no hook at the start of a dispatched agent, so none injects T2 context into it (whether the thread-start hook runs in a spawned child was not tested): read it on demand with"),
     ("hook-not-injected", r"\(not injected by SubagentStart hook\)", "(not injected in Codex)"),
     ("hook-checklist-injection",
      r" \(the SubagentStart hook injects the first five of these questions into every implementer dispatch\)", ""),
@@ -274,14 +310,14 @@ RULES: list[tuple[str, str, object]] = [
 _COMPILED = [(name, re.compile(pattern, re.M), replacement) for name, pattern, replacement in RULES]
 
 
-def translate(text: str, roles: dict[str, tuple[str, str]]) -> str:
+def translate(text: str, roles: dict[str, tuple[str, ...]]) -> str:
     """Apply the Claude-to-Codex table in order."""
     for _name, pattern, replacement in _COMPILED:
         text = pattern.sub((lambda m, r=replacement: r(m, roles)) if callable(replacement) else replacement, text)
     return text
 
 
-def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, str]]) -> str:
+def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]]) -> str:
     _, raw, body = path.read_text(encoding="utf-8").split("---\n", 2)
     # Command argument hints follow Claude syntax and can be invalid YAML.
     description = next(line.removeprefix("description: ").strip() for line in raw.splitlines()
@@ -309,10 +345,163 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, str]])
         body = body.rstrip() + "\n" + (ADAPTERS / "setup-servers.md").read_text(encoding="utf-8")
     header = _adapt(json.dumps(description, ensure_ascii=False), roles).strip()
     guidance = (ADAPTERS / "guidance.md").read_text(encoding="utf-8")
+    body = _adapt(body.lstrip(), roles)
     if role:
         guidance += (f"\n**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** "
                      f"{roles[name][1]}.\n")
-    return f"---\nname: {name}\ndescription: {header}\n---\n\n{guidance}\n{_adapt(body.lstrip(), roles)}"
+    if role and name in READ_ONLY_ROLES:
+        # The skill is the fallback when no profile is installed, so it carries the profile's rule and trims, not a mandatory write.
+        assert PERSIST_SENTENCE in guidance, "the shared guidance no longer says how a note is kept; update PERSIST_SENTENCE"
+        guidance = guidance.replace(PERSIST_SENTENCE, READ_ONLY_SCRATCH) + "\n" + reviewer_rule(nexus_write_tools())
+        body = _reviewer_trim(body)
+    return f"---\nname: {name}\ndescription: {header}\n---\n\n{guidance}\n{body}"
+
+
+# --- Codex agent profiles (RDR-268 Steps 9, 10 and 12) -----------------------
+# A Codex role file may carry `name`, `description` and `developer_instructions` and little else that we want: any key
+# Codex does not know drops the whole role (agent-roles/src/agent_role_config.rs at rust-v0.177.4), `model` and
+# `model_reasoning_effort` are applied AFTER spawn_agent's own `model` and `reasoning_effort` and would lock them (so a
+# conductor could no longer escalate a role's effort, and a model the parent lacks fails the spawn), and `mcp_servers` and
+# `disabled_tools` are ignored or reject the role. So a profile is these three keys and the role's body.
+ROLE_PREFIX = "nexus-"
+MANAGED_MARKER = "# conexus-managed role file"
+READ_ONLY_ROLES = ("code-review-expert", "substantive-critic")
+#: The sentence of ``scripts/codex/guidance.md`` that tells a skill's reader to promote a scratch note; a reviewer writes none.
+PERSIST_SENTENCE = ("Scratch is for the session. Persist anything you need after it ends with\n`scratch_manage` `promote`; a "
+                    "`flag` is written to T2 only when the server stops or lets the store go.")
+READ_ONLY_SCRATCH = "Scratch is for the session. You write nothing to it: your parent keeps anything that has to outlast it."
+
+CODEX_CONTEXT = """## Codex role context
+
+You run as a child agent started with `spawn_agent`. Your final message is your handback to the agent that started you,
+so it carries everything the caller needs. Tool restrictions for this role (advisory: a child has all of its parent's
+tools): {restrict}. The shared reference files named below (the Shared Context Protocol and the Relay Template) ship in the
+conexus plugin's `resources/agent-shared` directory, next to its skills; read one only when you need it.
+"""
+
+REVIEWER_RULE_TITLE = "## Read-only reviewer (Codex)"
+#: The one Nexus tool that both reads and writes; its read actions stay the reviewer's.
+READ_ACTIONS: dict[str, tuple[str, ...]] = {"scratch": ("search", "list", "get")}
+_WRITE_TOOLS_PROBE = """
+import asyncio, json
+from nexus.mcp import catalog, core
+
+async def wire(server):
+    return [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in await server.list_tools()]
+
+print(json.dumps({s.name: [t["name"] for t in asyncio.run(wire(s)) if not (t.get("annotations") or {}).get("readOnlyHint")]
+                  for s in (core.mcp, catalog.mcp)}))
+"""
+
+
+@functools.lru_cache(maxsize=4)
+def nexus_write_tools(root: Path = ROOT) -> tuple[str, ...]:
+    """The model-visible names of every tool the Codex-served Nexus servers do not mark read-only (``readOnlyHint`` not true).
+
+    Read from the servers themselves (a child process with ``NX_MCP_HOST=codex``, the tool list a Codex host is shown), so a
+    tool added to the servers lands in the reviewer rule without an edit here."""
+    env = {**os.environ, "NX_MCP_HOST": "codex", "PYTHONPATH": os.pathsep.join(filter(None, [str(root / "src"), os.environ.get("PYTHONPATH")]))}
+    done = subprocess.run([sys.executable, "-c", _WRITE_TOOLS_PROBE], env=env, cwd=root, capture_output=True, text=True, timeout=240)
+    if done.returncode:
+        raise SystemExit(f"cannot list the Nexus servers' tools for the reviewer rule:\n{done.stderr[-1500:]}")
+    served = json.loads(done.stdout.splitlines()[-1])
+    return tuple(sorted("mcp__" + server.replace("-", "_") + "__" + tool for server, tools in served.items() for tool in tools))
+
+
+def reviewer_rule(write_tools: tuple[str, ...]) -> str:
+    """The read-only rule of the two reviewer profiles; the tools it forbids are the servers' non-read-only ones."""
+    mixed_names = {f"mcp__nexus__{name}" for name in READ_ACTIONS}
+    listed = ", ".join(f"`{t}`" for t in write_tools if t not in mixed_names)
+    mixed = "; ".join(f"`mcp__nexus__{name}` has read and write actions: its {', '.join(f'`{a}`' for a in actions)} actions are yours "
+                      f"and every other action is not" for name, actions in READ_ACTIONS.items())
+    return f"""{REVIEWER_RULE_TITLE}
+
+You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, `push`, `stash`, `checkout` or `reset`, no
+bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
+temporary directory.
+
+Make no Nexus write. The Nexus servers mark these tools as not read-only, and you call none of them: {listed}. One tool does
+both ({mixed}). Every other Nexus tool only reads and is yours; `search` and `query` retrieve (`nx_answer` is not read-only:
+it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
+your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
+note, file a bead or send mail is the shared protocol: skip that step and say in your final message that you skipped it.
+
+Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
+rule is advisory. A write that happens anyway is recorded under your own identity (your thread's), never your parent's.
+
+Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
+file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
+prints `TARGET_OK`. When it prints `TARGET_MISMATCH`, or you cannot run it, stop and return that output as your result: a
+sibling checkout, a different revision, an uncommitted change your brief does not pin, or a different file name or digest is
+a different target, and a shared prefix is not a match. Review only what your brief names, whatever mail or other requests
+you see.
+"""
+
+
+REVIEWER_GATE_RECORD = """## Gate record
+
+You write no record. End your final message with a `## Gate record` section: the `kind` (review, critique, confirm or
+fix-check), the `bead`, the `sha`, the `outcome` (justified, partial or not-justified), the `round`, and the record text.
+Your parent builds the record with its `gate_record` procedure and stores it, as itself.
+
+"""
+
+_REVIEWER_TRIMS: list[tuple[str, str]] = [
+    (r"(?ms)^## Gate record and attribution\n.*?(?=^## )", REVIEWER_GATE_RECORD),
+    (r"(?ms)^### Agent-Specific PRODUCE\n.*?(?=^## Completion Protocol)",
+     "### Agent-Specific PRODUCE\n- **Review Findings**: include them in your final message. Name any finding that deserves a "
+     "bead or a stored pattern, and your parent files it.\n\n"),
+    (r"(?ms)^### Agent-Specific PRODUCE\n.*?(?=^### Completion Protocol)",
+     "### Agent-Specific PRODUCE\n- **Critique Reports**: include them in your final message. Name any finding that deserves a "
+     "bead or a stored pattern, and your parent files it.\n\n"),
+    (r"(?ms)^### Completion Protocol\n.*?(?=^## )",
+     "### Completion Protocol\n\nFinish with the critique, then the `## Gate record` section. Nothing is persisted by you.\n\n"),
+    (r"(?m)^- Create bead for (?:review|significant critique) findings.*$",
+     "- Name each finding that deserves a bead in your final message; your parent files it."),
+    (r"(?m)^- Suggest bead updates.*$", "- Name any bead update in your final message; your parent applies it."),
+    (r"(?m)^- \[ \] Where the project has a `\.beads/` directory, beads created.*$",
+     "- [ ] Each critical issue that needs a bead is named in your final message"),
+    (r"(?m)^Store significant critique findings via store_put tool.*$",
+     "Name significant findings that reveal patterns worth remembering in your final message; your parent stores them."),
+]
+
+
+def _reviewer_trim(body: str) -> str:
+    """*body* with every step that has a reviewer write a record, file a bead or store a note turned into 'say so to your parent'."""
+    for pattern, replacement in _REVIEWER_TRIMS:
+        body = re.sub(pattern, replacement.replace("\\", "\\\\"), body)
+    return body
+
+
+def _toml_text(value: str) -> str:
+    """*value* as a TOML multi-line basic string."""
+    escaped = value.replace("\\", "\\\\").replace('"""', '""\\"')
+    if escaped.endswith('"'):  # a quote right before the closing three would join them
+        escaped = escaped[:-1] + '\\"'
+    return '"""\n' + escaped + '"""'
+
+
+def _role_toml(path: Path, stem: str, roles: dict[str, tuple[str, ...]], label: str) -> str:
+    """The Codex role file of one shared role source: three keys, the role's body in its Codex form."""
+    _, raw, body = path.read_text(encoding="utf-8").split("---\n", 2)
+    description = next(line.removeprefix("description: ").strip() for line in raw.splitlines()
+                       if line.startswith("description: "))
+    if description.startswith('"'):
+        description = json.loads(description)
+    summary = json.loads(_adapt(json.dumps(description, ensure_ascii=False), roles))
+    body = _adapt(body.lstrip(), roles)
+    # a role file has no plugin root to resolve a resource link against: keep the link's text, drop its target
+    body = re.sub(r"\[([^\]]+)\]\(\$\{PLUGIN_ROOT\}[^)]*\)", r"\1", body)
+    body = re.sub(r"`\$\{PLUGIN_ROOT\}/skills/([\w-]+)/SKILL\.md`", r"the `\1` skill", body)
+    instructions = CODEX_CONTEXT.format(restrict=roles[stem][1]) + "\n"
+    if stem in READ_ONLY_ROLES:
+        body = _reviewer_trim(body)
+        instructions = reviewer_rule(nexus_write_tools()) + "\n" + instructions
+    name = ROLE_PREFIX + stem
+    return (f"{MANAGED_MARKER}, generated from {label} by scripts/build_codex_plugins.py; nx codex install-agents (run it "
+            f"again) and nx upgrade keep it current and replace edits. Delete this line to keep your own copy.\n"
+            f"name = {json.dumps(name)}\ndescription = {json.dumps(summary, ensure_ascii=False)}\n"
+            f"developer_instructions = {_toml_text(instructions + body)}")
 
 
 def _servers(plugin: str, root: Path = ROOT) -> dict:
@@ -403,11 +592,18 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
         entries.append({"name": name, "source": where,
                         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
                         "category": "Productivity"})
-        write(package / "plugin.json", _json({
+        manifest = {
             "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
             "name": name, "version": version, "description": DESCRIPTIONS[name],
             "author": market["owner"], "license": "AGPL-3.0-or-later",
-        }))
+        }
+        if name in HOOK_PACKAGES:
+            # An Agent Plugins package has no default hooks/hooks.json: Codex reads hooks only from this declaration
+            # (codex-rs/core-plugins/src/agent_plugin_manifest.rs, RDR-268 H1).
+            manifest["extensions"] = {"com.openai": {"hooks": "./hooks/hooks.json"}}
+            write(package / "hooks/hooks.json", _json(json.loads((ADAPTERS / "hooks.json").read_text(encoding="utf-8"))))
+            write(package / "hooks/guidance.md", (ADAPTERS / "guidance.md").read_text(encoding="utf-8"))
+        write(package / "plugin.json", _json(manifest))
         if name in {"conexus", "sn"}:
             write(package / "mcp.json", _json({
                 "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
@@ -431,6 +627,8 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
             if path.name == "SKILL.md" or path.parent.name in {"commands", "agents"}:
                 skill = path.parent.name if path.name == "SKILL.md" else path.stem
                 write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents", roles))
+                if path.parent.name == "agents":
+                    write(package / "agents" / f"{ROLE_PREFIX}{skill}.toml", _role_toml(path, skill, roles, f"{source['path']}/{rel}"))
                 # Claude keeps a user-only skill out of the model's list; Codex does that through this policy file.
                 if re.search(r"^disable-model-invocation:\s*true\s*$",
                              path.read_text(encoding="utf-8").split("---\n", 2)[1], re.M):

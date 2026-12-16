@@ -1,0 +1,319 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (c) 2026 Hal Hildebrand. All rights reserved.
+"""What ``nx doctor`` and ``setup_status`` report about Codex (RDR-268 Step 4, nexus-c6t9v.1.9).
+
+Read-only, and it never runs Codex against the user's Codex home: the one process it starts is ``codex --version``, and that runs with
+``CODEX_HOME`` set to a fresh empty temporary directory it removes afterwards, because the real 0.177.4 writes
+``tmp/arg0-<os>/codex-arg0XXXX/{.lock,applypatch,apply_patch}`` under whatever ``CODEX_HOME`` it is given. Three rows:
+
+* the Codex version against :data:`FLOOR`, the release the package was verified on (a lower one is a warning);
+* the trust of the conexus hooks. Codex runs a plugin hook only when the user has trusted it, and it distrusts a trusted hook whose
+  declaration or whose plugin files changed. The check reads ``config.toml`` and the installed plugin and recomputes the two hashes
+  Codex compares: the declaration hash (``hook_hash`` in ``codex-rs/hooks/src/engine/discovery.rs``: the sha256 of the sorted-key JSON
+  of ``{event_name, hooks: [handler]}``, ``version_for_toml`` in ``codex-rs/config/src/fingerprint.rs``) and the plugin content hash
+  (``plugin_content_hash`` in ``codex-rs/hooks/src/engine/plugin_fingerprint.rs``), both at rust-v0.177.4. The install gate checks
+  this answer against the ``trustStatus`` of a real Codex (``hooks/list``) in a throwaway home, in each state. An approval this
+  module cannot judge (a legacy one with no content hash, a Codex newer than the floor whose hash changed) is a row that says so
+  and points at ``/hooks`` in Codex; it is never a claim of trusted. ``codex app-server`` is not started here: at 0.177.4 it syncs
+  the curated plugins, reinstalls marketplace caches and creates its state databases in the home it runs against;
+* context7's login, which this report does not read: ``codex mcp list`` loads the plugin manager and the auth store, and nothing
+  shows it leaves the home alone. The row names the command.
+
+Two limits, kept on purpose. When more than one version of the plugin is cached, Codex's active one is not told apart: the newest by
+modification time is judged. And ``setup_status`` runs inside the MCP server, which Codex starts without passing its own
+``CODEX_HOME``: a Codex run with a non-default home is read as ``$CODEX_HOME`` of the server's environment or ``~/.codex``, so that
+answer can describe another home than the one in use (``nx doctor`` runs in your shell, where the variable is the one you set).
+
+Nothing here trusts a hook, edits a Codex file or logs in. The whole check is bounded by :data:`TOTAL_DEADLINE_S`, and a step that
+fails is a warning row, never an exception. With no Codex on the machine the check says nothing.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import tomllib
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from nexus.bounded_subprocess import run_bounded
+
+#: The Codex release this package's hooks were verified against (rust-v0.177.4).
+FLOOR: tuple[int, int, int] = (0, 177, 4)
+#: The whole check, ``codex --version`` included. The doctor's supplementary sweep runs it on every ``nx doctor`` where Codex exists.
+TOTAL_DEADLINE_S: float = 3.0
+CODEX_BIN_ENV = "NX_CODEX_BIN"
+#: Where the ChatGPT app keeps the Codex CLI on macOS, when ``codex`` is not on PATH.
+MAC_APP_CODEX: tuple[Path, ...] = (
+    Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
+    Path("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+)
+PLUGIN = "conexus"
+HOOKS_DOC = "https://learn.chatgpt.com/docs/hooks"
+HOOKS_FILE = "hooks/hooks.json"
+#: The hook events of Codex 0.177.4: the ones that have a schema in ``tests/fixtures/codex_hooks`` (a test keeps the two equal). A state
+#: entry for any other event is never reported trusted: this check has no verified hash of what such a hook would do.
+KNOWN_EVENTS: frozenset[str] = frozenset({
+    "Interrupt", "ModelRequest", "PermissionRequest", "PostCompact", "PostToolUse", "PreCompact", "PreToolUse", "SessionEnd",
+    "SessionStart", "Stop", "SubagentStart", "SubagentStop", "UserPromptSubmit"})
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_SKIPPED_NAMES = ("__pycache__", ".venv")
+_SKIPPED_SUFFIXES = (".pyc", ".egg-info")
+
+
+@dataclass(frozen=True)
+class Row:
+    level: str  # "ok" or "warn"
+    text: str
+
+
+Run = Callable[[list[str], float], "str | None"]
+
+
+def parse_version(text: str) -> tuple[int, int, int] | None:
+    found = _VERSION.search(text or "")
+    return (int(found[1]), int(found[2]), int(found[3])) if found else None
+
+
+def find_codex() -> Path | None:
+    """``NX_CODEX_BIN`` when it names a file, else ``codex`` on PATH, else the ChatGPT app's copy."""
+    named = os.environ.get(CODEX_BIN_ENV, "").strip()
+    if named:
+        return Path(named) if Path(named).is_file() else None
+    on_path = shutil.which("codex")
+    if on_path:
+        return Path(on_path)
+    return next((p for p in MAC_APP_CODEX if p.is_file()), None)
+
+
+def codex_home() -> Path:
+    """``$CODEX_HOME`` or ``~/.codex``: the directory Codex keeps its config and installed plugins in."""
+    named = os.environ.get("CODEX_HOME", "").strip()
+    return Path(named) if named else Path.home() / ".codex"
+
+
+def _run(argv: list[str], timeout: float) -> str | None:
+    """Run *argv* with ``CODEX_HOME`` set to a fresh empty directory, removed afterwards (an absent path makes Codex warn on stderr)."""
+    scratch = tempfile.mkdtemp(prefix="nx-codex-version-")
+    try:
+        done = run_bounded(argv, timeout=timeout, stdin=subprocess.DEVNULL, env={**os.environ, "CODEX_HOME": scratch})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return done.stdout if done.returncode == 0 else None
+
+
+# --- the hashes Codex compares -------------------------------------------------------------------------------------------------
+
+
+def _event_label(event: str) -> str:
+    """``hook_event_key_label``: ``SessionStart`` is ``session_start``."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+
+
+def hook_key(plugin_id: str, event: str, group: int, handler: int) -> str:
+    """The ``[hooks.state."<key>"]`` table name of one plugin hook (``hook_key`` and ``plugin_hook_key_source``)."""
+    return f"{plugin_id}:{HOOKS_FILE}:{_event_label(event)}:{group}:{handler}"
+
+
+def declaration_hash(event: str, group: dict, handler: dict) -> str:
+    """``hook_hash``: sha256 of the sorted-key compact JSON of ``{event_name, matcher?, hooks: [handler]}``. A command handler is
+    normalised with ``async: false`` unless it says otherwise; a ``None`` matcher is absent, as in Codex's TOML round trip."""
+    normal = dict(handler)
+    if normal.get("type") == "command":
+        normal.setdefault("async", False)
+    identity: dict = {"event_name": _event_label(event), "hooks": [normal]}
+    if group.get("matcher") is not None:
+        identity["matcher"] = group["matcher"]
+    blob = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return "sha256:" + hashlib.sha256(blob).hexdigest()
+
+
+def content_hash(root: Path, deadline: float) -> str:
+    """``plugin_content_hash``: a sha256 over the bundle's file tree in sorted pre-order (name, then kind, length and bytes),
+    skipping ``__pycache__``, ``.venv``, ``*.pyc`` and ``*.egg-info``. Raises ``OSError`` for a symlink or other entry Codex
+    refuses, and ``TimeoutError`` past *deadline* (a ``time.monotonic`` value)."""
+    def check() -> None:
+        if time.monotonic() > deadline:
+            raise TimeoutError("plugin fingerprint over its deadline")
+
+    root = Path(root)
+    if not root.is_dir() or root.is_symlink():
+        raise OSError("plugin root is not a directory")
+    digest = hashlib.sha256(b"codex-plugin-bundle-v1")
+    pending = [root]
+    while pending:
+        check()
+        path = pending.pop()
+        relative = path.relative_to(root)
+        if relative.name and (relative.name in _SKIPPED_NAMES or relative.name.endswith(_SKIPPED_SUFFIXES)):
+            continue
+        name = os.fsencode(str(relative)) if relative.name else b""
+        digest.update(len(name).to_bytes(8, "little") + name)
+        info = path.lstat()
+        if path.is_dir() and not path.is_symlink():
+            digest.update(b"directory")
+            entries = sorted(os.listdir(path), key=os.fsencode)
+            pending.extend(path / entry for entry in reversed(entries))
+        elif path.is_file() and not path.is_symlink():
+            digest.update(b"file" + info.st_size.to_bytes(8, "little"))
+            seen = 0
+            with path.open("rb") as handle:
+                while chunk := handle.read(65536):
+                    check()
+                    seen += len(chunk)
+                    digest.update(chunk)
+            if seen != info.st_size:
+                raise OSError("plugin file changed while fingerprinting")
+        else:
+            raise OSError(f"unsupported plugin entry type: {path}")
+    return "sha256:" + digest.hexdigest()
+
+
+# --- the trust of the installed hooks ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HookTrust:
+    event: str
+    status: str  # trusted, untrusted, modified, disabled, unverified or unknown (an event this check has no verified hash for)
+
+
+def _installed_root(home: Path, plugin_id: str) -> Path | None:
+    """The newest cached version of the plugin (``plugins/cache/<marketplace>/<plugin>/<version>``). When more than one version is
+    cached, Codex's active one is not told apart here: the newest by modification time is judged."""
+    name, _, marketplace = plugin_id.partition("@")
+    versions = [p for p in (home / "plugins" / "cache" / marketplace / name).glob("*") if p.is_dir()]
+    return max(versions, key=lambda p: p.stat().st_mtime) if versions else None
+
+
+def hook_trust(home: Path, deadline: float) -> tuple[str, list[HookTrust]] | None:
+    """``(plugin id, trust of each hook)`` for the conexus plugin enabled in the Codex *home*, or None when none is.
+
+    Raises ``OSError``, ``ValueError`` or ``TimeoutError`` when the home cannot be read in time."""
+    config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")) if (home / "config.toml").is_file() else {}
+    plugins = config.get("plugins") if isinstance(config.get("plugins"), dict) else {}
+    ids = sorted(k for k, v in plugins.items() if k.startswith(PLUGIN + "@") and isinstance(v, dict) and v.get("enabled", True))
+    if not ids:
+        return None
+    plugin_id = ids[0]
+    root = _installed_root(home, plugin_id)
+    if root is None or not (root / HOOKS_FILE).is_file():
+        return plugin_id, []
+    document = json.loads((root / HOOKS_FILE).read_text(encoding="utf-8"))
+    declared = document.get("hooks", {}) if isinstance(document, dict) else None
+    table = config.get("hooks") or {}
+    state = table.get("state") or {} if isinstance(table, dict) else None
+    if not isinstance(declared, dict) or not isinstance(state, dict) or not all(
+            isinstance(groups, list) and all(isinstance(g, dict) and isinstance(g.get("hooks") or [], list)
+                                             and all(isinstance(x, dict) for x in g.get("hooks") or []) for g in groups)
+            for groups in declared.values()):
+        raise ValueError("the hooks or the hook state have a shape Codex does not write")
+    content: str | None = None
+    out: list[HookTrust] = []
+    for event, groups in declared.items():
+        for g, group in enumerate(groups):
+            for h, handler in enumerate(group.get("hooks") or []):
+                entry = state.get(hook_key(plugin_id, event, g, h)) or {}
+                if not isinstance(entry, dict):
+                    raise ValueError("a hook state entry is not a table")
+                declared_hash = declaration_hash(event, group, handler)
+                if event not in KNOWN_EVENTS:
+                    status = "unknown"
+                elif entry.get("enabled") is False:
+                    status = "disabled"
+                elif not entry.get("trusted_hash"):
+                    status = "untrusted"
+                elif entry["trusted_hash"] != declared_hash:
+                    status = "modified"
+                elif not entry.get("trusted_content_hash"):
+                    status = "unverified"
+                else:
+                    content = content or content_hash(root, deadline)
+                    status = "trusted" if entry["trusted_content_hash"] == content else "modified"
+                out.append(HookTrust(event, status))
+    return plugin_id, out
+
+
+def _hook_rows(home: Path, deadline: float) -> list[Row]:
+    try:
+        found = hook_trust(home, deadline)
+    except (OSError, ValueError, TimeoutError, AttributeError, TypeError, KeyError) as exc:
+        return [Row("warn", f"Codex hooks: could not read their trust from {home} ({type(exc).__name__}); check /hooks in Codex")]
+    if found is None:
+        return [Row("ok", "Codex hooks: the conexus plugin is not enabled in this Codex home")]
+    plugin_id, hooks = found
+    if not hooks:
+        return [Row("warn", f"Codex hooks: {plugin_id} is enabled but no installed copy with a hooks file is cached, so its trust cannot "
+                            f"be read; check /hooks in Codex")]
+    by_status = Counter(h.status for h in hooks)
+    events = lambda status: ", ".join(sorted(h.event for h in hooks if h.status == status))  # noqa: E731
+    rows: list[Row] = []
+    if by_status["untrusted"]:
+        rows.append(Row("warn", f"Codex hooks: {by_status['untrusted']} untrusted ({events('untrusted')}); Codex skips an untrusted "
+                                f"hook without a message, so those events do nothing until you trust them in /hooks ({HOOKS_DOC})"))
+    if by_status["modified"]:
+        rows.append(Row("warn", f"Codex hooks: {by_status['modified']} changed since trusted ({events('modified')}); Codex skips them "
+                                f"until you trust the new version in /hooks ({HOOKS_DOC})"))
+    if by_status["disabled"]:
+        rows.append(Row("warn", f"Codex hooks: {by_status['disabled']} disabled ({events('disabled')}) in your Codex config"))
+    if by_status["unverified"]:
+        rows.append(Row("warn", f"Codex hooks: {by_status['unverified']} approved by an older Codex, which this check cannot judge "
+                                f"({events('unverified')}); check /hooks in Codex"))
+    if by_status["unknown"]:
+        rows.append(Row("warn", f"Codex hooks: {by_status['unknown']} for an event this check does not know ({events('unknown')}); "
+                                f"it cannot judge their trust, so check /hooks in Codex"))
+    if by_status["trusted"] and len(rows) == 0:
+        rows.append(Row("ok", f"Codex hooks: {by_status['trusted']} conexus hooks trusted"))
+    elif by_status["trusted"]:
+        rows.append(Row("ok", f"Codex hooks: {by_status['trusted']} of {len(hooks)} conexus hooks trusted"))
+    return rows
+
+
+def _version_row(codex: Path, run: Run, budget: float) -> Row:
+    text = run([str(codex), "--version"], budget)
+    version = parse_version(text or "")
+    floor = ".".join(map(str, FLOOR))
+    if version is None:
+        return Row("warn", f"Codex: could not read its version (the package was verified on {floor})")
+    shown = ".".join(map(str, version))
+    if version < FLOOR:
+        return Row("warn", f"Codex {shown} is below {floor}, the release the conexus hooks were verified on; upgrade Codex")
+    return Row("ok", f"Codex {shown} (floor {floor})")
+
+
+CONTEXT7_ROW = Row("ok", "Codex context7: login is not checked here; `codex mcp list` shows it, and `codex mcp login context7` logs in")
+
+
+def check(*, codex: Path | None, run: Run | None = None, home: Path | None = None) -> list[Row]:
+    """The rows for this Codex; empty when there is none. Never raises. The only Codex process it starts is ``codex --version``."""
+    if codex is None:
+        return []
+    run, home = run or _run, home or codex_home()
+    deadline = time.monotonic() + TOTAL_DEADLINE_S
+    rows: list[Row] = []
+    for step in (lambda: [_version_row(codex, run, max(0.5, deadline - time.monotonic()))], lambda: _hook_rows(home, deadline),
+                 lambda: [CONTEXT7_ROW]):
+        try:
+            rows += step()
+        except Exception as exc:  # noqa: BLE001 -- a diagnostic never fails the report it is part of
+            rows.append(Row("warn", f"Codex: a check failed ({type(exc).__name__}); check /hooks in Codex"))
+    return rows
+
+
+def render(rows: list[Row]) -> str:
+    return "\n".join(("[✓] " if row.level == "ok" else "[!] ") + row.text for row in rows)
+
+
+def print_check(echo: Callable[[str], None]) -> None:
+    """The ``nx doctor`` supplementary row: the report when Codex is on this machine, one line otherwise."""
+    rows = check(codex=find_codex())
+    echo(render(rows) if rows else "  no Codex CLI on this machine; nothing to check")

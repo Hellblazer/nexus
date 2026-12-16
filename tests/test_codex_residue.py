@@ -59,6 +59,8 @@ ALLOW: list[tuple[str, str, str, str]] = [
      "a code comment on why the server writes nothing to stderr; true or harmless on any host"),
     ("conexus/mcp/sequential_thinking.py", "claude-code", r"Claude Code (?:still connects|records every stderr)",
      "code comments on the initialize call and on stderr; not shown to the model"),
+    ("conexus/hooks/hooks.json", "claude-hooks", r'"SessionStart": \[',
+     "the name of the Codex event the hook file registers a handler for; Codex has an event of this name"),
     ("conexus/skills/nexus/reference.md", "slash-command", r"retain slash commands",
      "a search phrase quoted in an example of document search; it names no Claude construct"),
     ("conexus/skills/orchestration/reference.md", "claude-model-tier", r"Opus 5\.5",

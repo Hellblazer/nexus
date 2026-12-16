@@ -852,6 +852,16 @@ public final class VersionHandler implements HttpHandler {
     }
 
     /**
+     * RDR-268 Step 3 capability advertisement: does this engine serve {@code POST /v1/tuples/mailbox_peek}, the owner-only
+     * read of the caller's own mailbox? The client decides "engine too old" from this flag and from nothing else (a 404 on
+     * the route is not that evidence). Always present, always {@code true} on an engine carrying the route. Cloud clients see
+     * it only once the public conexus edge allowlists it (engine-release step 3e): paired work with the cut.
+     */
+    static void appendMailboxPeekCapabilityField(StringBuilder body) {
+        body.append(",\"mailbox_peek_supported\":true");
+    }
+
+    /**
      * How long this engine process has been up, and when it started
      * (nexus-904y8).
      *
@@ -1106,6 +1116,8 @@ public final class VersionHandler implements HttpHandler {
         // nexus-7fku2.1.4 (RDR-134 Step 4): topic_route on POST /v1/vectors/search-per-collection.
         appendVectorTopicRouteCapabilityField(body);
         appendIdentitySelfSeatCapabilityField(body);
+        // RDR-268 Step 3 (nexus-c6t9v.1.8): POST /v1/tuples/mailbox_peek.
+        appendMailboxPeekCapabilityField(body);
         // nexus-p2m1x.9 (RDR-229 P2.4): match=exact on POST /v1/taxonomy/assignments/prune_projection.
         appendTaxonomyPruneExactCapabilityField(body);
         // nexus-904y8: uptime (predicate) + start instant (correlation).

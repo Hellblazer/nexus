@@ -129,6 +129,7 @@ _ALLOWED_TOOLS: frozenset[str] = frozenset(
         "mcp__plugin_conexus_nexus__tuple_unsubscribe",
         "mcp__plugin_conexus_nexus__tuple_subscriptions",
         "mcp__plugin_conexus_nexus__mailbox_send",
+        "mcp__plugin_conexus_nexus__mailbox_peek",
         "mcp__plugin_conexus_sequential-thinking__sequentialthinking",
     }
 )

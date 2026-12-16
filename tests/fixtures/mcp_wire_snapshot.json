@@ -269,6 +269,15 @@
       },
       "qualname": "_make_tool_function.<locals>._tool"
     },
+    "mailbox_peek": {
+      "is_async": false,
+      "module": "nexus.mcp.core",
+      "parameters": {
+        "properties": {},
+        "type": "object"
+      },
+      "qualname": "mailbox_peek"
+    },
     "mailbox_send": {
       "is_async": false,
       "module": "nexus.mcp.core",

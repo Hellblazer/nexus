@@ -240,6 +240,7 @@ public final class TupleHandler implements HttpHandler {
                 case "/out" -> handleOut(exchange, tenant, method);
                 case "/rd" -> handleRd(exchange, tenant, method, boardReadKey);
                 case "/rdp" -> handleRdp(exchange, tenant, method);
+                case "/mailbox_peek" -> handleMailboxPeek(exchange, tenant, method);
                 case "/wait" -> handleWait(exchange, tenant, method, boardReadKey);
                 case "/in" -> handleIn(exchange, tenant, method);
                 case "/inp" -> handleInp(exchange, tenant, method);
@@ -432,6 +433,63 @@ public final class TupleHandler implements HttpHandler {
 
         List<TupleRepository.TupleRow> rows = repo.rdp(tenant, subspace, pattern, n, since, order);
         HttpUtil.send(ex, 200, renderTuples(rows, order, n));
+    }
+
+    // ── mailbox_peek (RDR-268 Step 3) ─────────────────────────────────────────
+
+    /** The most references one peek returns: one read window. */
+    static final int MAILBOX_PEEK_WINDOW = 8;
+
+    /** Test seam: runs between the read and the second owner check of {@code mailbox_peek}, so a test can rebind or end the seat there. */
+    private static volatile Runnable testOnlyMailboxPeekAfterRead;
+
+    public static void setTestOnlyMailboxPeekAfterRead(Runnable hook) {
+        testOnlyMailboxPeekAfterRead = hook;
+    }
+
+    /**
+     * {@code POST /v1/tuples/mailbox_peek}: the caller's own mailbox, read without claiming anything. The mailbox
+     * and the recipient come from the identity token, never from the body: the only field the body may carry is
+     * {@code since} (the {@code created_at} and {@code id} of the last reference already shown, which the read moves
+     * past; RDR-268 OQ4), and any other field, a {@code subspace} or a {@code timeout_s} included, is a 400. The route
+     * never parks. It returns references only ({@code id}, {@code created_at}, the claimed {@code from} and the
+     * {@code sender_session}), never a body. The owner checks run before the read and again after it, and a refusal
+     * the second time discards the references; a change that commits after the second check can overlap the send.
+     * Generic {@code /rd}, {@code /rdp} and {@code /wait} stay tenant-scoped and are not touched.
+     */
+    @SuppressWarnings("unchecked")
+    private void handleMailboxPeek(HttpExchange ex, String tenant, String method) throws IOException {
+        if (!"POST".equals(method)) {
+            HttpUtil.send(ex, 405, "{\"error\":\"POST required\"}");
+            return;
+        }
+        Map<String, Object> body = readBody(ex);
+        for (String key : body.keySet()) {
+            if (!"since".equals(key)) {
+                throw new IllegalArgumentException("mailbox_peek reads the caller's own mailbox and takes only 'since', not '"
+                        + key + "'");
+            }
+        }
+        TupleRepository.ReadCursor since = readCursor(body.get("since"));
+        String owner = fence.requireMailboxReader(ex, tenant);
+        List<TupleRepository.TupleRow> rows = repo.rdp(tenant, "mailbox/" + owner, Map.of("to", owner),
+                MAILBOX_PEEK_WINDOW, since, TupleRepository.ReadOrder.ASC);
+        List<Map<String, Object>> refs = new ArrayList<>(rows.size());
+        for (TupleRepository.TupleRow row : rows) {
+            Map<String, Object> ref = new LinkedHashMap<>();
+            ref.put("id", HEX.formatHex(row.id()));
+            ref.put("created_at", row.createdAt());
+            ref.put("from", row.dims() == null ? null : row.dims().get("from"));
+            ref.put("sender_session", row.senderSession());
+            refs.add(ref);
+        }
+        String buffered = MAPPER.writeValueAsString(Map.of("messages", refs));
+        Runnable afterRead = testOnlyMailboxPeekAfterRead;
+        if (afterRead != null) {
+            afterRead.run();
+        }
+        fence.requireMailboxReader(ex, tenant);   // a fresh snapshot, immediately before the response is made visible
+        HttpUtil.send(ex, 200, buffered);
     }
 
     // ── wait (multiplexed rd, RDR-211 Phase 1 Step 1, bead nexus-rplay.4) ──────

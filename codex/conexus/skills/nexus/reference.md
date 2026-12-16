@@ -21,7 +21,7 @@ is gone from `uv.lock`); this section described both as current until 7.20.0.
 
 Core tools are prefixed `mcp__nexus__`; catalog tools are prefixed `mcp__nexus_catalog__`.
 
-The core server registers 49 tools, plus two `hook_*` tools the plugin's hooks call. Not tabled below, each described by its own tool description: scoped search (`search_metadata_scoped`, `search_topic_scoped`, `search_graph_hop`, `search_aspect_scoped`), `answer_plan_delete`, `procedure_run`, `nx_answer_report`, `brief`, `tuple_*` and `mailbox_send` (see the mailbox skill), `setup`, `setup_status`, `daemon_uninstall`. The analytical operators are plan steps inside `nx_answer`, not tools.
+The core server registers 50 agent tools, plus 3 `hook_*` tools the plugin's hooks call. Not tabled below, each described by its own tool description: scoped search (`search_metadata_scoped`, `search_topic_scoped`, `search_graph_hop`, `search_aspect_scoped`), `answer_plan_delete`, `procedure_run`, `nx_answer_report`, `brief`, `tuple_*` and `mailbox_send` (see the mailbox skill), `setup`, `setup_status`, `daemon_uninstall`. The analytical operators are plan steps inside `nx_answer`, not tools.
 There are 10 catalog tools (nexus-catalog server): `search`, `show`, `list`, `register`, `update`, `link`, `links`, `link_query`, `resolve`, `stats`.
 
 ### search

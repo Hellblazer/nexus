@@ -599,6 +599,66 @@ def test_a_paged_move_that_is_also_waiting_for_a_build_is_the_red_needs_operator
     assert [r.label for r in _red(rows)] == [f"Data move {label}"]
 
 
+def test_a_move_paged_by_the_autovacuum_ceiling_says_autovacuum_and_not_a_bound_too_short():
+    """swap-autovacuum: the engine pages an on_complete that timed out behind autovacuum alone for 30 minutes (reason ``blocked_by_autovacuum``);
+    its public text says "blocked by autovacuum", and the doctor must not tell an operator to fix "a bound too short for the table"."""
+    label = "rdr229-swap-chunks"
+    what = "blocked: retry 31: on_complete did not complete sqlstate=55P03; blocked by autovacuum; needs an operator"
+    status = _needs_operator_status(
+        _paged(label, retries=31, sqlstate="55P03", bound=700, builds=False),
+        boot_work=[_entry(label, what)],
+    )
+
+    row = _by_label(check_data_moves(status))[f"Data move {label}"]
+
+    assert row.ok is False
+    text = " ".join(row.fix_suggestions)
+    assert "blocked by autovacuum" in text and "retries every minute" in text and "ends no index build" in text
+    assert "a bound too short for the table" not in text
+
+
+def test_the_ceiling_page_says_how_long_and_a_page_from_real_strikes_does_not():
+    label = "rdr229-swap-chunks"
+    ceiling = "blocked: retry 31: on_complete did not complete sqlstate=55P03; blocked by autovacuum for 30 minutes; needs an operator"
+    strikes = "blocked: retry 31: on_complete did not complete sqlstate=55P03; blocked by autovacuum; needs an operator"
+
+    rows = {}
+    for name, what in (("ceiling", ceiling), ("strikes", strikes)):
+        status = _needs_operator_status(_paged(label, retries=31, sqlstate="55P03", bound=700, builds=False), boot_work=[_entry(label, what)])
+        rows[name] = _by_label(check_data_moves(status))[f"Data move {label}"]
+
+    assert "for 30 minutes" in " ".join(rows["ceiling"].fix_suggestions)
+    assert "for 30 minutes" not in " ".join(rows["strikes"].fix_suggestions)
+    assert "failed repeatedly for other reasons" in " ".join(rows["strikes"].fix_suggestions)
+    assert "latest retry was blocked by autovacuum" in " ".join(rows["strikes"].fix_suggestions)
+    assert "367.6 s" in " ".join(rows["ceiling"].fix_suggestions) and "approaches it" in " ".join(rows["ceiling"].fix_suggestions)
+    for row in rows.values():
+        assert "times in a row" not in row.detail, "autovacuum retries are not failures in a row"
+        assert "hours" not in " ".join(row.fix_suggestions), "no unsourced duration"
+        assert any("ends in-flight index builds" in s and "transient_retries = 0" in s for s in row.fix_suggestions), "the reset warns"
+
+
+def test_a_blocked_move_whose_text_says_autovacuum_gets_the_autovacuum_advice_not_fix_what_it_names():
+    label = "rdr229-swap-chunks"
+    what = "blocked: retry 4: on_complete did not complete sqlstate=55P03; blocked by autovacuum"
+    row = _by_label(check_data_moves({"boot_work": [_entry(label, what)]}))[f"Data move {label}"]
+
+    text = " ".join(row.fix_suggestions)
+    assert "waiting behind an autovacuum" in text and "nothing to fix" in text
+    assert "fix what the reason names" not in text
+    assert "ends in-flight index builds" in text, "the reset warns"
+
+
+def test_a_paged_move_that_is_not_blocked_by_autovacuum_keeps_the_lock_holder_advice():
+    label = "rdr229-swap-chunks"
+    status = _needs_operator_status(_paged(label, retries=3, sqlstate="55P03", bound=700, builds=False),
+                                    boot_work=[_entry(label, "blocked: retry 3: on_complete did not complete sqlstate=55P03; needs an operator")])
+
+    row = _by_label(check_data_moves(status))[f"Data move {label}"]
+
+    assert "a bound too short for the table" in " ".join(row.fix_suggestions)
+
+
 # ---- the data-move library notes (nexus-azcro, LibraryUpgradeBootWork) ----------------------------------------------------
 
 def _note(note_id: str, what: str) -> dict:

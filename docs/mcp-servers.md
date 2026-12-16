@@ -8,16 +8,16 @@ For **when to use which retrieval interface**, see [Querying Guide](querying-gui
 
 | Server | Entry point | Tools | Purpose |
 |---|---|---|---|
-| `nexus` | `nx-mcp` | 52 | Storage tiers, retrieval, orchestration, diagnostics |
+| `nexus` | `nx-mcp` | 53 | Storage tiers, retrieval, orchestration, diagnostics |
 | `nexus-catalog` | `nx-mcp-catalog` | 10 | Document catalog, link graph, tumbler resolution |
 
 The `nexus` and `nexus-catalog` servers register automatically when you install the plugin (`/plugin install conexus@nexus-plugins`). No separate install. The `.mcpb` extension registers only `nexus` — catalog tools (`search`, `link`, etc. on the `nexus-catalog` server) are unavailable in Claude Desktop until the plugin also ships a second `.mcpb` entry.
 
 **Substrate dependency**: since RDR-155, every persistent tier (T2 + T3 storage/retrieval tools) routes through the native nexus-service (`nx daemon service`, Postgres 17 + pgvector), not a ChromaDB daemon. A single `nx init` provisions and starts it and offers to register the OS autostart unit so it survives reboots (RDR-174 collapsed flow). See [Getting Started § Install](getting-started.md#install) for the install walkthrough and [Container Integration](container-integration.md) for the multi-process / multi-host model.
 
-## `nexus` — retrieval + storage (52 tools)
+## `nexus` — retrieval + storage (53 tools)
 
-Of the 52 registered tools, 49 are for agents; 3 are internal `hook_*` tools the plugin's own hooks call. Three of the 49 are the deprecated `plan_*` aliases.
+Of the 53 registered tools, 50 are for agents; 3 are internal `hook_*` tools the plugin's own hooks call. Three of the 50 are the deprecated `plan_*` aliases.
 
 Full tool names follow `mcp__plugin_conexus_nexus__<tool>`.
 
@@ -85,6 +85,7 @@ Full tool names follow `mcp__plugin_conexus_nexus__<tool>`.
 | `tuple_unsubscribe` | Remove a subspace from the subscription list. The identity's mailbox can never be removed |
 | `tuple_subscriptions` | List the DELIVERED subscription set: the identity mailbox (none while the session is unbound), then board topics, each board entry with `since`, the time of the subscribe call; push delivery starts 30 seconds before it (nexus-zxthy). The delivery position itself lives in the engine's per-subscriber stamp. |
 | `mailbox_send` | Send to an identity, an agent, or a seat's NAME, resolved at send time (RDR-253 Phase 2). An identity or agent id writes directly; a name resolves through `alias/<name>` to the seat's identity; a session id, and a name no seat holds, are refused (writing nothing), the session id's refusal naming the identity it is bound to. Returns `{tuple_id, to, address_kind, from}`. `from` is the sender's claim, not an identity: `from_address` must be an agent id or this server's own session id, and any other session id is refused with nothing written (a server that can resolve no session id of its own, such as the Claude Desktop and Cowork account-plugin server, accepts one). Separately the engine stamps the row's `sender_session` from the writer's minted session token (null when the write carried none), and a recipient's drain hook and channel mark a message whose `from` that stamp does not back: `unverified` (the stamp names a different session), `unattested` (no stamp), or `agent mail, sent under session <S>` (an agent id, sent under S). No mark is not proof of the sender; the tenant is the security boundary ([JDR-002](rdr/joint/JDR-002-tuple-sender-claims.md)) |
+| `mailbox_peek` | The prompt-time look at this session's pending mail: message references with a sender label, never a body, in one bounded text (the `UserPromptSubmit` hook response). Takes no arguments. Reads the bound identity's mailbox only, through the engine's owner-only route; a thread reads and moves its own cursor, and a restart shows pending mail again once. Without a usable identity token, on a read failure or past its 1.5 s deadline, or while its breaker is open, it returns one fixed "mail could not be checked" line and makes no change. Needs engine-service v0.1.213 or later. Read and acknowledge a message with `tuple_in` and `tuple_ack`. See [Codex hooks contract](mcp-hosts.md#mailbox_peek-contract) |
 
 **Routing rule of thumb**: `tuple_rd`/`tuple_in` with `timeout_s=0` (the default) are the probe forms — never block. Pass `timeout_s>0` only when the caller intends to wait; a wait of minutes is a loop of parked calls (each capped at 25 s by default), never one long park. There are no separate probe-named tools (`tuple_rdp`/`tuple_inp`) — `timeout_s=0` covers that case on the same tool.
 
@@ -170,7 +171,7 @@ reference context it used to print is loaded on demand, one topic at a time.
 
 ### Hook-tier tools (internal plumbing, RDR-215)
 
-The remaining 3 of the 52 registered tools are `hook_*` entries
+The remaining 3 of the 53 registered tools are `hook_*` entries
 (`src/nexus/mcp/hooks.py`, `nexus.mcp.hooks.HOOK_TOOLS`). Each ports a
 conexus plugin `hooks.json` entry to a `hook_*` MCP tool.
 `hook_subagent_start` and `hook_subagent_rules` are what `hooks.json` WIRES for `SubagentStart` (each an
@@ -186,8 +187,8 @@ and divergence-language hook tools (`hook_pre_close_verification`,
 `hook_divergence_language_guard`) at cleanup steps A2 and A3; the wire
 snapshot moved with them. There is no reason to call any remaining tool by
 hand, and their own tool descriptions say so ("not meant to be invoked
-directly"). Listed here only so the 52-tool count reconciles with the tables
-above, which cover the 49 tools an agent calls directly:
+directly"). Listed here only so the 53-tool count reconciles with the tables
+above, which cover the 50 tools an agent calls directly:
 
 | Tool | Fires on |
 |---|---|

@@ -2,11 +2,11 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """MCP core tools: search, store, memory, scratch, collections, plans.
 
-52 registered tools + 13 demoted (plain functions, no @mcp.tool();
+53 registered tools + 13 demoted (plain functions, no @mcp.tool();
 the ten operator_* functions were demoted at nexus-ivi4s). The
 RDR-182 consent-gated ``forensics``/``remediate`` pair (nexus-ykzbj.10/.11)
 was deleted at nexus-lgdel — the chash-rekey upgrade rung it steered
-operators toward no longer exists. Three of the 52 are the deprecated plan_save,
+operators toward no longer exists. Three of the 53 are the deprecated plan_save,
 plan_search and plan_delete aliases of the answer_plan_* tools (nexus-sby49.4).
 """
 from __future__ import annotations
@@ -9758,6 +9758,23 @@ def mailbox_send(
         return {"tuple_id": tuple_id, "to": address, "address_kind": address_kind, "from": from_id}
     except Exception as e:  # noqa: BLE001 — MCP tool boundary catch; error surfaced to caller via _mcp_tool_error (logged)
         return _fail({"error": _mcp_tool_error("mailbox_send", e).removeprefix("Error: ")})
+
+
+@mcp.tool(
+    title="Peek Mailbox",
+    annotations={"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    structured_output=False,
+)
+def mailbox_peek() -> str:
+    """Look at this session's pending mail: message references and sender labels, never a body. Takes no arguments.
+
+    Returns one `Nexus mailbox reference <id> <sender label>` line per new message (inside the UserPromptSubmit hook
+    response), or empty text when there is nothing new. Read and acknowledge a message with `tuple_in` and `tuple_ack`;
+    reading it there is what takes it off the list. The logic is `nexus.mcp.mail_peek`.
+    """
+    from nexus.mcp import mail_peek as _mail_peek  # noqa: PLC0415 -- the module reads identity and the engine only when called
+
+    return _mail_peek.peek()
 
 
 def _current_subscription_session_id() -> str:

@@ -104,6 +104,42 @@ dispatch, channel notifications and Tool Spill remain Claude-specific.
 Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
 marketplace and installed copies. Start a new session after an upgrade.
 
+#### Hooks, and trusting them
+
+The conexus plugin registers five Codex hooks. Each fails open: a hook that
+errors, times out or is skipped leaves the thread running without it.
+
+| Hook | What it does | Timeout |
+|---|---|---|
+| SessionStart | Adds the Codex guidance and a few session notes. On a resumed, cleared, forked or compacted thread it also loads the thread's threads-board entry from the engine (two engine requests, the identity index then the board search, under one 1.5 s deadline, a line saying so when the engine does not answer). After a compaction it restores the checkpoint PreCompact wrote. A new thread has no identity yet and makes no engine read. | 10 s |
+| UserPromptSubmit | Calls the `mailbox_peek` tool of the `nexus` server and adds a notice naming the sender and message reference when mail waits. It never carries a body. | 3 s |
+| PreCompact | Writes a working-state checkpoint (branch, changed files, recent commits, beads in progress) for the thread and its binding generation, under one 6 s deadline. Codex lets PreCompact add no context, so SessionStart restores it. | 10 s |
+| Stop | With `NX_CODEX_REQUIRE_REVIEWS=1`, continues a turn that edited files and has not dispatched both a `code_review_expert_` and a `substantive_critic_` agent, at most twice per thread and turn. Off by default. | 10 s |
+| SessionEnd | Flushes the flagged T1 scratch rows of the thread's tree to T2 within 1.5 s. Best effort: the engine's own expiry still applies. | 3 s |
+
+Codex timeouts are whole seconds, so the 2.5 s design budget of the mail check is declared as 3 s. Project instructions are not
+loaded by a hook: Codex reads `AGENTS.md` itself.
+
+Codex runs a plugin hook only after you trust it, and it skips an untrusted
+hook without a message. A fresh install has every hook untrusted. Open `/hooks`
+in Codex and trust the conexus hooks once. Codex distrusts them again when a hook's
+declaration changes or any file of the plugin changes, which includes every plugin
+upgrade, so trust them again after one. `nx doctor` (a `codex` row) and the Codex
+`setup_status` report hooks that are untrusted or changed since trusted; they
+recompute that from `config.toml` in `$CODEX_HOME` (default `~/.codex`) and the
+installed plugin, run only `codex --version` (in an empty temporary `CODEX_HOME`, removed afterwards, because the real Codex writes there even for that), and never trust a hook or start
+`codex app-server`. A trust approval the check cannot judge (one an older Codex wrote) is reported as such, with a pointer
+to `/hooks`.
+
+The hooks are `nx-hook` commands, which Codex runs through your login shell with the
+`PATH` Codex was started with. A desktop app started from an icon may not have
+`~/.local/bin` on that `PATH`; if `nx-hook` is not found, the hooks do nothing, and `nx doctor` does not see that.
+Check with `command -v nx-hook` in a login shell.
+
+`NX_CODEX_REQUIRE_REVIEWS` is read from the environment Codex runs in; there is no
+project setting for it yet. The Stop check looks for the two dispatches, not for a
+verdict, and does not see edits made through a shell command.
+
 #### Servers in your own Codex config (`nx codex install-servers`)
 
 `nx codex install-servers` writes `[mcp_servers.nexus]` and
@@ -131,6 +167,49 @@ the plugin. A server you already define yourself is left alone and named.
 the paths move when the tool is reinstalled; it never creates one. The `setup`
 skill offers the command after the CLI is installed.
 
+The same command installs the agent profiles. A Codex plugin cannot ship
+agents, so `nx codex install-servers` (or `nx codex install-agents`, which can
+also write a project's `.codex/agents`) copies the plugin's
+`agents/nexus-<role>.toml` files into `$CODEX_HOME/agents`. The user directory is
+the default because it works in every project; `--project` is for one project.
+A profile carries the role's whole instructions in Codex's tool names, with only
+the three role-file keys Codex 0.177.4 applies; any other key makes Codex drop
+the role. The parent names a profile in `spawn_agent`'s `agent_type` and passes the
+role's effort in `reasoning_effort` when `spawn_agent` lists that property (a profile
+sets neither model nor effort). The
+two review profiles, `nexus-code-review-expert` and `nexus-substantive-critic`,
+start with a read-only rule that names every Nexus tool the servers mark not
+read-only, and leave every Nexus write to the parent. The same rule and trims are
+in the two reviewers' role skills, which a child reads when no profile is
+installed. Codex 0.177.4 has no per-role tool restriction, so that rule is
+advisory; a write that happens anyway is recorded under the child's own identity.
+Profiles with the marker line are refreshed and pruned; a file of yours without it
+is never touched. `nx upgrade` refreshes them in the user directory and in each
+project directory `install-agents --project` recorded.
+
+The parent builds a reviewer's brief with `nx codex review-brief` (the task, the
+physical worktree, the full revision, a SHA-256 for each uncommitted file, the
+acceptance condition) and dispatches with `fork_turns` set to `none`. The
+reviewer runs `nx codex review-check` first and goes on only when it prints
+`TARGET_OK`: the path, the full HEAD and each pinned file's name and digest
+must equal the brief's and no changed or untracked file may be left unpinned
+(`--committed-only` reviews the committed tree alone), so a sibling checkout that
+shares the path as a prefix does not pass. The parent records each reviewer's
+final message, addressed by its `task_name` (the child id the parent holds), with
+`nx codex review-collect`, which says WAIT until both are in, HOLD on a
+`TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict or whose
+message has no `## Verdict` block. The parent passes every message in one call on
+standard input and the command writes no file, so a read-only parent can run it
+(`--state FILE` keeps the collector in a file instead). The parent names each
+child whose message it pipes in with `--sent`, and the command refuses a header
+that is not one of them, because a reviewer's own text may imitate a sibling's. A tracked file deleted in
+the work tree is pinned as `DELETED`. Two reviewers may share one work tree, so
+neither writes into it (test caches included): the other's check would report the
+new file as an uncommitted change. The reviewer rule lists `nx_answer` and
+`nx_answer_report` as writes (they save a grown plan and a telemetry row); a
+reviewer retrieves with `search` and `query`, and `scratch` is its own for the
+`search`, `list` and `get` actions.
+
 #### Tool budget and what a plugin cannot configure
 
 Codex gives the MCP tools of agent plugins a budget: 8,000 bytes for one tool
@@ -150,7 +229,10 @@ come to about 44 KB for Nexus, 9 KB for the catalog and 2 KB for Sequential
 Thinking, 56 KB for the conexus plugin against the 64,000 shared limit. Serena
 has 23 tools in its Codex context (26 KB) and does not fit beside them, so
 enabling the sn plugin pushes some tools out of view.
-`scripts/codex/install_gate.py` measures these numbers against a real Codex CLI.
+`scripts/codex/install_gate.py` measures these numbers against a real Codex CLI. With `--live-mail` it also takes two model turns in a
+second throwaway home with the prompt hook trusted alone: with an empty mailbox the turn gets no hook message, and with one synthetic
+reference Codex adds one message carrying the reference line (the engine side of the tool, meaning the token, the capability flag, the mailbox read and the sender lookup, is replaced by a file there;
+the credentials are linked in, not copied, and the gate fails if the real file changed).
 Check what the model can see with `codex exec` and a prompt that lists the
 `mcp__nexus__*` tools.
 
@@ -214,6 +296,17 @@ The host label is for display only. No existing seat is claimed. Set
    your own entry. Use the bound MCP server for these writes.
 4. If no mailbox appears, use an agreed `board/<topic>` for replies.
    Never use a session UUID as a mailbox address.
+
+### mailbox_peek contract
+
+`mailbox_peek` (RDR-268 Step 4) is the prompt-time look at pending mail, written for a Codex `UserPromptSubmit` hook to call with the `threadId` only. The name, the empty argument list and the text shape below are the contract; a hook must not depend on more.
+
+- **Call.** `mailbox_peek` takes no arguments. Under Codex the calling thread's `_meta.threadId` picks the identity and the cursor; under Claude the session does. The tool is read-only (`readOnlyHint`, not destructive, not open-world), so it never prompts.
+- **Result.** One JSON text: `{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "<text>"}}`. When there is nothing to say (no mail pending, or an engine already reported too old) the tool returns empty text, not an empty `additionalContext`: Codex appends the context string unconditionally, and empty tool text is a no-op. Otherwise `<text>` is a header (`Nexus mailbox: N message reference(s) pending. ...`) and one line per message, `Nexus mailbox reference <64 hex> <sender label>`, at most eight lines and 2,000 characters. It holds references and fixed words only, never a message body. The model reads a message with `tuple_in` and `tuple_ack`; reading it there is what takes it off the list.
+- **Sender label.** The line says who the message claims to be from: `from i12` (the engine backs the claim), `unverified: the claimed name does not match the session the engine recorded` (a mismatch), `unverified: the engine could not be asked about the sender's binding` (unresolved), `unattested` (the engine has no session on record for the writer), or `agent mail`.
+- **Cursor.** Each thread (Codex) or session (Claude) is shown a reference once. The cursor lives in the server's memory, so after a restart pending mail is shown again once.
+- **Unchecked.** With no usable identity token (no network call is made), a refused or failed read, a read past the 1.5 s deadline, or an open breaker, the text is the one fixed line `Nexus: mail could not be checked.` and the message stays where it is. After three failures in a row the engine is not asked for 60 seconds; one success resets the count. An engine without the route (`mailbox_peek_supported` absent from `GET /version`; the route needs engine-service v0.1.213 or later) gets `Nexus: this engine cannot list mailbox references, so mail could not be checked.` once, then empty tool text; a 404 is never read as "too old". Restart Codex after an engine upgrade: the engine's answer about `mailbox_peek_supported` is cached for the life of the nx-mcp server process, and the threads of one Codex instance share that process, so a new thread does not reset it.
+- **Budget.** The engine read has 1.5 s, the probe of `/version` included, inside the hook's 3 s timeout (the 2.5 s design budget cannot be declared in whole seconds), with at most 0.5 s more for sender lookups.
 
 ### Direct MCP configuration
 
