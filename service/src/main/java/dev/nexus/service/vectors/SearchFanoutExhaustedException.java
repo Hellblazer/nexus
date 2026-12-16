@@ -29,11 +29,31 @@ public final class SearchFanoutExhaustedException extends RuntimeException {
     private final List<String> unfinished;
     private final String route;
     private final long budgetMs;
+    private final Cut cut;
+
+    /** Which budget cut the search: the fan-out's own wall budget (and the arm permits, whose wait it bounds), or the request's. */
+    public enum Cut {
+        FANOUT_BUDGET("fanout_budget"), REQUEST_BUDGET("request_budget");
+
+        private final String wire;
+
+        Cut(String wire) {
+            this.wire = wire;
+        }
+
+        /** The {@code cut} value on the 503 body and the log line. */
+        public String wire() {
+            return wire;
+        }
+    }
 
     SearchFanoutExhaustedException(String tenant, int nResults, int collectionCount, List<String> unfinished, String route, long budgetMs,
-                                   Throwable cause) {
-        super("the search ran out of fan-out (arm permits or the " + budgetMs + " ms fan-out budget) before every collection finished; "
-              + "no partial page is served, retry", cause);
+                                   Cut cut, Throwable cause) {
+        super(cut == Cut.REQUEST_BUDGET
+              ? "the search ran out of its request budget before every collection finished; no partial page is served, retry"
+              : "the search ran out of fan-out (arm permits or the " + budgetMs + " ms fan-out budget) before every collection finished; "
+                + "no partial page is served, retry", cause);
+        this.cut = cut;
         this.tenant = tenant;
         this.nResults = nResults;
         this.collectionCount = collectionCount;
@@ -70,12 +90,21 @@ public final class SearchFanoutExhaustedException extends RuntimeException {
         return budgetMs;
     }
 
+    /** Which budget cut the search. */
+    public Cut cut() {
+        return cut;
+    }
+
     /** The {@code Retry-After} seconds: the shape the other retryable 503s use. */
     public long retryAfterSeconds() {
         return RequestDeadlineExceededException.DEFAULT_RETRY_AFTER_SECONDS;
     }
 
-    /** The 503 body: {@code error}, {@code reason}, {@code collection_count}, {@code route} and {@code collections}, the collections not yet finished. */
+    /**
+     * The 503 body: {@code error}, {@code reason}, {@code collection_count}, {@code route}, {@code collections} (the collections not yet
+     * finished), {@code cut} ({@code fanout_budget} or {@code request_budget}, which budget ended the search) and, for a fan-out cut,
+     * {@code bound_ms}, the fan-out budget in force. A request cut carries no {@code bound_ms}: the request's own budget is the caller's.
+     */
     public java.util.Map<String, Object> body() {
         var out = new java.util.LinkedHashMap<String, Object>();
         out.put("error", getMessage());
@@ -83,6 +112,10 @@ public final class SearchFanoutExhaustedException extends RuntimeException {
         out.put("collection_count", collectionCount);
         out.put("route", route);
         out.put("collections", unfinished);
+        out.put("cut", cut.wire());
+        if (cut == Cut.FANOUT_BUDGET) {
+            out.put("bound_ms", budgetMs);
+        }
         return out;
     }
 

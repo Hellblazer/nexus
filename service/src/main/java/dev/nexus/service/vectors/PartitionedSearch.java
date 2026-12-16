@@ -118,15 +118,27 @@ final class PartitionedSearch {
             }
         });
 
-        Throwable failed = other.get();
-        if (failed != null) {
-            log.warn("event=search_partition_failed arms={} cause=\"{}\"", n, failed.toString());
-            throw SearchFanoutFailures.of(failed);
+        // The per-arm phase lines and the summary go out on every outcome (Technical Design, ArmPhases): the failures are the searches an
+        // operator reads them for. An arm that never launched (a failure stopped the loop, or the budget ran out first) has no phases.
+        int wide = 0;
+        for (int i = 0; i < n; i++) {
+            PgVectorRepository.ArmPhases ph = runs[i] == null ? null : runs[i].phases;
+            if (ph == null) {
+                continue;
+            }
+            if (arms.get(i).hasValidPci() && ph.walkedWide) {
+                wide++;
+            }
+            log.info("event=search_partition_arm collection={} exact={} walked_wide={} route={} permit_wait_ms={} setup_ms={} probe_ms={} "
+                + "statement_ms={} outcome={}", arms.get(i).collection(), ph.exact, ph.walkedWide, ph.route, ph.permitWaitNanos / 1_000_000L,
+                ph.setupNanos / 1_000_000L, ph.probeNanos / 1_000_000L, ph.statementNanos / 1_000_000L, outcome(done[i], kind[i], cause[i]));
         }
+        Throwable failed = other.get();
         List<String> timedOut = new ArrayList<>();
         List<String> unfinished = new ArrayList<>();
         Throwable timeoutCause = null;
         Throwable exhaustedCause = null;
+        PgVectorRepository.ArmRun exhaustedRun = null;
         for (int i = 0; i < n; i++) {
             if (kind[i] == KIND_TIMEOUT) {
                 timedOut.add(arms.get(i).collection());
@@ -136,29 +148,56 @@ final class PartitionedSearch {
                 unfinished.add(arms.get(i).collection());
                 if (kind[i] == KIND_EXHAUSTED && exhaustedCause == null) {
                     exhaustedCause = cause[i];
+                    exhaustedRun = runs[i];
                 }
             }
+        }
+        boolean failedSearch = failed != null || !unfinished.isEmpty();
+        log.info("event=search_partitioned p={} l={} o={} arms={} outcome={}", plan.pci(), wide, plan.outside(), n, failedSearch ? "error" : "ok");
+        if (failed != null) {
+            log.warn("event=search_partition_failed arms={} cause=\"{}\"", n, failed.toString());
+            throw SearchFanoutFailures.of(failed);
         }
         if (!timedOut.isEmpty()) {
             log.warn("event=search_partition_failed arms={} reason=search_statement_timeout collections={}", n, String.join(",", timedOut));
             throw new SearchStatementTimeoutException(tenant, nResults, searchBoundMs, collections, route, timedOut, timeoutCause);
         }
         if (!unfinished.isEmpty()) {
-            log.warn("event=search_partition_failed arms={} reason=search_fanout_exhausted unfinished={}", n, unfinished.size());
-            throw new SearchFanoutExhaustedException(tenant, nResults, collections.size(), unfinished, route, fanoutBudgetMs,
+            SearchFanoutExhaustedException.Cut cut = cutOf(exhaustedCause, exhaustedRun);
+            log.warn("event=search_partition_failed arms={} reason=search_fanout_exhausted cut={} unfinished={}", n, cut.wire(), unfinished.size());
+            throw new SearchFanoutExhaustedException(tenant, nResults, collections.size(), unfinished, route, fanoutBudgetMs, cut,
                 exhaustedCause);
         }
-        int wide = 0;
-        for (int i = 0; i < n; i++) {
-            PgVectorRepository.ArmPhases ph = runs[i].phases;
-            if (arms.get(i).hasValidPci() && ph.walkedWide) {
-                wide++;
-            }
-            log.debug("event=search_partition_arm collection={} exact={} walked_wide={} route={} statement_ms={}", arms.get(i).collection(),
-                ph.exact, ph.walkedWide, ph.route, ph.statementNanos / 1_000_000L);
-        }
-        log.info("event=search_partitioned p={} l={} o={} arms={}", plan.pci(), wide, plan.outside(), n);
         return merge.drain();
+    }
+
+    /** The outcome word of an arm's line. */
+    private static String outcome(boolean done, int kind, Throwable cause) {
+        if (done) {
+            return "ok";
+        }
+        return switch (kind) {
+            case KIND_TIMEOUT -> "statement_timeout";
+            case KIND_EXHAUSTED -> "fanout_exhausted";
+            default -> cause == null ? "unfinished" : "error";
+        };
+    }
+
+    /**
+     * Which budget cut an arm that ended exhausted: the request's (its budget was spent, or its bound cut the statement), else the fan-out's
+     * (its budget or the arm-permit wait it bounds, or its bound cut the statement; the default when no arm failed, the loop having
+     * stopped launching once the fan-out budget was spent).
+     */
+    private static SearchFanoutExhaustedException.Cut cutOf(Throwable t, PgVectorRepository.ArmRun run) {
+        for (Throwable c = t, last = null; c != null && c != last; last = c, c = c.getCause()) {
+            if (c instanceof RequestDeadlineExceededException) {
+                return SearchFanoutExhaustedException.Cut.REQUEST_BUDGET;
+            }
+        }
+        if (run != null && run.limiter == PgVectorRepository.Limiter.REQUEST && "57014".equals(PgVectorRepository.firstSqlState(t))) {
+            return SearchFanoutExhaustedException.Cut.REQUEST_BUDGET;
+        }
+        return SearchFanoutExhaustedException.Cut.FANOUT_BUDGET;
     }
 
     /**
