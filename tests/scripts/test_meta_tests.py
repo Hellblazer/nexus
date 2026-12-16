@@ -589,3 +589,13 @@ def test_a_relative_import_resolves_from_the_test_package(repo: Path) -> None:
                   "tests/auras/pkg/__init__.py": "", "tests/auras/pkg/mod.py": "M = 1\n"})
     assert mt.module_files(repo, "tests/auras/deep/test_b.py") == {
         "tests/auras/_support.py", "tests/auras/pkg/__init__.py", "tests/auras/pkg/mod.py"}
+
+
+def test_every_declared_meta_scans_root_exists() -> None:
+    """A declared root that was renamed or deleted matches no changed path, so its test is silently never selected."""
+    repo = Path(__file__).resolve().parents[2]
+    declared = {t: mt.declared_scans(repo, t) for t in mt.python_meta_tests(repo)}
+    declared = {t: roots for t, roots in declared.items() if roots}
+    assert declared, "no meta-test declares META_SCANS: the check examined nothing"
+    missing = [f"{t}: {r}" for t, roots in sorted(declared.items()) for r in roots if not (repo / r).exists()]
+    assert not missing, "META_SCANS roots that do not exist:\n" + "\n".join(missing)

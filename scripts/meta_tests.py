@@ -220,9 +220,9 @@ def java_meta_tests(repo: Path) -> list[str]:
 
 
 def declared_scans(repo: Path, test: str) -> list[str]:
-    """``META_SCANS``, a module-level tuple of repo paths a test file may declare: the roots its
-    subprocesses read, which the trace cannot see. Only a test that runs such a subprocess needs
-    one; a declared root counts as a subtree the test enumerates."""
+    """``META_SCANS``, a module-level tuple of repo paths a test file may declare: the roots it reads
+    that the trace cannot see, through a subprocess or through the import system (a module loaded by
+    importlib or a sys.path insert). A declared root counts as a subtree the test enumerates."""
     try:
         tree = ast.parse((repo / test).read_text())
     except (SyntaxError, UnicodeDecodeError, FileNotFoundError):

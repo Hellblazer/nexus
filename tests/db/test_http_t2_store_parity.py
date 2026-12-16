@@ -42,6 +42,10 @@ import pytest
 # when the diff reaches what it scans.
 pytestmark = pytest.mark.census
 
+#: Roots this file reads that scripts/meta_tests.py's trace cannot see: it loads the HTTP stores it guards by
+#: importlib.import_module (_load), and the trace leaves import-system reads out.
+META_SCANS = ("src/nexus/db",)
+
 from tests.db.t2_store_contract import (
     T2_STORE_RETURNS,
     _UNIVERSAL_IGNORE,
