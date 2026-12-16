@@ -69,8 +69,7 @@ one budget. A1 records this as verified for fixture 2.
 
 Two cohorts are kept apart. The restart cohort is the 13 of 23 that fell in the 15:26-15:33Z window
 right after the restart, when the caches were cold. The steady-state cohort is the other 10. Production
-K is inferred, not read: the log shows bursts of 2 to 6 a minute, which this RDR takes as K of at most
-6 (inferred, not read).
+K is inferred, not read: the log shows bursts of 2 to 6 a minute. K = 6 is a floor for production concurrency, not a ceiling (inferred from failure counts, not read); the engine's log start and end times are the source to read.
 
 The typed 503 `search_statement_timeout` (bead search-503; client half `fb4297acd8` on `develop`)
 reports the timeout. It does not prevent it.
@@ -214,7 +213,7 @@ critique), 29624 (latency root cause 2026-10-08); the prod sizing CSVs; RDR-226 
 
 When a `/search` names two or more collections and the router would walk the shared index (router
 on, count over T), the engine splits the selection into **arms** (one statement per collection, run
-on the fan-out machinery) instead of running the one walking statement. Every collection of a leaf
+on the fan-out machinery) instead of running the one walking statement. Every live, unsuperseded collection of a leaf with at least the build threshold of rows
 gets a PCI (the build threshold drops from 20,000 rows to 1, and the per-leaf cap rises to the leaf's collection count), so each arm walks its own index:
 
 1. Each collection with a valid PCI is its own arm. An arm without an exact-route anchor walks its own index whatever its row count: it skips the router probe (a new `forceHnsw` argument to `runPlainSearchStatement`). Today a one-collection statement goes exact when it has at most 20,000 rows (`PgVectorRepository.java:1787-1791`), so a small PCI would never be walked. A PCI the recall canary (a check of each index's recall against exact answers)
@@ -225,7 +224,7 @@ gets a PCI (the build threshold drops from 20,000 rows to 1, and the per-leaf ca
    anchor walks its PCI and inherits that index's lower recall. Production holds `code__1-87` (min recall 0.825) and `code__1-20` red (the canary's failing state) at m=16 (graph links per node),
    ef_construction=64 (the build-time search width; T2 `conexus/recall-canary-held-red-indexes-2026-12-15`). The rebuild that
    would fix them is a separate engine defect, outside this RDR.
-2. The partition runs only when every collection of the leaf has a valid PCI. Otherwise the search
+2. The partition runs only when every collection of the leaf's required set (Technical Design, Leaf gate) has a valid PCI. Otherwise the search
    takes today's single walk, unchanged. A PCI that turns invalid after planning is the one case
    where an arm walks the shared index without its own (Risks).
 
@@ -245,9 +244,9 @@ already). The existing whole-selection probe decides whether the selection would
 T); only then does the planner run. Below T nothing changes.
 
 **Planner input.** PCI validity is read in memory (`pciIndexes.hasValidIdIndex`). No count statement
-is needed: every collection of the selection is one arm. Nothing is cached. **Leaf gate.** The partition
-runs only when every collection of the leaf (the tenant's collections of this model) has a valid PCI.
-Otherwise the search takes today's single walk, unchanged.
+is needed: every collection of the selection is one arm. Nothing is cached. **Leaf gate.** The required set of a leaf is the set the PCI planner builds for: the registry rows for the leaf's tenant and model (`PciReconcilePlanner.java:38-39`), live, not superseded, with at least B rows (`PciReconcilePlanner.java:54-55`). The registry read names the set, not the in-memory index list, so a quarantined collection (not live) does not hold the gate shut. The partition runs when every collection of the required set has a valid PCI. A leaf whose qualifying collections exceed `NX_SEARCH_PCI_MAX_PER_LEAF` takes today's single walk: the planner's cap trims the set it builds for (`PciGate3CoverageScanIntegrationTest.java:96-97`), so a capped set does not stand for the leaf (inferred from that test, not read as a rule). Any other leaf whose required set is not fully indexed takes today's single walk, unchanged.
+
+**Collections outside the set.** In a partitioned leaf, a selected collection outside the required set has no valid PCI and gets its own arm on the single-collection route: exact up to T rows (`PgVectorRepository.java:1789-1791`), and a walk with no index otherwise (`walkWide`, `PgVectorRepository.java:1740`). Two kinds fall outside the set. A new live collection stays outside it until the PCI sweep (`PgSession.java:877`, 600 s by default) builds its index. A zero-row collection stays outside it, because its count is below B and the planner never builds an index for it (`PciReconcilePlanner.java:54-55`). The gate ignores both kinds, so neither holds it shut.
 
 **Arm count bound.** N collections in the selection, at most 256 (`MAX_FANOUT_COLLECTIONS`,
 `R:2190`); above 256 the search runs today's single statement on every route, since the batched route has no cap of its own and the per-collection route rejects it (`R:3227`). Arms = N: P collections with a valid PCI walk their own index. L counts arms whose PCI went
@@ -269,11 +268,11 @@ two typed 503s, because the client treats them differently.
 - The arm-permit wait or the fan-out budget (`DEFAULT_FANOUT_BUDGET_MS`, 20 s, settable by
   `NX_SEARCH_FANOUT_BUDGET_MS`) runs out before an arm starts, or cuts an arm while it runs: a new reason, `search_fanout_exhausted`,
   naming the collections not yet finished, the running one included, with the same `route`. A request-budget cut while an arm runs gets the same reason here; today's per-collection route raises `RequestDeadlineExceededException` for it (`PgVectorRepository.java:3664-3666`), and this RDR changes that for the partitioned search only. It is retryable, because permits free up
-  as other requests finish. The released client already resends a 503 of this kind (`http_vector_client.py:1686-1687`), but it records a shared gateway hold for a reason it does not know (`gateway_hold.py:440-441`). Adding the reason to `ENGINE_BUSY_REASONS` removes that hold; the change is part of the client release below.
+  as other requests finish. The released client already resends a 503 of this kind (`http_vector_client.py:1686-1687`), but it records a shared gateway hold for a reason it does not know (`gateway_hold.py:440-441`). Adding the reason to `ENGINE_BUSY_REASONS` removes that hold; the change is part of the client release in Step 5.
 
 Any other failure answers the error the single statement would have raised. The new reason is not
 additive on the wire (an old client cannot take it unchanged), so it needs its own entry beside `fb4297acd8` in
-`docs/wire-contract-pending.md` (engine branch). The engine tag carrying this RDR waits on the client release, named here once: the release that carries `fb4297acd8` and the `search_fanout_exhausted` entry in `ENGINE_BUSY_REASONS`. The `route` value needs no client change, because the client reads it as an opaque string (`vector_errors.py:93`). A released client resends a 503 of any reason in the retry set (`gateway_backoff.py:33`), except `search_statement_timeout`, which it raises at once (`http_vector_client.py:1673-1674`).
+`docs/wire-contract-pending.md` (engine branch). The engine tag carrying this RDR waits on the client release (Step 5): the release that adds the `search_fanout_exhausted` entry to `ENGINE_BUSY_REASONS` and exempts it from the per-collection refan (`search_engine.py:1962-1990`). `fb4297acd8` is already in v8.9.0. The `route` value needs no client change, because the client reads it as an opaque string (`vector_errors.py:93`). A released client resends a 503 of any reason in the retry set (`gateway_backoff.py:33`), except `search_statement_timeout`, which it raises at once (`http_vector_client.py:1673-1674`).
 
 **Arm gate (S3).** The default route now runs its arms through the arm gate that
 `/search-per-collection` uses. That gate was sized for the opt-in route: `max(1, pool / 2)` permits,
@@ -410,13 +409,13 @@ rejected it (option b, "walk first, partition as fallback; keeps warm recall at 
   connections with the re-queries of about 40 parked tuple waits (Technical Environment, T2 57703).
   The fixtures ran at the defaults, pool 10 and 5 permits, which are the cloud's values (A6). Fixture 2
   ran with no parked-wait load; fixture 1 ran with about 40 parked waits and its figures moved under 10%. **Mitigation**: the pass bar measures K up to 6 cold; arm counts are bounded and
-  logged.
+  logged. Step 4 records cold K = 8, 10 and 12 beside it, as figures, not pass criteria.
 - **Risk**: Pages differ from today's (per-collection walks against one filtered walk).
   **Mitigation**: recall@10 against brute-force exact (the true nearest rows, found by scanning every row) must not drop. The 2026-11-10 row-count gap
   does not arise, since every arm asks `n_results`.
 - **Risk**: Index build time and storage. research-8 measured 8,195 bytes a row and 41-44 s of serial
   build for 34 non-PCI collections (105,747 rows) under the 3,000 IOPS cap. **Mitigation**: the build
-  is one-off per collection and runs in the background sweep. This RDR changes what the sweep builds: a PCI for every collection of a leaf, at a build threshold of 1 (Day 2 Operations).
+  is one-off per collection and runs in the background sweep. This RDR changes what the sweep builds: a PCI for every collection of a leaf's required set, at a build threshold of 1 (Day 2 Operations).
 - **Risk**: A PCI turns invalid between planning and its arm. **Mitigation**: the arm re-checks
   validity (`R:1737-1740`) and walks at `ef_search` 1000 if the index is gone: correct, slower.
 - **Risk**: Exact scans for selections at or under T still time out (A3). **Mitigation**: read the
@@ -441,6 +440,7 @@ them.
 - [x] A6 read (research-11 E11): cloud pool 10, 5 arm permits. Open: the running container's environment.
 - [x] A2 measured (research-11 E6, E8). A1 and A7 verified on fixture 2 at 3,000 read IOPS.
 - [ ] A3: read the three production exact log lines (open).
+- [ ] Client release that adds `search_fanout_exhausted` to `ENGINE_BUSY_REASONS` and exempts it from the per-collection refan (Step 5); the engine deploy waits on it.
 - [ ] Cloud `NX_POOL_SIZE` of at least 12 before the 10-permit form is deployed (Day 2; a cloud setting change, Sam's separate go).
 - [ ] Built on the search-503 engine branch, or after it merges (D1 needs its typed 503).
 - [ ] Harness: the Phase 1 harness (`scripts/bench/rdr270/`) is on the local spike branch and not pushed; its size files carry production collection names.
@@ -478,18 +478,22 @@ As in Technical Design; add the wire-contract entry for the new reason.
 
 Across every tenant, for each collection without a PCI, measure its rows, its index bytes (research-8
 measured 8,195 bytes a row) and its build seconds. Then set `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and
-`NX_SEARCH_PCI_MAX_PER_LEAF` to the largest leaf's collection count. Both are engine-wide, resolved once
+`NX_SEARCH_PCI_MAX_PER_LEAF` to the largest leaf's collection count (its maximum is 1,000, `PgSession.java:883`; the default is 16, `PgSession.java:882`). Both are engine-wide, resolved once
 at class init (`PgSession.java:928-930`), so each change is a restart.
 
 #### Step 4: After numbers and the gate
 
-Same harness and fixture, at the defaults (pool 10, 5 permits), which are production's values (A6). The
+Same harness and fixture, at the defaults (pool 10, 5 permits), which are production's values (A6). Cold bursts at K = 8, 10 and 12 are added as recorded figures, not pass criteria: K <= 6 is a floor on production concurrency, not a ceiling. Production concurrency is read from engine log start and end times, not inferred from failure counts. The
 research-13 criterion-2 figures are at 10 permits, which need Sam's separate go on `NX_POOL_SIZE`; they do not
 stand for the 5-permit config. Ship only if every D4 line passes.
 
+#### Step 5: Client release, before Phase 2
+
+Add `search_fanout_exhausted` to `ENGINE_BUSY_REASONS` (`src/nexus/db/gateway_hold.py:95-97`), exempt it from the per-collection refan in `src/nexus/search_engine.py:1962-1990` the way `SearchStatementTimeout` is exempt (`search_engine.py:1962-1967`), add the tests, and cut a client release. `fb4297acd8` is already in v8.9.0 and is not part of this step.
+
 ### Phase 2: Operational Activation
 
-Engine deploy, after the client release named in Technical Design. Then
+Engine deploy, after the client release in Step 5. Then
 compare 24 hours of `search_statement_timeout` and `search_fanout_exhausted` 503s and `search_partitioned` log lines with the 2026-12-14
 steady-state timeouts (the 10 outside the restart window). Minutes after each engine restart are left
 out of both days, using a proposed 30-minute window, so the restart cohort does not decide the
@@ -499,7 +503,7 @@ comparison.
 
 Persistent resources: one PCI per collection of each leaf, built by the PCI sweep (`NX_SEARCH_PCI_SWEEP_SECONDS`,
 default 600 s, `PgSession.java:877`), at the bytes and build time sized in Step 3b. Operational surface: the
-`search_partitioned` log line, the count of valid PCIs per leaf against its collection count, and the index bytes.
+`search_partitioned` log line, the count of valid PCIs per leaf against its collection count, the index bytes, and the Day 2 metric: searches that qualified for the partition and the share that partitioned.
 Day 2 settings, each a cloud change that waits for Sam's go: `NX_SEARCH_FANOUT_BUDGET_MS=25000` (the edge's 30 s bound minus a 5 s margin; cold K=6 walls reach 23.6 s, research-13), `NX_POOL_SIZE` of at least 12 with
 `NX_SEARCH_FANOUT_ARM_PERMITS=10`, `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and `NX_SEARCH_PCI_MAX_PER_LEAF` at least the largest leaf's collection count
 (39 on the code leaf), engine-wide and read at class init, so each is a restart; and `NX_SEARCH_PARTITION=off` as the rollback.
@@ -517,7 +521,7 @@ None.
   over T in total — **Verify**: each arm walks its own index (its phases record a walk, not an exact route).
 - **Scenario**: the same search where one collection's PCI carries an exact-route anchor and has fewer rows than
   the anchor's bound — **Verify**: that arm takes the exact route; every other arm walks its index (research-26).
-- **Scenario**: a collection without a PCI — **Verify**: its own arm at `ef_search` 1000.
+- **Scenario**: a selected collection outside the required set (new or zero-row, no PCI) in a partitioned selection — **Verify**: its own arm on the single-collection route (exact up to T rows, a walk above); the other arms walk their PCIs.
 - **Scenario**: every arm exact, in a test-only mode (a proposal; not in the engine today) —
   **Verify**: page identical, rows and order, to one exact statement over the union (A5).
 - **Scenario**: one arm's statement times out — **Verify**: typed 503 `search_statement_timeout`
@@ -533,15 +537,15 @@ None.
 - **Scenario**: the request thread while arms run — **Verify**: holds no pooled connection.
 - **Scenario**: `chash_allow` or one collection — **Verify**: unchanged path.
 - **Scenario**: a selection of more than 256 collections — **Verify**: today's single statement, no partition, on every route.
+- **Scenario**: a leaf whose qualifying collections exceed `NX_SEARCH_PCI_MAX_PER_LEAF` — **Verify**: today's single statement, no partition.
 
 After-run scenarios, not measured in Phase 1. The fixture has no PCI over 100,000 rows and no large
 arm (Validation, known gaps).
 
 - **Scenario**: a PCI over 100,000 rows (production has 110,847 and 100,154) — **Verify**: a cold arm
   inside its bound at K <= 6; build time and bytes recorded.
-- **Scenario**: a collection without a PCI over the walk bound — **Verify**: its own arm at `ef_search`
-  1000, inside its bound.
-- **Scenario**: a `where` or manifest filter, `exclude_sensitive`, a zero-row collection, equal
+- **Scenario**: a new live collection outside the required set (no PCI) at or over the walk bound — **Verify**: its own arm finishes inside its bound at K <= 6 cold.
+- **Scenario**: a `where` or manifest filter, `exclude_sensitive`, a zero-row collection (outside the set, so it does not hold the gate shut), equal
   distances — **Verify**: each returns what the single exact statement returns for the same rule; the
   tie order is `MERGE_ORDER`.
 - **Scenario**: a PCI arm that returns fewer than `n_results` rows — **Verify**: no exact fallback
@@ -549,8 +553,8 @@ arm (Validation, known gaps).
   the path to check; it was not read in this round.
 - **Scenario**: a client disconnects while its arms run (6 of the 29 production timeouts ran on after
   the client had gone, T2 58117) — **Verify**: the arms stop; not read in this round.
-- **Scenario**: warm p50 at K = 10 concurrent searches — **Verify**: recorded, not a pass criterion;
-  it measures the 10-permit arm gate (Technical Design, Arm gate).
+- **Scenario**: cold and warm p50 at K = 8, 10 and 12 concurrent searches (Step 4) — **Verify**: recorded, not a pass criterion;
+  it measures the arm gate (Technical Design, Arm gate).
 
 ## Validation
 
@@ -710,7 +714,7 @@ The D4 measurement is Phase 1 Steps 1 and 4, in scope and blocking.
 - **Versioning**: the search-503 not-additive ledger entry (the list of wire changes that old clients cannot take unchanged).
 - **Build tool compatibility**: N/A
 - **Licensing**: N/A
-- **Deployment model**: engine only; same code locally and in the cloud.
+- **Deployment model**: engine, plus one client release for the new busy reason (Step 5); same code locally and in the cloud.
 - **IDE compatibility**: N/A
 - **Incremental adoption**: automatic trigger; `NX_SEARCH_PARTITION=off` returns the single walk
   (Technical Design, Off-switch).
