@@ -2,8 +2,8 @@
 
 A test that reads the module's log events (``structlog.testing.capture_logs()``, or a stdlib-routed
 structlog configuration and the records it emits) depends on state an earlier test can leave behind. The
-state is: a stale bound logger on the module's lazy ``_log`` proxy, the module's two once-per-process
-flags, and the stdlib logger's own switches. ``owned_hvc_logging`` gives each test that state from a known
+state is: a stale bound logger on the module's lazy ``_log`` proxy, the module's once-per-process
+flag, and the stdlib logger's own switches. ``owned_hvc_logging`` gives each test that state from a known
 start and puts the shared stdlib parts back afterwards. Import it into a ``conftest.py`` (or a test
 module) and apply it with ``pytest.mark.usefixtures``.
 """
@@ -32,11 +32,11 @@ def owned_hvc_logging_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[lo
     configuration sees nothing and the same test passes alone and fails after that earlier test. (It is
     not ``cache_logger_on_first_use``: nothing in the repo sets that True, and ``logging_setup.py`` sets it
     False.) A non-empty ``hvc._log.__dict__`` means a pinned proxy. The leaker of the 2026-11-28
-    order failure is still unidentified. The two once-per-process flags and the stdlib logger's switches
+    order failure is still unidentified. The once-per-process flag and the stdlib logger's switches
     (``disabled``, ``logging.disable``, the level, filters) carry the same order hazard.
 
     So the block starts from: structlog's defaults (the autouse ``_restore_structlog_after_test`` puts the
-    session configuration back afterwards), a fresh unbound proxy in the module, both flags down, and a
+    session configuration back afterwards), a fresh unbound proxy in the module, the flag down, and a
     stdlib logger that is on and unfiltered, with its own collecting handler, so a test does not depend
     on what is installed on the root logger.
 
@@ -48,7 +48,6 @@ def owned_hvc_logging_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[lo
     """
     structlog.reset_defaults()
     monkeypatch.setattr(hvc, "_log", structlog.get_logger(hvc.__name__))
-    monkeypatch.setattr(hvc, "_skip_existing_deprecation_logged", False)
     monkeypatch.setattr(hvc, "_update_chunks_missing_unreported_logged", False)
 
     records: list[logging.LogRecord] = []

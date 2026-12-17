@@ -167,10 +167,8 @@ class TestUpsertChunks:
         """Seam B: upsert_chunks_with_embeddings discards the caller's
         embeddings (server embeds server-side); upsert_chunks omits the
         key by default but sends supplied vectors verbatim when passed
-        (nexus-hxry2 same-model passthrough); skip_existing is a
-        deprecated no-op that must not prune the passthrough embeddings
-        or invoke the client-side existing_ids probe (RDR-181 bead
-        nexus-f0r8p.5)."""
+        (nexus-hxry2 same-model passthrough), and never prunes them or
+        invokes the client-side existing_ids probe (RDR-181)."""
         client = HttpVectorClient()
         calls = []
         monkeypatch.setattr(
@@ -193,7 +191,7 @@ class TestUpsertChunks:
         client.upsert_chunks("col", ["id1", "id2"], ["t1", "t2"], embeddings=vecs)
         assert calls[-1]["embeddings"] == vecs
 
-        # skip_existing no longer prunes the batch or probes existing_ids —
+        # The write never prunes the batch or probes existing_ids —
         # the full batch (including supplied embeddings) is always sent.
         probe_calls = []
 
@@ -203,9 +201,7 @@ class TestUpsertChunks:
 
         monkeypatch.setattr(client, "existing_ids", _tracked_existing_ids)
         vecs2 = [[0.1], [0.2]]
-        client.upsert_chunks(
-            "col", ["id1", "id2"], ["t1", "t2"], embeddings=vecs2, skip_existing=True
-        )
+        client.upsert_chunks("col", ["id1", "id2"], ["t1", "t2"], embeddings=vecs2)
         assert probe_calls == []
         assert calls[-1]["ids"] == ["id1", "id2"]
         assert calls[-1]["embeddings"] == vecs2
@@ -1935,179 +1931,9 @@ class TestEmbeddingFetchServiceModeRegression:
 
 
 @pytest.mark.t2_tenant
-class TestUpsertSkipExisting:
-    """RDR-181 bead nexus-f0r8p.5: skip_existing is now a deprecation shim.
-
-    Server-side embed-skip (``PgVectorRepository.upsertChunksInternal``'s
-    existence-partition, beads .1/.2) is authoritative. The client-side
-    probe this flag used to drive (nexus-7zuzz) is gone: skip_existing
-    (or ``NX_UPSERT_SKIP_EXISTING=1``) no longer removes anything from the
-    outgoing batch — the whole batch is always sent, and the server does
-    the equivalent filtering losslessly, including the metadata refresh
-    the old client-side probe dropped. See TestSkipExistingDeprecationNotice
-    for the one remaining observable effect (a one-time log line)."""
-
-    def _client_with_fake_post(self, monkeypatch, existing: list[str] | None = None):
-        client = HttpVectorClient()
-        calls = []
-        existing = existing or []
-
-        def fake_post(path, body, *, tenant="default", timeout=120):
-            calls.append((path, body))
-            if path == "/v1/vectors/store-get":
-                present = [i for i in body["ids"] if i in existing]
-                return {"ids": present}
-            return {"upserted": len(body.get("ids", []))}
-
-        monkeypatch.setattr("nexus.db.http_vector_client._post", fake_post)
-        return client, calls
-
-    def test_skip_existing_no_longer_filters_present_ids(self, monkeypatch):
-        """The full batch is sent even though 'a' and 'c' are already
-        present — the client-side probe round-trip is gone entirely."""
-        client, calls = self._client_with_fake_post(monkeypatch, existing=["a", "c"])
-        client.upsert_chunks(
-            "col", ["a", "b", "c"], ["ta", "tb", "tc"],
-            metadatas=[{"k": 1}, {"k": 2}, {"k": 3}],
-            skip_existing=True,
-        )
-        assert [p for p, _ in calls if p == "/v1/vectors/store-get"] == []
-        upserts = [(p, b) for p, b in calls if p == "/v1/vectors/upsert-chunks"]
-        assert len(upserts) == 1
-        body = upserts[0][1]
-        assert body["ids"] == ["a", "b", "c"]
-        assert body["documents"] == ["ta", "tb", "tc"]
-        assert body["metadatas"] == [{"k": 1}, {"k": 2}, {"k": 3}]
-
-    def test_skip_existing_all_present_still_sends_full_batch(self, monkeypatch):
-        client, calls = self._client_with_fake_post(monkeypatch, existing=["a", "b"])
-        client.upsert_chunks("col", ["a", "b"], ["ta", "tb"], skip_existing=True)
-        upserts = [b for p, b in calls if p == "/v1/vectors/upsert-chunks"]
-        assert len(upserts) == 1
-        assert upserts[0]["ids"] == ["a", "b"]
-
-    def test_default_behavior_unchanged_no_existence_probe(self, monkeypatch):
-        client, calls = self._client_with_fake_post(monkeypatch, existing=["a"])
-        client.upsert_chunks("col", ["a", "b"], ["ta", "tb"])
-        assert [p for p, _ in calls] == ["/v1/vectors/upsert-chunks"]
-        assert calls[0][1]["ids"] == ["a", "b"]
-
-    def test_env_flag_no_longer_filters_batch(self, monkeypatch):
-        monkeypatch.setenv("NX_UPSERT_SKIP_EXISTING", "1")
-        client, calls = self._client_with_fake_post(monkeypatch, existing=["a"])
-        client.upsert_chunks("col", ["a", "b"], ["ta", "tb"])
-        assert [p for p, _ in calls if p == "/v1/vectors/store-get"] == []
-        upserts = [b for p, b in calls if p == "/v1/vectors/upsert-chunks"]
-        assert upserts[0]["ids"] == ["a", "b"]
-
-
-@pytest.mark.t2_tenant
-class TestSkipExistingDeprecationNotice:
-    """RDR-181 bead nexus-f0r8p.5: skip_existing (kwarg or the
-    NX_UPSERT_SKIP_EXISTING=1 env alias) fires a one-time structlog
-    deprecation notice pointing at RDR-181 the first time it is observed
-    set on this process, and never again — not once per call."""
-
-    def _reset_dedup_flag(self, monkeypatch):
-        import nexus.db.http_vector_client as hvc
-
-        monkeypatch.setattr(hvc, "_skip_existing_deprecation_logged", False)
-
-    def _client_with_fake_post(self, monkeypatch):
-        client = HttpVectorClient()
-        monkeypatch.setattr(
-            "nexus.db.http_vector_client._post",
-            lambda path, body, **kw: {"upserted": len(body.get("ids", []))},
-        )
-        return client
-
-    @staticmethod
-    def _deprecation_events(logs):
-        return [e for e in logs if e["event"] == "http_vector_skip_existing_deprecated"]
-
-    def test_kwarg_true_logs_deprecation_once(self, monkeypatch):
-        from structlog.testing import capture_logs
-
-        self._reset_dedup_flag(monkeypatch)
-        client = self._client_with_fake_post(monkeypatch)
-        with capture_logs() as logs:
-            client.upsert_chunks("col", ["a"], ["ta"], skip_existing=True)
-        assert len(self._deprecation_events(logs)) == 1
-
-    def test_env_flag_logs_deprecation(self, monkeypatch):
-        from structlog.testing import capture_logs
-
-        self._reset_dedup_flag(monkeypatch)
-        monkeypatch.setenv("NX_UPSERT_SKIP_EXISTING", "1")
-        client = self._client_with_fake_post(monkeypatch)
-        with capture_logs() as logs:
-            client.upsert_chunks("col", ["a"], ["ta"])
-        assert len(self._deprecation_events(logs)) == 1
-
-    def test_logs_only_once_across_multiple_calls(self, monkeypatch):
-        from structlog.testing import capture_logs
-
-        self._reset_dedup_flag(monkeypatch)
-        client = self._client_with_fake_post(monkeypatch)
-        with capture_logs() as logs:
-            client.upsert_chunks("col", ["a"], ["ta"], skip_existing=True)
-            client.upsert_chunks("col", ["b"], ["tb"], skip_existing=True)
-        assert len(self._deprecation_events(logs)) == 1
-
-    def test_default_no_deprecation_log(self, monkeypatch):
-        from structlog.testing import capture_logs
-
-        self._reset_dedup_flag(monkeypatch)
-        client = self._client_with_fake_post(monkeypatch)
-        with capture_logs() as logs:
-            client.upsert_chunks("col", ["a"], ["ta"])
-        assert self._deprecation_events(logs) == []
-
-    def test_force_re_embed_alone_does_not_log_deprecation(self, monkeypatch):
-        """force_re_embed is the live (non-deprecated) escape hatch; using it
-        alone must not trip the skip_existing deprecation notice."""
-        from structlog.testing import capture_logs
-
-        self._reset_dedup_flag(monkeypatch)
-        client = self._client_with_fake_post(monkeypatch)
-        with capture_logs() as logs:
-            client.upsert_chunks("col", ["a"], ["ta"], force_re_embed=True)
-        assert self._deprecation_events(logs) == []
-
-    def test_fires_without_raising_under_stdlib_routing(self, monkeypatch, owned_hvc_logging):
-        """nexus-z0idx: ``_warn_skip_existing_deprecated`` used to pass
-        ``message=`` — a reserved ``LogRecord`` attribute — which raises
-        ``KeyError("Attempt to overwrite 'message' in LogRecord")`` the
-        moment structlog is configured to render through stdlib logging
-        (``structlog.stdlib.render_to_log_kwargs``), the configuration
-        production uses. Every other test in this class uses
-        ``structlog.testing.capture_logs()``, which bypasses stdlib
-        rendering entirely and never observed the crash — this test
-        routes through stdlib logging instead, the way the bead's
-        analysis says production actually configures it.
-
-        nexus-2jomg.7: the ``owned_hvc_logging`` fixture gives the test the logging state it reads (an
-        unbound module logger, the flag down, an enabled stdlib logger) and returns the records."""
-        import structlog
-
-        client = self._client_with_fake_post(monkeypatch)
-        structlog.configure(
-            processors=[structlog.stdlib.render_to_log_kwargs],
-            wrapper_class=structlog.stdlib.BoundLogger,
-            logger_factory=structlog.stdlib.LoggerFactory(),
-        )
-        client.upsert_chunks("col", ["a"], ["ta"], skip_existing=True)
-        assert any(
-            r.msg == "http_vector_skip_existing_deprecated" and r.levelname == "WARNING"
-            for r in owned_hvc_logging
-        ), f"expected http_vector_skip_existing_deprecated WARNING, got: {[(r.levelname, r.msg) for r in owned_hvc_logging]}"
-
-
-@pytest.mark.t2_tenant
 class TestForceReEmbed:
     """RDR-181 bead nexus-f0r8p.3: plumbing-only — thread force_re_embed onto
-    the wire and map the deprecated NX_UPSERT_SKIP_EXISTING=0 escape to it.
-    The client does NOT interpret the flag itself; the server's existence
+    the wire. The client does NOT interpret the flag itself; the server's existence
     partition is what force_re_embed bypasses (PgVectorRepository)."""
 
     def _client_with_fake_post(self, monkeypatch):
@@ -2127,7 +1953,7 @@ class TestForceReEmbed:
         assert calls[0][1]["force_re_embed"] is True
 
     def test_default_omits_field(self, monkeypatch):
-        """Default (no kwarg, no env) must NOT send force_re_embed at all —
+        """Default (no kwarg) must NOT send force_re_embed at all —
         the common case stays byte-identical to pre-.3 request bodies."""
         client, calls = self._client_with_fake_post(monkeypatch)
         client.upsert_chunks("col", ["a"], ["ta"])
@@ -2138,27 +1964,13 @@ class TestForceReEmbed:
         client.upsert_chunks("col", ["a"], ["ta"], force_re_embed=False)
         assert "force_re_embed" not in calls[0][1]
 
-    def test_env_skip_existing_0_maps_to_force_re_embed(self, monkeypatch):
-        """The deprecated escape: NX_UPSERT_SKIP_EXISTING=0 (explicitly set to
-        the string '0', not merely unset) maps to force_re_embed=True when the
-        caller does not pass the kwarg explicitly."""
-        monkeypatch.setenv("NX_UPSERT_SKIP_EXISTING", "0")
+    def test_default_sends_no_existence_probe(self, monkeypatch):
+        """The server's existence partition is authoritative: the client
+        sends the whole batch in one upsert and never probes first."""
         client, calls = self._client_with_fake_post(monkeypatch)
-        client.upsert_chunks("col", ["a"], ["ta"])
-        assert calls[0][1]["force_re_embed"] is True
-
-    def test_explicit_kwarg_overrides_env(self, monkeypatch):
-        """An explicit force_re_embed=False kwarg wins over the env escape."""
-        monkeypatch.setenv("NX_UPSERT_SKIP_EXISTING", "0")
-        client, calls = self._client_with_fake_post(monkeypatch)
-        client.upsert_chunks("col", ["a"], ["ta"], force_re_embed=False)
-        assert "force_re_embed" not in calls[0][1]
-
-    def test_env_unset_does_not_activate_force_re_embed(self, monkeypatch):
-        monkeypatch.delenv("NX_UPSERT_SKIP_EXISTING", raising=False)
-        client, calls = self._client_with_fake_post(monkeypatch)
-        client.upsert_chunks("col", ["a"], ["ta"])
-        assert "force_re_embed" not in calls[0][1]
+        client.upsert_chunks("col", ["a", "b"], ["ta", "tb"])
+        assert [p for p, _ in calls] == ["/v1/vectors/upsert-chunks"]
+        assert calls[0][1]["ids"] == ["a", "b"]
 
     def test_upsert_chunks_with_embeddings_forwards_force_re_embed_true(self, monkeypatch):
         """The plumbing gap this closes: every production indexer call site
