@@ -179,7 +179,7 @@ def test_a_watcher_from_an_older_nx_left_no_record_and_the_refusal_says_so(tmp_p
     fd = os.open(tmp_path / f"codex-wake-{THREAD}.lock", os.O_WRONLY | os.O_CREAT, 0o600)
     lock_fd(fd, blocking=False)
     try:
-        with pytest.raises(wake.WakeError, match="older nx"):
+        with pytest.raises(wake.WakeError, match="older Nexus version"):
             with wake.exclusive(tmp_path, THREAD):
                 pytest.fail("second watcher admitted")
     finally:
@@ -479,7 +479,7 @@ def test_bound_thread_real_engine_wakes_only_current_recipient_without_consuming
 
 
 @pytest.mark.parametrize(("reason", "words"), [
-    ("missing", "no receipt"), ("install", "different nx install"), ("copy", "another copy of the plugin"),
+    ("missing", "no receipt"), ("install", "different Nexus install"), ("copy", "another copy of the plugin"),
     ("content", "older mail procedure"),
 ])
 def test_the_receipt_error_names_what_differed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, words: str) -> None:

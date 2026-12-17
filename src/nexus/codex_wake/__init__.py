@@ -109,7 +109,7 @@ def _refusal(path: Path) -> str:
     if len(fields) == 2 and fields[0].isdigit():
         return (f"A watcher is already armed for this thread (pid {fields[0]}, nx {fields[1]}). Stop it; "
                 "after an upgrade start it again so it sends the current notice.")
-    return ("A watcher is already armed for this thread. It left no pid record, so an older nx started it. Stop it "
+    return ("A watcher is already armed for this thread. It left no pid record, so an older Nexus version started it. Stop it "
             "and start it again so it sends the current notice.")
 
 
@@ -163,7 +163,7 @@ _RELOAD = "Restart Desktop, resume the target and run one normal turn."
 _NO_RECEIPT: dict[str, str] = {
     "missing": f"The target thread has no receipt for the installed mail procedure. {_RELOAD} "
                "If it still fails, check the nx-hook on Desktop's PATH.",
-    "install": f"The target thread's receipt came from a different nx install (nx was reinstalled, or another nx-hook runs). {_RELOAD}",
+    "install": f"The target thread's receipt came from a different Nexus install (Nexus was reinstalled, or another nx-hook runs). {_RELOAD}",
     "copy": f"The target thread's receipt came from another copy of the plugin (the plugin was updated). {_RELOAD}",
     "content": f"The target thread's receipt is for an older mail procedure. {_RELOAD}",
 }
