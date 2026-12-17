@@ -63,7 +63,7 @@ for cmd in (f"git clone {_URL} <scratch>/c1", f"git clone -q --depth 1 -b main -
             "git init --bare --initial-branch=main <scratch>/i3"):
     A(cmd, "primary", "new-repo:scratch-from-primary")
 for cmd in (f"git clone {_URL}", f"git clone {_URL} sub", f"git clone {_URL} <primary>/sub", f"git clone {_URL} <nested>/sub",
-            f"git clone {_URL} <holder>/sub", f"git clone {_URL} $D", f"git clone {_URL} \"$(mktemp -d)\"", f"git clone {_URL} ~/c",
+            f"git clone {_URL} <holder>/sub", f"git clone {_URL} $D", f"git clone {_URL} \"$(mktemp -d <primary>/tXXXX)\"", f"git clone {_URL} \"$(mktemp -d tXXXX)\"", f"git clone {_URL} ~/c",
             f"git clone {_URL} <scratch>/a <scratch>/b", "git clone ext::sh <scratch>/c", "git clone -- ext::sh <scratch>/c",
             f"git clone --template=<scratch> {_URL} <scratch>/c", f"git clone -c core.fsmonitor=x {_URL} <scratch>/c",
             f"git clone --config core.fsmonitor=x {_URL} <scratch>/c", f"git clone -u prog {_URL} <scratch>/c",
@@ -280,6 +280,19 @@ D("A", "git commit -m x && echo done", "primary", "cd:no-cd")
 D("A", "cd <scratch> && echo hi; git commit -m x", "primary", "cd:;")
 D("A", "git log --oneline | head -2; git add f.txt", "primary", "A:verb:add")
 D("A", "git grep -n x; git commit --allow-empty -m x", "primary", "A:verb:commit")
+# nexus-h0krx.4: a pipeline after `cd X &&` keeps the chain's fallback, the directory the command was started in (a failed cd leaves it there)
+D("A", "cd <sibling> && ls | head; git add f.txt", "primary", "pipe-after-cd")
+D("A", "cd <sibling> && ls | head\ngit add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:newline")
+D("A", "cd <scratch>/no-such-dir && ls | head; git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:nonexistent")
+D("A", "cd <sibling> && (ls | head); git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:subshell")
+D("A", "cd <sibling> && ls; git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:no-pipe")
+D("A", "cd <sibling> && ls 2>&1 | head -3; git commit -m x", "primary", "pipe-after-cd", "pipe-after-cd:stderr")
+D("A", "cd <sibling> && ls | grep x | head; git stash list; git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:longer")
+D("A", "cd <sibling> && true || ls | head; git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:or")
+D("A", "cd <sibling> && ls |& head; git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:pipe-stderr")
+A("cd <sibling> && ls | head && git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:chained")
+A("cd <sibling> && ls | head && git add f.txt && git commit -m x", "primary", "pipe-after-cd", "pipe-after-cd:chained")
+A("cd <sibling> && ls | head\ncd <sibling> && git add f.txt", "primary", "pipe-after-cd", "pipe-after-cd:re-cd")
 
 # ---- row A allows: every verb of the read-only allowlist, run in the primary ---------------------------------------------
 _READ_ALLOW = {
@@ -292,6 +305,11 @@ _READ_ALLOW = {
     "tag": "git tag -l", "stash": "git stash list | head", "worktree": "git worktree list", "remote": "git remote -v",
     "config": "git config --get user.name", "fetch": "git fetch origin", "version": "git --version",
     "archive": "git archive --format=tar HEAD", "cherry": "git cherry -v origin/develop", "ls-remote": "git ls-remote --heads origin",
+    # nexus-h0krx.5: verbs that write nothing to the repository they run in
+    "range-diff": "git range-diff HEAD~1..HEAD HEAD~1..HEAD", "diff-tree": "git diff-tree --no-commit-id --name-only -r HEAD",
+    "hash-object": "git hash-object f.txt", "patch-id": "git patch-id --stable", "apply": "git apply --check p.diff",
+    "merge-file": "git merge-file -p a.txt b.txt c.txt", "merge-tree": "git merge-tree HEAD HEAD HEAD", "reflog": "git reflog -5",
+    "bundle": "git bundle verify <scratch>/b.bundle",
 }
 for verb in T.READ_VERBS:
     A(_READ_ALLOW[verb], "primary", "allow:" + verb)
@@ -314,6 +332,72 @@ A("git -c color.ui=always log", "primary", "A:benign-c")
 A("git --no-pager log -1", "primary")
 A("git commit -m x", "primary", "main-session", agent=False)
 A("git reset --hard", "primary", "main-session", agent=False)
+
+# nexus-h0krx.5: inert verbs, decided by what each writes. A verb that writes into the repository's objects, refs, index or config
+# stays on the primary's deny side (write-tree, stash store, bundle unbundle, ...); the object-only writers (hash-object -w, merge-tree --write-tree,
+# stash create) pass since nexus-h0krx.19 (tests/_git_target_cases_objwriters.py).
+for cmd, verb in (
+    ("git hash-object f.txt", "hash-object"), ("git hash-object --stdin", "hash-object"), ("git hash-object -t blob --no-filters f.txt", "hash-object"),
+    ("git hash-object --stdin-paths", "hash-object"), ("git hash-object --path=x.py f.txt", "hash-object"),
+    ("git range-diff HEAD~3..HEAD develop~3..develop", "range-diff"), ("git range-diff --no-color --creation-factor=60 a..b c..d", "range-diff"),
+    ("git range-diff --left-only --stat a b c", "range-diff"),
+    ("git diff-tree --no-commit-id --name-only -r HEAD", "diff-tree"), ("git diff-tree --cc --name-only -r HEAD", "diff-tree"),
+    ("git diff-tree -p --root HEAD", "diff-tree"), ("git diff-tree --stdin --name-status", "diff-tree"),
+    ("git apply --check p.diff", "apply"), ("git apply --stat p.diff", "apply"), ("git apply --numstat --summary p.diff", "apply"),
+    ("git show HEAD | git apply --check -R", "apply"), ("git apply --check --index p.diff", "apply"), ("git apply --check --cached p.diff", "apply"),
+    ("git apply --check --whitespace=fix -p1 p.diff", "apply"),
+    ("git merge-file -p a.txt b.txt c.txt", "merge-file"), ("git merge-file <scratch>/a.txt <scratch>/b.txt <scratch>/c.txt", "merge-file"),
+    ("git merge-file -L a -L b -L c <scratch>/a.txt <scratch>/b.txt <scratch>/c.txt", "merge-file"), ("git merge-file --stdout --diff3 -L a -L b -L c a.txt b.txt c.txt", "merge-file"),
+    ("git merge-tree HEAD HEAD HEAD", "merge-tree"), ("git merge-tree --trivial-merge HEAD HEAD HEAD", "merge-tree"),
+    ("git log -F --grep=a.b", "log"), ("git log -E --oneline --grep='a|b'", "log"), ("git -C <scratch> log -F --grep=x", "log"),
+    ("git clone -h", "help"), ("git init -h", "help"), ("git commit -h", "help"), ("git stash --help", "help"), ("git push --help", "help"),
+    ("git patch-id --stable", "patch-id"), ("git patch-id --verbatim", "patch-id"), ("git diff HEAD~1 | git patch-id", "patch-id"),
+    ("git diff --no-index a.txt b.txt", "diff-no-index"), ("git diff --no-index --stat a.txt b.txt", "diff-no-index"),
+    ("git reflog", "reflog"), ("git reflog -5 --date=iso", "reflog"), ("git reflog show HEAD", "reflog"), ("git reflog list", "reflog"),
+    ("git reflog exists refs/heads/develop", "reflog"),
+    ("git config --file <scratch>/c.cfg --list", "config-file"), ("git config -f <scratch>/c.cfg --get a.b", "config-file"),
+    ("git bundle create <scratch>/b.bundle HEAD", "bundle"), ("git bundle create -q <scratch>/b.bundle origin/develop..HEAD", "bundle"),
+    ("git bundle verify <scratch>/b.bundle", "bundle"), ("git bundle list-heads <scratch>/b.bundle", "bundle"), ("git bundle create - HEAD", "bundle"),
+):
+    A(cmd, "primary", "inert:" + verb)
+for cmd, verb in (
+    # what is written to the repository's objects, refs, index, config or tree
+    ("git hash-object --filters f.txt", "hash-object"),
+    ("git apply p.diff", "apply"), ("git apply --index p.diff", "apply"), ("git apply --cached p.diff", "apply"), ("git apply --check --apply p.diff", "apply"),
+    ("git apply --stat --apply p.diff", "apply"), ("git apply --reject p.diff", "apply"), ("git apply --3way --check p.diff", "apply"),
+    ("git apply --check --output=x p.diff", "apply"),
+    ("git merge-file a.txt b.txt c.txt", "merge-file"), ("git merge-file -q a.txt b.txt c.txt", "merge-file"),
+    ("git merge-file <primary>/a.txt <scratch>/b.txt <scratch>/c.txt", "merge-file"), ("git merge-file -L x $MF b c", "merge-file"),
+    ("git merge-file --object-id -p a b c", "merge-file"), ("git merge-file -p a.txt b.txt", "merge-file"),
+    ("git write-tree", "write-tree"), ("git write-tree --missing-ok", "write-tree"), ("git stash store abc", "stash-store"),
+    ("git reflog drop --all", "reflog"), ("git reflog --expire=now", "reflog"), ("git reflog --stale-fix", "reflog"),
+    ("git config --file <scratch>/c.cfg a.b c", "config-file"), ("git config --file <scratch>/c.cfg --unset a.b", "config-file"),
+    ("git config --file <scratch>/c.cfg --add a.b c", "config-file"),
+    ("git bundle create <primary>/b.bundle HEAD", "bundle"), ("git bundle create b.bundle HEAD", "bundle"),
+    ("git bundle create $B HEAD", "bundle"), ("git bundle create <link>/b.bundle HEAD", "bundle"), ("git bundle create <scratch>/b.bundle HEAD --output=x", "bundle"),
+    ("git bundle create", "bundle"), ("git bundle unbundle <scratch>/b.bundle", "bundle"), ("git bundle", "bundle"),
+    ("git clone -h x", "help"), ("git commit -h -m x", "help"), ("git stash -h pop", "help"), ("git commit --help -m x", "help"),
+    ("git diff --no-index --output=x a b", "diff-no-index"), ("git log --no-pager", "log"),
+):
+    D("A", cmd, "primary", "inert-deny:" + verb, *(("symlink",) if "<link>" in cmd else ()))
+# a word the shell fills in could be the flag or the subcommand that writes: it is read as its literal value, and one with none denies
+A("P=p.diff; git apply --check $P", "primary", "inert:apply")
+A("P=p.diff; git apply --check \"$P\"", "primary", "inert:apply")
+A("B=<scratch>/b.bundle; git bundle create \"$B\" HEAD", "primary", "inert:bundle")
+A("F=f.txt; git hash-object $F", "primary", "inert:hash-object")
+for cmd in ("git apply --check $P", "git apply --check $(ls *.diff)", "X=--apply; git apply --check $X p.diff", "X='--check --apply'; git apply $X p.diff",
+            "git apply --check {a,b}.diff", "git hash-object ${X}", "X=--bogus; git hash-object $X f.txt", "git hash-object $(echo -w) f.txt",
+            "git reflog ${x}expire --all", "x=expire; git reflog $x --all", "git reflog $R", "git merge-tree --write-tree $A $B",
+            "git merge-file $P $Q $R", "git bundle ${S} <scratch>/b.bundle HEAD"):
+    D("A", cmd, "primary", "inert-deny:filled-in")
+D("S", "git reflog expire --all", "primary", "inert-deny:reflog")  # the seatbelt reads these two first
+D("S", "git reflog delete HEAD@{1}", "primary", "inert-deny:reflog")
+A("git bundle create <nested>/b.bundle HEAD", "primary", "inert:bundle")  # a file in a linked worktree is not the primary's tree
+# the same inert verbs are no reason to let a failed cd through: the call after the `;` still counts the primary
+for cmd in ("cd <sibling> && git hash-object f.txt; git add f.txt", "cd <sibling> && git apply --check p.diff; git apply p.diff",
+            "cd <sibling> && git range-diff a b c d; git commit -m x"):
+    D("A", cmd, "primary", "inert-cd-twin")
+A("cd <sibling> && git hash-object f.txt && git apply --check p.diff && git add f.txt", "primary", "inert-cd-twin")
 
 # ---- the cd, -C and variable forms that stay off the primary (the false-denial classes) -------------------------------------
 for cmd, cwd, tag in (
@@ -375,6 +459,176 @@ for cmd, cwd, tag in (
     A(cmd, cwd, tag)
 
 D("A", "git log --output=f", "primary", "W:not-from-primary")
+D("A", f"git clone {_URL} \"$(mktemp -d)\"", "primary", "mktemp:withdrawn")
+
+# ---- nexus-h0krx.6: what the resolver could not place before, and a failed-cd twin for every new allow --------------------------------------
+# A loop body runs where its header ran: `cd X && for ...; do git ...; done` runs nothing when the cd fails, and the `;` before `do` is not a
+# separator. A run of body commands with no change of directory keeps the directory it started in.
+A("cd <sibling> && for f in a b; do git add \"$f\"; done", "primary", "loop:cd-and")
+A("cd <sibling> && for f in a b; do git add \"$f\"; done && git commit -m x", "primary", "loop:cd-and")
+A("cd <sibling> && for i in 1 2 3; do out=$(git rebase --continue 2>&1); echo \"$out\"; git add -u; done", "primary", "loop:cd-and")
+A("cd <sibling> && for f in a b; do\n  git add \"$f\"\ndone", "primary", "loop:cd-and", "loop:newline")
+A("cd <sibling> && while read f; do git add \"$f\"; done < list.txt", "primary", "loop:cd-and", "loop:while")
+A("cd <sibling> && until git add f.txt; do sleep 1; done", "primary", "loop:cd-and", "loop:while")
+A("cd <sibling> || exit 1; for f in a b; do git add \"$f\"; done; git commit -m x", "primary", "loop:cd-exit")
+A("cd <sibling> || exit 1\nfor f in a b; do git add \"$f\"; done\ngit commit -m x", "primary", "loop:cd-exit")
+A("cd <scratch>; for f in a b; do git -C <nested> add \"$f\"; done", "primary", "loop:abs-C")
+A("cd <scratch>; for f in a b; do git add \"$f\"; done", "nested", "loop:earlier-cd")  # the shell is in the scratch directory or the worktree it started in
+A("cd <sibling>; for f in a b; do git add \"$f\"; done", "nested", "loop:earlier-cd")
+A("for f in a b; do git add \"$f\"; done; for g in c d; do git add \"$g\"; done", "nested", "loop:two")
+D("A", "cd <sibling>; for f in a b; do git add \"$f\"; done", "primary", "loop:cd-semicolon")
+D("A", "cd <sibling> && true; for f in a b; do git add \"$f\"; done", "primary", "loop:cd-semicolon")
+D("A", "cd <sibling> || true; for f in a b; do git add \"$f\"; done", "primary", "loop:cd-semicolon")
+D("A", "cd <scratch>/no-such-dir; for f in a b; do git add \"$f\"; done", "primary", "loop:cd-semicolon")
+D("A", "cd <sibling> && for f in a b; do git add \"$f\"; done; git commit -m x", "primary", "loop:after-done")
+D("A", "cd <sibling> && for f in a b; do git add \"$f\"; done\ngit commit -m x", "primary", "loop:after-done")
+D("A", "cd <scratch>/no-such-dir && for f in a b; do echo \"$f\"; done; git add f.txt", "primary", "loop:after-done")
+D("A", "cd <sibling> && while read f; do echo \"$f\"; done < list.txt; git add f.txt", "primary", "loop:after-done")
+D("A", "cd <sibling> && for f in a b; do cd <primary>; git add \"$f\"; done", "primary", "loop:cd-inside")
+D("A", "cd <sibling> && for f in a b; do cd \"$f\"; git add g.txt; done", "primary", "loop:cd-inside")
+D("A", "cd <sibling> && for f in a b; do git -C \"$f\" add g.txt; done", "primary", "loop:cd-inside")
+D("A", "cd <primary>; for f in a b; do git add \"$f\"; done", "nested", "loop:earlier-cd")
+D("A", "cd <sibling> && while cd <primary>; do git add f.txt; break; done", "primary", "loop:cd-inside")
+D("A", "for f in a b; do git add \"$f\"; done", "primary", "loop:no-cd")
+# a loop that opens behind `{`, `then` or `do` is a loop all the same
+_NEST = 'for i in 1 2; do u=$(git diff --name-only); [ -z "$u" ] && { git rebase --continue; } || { for f in $u; do git add "$f"; done; git rebase --continue; }; done'
+A("cd <sibling> && " + _NEST, "primary", "loop:nested")
+A("cd <sibling> && for i in 1 2; do if true; then for f in a b; do git add \"$f\"; done; fi; git commit -m x; done", "primary", "loop:nested")
+D("A", "cd <sibling>; " + _NEST, "primary", "loop:nested")
+D("A", "cd <sibling> && " + _NEST + "; git commit -m x", "primary", "loop:nested")
+D("A", "cd <sibling> && for i in 1 2; do if true; then for f in a b; do cd <primary>; git add \"$f\"; done; fi; done", "primary", "loop:nested")
+# a function body runs wherever the shell is when it is called: with no change of directory in it, that is every directory the text reaches
+A("cd <sibling> && true; f() { git add f.txt; }; f", "nested", "function:linked-worktree-cwd")
+A("cd <sibling> && git add f.txt && git commit -q -F - <<'EOF'\nmsg\nEOF\nrun() { echo x; }\ngit add g.txt", "nested", "function:linked-worktree-cwd")
+A("run() { ls; }; cd <sibling> && git add f.txt && run", "nested", "function:linked-worktree-cwd")
+D("A", "cd <sibling> && git add f.txt && git commit -q -F - <<'EOF'\nmsg\nEOF\nrun() { echo x; }\ngit add g.txt", "primary", "function:cd-fallback")
+D("A", "cd <sibling> && f() { git add f.txt; }; f", "primary", "function:cd-fallback")
+D("A", "cd <sibling> && true; f() { git add f.txt; }; f", "primary", "function:cd-fallback")
+D("A", "cd <sibling> && f() { cd <primary>; git commit -m x; }; f", "primary", "function:cd-inside")
+D("A", "f() { git add f.txt; }; cd <primary>; f", "nested", "function:cd-fallback")
+D("A", "f() { git add f.txt; }; cd <primary> && f", "nested", "function:cd-fallback")
+# `$PWD` is the directory the command runs in when there is only one
+A("cd <nested> && W=$PWD && git -C \"$W\" add f.txt", "primary", "PWD")
+A("cd <nested> && git -C \"$PWD\" add f.txt", "primary", "PWD")
+A("cd <sibling> && W=${PWD} && git -C $W add f.txt && git -C $W commit -m x", "primary", "PWD")
+A("cd <nested> && W=$PWD && cd <sibling> && git -C \"$W\" commit -m x", "primary", "PWD")
+A("cd <nested> && git add f.txt && W=$PWD && git -C $W commit -m x", "primary", "PWD")
+D("A", "cd <nested>; W=$PWD; git -C \"$W\" add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> || true; git -C \"$PWD\" add f.txt", "primary", "PWD:twin")
+D("A", "cd <scratch>/no-such-dir; W=$PWD; git -C \"$W\" add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> && true; W=$PWD; git -C \"$W\" add f.txt", "primary", "PWD:twin")
+D("A", "W=$PWD; git -C \"$W\" add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> && git -C \"$PWD/../../..\" add f.txt", "primary", "PWD:twin")
+D("A", "export PWD=<primary>; cd <nested> && git -C \"$PWD\" add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> && W=$PWD/../../.. && git -C \"$W\" add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> && W=$PWD && cd <primary> && git add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> && W=$PWD; git -C \"$W\" add f.txt", "primary", "PWD:twin")  # a failed cd leaves W unset, and `git -C \"\"` stays where it is
+D("A", "cd <nested> && W=$PWD\ngit -C \"$W\" add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> && W=$PWD; cd \"$W\" && git add f.txt", "primary", "PWD:twin")
+D("A", "cd <nested> && W=<nested>; git -C \"$W\" add f.txt", "primary", "var:conditional")
+D("A", "cd <nested> && export W=<nested>; git -C \"$W\" add f.txt", "primary", "var:conditional")
+D("A", "cd <nested> || W=<nested>; git -C \"$W\" add f.txt", "primary", "var:conditional")
+A("cd <nested> && W=<nested> && git -C \"$W\" add f.txt", "primary", "var:conditional")
+A("W=<nested> && git -C \"$W\" add f.txt; git -C \"$W\" commit -m x", "primary", "var:conditional")
+A("cd <nested> && W=$PWD && git -C \"$W\" add f.txt && git -C \"$W\" commit -m x", "primary", "PWD")
+# a name set at the end of a chain is its value or nothing after it: files and revisions are left out when it is nothing, a path or a flag is not
+A("cd <nested> && P=p.diff; git apply --check $P", "primary", "var:conditional")
+A(f"cd <sibling> && S=<scratch>/s-$$; mkdir -p $S && git clone {_URL} $S/r", "nested", "var:conditional")  # `$S/r` is `/r` when the cd failed: outside every repository
+D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S", "nested", "var:conditional")  # `$S` alone is nothing when the cd failed: the clone lands in the directory git runs in
+D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S/<primary>/r", "nested", "var:conditional")
+D("A", f"cd <sibling> && S=<primary>; git clone {_URL} $S/r", "nested", "var:conditional")
+# `$S/<primary>/r` is `/<primary>/r` when the cd failed: on Windows `/C:/.../primary/r`, which Windows resolves as `C:/.../primary/r` (nexus-h0krx.6)
+D("A", "cd <sibling> && S=<scratch>/s-$$; git -C $S/<primary> commit -m x", "nested", "var:conditional")
+D("A", f"cd <sibling> && S=<scratch>/s-$$; git clone {_URL} $S/<primary-fwd>/r", "nested", "var:conditional", windows="windows")
+D("A", f"cd <sibling> && S=x; git clone {_URL} $S", "nested", "var:conditional")
+A("cd <nested> && F=f.txt; git hash-object $F", "primary", "var:conditional")
+D("A", "cd <nested> && X=--apply; git apply --check $X p.diff", "primary", "var:conditional")
+D("A", "cd <nested> && X=--bogus; git hash-object $X f.txt", "primary", "var:conditional")
+D("A", "cd <nested> && B=<scratch>/b.bundle; git bundle create $B HEAD", "primary", "var:conditional")
+D("A", "cd <nested> && X=expire; git reflog $X --all", "primary", "var:conditional")
+# a name made by `mktemp -d` is its value or empty (a failed mktemp, or a TMPDIR the guard cannot see), so it is never a place: withdrawn in the
+# fix round of nexus-h0krx.4. A process id in a path is digits and is placed by what is around it.
+D("A", "T=$(mktemp -d) && cd $T && git init -q r && git -C r commit --allow-empty -m x", "primary", "mktemp:withdrawn")
+D("A", "cd $(mktemp -d) && git init -q r && cd r && git commit --allow-empty -m x", "primary", "mktemp:withdrawn")
+D("A", "T=$(mktemp -d <scratch>/tXXXX) && cd $T && git init -q . && git add f.txt", "primary", "mktemp:withdrawn")
+D("A", "T=$(mktemp -d -t probe.XXXX) && mkdir $T/r && cd $T/r && git init -q . && git add f.txt", "primary", "mktemp:withdrawn")
+A("B=<scratch>/probe-$$; mkdir -p $B/primary && cd $B/primary && git init -q -b develop . && git add f.txt", "primary", "pid")
+D("A", "cd <nested> && T=$(mktemp -d) && git -C $T init -q && git -C $T add f.txt", "primary", "mktemp:withdrawn")
+D("A", "T=$(mktemp -d); cd <primary>/.claude; git add f.txt", "nested", "mktemp:twin")
+D("A", "T=$(mktemp -d) && cd $T; git add f.txt", "primary", "mktemp:twin")
+D("A", "cd $(mktemp -d); git add f.txt", "primary", "mktemp:twin")
+D("A", "cd $(mktemp -d <primary>/tXXXX) && git add f.txt", "nested", "mktemp:twin")
+D("A", "cd $(mktemp -d tXXXX) && git add f.txt", "primary", "mktemp:twin")
+D("A", "cd $(mktemp -d $X) && git add f.txt", "primary", "mktemp:twin")
+D("A", "cd $(mktemp -d -p <primary>) && git add f.txt", "nested", "mktemp:twin")
+D("A", "cd $(mktemp) && git add f.txt", "primary", "mktemp:twin")
+D("A", "T=$(mktemp -d); cd $T/r || exit 1; git add f.txt", "primary", "mktemp:withdrawn")  # an empty $T makes `cd /r` fail, but the name is not a place the guard can read
+D("A", "T=$(mktemp -d <primary>/tXXXX) && git -C $T init -q && git add f.txt", "primary", "mktemp:twin")
+D("A", "B=<primary>/probe-$$; mkdir -p $B && cd $B && git add f.txt", "nested", "pid:twin")
+D("A", "B=<primary>/probe-$$; cd $B; git add f.txt", "primary", "pid:twin")
+D("A", "cd <scratch>/probe-$$; git add f.txt", "primary", "pid:twin")
+D("A", "git -C <primary>/probe-$$ add f.txt", "nested", "pid:twin")
+# a commit's author and committer words say who, not where: a new repository that sets them writes only its destination
+A("GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b git init -q <scratch>/ident", "primary", "new-repo:identity")
+A("export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE=2026-01-01; git init -q <scratch>/ident2", "primary", "new-repo:identity")
+A("GIT_COMMITTER_DATE=x git clone -q https://example.invalid/o/r.git <scratch>/ident3", "primary", "new-repo:identity")
+D("A", "GIT_AUTHOR_NAME=a GIT_DIR=<common> git init -q <scratch>/ident", "primary", "new-repo:identity")
+D("A", "GIT_AUTHOR_NAME=a git init -q <primary>/ident", "primary", "new-repo:identity")
+D("A", "GIT_AUTHOR_NAME=a GIT_TEMPLATE_DIR=<scratch> git init -q <scratch>/ident", "primary", "new-repo:identity")
+
+# ---- fix round 2 (nexus-h0krx.4 to .7): every row denies from the primary and from a linked worktree ---------------------------------
+def DB(cmd: str, *tags: str) -> None:
+    for cwd in ("primary", "nested"):
+        D("A", cmd, cwd, "fix2", *tags)
+
+
+# B1/B2: a name `mktemp -d` makes is its value or empty; TMPDIR set in the command moves the directory it makes
+for _c in ('D=$(mktemp -d); cd "$D" && git commit -qm x', 'D=$(mktemp -d); git -C "$D" commit -qm x', 'git -C "$(mktemp -d)" commit -qm x',
+           'cd "$(mktemp -d)" && git commit -qm x', 'T=$(mktemp -d) && cd "$T" && git init -q && git commit -qm x',
+           'D=$(mktemp -d) && (cd $D && git add f && git commit -qm t)', 'D=$(mktemp -d); cd $D && git add f',
+           'H=$(mktemp -d); cd $H/proj && git init -q . && git add f',
+           "export TMPDIR=<primary>/.tmp && cd $(mktemp -d) && git add f", "TMPDIR=<primary>/sub; D=$(mktemp -d); cd $D && git commit -qm x",
+           "TMPDIR=$P; export TMPDIR; D=$(mktemp -d) && git -C $D commit -qm x"):
+    DB(_c, "mktemp:twin")
+# B3: a name set where it may not run is unset or old afterwards
+for _c in ('cd <sibling> && W=$PWD || git -C "$W" add f', 'cd <sibling> && if true; then W=$PWD; fi; git -C "$W" add f',
+           'cd <sibling> && for d in a b; do W=$PWD; done; git -C "$W" add f', 'cd <sibling> && while true; do W=$PWD; break; done; git -C "$W" add f',
+           'if cd <sibling>; then W=$PWD; fi; git -C "$W" add f', 'for d in $EMPTY; do W=<sibling>; done; git -C "$W" add f',
+           'echo | W=$PWD; git -C "$W" add f', 'cd <sibling> && case x in x) W=$PWD;; esac; git -C "$W" add f',
+           'cd <sibling> && f() { W=$PWD; }; f; git -C "$W" add f', 'cd <sibling> && { W=$PWD; }; git -C "$W" add f',
+           'cd <sibling> && (W=$PWD); git -C "$W" add f', 'W=<sibling>; for d in a; do git -C "$W" add f; W=<primary>; done',
+           'true || W=<sibling> && git -C "$W" add f', 'W=<sibling> & git -C "$W" add f',
+           'W=<primary>; f() { git -C "$W" add f; }; W=<sibling>; f'):
+    DB(_c, "var:unset")
+# P1 negated cd, P2 a backgrounded list, P3 the last stage of a pipeline
+for _c in ("if ! cd <sibling>; then git add f; fi", "! cd <sibling> && git add f", "! cd <sibling> || git add f; git commit -qm x"):
+    D("A", _c, "primary", "fix2", "negated-cd")
+    A(_c, "nested", "fix2", "negated-cd")  # from a linked worktree a cd that fails leaves git in a linked worktree: nothing reaches the primary
+for _c in ("cd <sibling> && sleep 1 & git add f", "cd <sibling> && true & git add f", "(cd <sibling> && sleep 1) & git commit -qm x",
+           "cd <sibling> && sleep 1 &\ngit add f"):
+    D("A", _c, "primary", "fix2", "background")
+    A(_c, "nested", "fix2", "background")  # as above: the shell stays in the linked worktree it started in
+for _c in ("cd <sibling> && ls | cd <primary> && git add f", "cd <sibling> && ls | cd <primary>; git add f"):
+    DB(_c, "pipe-last-stage")
+# P4: a name rewritten without `=`
+for _how in ("read W <<< <primary>", "printf -v W %s <primary>", "eval W=<primary>", "mapfile -t W <<< <primary>", "readarray W <<< <primary>",
+             "getopts a W", "let W=1", "unset W", "for W in <primary>; do :; done", "select W in <primary>; do break; done",
+             "declare -n W=X", "source ./env.sh", ". ./env.sh", 'read -r "$N"'):
+    DB("W=<sibling> && " + _how + '; git -C "$W" add f', "var:rewrite")
+    DB("W=<sibling>; " + _how + '; git -C "$W" add f', "var:rewrite")
+# `W+=x` appends to W: its value is not x
+for _c in ('W=<nested>; W+=/..; git -C "$W" add f', 'W=<nested> && W+=/.. && git -C "$W" add f', 'W=<nested>/..; W+=/.; git -C "$W" add f'):
+    DB(_c, "var:append")
+# P5: a directory change hidden in a body
+for _c in ("cd <sibling> && for d in <primary>; do $CD $d; git add f; done", "cd <sibling> && for d in <primary>; do eval cd $d; git add f; done",
+           "cd <sibling> && for d in <primary>; do source ./cd.sh; git add f; done", "cd <sibling> && for d in <primary>; do . ./cd.sh; git add f; done",
+           "cd <sibling> && for d in <primary>; do c=cd; $c $d; git add f; done", "cd <sibling> && for d in <primary>; do command cd $d; git add f; done",
+           "cd <sibling> && while read d; do builtin cd $d; git add f; done < dirs", "cd <sibling> && f() { $CD <primary>; git add f; }; f"):
+    DB(_c, "body:hidden-cd")
+# P6: a function called from a `$( )` at another directory
+for _c in ("f() { git add f; }; x=$(cd <primary> && f)", "f() { git add f; }; cd <sibling> && x=$(cd <primary> && f)",
+           "f() { git add f; }; x=$(cd <primary>; f)"):
+    DB(_c, "function:subst")
 
 # ---- the seatbelt (row S): what it denies today, from the payload cwd; target mode never lets through what it denies -----------------
 # The nested worktree is dirty (a changed file and an untracked file) so the state rows fire.
@@ -501,3 +755,11 @@ D("FAIL", "git status", "primary", "fail:dubious", env="dubious", windows="posix
 D("FAIL", "git commit -m x", "nested", "fail:dubious", env="dubious", windows="posix")
 D("FAIL", "git -C <scratch> status", "primary", "fail:dubious", env="dubious", windows="posix")
 D("FAIL", "git status", "scratch", "fail:dubious", env="dubious", windows="posix")
+
+
+# The rows of review rounds 3 to 5 live in their own module (the test-file size cap); they append to CASES after the rows above.
+from tests import _git_target_cases_rounds  # noqa: E402,F401
+from tests import _git_target_cases_objwriters  # noqa: E402,F401
+from tests import _git_target_cases_progenv  # noqa: E402,F401
+from tests import _git_target_cases_hidenv  # noqa: E402,F401
+from tests import _git_target_cases_trace  # noqa: E402,F401

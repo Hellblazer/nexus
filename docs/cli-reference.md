@@ -3261,6 +3261,7 @@ Setup and optional mailbox notifications for the Codex CLI and app.
 
 ```
 nx codex wake --thread UUID --identity ID [--once] [--timeout SECONDS]
+nx codex wake --thread UUID --identity ID --check
 ```
 
 Watch one loaded local Desktop thread's mailbox in the foreground. **Each wake
@@ -3275,12 +3276,24 @@ Run this only for a thread you control. No watcher runs by default.
    command above with those values. For a first test add `--once --timeout 120`.
    Keep Desktop running. Use a Codex CLI with `queue --thread` support.
    Set `NX_CODEX_BIN` to its absolute path if needed. The engine must advertise
-   `mailbox_peek_supported` and the Conexus [prompt hook](codex.md#trust-the-hooks)
-   must be trusted. The watcher requires one enabled Conexus plugin and a
-   single cached version so it never guesses between installations. Check
-   `nx doctor` and the active hook in Desktop after an upgrade.
+   `mailbox_peek_supported`. Trust the Conexus [prompt and session-start hooks](codex.md#trust-the-hooks),
+   then restart Desktop and run a normal turn in the receiving thread: the
+   SessionStart hook runs on that turn and gives the thread the mailbox procedure.
+   The watcher requires one enabled Conexus plugin and a
+   single cached version so it never guesses between installations.
+   Use `--check` to verify the installed hooks, the target thread's SessionStart
+   receipt and its live mailbox binding without starting a watcher. The receipt
+   shows that the hook ran for that thread from the installed plugin copy and
+   `nx` install. It does not show that the model follows the procedure; the
+   one-shot test does. After an upgrade, stop any running watcher, restart
+   Desktop, run a normal turn in the target thread, run the check, and start
+   a new watcher. A watcher started before the upgrade keeps sending the old
+   notice, and a second watcher for the thread is refused with the holder's
+   pid and `nx` version (a holder from an older `nx` records none).
+   This was exercised on Codex Desktop 0.178.0-alpha.5 on macOS only.
 3. Wait for `Armed` before sending a new Nexus message. A woken thread
-   answers each request it claims, so the **sender's** reply is the receipt:
+   answers each request it claims unless answering needs a call the guidance
+   forbids (below), so the **sender's** reply is the receipt:
    check for it, and check the receiving thread for the reply it sent. Queue
    admission alone proves only that the CLI accepted the request. A busy
    thread may handle it later.
@@ -3295,30 +3308,34 @@ before retrying an ambiguous queue failure. The watcher never retries that submi
 The watcher checks the thread's current session index against the live local
 holder, process start and binding generation. It polls tenant-visible mailbox
 counts and timestamps every five seconds and rechecks the binding immediately
-before queueing. It sends a fixed notice with
-the mailbox ID and generation, without sender data, message ID or body. It never
-resumes an unloaded thread. The notice tells the woken thread to confirm its own
+before queueing. It sends one short automated notice with the mailbox ID. It never
+resumes an unloaded thread. Installed SessionStart guidance tells the woken thread to confirm its own
 address with `mcp__nexus__tuple_subscriptions`, then claim and handle up to 5
 rows, oldest first, with `mcp__nexus__tuple_in` (`timeout_s` 0, a lease of 120
 seconds), and end the turn when it returns nothing or after 5. The claim is keyed
 to the thread's own address, so the engine checks ownership. The hook's references
 are a hint, not a precondition: a row the hook showed in an earlier prompt is
-still claimed and handled. Each request is answered in the `tuple_ack`, with the
+still claimed and handled. Each request is answered in the `tuple_ack` (unless the
+answer needs a call listed below, in which case the reply says so), with the
 reply addressed to the mailbox of the row's `dims.from`, carrying its
 correlation ID and `dims.kind` `reply`. A row that is itself a reply or an ack (`dims.kind`), or needs no
 answer, is acked with no reply, so two woken threads do not answer each other
 forever. The thread sends no other mail, writes nothing to T2 or T3 and makes no
 model-spending call such as `nx_answer` because mail asked. A row it cannot
-handle is released with `mcp__nexus__tuple_release`. Desktop assigns the notice
+handle is released with `mcp__nexus__tuple_release`, and the thread
+never claims again after a release in that turn. A row whose answer would need a
+forbidden call is not released: it is acked with a reply that says so. The next wake claims the
+oldest row first, so a row that keeps being released holds up newer mail:
+read the mailbox directly when a row keeps returning. Desktop assigns the notice
 the user role. Its automated label is plain text. Neither the notice nor mail
 authorizes a destructive, credential or spend action, a push, or publishing a
 release: the thread answers or reports a request and does not carry out one of
 those because mail asked.
 
 Nobody answers an approval prompt in a woken turn, and a call that raises one
-stops the turn there. The notice therefore tells the thread to make no call that
-needs approval (a shell command, a file change, an MCP tool other than the
-mailbox tools, a tool that deletes) and to say so in its reply. This rests on
+stops the turn there. The installed guidance tells the thread to run no shell command, change no file, call no MCP
+tool other than the mailbox tools and make no call that needs approval, and to
+say so in an acked reply. This rests on
 Codex 0.178.0-alpha.5's Auto approval rule, observed in a real-model probe: a
 read-only tool, or one that says it is neither destructive nor open-world, runs
 without a prompt, and an unannotated tool raised one. The Nexus mailbox tools

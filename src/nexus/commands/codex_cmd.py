@@ -24,14 +24,23 @@ def codex_group() -> None:
 @click.option("--identity", required=True, help="Bound mailbox identity from tuple_subscriptions, e.g. i123.")
 @click.option("--once", is_flag=True, help="Stop after one accepted queue submission.")
 @click.option("--timeout", type=click.IntRange(min=1), help="Stop watching after this many seconds.")
-def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None) -> None:
+@click.option("--check", is_flag=True, help="Check the installed hooks and the live thread without watching or queueing.")
+def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check: bool) -> None:
     """Watch new mail in the foreground. A wake can start a paid turn and appears as user input."""
     from nexus import codex_wake  # noqa: PLC0415
     from nexus.identity.board import is_identity_id  # noqa: PLC0415
 
     if not is_identity_id(identity):
         raise click.BadParameter("Use the identity after mailbox/ in tuple_subscriptions.", param_hint="--identity")
+    if check and (once or timeout is not None):
+        raise click.UsageError("--check cannot be combined with --once or --timeout.")
     try:
+        if check:
+            target = codex_wake.check(str(thread), identity)
+            click.echo(f"Mailbox {target.identity}, generation {target.generation}, thread {target.thread}: the SessionStart hook "
+                       "ran for this thread from the installed plugin and nx, and the live binding matches. This does not show "
+                       "the model follows the procedure: confirm with a one-shot watcher test.")
+            return
         sent = codex_wake.run(str(thread), identity, once=once, timeout=timeout, emit=click.echo)
     except codex_wake.WakeError as exc:
         raise click.ClickException(str(exc)) from exc

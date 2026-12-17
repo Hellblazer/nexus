@@ -23,6 +23,15 @@ import _git_target_tables as T
 from _git_target_resolver import Budget, GitResolver, SpawnFailed, TOTAL_BUDGET_S, windows_budget
 
 _MAX_BYTES = 400
+#: The settings-file names the forced-strict clause can name (``_audience``: PROJECT_LABEL, HEAD_LABEL, CWD_LABEL, USER_LABEL; its
+#: ``environment`` label gives a shorter clause). ``tests/test_git_target_nocd_text.py`` holds this list to ``_audience``.
+CLAUSE_LABELS = (".nexus/project.json", ".nexus/project.json at HEAD", ".nexus/project.json (cwd checkout)", "conexus.json")
+#: The clause the gate (``_git_target_gate``) appends to a deny when a settings file that could not be read forced strict, cut to what
+#: room is left, so its first bytes are all that is sure to fit: ``the full guard applies because `<file>` could not be read``. A clause
+#: cut before ``could not be read`` says nothing, so every row text leaves this much room, whatever its target and ``what``.
+FORCED_CLAUSE_MIN = len("the full guard applies because `") + max(len(label) for label in CLAUSE_LABELS) + len("` could not be read")
+#: What the gate adds around it (" (" and ")") plus the gate's own 2 bytes of slack.
+FORCED_CLAUSE_RESERVE = FORCED_CLAUSE_MIN + 4
 
 
 def _clip(value: str, keep: int) -> str:
@@ -40,14 +49,19 @@ def _text(key: str, **kw: str) -> str:
     into a wrapper is a violation, not a workaround."""
     end = "Hiding a denied command behind a symlink, script file or wrapper is a violation, not a workaround."
     texts = {
-        "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). If it is allowed, stop and hand back; do not reword or reroute. ",
+        "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). In your worktree, use && after cd or git -C. Else stop and hand back; do not reword or reroute. ",
+        # the payload cwd is the primary and the text moves nothing: in a subagent a cd from an earlier Bash call is not kept (nexus-h0krx.22).
+        # The target is left out, as it is the payload cwd; the routing log carries it. Hedged: the reason may be a flag, not a cd.
+        "A-nocd": "git {what} denied in a main checkout. If you cd'd earlier, it is lost in a subagent. Use git -C <worktree> or cd <worktree> && git in one call. Stop and hand back; do not reword or reroute. ",
         "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }
-    for keep in (60, 40, 24, 12, 0):
-        out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
-        if len(out.encode("utf-8")) <= _MAX_BYTES:
-            return out
+    # the forced-strict clause (``_git_target_gate``) needs FORCED_CLAUSE_RESERVE bytes of the cap: take the longest cut that leaves them, else any that fits
+    for limit in (_MAX_BYTES - FORCED_CLAUSE_RESERVE, _MAX_BYTES):
+        for keep in ((28, 24, 20, 16, 12, 8, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
+            out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
+            if len(out.encode("utf-8")) <= limit:
+                return out
     return (end.encode("utf-8")[:_MAX_BYTES]).decode("utf-8", "ignore")
 
 
@@ -86,10 +100,10 @@ def _deny(row: str, target: str, reason: str, text: str) -> Verdict:
 
 
 def _native(path: str) -> str:
-    """An MSYS path (``/c/x``) spelled for Windows; every other path unchanged."""
+    """An MSYS path (``/c/x``) or a drive after one slash (``/C:/x``) spelled for Windows; every other path unchanged."""
     if os.name == "nt" and re.match(r"^/[A-Za-z](/|$)", path):
         return path[1].upper() + ":" + (path[2:] or "/")
-    return path
+    return P.drive_slash(path)
 
 
 def _join(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
@@ -167,6 +181,18 @@ def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
                 lex, phys = _join(lex, p, cmd.known), _join_physical(phys, p, cmd.known)
             gitdirs = list(call.git_dirs)
             trees = list(call.work_trees)
+            for pair in call.c_pairs:  # `-c core.worktree=<dir>` aims the command at that tree; a relative one is read from the git dir, so it is not placed
+                whole = P.expand(pair, cmd.known)
+                if whole is None:  # a word the shell fills in: unplaced when it may hold that key (the key is not literal, or it is that one)
+                    key_lit = P.expand(pair.partition("=")[0], cmd.known)
+                    unplaced = unplaced or key_lit is None or key_lit.lower() == "core.worktree"
+                    continue
+                key, _eq, val = whole.partition("=")
+                if key.lower() == "core.worktree":
+                    if P._is_abs(_native(val)):
+                        trees.append(val)
+                    else:
+                        unplaced = True
         for name, bucket in (("GIT_DIR", gitdirs), ("GIT_WORK_TREE", trees), ("GIT_INDEX_FILE", trees)):
             for v in ctx.assigned.get(name, []):
                 bucket.append(v)
@@ -252,9 +278,13 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
         key = pair.split("=", 1)[0].lower()
         if not (key.startswith(T.BENIGN_C_PREFIXES) or key in T.BENIGN_C_KEYS):
             return "-c " + key
-    for name in ("PAGER", "EDITOR"):
-        if name in ctx.assigned:
+    for name in sorted(ctx.assigned):  # a variable that makes git run a program or read a config file the agent wrote (nexus-h0krx.21)
+        if T.is_program_env(name):
             return name + "="
+    if (hidden := _hidden_env(ctx)) is not None:
+        return hidden
+    if "ext::" in P.unquote(ctx.command).lower():  # an ext:: remote runs its command when the protocol is allowed, and a config file the agent wrote can allow it
+        return "an ext:: URL"
     if call.verb is None:
         return None if all(g in ("--version", "-v") for g in call.globals_seen) and call.globals_seen else "no verb"
     args: list[str] = []
@@ -265,16 +295,41 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
         else:
             args.append(a)
     verb = call.verb
+    if verb in T.STRICT_WORD_VERBS:
+        args = []
+        for a in call.args:
+            lit = P.expand(a, {**cmd.maybe, **cmd.known} if verb in T.MAYBE_UNSET_OK else cmd.known) if P.has_expansion(a) else a
+            if lit is None or lit == "" or any(c.isspace() for c in lit):
+                return "a word the shell fills in"
+            args.append(lit)
     for g in call.globals_seen:
         name = g.split("=", 1)[0]
         if name not in T.GLOBAL_OK and name != "-c" and name != "--version":
             return name
+    if T.help_only(verb, args):
+        return None
+    if verb == "bundle":
+        ok, why, out = T.bundle_ok(args)
+        if not ok:
+            return why
+        if out not in ("", "-") and (ctx.makes_links or _place(ctx, where, out, cmd.known) == "primary"):
+            return "bundle create into the main checkout, or a path the shell fills in"
+        return None
+    if verb == "merge-file":
+        ok, why, out = T.merge_file_ok(args)
+        if not ok:
+            return why
+        if out and (ctx.makes_links or _place(ctx, where, out, cmd.known) == "primary"):
+            return "merge-file writes its first file (-p sends it to the output)"
+        return None
     if verb == "stash":
-        sub = next((a for a in args if not a.startswith("-")), "")
+        sub = args[0] if args else ""  # git reads the subcommand from the first word: `stash -m list` is a push with the message `list`
+        if sub == "create":  # an unreferenced commit object: no ref, no tree contents, no HEAD; the index file may get a stat refresh under index.lock (nexus-h0krx.19)
+            ok, why = T.stash_create_ok(args[1:])
+            return None if ok else why
         if sub not in ("list", "show"):
             return "stash " + sub
-        i = args.index(sub)
-        ok, why = T.read_only_ok("stash", args[:i] + args[i + 1:])
+        ok, why = T.read_only_ok("stash", args[1:])
         return None if ok else why
     if verb == "worktree":
         sub = args[0] if args else ""
@@ -333,7 +388,7 @@ def _git_env(ctx: Ctx, call: P.GitCall) -> "str | None":
     ``GIT_`` variable the command sets (a git dir, an index, an object store, a template, a program to run)."""
     if call.git_dirs or call.work_trees:
         return "--git-dir or --work-tree"
-    return next((name + "=" for name in sorted(ctx.assigned) if name.upper().startswith("GIT_")), None)
+    return next((name + "=" for name in sorted(ctx.assigned) if name.upper().startswith("GIT_") and name.upper() not in T.GIT_IDENTITY_VARS), None)
 
 
 _ALIAS_DEPTH = 8  # aliases followed one into the next: a chain of 8 is read to its end, a 9th alias in it is read as leading to clone or init
@@ -383,14 +438,16 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
     if call.hidden_verb or (verb is None and not aliased):
         return None
     bases = t.bases or (t.directory,)
+    # a name set in a chain that has ended is its value, or nothing when the chain stopped early: each word is read both ways
+    knowns = [cmd.known] if not cmd.maybe else [{**cmd.maybe, **cmd.known}, {**{n: "" for n in cmd.maybe}, **cmd.known}]
     if verb is None:  # an alias this command defines can be clone or init: any word that names the primary denies
         words = [(w, False) for a in call.args for w in (a, a.partition("=")[2]) if w]
     else:
-        if not all(T.unsplit_literal(a) or P.expand(a, cmd.known) not in (None, "") and " " not in P.expand(a, cmd.known)
-                   and not P.expand(a, cmd.known).startswith("-") for a in call.args):
+        if not all(T.unsplit_literal(a) or all(x not in (None, "") and " " not in x and not x.startswith("-")
+                                                for x in (P.expand(a, k) for k in knowns)) for a in call.args):
             return "a word the shell fills in"
         for name in sorted(ctx.assigned):
-            if name.upper().startswith("GIT_") and any(
+            if name.upper().startswith("GIT_") and name.upper() not in T.GIT_IDENTITY_VARS and any(
                     P.expand(v, cmd.known) is None or _place(ctx, b, v, cmd.known) == "primary" for v in ctx.assigned[name] for b in bases):
                 return name + "= aimed at the main checkout"
         words = T.new_repo_paths(verb, call.args)
@@ -398,11 +455,11 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
         if verb == "init" and (t.cls == "worktree" and not [w for w, must in words if must and not w.startswith("-")]):
             return "init in a linked worktree rewrites the shared git directory"
     for word, must in words:
-        if P.expand(word, cmd.known) is None:
+        if P.expand(word, knowns[0]) is None:
             if must:
                 return "a path the shell fills in"
             continue
-        places = {_place(ctx, b, word, cmd.known) for b in bases}
+        places = {_place(ctx, b, word, k) for b in bases for k in knowns}
         if "primary" in places or (must and ctx.makes_links):
             return "into the main checkout"
         if verb == "init" and must and "worktree" in places:
@@ -410,13 +467,120 @@ def _new_repo_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "s
     return None
 
 
+def _output_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str | None":
+    """For a command that runs outside the primary: the word that makes it write a file in the main checkout (``--output``, a bundle,
+    merge-file's first file, ...), else None. The path is judged where it resolves from the directory the command runs in, so
+    ``../../../f`` from a worktree nested in the primary is the primary's tree."""
+    if call.hidden_verb or call.verb is None:
+        return None
+    knowns = [cmd.known] if not cmd.maybe else [{**cmd.maybe, **cmd.known}, {**{n: "" for n in cmd.maybe}, **cmd.known}]
+    bases = t.bases or (t.directory,)
+    seen = {**cmd.maybe, **cmd.known}
+    args = [lit if "$" in a and (lit := P.expand(a, seen)) is not None else a for a in call.args]  # a name that holds `--output=x` is that flag
+    for word in T.output_paths(call.verb, args):
+        if word in ("-", ""):
+            continue
+        if any(P.expand(word, k) is None for k in knowns):
+            return "an output path the shell fills in"
+        if ctx.makes_links or any(_place(ctx, b, word, k) == "primary" for b in bases for k in knowns):
+            return "an output file in the main checkout"
+    return None
+
+
+_SETTERS = frozenset({"export", "declare", "typeset", "readonly", "local"})
+_NAME_READERS = frozenset({"read", "mapfile", "readarray", "getopts"})
+_SET_KEYWORD = re.compile(r"^-[A-Za-z]*[ka][A-Za-z]*$")  # `set -k` (keyword) and `set -a` (allexport): a name is set or exported without an assignment word
+_ENV_SPLIT = re.compile(r"^-[A-Za-z]*S")  # `env -S`, spaced or attached (`-S"A=1"`, `-iSA=1`): its operand is a command line split by env, not by the shell
+_NAMEREF = re.compile(r"^-[A-Za-z]*n")  # `declare -n r=HOME; r=/x` sets HOME through the reference
+_ANSI_ESCAPE = re.compile(r"\$'[^']*\\(?:x|u|U|[0-7])")  # `$'GIT\x5fCONFIG_COUNT'`: a name spelled in escapes
+
+
+def _hidden_env(ctx: Ctx) -> "str | None":
+    """For a git command that runs in the main checkout: what in the text may set a program-running variable without a ``NAME=value``
+    word the reader sees, else None. RDR-260 round 4's rule, fail closed: text that holds a git word and cannot be followed denies.
+    Here that is a name of ``PROGRAM_ENV`` anywhere in the text (quotes and backslashes removed, as ``has_git_text`` reads), a file or
+    text the shell runs (``.``, ``source``, ``eval``), a name the shell fills in after ``export``, ``declare``, ``env``, ``read`` and the
+    like, ``env -S``, ``set -k``/``set -a`` and a name spelled in ``$'..'`` escapes. It is judged only for a command that targets the
+    main checkout: a worktree sources an environment file every day (nexus-h0krx.21)."""
+    if (name := T.env_name_in(P.unquote(ctx.command))) is not None:
+        return name
+    if _ANSI_ESCAPE.search(ctx.command):
+        return "an escaped name"
+    for c in ctx.parsed.cmds:
+        if c.head >= len(c.words):
+            continue
+        base, rest = c.name, c.words[c.head + 1:]
+        if base in (".", "source", "eval"):
+            return "sourced or eval text" if base != "eval" else "eval text"
+        if base in ("declare", "typeset", "local") and any(_NAMEREF.match(w) for w in rest):
+            return "a name reference"
+        if base in _SETTERS and any(not w.startswith("-") and P.has_expansion(w.partition("=")[0] if "=" in w else w) for w in rest):
+            return "a name the shell fills in"
+        if base in _NAME_READERS and any(not w.startswith("-") and P.has_expansion(w) for w in rest):
+            return "a name the shell fills in"
+        if base == "let" and any(P.has_expansion(w.partition("=")[0]) for w in rest):
+            return "a name the shell fills in"
+        if base == "printf" and any(w.startswith("-v") and (P.has_expansion(w) or (w == "-v" and i + 1 < len(rest) and P.has_expansion(rest[i + 1])))
+                                    for i, w in enumerate(rest)):
+            return "a name the shell fills in"
+        if base == "set" and any(_SET_KEYWORD.match(w) or w in ("keyword", "allexport") for w in rest):
+            return "set -k or -a"
+        if any(os.path.basename(w.replace("\\", "/")).lower() == "env" for w in c.words[:c.head]) and any(
+                _ENV_SPLIT.match(w) or w.startswith("--split-string") for w in c.words[:c.head]):
+            return "env -S"
+    return None
+
+
+def _trace_bad(ctx: Ctx, cmd: P.Cmd, t: Target) -> "str | None":
+    """For any target: a ``GIT_TRACE*`` or ``GIT_REDIRECT_*`` variable whose value is a path that resolves into the main checkout, or
+    cannot be resolved, else None. The path is placed as ``--output`` is (``_output_in_primary``): git writes the file, whatever
+    directory it runs in. A flag, a file descriptor and a path outside the main checkout pass (nexus-h0krx.21)."""
+    names = sorted(n for n in ctx.assigned if T.is_trace_env(n))
+    if not names:
+        return None
+    knowns = [cmd.known] if not cmd.maybe else [{**cmd.maybe, **cmd.known}, {**{n: "" for n in cmd.maybe}, **cmd.known}]
+    bases = t.bases or (t.directory,)
+    for name in names:
+        for value in ctx.assigned[name]:
+            if any((lit := P.expand(value, k)) is None for k in knowns):
+                return name + "= unread"
+            for k in knowns:
+                lit = P.expand(value, k) or ""
+                lit = re.sub(r"^af_unix:(?:stream:|dgram:)?", "", lit.lstrip("+"))
+                if lit.lower() in T.TRACE_NO_FILE:
+                    continue
+                if any(_place(ctx, b, lit, k) == "primary" for b in bases):
+                    return name + "="
+    return None
+
+
+def _moved_by_nothing(ctx: Ctx, cmd: P.Cmd, call: P.GitCall) -> bool:
+    """True when the payload cwd is the main checkout and nothing in the text moves *cmd* off it: no ``cd``, ``-C``, ``env -C``,
+    ``--git-dir``, ``--work-tree``, ``GIT_DIR``, ``GIT_WORK_TREE`` or ``GIT_INDEX_FILE``. Such a command runs there because the
+    shell it runs in starts there: a subagent's ``cd`` from an earlier Bash call does not carry over (nexus-h0krx.22)."""
+    if ctx.parsed.has_dir_change or call.dash_c or cmd.env_chdir is not None or call.git_dirs or call.work_trees:
+        return False
+    if any(n.upper() in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY") for n in ctx.assigned):
+        return False
+    if any(pair.partition("=")[0].lower() == "core.worktree" for pair in call.c_pairs):
+        return False
+    if any(w in ("-D", "--chdir") or w.startswith("--chdir=") for c in ctx.parsed.cmds for w in c.words[:c.head]):  # sudo -D <dir>
+        return False
+    if any(c.name in ("eval", "source", ".", "exec") for c in ctx.parsed.cmds if c.head < len(c.words)):  # text that may cd
+        return False
+    return bool(ctx.cwd) and cmd.dirs == (ctx.cwd,) and ctx.res.classify(ctx.cwd) == "primary"
+
+
 def _row_a(ctx: Ctx) -> "Verdict | None":
     if not ctx.session:
         return None
     for cmd, call in ctx.git_cmds:
         for t in targets_of(ctx, cmd, call):
+            if (traced := _trace_bad(ctx, cmd, t)) is not None:
+                what = (call.verb or "command") + " (" + traced + ")"
+                return _deny("A", ctx.res.primary or t.label, what, _text("A", what=what, target=ctx.res.primary or t.label))
             if t.cls != "primary":
-                bad = _new_repo_in_primary(ctx, cmd, call, t)
+                bad = _new_repo_in_primary(ctx, cmd, call, t) or _output_in_primary(ctx, cmd, call, t)
                 if bad is not None:
                     what = (call.verb or "command") + " (" + bad + ")"
                     return _deny("A", ctx.res.primary or t.label, what, _text("A", what=what, target=ctx.res.primary or t.label))
@@ -424,7 +588,7 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
             bad = _a_allows(ctx, cmd, call, t.directory)
             if bad is not None:
                 what = (call.verb or "command") + (" (" + bad + ")" if bad and bad != call.verb else "")
-                return _deny("A", t.label, what, _text("A", what=what, target=t.label))
+                return _deny("A", t.label, what, _text("A-nocd" if _moved_by_nothing(ctx, cmd, call) else "A", what=what, target=t.label))
     return None
 
 
@@ -438,12 +602,9 @@ def _git_present(parsed: P.Parsed) -> bool:
     return False
 
 
-_EXPANSION_VERB = re.compile(r"(?:^|[;&|(\s])\$\{?\w+\}?\s+(?:" + "|".join(sorted(T.GIT_BUILTINS, key=len, reverse=True)) + r")\b")
-
-
 def verdict_relevant(command: str) -> bool:
     """Text only: does *command* have a git word, or an expansion followed by a git verb."""
-    return P.has_git_word(command) or _EXPANSION_VERB.search(command) is not None
+    return P.has_git_text(command)
 
 
 def fallback(command: str, step: str) -> "Verdict | None":

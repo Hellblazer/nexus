@@ -98,6 +98,7 @@ def test_session_end_fits_the_cap_and_session_start_may_carry_what_the_hook_prin
 
 
 def test_the_package_ships_the_guidance_the_session_start_hook_reads() -> None:
+    assert (CODEX / "conexus/hooks/mail-wake.md").read_bytes() == (ROOT / "scripts/codex/mail-wake.md").read_bytes()
     assert (CODEX / "conexus/hooks/guidance.md").read_text(encoding="utf-8") == (ROOT / "scripts/codex/guidance.md").read_text(
         encoding="utf-8")
 
@@ -110,7 +111,7 @@ def test_the_claude_plugin_registers_none_of_this() -> None:
 def test_the_render_is_the_committed_tree(tmp_path: Path) -> None:
     subprocess.run([sys.executable, str(ROOT / "scripts/build_codex_plugins.py"), "--output", str(tmp_path), "--skip-ref-check"],
                    cwd=tmp_path, check=True)
-    for rel in ("conexus/plugin.json", "conexus/hooks/hooks.json", "conexus/hooks/guidance.md"):
+    for rel in ("conexus/plugin.json", "conexus/hooks/hooks.json", "conexus/hooks/guidance.md", "conexus/hooks/mail-wake.md"):
         assert (tmp_path / "codex" / rel).read_bytes() == (CODEX / rel).read_bytes(), rel
 
 

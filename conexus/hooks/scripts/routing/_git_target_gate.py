@@ -10,11 +10,11 @@ Stdlib only.
 from __future__ import annotations
 
 import os
-import re
 import time
 from typing import Any, Callable
 
 import _git_target as G
+import _git_target_parse as P
 from _git_target_resolver import Budget, GitResolver, TOTAL_BUDGET_S, windows_budget
 
 #: The hook's single deadline, measured from the guard's start: the registration times out at 5 seconds.
@@ -25,16 +25,11 @@ DEADLINE_S = 4.0
 #: seatbelt has no escape and ``target`` is a deny-superset of it; the ruling extends that to every row. The case table and
 #: ``tests/test_git_target_unit.py`` pin a deny for each row with the comment on the command.
 
-#: Text only: a git word, or an expansion as a command word (which may resolve to git).
-_GIT_TRIGGER_RE = re.compile(
-    r"(?<![\w.\-])(?:[^\s'\"`;|&()<>=]*/)?git(?:\.exe)?(?![\w.\-/])|(?:^|[;&|(\s])\$\{?\w+\}?\s+[a-z][a-z-]+",
-    re.I,
-)
-
 
 def trigger(command: str) -> bool:
-    """Does *command* have the text of a git command, or an expansion that may be one."""
-    return _GIT_TRIGGER_RE.search(command) is not None
+    """Does *command* have the text of a git command, or an expansion that may be one. This is the parser's own test
+    (``_git_target_parse.has_git_text``), so the gate cannot skip a command the rule would read as git."""
+    return P.has_git_text(command)
 
 
 def logged_reason(v: Any) -> str:
@@ -92,7 +87,7 @@ def gate(
     message = v.message
     if clause:  # no deny is over 400 bytes (RDR-260): the clause takes what room the row's own text leaves
         room = 400 - len(message.encode("utf-8")) - 4
-        if room >= 40:
+        if room >= G.FORCED_CLAUSE_MIN:  # the row texts leave this much (_git_target.FORCED_CLAUSE_RESERVE)
             message += " (" + clause.encode("utf-8")[:room].decode("utf-8", "ignore") + ")"
     lib.deny(message, summary=f"subagent git command denied by the target rule ({v.row}: {v.reason}).")
 

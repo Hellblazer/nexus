@@ -26,8 +26,8 @@ _ORCH_ROWS = (
     "wins |\n"
 )
 _GIT_ROW = (
-    "| Git | The primary checkout is read-only for agents: a hook denies the non-read git it can see, and the "
-    "seatbelt list applies. Shared state is guidance only. In a worktree "
+    "| Git | The primary checkout is read-only for agents: a hook denies non-read git it can see; the "
+    "seatbelt list applies. After `cd`, use `&&` or `git -C`. In a worktree "
     "your caller also works in, hand back diffs+paths unless your brief says to commit. |\n"
 )
 _SEARCH_ROW = (

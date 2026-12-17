@@ -58,6 +58,16 @@ REQUIRED |= {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_INDEX_FILE-away"
 REQUIRED |= {"A:exec:" + t for t in ("-c", "--output", "-O", "--upload-pack", "PAGER", "EDITOR", "--config-env", "--exec-path", "-p",
                                       "abbreviation", "--textconv", "--open-files-in-pager", "--ext-diff")}
 REQUIRED |= {"A:exec-form"}
+REQUIRED |= {"A:progenv:" + n for n in sorted((_T.PROGRAM_ENV | {"GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"}) - {"PAGER", "EDITOR"})}  # nexus-h0krx.21
+REQUIRED |= {"A:hidenv:" + t for t in ("source-dot", "source", "eval", "indirect-export", "indirect-env", "indirect-declare", "indirect-quoted", "indirect-env-a",
+                                       "env-S", "env-split-string", "set-k", "set-a", "printf-v", "read", "colon-default", "for", "let", "mapfile", "getopts",
+                                       "declare-n", "bare-export", "ansi-c", "ext", "env-splice", "attached-S-home", "attached-S-bare", "attached-S-cluster",
+                                       "attached-S-gitdir", "scan-false-deny", "nameref-declare", "nameref-typeset", "nameref-local", "nameref-indirect")}
+REQUIRED |= {"A:hidenv", "A:hidenv-C", "A:hidenv-cd", "A:hidenv-worktree", "A:hidenv-unrelated", "A:trace-allow", "A:trace-outside", "A:trace-flag",
+             "A:trace-relative", "A:trace-unresolved", "A:trace-from-worktree", "A:trace-worktree-file"}
+REQUIRED |= {"A:trace:" + n for n in ("GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_PACKET", "GIT_TRACE_PERFORMANCE",
+                                      "GIT_TRACE_SETUP", "GIT_TRACE_CURL", "GIT_REDIRECT_STDERR", "GIT_REDIRECT_STDOUT")}
+REQUIRED |= {"A:progenv-" + t for t in ("export", "env", "assign", "C", "cd", "worktree", "unrelated", "index", "case", "example")}
 # failure paths
 REQUIRED |= {"fail:" + t for t in ("unclosed", "later-line", "git-missing", "git-hangs")}
 # the false-denial classes
@@ -68,6 +78,11 @@ REQUIRED |= {"bare", "bare-cwd", "session-common-dir-is-primary", "HOME:prefix",
              "link:python", "link:cp-s", "link:dotdot", "expansion-head-assigned-command"}
 REQUIRED |= {"escape-never", "escape-ruled", "physical:-C", "physical:env-C", "physical:--git-dir", "physical:--work-tree", "HOME",
              "same-command-link", "fail:dubious", "physical-picks-the-worktree", "same-command-link-existing-target"}
+
+
+# round 4 (nexus-h0krx.4): text the reader cannot follow is denied when it holds a git word
+REQUIRED |= {"r4:" + t for t in ("alias", "trap", "command-word", "word-split", "cluster-o", "wrapper-cluster", "core-worktree")}
+REQUIRED |= {"r5:" + t for t in ("quoted-git", "command-word", "not-a-command-word", "assembled-git")}  # round 5: a quote-split git word, `[[` as an argument
 
 
 if WINDOWS:
@@ -189,8 +204,9 @@ def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
         assert "stop and hand back" in low, f"{row}: {text}"
         assert not any(w in low for w in ("rephrase", "run it again", "spell it", "try again")), f"{row}: {text}"
     if row == "A":
-        assert "main checkout" in text and "not a linked worktree" in text, "row A says its target counts as a main checkout, not a linked worktree"
+        assert "main checkout" in text and ("not a linked worktree" in text or "lost in a subagent" in text), "row A says its target counts as a main checkout, not a linked worktree"
         assert "do not reword or reroute" in text.lower(), "row A says not to reword or reroute, as the failure path does"
+        assert "use && after cd or git -C" in text or "lost in a subagent" in text, "row A names the fix for a cd that was not chained (nexus-h0krx.7), or says a cd from an earlier call is not kept (nexus-h0krx.22)"
     if case.env == "hang":
         assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
 
@@ -215,11 +231,12 @@ def test_row_a_leaves_room_for_the_forced_strict_clause(tmp_path: pathlib.Path) 
     (layout.primary / ".nexus").mkdir()
     (layout.primary / ".nexus" / "project.json").write_text("{not json", encoding="utf-8")
     w = World(layout, pathlib.Path(plain_home(tmp_path / "home")), tmp_path)
-    case = C.Case("A", "git commit -m x", "primary", frozenset(), "", True)
-    row, text, _ = w.run(case)
-    assert row == "A", (row, text)
-    assert len(text.encode()) <= 400, len(text.encode())
-    assert "the full guard applies because" in text, f"row A's text left no room for the forced-strict clause: {text}"
+    for cmd in ("git commit -m x", "git -c core.fsmonitor=touch status", "GIT_CONFIG_PARAMETERS=x git log", "git -C <primary> commit -m x"):
+        case = C.Case("A", w.expand(cmd), "primary", frozenset(), "", True)  # a bare verb, and a reason in brackets of 16 or more characters
+        row, text, _ = w.run(case)
+        assert row == "A", (row, text)
+        assert len(text.encode()) <= 400, len(text.encode())
+        assert "the full guard applies because" in text, f"row A's text left no room for the forced-strict clause ({cmd}): {text}"
 
 
 def test_the_main_session_is_never_denied(world: World) -> None:

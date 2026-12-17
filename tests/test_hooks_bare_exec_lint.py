@@ -78,6 +78,8 @@ _SPAWNS_ONLY_SYS_EXECUTABLE = {
 _ALLOWED: frozenset[tuple[str, str, str]] = frozenset({
     (_VLS, "main", "nx"),
     (_VLS, "main", "uv"),
+    # the subagent git guard's record of a git command it cannot place (RDR-260 round 4): the verdict reads it, nothing spawns it
+    ("conexus/hooks/scripts/routing/_git_target_parse.py", "_unplaced_git", "git"),
 })
 
 

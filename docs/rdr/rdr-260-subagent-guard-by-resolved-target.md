@@ -64,7 +64,7 @@ What is built, and what is not:
 Not built means the code and its cases are removed, not left dormant. The consequence
 is stated, not hidden: a hidden command (`bash -c`, `eval`, a pipe into a shell, a
 runner, an expansion glued to the word), `gh` and `hub`, a flag that writes a file inside
-the primary, the other `GIT_*` variables, and shared state (another worktree's branch,
+the primary, the other `GIT_*` variables (a variable hidden inside `sh -c`, `bash -c` or `xargs` is unjudged, like the hidden command itself), and shared state (another worktree's branch,
 `refs/stash`, notes, submodule and LFS storage, shared config) are not judged. The text
 below that describes those rows records the design that was accepted and is no longer
 the plan; each is marked "not built". The `strict` setting keeps its code in this change
@@ -77,8 +77,14 @@ hook's p95 on native Windows stays 1,000 ms, to be re-measured on an idle host b
 soak (item 10). Both are in T2 `nexus/sam-ruling-rdr260-escape-and-windows-ceiling-2026-11-30`. The Phase 1 deny text for row A says that
 the target counts as a main checkout, not a linked worktree (which covers the fail-closed
 placements, where the guard could not resolve the target and counts it as a main checkout),
-tells the agent to stop and hand back when it thinks the target is allowed, and tells it not to
-reword or reroute (T2 `nexus/sam-ruling-8513-shakeout-followups-2026-12-01`).
+names the fix for a `cd` that was not chained ("In your worktree, use && after cd or git -C."), tells the agent to stop and
+hand back otherwise, and tells it not to reword or reroute (T2 `nexus/sam-ruling-8513-shakeout-followups-2026-12-01`; the
+fix sentence was added 2026-12-16, nexus-h0krx.7). The target label in the text is cut to its last 28 bytes so that the forced-strict
+clause keeps its room. When the payload cwd is the main checkout and the text has no `cd`, `-C`, `env -C`, `--git-dir`, `--work-tree`,
+`GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE`, the text says instead that a `cd` from an earlier call does not carry over in a
+subagent (Claude Code's sub-agents page: each Bash call starts in the main conversation's cwd), so the command runs in a main
+checkout, and names `git -C <worktree>` and `cd <worktree> && git` in one call; it leaves the target out, which the routing log
+carries (nexus-h0krx.22).
 
 **Precedence.** This amendment governs wherever later text disagrees with it. The sections
 below describe the design that was accepted on 2026-11-29; where they name a row, a
@@ -174,7 +180,8 @@ protection with it.
 *Accepted, not closed (amendment 2026-11-30): row C is not built, so hidden git is not read.*
 
 `bash -c '...'`, `eval`, a pipe into `sh`, `xargs git`, a variable as the
-command word, an interpreter's inline program, and git's own command-running
+command word, an interpreter's inline program (a program-running variable set
+inside one is unjudged, like the command), and git's own command-running
 options (`rebase --exec`, a `!` alias, `-c core.fsmonitor=...`) carry
 commands the hook cannot resolve. A target rule must deny them deliberately
 when they could reach the primary, and say how to spell the command so it
@@ -476,6 +483,10 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 | `cd X \|\| exit [n]; cmd` | X |
 | `cd X \|\| return; cmd` | X and the directory before it (outside a function, `return` fails and the shell goes on) |
 | `cd X & cmd`, `cd X \| cmd` | the directory before it (the `cd` runs in a subshell) |
+| `cd X && a & cmd`, `( cd X && a ) & cmd` | the directory before the list: a list ended by `&` runs in a subshell (nexus-h0krx.7) |
+| `! cd X && cmd`, `if ! cd X; then cmd` | the directory before the `cd`: the negated `cd` must fail for `cmd` to run; `else` and `\|\|` get X (nexus-h0krx.7) |
+| `cd X && a \| cd Y; cmd` | X, Y and the directories before: the last stage of a pipeline runs in the current shell in zsh (nexus-h0krx.7) |
+| `cd X && a \| b; git ...`, the same with a newline, `( a \| b )` in the chain | X and the directory before it: a later stage of a pipeline does not replace the chain's fallback (nexus-h0krx.4) |
 | `( cd X && cmd )`, `{ cd X && cmd; }` | X inside; the outer directory after the group |
 | `if cd X; then cmd` | X |
 | `cd X && cd Y && cmd` | Y resolved against X |
@@ -486,9 +497,23 @@ so this is new code in `_git_target.py`, built on the seatbelt's tokens.
 | relative `cd x` when `CDPATH` is set in the hook's environment or assigned in the command | unresolvable |
 | `-C <path>` (each one, applied in order) | the path, relative to the directory before it |
 | `--git-dir`, `--work-tree`, `GIT_DIR=`, `GIT_WORK_TREE=` (prefix or earlier `export`) | the named git dir or work tree |
+| `-c core.worktree=<dir>` (a `-c` word the shell fills in may be that key) | the named work tree; a relative `<dir>` is read from the git dir, so it is unresolvable (round 4) |
 | `$VAR` or `"$VAR"` after a literal `VAR=/abs/path` earlier in the same command | the path |
+| `VAR=...` set in a compound body (`if`, a loop, a `case` arm, a function, `{ }`, `( )`), on the right of `\|\|`, in a pipeline stage or a backgrounded list, or rewritten by `read`, `printf -v` (any word that starts with `-v`, `builtin printf` and `command printf` included), `eval`, `mapfile`, `getopts`, `select`, `let`, `unset`, a `for` variable, `declare -n`, `declare -a` or `-A`, an array element (`W[0]=`), `W=( )`, `${W:=x}`, `$((W=1))`, `$[W=1]`, `((W=1))`, `exec {W}>f`, `coproc W` or a prefix assignment on a command that is not git (`W=x sh -c`, `env W=x cmd`); any name rewritten anywhere in a loop; every name after `eval`, `source` or `.`, and every name after a `((` | unresolvable from the assignment on (nexus-h0krx.7, .9) |
+| `VAR=...` set after `&&`, read after that chain ended (`cd X && W=<dir>; git -C "$W" ...`) | unresolvable: a failed `cd` leaves `VAR` unset and `git -C ""` stays in place; for `apply`, `hash-object`, `merge-tree` and `reflog` the name reads as its value or nothing (nexus-h0krx.6) |
+| `$PWD` after `cd X &&`, when exactly one directory is possible | that directory; after `cd X;` it is unresolvable (nexus-h0krx.6) |
+| `$$` in a path | a number: the path is placed by what is around it (nexus-h0krx.6) |
+| a name or word made by `$(mktemp -d ...)` | unresolvable: it is its value or empty (a failed mktemp, or a `TMPDIR` the guard cannot see), and `cd ""`, `git -C ""` stay where they are; the 2026-12-15 reading that placed it under the temp directory is withdrawn (nexus-h0krx.7) |
+| a substitution body | runs in the directories of the command that holds it (nexus-h0krx.6) |
 | any other expansion, `~user`, a substitution | unresolvable |
-| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop, a `case` arm or a `trap` string | unresolvable |
+| a `cd`, `-C` or git command inside a function definition, a `for`/`while`/`until` loop or a `case` arm | unresolvable when the body (the run of body commands it sits in) holds a `cd`, `pushd`, `popd`, `-C`, `--git-dir`, `--work-tree`, `--chdir`, a `GIT_DIR=` or `GIT_WORK_TREE=` assignment or a `cd ` inside a word, or holds a command that can change the directory unseen (its command word is filled in by the shell, `$CD $d`, or it is `eval`, `source`, `.`, `command eval`); a `case` arm that is not in such a run is not placed either way. A function that changes directory, once called, leaves the directory unresolved; a function or an alias named `cd`, `pushd`, `popd`, `builtin` or `command` leaves the rest of the text unresolved; an alias whose value is plain words runs as the text it holds, any other alias is unresolved text (below) (nexus-h0krx.10). A `trap '<body>' SIG` body of plain words is a command that may run anywhere: it is read as text from an unresolved directory, so a git write in it denies, a body that holds git as a string (`sh -c "git ..."`), or is filled in by the shell in a command that holds git, denies, a body that holds `cd`, `pushd`, `popd`, `eval`, `source`, `exec`, `.` or a function the text defines leaves the rest of the text unresolved, and a function it names runs anywhere; a body with any other character the word reader reads differently from the shell is unresolved text (below) (nexus-h0krx.13) |
+| `coproc cmd`, `coproc [NAME] { list; }`, `coproc [NAME] ( list )`, `time -p cmd`, `exec -a NAME cmd` | the command they run; a `coproc` runs as a subshell, and `coproc NAME` followed by `{` or `(` rewrites `NAME` and `NAME_PID` (`coproc NAME cmd` is not that form: bash runs `NAME` as the command) (nexus-h0krx.11) |
+| a wrapper's short option cluster (`exec -la x git ...`, `/usr/bin/time -ao x git ...`, `sudo -nu root git ...`, `env -iC dir git ...`, `env -C<dir>`) | read letter by letter: the first valued letter takes the rest of the cluster, or the next word when it ends the cluster; the command after the wrapper is what runs (round 4) |
+| an output path (`--output`, `archive -o`, `format-patch -o` and `--output-directory`, a prefix of those long names of at least three characters after the dashes (`--out`; `--ou` is not read), `-o` inside a short cluster of `archive` or `format-patch` (`-ko`, `-no`, `-so`, `-ksno`: the value is the rest of the cluster or the next word), a name that holds `--output=<path>` (its known value is read), `merge-file`'s first file without `-p`/`--stdout`, the file `bundle create` writes) of a git command that runs outside the primary | judged by where it resolves from the directory the command runs in; `../../../f` from a worktree nested in the primary is the primary's tree and denies; a path the shell fills in denies (nexus-h0krx.12) |
+| **Unresolved text** (round 4, nexus-h0krx.4 and .9 to .13; Sam, 2026-12-16: fail closed, deny rather than model): an alias value with any of `; & \| ( ) < > $ \` ' " \`, a newline, or a trailing blank; a trap body with a quote, an escape, `$`, a backtick, a brace, a glob, or a word that is an alias the text defines (before or after the trap); a trap written with an expansion (`T=trap; $T 'cd x' DEBUG`, `trap "$@" DEBUG`); a command word that is an expansion still unknown after the literal names are read (`G="git -C <primary>"; $G add f` after `cd X &&`, `$X`, `"$@"`, `$1`), a command word that is a whole substitution (`$(echo cd) x`), a brace or a glob (`{git,-C,x}`, `/usr/bin/gi[t]`); the text also counts as holding git when it has an ANSI-C string with an escape (`$'\x67it'`) or a glob followed by a git verb, or when removing every quote and backslash from it leaves a git word (`gi""t`, `g\it`, `"gi"t`, `g'i't`) or an expansion followed by a git verb (`"$G" add f`), alias values and trap bodies included; the guard's text trigger is this same test (round 5); a git verb that is an expansion or a brace, unless a known name holds one plain word that does not start with `-` (`git $V`, `git {-C,x}`); an expansion outside quotes in a git argument when its name is unknown, its value empty or holding blanks, or `IFS` is named anywhere in the text | the text is unresolved: when it holds a git word (or an expansion followed by a git verb), or the reader assembled a git command from names (`G=gi; H=t; $G$H add f`), one git command is placed where it cannot be, and the call denies as row A from every directory. An expansion only ever written inside double quotes is one word and is read by its value as before (known gap, nexus-h0krx.14: `"$@"` and `"${arr[@]}"` are many words, or none). Words that are not commands are never command words: the operands inside `[[ ]]` (`[[` opens a test only as the first word of its command, after `if`, `!`, `{` and the like, never after an assignment or a wrapper, and never as an argument (`echo [[`, `test [[`, `printf %s [[`, `"[["`); when the number of unquoted `[[` words in the text differs from the number of commands that start with one, none is read as a test), a `case` pattern (from `case x in` or `;;` to its `)`), arithmetic (`((` read as arithmetic only when every `(` `(` in the events is a `((` outside quotes in the text, so a spaced `( (` is two subshells; the body of `$(( ))`, which has no blank outside its parentheses), and the elements of an array assignment (`NAME=( ... )`) |
+| a flag that decides what a verb does (`--check`, `-p`, `--stdout`, `--list`, `-a`) | read from the parsed flags, so the word after a valued flag (`-L -p`, `--exclude --check`, `--file --list`) is its value, and `--` ends the flags; `stash` reads its subcommand from its first word (nexus-h0krx.4) |
+| a loop body with no change of directory, behind `cd X &&`, `{`, `then` or `do` | the directory the loop's header ran in; the `;` before `do` is part of the loop, and `done` gives the chain its state back (nexus-h0krx.6) |
+| a function body with no change of directory | every directory any command of the whole text reaches, `$( )` bodies included, plus the payload cwd; the names assigned before the definition are not read in it (nexus-h0krx.6, .7) |
 | Windows: `-C "C:\x"` or `"C:/x"` (quoted), `/c/x` (MSYS) | the path, normalized to one spelling before classification |
 | Windows: unquoted `C:\x` (Git Bash removes the backslash, giving `C:x`) | unresolvable |
 
@@ -566,6 +591,38 @@ and `init` write the path they name, so they are judged by it:
   given, and for the verbs with the operand flags accepted above, which can
   write a file through one; for a read-only verb a path in a body is only read.
 
+Added 2026-12-15 (nexus-h0krx.5), inert verbs. Each is judged by what it
+writes. A verb that writes into the repository's objects, refs, index or
+config stays guarded. On the allowlist now: `range-diff`, `diff-tree`,
+`patch-id`, `hash-object` (with `-w` since nexus-h0krx.19, below), `diff --no-index`, `apply` with
+`--check`, `--stat`, `--numstat` or `--summary` and without `--apply`,
+`merge-file` with `-p`/`--stdout` (without it, the output file is judged by
+where it sits), `merge-tree` in its three-argument form, `reflog` read forms
+(`expire`, `delete` and `drop` deny), `bundle create`, `verify` and
+`list-heads` (the output file is judged by where it sits), a lone `-h` or
+`--help` on a built-in that is not a seatbelt verb (`git stash --help` is
+denied by the seatbelt, which runs first, as row S), and `git log -F`/`-E`. Kept denied, each with its reason:
+`write-tree` writes a tree object the index names, and `bundle unbundle` writes
+objects and refs. Relaxed 2026-12-16 (nexus-h0krx.19, Sam's ruling on ask
+`rdr260-object-writers`, option 1, narrowed by his review ruling the same
+day): two object-only writers pass from the primary, `hash-object -w` and
+`stash create [<message>]` (no flag; a dash-led word denies). Each adds
+unreferenced objects to the object store and writes no ref, no tree contents
+and no HEAD; `stash create` may refresh the stat data of the index file under
+`index.lock`, as `git status` does. `merge-tree --write-tree` and the
+two-operand `merge-tree` stay denied, because they can run a configured merge
+driver (`merge.<name>.driver`, which nexus sets for beads) with the primary as
+the working directory and leave temporary files in its tree; only the
+three-operand form passes. Every other writing form stays denied: `write-tree`,
+`stash store` and `stash`/`stash push` (`refs/stash`), `update-ref`,
+`commit-tree`, `mktree`, `read-tree`, `update-index`; a command that makes an
+object reachable is judged as its own command, so `hash-object -w f && git
+update-ref refs/heads/x HEAD` denies on the `update-ref`. For `apply`, `merge-file`, `merge-tree`,
+`reflog`, `bundle` and `hash-object` a word the shell fills in denies, since
+`git reflog ${x}expire` would otherwise pass. The `GIT_AUTHOR_*` and
+`GIT_COMMITTER_*` variables no longer send a `clone` or `init` somewhere
+else.
+
 The final table is derived in Phase 1 from the replay fixture's read-only
 commands and the git documentation for each listed verb, and pinned by a test
 that prints it; this RDR's list is the seed, not the contract.
@@ -573,7 +630,37 @@ that prints it; this RDR's list is the seed, not the contract.
 Whatever the verb, these deny when a target is the primary: a global `-c`
 other than a short benign set (`color.*`, `core.quotePath`, `advice.*`,
 `log.decorate`, `diff.noprefix`); `--config-env`; `--exec-path`; `-p` /
-`--paginate`; a `PAGER` or `EDITOR` prefix or earlier `export`; and the flags
+`--paginate`; a prefix, `env`, standalone assignment or earlier `export` of `PAGER`,
+`EDITOR`, `VISUAL`, `GIT_PAGER`, `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `GIT_EXTERNAL_DIFF`,
+`GIT_EXEC_PATH`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`, `GIT_PROXY_COMMAND`,
+`GIT_ALLOW_PROTOCOL`, `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG`, `GIT_CONFIG_COUNT`,
+`GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL` or
+`GIT_CONFIG_SYSTEM` (the names that make git run a program or read a config file the agent
+wrote, `PROGRAM_ENV` in `_git_target_tables.py`; `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor
+GIT_CONFIG_VALUE_0=touch git status` ran `touch` in the primary through a read verb
+until nexus-h0krx.21, and `-c core.fsmonitor=...` already denied). Text the reader cannot
+follow denies the same way (round 4's rule), because the name may be set where no `NAME=value`
+word shows: a distinctive name (every `GIT_*` name of the list and `SSH_ASKPASS`) anywhere in the
+text with its quotes and backslashes removed (`printf -v`, `read`, `let`, `for`, a bare `export NAME`), and
+`PAGER`, `EDITOR`, `VISUAL`, `HOME` and `XDG_CONFIG_HOME` only where they are set (`NAME=`, `NAME+=`,
+`${NAME:=`, or the operand of `export`, `declare`, `read`, `for`, `env` and the like, so `$HOME` and
+`git grep EDITOR` pass), a `.`, `source` or `eval`, a name the
+shell fills in after `export`, `declare`, `env`, `read` and the like, `env -S` (spaced or attached
+to the flag), a `declare`, `typeset` or `local` with `-n` (a name reference to `HOME`), `set -k` and
+`set -a`, a name spelled in `$'..'` escapes, and any `ext::` word (an `ext::` remote runs its
+command once a config file the agent wrote allows the protocol). The scan reads text, not roles, so it has known false denies from the primary: `git log --grep=GIT_CONFIG_COUNT`,
+`git grep GIT_SSH` and a grep argument holding `ext::` deny. The way out is the worktree spelling: the same command
+run in a linked worktree is not judged on these. An `env -S` that names `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` is unresolved for
+every target, since env sets the target where the reader does not see it. A command that targets a
+worktree is not judged on the rest of these: a worktree sources an environment file every day. `GIT_TRACE*`,
+`GIT_REDIRECT_STDERR` and `GIT_REDIRECT_STDOUT` write a file at the path they are given, so their
+value is placed as `--output` is, for every target: a path into the primary, or one that cannot be
+resolved, denies; a flag, a file descriptor and a path outside the primary pass. `PATH`,
+`LD_PRELOAD`, `LD_LIBRARY_PATH` and `DYLD_*` are not on the list: each needs a planted file and
+gives nothing a script run from the primary does not give, and they are a known gap of the same
+class as hidden commands (row C is not built), by Sam's ruling (T2
+`nexus/sam-ruling-rdr260-path-ld-gap-2026-12-16`). A variable hidden inside `sh -c`, `bash -c`
+or `xargs` is unjudged, like the hidden command itself; and the flags
 `--output`, `-O`/`--open-files-in-pager`, `--ext-diff` and `--textconv`.
 Because a flag must match the table exactly, an abbreviation git would accept
 (`--ext-d` for `--ext-diff`, `--out` for `--output`) is not on the table and
@@ -581,7 +668,7 @@ denies when the target is the primary; row W below covers the abbreviations
 of its own flags for every target. The case table has these. A verb token that holds an expansion or an
 unclosed quote is not on the allowlist.
 
-**Environment variables, for every target** (not built, 2026-11-30; `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are read as targets by row A). A `GIT_*` or `GH_*` variable
+**Environment variables, for every target** (not built, 2026-11-30; `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` are read as targets by row A; the subset for a target that is the primary is built, 2026-12-16, nexus-h0krx.21: row A's text above, and the trace variables for every target. Not built: the benign-set rule for every other `GIT_*` and `GH_*` name, and the examples `GIT_OBJECT_DIRECTORY=x git commit`, `GH_PAGER=x gh pr view` and a worktree-side `GIT_INDEX_FILE` to the primary's index, which row A reads as a target or does not judge). A `GIT_*` or `GH_*` variable
 set as a prefix or by an earlier `export` in the command denies, whatever the
 target, unless it is in a closed benign set: `GIT_TERMINAL_PROMPT`,
 `GIT_OPTIONAL_LOCKS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`,
@@ -594,7 +681,7 @@ can redirect the index, the object store or the exec path, or run a command
 dangerous ones. `GIT_DIR` and `GIT_WORK_TREE` are read as targets instead
 (the classification above), not denied by this rule.
 
-**(W) Write-bearing flags, for every target** (not built, 2026-11-30). Some flags make git itself
+**(W) Write-bearing flags, for every target** (built in part, 2026-12-16, nexus-h0krx.12: `--output`, `archive -o`, `format-patch -o` and `--output-directory`, `merge-file`'s first file and the `bundle create` file are placed by where they resolve when the command runs outside the primary; `bugreport`, `diagnose` and the other verbs below are not built). Some flags make git itself
 write a file at a path the command names. The list is closed:
 
 - `--output=<file>` (or `--output <file>`) on `diff`, `log`, `show`,
@@ -824,8 +911,10 @@ subagents share one index, it holds by guidance only: the amended Git row
 (Decision 4) and the orchestration skill.
 
 **Deny text.** One short message per row, each naming the target it
-resolved and the working shape: for (A) and (G), "run it in a linked
-worktree, or hand back the diff"; for (B), which row and why the state is
+resolved and the working shape: for (A) and (G), as built, "In your
+worktree, use && after cd or git -C. Else stop and hand back; do not reword
+or reroute" (the 2026-11-29 wording, "run it in a linked worktree, or hand
+back the diff", is superseded); for (B), which row and why the state is
 shared; for (W), which flag, the path it resolved, and "write the file
 outside the primary, or hand it back"; for (C), the spell-it-plainly
 sentence; for a failure path, which step could not be read. No message is
@@ -894,13 +983,14 @@ the sense that the forced value is the strictest rule that exists. The
 The row's text says "linked worktrees exempt", which tells an agent in a
 shared session worktree that it may commit, the opposite of ruling 2's
 guidance. Under `target` and `strict` the row changes to: "| Git | The
-primary checkout is read-only for agents: a hook denies the non-read git it
-can see, and the seatbelt list applies. Shared state is guidance only. In a
-worktree your caller also works in, hand back
-diffs+paths unless your brief says to commit. |" (amended 2026-11-30: row A
-only, so the hook denies the git commands aimed at the primary that it can
-see, the seatbelt's list applies, and shared state is guidance; the text is
-short because the SubagentStart total has a byte budget). The constant is in the wheel
+primary checkout is read-only for agents: a hook denies non-read git it can
+see; the seatbelt list applies. After `cd`, use `&&` or `git -C`. In a worktree
+your caller also works in, hand back diffs+paths unless your brief says to
+commit. |" (amended 2026-11-30: row A only, so the hook denies the git
+commands aimed at the primary that it can see and the seatbelt's list applies;
+amended 2026-12-16: the "shared state is guidance only" sentence went and the
+`cd` sentence came in, for the same byte count, because the SubagentStart
+total has a byte budget with no room to grow). The constant is in the wheel
 (`src/nexus/hooks/subagent_start.py`); its audience entry's evidence names
 both values. This is why Phase 1 needs a full conexus PyPI release, not the
 plugin-only fast lane.
@@ -1279,6 +1369,16 @@ classified "denied correctly". A false allow of a command row A should have
 denied stops the phase: fix, add its case to the table, and restart the 14
 days. Oracle lines caused by a named accepted gap do not stop it.
 
+The denial count is of denials whose primary is a real checkout (the nexus
+primary or its worktrees). Denials whose primary is an RDR-268 harness
+repository, a path under `/private/tmp/rdr268.*` or the same directory as
+`/tmp/rdr268.*`, are left out of the 10-a-day bar, the per-day counts and
+the 50-denial sample (Sam, 2026-12-16, T2
+`nexus/sam-ruling-rdr260-asks-and-stress-cost-2026-12-16`, `rdr260-harness-rows`
+option 1). The soak report prints them on their own line, with a count per
+path, so the exclusion stays visible. A denial that logs no target, or one
+cut to its tail, cannot be placed and counts.
+
 ### Phase 3: Delete the proximity scan
 
 #### Step 1: Tests first
@@ -1603,9 +1703,91 @@ temporary log.
   by its value in every spelling. Gap text corrected: a literal alias body
   is not shell-filled, the guard does not read paths inside it, and a
   hidden verb denies only when aimed at the primary.
+- 2026-12-15: Soak fixes (nexus-h0krx.4 to .7, Sam's ruling of the same day):
+  a later pipeline stage no longer replaces the chain's fallback; inert
+  verbs by what they write; loop and function bodies, `$PWD`, `mktemp -d`,
+  `$$`, substitution bodies and identity variables resolved, each with a
+  failed-`cd` twin that denies; a name set after `&&` is its value or
+  nothing once the chain ends; row A's deny text names the fix (chain with
+  `&&` or use `git -C`). Wording added to match the reviewed code.
+- 2026-12-16: Fix round 2 (nexus-h0krx.7, two reviews of c77f83a8ad): the `mktemp -d`
+  placement is withdrawn; a name set where it may not run is unknown (compound
+  bodies, `||`, pipeline stages, background lists, subshells, `read` and the other
+  rewrites); a negated `cd`, a backgrounded list and the last pipeline stage are
+  read; a loop or function body that can change directory unseen is unplaced; a
+  function is placed in every directory the whole text reaches. The Git row and
+  the deny text name the habit as an instruction to the agent's own commands.
+- 2026-12-16: Fix round 3 (nexus-h0krx.4, .9 to .13, the confirmation review of 32c0ed1438):
+  `printf -vW` and the other joined `-v` forms, `((...))` (it runs in the current
+  shell), `$((...))`, array elements, `exec {W}>`, `coproc NAME` and prefix
+  assignments on other commands make a name unknown; `merge-file`, `apply`,
+  `config`, `branch`, `tag` and `stash` read their flags from the parsed walk, not
+  from raw words; a called function that changes directory, and a function or alias
+  that stands in for `cd`, leave the directory unresolved, and an alias runs as the
+  text it holds; `coproc`, `exec -a` and `time -p` run the command they hold; an
+  output path is judged where it resolves, from a worktree too; a `trap` body is a
+  command that may run anywhere (the accepted gap is withdrawn); a `$( )` inside a
+  function body runs where the function is called.
+- 2026-12-16: Fix round 4 (nexus-h0krx.4, .9 to .13, the final review of e10b267444; Sam chose to fail closed): an alias
+  value with shell syntax, a trap body with a quote, an escape or an expansion, a command word the text does not fix, and an
+  unquoted expansion used as a git argument with an unknown or splitting value are unresolved text, denied when the text
+  holds a git word; `-o` is read inside `archive` and `format-patch` short clusters; a wrapper's option cluster is read
+  letter by letter; a name holding `--output=<path>` is read as that flag. Case-table rows corrected: the alias row
+  (an alias runs as words only when it holds only words), the trap row (the declined gap is withdrawn), the
+  output-prefix row (three characters after the dashes, and the short clusters) and the coproc row (`NAME` belongs to the
+  `{` and `(` forms).
+- 2026-12-16: Fix round 5 (nexus-h0krx.4, the review of 3a721acd58; Sam: fix three, narrow check): the git-word test of the
+  unresolved-text deny removes quotes and backslashes first (`alias h='gi""t'`, `trap 'c""d x' DEBUG; g\it add f`), alias
+  values and trap bodies included; `[[` opens a test only as the first word of its command, so `echo [[; $X x; git add f`
+  no longer hides a command word; the guard's text trigger is the parser's own test, so the two cannot disagree on
+  `/usr/bin/gi? add f`, `$'\x67it' add f` or `gi""t add f`; unresolved text with a git command the reader assembled from
+  names (`G=gi; H=t; $G$H add f`) is denied too. Open: `"$@"` as one word (nexus-h0krx.14), `$(...)` as a whole flag
+  (.15), top-level `eval`, `source` and `chdir` (.16), `sudo -D` (.17), a glob command word before an option (.18).
 - 2026-12-14: Confirmation round (nexus-h0krx.1): more boolean and valued
   clone flags (`--ipv4`, `--ipv6`, `--object-format`, `--no-<valued flag>`)
   known outside the primary; the alias depth is 8 in the code and here
   (a chain of 8 is read to its end, a 9th alias denies); the case folds of
   an alias key, name and chain pinned; gap 2 also names config-file and
   `GIT_CONFIG_COUNT` aliases; the reason `--template` denies is stated.
+- 2026-12-16: The soak bar counts only denials whose primary is a real checkout
+  (nexus-h0krx.20, Sam's ruling of the same day): RDR-268 harness repos under
+  `/private/tmp/rdr268.*` (and `/tmp/rdr268.*`) are left out of the 10-a-day
+  bar and the sample, and the soak report lists them on their own line.
+- 2026-12-16: Sam ruled on ask `rdr260-object-writers` (T2
+  `nexus/sam-ruling-rdr260-asks-and-stress-cost-2026-12-16`, option 1) that
+  object-only writers pass from the primary; his review ruling the same day
+  (T2 `nexus/sam-ruling-rdr260-object-writers-review-2026-12-16`) narrowed it
+  to `hash-object -w` and `stash create`. `merge-tree --write-tree` and the
+  two-operand form stay denied because they can run a merge driver; `stash
+  create` may refresh the index file's stat data under `index.lock`.
+  `write-tree` and every other writing form stay denied, each with a deny twin
+  in the case table (nexus-h0krx.19).
+- 2026-12-16: Row A's variable check, which read only `PAGER` and `EDITOR`, now reads
+  the names git documents as running a program or reading a config file the agent wrote
+  (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`,
+  `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG`, `GIT_EXTERNAL_DIFF`, `GIT_EXEC_PATH`,
+  `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_PROXY_COMMAND`, `GIT_PAGER`, `GIT_EDITOR`,
+  `GIT_SEQUENCE_EDITOR`), a review of nexus-h0krx.19 having shown `GIT_CONFIG_COUNT=1
+  GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=touch git status` pass from the primary
+  (nexus-h0krx.21).
+- 2026-12-16: Two reviews of that change (T2 `ah/review-8161feb838-nexus-h0krx.21-2026-12-16-code-review-expert`,
+  `ah/critique-8161feb838-nexus-h0krx.21-2026-12-16-r1-substantive-critic`) added: `VISUAL`, `SSH_ASKPASS`,
+  `HOME`, `XDG_CONFIG_HOME` and `GIT_ALLOW_PROTOCOL` to the list, and an `ext::` word to the denials; round 4's
+  rule for text that sets a name where no `NAME=value` word shows (a distinctive `GIT_*` or `SSH_ASKPASS` name anywhere
+  in the text, the common names `PAGER`, `EDITOR`, `VISUAL`, `HOME`, `XDG_CONFIG_HOME` only where set, `.`, `source`,
+  `eval`, a name the shell fills in, `env -S`, `set -k`/`set -a`, `$'..'` escapes); `GIT_TRACE*` and
+  `GIT_REDIRECT_*` placed like `--output`; and a fix to the reader, which did not read the prefix assignments
+  of `n=X; env $n=1 git commit` once a name had filled the command word in. Every name but `GIT_CONFIG` has a
+  real-git run with a control; `GIT_CONFIG` runs no program (`git config` reads the agent file) and has its own
+  run; `GIT_REDIRECT_*` take effect on Windows only and have none. `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH` and
+  `DYLD_*` stay off the list, by Sam's ruling (T2 `nexus/sam-ruling-rdr260-path-ld-gap-2026-12-16`): a known gap
+  of the same class as hidden commands (nexus-h0krx.21).
+- 2026-12-16: Row A's deny text for a command the payload cwd alone sent to the main checkout says a `cd` from an
+  earlier Bash call does not carry over in a subagent, and to use `git -C <worktree>` or `cd <worktree> && git` in one
+  call; a command with its own `cd` or `-C` keeps the older text (nexus-h0krx.22). The text is hedged ("If you
+  cd'd in an earlier call, it does not carry over"), since the reason may be a flag, and `sudo -D`, `--chdir`,
+  `-c core.worktree=`, `GIT_COMMON_DIR=`, `GIT_OBJECT_DIRECTORY=` and `eval`/`source` keep the older text too.
+- 2026-12-16: The confirmation of that change (T2 `ah/confirm-1fe0e4849c-nexus-h0krx.21-2026-12-16-r2-code-review-expert`)
+  found an `env -S` operand attached to the flag (`env -S"HOME=<dir>" git status`) and a name reference (`declare -n r=HOME;
+  r=<dir>`) still passing; both now deny, with a real-git run each, and an `env -S` naming a git dir is unresolved for every
+  target (nexus-h0krx.21).

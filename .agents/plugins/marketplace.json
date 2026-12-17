@@ -9,7 +9,7 @@
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/Hellblazer/nexus.git",
-        "ref": "v8.10.3",
+        "ref": "v8.10.4",
         "path": "./codex/conexus"
       },
       "policy": {
@@ -23,7 +23,7 @@
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/Hellblazer/nexus.git",
-        "ref": "v8.10.3",
+        "ref": "v8.10.4",
         "path": "./codex/sn"
       },
       "policy": {
@@ -37,7 +37,7 @@
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/Hellblazer/nexus.git",
-        "ref": "v8.10.3",
+        "ref": "v8.10.4",
         "path": "./codex/conexus-prose-edit"
       },
       "policy": {

@@ -11,6 +11,8 @@ sampled (RDR-260 Investigation 2). A flag must match exactly: git accepts an una
 """
 from __future__ import annotations
 
+import re
+
 from typing import NamedTuple
 
 #: The git release the built-in command list below was taken from (``git --list-cmds=builtins,main``). A test compares
@@ -47,6 +49,15 @@ GIT_GLOBAL_OPTIONS: frozenset[str] = frozenset("""
 
 #: Wrappers the seatbelt skips; the command after them is the one that runs.
 WRAPPERS: frozenset[str] = frozenset({"env", "command", "exec", "nohup", "sudo", "nice", "timeout", "time", "builtin"})
+
+#: Options of those wrappers that take a value, on top of the seatbelt's own list (``_user_git_seatbelt._WRAPPER_VALUE_FLAGS``): the
+#: value is the next word (or the rest of a short cluster), not the command.
+WRAPPER_VALUED_EXTRA: dict[str, frozenset[str]] = {
+    "exec": frozenset({"-a"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "env": frozenset({"-a", "-P", "--argv0"}),
+    "sudo": frozenset({"--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--chroot", "--close-from"}),
+}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Row A: the read-only allowlist
@@ -85,7 +96,7 @@ _DIFF = _spec(
     ignore-space-at-eol ignore-blank-lines ignore-cr-at-eol function-context no-prefix relative text
     irreversible-delete ita-invisible-in-index no-ext-diff no-textconv compact-summary dirstat cumulative
     pickaxe-all pickaxe-regex no-color-moved no-index-stat shortstat default-prefix no-relative skip-to rotate-to
-    no-rename-empty rename-empty ws-error-highlight no-stat""",
+    no-rename-empty rename-empty ws-error-highlight no-stat no-index""",
     valued="""diff-filter unified abbrev word-diff word-diff-regex src-prefix dst-prefix line-prefix ignore-submodules
     submodule inter-hunk-context anchored diff-algorithm find-object color-moved color-moved-ws stat-width stat-name-width
     stat-count stat-graph-width break-rewrites detect-renames diff-merges""",
@@ -103,7 +114,7 @@ _LOG = _merge(
         do-walk grep-reflog show-notes-by-default""",
         valued="""max-count skip since until after before author committer grep pretty format date notes decorate-refs
         decorate-refs-exclude glob exclude encoding min-parents max-parents show-notes since-as-filter""",
-        short="cmtgi", shortv="nLE", digits=True,
+        short="cmtgiFE", shortv="nL", digits=True,
     ),
 )
 _SHOW = _merge(_LOG, _spec(long="quiet"))
@@ -183,6 +194,13 @@ _READ: dict[str, Spec] = {
     "archive": _spec(long="worktree-attributes list verbose", valued="format prefix add-file add-virtual-file mtime", short="lv0123456789", digits=True),
     "cherry": _spec(long="verbose abbrev", short="v"),
     "ls-remote": _spec(long="heads tags refs quiet symref get-url", valued="sort", short="qht"),
+    # nexus-h0krx.5: verbs that write nothing to the repository they run in. diff-tree and range-diff read commits and print, patch-id
+    # reads stdin. hash-object takes -w since nexus-h0krx.19 (Sam, 2026-12-16): it writes one unreferenced loose object, no ref, no tree
+    # contents and no HEAD.
+    "range-diff": _merge(_DIFF, _spec(long="no-dual-color left-only right-only notes no-notes", valued="creation-factor")),
+    "diff-tree": _merge(_LOG, _spec(long="root no-commit-id stdin recursive", short="r")),
+    "hash-object": _spec(long="stdin stdin-paths no-filters literally", valued="path", short="w", shortv="t"),
+    "patch-id": _spec(long="stable unstable verbatim"),
     "describe-dummy": _spec(),
 }
 _WORKTREE_LIST = _spec(long="porcelain verbose", valued="expire", short="vz")
@@ -200,14 +218,22 @@ _WORKTREE_ADD = _spec(long="detach quiet checkout no-checkout guess-remote no-gu
 _CONFIG_READ = _spec(
     long="""get get-all get-regexp list show-origin show-scope name-only null bool int bool-or-int path includes
     no-includes local global system worktree fixed-value""",
-    valued="type default", short="lzt",
+    valued="type default file blob", short="lzt", shortv="f",
 )
 _REMOTE_READ = _spec(long="verbose push all", short="vn")
+# Verbs that read when their flags say so and write otherwise; read_only_ok holds the condition.
+_APPLY = _spec(
+    long="""check stat numstat summary reverse index cached verbose quiet recount ignore-space-change ignore-whitespace unidiff-zero
+    no-add binary allow-empty inaccurate-eof""",
+    valued="whitespace directory exclude include", short="Rvq", shortv="pC",
+)
+_MERGE_FILE = _spec(long="stdout quiet diff3 zdiff3 ours theirs union", valued="marker-size diff-algorithm", short="pq", shortv="L")
+_MERGE_TREE = _spec(long="trivial-merge")
 
 #: Verbs the allowlist reads, for the case-table non-vacuity test (a verb listed here needs an allow case).
 READ_VERBS: tuple[str, ...] = tuple(sorted(
     {v for v in _READ if v != "describe-dummy"}
-    | {"branch", "tag", "worktree", "remote", "config", "fetch", "stash"}
+    | {"branch", "tag", "worktree", "remote", "config", "fetch", "stash", "apply", "merge-file", "merge-tree", "reflog", "bundle"}
 ))
 
 #: Flags that deny on the primary whatever the verb (they run a command or write a file).
@@ -215,6 +241,56 @@ EXEC_FLAGS: tuple[str, ...] = ("--output", "--open-files-in-pager", "--ext-diff"
 #: ``-c`` keys that are benign for a read.
 BENIGN_C_PREFIXES: tuple[str, ...] = ("color.", "advice.")
 BENIGN_C_KEYS: frozenset[str] = frozenset({"core.quotepath", "log.decorate", "diff.noprefix"})
+#: Environment variables that make git run a program, or read a config file the agent wrote (``core.fsmonitor``, ``core.pager``,
+#: ``diff.external``, an alias, an ``ext::`` remote), when they are set for a git command aimed at the main checkout. Each is in git's
+#: documentation (git(1), git-config(1), git-var(1)); ``tests/test_git_target_program_env.py`` runs the real git against every one,
+#: and gives the reason for the one that runs no program (``GIT_CONFIG``, which makes ``git config`` read an agent file).
+#: ``GIT_TRACE*`` and ``GIT_REDIRECT_*`` write a file at the path they are given and are placed like ``--output`` (``is_trace_env``).
+#: Not here: ``PATH``, ``LD_PRELOAD``, ``LD_LIBRARY_PATH`` and ``DYLD_*``. Each needs a planted file (a ``git`` on a path, a library)
+#: and gives nothing a script run from the primary does not already give. They are a known gap of the same class as hidden commands
+#: (row C is not built), by Sam's ruling of 2026-12-16 (T2 ``nexus/sam-ruling-rdr260-path-ld-gap-2026-12-16``).
+PROGRAM_ENV: frozenset[str] = frozenset({
+    "PAGER", "EDITOR", "VISUAL", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_EXTERNAL_DIFF", "GIT_EXEC_PATH",
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_PROXY_COMMAND", "GIT_ALLOW_PROTOCOL",
+    "HOME", "XDG_CONFIG_HOME",
+    "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+})
+#: ``GIT_CONFIG_KEY_<n>`` and ``GIT_CONFIG_VALUE_<n>`` carry the pairs ``GIT_CONFIG_COUNT`` counts.
+PROGRAM_ENV_PREFIXES: tuple[str, ...] = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+#: Names that are everyday words in a command (``$HOME``, ``git grep EDITOR``): the text scan reads them only where they are set.
+COMMON_ENV: frozenset[str] = frozenset({"PAGER", "EDITOR", "VISUAL", "HOME", "XDG_CONFIG_HOME"})
+
+
+def is_program_env(name: str) -> bool:
+    """True when assigning *name* can make a git command run a program or read a config file the agent wrote."""
+    up = name.upper()
+    return up in PROGRAM_ENV or up.startswith(PROGRAM_ENV_PREFIXES)
+
+
+def is_trace_env(name: str) -> bool:
+    """``GIT_TRACE``, ``GIT_TRACE2*``, ``GIT_TRACE_*``, ``GIT_REDIRECT_STDERR`` and ``GIT_REDIRECT_STDOUT``: each names a file git writes."""
+    up = name.upper()
+    return up.startswith("GIT_TRACE") or up in ("GIT_REDIRECT_STDERR", "GIT_REDIRECT_STDOUT")
+
+
+#: A trace value that names no file: a flag, a file descriptor, or a redirect to one.
+TRACE_NO_FILE = frozenset({"", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "true", "false", "yes", "no", "on", "off", "2>&1", "1>&2"})
+_DISTINCT_ENV = "|".join(sorted((n for n in PROGRAM_ENV if n not in COMMON_ENV), key=len, reverse=True))
+#: A distinctive name anywhere in the text (quotes and backslashes already removed): set, exported, built by ``printf -v`` or ``read``.
+ENV_NAME_RE = re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=-S))(?:GIT_CONFIG_(?:KEY|VALUE)_\w*|" + _DISTINCT_ENV + r")(?![A-Za-z0-9_])", re.IGNORECASE)
+_COMMON_ENV = "|".join(sorted(COMMON_ENV, key=len, reverse=True))
+#: A common name where it is set: ``NAME=``, ``NAME+=``, ``${NAME:=``, or the operand of a command that sets names.
+COMMON_ENV_RE = re.compile(
+    r"(?:(?<![\w$])|(?<=-S))(?:" + _COMMON_ENV + r")(?:\+|:)?="
+    r"|(?:^|[\s;&|(])(?:export|declare|typeset|readonly|local|read|mapfile|readarray|getopts|let|for|env|printf\s+-v)\s+(?:-\S+\s+)*(?:" + _COMMON_ENV + r")(?![A-Za-z0-9_])")
+
+
+def env_name_in(text: str) -> "str | None":
+    """The program-running name *text* holds anywhere a shell could set it, else None. *text* has its quotes and backslashes removed."""
+    m = ENV_NAME_RE.search(text) or COMMON_ENV_RE.search(text)
+    return None if m is None else re.sub(r"\s+", " ", m.group(0)).strip(" \t;&|(")[:30]
+
+
 #: Global options that are safe to carry on a read; ``-C``, ``--git-dir`` and ``--work-tree`` are read as targets.
 GLOBAL_OK: frozenset[str] = frozenset({
     "-C", "--git-dir", "--work-tree", "--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs",
@@ -225,10 +301,13 @@ GLOBAL_OK: frozenset[str] = frozenset({
 GLOBAL_VALUED: frozenset[str] = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source"})
 
 
-def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
-    """``(every flag is on *spec* exactly, the first flag that is not, the positionals)``. Words that do not start with
-    ``-`` are positionals; a flag that takes a value takes the next word when written without ``=``."""
+def _walk_seen(spec: Spec, args: list[str]) -> tuple[bool, str, list[str], frozenset[str]]:
+    """``(every flag is on *spec* exactly, the first flag that is not, the positionals, the flags that are flags)``. Words that do not
+    start with ``-`` are positionals; a flag that takes a value takes the next word when written without ``=``, and that word is
+    its value, never a flag; ``--`` ends the flags. The last item holds each flag as ``--name`` or ``-c``: the one place a verb's
+    condition (``--check``, ``-p``, ``--list``) may be read from, never the raw words."""
     pos: list[str] = []
+    seen: set[str] = set()
     i = 0
     while i < len(args):
         a = args[i]
@@ -242,7 +321,8 @@ def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
         if a.startswith("--"):
             name, eq, _val = a[2:].partition("=")
             if name not in spec.long:
-                return False, a, pos
+                return False, a, pos, frozenset(seen)
+            seen.add("--" + name)
             if name in spec.valued and not eq:
                 i += 1
             continue
@@ -253,14 +333,21 @@ def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
         while j < len(cluster):
             ch = cluster[j]
             if ch in spec.shortv:
+                seen.add("-" + ch)
                 if j == len(cluster) - 1:
                     i += 1
                 break
             if ch in spec.short or (spec.digits and ch.isdigit()):
+                seen.add("-" + ch)
                 j += 1
                 continue
-            return False, a, pos
-    return True, "", pos
+            return False, a, pos, frozenset(seen)
+    return True, "", pos, frozenset(seen)
+
+
+def _walk(spec: Spec, args: list[str]) -> tuple[bool, str, list[str]]:
+    ok, why, pos, _seen = _walk_seen(spec, args)
+    return ok, why, pos
 
 
 def _flags_ok(spec: Spec, args: list[str]) -> tuple[bool, str]:
@@ -272,6 +359,39 @@ def _positionals(args: list[str], spec: Spec) -> list[str]:
     return _walk(spec, args)[2]
 
 
+#: Verbs whose read-only form depends on a flag or word being absent (``apply`` without ``--check``, ``reflog expire``): a
+#: word the shell fills in at run time could be that flag or word, so each word is read as its literal value, and one that has none
+#: (an unknown variable, a substitution, a glob, a brace) or splits into several denies.
+STRICT_WORD_VERBS: frozenset[str] = frozenset({"apply", "merge-file", "merge-tree", "reflog", "bundle", "hash-object"})
+
+
+#: Of those, the verbs whose words are all files or revisions: a name that holds a value only when the chain before it ran is its value
+#: or nothing, and nothing leaves the verb without that operand. (``bundle`` and ``merge-file`` take their operands by place.)
+MAYBE_UNSET_OK: frozenset[str] = frozenset({"apply", "hash-object", "merge-tree", "reflog"})
+
+
+def stash_create_ok(args: list[str]) -> tuple[bool, str]:
+    """``stash create [<message>]`` with the words after it: a message, and no word that starts with a dash. It builds a commit object for the
+    dirty state and stores it nowhere: no ref (``refs/stash`` included), no tree contents, no HEAD. Like ``git status``, it may refresh the
+    stat data of the index file under ``index.lock``. It takes no flags (git reads a dash-led word as part of the message); one denies."""
+    if any(a.startswith("-") for a in args):
+        return False, "stash create with a flag"
+    return True, ""
+
+
+def help_only(verb: str, args: list[str]) -> bool:
+    """``git <builtin> -h`` and ``git <builtin> --help``, and nothing after them: git prints the usage, or runs ``git help``
+    on the verb, before the command does anything (git.c). With a word after it, ``-h`` may be a flag of the verb."""
+    return len(args) == 1 and args[0] in ("-h", "--help") and verb in GIT_BUILTINS
+
+
+def _exec_prefix(flag: str) -> bool:
+    """A long flag git reads as one of ``EXEC_FLAGS`` by its prefix (``--out``, ``--ext``, ``--textc``): parse-options takes a unique
+    prefix of a long name. ``--text`` is a flag of its own and stays."""
+    name = flag[2:] if flag.startswith("--") else ""
+    return len(name) >= 3 and name != "text" and any(f[2:].startswith(name) for f in EXEC_FLAGS)
+
+
 def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, str]:
     """``(allowed, why not)``: is ``git <verb> <args>`` on the read-only allowlist, every flag included. The two
     conditioned writes (``fetch`` and ``worktree add``) are here, with their conditions. *target_exists* answers whether a
@@ -280,26 +400,44 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
         if a == "--":
             break
         low = a.split("=", 1)[0]
-        if low.startswith("-O") or low in EXEC_FLAGS:
+        if low.startswith("-O") or low in EXEC_FLAGS or _exec_prefix(low):
             return False, a
+    if help_only(verb, args):
+        return True, ""  # usage, or the manual page: nothing is written
     if verb in _READ:
         ok, why = _flags_ok(_READ[verb], args if verb != "stash" else args)
         return ok, why
+    if verb == "apply":  # a dry run or a report writes nothing; the default applies the patch to the tree
+        ok, why, _pos, seen = _walk_seen(_APPLY, args)
+        if not ok:
+            return False, why
+        return bool(seen & {"--check", "--stat", "--numstat", "--summary"}), "apply that writes (needs --check, --stat, --numstat or --summary)"
+    if verb == "merge-file":  # without -p the result is written over the first file: the caller judges where that is
+        ok, why, out = merge_file_ok(args)
+        return (ok and not out), why or "merge-file writes its first file without -p"
+    if verb == "merge-tree":  # three operands is the old form that writes nothing; --write-tree writes the merge into the object store
+        ok, why = _flags_ok(_MERGE_TREE, args)
+        if not ok:
+            return False, why
+        return len(_positionals(args, _MERGE_TREE)) == 3, "merge-tree writes objects (--write-tree, or the two-operand form)"
+    if verb == "reflog":  # expire, delete and drop rewrite the logs
+        ok, why = _flags_ok(_LOG, args)
+        if not ok:
+            return False, why
+        pos = _positionals(args, _LOG)
+        return not pos or pos[0] not in ("expire", "delete", "drop"), "reflog " + (pos[0] if pos else "")
     if verb == "branch":
-        ok, why = _flags_ok(_BRANCH_LIST, args)
+        ok, why, pos, seen = _walk_seen(_BRANCH_LIST, args)
         if not ok:
             return False, why
-        listing = any(
-            a.split("=", 1)[0] in ("-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "--show-current", "-a", "-r")
-            for a in args
-        )
-        return (listing or not _positionals(args, _BRANCH_LIST)), "branch with a name"
+        listing = bool(seen & {"-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "--show-current", "-a", "-r"})
+        return (listing or not pos), "branch with a name"
     if verb == "tag":
-        ok, why = _flags_ok(_TAG_LIST, args)
+        ok, why, pos, seen = _walk_seen(_TAG_LIST, args)
         if not ok:
             return False, why
-        listing = any(a.split("=", 1)[0] in ("-l", "--list", "--contains", "--merged", "--no-merged", "--points-at") or a.startswith("-n") for a in args)
-        return (listing or not _positionals(args, _TAG_LIST)), "tag with a name"
+        listing = bool(seen & {"-l", "--list", "--contains", "--merged", "--no-merged", "--points-at", "-n"})
+        return (listing or not pos), "tag with a name"
     if verb == "remote":
         pos = [a for a in args if not a.startswith("-")]
         flags = [a for a in args if a.startswith("-")]
@@ -307,10 +445,10 @@ def read_only_ok(verb: str, args: list[str], target_exists=None) -> tuple[bool, 
             return False, "remote flag"
         return (not pos or pos[0] in ("show", "get-url")), "remote " + (pos[0] if pos else "")
     if verb == "config":
-        ok, why = _flags_ok(_CONFIG_READ, args)
+        ok, why, _pos, seen = _walk_seen(_CONFIG_READ, args)
         if not ok:
             return False, why
-        read = any(a.split("=", 1)[0] in ("--get", "--get-all", "--get-regexp", "--list", "-l") for a in args) or (args[:1] in (["get"], ["list"]))
+        read = bool(seen & {"--get", "--get-all", "--get-regexp", "--list", "-l"}) or (args[:1] in (["get"], ["list"]))
         return read, "config write"
     return False, verb
 
@@ -326,6 +464,75 @@ def fetch_ok(args: list[str]) -> tuple[bool, str]:
         if any(c in a for c in "$`") or "NXSUBST" in a:  # a word the shell fills in at run time may be a ``src:dst`` refspec, or several words
             return False, "fetch operand is not a literal"
     return True, ""
+
+
+def merge_file_ok(args: list[str]) -> tuple[bool, str, str]:
+    """``merge-file`` with its three operands: ``(ok, why, file it writes)``, the file being the first operand unless ``-p`` or
+    ``--stdout`` sends the result to the output ("" then)."""
+    ok, why, pos, seen = _walk_seen(_MERGE_FILE, args)
+    if not ok:
+        return False, why, ""
+    if len(pos) != 3:
+        return False, "merge-file operands", ""
+    return True, "", "" if seen & {"-p", "--stdout"} else pos[0]
+
+
+def output_paths(verb: str, args: list[str]) -> list[str]:
+    """The words of ``git <verb> <args>`` that name a file or directory it writes outside the repository's own files: ``--output``
+    (diff, log, show, archive), ``archive -o``, ``format-patch -o`` and ``--output-directory``, the first operand of ``merge-file``
+    unless ``-p`` or ``--stdout`` sends the result to the output, and the file ``bundle create`` writes. Flags are read until ``--``."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        name = a.split("=", 1)[0][2:] if a.startswith("--") else ""
+        if len(name) >= 3 and ("output".startswith(name) or "output-directory".startswith(name)):  # git takes a unique prefix of a long name
+            if "=" in a:
+                out.append(a.split("=", 1)[1])
+            elif i < len(args):
+                out.append(args[i])
+                i += 1
+        elif verb in ("archive", "format-patch") and a.startswith("-") and not a.startswith("--") and "o" in a[1:]:
+            k = a.index("o", 1)  # `-o`, `-ko`, `-no`, `-so`, `-ksno`: the letter `o` ends the cluster's flags; its value is what follows it or the next word
+            if len(a) > k + 1:
+                out.append(a[k + 1:])
+            elif i < len(args):
+                out.append(args[i])
+                i += 1
+    if verb == "merge-file":
+        ok, _why, first = merge_file_ok(args)
+        out.extend([first] if ok and first else [] if ok else [a for a in args if not a.startswith("-")])
+    elif verb == "bundle" and args[:1] == ["create"]:
+        ok, _why, first = bundle_ok(args)
+        out.extend([first] if ok and first not in ("", "-") else [] if ok else [a for a in args[1:] if not a.startswith("-")])
+    return out
+
+
+_BUNDLE_QUIET = frozenset({"-q", "--quiet", "--progress", "--no-progress"})
+
+
+def bundle_ok(args: list[str]) -> tuple[bool, str, str]:
+    """``bundle verify|list-heads <file>`` and ``bundle create <file> <revs>`` read the repository; ``(ok, why, output file)``, the
+    file being what ``create`` writes ("" for the other two, "-" for stdout). The caller judges where that file is. ``unbundle``
+    writes objects and is not here; ``create`` takes the quiet and progress flags and ``--version=<n>`` before the file, and after
+    it revisions and ``--all`` only."""
+    sub, rest = (args[0] if args else ""), args[1:]
+    if sub not in ("create", "verify", "list-heads"):
+        return False, "bundle " + sub, ""
+    flags = 0
+    while flags < len(rest) and (rest[flags] in _BUNDLE_QUIET or (sub == "create" and rest[flags].startswith("--version="))):
+        flags += 1
+    rest = rest[flags:]
+    if not rest or (rest[0].startswith("-") and rest[0] != "-"):
+        return False, "bundle " + sub + " file", ""
+    if sub != "create":
+        return (len(rest) == 1 or sub == "list-heads"), "bundle " + sub + " operands", ""  # list-heads takes optional refs
+    if any(a.startswith("-") and a != "--all" for a in rest[1:]):
+        return False, "a flag on bundle create beyond the quiet, progress and --all ones", ""
+    return True, "", rest[0]
 
 
 def worktree_add_ok(args: list[str], exists) -> tuple[bool, str]:
@@ -372,6 +579,10 @@ NEW_REPO_BOOL = {
                        ipv4 ipv6""".split()),
     "init": frozenset("quiet bare shared".split()),
 }
+#: ``GIT_`` variables that say who a commit is by and nothing else: a ``clone`` or ``init`` that sets them still writes only its destination.
+GIT_IDENTITY_VARS: frozenset[str] = frozenset({
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
+})
 #: ``--separate-git-dir`` is the one flag whose value must resolve. ``--template`` is read too, as a value that need not.
 NEW_REPO_PATH_FLAGS = frozenset(("separate-git-dir",))
 #: What a refused ``clone`` or ``init`` in the primary is told it may be.

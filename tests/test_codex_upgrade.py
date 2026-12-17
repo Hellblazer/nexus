@@ -115,7 +115,9 @@ def converge(home: Path, run, **kw):
 def test_a_lagging_plugin_that_the_refresh_brings_current_reports_the_update(tmp_path: Path) -> None:
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     run = FakeCodex(tmp_path, versions=["0.1.0", plugins.wheel_version()])
-    assert converge(tmp_path, run) == "Codex plugins updated. Start a new Codex session to load them."
+    assert converge(tmp_path, run) == (
+        "Codex plugin files updated. Review the hooks and restart Codex Desktop before verifying a receiving thread."
+    )
     assert [c[2] for c in run.calls] == ["list", "marketplace", "list"]
 
 
@@ -134,11 +136,44 @@ def test_a_missing_codex_cli_names_the_command_to_run_by_hand(tmp_path: Path, mo
     notice = plugins.converge_codex(home=tmp_path, dry_run=False, run=pytest.fail)
     assert asked == [("codex", True)]
     assert notice == "Codex CLI unavailable. Check plugin updates with codex plugin marketplace upgrade nexus-plugins"
+
+
+def _bundle_runner(expected: Path):
+    versions = iter(["0.1.0", plugins.wheel_version()])
+    verbs: list[str] = []
+
+    def run(argv, **kwargs):
+        assert argv[0] == str(expected), argv
+        verbs.append(argv[2])
+        rows = [{"pluginId": "conexus@nexus-plugins", "version": next(versions)}] if argv[2] == "list" else []
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"installed": rows}))
+
+    return run, verbs
+
+
+def test_the_desktop_bundle_runs_the_update_when_no_codex_is_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "config.toml").write_text(GIT_MARKET)
     bundle = tmp_path / "codex"
     bundle.touch(mode=0o755)
     monkeypatch.setattr(codex_doctor, "MAC_APP_CODEX", (bundle,))
-    notice = plugins.converge_codex(home=tmp_path, dry_run=False, run=pytest.fail)
-    assert notice and f"{bundle} plugin marketplace upgrade nexus-plugins" in notice
+    monkeypatch.setattr(plugins, "which_off_cwd", lambda name, *, allow_batch=False: None)
+    run, verbs = _bundle_runner(bundle)
+    notice = plugins.converge_codex(home=tmp_path, dry_run=False, run=run)
+    assert notice and notice.startswith("Codex plugin files updated.")
+    assert verbs == ["list", "marketplace", "list"]
+
+
+def test_the_desktop_bundle_wins_over_a_codex_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Desktop reads the plugin cache the bundled CLI maintains, so the update runs with that binary even when `codex` is on PATH."""
+    (tmp_path / "config.toml").write_text(GIT_MARKET)
+    bundle = tmp_path / "codex"
+    bundle.touch(mode=0o755)
+    monkeypatch.setattr(codex_doctor, "MAC_APP_CODEX", (bundle,))
+    monkeypatch.setattr(plugins, "which_off_cwd", lambda name, *, allow_batch=False: "/usr/local/bin/codex")
+    run, verbs = _bundle_runner(bundle)
+    notice = plugins.converge_codex(home=tmp_path, dry_run=False, run=run)
+    assert notice and notice.startswith("Codex plugin files updated.")
+    assert verbs == ["list", "marketplace", "list"]
 
 
 def test_a_wheel_version_that_does_not_parse_leaves_the_marketplace_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,7 +234,7 @@ def test_upgrade_refreshes_the_server_block_after_the_plugins(tmp_path: Path) ->
     (home / "config.toml").write_text(config.replace("/opt/nx/bin/nx-mcp-codex", "/old/tool/bin/nx-mcp-codex"), encoding="utf-8")
     run = FakeCodex(home, versions=["0.1.0", plugins.wheel_version()])
     notice = converge(home, run, which=BIN.get)
-    assert notice and notice.splitlines()[0] == "Codex plugins updated. Start a new Codex session to load them."
+    assert notice and notice.splitlines()[0].startswith("Codex plugin files updated. Review the hooks and restart Codex Desktop")
     assert notice.splitlines()[1].startswith(f"Codex servers in {home / 'config.toml'} refreshed")
     assert tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
 

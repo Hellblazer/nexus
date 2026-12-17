@@ -9,6 +9,7 @@ every case, or the module's own tables.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -35,6 +36,7 @@ from tests.hooks.audience_harness import plain_home, write_user_settings
 
 import _git_target as G  # noqa: E402 -- the cases module puts the routing directory on sys.path
 import _git_target_oracle as O  # noqa: E402
+import _git_target_parse as P  # noqa: E402
 import _git_target_resolver as RS  # noqa: E402
 import _git_target_tables as T  # noqa: E402
 import _user_git_seatbelt as SB  # noqa: E402
@@ -446,6 +448,90 @@ def test_the_seatbelts_function_is_put_back_when_decide_raises(world: World, mon
     assert SB._run_git is original
 
 
+# ---- a drive letter after one slash (nexus-h0krx.6) -----------------------------------------------------------------------------------
+# `S=<scratch>/s-$$` that never ran leaves `$S/C:/Users/x/primary/r` as `/C:/Users/x/primary/r`. Windows resolves that as `C:/Users/x/primary/r`,
+# so the guard must place it in the primary. The tests force Windows path semantics (`os.name`) around the pure calls only, so they run on
+# macOS and Linux too (pytest and pathlib must not see the forged name).
+
+
+@contextlib.contextmanager
+def _as_os(name: str):
+    old = os.name
+    os.name = name
+    try:
+        yield
+    finally:
+        os.name = old
+
+
+def _as_windows():
+    return _as_os("nt")
+
+
+def _fwd(path: "str | None") -> "str | None":
+    return None if path is None else path.replace("\\", "/")
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("/C:/Users/x/primary/r", "C:/Users/x/primary/r"),
+    ("/c:\\Users\\x", "c:\\Users\\x"),
+    ("/C:/", "C:/"),
+    ("/C:", "/C:"),  # no separator after the colon: not a drive path
+    ("/C:x", "/C:x"),
+    ("//C:/x", "//C:/x"),  # two slashes: a UNC prefix, left to the platform
+    ("/c/Users/x", "C:/Users/x"),  # the MSYS spelling is still read
+    ("C:/x", "C:/x"),
+    ("/usr/x", "/usr/x"),
+])
+def test_a_drive_letter_after_one_slash_is_read_as_the_drive_on_windows(raw: str, expected: str) -> None:
+    with _as_windows():
+        got = G._native(raw)
+    assert got == expected
+
+
+def test_a_drive_letter_after_one_slash_is_left_alone_off_windows() -> None:
+    with _as_os("posix"):
+        drive = G._native("/C:/Users/x")
+        msys = G._native("/c/Users/x")
+    assert drive == "/C:/Users/x"
+    assert msys == "/c/Users/x"
+
+
+def test_every_reading_of_a_path_places_a_slash_drive_path_on_the_drive() -> None:
+    """The lexical join, the raw join and the physical join all take the drive reading, and so does ``cd``."""
+    with _as_windows():
+        lex = _fwd(G._join("/base", "/C:/Users/x/primary/r", {}))
+        lex_abs = _fwd(G._join(None, "/C:/Users/x/primary/r", {}))
+        raw = _fwd(G._raw_path("/base", "/C:/Users/x/../y", {}))
+        cd1 = _fwd(P._cd_target(["/C:/Users/x/primary"], None, {}, False))
+        cd2 = _fwd(P._cd_target(["/C:\\Users\\x"], "/base", {}, False))
+    assert lex == "C:/Users/x/primary/r"
+    assert lex_abs == "C:/Users/x/primary/r"
+    assert raw == "C:/Users/x/../y"
+    assert cd1 == "C:/Users/x/primary"
+    assert cd2 == "C:/Users/x"
+    if not WINDOWS:
+        assert G._join("/base", "/C:/x", {}) == "/C:/x"
+        assert P._cd_target(["/C:/x"], None, {}, False) == "/C:/x"
+
+
+def test_an_unset_name_before_a_primary_path_is_placed_in_the_primary_on_windows() -> None:
+    """The case ``cd <sibling> && S=<scratch>/s-$$; git clone URL $S/<primary>/r``: with the cd failed, ``$S`` is empty and the
+    destination is ``/<primary>/r``, which on Windows (``C:/...``) reads as ``/C:/...``."""
+    classified: list[str] = []
+
+    class Res:
+        def classify(self, path: str) -> str:
+            classified.append(_fwd(path))
+            return "primary" if _fwd(path).startswith("C:/repos/primary") else "elsewhere"
+
+    ctx = type("Ctx", (), {"res": Res()})()
+    with _as_windows():
+        placed = G._place(ctx, "/base", "/C:/repos/primary/r", {})
+    assert placed == "primary"
+    assert "C:/repos/primary/r" in classified
+
+
 # ---- the tables ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -740,3 +826,142 @@ def test_the_stop_hook_still_delivers_its_nudge_when_the_comparison_takes_its_wh
 
 def test_the_pre_tool_use_oracle_keeps_the_rdrs_one_second() -> None:
     assert O.MAX_S <= 1.0, "the PreToolUse oracle keeps the RDR's one second"
+
+
+# ---- the cd habit is where an agent reads it (nexus-h0krx.7) ------------------------------------------------------------------------
+
+
+def test_the_cd_habit_is_in_every_place_an_agent_reads_it() -> None:
+    """After a `cd`, git is chained with `&&` or given `-C`: the rules file (for the agent's own commands too, inside the 8,000-character
+    cap the hook enforces), the shared agent protocol, the SubagentStart Git row and row A's deny text."""
+    root = pathlib.Path(__file__).resolve().parents[1]
+    rules = (root / ".nexus" / "subagent-rules.md").read_text(encoding="utf-8")
+    assert len(rules) <= 8000, f"the hook leaves a rules file over 8,000 characters out ({len(rules)})"
+    assert "in your own commands" in rules and "chain git with `&&` or use `git -C <your worktree>`" in rules
+    protocol = (root / "conexus" / "resources" / "agent-shared" / "CONTEXT_PROTOCOL.md").read_text(encoding="utf-8")
+    assert "chain the git command with `&&`" in protocol and "`git -C <worktree>`" in protocol
+    row = (root / "src" / "nexus" / "hooks" / "subagent_start.py").read_text(encoding="utf-8")
+    assert "After `cd`, use `&&` or `git -C`." in row
+    text = G._text("A", what="commit", target="/p/primary")
+    assert "In your worktree, use && after cd or git -C." in text and "stop and hand back" in text
+
+
+# ---- round 4 (nexus-h0krx.4): text the reader cannot follow ----------------------------------------------------------------------------
+
+
+def _causes(command: str) -> list[str]:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    return list(P.parse(command, "/work").unresolved)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("git -C $W add f", {"W"}), ('git -C "$W" add f', set()), ("git -C ${W} $X", {"W", "X"}), ('echo "$(git -C $W x)"', {"W"}),
+    ("echo '$W'", set()), ("echo $'a\\'$W'", set()), ('echo "a $W b"', set()), ("echo $@ $1 \"$2\"", {"@", "1"}), ('echo `git $W`', {"W"}),
+    ('echo "`git -C $W x`"', {"W"}), ("echo \\$W", set()), ('x="$W"; git $V', {"V"}),
+])
+def test_unquoted_names_reads_the_names_a_text_expands_outside_quotes(text: str, expected: set) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert set(P.unquoted_names(text)) == expected
+
+
+def test_every_round_four_cause_fires_on_a_case_of_the_table() -> None:
+    """Non-vacuity: each unresolved-text cause the code names is the cause of at least one deny row, and the allow rows next to it are not."""
+    fired: set[str] = set()
+    for c in C.CASES:
+        if "round4" in c.tags and c.row and "<" in c.cmd:
+            fired |= set(_causes(c.cmd.replace("<primary>", "/p").replace("<sibling>", "/s").replace("<nested>", "/n")))
+    assert {"alias-syntax", "trap-text", "command-word", "word-split"} <= fired, fired
+
+
+def test_unresolved_text_denies_only_when_it_holds_a_git_word() -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert _causes("alias g='a; b'; make test") == ["alias-syntax"]
+    assert not any(P.git_call(c) for c in P.parse("alias g='a; b'; make test", "/work").cmds)
+    synthetic = [c for c in P.parse("alias g='a; b'; git status", "/work").cmds if c.words[:2] == ["git", "alias-syntax"]]
+    assert len(synthetic) == 1 and synthetic[0].dirs == (None,)
+    assert [c.words for c in P.parse("$G add f", "/work").cmds if c.words[0] == "git"] == [["git", "command-word"]]  # an expansion and a git verb
+    # a value whose own text holds the git word the command's text does not (`$'gi''t'` reads as `$git` once the quotes are gone)
+    assert [c for c in P.parse("alias g=$'gi''t'; g", "/work").cmds if c.words[:2] == ["git", "alias-syntax"]]
+
+
+@pytest.mark.parametrize("flag,valued,expected", [
+    ("-la", {"-a"}, (2, "a", "")), ("-ao", {"-f", "-o"}, (2, "o", "")), ("-ox", {"-f", "-o"}, (1, "o", "x")), ("-nu", {"-u"}, (2, "u", "")),
+    ("-iC", {"-C", "-u"}, (2, "C", "")), ("-C/x", {"-C"}, (1, "C", "/x")), ("-ip", {"-u"}, (1, None, "")), ("-10", {"-n"}, (1, None, "")),
+])
+def test_a_wrappers_option_cluster_is_read_letter_by_letter(flag: str, valued: set, expected: tuple) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert P._cluster(flag, frozenset(valued)) == expected
+
+
+@pytest.mark.parametrize("verb,args,expected", [
+    ("format-patch", ["-ko", "d", "-1"], ["d"]), ("format-patch", ["-no../d", "-1"], ["../d"]), ("format-patch", ["-ksno", "d"], ["d"]),
+    ("archive", ["-vo", "x.tar", "HEAD"], ["x.tar"]), ("format-patch", ["-k", "-1"], []), ("format-patch", ["--", "-ko", "d"], []),
+    ("archive", ["--format=tar", "HEAD"], []), ("diff", ["-ko", "d"], []),
+])
+def test_output_paths_reads_o_inside_a_short_cluster(verb: str, args: list, expected: list) -> None:
+    assert T.output_paths(verb, args) == expected
+
+
+# ---- round 5 (nexus-h0krx.4): a git word hidden by quotes or backslashes; `[[` as an argument; the gate and the parser read git the same way ----
+
+
+@pytest.mark.parametrize("text", [
+    'gi""t add f', "g\\it add f", "\"gi\"t add f", "g'i't add f", "alias h='gi\"\"t'", "/usr/bin/gi\"\"t add f", "\"/usr/bin/\"g\\it add f", "gi\\\nt add f",
+])
+def test_a_git_word_split_by_quotes_or_backslashes_is_a_git_word(text: str, monkeypatch) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert P.has_git_text(text) and P.has_git_word(text), text
+    monkeypatch.setattr(P, "unquote", lambda t: t)  # revert the stripping: the same text holds no git word
+    assert not P.has_git_text(text) and not P.has_git_word(text), text
+
+
+@pytest.mark.parametrize("text", ['echo "gi" "t"', "echo gi t", 'echo "digit" l\\s', "ls 'x'\"y\"", "github.com/x", "echo '.git'", 'echo "a-git"', "echo gi; echo t"])
+def test_the_stripping_does_not_join_words_or_find_a_git_word_in_other_names(text: str) -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert not P.has_git_text(text), text
+
+
+def test_an_alias_value_or_a_trap_body_with_a_quote_split_git_word_makes_the_text_a_git_command() -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    for text in ("alias h='gi\"\"t'; cd /p; h add f", "alias h='cd /p;echo'; h; gi\"\"t add f", "trap 'c\"\"d /p' DEBUG; g\\it add f"):
+        parsed = P.parse(text, "/work")
+        assert parsed.unresolved and parsed.git_text, text
+        assert [c.words for c in parsed.cmds if c.words[:1] == ["git"] and c.words[1:2] == [parsed.unresolved[0]]], text
+    assert not P.parse("alias h='\"ls\"'; h -l", "/work").git_text
+
+
+@pytest.mark.parametrize("command", [
+    "/usr/bin/gi? add f", "$'\\x67it' add f", '"$G" add f', "$G$H add f", 'gi""t add f', "g\\it add f", "$G add f", "ls -la", "cd /p && git add f", "echo $'a\\nb'",
+    "/usr/bin/gi[t] add f", "{git,-C,/p,add,f}", "git-add f", "env FOO=1 \"git\" add f", "echo ok", "",
+])
+def test_the_gate_trigger_and_the_parsers_git_text_agree(command: str) -> None:
+    """The gate skips the rule when its trigger finds no git in the text: it must read the text as the parser does, or a command the parser
+    would deny never reaches it."""
+    import _git_target_gate as GT  # noqa: PLC0415
+    import _git_target_parse as P  # noqa: PLC0415
+
+    assert GT.trigger(command) is P.has_git_text(command) is G.verdict_relevant(command), command
+    if command in ("/usr/bin/gi? add f", "$'\\x67it' add f", 'gi""t add f', "g\\it add f", "$G add f"):
+        assert GT.trigger(command), command
+
+
+def test_a_double_bracket_opens_a_test_only_as_the_first_word_of_a_command() -> None:
+    import _git_target_parse as P  # noqa: PLC0415
+
+    def synthetic(text: str) -> list:
+        return [c for c in P.parse(text, "/work").cmds if c.words[:2] == ["git", "command-word"]]
+
+    for text in ("echo [[; $X /p; git add f", "read G; : [[ ; $G add f", "read G; printf %s [[ ; $G add f", 'read G; "[[" ; $G add f',
+                 "read G; test [[ ; $G add f", "read G; X=1 [[ ; $G add f", "read G; [[ x ]]; \"[[\"; $G add f", "read G; echo [[; [[ x ]]; $G add f"):
+        assert synthetic(text), text
+    for text in ("[[ -n $a && $b == x ]] && git status", "if [[ -n $a && $b == x ]]; then git status; fi", "! [[ -n $a && $b == x ]] && git status",
+                 "[[ x ]] && [[ -n $a && $b == y ]]; git status"):
+        assert not synthetic(text), text
+    assert P._dbrack_opens("[[ a ]]; echo [[ ; \"[[\"; '[[' x; \\[[ ; a[[ ; ${x}[[") == 2
