@@ -827,3 +827,41 @@ def test_a_stale_success_and_a_later_failure_of_pytest_gate_does_not_read_green_
 def test_a_failed_run_followed_by_a_green_rerun_reads_green_on_the_tag_sha(tmp_path: Path) -> None:
     rerun = [_run("pytest-gate", "failure"), _run("pytest-gate", "success"), _run("lint", "skipped")]
     assert _run_rule1(tmp_path, '!= "skipped"', rerun) == [], "the latest run of each check decides; a failure the rerun superseded is not a refusal"
+
+
+# ---- the picks gate (nexus-zzbtl) ------------------------------------------------------------------------------------------
+
+_PICKS_GATE = "scripts/check_release_picks_green.py"
+
+
+def _numbered_rule(n: int) -> str:
+    """Rule *n* of "The go and the rules of a cut", the one line, whitespace collapsed (the skill has other numbered lists)."""
+    text = _text()
+    start = text.index("## The go and the rules of a cut")
+    nxt = re.search(r"^## ", text[start + 5 :], re.M)
+    body = text[start : start + 5 + (nxt.start() if nxt else len(text))]
+    match = re.search(rf"^{n}\. .*$", body, re.M)
+    assert match, f"no rule {n} line under the rules of a cut"
+    return _flat(match.group(0))
+
+
+def test_the_picks_gate_is_called_at_step_7_after_the_merges_and_before_the_first_push() -> None:
+    step7 = _step("7")
+    assert f"uv run python {_PICKS_GATE} --release-ref HEAD --base origin/main --develop origin/develop" in step7
+    assert "After any cherry-pick or merge into the release branch and before its first push" in step7
+    assert step7.index("git merge origin/main") < step7.index(_PICKS_GATE), "the gate runs after the merge of main, never before it"
+
+
+def test_the_picks_gate_is_called_in_the_release_branch_fix_rules_4_and_7() -> None:
+    assert _PICKS_GATE in _numbered_rule(4)
+    rule7 = _numbered_rule(7)
+    assert f"uv run python {_PICKS_GATE} --release-ref HEAD" in rule7
+    assert "before every later push to the release branch" in rule7
+    assert rule7.index(_PICKS_GATE) < rule7.index("select_affected_tests"), "the picks gate comes before the affected-test selection"
+
+
+def test_the_picks_gate_text_names_flags_and_exits_the_script_has() -> None:
+    src = (ROOT / _PICKS_GATE).read_text(encoding="utf-8")
+    for flag in ("--release-ref", "--base", "--develop"):
+        assert f'"{flag}"' in src, f"the skill names {flag}; the script has no such flag"
+    assert "Exit 2 means gh or git could not be read" in _step("7")
