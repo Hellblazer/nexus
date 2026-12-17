@@ -125,6 +125,13 @@ def ci_wait_cmd(
     sha = sha.lower()
     # No default repo and no default owner: the origin remote names both, and when it cannot the flag is named.
     origin = _slug_from_origin(_origin_url())
+    if (repo is None or gh_repo is None) and not _has_commit(sha):
+        # The origin speaks for the sha only when this checkout holds it: run from another repository, the wait would
+        # park an hour on a board topic and a GitHub repository that can never list the sha (halcyon, 2026-12-17).
+        click.echo(f"{sha[:12]} unusable: {sha} is not a commit in this checkout, so its origin remote does not say which "
+                   "repository the sha is in; run from a checkout of that repository (fetch first), or give --repo and "
+                   "--gh-repo OWNER/NAME")
+        raise SystemExit(ci_wait.EXIT_UNUSABLE)
     if repo is None:
         if origin is None:
             click.echo(f"{sha[:12]} unusable: cannot tell which repo's board to wait on: no origin remote with a repo "
@@ -279,6 +286,12 @@ def _origin_url(cwd: Any = None) -> str:
     is none, no git, or no repository. A seam: a test replaces it. Read by :mod:`nexus.ci_base`, which every ``nx ci``
     command shares."""
     return ci_base.remote_url("origin", cwd=cwd)
+
+
+def _has_commit(sha: str) -> bool:
+    """Whether *sha* (full or a prefix) names a commit in the repository the current directory is in. A seam: a test
+    replaces it."""
+    return ci_base.has_commit(sha)
 
 
 def _slug_from_origin(url: str) -> tuple[str, str] | None:

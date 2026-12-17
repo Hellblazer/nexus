@@ -141,7 +141,9 @@ def _wait(monkeypatch: pytest.MonkeyPatch, repo: Path, *extra: str) -> tuple[Any
     monkeypatch.chdir(repo)
     monkeypatch.setattr(ci_cmd, "_wait_for_ci", fake_wait)
     monkeypatch.setattr("nexus.identity.work.Label", NoLabel)
-    result = CliRunner().invoke(ci_cmd.ci_group, ["wait", SHA[:12], *extra])
+    # A commit of this checkout when it has one: without --repo and --gh-repo the wait refuses a sha it does not hold.
+    head = subprocess.run([VCS, "rev-parse", "--verify", "-q", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip() or SHA
+    result = CliRunner().invoke(ci_cmd.ci_group, ["wait", head[:12], *extra])
     return result, seen
 
 
