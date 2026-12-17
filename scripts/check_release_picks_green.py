@@ -41,10 +41,13 @@ B. Every other non-merge commit R in ``fork..<release-ref>`` (a pick, a develop 
    RDR-260 guard pushes went red before their fix pushes went green):
    - G is the first commit after D on ``--ancestry-path D..<develop>`` whose run is green (a later red or an active run is passed over);
    - G passes 3 itself (``pytest-gate``, Java when X touches ``service/``) and 4 below, so the pick's change is intact at G;
-   - every non-merge commit on ``--ancestry-path X..G`` (G included) that touches a path X touches is the develop twin of a commit
-     this release also carries, so the fix that made it green ships with it.
-   Otherwise the red refuses as before, naming why it was not superseded. Known limit: merge commits on that path are not read, so
-   a fix that reached develop only through a merge is not seen as a fix and does not block either.
+   - the release carries (as a pick's develop twin, or as an ancestor of the release ref) every non-merge commit on
+     ``--ancestry-path D..G``, G included, whatever files it touches: those pushes turned the red run green, and a fix in a file X
+     does not touch (the test X's guard broke, an inventory entry) is as much the fix as one in X's own files;
+   - and every non-merge commit on ``--ancestry-path X..D`` that touches a path X touches, for the same reason.
+   Otherwise the red refuses as before, naming why it was not superseded; the remedy is to pick the named commit or cut at G.
+   Known limit: ``--ancestry-path`` from X reads only X's descendants and ``--no-merges`` skips merges, so a commit that reached
+   develop through a merge (a main back-merge) is not required and does not block. Develop is linear apart from those back-merges.
 4. The release must carry nothing CI at D did not test, limited to what X changed. R is the release-ref's tree, P is X^. For each
    path X touches, lines are counted as multisets (stripped, blank lines ignored). Refuse when:
    - the release carries a line X adds that D lacks (``count_R > count_D``, and D holds fewer copies than X's own file does);
@@ -249,7 +252,7 @@ class Row:
             return f"{_short(self.release_sha)}  refused: {self.refusal}"
         verdict = f"refused: {self.refusal}" if self.refusal else "ok"
         if self.red_at and not self.refusal:
-            verdict = f"ok (red at {_short(self.red_at)}, superseded by {_short(self.covering)} with its fixes picked)"
+            verdict = f"ok (red at {_short(self.red_at)}, superseded by {_short(self.covering)}; the release carries every push between)"
         return f"{_short(self.release_sha)}  twin={_short(self.twin)}  covering={_short(self.covering)}  {verdict}"
 
 
@@ -352,12 +355,19 @@ class Checker:
         reason = reason or self.untested(x, g)
         if reason:
             return None, f"at {_short(g)}: {reason}"
+        def carried(c: str) -> bool:
+            return c in self.picked or _is_ancestor(c, self.release, self.cwd)
+
+        fixes = _git_text(["rev-list", "--no-merges", "--topo-order", "--reverse", "--ancestry-path", f"{red}..{g}"], self.cwd).split()
+        for c in fixes:
+            if not carried(c):
+                return None, f"{_short(c)} landed between the red run on {_short(red)} and the green run on {_short(g)} and the release does not carry it"
         paths = self._touched(x)
-        between = _git_text(["rev-list", "--no-merges", "--topo-order", "--reverse", "--ancestry-path", f"{x}..{g}"], self.cwd).split()
-        for c in between:
+        before = _git_text(["rev-list", "--no-merges", "--topo-order", "--reverse", "--ancestry-path", f"{x}..{red}"], self.cwd).split()
+        for c in before:
             shared = sorted(paths & self._touched(c))
-            if shared and c not in self.picked and not _is_ancestor(c, self.release, self.cwd):
-                return None, f"{_short(c)} changes {shared[0]} before {_short(g)} and the release does not carry it"
+            if shared and not carried(c):
+                return None, f"{_short(c)} changes {shared[0]} before the red run on {_short(red)} and the release does not carry it"
         return g, ""
 
     # -- the release carries nothing CI at D did not test (step 4)
