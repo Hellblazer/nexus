@@ -8,7 +8,8 @@ the tests inside that one session.
 The repetition is a session-scoped parameter on every test, so pytest orders the items run by run (every test once, then every test a
 second time) and keeps session fixtures alive across the runs. The id of each item gains ``stressrun<N>``, so repeated tests do not
 share a node id and the JUnit file says which run each case belongs to (:func:`run_of` reads it back). Without ``--stress-repeat``
-the plugin does nothing. A module-scoped fixture is set up once per module per run, as it would be in a fresh process.
+the plugin does nothing. A module-scoped fixture is set up once per module per run, as it would be in a fresh process. A test that skips ``pytest_generate_tests`` (a
+``unittest.TestCase``, a doctest) is not repeated; the script reads the shortfall as a case-count gap.
 """
 from __future__ import annotations
 
@@ -37,16 +38,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                      help="run every test N times in this session (scripts/stress_new_tests.py: one engine boot, N runs)")
 
 
-@pytest.fixture(scope="session")
-def _stress_run(request: pytest.FixtureRequest) -> int:
+@pytest.fixture(scope="session", name="_stress_run")
+def stress_run(request: pytest.FixtureRequest) -> int:
     return request.param
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
-    count = metafunc.config.getoption("--stress-repeat")
+    count = int(metafunc.config.getoption("--stress-repeat") or 0)
     if count < 1:
         return
     metafunc.fixturenames.append("_stress_run")
     metafunc.parametrize("_stress_run", range(1, count + 1), indirect=True, scope="session",
-                      ids=[f"{RUN_ID}{n}" for n in range(1, count + 1)])
+                         ids=[f"{RUN_ID}{n}" for n in range(1, count + 1)])

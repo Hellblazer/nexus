@@ -20,7 +20,15 @@ kill as foreign. This reproduces those conditions before the push:
    environment). The integration files run in one pytest process that repeats every test ``--runs`` times (``scripts/_stress_repeat.py``,
    nexus-zzbtl.26): the engine substrate boots once, not once a run. A run is every test once; its cases carry ``stressrun<N>`` in
    their ids, so the proof counts, names and judges the runs as before. The signal fence prints one verdict a session; a foreign signal
-   is placed in the run its test's id names, and one that names none is red in every run.
+   is placed in the run its test's id names. The verdict is red in every run when any listed event names no run, when the fence cut its
+   list of 20 (``... N more distinct``), or when the listed events add up to less than its ``foreign=`` count.
+
+   What one session does not repeat, by design (Sam, 2026-12-16): the engine boot under load, and the cold state of a fresh process
+   (module imports, per-process caches such as the one in ``tests/db/test_http_aspects_stores_integration.py``, the first connection)
+   are sampled once, in run 1; runs 2 to 25 start warm. Each test still gets its own tenant, so engine state does not carry over. A race
+   in the boot, or one that needs a cold process, is seen once in 25, not in each. A test that cannot be repeated (a ``unittest.TestCase``
+   or a doctest skips ``pytest_generate_tests``) has one case, in run 1: a run with fewer cases than run 1 is red and the proof's detail
+   names the gap.
 2. The CI-shaped pass: the integration files run once, not under load, with the ``--strip-tool`` tools (default ``codex``) off
    ``PATH``, writing JUnit XML that ``scripts/assert_integration_affected_ran.py`` checks for non-vacuity, as CI's affected-integration
    job does.
@@ -29,16 +37,22 @@ A file that collects no test under either expression and carries a mark that kee
 exempt: the proof says so per file and the leg names it. A loaded run that executes no test is red whatever pytest exited. A range
 whose files collect nothing at all, with no mark to say why, is red.
 
-``--max-minutes`` (default 30) bounds the whole loop: reaching it writes state ``partial``, which no gate accepts, naming the file that
-took the most time. After the first run the script prints an estimate of the whole loop, and stops there when the estimate is more than
-1.5 times the limit. Measured on chas (lab-4c8g, 16 burners, 2026-12-15): a unit-only range with this repo's heaviest new test file takes
+``--max-minutes`` (default 30, or 60 when a stressed file has integration tests) bounds the whole loop: reaching it writes state
+``partial``, which no gate accepts. The unit runs go first. After the first unit run the script prints an estimate of the unit loop and
+stops there when the estimate is more than 1.5 times the limit, naming the file that took the most time; the same limit ends the loop
+after any later run. The integration session has no estimate and no per-run progress: it is one process whose JUnit file is written at
+the end. Measured on chas (lab-4c8g, 16 burners, 2026-12-15): a unit-only range with this repo's heaviest new test file takes
 42 s a run (25 runs: 18 min). The integration session boots the engine substrate once (80 s under load, 18 s unloaded; it took 80 s in
-every one of 25 runs before nexus-zzbtl.26) and is bounded by what is left of the limit when it starts: killed there, it writes state
-``partial`` and its runs are not counted (pytest writes its JUnit file at the end).
+every one of 25 runs before nexus-zzbtl.26; a range with one small integration file took 84 s in all on lab-m) and is bounded by what is
+left of the limit when it starts: killed there, it writes state ``partial``, names the integration files (not the slowest one: nothing
+was read) and none of its runs is counted. A session that leaves no JUnit file, or fails to collect, is ``failed`` with the real exit in
+``failure_tails`` (``vacuous`` is a session that exits 0 or 5 and executes nothing).
 
 It writes a proof (``--proof``, default ``stress.json``, resolved against ``--repo``) in the style of ``scripts/watched_pytest.py``:
 ``platform``, ``tree`` (``<tip>^{tree}``), ``tree_dirty``, ``runs_made`` and per-file ``runs_made``, ``failures``, per-file seconds and
-the CI-shape pass. ``scripts/push_check_gate.py`` takes it with ``--proof`` (the ``stress-new-tests`` leg,
+the CI-shape pass. ``integration_session`` (``repeat``, ``seconds``, ``exit`` and, when a run is short of cases, ``case_count_gaps``)
+is the one-process integration run; it is absent when no stressed file has integration tests or the session did not start.
+``scripts/push_check_gate.py`` takes it with ``--proof`` (the ``stress-new-tests`` leg,
 ``scripts/_push_check_stress.py``): report mode, it never refuses a push. Exit 0 passed, exempt, empty or rehearsal; 1 red or partial;
 2 bad arguments, a host that is not Linux, a host with no engine jar, or a range git cannot read.
 
@@ -412,26 +426,51 @@ def read_junit_runs(path: Path, files: list[str], runs: int) -> list[JunitRead]:
     return [_read_cases(cases, files) for cases in grouped]
 
 
-#: A line the fence prints for a foreign signal: ``  foreign: {"call": ..., "test": "<node id>", ...}``.
+#: A line the fence prints for a foreign signal: ``  foreign: {"call": ..., "test": "<node id>", "repeats": n, ...}``.
 _FENCE_EVENT = re.compile(r"^\s*foreign: (\{.*\})\s*$", re.MULTILINE)
+_FENCE_COUNT = re.compile(r"signal fence \([^)]*\): .*\bforeign=(\d+)")
+_FENCE_MORE = re.compile(r"^\s*\.\.\. \d+ more distinct", re.MULTILINE)
 
 
 def fence_red_runs(output: str, runs: int) -> set[int]:
     """The runs of a repeated session in which the signal fence was red. The fence prints one verdict for the whole session, and names the
-    test of each foreign signal: that test's repetition id says the run. A verdict with no test that names a run (the signal came between
-    tests, or the list was cut) is red in every run, because it cannot be placed in one."""
+    test of each foreign signal: that test's repetition id says the run. The verdict is placed in the runs its events name only when it
+    can be placed whole: when one listed event names no run (the signal came between tests), the list was cut (``... N more distinct``;
+    the fence lists 20), or the listed events add up to fewer than the ``foreign=`` count, every run is red."""
     if not _FENCE_RED.search(output):
         return set()
     named: set[int] = set()
+    listed, whole = 0, True
     for line in _FENCE_EVENT.findall(output):
         try:
-            test = json.loads(line).get("test")
-        except (ValueError, AttributeError):
+            event = json.loads(line)
+            test, repeats = event.get("test"), int(event.get("repeats", 1))
+        except (ValueError, AttributeError, TypeError):
+            whole = False
             continue
+        listed += repeats
         found = _RUN.search(test) if isinstance(test, str) else None
         if found and 1 <= int(found.group(1)) <= runs:
             named.add(int(found.group(1)))
-    return named or set(range(1, runs + 1))
+        else:
+            whole = False
+    total = _FENCE_COUNT.search(output)
+    if _FENCE_MORE.search(output) or (total and listed < int(total.group(1))):
+        whole = False
+    return named if named and whole else set(range(1, runs + 1))
+
+
+def case_gaps(reads: list[JunitRead], files: list[str]) -> dict[int, list[str]]:
+    """The runs (from 2) of a repeated session in which a file has a different number of cases than in run 1, with the files. A test that
+    skips ``pytest_generate_tests`` (a ``unittest.TestCase``, a doctest) is not repeated: it has no run id, so its one case lands in run 1
+    and the other runs are one short, a stress of it once and not 25 times."""
+    gaps: dict[int, list[str]] = {}
+    for number, read in enumerate(reads[1:], 2):
+        for name in files:
+            now, first = sum(read.per_file[name].values()), sum(reads[0].per_file[name].values())
+            if now != first:
+                gaps.setdefault(number, []).append(f"{name} ({now} cases in run {number}, {first} in run 1)")
+    return gaps
 
 
 def _tail(output: str) -> list[str]:
@@ -574,6 +613,7 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
     made: dict[str, set[int]] = {f: set() for f in stress_files}   # the runs each file made: a run both groups made counts once
     completed: list[int] = []                                   # runs each group finished; the proof's runs_made is the smallest
     vacuous_runs = 0
+    gap_detail = ""
 
     def tally(read: JunitRead, number: int, *, seen_only: bool) -> None:
         for name, stats in read.per_file.items():
@@ -585,21 +625,25 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
             if not seen_only or sum(stats.values()):
                 made[name].add(number)
 
-    def conclude(number: int, prefix: str, read: JunitRead, group_files: list[str], rc: int, output: str, fence_red: bool, took: str) -> None:
-        """Judge one run of one group: red when it exited non-zero, executed nothing in a file, or the fence was red in it."""
+    def conclude(number: int, prefix: str, read: JunitRead, group_files: list[str], rc: int, output: str, fence_red: bool, took: str, *,
+                 failed: bool | None = None, gap: bool = False) -> None:
+        """Judge one run of one group: red when it exited non-zero, executed nothing in a file, or the fence was red in it. *rc* is the exit
+        pytest really had (the tail and the vacuous test read it); *failed* says whether this run failed on it, which for one run of a shared
+        session is not what the session's exit says. A run is vacuous only when the exit is 0 or 5 and *gap* (a run short of cases) is not why."""
         nonlocal vacuous_runs
         idle = [f for f in group_files if f not in allowed and read.per_file[f]["passed"] + read.per_file[f]["failed"] == 0]
         vacuous = bool(idle)                                    # per file: another file's passes do not stand in for one that ran nothing
         for name in idle:
             if name not in proof["vacuous_files"]:
                 proof["vacuous_files"].append(name)
-        ok = rc == 0 and not vacuous and not fence_red
+        bad = rc != 0 if failed is None else failed
+        ok = not bad and not vacuous and not fence_red and not gap
         log(f"stress run {number}/{runs} ({prefix}): {'ok' if ok else 'RED'} (exit {rc}, {read.executed} executed){took}")
         if ok:
             return
         if number not in proof["failed_runs"]:
             proof["failed_runs"].append(number)
-        vacuous_runs += vacuous and not fence_red and rc in (0, 5)
+        vacuous_runs += vacuous and not fence_red and not gap and rc in (0, 5)
         for node in read.failed:
             proof["flaky"][node] = proof["flaky"].get(node, 0) + 1
         if len(proof["failure_tails"]) < _NAMED_TAILS:
@@ -676,13 +720,21 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
                 else:
                     reads = read_junit_runs(junit, integ_files, runs)
                     fenced = fence_red_runs(done.output, runs)
+                    gaps = case_gaps(reads, integ_files)
                     explained = any(r.failed or any(r.per_file[f]["passed"] + r.per_file[f]["failed"] == 0 for f in integ_files if f not in allowed)
-                                    for r in reads) or bool(fenced)
+                                    for r in reads) or bool(fenced) or bool(gaps)
+                    unexplained = done.returncode != 0 and not explained      # no run explains the exit (a crash, a collection error): all are red
                     for number, read in enumerate(reads, 1):
                         tally(read, number, seen_only=True)
-                        rc = (1 if read.failed else 0) if explained or done.returncode == 0 else done.returncode   # no run explains a non-zero exit: all are red
-                        conclude(number, "integ", read, integ_files, rc, done.output, number in fenced, "")
-                    completed.append(sum(1 for r in reads if r.cases))
+                        conclude(number, "integ", read, integ_files, done.returncode, done.output, number in fenced, "",
+                                 failed=bool(read.failed) or unexplained, gap=number in gaps)
+                    if gaps:
+                        shown = sorted(gaps)
+                        proof["integration_session"]["case_count_gaps"] = {str(n): gaps[n] for n in shown}
+                        gap_detail = (f"; {len(gaps)} run(s) had a different number of cases than run 1 ({gaps[shown[0]][0]}"
+                                      f"{', ...' if len(gaps) > 1 or len(gaps[shown[0]]) > 1 else ''}): a test that is not repeated (a unittest.TestCase, a doctest) "
+                                      "runs once in the session, so it is not stressed 25 times")
+                    completed.append(sum(1 for r in reads if any(sum(r.per_file[f].values()) for f in integ_files)))   # runs that have a case of a stressed file
                     log(f"integration session: {session_s:.0f}s for {runs} repetitions (exit {done.returncode})")
     finally:
         burner_stop(procs)
@@ -695,7 +747,8 @@ def run_stress(repo: Path, base: str, tip: str, *, runs: int, burners: int, work
         proof["state"] = "vacuous" if vacuous_runs == proof["failures"] else "failed"
         proof["detail"] = (f"{proof['failures']} of {runs} stress run(s) red"
                            + (f"; the signal fence was red in run(s) {sorted(proof['fence_red_runs'])}" if proof["fence_red_runs"] else "")
-                           + (f"; executed no test in a run: {', '.join(proof['vacuous_files'][:5])}" if proof["vacuous_files"] else ""))
+                           + (f"; executed no test in a run: {', '.join(proof['vacuous_files'][:5])}" if proof["vacuous_files"] else "")
+                           + gap_detail)
     proof["fence_red_runs"].sort()
     proof["signal_fence_red"] = bool(proof["fence_red_runs"])
 
@@ -851,7 +904,7 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None, burners
     parser.add_argument("--run-timeout", type=int, default=DEFAULT_RUN_TIMEOUT_S, help="seconds one unit pytest run may take (default 1800); the integration session is bounded by --max-minutes instead")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help=f"the whole loop's limit in minutes (default {DEFAULT_MAX_MINUTES}, {DEFAULT_MAX_MINUTES_INTEGRATION} when a stressed file has integration "
-                             "tests); reaching it, or an estimate over 1.5x of it after run 1, writes state partial")
+                             "tests); reaching it, an estimate over 1.5x of it after the first unit run, or a kill of the integration session at it, writes state partial")
     parser.add_argument("--allow-dirty", action="store_true",
                         help="run on a checkout that is not clean or not the tip (a rehearsal: the proof is marked dirty and no gate accepts it)")
     parser.add_argument("--allow-non-linux", action="store_true", help="run on a host that is not Linux (a rehearsal: the signal fence is Linux-only)")

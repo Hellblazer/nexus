@@ -189,14 +189,14 @@ class FakeRunner:
                  integ_junit: str = "normal", on_run=None, fail_output: str = "", auto_exempt: bool = True, integ_rc: int = 0, ci_rc: int = 0,
                  skip_files: set[str] | None = None, timeout_runs: set[int] | None = None, ci_junit: str = "normal",
                  integ_fail_runs: set[int] | None = None, integ_fence_runs: set[int] | None = None, integ_timeout: bool = False,
-                 integ_fence_unplaced: bool = False) -> None:
+                 integ_fence_unplaced: bool = False, integ_unrepeated: bool = False, integ_fence_cut: bool = False) -> None:
         self.files, self.integ, self.marks = files or {}, integ or {}, dict(marks or {})
         if auto_exempt:             # a selected file nothing claims is lint-marked, so a test about one file is not made vacuous by the others
             claimed = set(self.files) | set(self.integ) | {f for named in self.marks.values() for f in named}
             self.marks["lint"] = {**{f: 1 for f in ALL if f not in claimed}, **self.marks.get("lint", {})}
         self.integ_rc, self.ci_rc, self.skip_files, self.timeout_runs, self.ci_junit = integ_rc, ci_rc, skip_files or set(), timeout_runs or set(), ci_junit
         self.integ_fail_runs, self.integ_fence_runs, self.integ_timeout = integ_fail_runs or set(), integ_fence_runs or set(), integ_timeout
-        self.integ_fence_unplaced = integ_fence_unplaced
+        self.integ_fence_unplaced, self.integ_unrepeated, self.integ_fence_cut = integ_fence_unplaced, integ_unrepeated, integ_fence_cut
         self.assert_saw_junit: list[bool] = []
         self.fail_runs, self.unit_rc, self.junit, self.junit_rc, self.assert_rc = fail_runs or set(), unit_rc, junit, junit_rc, assert_rc
         self.fence_runs, self.clock, self.step, self.case_seconds = fence_runs or set(), clock, step, case_seconds or {}
@@ -223,6 +223,8 @@ class FakeRunner:
                     inner = '<failure message="boom"/>' if bad else '<skipped type="pytest.skip" message="s"/>' if skipped_here else ""
                     name = f"t{i}[stressrun{run}]" if run else f"t{i}"
                     cases.append(f'<testcase classname="{module}" name="{name}" time="{seconds}">{inner}</testcase>')
+        if repeat and self.integ_unrepeated:       # a unittest.TestCase item: the plugin cannot parametrize it, so it has no run id and runs once
+            cases.append(f'<testcase classname="{INTEG.removesuffix(".py").replace("/", ".")}" name="t_unittest" time="0"/>')
         path.write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
 
     def calls_with(self, prefix: str) -> list[tuple[list[str], dict[str, str]]]:
@@ -252,16 +254,21 @@ class FakeRunner:
                 repeat = int(next(a for a in command if a.startswith("--stress-repeat=")).split("=", 1)[1])
                 if self.integ_timeout:
                     return stress.Result(124, "killed after 1s")
-                if self.integ_junit != "missing":
+                if self.integ_junit == "collection_error":      # pytest's collector error: a case that names no module of ours
+                    path.write_text('<testsuites><testsuite><testcase classname="" name="tests.test_integ" time="0"><error message="collection failure"/></testcase>'
+                                    "</testsuite></testsuites>")
+                elif self.integ_junit != "missing":
                     self._write(path, self.integ, skipped=self.integ_junit == "skipped", empty=self.integ_junit == "empty", repeat=repeat,
                                 failing_runs=self.integ_fail_runs)
                 output = "integration run said: boom\n" if self.integ_rc else ""
-                foreign = bool(self.integ_fence_runs or self.integ_fence_unplaced)
-                output += f"\nsignal fence (fail mode, nexus-xzorj): signals=4 own=1 foreign={int(foreign)} unclassified=0 sanctioned=0 errors=0\n"
+                foreign = len(self.integ_fence_runs) + int(self.integ_fence_unplaced) + (5 if self.integ_fence_cut else 0)
+                output += f"\nsignal fence (fail mode, nexus-xzorj): signals=4 own=1 foreign={foreign} unclassified=0 sanctioned=0 errors=0\n"
                 if foreign:
-                    output += "signal fence FAILED: 1 foreign signal(s): a signal reached a process this session did not start\n"
+                    output += f"signal fence FAILED: {foreign} foreign signal(s): a signal reached a process this session did not start\n"
                     for run in sorted(self.integ_fence_runs):
-                        output += f'  foreign: {{"call": "kill", "signal": "SIGTERM", "test": "{INTEG}::t0[stressrun{run}]"}}\n'
+                        output += f'  foreign: {{"call": "kill", "signal": "SIGTERM", "test": "{INTEG}::t0[stressrun{run}]", "repeats": 1}}\n'
+                    if self.integ_fence_cut:       # the fence lists 20 distinct events and says how many more it left out
+                        output += "  ... 5 more distinct\n"
                     if self.integ_fence_unplaced:
                         output += '  foreign: {"call": "kill", "signal": "SIGTERM", "test": "session teardown or between tests"}\n'
                 return stress.Result(self.integ_rc or (1 if self.integ_fail_runs or foreign else 0), output)
@@ -379,10 +386,24 @@ def test_the_integration_files_run_25_times_in_one_session_that_boots_the_engine
 
 
 def test_runs_made_counts_the_repetitions_the_session_made_and_not_the_ones_it_was_asked_for(repo: Path, tmp_path: Path) -> None:
-    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_junit="missing", integ_rc=2), runs=7)
-    assert proof["runs_made"] == 0 and proof["per_file"][INTEG]["runs_made"] == 0, "no JUnit file, no repetition to count"
     proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}), runs=7)
-    assert proof["runs_made"] == 7 and proof["per_file"][INTEG]["runs_made"] == 7
+    assert proof["runs_made"] == 7 and proof["per_file"][INTEG]["runs_made"] == 7 and proof["state"] == "passed"
+
+
+@pytest.mark.parametrize("junit, rc", [("missing", -11), ("missing", 2), ("missing", 3), ("missing", 4), ("collection_error", 2), ("empty", 2)])
+def test_a_session_that_dies_or_fails_to_collect_is_failed_with_its_real_exit_not_vacuous(repo: Path, tmp_path: Path, junit: str, rc: int) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_junit=junit, integ_rc=rc), runs=4)
+    assert proof["state"] == "failed", proof["detail"]
+    assert proof["failures"] == 4 and proof["runs_made"] == 0 and proof["per_file"][INTEG]["runs_made"] == 0
+    assert [t["exit"] for t in proof["failure_tails"]] == [rc] * 3, "the tails say what pytest exited, not a stand-in"
+    assert proof["integration_session"]["exit"] == rc
+    assert stress.proof_problem(proof, proof["tree"], ALL) is not None
+
+
+@pytest.mark.parametrize("rc", [0, 5])
+def test_a_session_that_exits_0_or_5_and_executes_nothing_is_vacuous(repo: Path, tmp_path: Path, rc: int) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_junit="empty", integ_rc=rc), runs=3)
+    assert proof["state"] == "vacuous" and proof["failures"] == 3
 
 
 def test_a_failing_repetition_is_one_red_run_named_without_the_repetition_id(repo: Path, tmp_path: Path) -> None:
@@ -403,9 +424,34 @@ def test_a_signal_the_fence_cannot_place_in_a_run_is_red_in_every_run(repo: Path
     assert proof["state"] == "failed" and proof["fence_red_runs"] == [1, 2, 3, 4] and proof["failures"] == 4
 
 
+def test_one_placed_and_one_unplaced_fence_event_make_every_run_red(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_fence_runs={3}, integ_fence_unplaced=True), runs=5)
+    assert proof["fence_red_runs"] == [1, 2, 3, 4, 5] and proof["failures"] == 5
+
+
+def test_a_fence_list_the_fence_cut_makes_every_run_red_although_the_listed_events_are_placed(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_fence_runs={3}, integ_fence_cut=True), runs=5)
+    assert proof["fence_red_runs"] == [1, 2, 3, 4, 5]
+
+
+def test_a_fence_count_above_its_listed_events_makes_every_run_red() -> None:
+    out = ('signal fence (fail mode, nexus-xzorj): signals=9 own=1 foreign=3 unclassified=0 sanctioned=0 errors=0\n'
+           'signal fence FAILED: 3 foreign signal(s): x\n  foreign: {"test": "t::a[stressrun2]", "repeats": 2}\n')
+    assert stress.fence_red_runs(out, 5) == {1, 2, 3, 4, 5}
+    assert stress.fence_red_runs(out.replace("foreign=3", "foreign=2").replace("3 foreign", "2 foreign"), 5) == {2}, "the list adds up: it is placed"
+    assert stress.fence_red_runs("signal fence (fail mode, nexus-xzorj): signals=1 own=1 foreign=0 unclassified=0 sanctioned=0 errors=0\n", 5) == set()
+
+
 def test_a_session_that_exits_non_zero_with_no_run_to_blame_is_red_in_every_run(repo: Path, tmp_path: Path) -> None:
     proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_rc=3), runs=5)
     assert proof["failures"] == 5 and proof["state"] == "failed" and proof["runs_made"] == 5
+
+
+def test_a_test_the_plugin_cannot_repeat_makes_the_runs_after_the_first_red_and_names_the_gap(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 3}, integ_unrepeated=True), runs=5)
+    assert proof["state"] == "failed" and proof["failed_runs"] == [2, 3, 4, 5], "run 1 holds the one case; the others are a case short"
+    assert INTEG in proof["detail"] and "4 run(s)" in proof["detail"] and "unittest.TestCase" in proof["detail"], proof["detail"]
+    assert proof["integration_session"]["case_count_gaps"]["2"] == [f"{INTEG} (3 cases in run 2, 4 in run 1)"]
 
 
 def test_a_session_killed_at_the_time_limit_is_partial_names_the_flag_and_counts_no_run(repo: Path, tmp_path: Path) -> None:

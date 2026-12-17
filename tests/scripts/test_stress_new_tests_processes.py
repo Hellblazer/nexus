@@ -135,12 +135,12 @@ _BETA = ("import os, pytest\n\npytestmark = pytest.mark.integration\n\n\n"
          "    calls = open(order).read().splitlines().count('beta.three')\n    assert calls != int(os.environ.get('FAIL_AT', '0'))\n")
 
 
-def _real_session(tmp_path: Path, runs: int, env_extra: dict[str, str]) -> tuple[Path, Path, Path, list[str], subprocess.CompletedProcess]:
+def _real_session(tmp_path: Path, runs: int, env_extra: dict[str, str], extra: dict[str, str] | None = None) -> tuple[Path, Path, Path, list[str], subprocess.CompletedProcess]:
     work = tmp_path / "session"
     (work / "tests").mkdir(parents=True)
-    for name, body in {"conftest.py": _CONFTEST, "test_alpha.py": _ALPHA, "test_beta.py": _BETA}.items():
+    for name, body in {"conftest.py": _CONFTEST, "test_alpha.py": _ALPHA, "test_beta.py": _BETA, **(extra or {})}.items():
         (work / "tests" / name).write_text(body)
-    files = ["tests/test_alpha.py", "tests/test_beta.py"]
+    files = ["tests/test_alpha.py", "tests/test_beta.py", *(f"tests/{n}" for n in (extra or {}) if n.startswith("test_"))]
     junit, boots, order = work / "j.xml", work / "boots", work / "order"
     command = stress.integration_command(files, junit, sys.executable, repeat=runs)
     done = subprocess.run(command, cwd=work, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
@@ -167,3 +167,17 @@ def test_a_failure_in_one_repetition_of_a_real_session_lands_in_that_run_under_t
     reads = stress.read_junit_runs(junit, files, 4)
     assert [r.failed for r in reads] == [[], [], ["tests/test_beta.py::test_three"], []]
     assert [r.per_file["tests/test_beta.py"]["failed"] for r in reads] == [0, 0, 1, 0] and boots.read_text().splitlines() == ["boot"]
+
+
+_UNITTEST = ("import unittest, pytest\n\npytestmark = pytest.mark.integration\n\n\n"
+             "class Legacy(unittest.TestCase):\n    def test_legacy(self):\n        self.assertTrue(True)\n")
+
+
+def test_a_real_unittest_case_is_not_repeated_and_the_session_reads_as_a_case_count_gap(tmp_path: Path) -> None:
+    junit, boots, order, files, done = _real_session(tmp_path, 4, {}, {"test_legacy.py": _UNITTEST})
+    assert done.returncode == 0, done.stdout + done.stderr
+    reads = stress.read_junit_runs(junit, files, 4)
+    legacy = "tests/test_legacy.py"
+    assert [sum(r.per_file[legacy].values()) for r in reads] == [1, 0, 0, 0], "pytest_generate_tests does not run for it: one case, in run 1"
+    assert stress.case_gaps(reads, files) == {n: [f"{legacy} (0 cases in run {n}, 1 in run 1)"] for n in (2, 3, 4)}
+    assert [sum(r.per_file["tests/test_alpha.py"].values()) for r in reads] == [3, 3, 3, 3]
