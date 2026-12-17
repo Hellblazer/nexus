@@ -1,24 +1,38 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Local receipts for the packaged mailbox procedure emitted by Codex SessionStart."""
+"""Local receipts for the packaged mailbox procedure emitted by Codex SessionStart.
+
+This module is imported by the SessionStart hook on every Codex start, so it is a sibling of the ``nexus.codex_wake`` package
+and not inside it (the package ``__init__`` runs first and pulls the engine clients), and ``structlog`` is imported only
+where a failure is logged (``tests/hooks/test_hook_runtime_thin.py``).
+"""
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID
 
-import structlog
-
 from nexus._winsec import make_user_dir
-from nexus.config import nexus_config_dir
 
-_log = structlog.get_logger(__name__)
+def nexus_config_dir() -> Path:
+    """``nexus.config.nexus_config_dir()``, restated: that module imports structlog (about 50 ms) and a SessionStart hook runs
+    on every Codex start. ``tests/test_codex_wake_context.py`` pins the two to the same answer."""
+    override = os.environ.get("NEXUS_CONFIG_DIR", "").strip()
+    return Path(override) if override else Path.home() / ".config" / "nexus"
+
 
 _DIGEST_HEX = 64
 #: Three sha256 digests, ``<content>.<copy>.<install>``: the procedure's bytes, the resolved path of its cached copy and the
 #: ``sys.prefix`` of the nx that wrote the receipt. They are separate so a mismatch can say which one moved.
 _FINGERPRINT_LEN = 3 * _DIGEST_HEX + 2
+
+
+def _warn(event: str) -> None:
+    import structlog  # noqa: PLC0415 -- deferred: structlog costs ~60 ms and this runs on the failure path only
+
+    structlog.get_logger(__name__).warning(event, exc_info=True)
 
 
 def _digest(*parts: bytes) -> str:
@@ -47,7 +61,7 @@ def read_policy(root: Path | None) -> tuple[str, str]:
     try:
         parts = (_digest(data), _digest(str(path.resolve()).encode()), _digest(str(Path(sys.prefix).resolve()).encode()))
     except Exception:  # noqa: BLE001 -- a receipt problem must not cost the thread its procedure text
-        _log.warning("codex_wake_fingerprint_failed", exc_info=True)
+        _warn("codex_wake_fingerprint_failed")
         return text, ""
     return text, ".".join(parts)
 
@@ -83,7 +97,7 @@ def record(thread: object, fingerprint: str) -> None:
         finally:
             temporary.unlink(missing_ok=True)
     except Exception:  # noqa: BLE001 -- see the docstring
-        _log.warning("codex_wake_receipt_failed", exc_info=True)
+        _warn("codex_wake_receipt_failed")
 
 
 def compare(thread: str, fingerprint: str) -> str | None:

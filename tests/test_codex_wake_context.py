@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: client
-# guards: nexus-8j27o; src/nexus/codex_wake/context.py
+# guards: nexus-8j27o; src/nexus/codex_wake_context.py
 # class: U
 """The SessionStart receipt says which copy of the mail procedure a thread was given, and why a receipt no longer fits."""
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from nexus.codex_wake import context
+from nexus import codex_wake_context as context
 from tests._module_seam import setattr_in
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,10 +64,33 @@ def test_a_mismatch_names_what_differed(tmp_path: Path, monkeypatch: pytest.Monk
     context.record(THREAD, fingerprint)
     assert context.compare(THREAD, fingerprint) is None and context.matches(THREAD, fingerprint)
     with monkeypatch.context() as other:
-        setattr_in(other, "nexus.codex_wake.context", "sys.prefix", str(tmp_path / "older-nx"))
+        setattr_in(other, "nexus.codex_wake_context", "sys.prefix", str(tmp_path / "older-nx"))
         assert context.compare(THREAD, context.read_policy(root)[1]) == "install"
     shutil.copytree(root, tmp_path / "again")
     assert context.compare(THREAD, context.read_policy(tmp_path / "again")[1]) == "copy"
     (root / "hooks/mail-wake.md").write_bytes((root / "hooks/mail-wake.md").read_bytes() + b"\nMore.\n")
     assert context.compare(THREAD, context.read_policy(root)[1]) == "content"
     assert context.compare("not-a-uuid", fingerprint) == "missing" and not context.matches("not-a-uuid", fingerprint)
+
+
+def test_the_light_config_dir_agrees_with_the_one_in_nexus_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hook cannot import nexus.config (it imports structlog), so it restates the lookup; the two must not drift."""
+    from nexus.config import nexus_config_dir  # noqa: PLC0415
+
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
+    assert context.nexus_config_dir() == nexus_config_dir() == tmp_path / "nx"
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", "  ")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    assert context.nexus_config_dir() == nexus_config_dir()
+
+
+def test_the_receipt_module_imports_without_structlog_or_the_wake_package() -> None:
+    """Every Codex start imports it through the SessionStart hook (tests/hooks/test_hook_runtime_thin.py checks the verbs)."""
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    probe = ("import sys, nexus.hooks.codex_session_start\n"
+             "print(','.join(m for m in ('structlog', 'nexus.config', 'nexus.codex_wake', 'nexus.codex_doctor') if m in sys.modules))")
+    done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "", done.stdout

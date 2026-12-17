@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from nexus import codex_doctor
-from nexus.codex_wake import context as codex_wake_context
+from nexus import codex_wake_context
 from nexus._locking import lock_fd, unlock_fd
 from nexus._winsec import make_user_dir, open_private
 from nexus.bounded_subprocess import run_bounded

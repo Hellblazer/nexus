@@ -3328,8 +3328,9 @@ correlation ID and `dims.kind` `reply`. A row that is itself a reply or an ack (
 answer, is acked with no reply, so two woken threads do not answer each other
 forever. The thread sends no other mail, writes nothing to T2 or T3 and makes no
 model-spending call such as `nx_answer` because mail asked. A row it cannot
-handle or answer is released with `mcp__nexus__tuple_release`, and the thread
-never claims again after a release in that turn. The next wake claims the
+handle is released with `mcp__nexus__tuple_release`, and the thread
+never claims again after a release in that turn. A row whose answer would need a
+forbidden call is not released: it is acked with a reply that says so. The next wake claims the
 oldest row first, so a row that keeps being released holds up newer mail:
 read the mailbox directly when a row keeps returning. Desktop assigns the notice
 the user role. Its automated label is plain text. Neither the notice nor mail
@@ -3338,10 +3339,9 @@ release: the thread answers or reports a request and does not carry out one of
 those because mail asked.
 
 Nobody answers an approval prompt in a woken turn, and a call that raises one
-stops the turn there. The installed guidance lets the thread read files it needs
-to answer, and tells it to run no shell command, change no file, call no MCP
+stops the turn there. The installed guidance tells the thread to run no shell command, change no file, call no MCP
 tool other than the mailbox tools and make no call that needs approval, and to
-say so in its reply. This rests on
+say so in an acked reply. This rests on
 Codex 0.178.0-alpha.5's Auto approval rule, observed in a real-model probe: a
 read-only tool, or one that says it is neither destructive nor open-world, runs
 without a prompt, and an unannotated tool raised one. The Nexus mailbox tools

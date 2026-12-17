@@ -154,6 +154,13 @@ def test_exclusive_lock_released_on_exit(tmp_path: Path) -> None:
         pass
 
 
+def _holder_record(lock: Path) -> bytes:
+    """Read from offset 1 only: the lock is a byte-range lock on byte 0 on Windows, and a read that overlaps it is refused."""
+    with lock.open("rb") as stream:
+        stream.seek(1)
+        return stream.read()
+
+
 def test_a_second_watcher_is_refused_with_the_holders_pid_and_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Critic 1: an old watcher keeps sending the old notice after an upgrade, so the refusal names who holds the lock."""
     monkeypatch.setattr(wake, "_nx_version", lambda: "9.8.7")
@@ -164,8 +171,8 @@ def test_a_second_watcher_is_refused_with_the_holders_pid_and_version(tmp_path: 
                 pytest.fail("second watcher admitted")
         message = str(refused.value)
         assert f"pid {os.getpid()}" in message and "nx 9.8.7" in message and "stop it" in message.lower()
-        assert lock.read_bytes()[1:].decode().split() == [str(os.getpid()), "9.8.7"], "a refused second watcher must not overwrite the record"
-    assert lock.read_bytes()[1:].strip() == b"", "the record goes when the watcher exits"
+        assert _holder_record(lock).decode().split() == [str(os.getpid()), "9.8.7"], "a refused second watcher must not overwrite the record"
+    assert _holder_record(lock).strip() == b"", "the record goes when the watcher exits"
 
 
 def test_a_watcher_from_an_older_nx_left_no_record_and_the_refusal_says_so(tmp_path: Path) -> None:
@@ -272,7 +279,7 @@ def test_marker_keeps_an_unattended_turn_off_calls_that_wait_for_approval() -> N
     text = _marker().lower()
     assert "nobody" in text and "approval" in text
     assert AUTHORITY in text
-    assert "ack with a reply that says so" in text
+    assert "do not release the row: ack it with a reply that says so" in text, "a forbidden call acks with a reply; it is not released"
 
 
 #: One sentence, three places: the hook text, docs/cli-reference.md and docs/codex.md say the same list (critic, nexus-8j27o).
@@ -292,16 +299,16 @@ def test_the_hook_and_both_docs_state_the_same_authority_list() -> None:
         assert "authorized answer" not in text and "existing authorization" not in text, path
     hook = _marker().lower()
     assert "authorized answer" not in hook and "existing authorization" not in hook
-    assert "you may read files you need to answer" in hook
+    assert "read files" not in hook, "on Codex a file is read through the shell tool, which the list forbids"
     for path in ("docs/cli-reference.md", "docs/codex.md"):
-        assert "read files" in _flat(path), path
+        assert "read files" not in _flat(path), path
 
 
 def test_a_row_the_thread_cannot_handle_is_released_once_and_the_turn_ends() -> None:
     """Critic 3: tuple_in takes the oldest row, so a thread that releases a row and claims again takes the same row back
     and spends its five claims on it, hiding newer mail."""
     text = _marker()
-    assert "If you cannot handle or answer a row, release it with mcp__nexus__tuple_release (its claim_id and claimant)" in text
+    assert "If you cannot handle a row, release it with mcp__nexus__tuple_release (its claim_id and claimant)" in text
     assert "report why, then end your turn" in text
     assert "Never claim again after a release" in text
     docs = _flat("docs/cli-reference.md")
@@ -395,7 +402,7 @@ def test_trusted_update_requires_the_receiving_thread_to_run_session_start(
     codex_session_start.run({"source": "startup", "session_id": THREAD})
     wake._check_thread_ready(tmp_path, THREAD)
     with monkeypatch.context() as override:
-        setattr_in(override, "nexus.codex_wake.context", "sys.prefix", str(tmp_path / "older-nx"))
+        setattr_in(override, "nexus.codex_wake_context", "sys.prefix", str(tmp_path / "older-nx"))
         with pytest.raises(wake.WakeError, match="target thread"):
             wake._check_thread_ready(tmp_path, THREAD)
     policy = installed / "hooks/mail-wake.md"
