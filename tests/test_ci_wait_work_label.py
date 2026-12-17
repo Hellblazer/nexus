@@ -17,6 +17,7 @@ def _origin(monkeypatch: pytest.MonkeyPatch) -> None:
     """`nx ci wait` reads the repo from the origin remote and has no default repo: these tests are nexus's."""
     monkeypatch.setattr(ci_cmd, "_origin_url", lambda: "git@github.com:Hellblazer/nexus.git")
     monkeypatch.setattr(ci_cmd, "_has_commit", lambda sha: True)  # the sha is a fixture, not a commit of this checkout
+    monkeypatch.setattr(ci_cmd, "_gh_commit_absent", lambda gh, sha: False)  # no GitHub lookup from a unit test
     monkeypatch.setattr(ci_cmd, "_default_branch", lambda: "develop")  # no --branch: the default is the repo's, not this checkout's refs
 from nexus.identity.work import Label
 

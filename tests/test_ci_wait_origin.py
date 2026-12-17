@@ -35,6 +35,7 @@ class _Store:
 def _sha_in_checkout(monkeypatch: pytest.MonkeyPatch) -> None:
     """SHA is a fixture, not a commit of this checkout; the tests of the commit check put the real lookup back."""
     monkeypatch.setattr(ci_cmd, "_has_commit", lambda sha: True)
+    monkeypatch.setattr(ci_cmd, "_gh_commit_absent", lambda gh, sha: False)  # no GitHub lookup from a unit test
 
 
 @pytest.fixture
@@ -212,3 +213,43 @@ def test_gh_repo_alone_on_a_github_only_branch_reads_no_board_and_needs_no_commi
     result = _wait("--gh-repo", "acme/nexus", "--branch", "release/v1.2.3")
     assert result.exit_code == 0, result.output
     assert asked == ["acme/nexus"] and board.reads == []
+
+
+def test_a_sha_github_does_not_have_is_refused_before_the_board_wait(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, board: _Store, github: list[str],
+) -> None:
+    """The precise check: this checkout holds the sha (a local commit never pushed), but GitHub's repository has no
+    such commit, so no CI row can come; the wait refuses at once instead of parking to the deadline."""
+    sha = _checkout(tmp_path / "ah", "git@github.com:acme/ah.git")
+    monkeypatch.chdir(tmp_path / "ah")
+    monkeypatch.setattr(ci_cmd, "_has_commit", ci_cmd.ci_base.has_commit)
+    monkeypatch.setattr(ci_cmd, "_origin_url", lambda: ci_cmd.ci_base.remote_url("origin"))
+    monkeypatch.setattr(ci_cmd, "_default_branch", lambda: "develop")
+    looked: list[tuple[str, str]] = []
+    monkeypatch.setattr(ci_cmd, "_gh_commit_absent", lambda gh, s: looked.append((gh, s)) or True)
+    result = CliRunner().invoke(ci_group, ["wait", sha, "--timeout", "1"])
+    assert result.exit_code == ci_wait.EXIT_UNUSABLE, result.output
+    assert looked == [("acme/ah", sha)] and "has no commit" in result.output and "--gh-repo" in result.output
+    assert board.reads == [], "the board is never read for a sha GitHub does not have"
+
+
+@pytest.mark.parametrize(("stderr", "absent"), [
+    ("gh: Not Found (HTTP 404)", True),
+    ("gh: No commit found for SHA: x (HTTP 422)", True),
+    ("gh: Bad credentials (HTTP 401)", False),
+    ("error connecting to api.github.com", False),
+])
+def test_only_a_404_or_422_counts_as_absent(monkeypatch: pytest.MonkeyPatch, stderr: str, absent: bool) -> None:
+    def fake(cmd: list[str], **kw: Any) -> Any:
+        raise subprocess.CalledProcessError(1, cmd, output="", stderr=stderr)
+
+    monkeypatch.setattr(ci_wait, "run_bounded", fake)
+    assert ci_wait.gh_commit_absent("acme/ah", SHA) is absent
+
+
+def test_a_lookup_that_cannot_run_never_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(cmd: list[str], **kw: Any) -> Any:
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr(ci_wait, "run_bounded", missing)
+    assert ci_wait.gh_commit_absent("acme/ah", SHA) is False

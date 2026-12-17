@@ -88,7 +88,8 @@ def ci_wait_cmd(
     conclusions, or the row lists fewer runs than its count (the board's
     size cap) and GitHub's runs for the sha are not exactly the missing ones,
     and 5 when the wait could not run (a bad SHA, a SHA this checkout does not
-    hold while --repo or --gh-repo would come from its origin, no tuple store, a refused
+    hold while --repo or --gh-repo would come from its origin, a SHA GitHub's
+    repository answers 404 or 422 for (board mode), no tuple store, a refused
     board read, or the board unreachable until the deadline).
     Click's own usage errors (a missing SHA, --timeout out of range) exit 2.
 
@@ -183,6 +184,13 @@ def _wait_for_ci(sha: str, timeout_min: float, fresh: bool, latest_attempt: bool
     """The wait itself, after ``nx ci wait`` has checked its arguments: always ends in ``SystemExit``."""
     if branch not in ci_wait.BOARD_BRANCHES:
         _github_only(sha, gh, branch, timeout_min * 60)
+    if _gh_commit_absent(gh, sha):
+        # The precise check behind the local one: a sha GitHub's repository does not have (a commit never pushed, a
+        # fork's origin) gets no CI row on this board, so parking on it could only end at the deadline.
+        click.echo(f"{sha[:12]} unusable: GitHub's {gh} has no commit {sha}, so no CI runs for it will reach "
+                   f"board/ci/{repo}-{branch}; push it first, or run from a checkout of the sha's repository, or give "
+                   "--repo NAME --gh-repo OWNER/NAME")
+        raise SystemExit(ci_wait.EXIT_UNUSABLE)
     subspace = ci_wait.done_subspace(repo, branch)
     try:
         store = _store()
@@ -290,6 +298,12 @@ def _origin_url(cwd: Any = None) -> str:
     is none, no git, or no repository. A seam: a test replaces it. Read by :mod:`nexus.ci_base`, which every ``nx ci``
     command shares."""
     return ci_base.remote_url("origin", cwd=cwd)
+
+
+def _gh_commit_absent(gh_repo: str, sha: str) -> bool:
+    """Whether GitHub's *gh_repo* answers that it has no commit *sha* (:func:`nexus.ci_wait.gh_commit_absent`). A seam:
+    a test replaces it."""
+    return ci_wait.gh_commit_absent(gh_repo, sha)
 
 
 def _has_commit(sha: str) -> bool:
