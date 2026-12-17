@@ -595,28 +595,6 @@ out11b="$(cd "$repo" && scripts/build-gate-jar.sh --copy-to "$WORKDIR/no-such-di
 [[ "$(cat "$repo/$props_rel")" == $'release_version=\nbuild_ref=\nname=nexus' ]] && ok "release.properties restored after the failed copy" || bad "props dirty after the failed copy"
 rm -f "$repo/service/target/nexus-service-1.0-SNAPSHOT.jar" "$repo/service/target/.gate-jar-key"
 
-echo "Test 14 (nexus-zzbtl): service/target/gate-jar.stamp records the build inputs' hash after a build and after a hit, and a failed build removes it"
-stamp14="$repo/service/target/gate-jar.stamp"
-git -C "$repo" add -A && git -C "$repo" commit -qm "t14 base" --allow-empty   # earlier tests left service/ edits: start clean
-inputs14() { bash -c 'source "$1" && gate_jar_inputs_hash "$2"' _ "$repo/scripts/lib/gate-jar-cache.sh" "$repo"; }
-out14="$(cd "$repo" && NX_GATE_JAR_CACHE=off scripts/build-gate-jar.sh 2>&1)"; rc14=$?
-[[ $rc14 -eq 0 ]] && ok "a build with the cache off succeeds" || bad "build rc $rc14: $out14"
-[[ "$(sed -n 's/^inputs=//p' "$stamp14" 2>/dev/null)" == "$(inputs14)" && -n "$(inputs14)" ]] && ok "the build's stamp holds the inputs hash of the tree it built" || bad "stamp after build: $(cat "$stamp14" 2>/dev/null)"
-grep -q '^head_service_tree=' "$stamp14" && grep -q '^dirty=no$' "$stamp14" && ok "the stamp records HEAD:service and a clean tree" || bad "stamp lines: $(cat "$stamp14" 2>/dev/null)"
-echo 'class A { int edited; }' > "$repo/service/src/main/A.java"
-[[ "$(sed -n 's/^inputs=//p' "$stamp14")" != "$(inputs14)" ]] && ok "an edit after the build makes the stamp differ from the tree" || bad "edit did not move the hash"
-out14b="$(cd "$repo" && NX_GATE_JAR_CACHE=off scripts/build-gate-jar.sh 2>&1)"
-[[ "$(sed -n 's/^inputs=//p' "$stamp14")" == "$(inputs14)" ]] && grep -q '^dirty=yes$' "$stamp14" && ok "a rebuild restamps the edited tree as dirty" || bad "stamp after rebuild: $(cat "$stamp14" 2>/dev/null)"
-cp "$stamp14" "$WORKDIR/stamp14.keep"
-out14c="$(cd "$repo" && MVNW_FAIL=1 NX_GATE_JAR_CACHE=off scripts/build-gate-jar.sh 2>&1)"; rc14c=$?
-[[ $rc14c -ne 0 && ! -e "$stamp14" ]] && ok "a failed build removes the stale stamp" || bad "stamp left after a failed build (rc $rc14c)"
-(cd "$repo" && scripts/build-gate-jar.sh >/dev/null 2>&1)      # a miss: stores the entry
-rm -f "$repo/service/target/nexus-service-1.0-SNAPSHOT.jar" "$stamp14"
-out14h="$(cd "$repo" && scripts/build-gate-jar.sh 2>&1)"
-[[ "$out14h" == *"HIT"* && "$(sed -n 's/^inputs=//p' "$stamp14" 2>/dev/null)" == "$(inputs14)" ]] && ok "a cache HIT writes the stamp too" || bad "stamp after a hit: $out14h / $(cat "$stamp14" 2>/dev/null)"
-git -C "$repo" checkout -q -- service/src/main/A.java
-rm -f "$repo/service/target/nexus-service-1.0-SNAPSHOT.jar" "$repo/service/target/.gate-jar-key" "$stamp14"
-
 echo
 skipnote=""; (( SKIP == 0 )) || skipnote=", $SKIP skipped"
 echo "build-gate-jar_test.sh: $PASS passed, $FAIL failed$skipnote"

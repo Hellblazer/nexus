@@ -115,8 +115,6 @@ JOOQ_CACHE_KEEP="${JOOQ_CACHE_KEEP:-6}"
 # repo root; a path absent from both the working tree and the index is skipped
 # so a fixture or a trimmed checkout without, say, service/.mvn still keys.
 GATE_JAR_KEY_PATHS=(service/pom.xml service/src/main service/src/build service/mvnw service/.mvn)
-# The file a build stamps in place and restores on exit: never counted as a modification (the hash blanks its stamp lines too).
-GATE_JAR_PROPS=service/src/main/resources/META-INF/nexus/release.properties
 
 gate_jar_cache_root() {
     local repo="${1:?gate_jar_cache_root: usage: gate_jar_cache_root <repo>}"
@@ -133,12 +131,11 @@ gate_jar_cache_root() {
     printf '%s/service/.gate-jar-cache\n' "$repo"
 }
 
-# gate_jar_inputs_hash <repo> -- the 64-hex content hash of the jar's build inputs (GATE_JAR_KEY_PATHS, the
-# release.properties stamp lines blanked): tracked, modified and untracked non-ignored files alike. Prints it,
-# or returns 1 with a reason on stderr. gate_jar_cache_key folds it into the cache key; the jar's stamp
-# (gate_jar_write_stamp) and scripts/lab-preflight compare it.
-gate_jar_inputs_hash() {
-    local repo="${1:?gate_jar_inputs_hash: usage: gate_jar_inputs_hash <repo>}"
+# gate_jar_cache_key <repo> <release_version> <mvn-args-string>
+gate_jar_cache_key() {
+    local repo="${1:?gate_jar_cache_key: usage: gate_jar_cache_key <repo> <release_version> <mvn-args>}"
+    local ver="${2:?gate_jar_cache_key: release_version required}"
+    local args="${3:-}"
     local idx listing p
     local -a paths=()
     for p in "${GATE_JAR_KEY_PATHS[@]}"; do
@@ -164,7 +161,7 @@ gate_jar_inputs_hash() {
         return 1
     fi
     # Normalize the stamp lines (see header) if release.properties is staged.
-    local props="$GATE_JAR_PROPS" blob
+    local props="service/src/main/resources/META-INF/nexus/release.properties" blob
     if GIT_INDEX_FILE="$idx" git -C "$repo" ls-files --error-unmatch -- "$props" >/dev/null 2>&1; then
         blob="$(sed -E 's/^(release_version|build_ref)=.*/\1=/' "$repo/$props" | git -C "$repo" hash-object -w --stdin)"
         GIT_INDEX_FILE="$idx" git -C "$repo" update-index --cacheinfo "100644,$blob,$props" >/dev/null 2>&1 || {
@@ -177,51 +174,7 @@ gate_jar_inputs_hash() {
     listing="$(GIT_INDEX_FILE="$idx" git -C "$repo" ls-files -s -- "${paths[@]}" 2>/dev/null)"
     rm -f "$idx"
     [[ -n "$listing" ]] || { echo "gate_jar_cache_key: nothing staged from ${paths[*]} in $repo" >&2; return 1; }
-    printf '%s\n' "$listing" | shasum -a 256 | cut -c1-64
-}
-
-# gate_jar_cache_key <repo> <release_version> <mvn-args-string>
-gate_jar_cache_key() {
-    local repo="${1:?gate_jar_cache_key: usage: gate_jar_cache_key <repo> <release_version> <mvn-args>}"
-    local ver="${2:?gate_jar_cache_key: release_version required}"
-    local args="${3:-}"
-    local inputs
-    inputs="$(gate_jar_inputs_hash "$repo")" || return 1
-    printf 'inputs=%s\nrelease_version=%s\nargs=%s\n' "$inputs" "$ver" "$args" | shasum -a 256 | cut -c1-40
-}
-
-# THE JAR'S STAMP (nexus-zzbtl). service/target/gate-jar.stamp says "the jar beside me was built from exactly
-# these sources": its `inputs=` line is gate_jar_inputs_hash of the key paths as they stood when the build
-# (or the cache hit) took the lease. A content hash, not an mtime and not a commit id: a synced lab-remote copy
-# has fresh mtimes whatever it holds, and an edit after the build, committed or not, moves the hash while an edit
-# outside the key paths (service/src/test, docs) does not. scripts/lab-preflight refuses an engine run when the
-# stamp is missing or its `inputs=` differs from the copy's current hash. The other lines are for a reader:
-#   head_service_tree=<git rev-parse HEAD:service, or none>
-#   dirty=yes|no   (do the key paths differ from HEAD, untracked files included)
-gate_jar_stamp_path() { printf '%s/gate-jar.stamp\n' "$(dirname "$1")"; }
-
-# gate_jar_write_stamp <repo> <jar> <inputs-hash> -- write the stamp beside <jar>. Best effort: returns 1 with a
-# warning when it cannot, and the caller carries on (a missing stamp only makes lab-preflight refuse).
-gate_jar_write_stamp() {
-    local repo="${1:?gate_jar_write_stamp: usage: gate_jar_write_stamp <repo> <jar> <inputs-hash>}"
-    local jar="${2:?gate_jar_write_stamp: jar required}" inputs="${3:-}"
-    local stamp tmp tree dirty p
-    local -a paths=()
-    [[ -n "$inputs" ]] || { echo "gate_jar_write_stamp: no inputs hash, stamp not written" >&2; return 1; }
-    stamp="$(gate_jar_stamp_path "$jar")"
-    for p in "${GATE_JAR_KEY_PATHS[@]}"; do [[ -e "$repo/$p" ]] && paths+=("$p"); done
-    tree="$(git -C "$repo" rev-parse --verify -q HEAD:service 2>/dev/null || echo none)"
-    if [[ ${#paths[@]} -gt 0 && -n "$(git -C "$repo" status --porcelain --untracked-files=all -- "${paths[@]}" ":(exclude)$GATE_JAR_PROPS" 2>/dev/null)" ]]; then
-        dirty=yes
-    else
-        dirty=no
-    fi
-    tmp="$stamp.tmp.$$"
-    if ! { printf 'inputs=%s\nhead_service_tree=%s\ndirty=%s\n' "$inputs" "$tree" "$dirty" > "$tmp" && mv -f "$tmp" "$stamp"; } 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null
-        echo "gate_jar_write_stamp: could not write $stamp" >&2
-        return 1
-    fi
+    printf 'inputs=%s\nrelease_version=%s\nargs=%s\n' "$(printf '%s\n' "$listing" | shasum -a 256 | cut -c1-64)" "$ver" "$args" | shasum -a 256 | cut -c1-40
 }
 
 # _gate_jar_cache_jar_ok <jar> [expected-build_ref] -- the jar opens as a zip

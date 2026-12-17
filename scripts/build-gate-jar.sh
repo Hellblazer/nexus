@@ -100,13 +100,6 @@
 # until a later run or a hand restore). A signal ends the script with exit 130
 # (TERM used to give 143). See scripts/lib/leased-build.sh.
 #
-# STAMP (nexus-zzbtl): beside the jar it leaves service/target/gate-jar.stamp, whose `inputs=` line is the
-# content hash of the build inputs (the key paths above, release.properties' stamp lines blanked) as they stood
-# under the lease: "this jar was built from exactly these sources", committed or not. A cache hit writes it
-# too. scripts/lab-preflight compares it with the copy's current hash and refuses an engine run before the
-# grant when they differ or the stamp is missing (a jar built by a bare mvnw has none). See
-# scripts/lib/gate-jar-cache.sh THE JAR'S STAMP.
-#
 #   usage: scripts/build-gate-jar.sh [--lab-run <class>] [--copy-to <path>] [extra mvn args...]
 #
 # --copy-to <path>: also copy the jar to <path> before the lease is released, and fail unless the copy
@@ -202,18 +195,12 @@ jar_name="nexus-service-1.0-SNAPSHOT.jar"
 # The cache is best-effort end to end: a key that cannot be computed, an entry
 # that cannot be read or copied whole, a root that cannot be written, all fall
 # through to a plain build (nexus-fkhd3 review).
-# The jar's stamp (nexus-zzbtl, scripts/lib/gate-jar-cache.sh THE JAR'S STAMP): the build inputs' content
-# hash, taken here under the lease and before this run stamps anything, written beside the jar once the jar
-# is in place (a hit or a build) and removed first, so a failed build leaves no stamp that vouches for the
-# jar it half replaced. scripts/lab-preflight reads it. A hash that cannot be computed leaves no stamp.
-target_jar="$repo_root/service/target/$jar_name"
-rm -f "$(gate_jar_stamp_path "$target_jar")"
-inputs_hash="$(gate_jar_inputs_hash "$repo_root" 2>/dev/null || true)"
 cache_key=""
 if ! cache_key="$(gate_jar_cache_key "$repo_root" "$ver" "$*")"; then
     echo "gate jar cache disabled for this run: the key could not be computed" >&2
     cache_key=""
 fi
+target_jar="$repo_root/service/target/$jar_name"
 if [[ -n "$cache_key" ]] && cached="$(gate_jar_cache_lookup "$repo_root" "$cache_key")"; then
     mkdir -p "$repo_root/service/target"
     # Install, then re-verify the RESULT: an entry pruned or damaged between the
@@ -226,7 +213,6 @@ if [[ -n "$cache_key" ]] && cached="$(gate_jar_cache_lookup "$repo_root" "$cache
         && _gate_jar_cache_jar_ok "$target_jar" "$hit_ref"; then
         echo "stamped release_version=$ver"
         echo "stamped build_ref=$hit_ref"
-        gate_jar_write_stamp "$repo_root" "$target_jar" "$inputs_hash" || true
         echo "gate jar cache HIT key=$cache_key (build inputs unchanged since that build; $cached; jar $_GATE_JAR_PLACED)"
         echo "built $target_jar"
         if [[ -n "$copy_to" ]]; then
@@ -292,7 +278,6 @@ fi
 # The build just (re)published the jOOQ generated trees to the shared cache
 # (service/pom.xml, nexus-fkhd3); keep it bounded.
 gate_jar_cache_prune_jooq "$repo_root"
-gate_jar_write_stamp "$repo_root" "$built_jar" "$inputs_hash" || true
 echo "built $built_jar"
 if [[ -n "$copy_to" ]]; then
     # Still under the lease: the EXIT trap (leased-build.sh) releases it after this.
