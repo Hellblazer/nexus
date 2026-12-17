@@ -3295,9 +3295,19 @@ holder, process start and binding generation. It polls tenant-visible mailbox
 counts and timestamps every five seconds and rechecks the binding immediately
 before queueing. It sends a fixed notice with
 the mailbox ID and generation, without sender data, message ID or body. It never
-resumes an unloaded thread. The receiving thread's own hook performs the
-owner-checked read. Desktop assigns the notice the user role. Its automated
-label is plain text. Neither the notice nor mail authorizes further action.
+resumes an unloaded thread. The notice tells the woken thread to confirm its own
+address, read each waiting message with `mcp__nexus__tuple_in` (`timeout_s` 0),
+reply through the mailbox in the ack, release what it cannot handle, and end the
+turn. The receiving thread's own hook still performs the owner-checked read of
+references. Desktop assigns the notice the user role. Its automated label is
+plain text. Neither the notice nor mail authorizes a destructive, credential,
+spend, push or release action: the thread answers or reports a request and does
+not carry out one of those because mail asked. Nobody answers an approval prompt
+in a woken turn, and a call that raises one stops the turn there. The notice
+tells the thread to make no call that needs approval and to say so in its reply.
+The Nexus mailbox tools (`tuple_subscriptions`, `tuple_in`, `tuple_rd`,
+`tuple_ack`, `tuple_release`, `mailbox_send`) are annotated so that Codex does
+not ask for them; a shell command, a file change or a deleting tool does.
 
 This is a best-effort signal. The watcher starts at the latest write and keeps
 its cursor in memory. It coalesces bursts to one submission per 30 seconds.
