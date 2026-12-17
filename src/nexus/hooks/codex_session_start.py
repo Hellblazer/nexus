@@ -28,7 +28,7 @@ import re
 from pathlib import Path
 
 from nexus._hook_runtime._io import HookResult, additional_context_utf8
-from nexus.codex_wake_context import read_policy, record
+from nexus.codex_wake.context import read_policy, record
 from nexus.hooks import codex_binding, codex_checkpoint
 
 #: The most this hook adds to a thread's context at one start (guidance, fixed lines and checkpoint together), in bytes of UTF-8.

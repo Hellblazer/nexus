@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: client
-# guards: nexus-938lx; src/nexus/codex_wake.py
+# guards: nexus-938lx; src/nexus/codex_wake/__init__.py
 # class: U
 """The Desktop wake command sees only per-mailbox counts. The recipient hook owns the read."""
 from __future__ import annotations
@@ -21,6 +21,7 @@ from nexus.hooks import codex_session_start
 from nexus.identity.bind_client import evidence_body
 from nexus.identity.thread_session import thread_session_id
 from nexus.mcp import thread_identity
+from tests._module_seam import setattr_in
 from tests.test_codex_doctor import _config, _install
 
 THREAD = "01923c55-3412-7000-ae77-bf20a1100003"
@@ -331,7 +332,7 @@ def test_trusted_update_requires_the_receiving_thread_to_run_session_start(
     codex_session_start.run({"source": "startup", "session_id": THREAD})
     wake._check_thread_ready(tmp_path, THREAD)
     with monkeypatch.context() as override:
-        override.setattr("nexus.codex_wake_context.sys.prefix", str(tmp_path / "older-nx"))
+        setattr_in(override, "nexus.codex_wake.context", "sys.prefix", str(tmp_path / "older-nx"))
         with pytest.raises(wake.WakeError, match="target thread"):
             wake._check_thread_ready(tmp_path, THREAD)
     policy = installed / "hooks/mail-wake.md"
