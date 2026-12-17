@@ -93,8 +93,8 @@ for a loaded local Desktop thread. It verifies the current binding and can queue
 a short notice on new mail. The notice appears as automated user input and can
 start a paid turn. The installed session start hook supplies the handling procedure.
 The thread can claim up to five waiting rows with `mcp__nexus__tuple_in`,
-reply in its ack when authorized and show a brief confirmation after Nexus
-accepts the reply. The receiving thread's trusted prompt hook can surface pending
+reply in its ack unless the answer needs a call the procedure forbids, and show a brief
+confirmation after Nexus accepts the reply. The receiving thread's trusted prompt hook can surface pending
 references as a hint. Queue acceptance confirms only admission. The sender's reply is the
 receipt; check the reply the thread sent.
 

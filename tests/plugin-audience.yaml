@@ -380,9 +380,10 @@ codex_registrations:
   modules:
   - nexus.hooks.codex_session_start
   - nexus.hooks.codex_binding
+  - nexus.codex_wake.context
   audience: EVERY-USER
   gate: none
-  evidence: 'RDR-268 Step 7: the Codex guidance, the board entry of the thread and, after a compaction, its checkpoint; the Claude plugin does not read the Codex hooks file'
+  evidence: 'RDR-268 Step 7: the Codex guidance, the board entry of the thread and, after a compaction, its checkpoint; nexus-8j27o: the mail-wake procedure text (hooks/mail-wake.md, product vocabulary only) and the per-thread receipt nx codex wake reads; the Claude plugin does not read the Codex hooks file'
   target_state: as is
   phase: '-'
 - key: UserPromptSubmit mcp_tool nexus mailbox_peek
