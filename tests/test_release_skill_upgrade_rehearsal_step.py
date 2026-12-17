@@ -402,7 +402,8 @@ def test_the_release_runs_the_parallel_form_because_a_grant_ends_at_7200_s() -> 
     assert "the host those were taken on is not recorded" in step
     assert "A hit replaces the seed with a copy" in step and "puts each host's entries in its cache before the parts are dispatched" in step
     assert "all five starts in one part on qwent took 37 minutes" in step and "so it is not a hit-run figure" in step
-    assert "Measured wall time of a parallel run whose starts are all hits from the shared store: (to be filled in after the first real run)" in step
+    assert "Measured wall time of a parallel run whose starts are all hits from the shared store: 1513 s (25 minutes) on chas and qwent" in step
+    assert "rdr229-stamp-chunks" in step and "no 7.76.0 upgrade in it" in step
     assert "30 minutes" not in step.split("**What a run takes.**")[1].split("**The parallel form.**")[0], "no unmeasured total is claimed"
     assert "about an hour" not in step
     assert "about an hour" not in (SKILL.parent.parent.parent.parent / "tests" / "e2e" / "upgrade-rehearsal.sh").read_text(encoding="utf-8")

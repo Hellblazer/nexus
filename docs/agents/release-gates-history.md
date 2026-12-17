@@ -425,7 +425,7 @@ qwent took 37 minutes with the seed cache restoring the stores, and the first tw
 (chas: 7.76.0 and 8.2.0; qwent: the other three) took 49 minutes wall. The record does not say
 whether each part of the two-host run started from a cache that held its starts, so 49 minutes
 is that run's wall time and not a hit-run figure. A parallel run whose starts all come from the
-shared store: (to be filled in after the first real run).
+shared store: 1513 s (25 minutes) on chas and qwent, 2026-12-16, with a candidate bumped to 8.10.3 for the measurement. Each restore took 5 to 10 s. The bound is `nx upgrade` itself: about 500 s from 7.99.0, 8.2.0 and 8.2.0+engine-first, and 7 s from 8.10.2. In a kept 7.99.0 run on qwent, 608 of its 728 s were the `rdr229-stamp-chunks` data move (861 batches, every chunk), which every start from before RDR-229 pays. The 7.76.0 start never reached its restore in that run or a rerun: its install of conexus 7.76.0 ran past the 900 s setup ceiling while downloading torch (260 of 847 MB), so the figure has no 7.76.0 upgrade in it.
 
 A later run with the same key restores that store, its PG cleanly stopped, in place of running the
 seeder, and goes on to start-old as before. One entry is kept per start and per prepare
