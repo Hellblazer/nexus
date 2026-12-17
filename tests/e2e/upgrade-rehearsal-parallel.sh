@@ -15,6 +15,9 @@
 #      a fetch that cannot finish says why in part-N.fetch and in this output, and that start seeds in full; a store
 #      entry that cannot serve this tree (another SEED_FORMAT, Python or prepare command) is not relayed and is
 #      listed in one "SEEDS NEED A BAKE" block before dispatch, with the command that rebakes it;
+#      the same fetch puts each start's baked install cache (the uv wheel cache of its install-prev, so a slow PyPI download
+#      cannot pass that step's ceiling) in the host's install root; a start the store has none for is listed in one
+#      "INSTALL CACHES MISSING" block with the command that bakes it, and installs from PyPI as it always did (no gate input);
 #   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts, the exit
 #      codes and the last gate lines prints each start's step table and the usual "UPGRADE REHEARSAL GATE:
 #      <word> ..." last line, and this script exits with its code (0 PASSED, 1 FAILED, 2 NOT RUN or NOT THE
@@ -258,6 +261,20 @@ if [ "$SEED_FETCH" = 1 ]; then
         printf '    %s\n' "${NEEDS[@]}"
         BAKE_STARTS="$(printf '%s\n' "${NEEDS[@]}" | sed -n 's/.*NEEDS BAKE: \([^ ]*\) .*/\1/p' | sort -u | paste -sd, -)"
         echo "    rebake it, on a host of each platform named above (tests/e2e/upgrade-rehearsal.sh, 'Shared seed store'): scripts/upgrade_rehearsal_seed_store.py bake --from-version $BAKE_STARTS"
+    fi
+    MISSING=()
+    for i in "${!PLAN[@]}"; do
+        n=$((i + 1))
+        [ -f "$OUT/part-$n.fetch" ] || continue
+        while IFS= read -r line; do
+            MISSING+=("part $n (${HOST_LIST[$i]}): $line")
+        done < <(grep -E '^INSTALL FETCH: (none|needs-bake|failed) ' "$OUT/part-$n.fetch" || true)
+    done
+    if [ "${#MISSING[@]}" -gt 0 ]; then
+        echo "INSTALL CACHES MISSING: these starts install their previous client from PyPI (a slow download can pass install-prev's 900 s ceiling; nothing else changes):"
+        printf '    %s\n' "${MISSING[@]}"
+        INSTALL_STARTS="$(printf '%s\n' "${MISSING[@]}" | sed -nE 's/.*INSTALL FETCH: [a-z-]+ ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sort -u | paste -sd, -)"
+        echo "    bake them, on a host of each platform (minutes, no seed): scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version $INSTALL_STARTS"
     fi
 fi
 for i in "${!PLAN[@]}"; do

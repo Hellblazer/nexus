@@ -417,6 +417,11 @@ row ("seeder changed since bake <date>; bump SEED_FORMAT and rebake if its outpu
 A shared baked store on chas, `scripts/upgrade_rehearsal_seed_store.py`, holds one entry per
 platform and start; the parallel script fetches each host's entries into its cache before it
 dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake` makes them.
+The 7.76.0 start's `install-prev` ran past its 900 s ceiling twice on chas (2026-12-16, torch
+at 260 of 847 MB; a bake of the same version earlier that night got through), so a slow PyPI
+download failed the start as non-vacuity. A bake now also keeps the uv wheel cache of its cold
+install as a second store entry, `<version>-install-<hash>`, and the run points `UV_CACHE_DIR`
+at it for the same `uv tool install` (nexus-zzbtl).
 
 Timings on record, each with its host. Seeding, a cache miss: 2721 s for 7.76.0 on hellmini,
 and 6050 s for the three cache-miss starts of the 8.10.2 serial run there (2026-12-16), which
