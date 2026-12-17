@@ -604,3 +604,62 @@ def test_a_red_with_no_later_green_run_still_refuses(repo, capsys):
     code, out, _ = _run(repo, gh, capsys)
     assert code == 1, out
     assert f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: no later green run" in out
+
+
+# ---- --not-a-fix: the release owner names a commit between the red run and the green run as unrelated -------------------------
+
+def _guard_with_unrelated_between(repo):
+    x = repo.develop("a.txt", "a\n", "guard")
+    unrelated = repo.develop("other.txt", "o\n", "an unrelated push between the red run and the green run")
+    fix = repo.develop("a.txt", "a\nb\n", "fix the guard")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(fix)
+    repo.release_from_main()
+    pick = repo.pick(x)
+    repo.pick(fix)
+    return x, unrelated, fix, pick, gh
+
+
+def test_a_named_unrelated_between_commit_lets_the_supersede_pass_and_is_recorded(repo, capsys):
+    x, unrelated, fix, pick, gh = _guard_with_unrelated_between(repo)
+    code, out, _ = _run(repo, gh, capsys, extra=("--not-a-fix", unrelated, "touches other.txt only; the red was a.txt"))
+    assert code == 0, out
+    assert f"superseded by {_short(fix)}; the release carries every push between except not-a-fix {_short(unrelated)}" in out
+    assert f"; 1 not-a-fix judged by the release owner: {_short(unrelated)}\n" in out
+    assert f"NOT-A-FIX {_short(unrelated)}: touches other.txt only; the red was a.txt (the release owner's recorded judgment)" in out
+
+
+def test_without_the_flag_the_unrelated_between_commit_refuses(repo, capsys):
+    x, unrelated, fix, pick, gh = _guard_with_unrelated_between(repo)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1, out
+    assert f"not superseded: {_short(unrelated)} landed between" in out
+
+
+def test_naming_the_pick_itself_as_not_a_fix_refuses(repo, capsys):
+    x, unrelated, fix, pick, gh = _guard_with_unrelated_between(repo)
+    code, out, _ = _run(repo, gh, capsys, extra=("--not-a-fix", x, "trying to excuse the guard"))
+    assert code == 1, out
+    assert f"REFUSED --not-a-fix {_short(x)}: the release carries it as a pick; a pick is never excused" in out
+
+
+def test_naming_the_green_commit_as_not_a_fix_refuses(repo, capsys):
+    x = repo.develop("a.txt", "a\n", "guard")
+    fix = repo.develop("other.txt", "o\n", "the green push, not picked")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(fix)
+    repo.release_from_main()
+    pick = repo.pick(x)
+    code, out, _ = _run(repo, gh, capsys, extra=("--not-a-fix", fix, "the green commit is never excused"))
+    assert code == 1, out
+    assert f"REFUSED {_short(pick)}: red" in out and f"{_short(fix)} landed between" in out
+    assert f"REFUSED --not-a-fix {_short(fix)}: no supersede met it strictly between a red run and its green run" in out
+
+
+def test_a_not_a_fix_without_a_reason_refuses(repo, capsys):
+    x, unrelated, fix, pick, gh = _guard_with_unrelated_between(repo)
+    code, out, _ = _run(repo, gh, capsys, extra=("--not-a-fix", unrelated, "  "))
+    assert code == 1, out
+    assert f"REFUSED --not-a-fix {_short(unrelated)}: a reason is required" in out

@@ -45,7 +45,11 @@ B. Every other non-merge commit R in ``fork..<release-ref>`` (a pick, a develop 
      ``--ancestry-path D..G``, G included, whatever files it touches: those pushes turned the red run green, and a fix in a file X
      does not touch (the test X's guard broke, an inventory entry) is as much the fix as one in X's own files;
    - and every non-merge commit on ``--ancestry-path X..D`` that touches a path X touches, for the same reason.
-   Otherwise the red refuses as before, naming why it was not superseded; the remedy is to pick the named commit or cut at G.
+   Otherwise the red refuses as before, naming why it was not superseded; the remedy is to pick the named commit, cut at G, or,
+   for a commit on D..G that the release owner judges unrelated to the red, ``--not-a-fix <sha> "<reason>"``. The flag takes a
+   required reason, counts only for a commit strictly between D and G (never G, never the twin of a commit the release carries),
+   and is printed per row, as a ``NOT-A-FIX`` line and in the summary line as the release owner's recorded judgment. A named sha
+   that is a pick, or that no supersede ever met as a commit strictly between a red run and its green run, refuses.
    Known limit: ``--ancestry-path`` from X reads only X's descendants and ``--no-merges`` skips merges, so a commit that reached
    develop through a merge (a main back-merge) is not required and does not block. Develop is linear apart from those back-merges.
 4. The release must carry nothing CI at D did not test, limited to what X changed. R is the release-ref's tree, P is X^. For each
@@ -244,6 +248,8 @@ class Row:
     release_only: bool = False
     #: a red covering commit that a later green G superseded (step 3); *covering* is then G
     red_at: str | None = None
+    #: the ``--not-a-fix`` commits this supersede relied on, as printed
+    excused: str = ""
 
     def line(self) -> str:
         if self.release_only:
@@ -252,7 +258,8 @@ class Row:
             return f"{_short(self.release_sha)}  refused: {self.refusal}"
         verdict = f"refused: {self.refusal}" if self.refusal else "ok"
         if self.red_at and not self.refusal:
-            verdict = f"ok (red at {_short(self.red_at)}, superseded by {_short(self.covering)}; the release carries every push between)"
+            carries = f"the release carries every push between except {self.excused}" if self.excused else "the release carries every push between"
+            verdict = f"ok (red at {_short(self.red_at)}, superseded by {_short(self.covering)}; {carries})"
         return f"{_short(self.release_sha)}  twin={_short(self.twin)}  covering={_short(self.covering)}  {verdict}"
 
 
@@ -280,6 +287,9 @@ class Checker:
     _patch_map: dict[str, str] | None = None
     #: the develop twins of every commit the release carries after the cut point (step 3's supersede rule)
     picked: frozenset[str] = frozenset()
+    #: ``--not-a-fix``: full sha -> the release owner's reason; *used* records each one a supersede relied on
+    not_a_fix: dict[str, str] = field(default_factory=dict)
+    used: set[str] = field(default_factory=set)
 
     # -- mapping (step 1)
     def twin(self, sha: str) -> tuple[str | None, str | None]:
@@ -359,7 +369,11 @@ class Checker:
             return c in self.picked or _is_ancestor(c, self.release, self.cwd)
 
         fixes = _git_text(["rev-list", "--no-merges", "--topo-order", "--reverse", "--ancestry-path", f"{red}..{g}"], self.cwd).split()
+        excused: list[str] = []
         for c in fixes:
+            if not carried(c) and c != g and c in self.not_a_fix:
+                excused.append(c)
+                continue
             if not carried(c):
                 return None, f"{_short(c)} landed between the red run on {_short(red)} and the green run on {_short(g)} and the release does not carry it"
         paths = self._touched(x)
@@ -368,7 +382,8 @@ class Checker:
             shared = sorted(paths & self._touched(c))
             if shared and not carried(c):
                 return None, f"{_short(c)} changes {shared[0]} before the red run on {_short(red)} and the release does not carry it"
-        return g, ""
+        self.used.update(excused)
+        return g, "; ".join(f"not-a-fix {_short(c)}" for c in excused)
 
     # -- the release carries nothing CI at D did not test (step 4)
     def untested(self, x: str, d: str) -> str | None:
@@ -493,14 +508,17 @@ class Checker:
             g, why_not = self.supersede(x, d)
             if g is None:
                 return Row(release_sha, x, d, f"red (CI run concluded {run.conclusion if run else '?'} on {_short(d)}); not superseded: {why_not}")
-            return Row(release_sha, x, g, red_at=d)
+            return Row(release_sha, x, g, red_at=d, excused=why_not)
         reason = _named_verdict(self.check_runs(d), PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
         if reason is None and self.touches_service(x):
             reason = self.java(d)
         return Row(release_sha, x, d, reason or self.untested(x, d))
 
 
-def examine_all(release_ref: str, base: str, develop: str, repo: str, gh_json: GhJson, cwd: Path | None) -> tuple[Cut | None, list[Row]]:
+def examine_all(
+    release_ref: str, base: str, develop: str, repo: str, gh_json: GhJson, cwd: Path | None, not_a_fix: Sequence[Sequence[str]] = (),
+) -> tuple[Cut | None, list[Row], list[str]]:
+    """The cut verdict, one row per pick, and the ``--not-a-fix`` lines (``NOT-A-FIX`` judgments and ``REFUSED`` misuses)."""
     release_sha, base_sha, develop_sha = (_resolve(r, cwd) for r in (release_ref, base, develop))
     fork = _git_text(["merge-base", release_sha, develop_sha], cwd).strip()
     behind = _git_text(["rev-list", "--no-merges", f"{base_sha}..{fork}"], cwd).split()
@@ -508,24 +526,47 @@ def examine_all(release_ref: str, base: str, develop: str, repo: str, gh_json: G
     checker = Checker(gh_json, repo, cwd, develop_sha, release_sha)
     cut = checker.judge_cut(base_sha, fork, len(behind)) if behind else None
     checker.picked = frozenset(t for t in (checker.twin(c)[0] for c in picks) if t)
-    return cut, [checker.examine(c) for c in picks]
+    named: dict[str, tuple[str, str]] = {}
+    for given, reason in not_a_fix:
+        full = _git_text(["rev-parse", "--verify", "--quiet", f"{given}^{{commit}}"], cwd).strip()
+        named[full] = (given, reason.strip())
+    checker.not_a_fix = {full: reason for full, (_, reason) in named.items() if reason and full not in checker.picked and full not in picks}
+    rows = [checker.examine(c) for c in picks]
+    notes: list[str] = []
+    for full, (given, reason) in named.items():
+        if not reason:
+            notes.append(f"REFUSED --not-a-fix {_short(full)}: a reason is required")
+        elif full in checker.picked or full in picks:
+            notes.append(f"REFUSED --not-a-fix {_short(full)}: the release carries it as a pick; a pick is never excused")
+        elif full not in checker.used:
+            notes.append(f"REFUSED --not-a-fix {_short(full)}: no supersede met it strictly between a red run and its green run")
+        else:
+            notes.append(f"NOT-A-FIX {_short(full)}: {reason} (the release owner's recorded judgment)")
+    return cut, rows, notes
 
 
-def report(cut: Cut | None, rows: list[Row], release_ref: str, base: str) -> int:
+def report(cut: Cut | None, rows: list[Row], release_ref: str, base: str, notes: Sequence[str] = ()) -> int:
     if cut:
         _out(cut.line())
     for row in rows:
         _out(row.line())
     covered = cut.covered if cut else 0
     mapped = sum(1 for r in rows if not r.release_only)
-    _out(f"{covered + len(rows)} commits examined ({covered} at the cut point, {mapped} picks from develop, {len(rows) - mapped} release-only)")
+    judged = [n for n in notes if n.startswith("NOT-A-FIX ")]
+    tail = f"; {len(judged)} not-a-fix judged by the release owner: " + ", ".join(n.split()[1].rstrip(":") for n in judged) if judged else ""
+    _out(f"{covered + len(rows)} commits examined ({covered} at the cut point, {mapped} picks from develop, {len(rows) - mapped} release-only){tail}")
+    for note in judged:
+        _out(note)
     if not covered and not rows:
         _out(f"nothing to check: {release_ref} adds no non-merge commit over {base}")
     refused = [(_short(cut.fork), cut.refusal)] if cut and cut.refusal else []
     refused += [(_short(r.release_sha), r.refusal) for r in rows if r.refusal]
     for sha, why in refused:
         _out(f"REFUSED {sha}: {why}")
-    return 1 if refused else 0
+    misuse = [n for n in notes if n.startswith("REFUSED ")]
+    for note in misuse:
+        _out(note)
+    return 1 if refused or misuse else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -534,17 +575,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base", default="origin/main")
     p.add_argument("--develop", default="origin/develop")
     p.add_argument("--repo", default=DEFAULT_REPO)
+    p.add_argument(
+        "--not-a-fix", nargs=2, action="append", default=[], metavar=("SHA", "REASON"),
+        help="a develop commit between a red run and its green run that the release owner judges unrelated to the red (reason required)",
+    )
     return p
 
 
 def main(argv: Sequence[str] | None = None, *, gh_json: GhJson | None = None, cwd: Path | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        cut, rows = examine_all(args.release_ref, args.base, args.develop, args.repo, gh_json or _default_gh_json, cwd)
+        cut, rows, notes = examine_all(args.release_ref, args.base, args.develop, args.repo, gh_json or _default_gh_json, cwd, args.not_a_fix)
     except GhUnreadableError as exc:
         _err(f"UNREADABLE: {exc}")
         return 2
-    return report(cut, rows, args.release_ref, args.base)
+    return report(cut, rows, args.release_ref, args.base, notes)
 
 
 if __name__ == "__main__":

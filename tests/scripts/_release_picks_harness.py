@@ -153,9 +153,9 @@ class Gh:
         raise AssertionError(f"unexpected gh path {path}")
 
 
-def run(repo: Repo, gh: Gh, capsys: pytest.CaptureFixture[str], release: str = "release") -> tuple[int, str, str]:
+def run(repo: Repo, gh: Gh, capsys: pytest.CaptureFixture[str], release: str = "release", extra: tuple[str, ...] = ()) -> tuple[int, str, str]:
     code = gate.main(
-        ["--release-ref", release, "--base", "main", "--develop", "develop", "--repo", REPO], gh_json=gh, cwd=repo.path,
+        ["--release-ref", release, "--base", "main", "--develop", "develop", "--repo", REPO, *extra], gh_json=gh, cwd=repo.path,
     )
     out = capsys.readouterr()
     return code, out.out, out.err
