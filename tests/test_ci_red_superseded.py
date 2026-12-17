@@ -156,6 +156,22 @@ def test_a_workflow_carried_from_another_push_is_not_the_later_pushs_own_run() -
     assert v.state == "holds" and "absent" in v.reason, v
 
 
+def test_a_later_push_whose_carry_is_unknown_still_lifts_when_the_workflow_ran_there_and_the_job_is_green() -> None:
+    """halcyon's ruling (r1, M4): the carry of the covering push L is not read, only L's own runs. A null carry on L is no hold."""
+    rows = _red()
+    rows["done"][1] = done(L1, [[GREEN_RUN, 1, CI, "success"]], "2026-12-16T11:00:00Z", carried=None)
+    v = _verdict(rows, _table())
+    assert v.superseded and (v.tip, v.by) == (T, L1), v
+
+
+def test_a_later_push_whose_carry_is_unknown_holds_when_the_workflow_did_not_run_there() -> None:
+    """The same null carry, but CI is not among L's own runs (only Service CI is): the job is absent, so nothing reran it."""
+    rows = _red()
+    rows["done"][1] = done(L1, [[GREEN_RUN, 1, SVC, "success"]], "2026-12-16T11:00:00Z", carried=None)
+    v = _verdict(rows, _table({GREEN_RUN: jobs(GREEN_RUN, L1, SVC, {"service build": "success"})}))
+    assert v.state == "holds" and "absent" in v.reason, v
+
+
 def test_a_gh_read_that_fails_holds_and_says_what_it_could_not_read() -> None:
     v = _verdict(_red(), _table({GREEN_RUN: sup.Unreadable("gh api failed: HTTP 502")}))
     assert v.state == "holds" and "could not read" in v.reason and "HTTP 502" in v.reason, v
