@@ -31,6 +31,21 @@ def _store():
     return HttpTupleStore()
 
 
+def _groups_client():
+    """The engine client ``record-push --join-group`` joins through, on a short timeout (a seam for tests)."""
+    from nexus import ci_push_join  # noqa: PLC0415 — deferred: CLI startup cost
+    from nexus.groups import GroupsClient  # noqa: PLC0415 — deferred: CLI startup cost
+    return GroupsClient.from_config(timeout=ci_push_join.CLIENT_TIMEOUT_S)
+
+
+def _check_group_name(_ctx: click.Context, _param: click.Parameter, value: str | None) -> str | None:
+    from nexus.groups import GROUP_NAME  # noqa: PLC0415 — deferred: CLI startup cost
+
+    if value is not None and not GROUP_NAME.fullmatch(value):
+        raise click.BadParameter(f"{value[:60]!r} is not a group name: a letter or digit, then letters, digits, '.', '_' or '-', at most 64")
+    return value
+
+
 @click.group(name="ci")
 def ci_group() -> None:
     """CI results for a branch: from the CI board where the branch has a topic, otherwise from GitHub's check-runs."""
@@ -696,9 +711,12 @@ def _parse_proofs(values: tuple[str, ...]) -> dict[str, dict[str, Any]]:
               help="LEG=TREE12,STARTED,SECONDS,HOST (repeatable): a heavy-leg proof the push relied on, written under proofs.")
 @click.option("--release-ci", default=None, help="The release-PR CI count line the push saw (release PRs, runs examined, in flight): "
               "written into the record body as release_ci, report data for a later hold decision.")
+@click.option("--join-group", "join_group", default=None, callback=_check_group_name, metavar="GROUP",
+              help="After the record is written, join the caller to GROUP when GROUP is a live group serving the base, the caller is a "
+              "seat and it is not a member yet, so the red of this push is the caller's and not the leader's.")
 def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_sha: str, to_sha: str, count: int | None,
                        red_fix: str | None, skips: dict[str, str], proofs: dict[str, dict[str, Any]],
-                       release_ci: str | None) -> None:
+                       release_ci: str | None, join_group: str | None) -> None:
     """Write the push record of a push that landed: one tuple on board/ci/<BASE>--push.
 
     The record's dims are from=<your identity id, or unknown>, kind=push, sha=<TO_SHA>; its body {base: FROM_SHA, n, proofs, skips, release_ci, red_fix} (each only when given).
@@ -710,6 +728,12 @@ def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_s
     status line on standard output: PUSH_RECORD_OK (stamped), PUSH_RECORD_UNSTAMPED (written with no session stamp),
     PUSH_RECORD_FALLBACK or PUSH_RECORD_FAILED. Exit 0 whatever it says: the push has landed and the
     record never fails it (only a base that cannot be derived is refused).
+
+    With --join-group GROUP, the command then joins the caller to GROUP (nexus.ci_push_join): the owner of a red is the
+    earliest suspect's pusher only when it is on the roster of the live group serving the base, and pushing joins no one. It joins
+    only the caller itself, a seat, not yet a member, and only when GROUP is live and serves the base; it prints
+    PUSH_GROUP_JOINED when it did and PUSH_GROUP_JOIN_FAILED when it could not, and nothing otherwise. It runs after the record
+    is written and on a short budget, so a slow or failing engine never costs the record.
     """
     from nexus import ci_push_record  # noqa: PLC0415 -- deferred: CLI startup cost
 
@@ -722,5 +746,20 @@ def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_s
         store = _store()
     except Exception as exc:  # noqa: BLE001 -- the push landed
         click.echo(f"PUSH_RECORD_FAILED the tuple store could not be opened: {type(exc).__name__}: {exc} (the push stands, no record was written)")
-        return
-    click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs, release_ci))
+    else:
+        click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs, release_ci))
+    if join_group is not None:
+        _join_push_group(join_group, base)
+
+
+def _join_push_group(group: str, base: str) -> None:
+    """The ``--join-group`` step of ``record-push``: after the record, so a slow engine never costs it; its line, if any."""
+    from nexus import ci_push_join  # noqa: PLC0415 -- deferred: CLI startup cost
+
+    try:
+        who = ci_ack.own_identity()   # the token's own id: the join is the caller's, never another identity's
+    except Exception:  # noqa: BLE001 -- no identity to join
+        who = ""
+    line = ci_push_join.join_push_group(_groups_client, group, base, who)
+    if line:
+        click.echo(line)

@@ -1492,7 +1492,19 @@ _write_push_record() {
   for entry in "${_check_skip_records[@]+"${_check_skip_records[@]}"}"; do extra_args+=(--skip "$entry"); done
   for entry in "${_check_proof_records[@]+"${_check_proof_records[@]}"}"; do extra_args+=(--proof-info "$entry"); done
   [[ -z "$_release_ci_report" ]] || extra_args+=(--release-ci "$_release_ci_report")
-  _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" || code=$?
+  # The pusher joins the group that serves the base (push-train, nexus-develop) when it is a seat and not yet a member: the
+  # owner of a red is the earliest suspect's pusher only if it is on that roster, and pushing joined no one, so a seat that
+  # never ran `nx group join` had its own reds go to the leader. NX_PUSH_GROUP names another group; empty turns the join off.
+  # The command joins after it writes the record and prints PUSH_GROUP_JOINED / PUSH_GROUP_JOIN_FAILED (relayed below).
+  local join_args=() join_group="${NX_PUSH_GROUP-push-train}" group_lines="" gl
+  [[ -z "$join_group" ]] || join_args=(--join-group "$join_group")
+  _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" "${join_args[@]+"${join_args[@]}"}" || code=$?
+  # An installed nx that has the other options but predates `--join-group`: write the record with them, without the join.
+  if (( code == 2 && ${#join_args[@]} > 0 )) && grep -q "No such option" "$outfile" && grep -q -- "--join-group" "$outfile"; then
+    echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --join-group': this push joined no group (upgrade nx: scripts/reinstall-tool.sh)" >&2
+    code=0
+    _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" || code=$?
+  fi
   # An installed nx that predates `--skip`, `--proof-info` and `--release-ci` answers "No such option" (exit 2): write the record without them
   # rather than lose it, and say so, since the board then lacks them (the push summary above still names them).
   if (( code == 2 && ${#extra_args[@]} > 0 )) && grep -q "No such option" "$outfile"; then
@@ -1504,6 +1516,7 @@ _write_push_record() {
   # The last non-empty line: nx prints its own log lines first, its status or error last.
   last="$(grep -v '^[[:space:]]*$' "$outfile" | tail -n 1 || true)"
   status="$(grep '^PUSH_RECORD_' "$outfile" | tail -n 1 || true)"
+  group_lines="$(grep '^PUSH_GROUP_' "$outfile" || true)"
   # Exit 2 is click's usage error: an old nx ("No such command") and a refused base look alike but for the words.
   if (( code == 2 )) && grep -q "No such command" "$outfile"; then legacy=1; fi
   rm -f "$outfile"
@@ -1517,6 +1530,8 @@ _write_push_record() {
   elif [[ "$status" != PUSH_RECORD_OK* ]]; then
     _record_report "${status:0:600}"
   fi
+  # The join's own line: shown whenever the command printed one, on stdout and stderr like a record problem.
+  while IFS= read -r gl; do [[ -z "$gl" ]] || _record_report "${gl:0:400}"; done <<< "$group_lines"
   # The lifted hold is claimed to be in the record only when this write carried the skips (not an nx that dropped them, not a
   # failed or legacy write), so the summary never says the record names a lift it does not.
   if (( legacy || skips_dropped || code != 0 )) || [[ -z "$status" ]]; then _superseded_record_note no; else _superseded_record_note yes; fi
