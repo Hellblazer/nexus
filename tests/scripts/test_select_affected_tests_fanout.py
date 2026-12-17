@@ -9,8 +9,10 @@ so each rule is pinned apart from today's corpus; a few read this checkout where
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import subprocess
+import sys
 
 import pytest
 
@@ -346,3 +348,99 @@ class TestSrcScansInTheCappedTier:
         _write(repo, "tests/test_names_glob.py", "from pathlib import Path\nL = list(Path('.').glob('src/nexus/*.py'))\n")
         got = sat.select(repo, ["src/nexus/codex_wake.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
         assert "tests/test_names_glob.py" not in got.files
+
+
+# ── step 6: the estimate counts tests with no recorded time, and reads wall time from CI's fit ─────
+
+
+class TestEstimate:
+    """``estimate`` gave recorded seconds over the tests that have a recorded time, divided by 8. A test missing from
+    ``.test_durations.json`` counted zero, and eight workers is not what a run gets."""
+
+    @pytest.fixture()
+    def tree(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        _write(tmp_path, "tests/__init__.py")
+        # test_a: one recorded test, one missing, one method missing in a class
+        _write(tmp_path, "tests/test_a.py",
+               "def test_one():\n    pass\n\ndef test_two():\n    pass\n\ndef helper():\n    pass\n\n"
+               "class TestC:\n    def test_m(self):\n        pass\n\n    def test_n(self):\n        pass\n")
+        # test_new: not in the durations file at all
+        _write(tmp_path, "tests/test_new.py", "import pytest\n\n@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_p(x):\n    pass\n\n"
+               "async def test_q():\n    pass\n")
+        _write(tmp_path, "tests/test_b.py", "def test_x():\n    pass\n")
+        durations = {
+            "tests/test_a.py::test_one": 4.0,
+            "tests/test_a.py::TestC::test_m[a-b]": 2.0,
+            "tests/test_b.py::test_x": 6.0,
+        }
+        _write(tmp_path, ".test_durations.json", json.dumps(durations))
+        return tmp_path
+
+    def test_a_test_with_no_recorded_time_counts_at_the_suite_mean(self, tree: pathlib.Path) -> None:
+        est = sat.estimate(tree, ["tests/test_a.py"], everything=False)
+        assert est["tests"] == 2  # recorded: test_one and TestC::test_m[a-b]
+        assert est["serial_s"] == 6.0
+        assert est["missing"] == 2  # test_two and TestC::test_n; ``helper`` is not a test
+        assert est["mean_s"] == 4.0  # (4 + 2 + 6) / 3 recorded tests
+        assert est["total_s"] == 6.0 + 2 * 4.0
+
+    def test_a_file_absent_from_the_durations_file_counts_its_test_functions_once_each(self, tree: pathlib.Path) -> None:
+        est = sat.estimate(tree, ["tests/test_new.py"], everything=False)
+        assert est["tests"] == 0 and est["serial_s"] == 0.0
+        assert est["missing"] == 2  # test_p once, a parametrized test's expansion is unknown; test_q
+        assert est["total_s"] == 2 * 4.0
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "import pytest\n\n@pytest.mark.integration\ndef test_a():\n    pass\n",
+            "import pytest\n\n@pytest.mark.lint\ndef test_a():\n    pass\n",
+            "import pytest\n\n@pytest.mark.slow\nclass TestC:\n    def test_a(self):\n        pass\n",
+            "import pytest\n\npytestmark = pytest.mark.lint\n\ndef test_a():\n    pass\n",
+            "import pytest\n\npytestmark = [pytest.mark.integration, pytest.mark.slow]\n\ndef test_a():\n    pass\n",
+        ],
+        ids=["integration", "lint", "slow-class", "module-lint", "module-list"],
+    )
+    def test_a_test_pytest_deselects_by_default_is_not_counted(self, tree: pathlib.Path, body: str) -> None:
+        """Their times are never recorded (CI's shards deselect them) and the printed command does not run them."""
+        _write(tree, "tests/test_marked.py", body)
+        assert sat.estimate(tree, ["tests/test_marked.py"], everything=False)["missing"] == 0
+
+    def test_a_mark_that_is_not_deselected_still_counts(self, tree: pathlib.Path) -> None:
+        _write(tree, "tests/test_marked.py", "import pytest\n\n@pytest.mark.census\ndef test_a():\n    pass\n")
+        assert sat.estimate(tree, ["tests/test_marked.py"], everything=False)["missing"] == 1
+
+    def test_a_parameter_id_is_not_a_missing_test(self, tree: pathlib.Path) -> None:
+        # TestC::test_m is recorded as TestC::test_m[a-b]: the function is known, so it is not missing
+        est = sat.estimate(tree, ["tests/test_a.py"], everything=False)
+        assert est["missing"] == 2
+
+    def test_wall_time_is_cis_fit_of_the_total_in_minutes(self, tree: pathlib.Path) -> None:
+        a, b = sat.CI_WALL_FIT
+        assert (a, b) == (2.65, 0.277)
+        est = sat.estimate(tree, ["tests/test_a.py", "tests/test_b.py"], everything=False)
+        assert est["wall_min"] == pytest.approx(a + b * est["total_s"] / 60)
+
+    def test_everything_reads_the_whole_recorded_suite(self, tree: pathlib.Path) -> None:
+        est = sat.estimate(tree, ["tests"], everything=True)
+        assert est["tests"] == 3 and est["serial_s"] == 12.0 and est["missing"] == 0
+
+    def test_no_durations_file_gives_no_estimate(self, tmp_path: pathlib.Path) -> None:
+        assert sat.estimate(tmp_path, ["tests/test_a.py"], everything=False) == {}
+
+    def test_the_command_line_prints_the_missing_tests_and_the_ci_wall_time(self, tree: pathlib.Path) -> None:
+        out = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/select_affected_tests.py"), "--repo", str(tree), "--no-meta", "--no-docs",
+             "--no-cache", "--full-closure", "tests/test_a.py"],
+            capture_output=True, text=True, check=True,
+        )
+        line = next(ln for ln in out.stderr.splitlines() if "recorded" in ln and "test(s)" in ln)
+        assert "2 recorded" in line and "2 with no recorded time" in line and "CI" in line and "workers" not in line, line
+
+    def test_the_worker_flag_is_still_accepted(self, tree: pathlib.Path) -> None:
+        out = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/select_affected_tests.py"), "--repo", str(tree), "--no-meta", "--no-docs",
+             "--no-cache", "--workers", "4", "tests/test_a.py"],
+            capture_output=True, text=True, check=True,
+        )
+        assert "workers" not in out.stderr

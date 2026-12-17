@@ -470,11 +470,11 @@ class TestCapAtTheCommandLine:
     def test_explain_marks_a_capped_selection(self, tree: pathlib.Path) -> None:
         assert "CAPPED:" in self._run(tree, "--explain", "tests/conftest.py").stdout
 
-    def test_the_estimate_names_the_workers_and_the_command_uses_n_auto(self, tree: pathlib.Path) -> None:
+    def test_the_estimate_names_cis_fit_and_the_command_uses_n_auto(self, tree: pathlib.Path) -> None:
         durations = {"tests/test_direct.py::test_x": 8.0}
         (tree / ".test_durations.json").write_text(json.dumps(durations))
         out = self._run(tree, "--workers", "4", "src/nexus/a.py")
-        assert "at 4 workers" in out.stderr
+        assert "min on CI's runners" in out.stderr and "workers" not in out.stderr
         assert "pytest -n auto" in out.stderr
 
 

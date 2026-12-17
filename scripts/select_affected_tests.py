@@ -104,6 +104,12 @@ DOCS_TRIGGERS = ("docs/",)
 DOCS_FILES = ("README.md", "CHANGELOG.md", "LICENSE", "LICENSING.md")
 #: The recorded per-test seconds, for the time estimate.
 DURATIONS = ".test_durations.json"
+#: CI's wall minutes for a selection of ``m`` recorded minutes: ``a + b * m`` (2.65 + 0.277 * m, so a run goes about 3.6 times
+#: faster than its serial time, not 8 times). A fit of develop CI's pytest shards, which run ``-n 4`` on 6 CPUs
+#: with the times of .test_durations.json (refreshed dd3161f332, 2026-11-19, from those shards). It is CI's figure: a lab host,
+#: a run that replaces ``-m``, or the engine substrate (a boot per worker) takes longer, and a test with no recorded time counts
+#: at the suite mean, so a selection full of new tests is under-estimated.
+CI_WALL_FIT = (2.65, 0.277)
 #: Tests that scan the engine tree from a subprocess (RDR-229 censuses): the test names its script and its
 #: committed census, never the Java or SQL the script walks, so neither the import closure nor the file-read
 #: rule reaches them (nexus-bocft). test -> path patterns: a trailing "/" is a directory prefix, anything else
@@ -189,7 +195,6 @@ NAMING_SCAN_PROSE = ".md"
 _WALK_FROM = {"os": {"walk"}, "glob": {"glob", "iglob"}}
 _NOT_FILE_WALKERS = {"ast"}
 _GIT_LIST_RE = re.compile(r"git\s+(?:ls-files|grep)\b")
-DEFAULT_WORKERS = 8
 #: A closure larger than this share of the suite's test files is not printed: the direct tier is (Sam 2026-11-23,
 #: "why would we do the expensive horrible thing"). Develop CI runs the whole suite after every push, so the hand
 #: run is a smoke run of what the diff most likely breaks. ``--full-closure`` turns the cap and the clumping off.
@@ -1217,22 +1222,71 @@ def _meta(repo: Path, changed: list[str], base: str | None, sel: Selection, incl
 # ── cost estimate ────────────────────────────────────────────────────────────
 
 
+#: The marks pytest's default ``-m`` deselects (pyproject.toml ``addopts``): their tests have no recorded time and a default run
+#: does not collect them.
+_DESELECTED_MARKS = tuple(f"mark.{m}" for m in ("integration", "slow", "lint", "quarantine"))
+
+
+def _deselected(nodes: list[ast.AST]) -> bool:
+    return any(m in ast.unparse(n) for n in nodes for m in _DESELECTED_MARKS)
+
+
+def _test_ids(path: Path) -> set[str]:
+    """The test functions a file defines that a default run collects (``test_x``, ``TestC::test_y``), without parametrization."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError, RecursionError):
+        return set()
+    fns = (ast.FunctionDef, ast.AsyncFunctionDef)
+    module_marks: list[ast.AST] = [
+        n.value for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in n.targets)
+    ]
+    if _deselected(module_marks):
+        return set()
+    ids: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, fns) and node.name.startswith("test") and not _deselected(list(node.decorator_list)):
+            ids.add(node.name)
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test") and not _deselected(list(node.decorator_list)):
+            ids.update(
+                f"{node.name}::{m.name}" for m in node.body
+                if isinstance(m, fns) and m.name.startswith("test") and not _deselected(list(m.decorator_list))
+            )
+    return ids
+
+
 def estimate(repo: Path, files: list[str], everything: bool) -> dict[str, float]:
+    """Recorded seconds of the selected files, the tests with no recorded time at the suite mean, and CI's wall time for it.
+
+    ``missing`` counts the test functions a default run collects that the durations file has no entry for (a new file's
+    functions, or a function added since the file was last recorded), each once whatever its parametrization: a lower bound
+    for a parametrized test; it can count a test that a ``conftest`` hook or a ``-k`` deselects."""
     per_file: dict[str, list[float]] = {}
+    known: dict[str, set[str]] = {}
     try:
         data = json.loads((repo / DURATIONS).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     for node, secs in data.items():
-        f = node.split("::", 1)[0]
+        f, _, rest = node.partition("::")
         e = per_file.setdefault(f, [0.0, 0])
         e[0] += float(secs)
         e[1] += 1
+        known.setdefault(f, set()).add(rest.split("[", 1)[0])
+    total_n = sum(v[1] for v in per_file.values())
+    mean = sum(v[0] for v in per_file.values()) / total_n if total_n else 0.0
     pick = per_file if everything else {f: per_file[f] for f in files if f in per_file}
+    missing = 0 if everything else sum(len(_test_ids(repo / f) - known.get(f, set())) for f in files)
+    serial = sum(v[0] for v in pick.values())
+    total_s = serial + missing * mean
     return {
         "files": float(len(files)),
         "tests": float(sum(v[1] for v in pick.values())),
-        "serial_s": sum(v[0] for v in pick.values()),
+        "serial_s": serial,
+        "missing": float(missing),
+        "mean_s": mean,
+        "total_s": total_s,
+        "wall_min": CI_WALL_FIT[0] + CI_WALL_FIT[1] * total_s / 60,
     }
 
 
@@ -1273,7 +1327,7 @@ def main(argv: list[str] | None = None) -> int:
                          "the diff (default: left to meta_tests.py run)")
     ap.add_argument("--no-docs", action="store_true")
     ap.add_argument("--no-cache", action="store_true")
-    ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="workers assumed by the time estimate")
+    ap.add_argument("--workers", type=int, help="accepted and ignored: the time estimate is CI's fit (CI_WALL_FIT), not a division by workers")
     args = ap.parse_args(argv)
     repo = args.repo.resolve()
 
@@ -1327,8 +1381,11 @@ def main(argv: list[str] | None = None) -> int:
     est = estimate(repo, files, bool(sel.everything))
     if est:
         sys.stderr.write(
-            f"select_affected_tests: {len(files)} file(s), ~{int(est['tests'])} test(s); recorded time "
-            f"{est['serial_s']:.0f}s serial, ~{est['serial_s'] / max(args.workers, 1):.0f}s at {args.workers} workers\n"
+            f"select_affected_tests: {len(files)} file(s), ~{int(est['tests'])} recorded test(s) + {int(est['missing'])} with no "
+            f"recorded time (counted at the suite mean {est['mean_s']:.2f}s each; a new parametrized test counts once); "
+            f"{est['total_s']:.0f}s serial, about {est['wall_min']:.0f} min on CI's runners "
+            f"(CI's fit {CI_WALL_FIT[0]} + {CI_WALL_FIT[1]} x serial minutes at -n 4; a lab host, a -m override or the engine "
+            "substrate runs longer)\n"
         )
     if files and not sel.everything:
         sys.stderr.write(
