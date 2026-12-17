@@ -240,6 +240,10 @@ final class TenantKeyedStateTables {
             + "remove them: process-wide credentials of the engine, never a tenant's, and nothing a tenant's reset has to clear");
         notKeyed.put("DataMoveWorker.loop", DATA_MOVE_HANDLE);
         notKeyed.put("DataMoveWorker.callConnection", DATA_MOVE_CALL);
+        notKeyed.put("DataMoveWorker.threadedMoves", "nexus-zzbtl: the test of which move labels may run on several dml_utils workers, "
+            + "bound to the closed list THREADED_MOVES (labels only) and replaced only by a test; a predicate, no tenant data");
+        notKeyed.put("DataMoveWorker.tuning", "nexus-zzbtl: the reads and writes of a run's worker count and throttle, bound to the "
+            + "dml_utils calls and replaced only by a test; behaviour over the run label, holds no tenant, collection or row");
         notKeyed.put("CallConnection.running", DATA_MOVE_CALL);
         notKeyed.put("VerifyingFinisher.inFlight", "the backend pid of the validation in flight (a move with no statement bound runs its "
             + "on_complete before its claim) and the engine's own admin values, kept so a stop can cancel it; no per-tenant state, "
