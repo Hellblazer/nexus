@@ -801,7 +801,7 @@ The build refuses a host that is not Linux (`scripts/meta_tests.py` says so), an
 
 ### 11e. Bake the seed store for the version just published (owner release; never blocks)
 
-Once Step 11 shows X.Y.Z on PyPI, bake it on both platforms. The next cut's 6e starts from "the newest published version below the candidate", which is this one, and an entry nobody baked makes that start a cold seed (the 8.10.2 gate's start from 8.10.1 seeded in 1680 s). From the release worktree, each as a background command with its output in a file (about 13 minutes each; `bake` installs `conexus==X.Y.Z` from PyPI, so it waits for the publish):
+Once Step 11 shows X.Y.Z on PyPI, bake it on both platforms. The next cut's 6e starts from "the newest published version below the candidate", which is this one, and an entry nobody baked makes that start a cold seed (the 8.10.2 gate's start from 8.10.1 seeded in 1680 s). From a worktree at `develop` after the back-merge, each as a background command with its output in a file (about 13 minutes each; `bake` installs `conexus==X.Y.Z` from PyPI, so it waits for the publish):
 
 ```bash
 lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version X.Y.Z --platform linux-x86_64
@@ -809,7 +809,7 @@ lab-remote --host hellmini! -c lab-mac-m -- uv run python scripts/upgrade_rehear
 uv run python scripts/upgrade_rehearsal_seed_store.py publish --from-version X.Y.Z --from hhildebrand@hellmini --to nxtest@chas   # relays hellmini's entry
 ```
 
-`SEED BAKE: PUBLISHED <key>` (chas) and `SEED PUBLISH: published <key>` (the relay) are the proof; a failure does not block the release and is rebaked before the next cut's 6e. Skip the hellmini pair when no run uses hellmini. The key is tied to the tree's `SEED_FORMAT`: a bake from a tree that has since bumped it makes an entry the next cut cannot use, so bake from the tree the next cut will branch from (develop after the back-merge).
+`SEED BAKE: PUBLISHED <key>` (chas) and `SEED PUBLISH: published <key>` (the relay) are the proof; a failure does not block the release and is rebaked before the next cut's 6e. Skip the hellmini pair when no run uses hellmini. The key is tied to the tree's `SEED_FORMAT`: a bake from a tree whose `SEED_FORMAT` differs from the next cut's makes an entry that cut cannot use, which is why the bake runs from `develop`, the tree the next cut branches from, and not from the release worktree.
 
 ### 6f. Cloud leg, once, after the deploy (off the tag path; the cloud test tenant only)
 
