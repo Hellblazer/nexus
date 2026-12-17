@@ -859,6 +859,7 @@ final class TenantKeyedStateTables {
         // nexus-p2m1x.22 (RDR-229 P3.4): the id-predicate half's memory. The planned keys are replaced whole by each pass that saw
         // every leaf (and dropped to unknown by one that did not); the gate and the per-pass plan values are not kept.
         notKeyed.put("PciIdBuilds.readers", "whether this engine's id readers are present (IdReaders.PRESENT, which P3.5c flips) as a supplier, bound once at boot; a callback, no data");
+        notKeyed.put("PciIdBuilds.stopNames", "whether the name family stops building (nexus-zzbtl) as a supplier, bound once at boot; a callback, no data");
         notKeyed.put("PciIdBuilds.pciOffLatch", "whether the gate 3 latch row says it latched while PCI was off, as a supplier bound once at boot; a callback, no data");
         // RDR-229 P3.5a: W2's route classification and gc seam, W1's client-label carrier.
         notKeyed.put("CollectionSelectors.EXEMPT", "the route table's exempt routes and the reason for each, a constant built once; no tenant");
