@@ -286,9 +286,9 @@ def test_the_parts_are_dispatched_longest_first_and_keep_their_serial_numbers(la
     dispatched = [int(ln.split()[1]) for ln in cp.stdout.splitlines() if " on " in ln and ln.startswith("part ")]
     by_seconds = sorted(range(len(STARTS)), key=lambda i: (-mg.plan_weight(STARTS[i]), i))
     assert dispatched == [i + 1 for i in by_seconds] == [3, 2, 4, 5, 1]
+    ran = {c[2]: Path(c[3]) for c in _calls(lab)}
+    assert ran == {s: lab["parts"] / f"part-{i}" for i, s in enumerate(STARTS, start=1)}, "part N ran start N whatever its place in the dispatch"
     out = lab["repo"] / lab["out"]
-    for i, start in enumerate(STARTS, start=1):
-        assert f"--from-version {start} " in (out / f"part-{i}.out").read_text() or (out / f"part-{i}.rc").is_file()
     commands = (out / "commands.txt").read_text().splitlines()
     assert [ln.split(":")[0] for ln in commands if ln.startswith("part ")] == [f"part {i}" for i in range(1, 6)]
 
@@ -375,6 +375,63 @@ def test_an_interrupt_waits_for_the_parts_to_end_before_it_releases_the_lock(lab
         for pid in pids:
             if _alive(pid):
                 os.kill(pid, signal.SIGKILL)
+    assert proc.returncode == 2 and text.strip().splitlines()[-1] == f"{GATE} NOT RUN: interrupted"
+
+
+def test_a_release_worktree_that_is_a_part_worktree_is_not_run_and_nothing_is_reset(lab: dict) -> None:
+    """Run from inside the parts root, the driver would reset and `clean -fdx` the tree it runs from."""
+    part = lab["parts"] / "part-1"
+    lab["parts"].mkdir()
+    _git(lab["repo"], "worktree", "add", "-q", "--detach", str(part))
+    (part / "notes.txt").write_text("n")  # untracked: the reset of part-1 would remove it
+    lab["script"] = part / "tests" / "e2e" / "upgrade-rehearsal-parallel.sh"
+    _all(lab)
+    cp = _script(lab)
+    last = _last(cp)
+    assert cp.returncode == 2 and last.startswith(f"{GATE} NOT RUN") and "under the parts root" in last and "part-1" in last, cp.stdout
+    assert (part / "notes.txt").read_text() == "n", "nothing was reset"
+    assert _calls(lab) == [] and not (lab["parts"] / ".lock").exists() and not (part / lab["out"]).exists()
+    assert not (lab["parts"] / "part-2").exists(), "no other part worktree was made"
+
+
+def test_a_release_worktree_reached_through_a_link_into_the_parts_root_is_refused_too(lab: dict, tmp_path: Path) -> None:
+    part = lab["parts"] / "part-3"
+    lab["parts"].mkdir()
+    _git(lab["repo"], "worktree", "add", "-q", "--detach", str(part))
+    link = tmp_path / "via-link"
+    os.symlink(str(part), link)
+    lab["script"] = link / "tests" / "e2e" / "upgrade-rehearsal-parallel.sh"
+    _all(lab)
+    cp = _script(lab)
+    assert cp.returncode == 2 and "under the parts root" in _last(cp) and _calls(lab) == [], cp.stdout
+
+
+def test_a_part_that_ignores_the_term_is_killed_after_the_wait_and_the_lock_is_released(lab: dict) -> None:
+    for start in STARTS:
+        (lab["dir"] / f"{start}.ignoreterm").write_text("")
+    lab["env"] = {**lab["env"], "NEXUS_6E_INTERRUPT_WAIT": "2"}
+    proc = subprocess.Popen(
+        ["bash", str(lab["script"]), *PLAN_ARGS, "--out", lab["out"]],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=lab["env"],
+    )
+    pids: list[int] = []
+    try:
+        pid_files = [lab["dir"] / f"{s}.pid" for s in STARTS]
+        settle(lambda: [s for s in STARTS if not (lab["dir"] / f"{s}.trapped").is_file()
+                        or not lab["dir"].joinpath(f"{s}.pid").read_text().strip()], 60, interval=0.2,
+               what="every part's ignored TERM")
+        pids = [int(f.read_text()) for f in pid_files]
+        proc.send_signal(signal.SIGTERM)
+        text, _ = proc.communicate(timeout=60)
+        settle(lambda: [pid for pid in pids if _alive(pid)], 15.0, interval=0.1, what="parts the driver left alive:")
+        assert not (lab["parts"] / ".lock").is_symlink()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        for pid in pids:
+            if _alive(pid):
+                os.kill(pid, signal.SIGKILL)
+    assert "still running after 2 s" in text and text.count("(SIGKILL)") == len(STARTS), text
     assert proc.returncode == 2 and text.strip().splitlines()[-1] == f"{GATE} NOT RUN: interrupted"
 
 

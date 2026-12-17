@@ -49,6 +49,11 @@ d="$FAKE_LAB_DIR"
 echo "$host $cls $start $PWD" >>"$d/calls"
 echo $$ >"$d/$start.pid"
 [ -f "$d/$start.sleep" ] && exec sleep 60
+if [ -f "$d/$start.ignoreterm" ]; then  # a run that does not end on TERM: the driver has to kill it (exec keeps the ignore)
+    trap '' TERM
+    : >"$d/$start.trapped"
+    exec sleep 60
+fi
 if [ -f "$d/$start.slowterm" ]; then  # takes 2 s to end after a TERM, as lab-remote does tearing down a host run
     trap 'kill $c 2>/dev/null; sleep 2; exit 143' TERM
     sleep 60 & c=$!
@@ -212,6 +217,8 @@ def test_an_out_directory_that_exists_is_refused_and_nothing_starts(lab: dict) -
         (["--slots", "chas=x"], "needs host=N"),
         (["--slots", "chas=2,,qwent=1"], "empty entry"),
         (["--slots", "dgx=2"], "not in --hosts"),
+        (["--hosts", "chas,dgx"], "HOST_OS"),
+        (["--hosts", "dgx", "--dry-run"], "not in the host table HOST_OS (chas=linux,qwent=linux,hellmini=darwin)"),
         (["--no-such-option"], "unknown option"),
     ],
 )
@@ -252,11 +259,6 @@ def test_slots_override_the_defaults_per_host_and_a_second_round_is_said_once(la
     notes = [ln for ln in cp.stdout.splitlines() if "second round" in ln]
     assert len(notes) == 1 and "5 starts over 3 slots" in notes[0]
     assert not any(w in cp.stdout for w in ("one after another", "would wait", "longer than")), "slots are placement only"
-
-
-def test_a_host_with_no_default_slots_gets_one(lab: dict) -> None:
-    cp = _script(lab, "--hosts", "chas,dgx", "--dry-run")
-    assert "DRY RUN: slots chas=3,dgx=1" in cp.stdout
 
 
 def test_a_real_run_with_a_second_round_says_so_in_its_output_once(lab: dict) -> None:

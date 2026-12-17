@@ -19,8 +19,10 @@
 #      98 on a second), so parts that share a host need a worktree each, and a stable path keeps each host copy and its
 #      .venv warm from one release to the next. The release worktree must have no uncommitted change to a tracked file
 #      (the parts run from HEAD), and a lock in the parts root stops a second driver from sharing the part worktrees
-#      (NOT RUN, naming the holder; a lock of a dead pid is taken over). The driver prints RELEASE_SHA and each part's
-#      HEAD and ends NOT RUN before any lab-remote run if one differs;
+#      (NOT RUN, naming the holder; a lock of a dead pid is taken over). A release worktree that is itself one of the part
+#      worktrees (its real path is under the parts root's part-N) is NOT RUN before anything is reset: the run would clean
+#      the tree it runs from. The driver prints RELEASE_SHA and each part's HEAD and ends NOT RUN before any lab-remote
+#      run if one differs;
 #   3. one background `cd <part worktree> && lab-remote --host <h> -c <class> --fetch <verdict> --fetch <evidence> --
 #      tests/e2e/upgrade-rehearsal.sh --from-version <start> --json-out <verdict> --run-id <id> --evidence-dir <evidence>`
 #      per part, all at once, the longest start first; each part's output goes to part-N.out and, when it ends, its
@@ -40,7 +42,8 @@
 #      wait on a PyPI download of torch) in the host's install root; a start planned on that host that the store has none
 #      for, or holds one this host refuses (a uv of another minor version, or a store copy whose unpacked tree failed its
 #      own digest here), is listed in one "INSTALL CACHES MISSING" block with the command that bakes it, and installs from
-#      PyPI as it always did (no gate input);
+#      PyPI as it always did (no gate input); a refusal line whose version is not X.Y.Z cannot be matched to a start and is
+#      listed in that block as the fetch reported it;
 #   4. when a part ends, its verdict file and its evidence (each start's step logs with the chunk log of `nx upgrade`,
 #      the engine logs, pg.log, verdict.json and prepare.json; a file over 20 MiB keeps its last 20 MiB) are copied from the
 #      part worktree to $OUT/part-N.json and $OUT/part-N/evidence, on a pass as well as on a failure; a copy that fails
@@ -59,9 +62,11 @@
 #
 # Usage: tests/e2e/upgrade-rehearsal-parallel.sh [options] [-- driver flags for every part]
 #   --hosts chas,qwent,hellmini   the hosts the parts are spread over, in order of preference (default
-#                          chas,qwent,hellmini); names only, no `!`, no repeats
+#                          chas,qwent,hellmini); names only, no `!`, no repeats, each one in the HOST_OS table of this
+#                          script (host -> linux or darwin: lab-remote moves a part only within an OS family); a host
+#                          not in it is NOT RUN
 #   --slots chas=3,qwent=1,hellmini=1   how many parts the plan puts on each host before the next (these are the defaults;
-#                          an entry overrides the default of that host, a host with no default gets 1); each a positive
+#                          an entry overrides the default of that host); each a positive
 #                          number and each host named must be in --hosts. Placement only: every part is dispatched at once
 #                          (qwent stays at one: AGENTS.md rule 12 limits a hand grant there while develop CI has shards queued)
 #   --class lab-m          lab-remote class of every part, or per host: --class chas=lab-m,qwent=lab-4c8g
@@ -83,6 +88,10 @@
 # A driver flag after `--` (--engine-jar, a ceiling, ...) is a non-default option: the merge ends NOT THE RELEASE GATE.
 # --evidence-dir is the rehearsal wrapper's own option and not a non-default one. Do not use lab-remote's --no-git: a part
 # records the tree sha it ran from, and a copy without git has none.
+# An interrupt (INT, TERM, HUP) TERMs the parts and the seed fetches and waits up to 40 s for them to end (the tests set
+# NEXUS_6E_INTERRUPT_WAIT to wait less; it is not an operator setting); a part still running after that is killed (SIGKILL,
+# said: its host run still ends, as on a TERM, within about 10 s after), and then the lock is released. A seed fetch is
+# never killed: SIGKILL would skip the handler that ends its ssh children. Wait about 10 s before rerunning a part.
 # $OUT/commands.txt holds each part's command, its collect line and the merge command: a dead part is rerun by its line
 # there (output to part-N.out, its exit code to part-N.rc), then its collect line, then the merge line again.
 # Run it in the background with its output in a file; it prints each part's own gate line as it ends.
@@ -101,6 +110,17 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOSTS="chas,qwent,hellmini"
 CLASS_SPEC="lab-m"
 SLOTS_SPEC="chas=3,qwent=1,hellmini=1"
+# The OS family of each host the pool knows: lab-remote moves a part only within a family, so the seed fetch and the
+# install-cache lines decide who can receive a part from this table. A host not in it is refused in --hosts.
+HOST_OS="chas=linux,qwent=linux,hellmini=darwin"
+os_family() { # host -> its OS family (empty: the host is not in HOST_OS)
+    local item
+    local -a items
+    IFS=',' read -r -a items <<<"$HOST_OS"
+    for item in "${items[@]}"; do
+        case "$item" in "$1"=*) echo "${item#*=}"; return ;; esac
+    done
+}
 SLOTS_USER=""
 SEED_FETCH=1
 [ "${NEXUS_UPGRADE_REHEARSAL_SEED_FETCH:-1}" = 0 ] && SEED_FETCH=0
@@ -146,6 +166,7 @@ for h in "${HOST_LIST[@]}"; do
         *[!A-Za-z0-9._-]*) die "--hosts '$h' is not a host name" ;;
     esac
     case "$SEEN" in *",$h,"*) die "--hosts names $h twice" ;; esac
+    [ -n "$(os_family "$h")" ] || die "--hosts '$h' is not in the host table HOST_OS ($HOST_OS) at the top of this script: add it there with its OS family (linux or darwin)"
     SEEN="$SEEN$h,"
 done
 
@@ -162,7 +183,7 @@ if [ -n "$SLOTS_USER" ]; then
         case ",$HOSTS," in *",${item%%=*},"*) ;; *) die "--slots names ${item%%=*}, which is not in --hosts" ;; esac
     done
 fi
-slot_for() { # a host's slots: the --slots entry, else the default, else 1
+slot_for() { # a host's slots: the --slots entry, else the default (every host in HOST_OS has one)
     local item spec
     local -a items
     for spec in "$SLOTS_USER" "$SLOTS_SPEC"; do
@@ -242,6 +263,13 @@ MAIN_CHECKOUT="$(dirname "$GIT_COMMON")"
 PARTS_ROOT="${NEXUS_6E_PARTS_ROOT:-$(dirname "$MAIN_CHECKOUT")/nexus-wt/.6e-parts}"
 case "$PARTS_ROOT" in /*) ;; *) die "NEXUS_6E_PARTS_ROOT '$PARTS_ROOT' is not an absolute path" ;; esac
 part_dir() { echo "$PARTS_ROOT/part-$(($1 + 1))"; }
+# The release worktree must not be one of the part worktrees: each run resets and cleans every part (`git clean -fdx`) and
+# would take this tree, and the release HEAD with it, apart. Compared by real path, so a link into the root is caught too.
+REPO_REAL="$(cd "$REPO_ROOT" && pwd -P)" || die "cannot enter $REPO_ROOT"
+ROOT_REAL="$(cd "$PARTS_ROOT" 2>/dev/null && pwd -P || echo "$PARTS_ROOT")"
+case "$REPO_REAL" in
+    "$ROOT_REAL"/part-*) die "the release worktree $REPO_REAL is under the parts root $ROOT_REAL (inside its part worktree ${REPO_REAL#"$ROOT_REAL"/}): each run resets every part worktree, so run the driver from another worktree of this repository, or point NEXUS_6E_PARTS_ROOT elsewhere" ;;
+esac
 
 STAMP="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)-$(date +%Y%m%d-%H%M%S)"
 RUN_ID="$STAMP-$$"
@@ -268,7 +296,7 @@ part_cmd() { # part index -> CMD (an array), to be run from the part's worktree
         --json-out "${REL_JSON[$i]}" --run-id "$RUN_ID" --evidence-dir "${REL_EVD[$i]}")
     CMD+=("${EXTRA[@]+"${EXTRA[@]}"}")
 }
-is_darwin() { [ "$1" = hellmini ]; } # hellmini is the one macOS host in the pool
+is_darwin() { [ "$(os_family "$1")" = darwin ]; }
 # The starts a host's cache is filled with: each start planned there and, on a Linux host, each start planned on any other
 # Linux host in --hosts. lab-remote moves a plain --host run only to a host of the same OS family (chas and qwent, never to
 # or from hellmini), and only when the named host does not already hold this worktree's copy.
@@ -329,6 +357,8 @@ if [ -n "$DIRTY" ]; then
     die "the release worktree has uncommitted changes to tracked files (each part runs from a clean checkout of HEAD $REL_HEAD): commit or discard them: $(echo "$DIRTY" | sed -n '1,3p' | paste -sd';' -)"
 fi
 
+INTERRUPT_WAIT="${NEXUS_6E_INTERRUPT_WAIT:-40}" # seconds an interrupted run waits for the parts to end before it kills them
+case "$INTERRUPT_WAIT" in ""|*[!0-9]*) die "NEXUS_6E_INTERRUPT_WAIT '$INTERRUPT_WAIT' is not a number of seconds" ;; esac
 PIDS=() # every background child that is running (seed fetches, then parts); the INT/TERM trap ends them
 PART_PID=()
 # shellcheck disable=SC2329  # called through the traps below
@@ -359,11 +389,27 @@ wait_children_gone() { # wait_children_gone <seconds>: lab-remote takes up to ab
         t=$((t + 1))
     done
     echo "still running after $1 s: ${PIDS[*]}"
+    return 1
+}
+# shellcheck disable=SC2329  # called from interrupted
+kill_survivors() { # a part that ignored the TERM and outlasted the wait: the lock must not be released over a live part
+    local pid live
+    # Parts only (a seed fetch's TERM handler is what ends its ssh; SIGKILL would orphan them), and only pids still among
+    # this shell's jobs: a part already reaped may have had its pid reissued to a stranger.
+    live=" $(jobs -p | tr '\n' ' ') "
+    for pid in "${PART_PID[@]+"${PART_PID[@]}"}"; do
+        [ -n "$pid" ] || continue
+        case "$live" in *" $pid "*) ;; *) continue ;; esac
+        if kill -0 "$pid" 2>/dev/null; then
+            echo "killing $pid (SIGKILL): it was still running after the TERM"
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    done
 }
 # shellcheck disable=SC2329  # the trap handler
 interrupted() {
     stop_parts
-    wait_children_gone 40 # the lock is released only when they are gone
+    wait_children_gone "$INTERRUPT_WAIT" || kill_survivors # the lock is released only when they are gone
     echo "UPGRADE REHEARSAL GATE: NOT RUN: interrupted"
     exit 2
 }
@@ -512,19 +558,28 @@ if [ "$SEED_FETCH" = 1 ]; then
         echo "    rebake it, on a host of each platform named above (tests/e2e/upgrade-rehearsal.sh, 'Shared seed store'): scripts/upgrade_rehearsal_seed_store.py bake --from-version $BAKE_STARTS"
     fi
     MISSING=()
+    UNMATCHED=() # a refusal line whose version is not X.Y.Z: it cannot be matched to a planned start, so it is shown as reported
     for h in "${HOST_LIST[@]}"; do
         [ -f "$OUT/fetch-$h.log" ] || continue
         while IFS= read -r line; do
             # an install cache missing for a start planned on this host; quiet for a relay to a host that may never get the part
             ver="$(echo "$line" | sed -nE 's/^INSTALL FETCH: [a-z-]+ ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p')"
-            if [ -n "$ver" ] && planned_pair "$h" "$ver"; then
+            if [ -z "$ver" ]; then
+                UNMATCHED+=("host $h: $line")
+            elif planned_pair "$h" "$ver"; then
                 MISSING+=("host $h: $line")
             fi
         done < <(grep -E '^INSTALL FETCH: (none|needs-bake|blamed|failed) ' "$OUT/fetch-$h.log" || true)
     done
-    if [ "${#MISSING[@]}" -gt 0 ]; then
+    if [ "${#MISSING[@]}" -gt 0 ] || [ "${#UNMATCHED[@]}" -gt 0 ]; then
         echo "INSTALL CACHES MISSING: these starts install their previous client from PyPI (no gate input; a slow download can pass install-prev's 900 s ceiling):"
-        printf '    %s\n' "${MISSING[@]}"
+        [ "${#MISSING[@]}" -eq 0 ] || printf '    %s\n' "${MISSING[@]}"
+        if [ "${#UNMATCHED[@]}" -gt 0 ]; then
+            echo "    not matched to a start (the version is not X.Y.Z), as the fetch reported it:"
+            printf '        %s\n' "${UNMATCHED[@]}"
+        fi
+    fi
+    if [ "${#MISSING[@]}" -gt 0 ]; then
         INSTALL_STARTS="$(printf '%s\n' "${MISSING[@]}" | sed -nE 's/.*INSTALL FETCH: [a-z-]+ ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sort -u | paste -sd, -)"
         echo "    bake them with no seed, on a host of the platform of each host named above (linux-x86_64: chas, which holds the store; darwin-arm64: hellmini): scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version $INSTALL_STARTS --platform <linux-x86_64|darwin-arm64>"
         echo "    a bake on hellmini ends 'SAVED, NOT PUBLISHED' and is relayed from this laptop: scripts/upgrade_rehearsal_seed_store.py publish --kind install --from-version <start> --from hhildebrand@hellmini --to nxtest@chas"

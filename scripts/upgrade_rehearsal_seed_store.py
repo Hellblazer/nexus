@@ -299,6 +299,7 @@ class Relay:
     size: int
 
 
+# The hold assumes relays run on the main thread of a single-threaded process: sys.exit in a worker thread ends only that thread.
 class _TermHold:
     """The SIGTERM handler of ``__main__`` defers while a relay starts its ssh children and its timer: a TERM that landed
     before the try that kills on SystemExit would leave those ssh running past the launcher (nexus-zzbtl)."""
