@@ -21,6 +21,7 @@ import pytest
 if os.name == "nt":  # the harness drives POSIX Codex homes
     pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
 
+from tests._settle import settle  # noqa: E402
 from tests.test_codex_phase3_fixture import STUB, _codex, run_checks  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "codex"))
@@ -83,7 +84,8 @@ def test_a_request_after_a_hung_hook_is_the_models_only_when_a_tool_call_explain
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
         if text == "hung read 1":
-            time.sleep(0.2)  # past the hook's window and its 0.05 s edge
+            past = self.ctx.clock() + 0.2  # past the hook's window and its 0.05 s edge
+            settle(lambda: self.ctx.clock() < past, what="the harness clock past the hook's window")
             send = lambda: engines[-1].handle("POST", "/v1/tuples/in", engines[-1].issued[0].token, BOX)  # noqa: E731
             if explained:
                 _, out = _act(self, out, "tuple_in", send, claimant="i101")
@@ -116,7 +118,8 @@ def test_two_tuple_rd_calls_codex_marked_failed_against_the_hung_engine_explain_
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
         if text == "hung read 1":
-            time.sleep(0.2)  # past the hook's window and its 0.05 s edge
+            past = self.ctx.clock() + 0.2  # past the hook's window and its 0.05 s edge
+            settle(lambda: self.ctx.clock() < past, what="the harness clock past the hook's window")
             engine = engines[-1]
 
             def send() -> None:
