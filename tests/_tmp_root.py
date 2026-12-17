@@ -103,7 +103,6 @@ import os
 import re
 import shutil
 import stat
-import subprocess
 import tempfile
 import time
 import warnings
@@ -115,6 +114,7 @@ import pytest
 import structlog
 
 from tests import _engine_substrate as sub
+from tests._bounded_ps import bounded_run
 
 try:
     import fcntl
@@ -357,6 +357,10 @@ def _prepare_root(root: Path) -> None:
         root.chmod(0o700)
 
 
+#: Seconds the exec probe may take; a probe that gives up is skipped, not failed.
+_EXEC_PROBE_TIMEOUT_S = 20.0
+
+
 def _exec_probe(directory: Path) -> None:
     """Run one real script from *directory*: a mount option is not the only thing
     that stops execution there (a security module can too)."""
@@ -364,12 +368,16 @@ def _exec_probe(directory: Path) -> None:
     script.write_text("#!/bin/sh\nexit 0\n")
     script.chmod(0o700)
     try:
-        r = subprocess.run([str(script)], capture_output=True, timeout=20, check=False)
+        r = bounded_run([str(script)], timeout=_EXEC_PROBE_TIMEOUT_S, raise_spawn_errors=True)
+    except OSError as exc:  # a noexec mount or a security module refuses the spawn itself (EACCES), it does not exit 126
+        raise PermissionError(f"a script cannot run from {directory}: {exc!r}") from exc
     finally:
         with contextlib.suppress(OSError):
             script.unlink()
-    if r.returncode != 0:
-        raise PermissionError(f"a script cannot run from {directory} (exit {r.returncode})")
+    if r is None:
+        return  # only a timeout is no verdict (it is in the terminal summary); nexus-zzbtl
+    if r[0] != 0:
+        raise PermissionError(f"a script cannot run from {directory} (exit {r[0]})")
 
 
 def _acquire_owner_lock(run: Path) -> int | None:

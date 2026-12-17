@@ -33,6 +33,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tests._start_reap import drain_stale_roots_at_start
 from tests.conftest import reap_leaked_aspect_workers
 
 
@@ -311,10 +312,21 @@ class TestStaleRootDiscovery:
         assert found == [orig_root / "pytest-6", orig_root / "pytest-4"], found
         assert stale_pytest_roots(current, extra_tempdirs=[tmp_path / "nowhere"]) == []
 
-    def test_the_session_drain_passes_the_original_tempdir(self) -> None:
-        src = Path(stale_pytest_roots.__code__.co_filename).read_text()
-        assert 'os.environ.get("NX_TEST_TMP_ORIG")' in src
-        assert "stale_pytest_roots(basetemp, extra_tempdirs=" in src
+    def test_the_session_drain_passes_the_original_tempdir(self, tmp_path: Path, monkeypatch) -> None:
+        """The START pass (``tests/_start_reap.py``) hands ``NX_TEST_TMP_ORIG`` to the stale-root scan, and
+        passes no extra directory when it is unset."""
+        seen: list[list[Path]] = []
+
+        def roots_of(basetemp, *, extra_tempdirs=()):
+            seen.append(list(extra_tempdirs))
+            return []
+
+        kwargs = {"stale_roots_of": roots_of, "list_procs": lambda: [], "reap": lambda **k: []}
+        monkeypatch.setenv("NX_TEST_TMP_ORIG", str(tmp_path / "orig"))
+        drain_stale_roots_at_start(tmp_path, **kwargs)
+        monkeypatch.delenv("NX_TEST_TMP_ORIG")
+        drain_stale_roots_at_start(tmp_path, **kwargs)
+        assert seen == [[tmp_path / "orig"], []]
 
     def test_a_garbage_lock_skips_one_root_not_the_whole_scan(self, tmp_path: Path) -> None:
         """A lock naming a pid too large for kill() raises OverflowError, which

@@ -359,13 +359,14 @@ def test_every_session_start_reaper_opens_the_sanctioned_scope() -> None:
 
     import tests._engine_substrate as es  # noqa: PLC0415
     import tests.conftest as cf  # noqa: PLC0415
+    from tests._start_reap import drain_stale_roots_at_start  # noqa: PLC0415
 
     for fn in (es.sweep_stale_substrate_clusters, es.sweep_integration_owner_records):
         assert getattr(fn, "__wrapped__", None) is not None or "sanctioned" in inspect.getsource(fn), fn.__name__
         src = inspect.getsource(inspect.getmodule(fn))
         assert f'@_signal_fence.sanctioned(' in src.split(f"def {fn.__name__}(")[0].rsplit("\n\n\n", 1)[-1], fn.__name__
     assert "_signal_fence.sanctioned(" in inspect.getsource(cf._drain_stale_tmp_run)
-    assert "_signal_fence.sanctioned(" in inspect.getsource(cf._reap_leaked_test_daemons)
+    assert "_signal_fence.sanctioned(" in inspect.getsource(drain_stale_roots_at_start)  # the fixture's START pass
 
 
 def test_the_basetemp_is_read_never_created() -> None:
