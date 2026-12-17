@@ -447,13 +447,15 @@ def test_a_cache_that_is_not_the_hosts_own_never_publishes(hosts: Hosts, tmp_pat
     assert not hosts.shared.exists()
 
 
-def test_a_host_with_no_store_publishes_nothing(hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_host_with_no_store_publishes_nothing_and_says_so(hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     k, _ = baked(hosts, tmp_path)
     monkeypatch.setenv(st.CACHE_ENV, str(hosts.baker_cache))
     monkeypatch.delenv(st.SHARED_ENV, raising=False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv(st.STORE_HOST_ENV, "no-such-host")
     assert st.local_shared_root() is None
-    assert st.publish_after_save(hosts.baker_cache, k.name, lambda _m: None) is None
+    res = st.publish_after_save(hosts.baker_cache, k.name, lambda _m: None)
+    assert res is not None and res.status == "skipped" and "no shared store on this host" in res.reason
 
 
 def test_a_failed_publish_after_a_save_is_reported_not_raised(hosts: Hosts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -469,7 +471,7 @@ def test_a_failed_publish_after_a_save_is_reported_not_raised(hosts: Hosts, monk
 def test_fetch_prints_one_line_per_start_and_exits_0_whatever_happened(hosts: Hosts, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     k = _publish_one(hosts, tmp_path)
     rc = st.main(["fetch", "--from-version", "8.0.0,7.99.0,8.0.0+engine-first", "--to", "local", "--from", "local",
-                  "--platform", PLAT, "--shared-root", str(hosts.shared), "--cache-root", str(hosts.run_cache)])
+                  "--platform", PLAT, "--shared-root", str(hosts.shared), "--cache-root", str(hosts.run_cache), "--any-key"])
     out = capsys.readouterr().out
     assert rc == 0
     assert f"SEED FETCH: fetched {k.name}" in out and "SEED FETCH: none 7.99.0" in out

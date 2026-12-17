@@ -18,6 +18,13 @@ key (a PG bundle and its data are not portable between linux-x86_64 and darwin-a
 written to a temp name and renamed in (the manifest last), never edited in place; a new bake of a start replaces the
 older keys of that start. There is no GitHub release asset.
 
+A fetch picks the entry by its key inputs, not by age: the record carries the entry's SEED_FORMAT, Python, prepare command,
+collection count and cache schema, and a store that holds only entries that differ from this tree's in one of them is
+``NEEDS BAKE`` (nothing is relayed, since the restore would miss and the start would seed in full). The engine pin is the one
+input the launcher cannot know (the restore reads it from the install), so it is the restore's to compare. A fetch counts as a
+use of the entry (``last_used_at`` is set to the fetch's time), or the cache's 30-day eviction would remove an entry baked
+earlier than that the first time a sibling start restored.
+
 The store changes no criterion. A fetched entry is an ordinary cache entry: the restore checks it as it checks any (the
 inventory with every file's sha256, the row floor, the manifest's row count, a clean shutdown), seeds in full on any
 doubt and deletes a defective entry. A fetch that cannot finish says why and leaves the run to seed in full; it never
@@ -45,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -52,6 +60,8 @@ import os
 import re
 import shlex
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -67,7 +77,13 @@ CACHE_ENV = "NEXUS_UPGRADE_REHEARSAL_SEED_CACHE"
 STORE_SCHEMA = 1
 #: A relay of one entry (about 1 GB compressed, seconds on a LAN) that runs longer than this is killed and reported.
 RELAY_CEILING_S = 600.0
-SSH_OPTIONS: tuple[str, ...] = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=20")
+#: ServerAlive: a relay whose far end dies without a FIN is found in about two minutes, not at the 600 s ceiling.
+SSH_OPTIONS: tuple[str, ...] = (
+    "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4",
+)
+#: The host that holds the shared store; a full seed on it creates the store, on any other it says to relay.
+STORE_HOST_ENV = "NEXUS_UPGRADE_REHEARSAL_SEED_STORE_HOST"
+DEFAULT_STORE_HOST = "chas"
 #: codec -> (file extension, compress command, decompress command); both read stdin and write stdout.
 CODECS: dict[str, tuple[str, str, str]] = {
     "zstd": ("tar.zst", "zstd -T0 -3 -q -c", "zstd -d -q -c"),
@@ -107,6 +123,51 @@ def _safe(text: str, what: str) -> str:
 
 def _now() -> str:
     return time.strftime(TS_FORMAT, time.gmtime())
+
+
+# --- what this tree would key on ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TreeKey:
+    """The parts of the cache key the launcher can know without installing the previous release (the engine pin it
+    reads from that install, so it is not here). A store entry that differs in any of them cannot be a hit."""
+
+    kind: str
+    seed_format: int
+    python: str
+    prepare_template: str
+    collections: int
+    cache_schema: int
+
+
+def tree_key(from_version: str, kind: str = "real", driver=None) -> TreeKey:
+    """This tree's values, read from the driver exactly as its ``seed_plan`` reads them (default options)."""
+    ur = driver or _load_driver()
+    standin = kind == "standin"
+    template = ur.prepare_template_for(
+        from_version.split("+")[0], ur.STANDIN_PREPARE_CMD if standin else ur.REAL_PREPARE_CMD, standin=standin
+    )
+    python = next(f.default for f in dataclasses.fields(ur.Config) if f.name == "python")
+    return TreeKey(kind, ur.seed_format.SEED_FORMAT, python, template, ur.PCI_COLLECTIONS_DEFAULT, ur.seed_cache.SCHEMA)
+
+
+def key_differences(man: dict, tree: TreeKey) -> list[str]:
+    """Why the store entry described by ``man`` cannot serve this tree; empty when it can. The cache schema is compared when
+    the record names it (the first bakes did not; the restore checks the entry's own schema either way)."""
+    ki = man.get("key_inputs") or {}
+    out: list[str] = []
+    if ki.get("seed_format") != tree.seed_format:
+        out.append(f"store holds SEED_FORMAT {ki.get('seed_format')}, tree has {tree.seed_format}")
+    if ki.get("python") != tree.python:
+        out.append(f"store holds Python {ki.get('python')}, tree has {tree.python}")
+    if ki.get("prepare_template") != tree.prepare_template:
+        out.append("the prepare command differs")
+    if ki.get("collections") != tree.collections:
+        out.append(f"store holds {ki.get('collections')} collections, tree has {tree.collections}")
+    if "cache_schema" in man and man["cache_schema"] != tree.cache_schema:
+        out.append(f"store holds cache schema {man['cache_schema']}, tree has {tree.cache_schema}")
+    return out
 
 
 # --- where: this host or an ssh destination ------------------------------------------------------------------------
@@ -216,6 +277,9 @@ def _relay(producer: Endpoint, make: str, consumer: Endpoint, take: str, ceiling
             c.stdin.close()
         except (BrokenPipeError, OSError):
             pass  # the consumer died: its exit code says why, below
+        except BaseException:
+            kill()  # a SIGTERM turned into SystemExit, or ^C: the ssh children must not outlive the launcher
+            raise
         finally:
             timer.cancel()
             for proc in (p, c):
@@ -273,6 +337,27 @@ def _tar_compressed(cache: str, name: str, codec: str) -> str:
     )
 
 
+#: tar stops reading at its end-of-archive marker; the decompressor still has padding to write and would die of a broken pipe,
+#: which the check reads as a failed decompress. Drain what tar leaves.
+_TAR_DRAINED = "{ tar %s; r=$?; cat > /dev/null; exit $r; }"
+
+
+def _tar_listing(dec: str, path: str) -> str:
+    """A script fragment: decompress ``path`` and list the tar, failing when either does (a plain pipe would hide the first)."""
+    return f'st=$(mktemp) || exit 1; {{ {dec} < {path} || echo fail > "$st"; }} | {_TAR_DRAINED % "-tf - >/dev/null"}; rc=$?; ' \
+           'if [ "$rc" != 0 ] || [ -s "$st" ]; then rm -f "$st"; exit 1; fi; rm -f "$st"'
+
+
+def _read_back(shared: Endpoint, d: str, tmp_tar: str, codec: str, size: int) -> None:
+    """The relay hashed what the source sent. This reads what the store host wrote: its size, and ``tar -t`` through the
+    decompressor. A tar that fails either is removed by the caller's cleanup and never takes its name."""
+    f = f'"$d"/{shlex.quote(tmp_tar)}'
+    try:
+        shared.run(f'{d}; [ "$(wc -c < {f} | tr -d " ")" = {size} ] || exit 1; ' + _tar_listing(CODECS[codec][2], f) + "; exit 0")
+    except StoreError as exc:
+        raise StoreError(f"the stored tar does not read back ({exc})") from exc
+
+
 def _group_glob(group: str) -> str:
     return f'"{group}"-' + "?" * 16
 
@@ -307,8 +392,9 @@ def publish(
             "schema": STORE_SCHEMA, "name": name, "platform": plat, "from_version": version, "kind": kind,
             "key_inputs": ki, "rows": man.get("rows"), "collections": man.get("collections"),
             "seeder": man.get("seeder"), "saved_at": man.get("saved_at"), "baked_at": _now(),
-            "compression": codec, "tar_sha256": rel.sha256, "tar_bytes": rel.size,
+            "cache_schema": man.get("schema"), "compression": codec, "tar_sha256": rel.sha256, "tar_bytes": rel.size,
         }
+        _read_back(shared, d, tmp_tar, codec, rel.size)
         tmp_json = f".tmp-{name}.{token}.json"
         shared.run(
             f'{d}; mv "$d"/{shlex.quote(tmp_tar)} "$d"/{shlex.quote(name)}.{ext} || exit 1; '
@@ -348,17 +434,22 @@ def cache_entry_of(src: Endpoint, from_version: str, kind: str) -> str:
 
 @dataclass
 class Fetched:
-    status: str  # fetched | present | none | failed
+    status: str  # fetched | present | none | needs-bake | failed
     from_version: str = ""
     name: str = ""
     reason: str = ""
     bytes: int = 0
     seconds: float = 0.0
+    platform: str = ""
+    cache_root: str = ""  # the cache the entry is in (or would have gone to), as the host resolves it
 
     def line(self) -> str:
+        if self.status == "needs-bake":
+            return f"NEEDS BAKE: {self.from_version} {self.platform} ({self.reason})"
         extra = f" ({self.bytes / 1e6:.0f} MB compressed, {self.seconds:.0f} s)" if self.bytes else ""
+        where = f" -> {self.cache_root}" if self.cache_root else ""
         what = self.name or self.from_version
-        return f"SEED FETCH: {self.status} {what}{extra}{': ' + self.reason if self.reason else ''}"
+        return f"SEED FETCH: {self.status} {what}{extra}{where}{': ' + self.reason if self.reason else ''}"
 
 
 def list_group(shared: Endpoint, platform: str, group: str) -> list[dict]:
@@ -379,81 +470,154 @@ def list_group(shared: Endpoint, platform: str, group: str) -> list[dict]:
     return sorted(found, key=lambda m: (str(m.get("baked_at", "")), str(m["name"])), reverse=True)
 
 
+def _finalize_script(cache: str, tmp: str, name: str) -> str:
+    """Put the unpacked ``tmp`` dir in the cache as ``name`` without clobbering. ``mv`` of a directory onto an existing one
+    moves it INSIDE, so a fetch that lost the race to a concurrent fetch of the same name would nest its dir in the winner's:
+    the check and the mv are not one step, and the leftover is removed after."""
+    n, t = shlex.quote(name), shlex.quote(tmp)
+    return (
+        f'R={cache}; T="$R"/{t}; N="$R"/{n}; '
+        'if [ -e "$N" ]; then rm -rf "$T"; else mv "$T" "$N" 2>/dev/null || true; fi; '
+        f'rm -rf "$N"/{t} "$T"; [ -f "$N"/manifest.json ] || exit 1'
+    )
+
+
+def _stamp_use(target: Endpoint, c: str, tmp: str) -> None:
+    """Make the fetch a use: set ``last_used_at`` to now in the unpacked manifest. The cache ages an entry from it (30 days),
+    and the baker's value can already be older than that, which got the entry swept by the first restore beside it."""
+    t = shlex.quote(tmp)
+    man = json.loads(target.run(f'R={c}; cat "$R"/{t}/manifest.json'))
+    man["last_used_at"] = _now()
+    target.run(f'R={c}; T="$R"/{t}; cat > "$T"/manifest.json.new && mv "$T"/manifest.json.new "$T"/manifest.json',
+               input=(json.dumps(man, indent=1) + "\n").encode())
+
+
 def fetch(
     shared: Endpoint, target: Endpoint, from_version: str, *, kind: str = "real", platform: str | None = None,
-    log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S,
+    tree: TreeKey | None = None, log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S,
 ) -> Fetched:
-    """Put the store's entry for this start in ``target``'s cache, unless it is there. Never raises."""
+    """Put the store's entry for this start in ``target``'s cache, unless it is there. Never raises.
+
+    With ``tree`` the entry is chosen by its key inputs (the newest that matches this tree), and a store that holds only
+    entries of another SEED_FORMAT, Python, prepare command, collection count or cache schema is ``needs-bake``: nothing is
+    relayed, since the restore would miss on it and the start would seed in full. Without ``tree`` the newest is taken."""
     t0 = time.monotonic()
     version = from_version.split("+")[0]
     name = ""
     tmp = ""
+    plat = platform or ""
     try:
         plat = platform or detect_platform(target)
         group = f"{_safe(version, 'version')}-{_safe(kind, 'kind')}"
         found = list_group(shared, plat, group)
         if not found:
-            return Fetched("none", version, reason=f"the shared store holds no {group} entry for {plat}", seconds=time.monotonic() - t0)
+            return Fetched("none", version, reason=f"the shared store holds no {group} entry for {plat}",
+                           seconds=time.monotonic() - t0, platform=plat)
+        if tree is not None:
+            matching = [m for m in found if not key_differences(m, tree)]
+            if not matching:
+                return Fetched("needs-bake", version, str(found[0].get("name", "")), "; ".join(key_differences(found[0], tree)),
+                               seconds=time.monotonic() - t0, platform=plat)
+            found = matching
         man = found[0]
         name = _safe(str(man["name"]), "entry name")
         c = target.cache()
+        root = target.run(f"echo {c}").decode().strip()
         if target.test(f'R={c}; [ -f "$R"/{shlex.quote(name)}/manifest.json ]'):
-            return Fetched("present", version, name, "already in the host's cache", seconds=time.monotonic() - t0)
-        token = uuid.uuid4().hex[:8]
-        tmp = f".tmp-fetch-{name}.{token}"
+            return Fetched("present", version, name, "already in the host's cache", seconds=time.monotonic() - t0,
+                           platform=plat, cache_root=root)
         codec = str(man.get("compression") or "zstd")  # an entry from before the field was zstd
         if codec not in CODECS:
             raise StoreError(f"the entry is compressed with {codec!r}, which this fetch does not know")
+        dec = CODECS[codec][2].split()[0]
+        if not target.test(f"command -v {dec} >/dev/null 2>&1"):
+            raise StoreError(f"{target.label} has no {dec} to unpack the entry; republish it with --codec gzip")
+        token = uuid.uuid4().hex[:8]
+        tmp = f".tmp-fetch-{name}.{token}"
         tar = f'"$S"/{shlex.quote(plat)}/{shlex.quote(name)}.{CODECS[codec][0]}'
         unpack = (
             f'R={c}; T="$R"/{shlex.quote(tmp)}; rm -rf "$T"; mkdir -p "$T" || exit 1; st=$(mktemp) || exit 1; '
-            '{ ' + CODECS[codec][2] + '%s || echo fail > "$st"; } | tar -xpf - -C "$T"; rc=$?; '
+            '{ ' + CODECS[codec][2] + '%s || echo fail > "$st"; } | ' + _TAR_DRAINED % '-xpf - -C "$T"' + '; rc=$?; '
             'if [ "$rc" != 0 ] || [ -s "$st" ]; then rm -f "$st"; rm -rf "$T"; exit 1; fi; rm -f "$st"; '
         )
         log(f"seed store: fetching {name} from {shared.label} to {target.label}")
-        size = int(man.get("tar_bytes") or 0)
+        want = (str(man["tar_sha256"]), int(man["tar_bytes"]))
         if shared.same_host(target):
+            # no relay to hash, so hash the file where it lies: a tar that no longer matches its manifest is refused here too
+            seen = shared.run(
+                f'S={shared.shared()}; f={tar}; n=$(wc -c < "$f" | tr -d " "); '
+                'h=$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d" " -f1 ); echo "$n $h"'
+            ).decode().split()
+            if len(seen) != 2 or (seen[1], int(seen[0])) != want:
+                raise StoreError(f"the stored tar is {seen[0] if seen else '?'} bytes with sha256 {seen[1][:12] if len(seen) > 1 else '?'}, "
+                                 f"the store's manifest says {want[1]} bytes and {want[0][:12]}")
             target.run(f"S={shared.shared()}; " + unpack % f" < {tar}" + "exit 0", timeout=ceiling_s)
+            size = want[1]
         else:
             rel = _relay(shared, f"S={shared.shared()}; cat {tar}", target, unpack % "" + "exit 0", ceiling_s)
-            if (rel.sha256, rel.size) != (man["tar_sha256"], int(man["tar_bytes"])):
+            if (rel.sha256, rel.size) != want:
                 raise StoreError(f"the stream is {rel.size} bytes with sha256 {rel.sha256[:12]}, the store's manifest says "
-                                 f"{man['tar_bytes']} bytes and {str(man['tar_sha256'])[:12]}")
+                                 f"{want[1]} bytes and {want[0][:12]}")
             size = rel.size
-        target.run(f'R={c}; T="$R"/{shlex.quote(tmp)}; if [ -d "$R"/{shlex.quote(name)} ]; then rm -rf "$T"; '
-                   f'else mv "$T" "$R"/{shlex.quote(name)}; fi')
-        return Fetched("fetched", version, name, bytes=size, seconds=time.monotonic() - t0)
+        _stamp_use(target, c, tmp)
+        target.run(_finalize_script(c, tmp, name))
+        return Fetched("fetched", version, name, bytes=size, seconds=time.monotonic() - t0, platform=plat, cache_root=root)
     except (StoreError, KeyError, ValueError, TypeError, OSError) as exc:
         if tmp:
             with contextlib.suppress(StoreError):
                 target.run(f'R={target.cache()}; rm -rf "$R"/{shlex.quote(tmp)}')
-        return Fetched("failed", version, name, f"{type(exc).__name__}: {exc}", seconds=time.monotonic() - t0)
+        return Fetched("failed", version, name, f"{type(exc).__name__}: {exc}", seconds=time.monotonic() - t0, platform=plat)
 
 
 # --- after a full seed: publish from the run host, when it holds the store -----------------------------------------------
 
 
+def is_store_host(environ: dict[str, str] | None = None, hostname: str | None = None) -> bool:
+    """True on the host that holds the shared store: its short host name is ``$NEXUS_UPGRADE_REHEARSAL_SEED_STORE_HOST``
+    (default chas)."""
+    env = os.environ if environ is None else environ
+    want = env.get(STORE_HOST_ENV) or DEFAULT_STORE_HOST
+    return (hostname or socket.gethostname()).split(".")[0].lower() == want.lower()
+
+
 def local_shared_root(environ: dict[str, str] | None = None, home: Path | None = None) -> Path | None:
-    """The shared store on this host: the environment variable's path, else the default path when it exists. None on a
-    host that has no store (hellmini, a laptop), where a baked entry is relayed by ``publish`` instead."""
+    """The shared store on this host: the environment variable's path, else the default path where it exists or where this
+    is the store host (the first bake creates it). None on any other host, where a baked entry is relayed by ``publish``."""
     env = os.environ if environ is None else environ
     if env.get(SHARED_ENV):
         return Path(env[SHARED_ENV])
     base = Path(env["XDG_CACHE_HOME"]) if env.get("XDG_CACHE_HOME") else (home or Path.home()) / ".cache"
     root = base / "lab-remote" / "upgrade-rehearsal-seeds-shared"
-    return root if root.is_dir() else None
+    return root if root.is_dir() or is_store_host(env) else None
+
+
+def _relay_hint(name: str) -> str:
+    start = name.rsplit("-", 2)[0]
+    return (f"relay it from the launching laptop: scripts/upgrade_rehearsal_seed_store.py publish --from-version {start} "
+            "--from <this host's user@host> --to nxtest@chas")
 
 
 def publish_after_save(cache_root: Path, name: str, log: Log, *, shared_root: Path | None = None) -> Published | None:
-    """A full seed's save also publishes it when this host holds the store. None: no store here, or ``cache_root`` is
-    not this host's own cache (a test's or an experiment's entry never reaches the shared store). Never raises."""
+    """A full seed's save also publishes it when this host holds the store, and says why it did not when it does not (the row
+    of the start prints it): ``skipped`` with the reason. None only when ``cache_root`` is not this host's own cache (a test's
+    or an experiment's entry never reaches the shared store). Never raises."""
     if Path(cache_root) != seed_cache.default_cache_root():
         return None
     root = shared_root or local_shared_root()
     if root is None:
-        return None
+        return Published("skipped", name, f"no shared store on this host; {_relay_hint(name)}")
     here = Endpoint(None, cache_root=str(cache_root), shared_root=str(root))
-    return publish(here, name, here, replace=True, log=log)
+    try:
+        ki = json.loads((Path(cache_root) / name / "manifest.json").read_text(encoding="utf-8"))["key_inputs"]
+        held = [m["name"] for m in list_group(here, ki["platform"], f"{ki['from_version']}-{ki['kind']}")]
+    except (StoreError, KeyError, ValueError, TypeError, OSError) as exc:
+        return Published("failed", name, f"{type(exc).__name__}: {exc}")
+    # One entry per start, and a bake is what puts it there: a run's own full seed may fill an empty slot or refresh the same
+    # key, and never evicts a different key's entry (a host on an old tree, or one that skipped the fetch, would undo a rebake).
+    if held and name not in held:
+        return Published("skipped", name, f"the store holds {held[0]} for this start and a run's full seed does not replace a "
+                                          "different key; bake to replace it (scripts/upgrade_rehearsal_seed_store.py bake)")
+    return publish(here, name, here, replace=False, log=log)
 
 
 # --- bake ----------------------------------------------------------------------------------------------------------------
@@ -599,6 +763,8 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--to", default="local", help="the run host: user@host, or local (default)")
     f.add_argument("--from", dest="source", default="nxtest@chas", help="the host with the shared store (default nxtest@chas)")
     f.add_argument("--platform", help="the run host's platform (default: asked of the host with uname)")
+    f.add_argument("--any-key", action="store_true",
+                   help="take the store's newest entry without comparing its key inputs with this tree's")
     _endpoint_args(f)
     p = sub.add_parser("publish", help="put a host's seed-cache entry in the shared store")
     p.add_argument("--from-version", required=True, help="X.Y.Z")
@@ -608,7 +774,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--codec", default="auto", choices=("auto", *CODECS), help="auto: zstd where the host has it, else gzip")
     _endpoint_args(p)
     b = sub.add_parser("bake", help="seed one start in full on this host, read it back, publish it")
-    b.add_argument("--from-version", required=True, help="X.Y.Z")
+    b.add_argument("--from-version", required=True, help="X.Y.Z[,X.Y.Z...]: each is baked, one after another")
     b.add_argument("--platform", help="refuse to run on a host of another platform")
     b.add_argument("--work", type=Path, help="work dir (default a temp dir, removed after)")
     b.add_argument("--keep-work", action="store_true")
@@ -624,7 +790,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         src = Endpoint(parse_endpoint(args.source).dest, shared_root=args.shared_root)
         dst = Endpoint(parse_endpoint(args.to).dest, cache_root=args.cache_root)
         for v in _versions(args.from_version):
-            _say(fetch(src, dst, v, kind=args.kind, platform=args.platform, log=_say).line())
+            try:
+                tree = None if args.any_key else tree_key(v, args.kind)
+            except Exception as exc:  # noqa: BLE001 - a launcher that cannot read the tree's key fetches nothing and says so
+                _say(f"SEED FETCH: failed {v}: this tree's key cannot be read: {type(exc).__name__}: {exc}")
+                continue
+            _say(fetch(src, dst, v, kind=args.kind, platform=args.platform, tree=tree, log=_say).line())
         return 0
     if args.cmd == "publish":
         s = Endpoint(parse_endpoint(args.source).dest, cache_root=args.cache_root)
@@ -637,8 +808,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         res = publish(s, name, t, replace=args.replace, codec=args.codec, log=_say)
         _say(res.line())
         return 0 if res.status in ("published", "exists") else 1
+    versions = _versions(args.from_version)
+    codes = [
+        _bake_one(args, v, Path(args.work) / v if args.work and len(versions) > 1 else args.work) for v in versions
+    ]
+    return 1 if 1 in codes else 3 if 3 in codes else 0
+
+
+def _bake_one(args: argparse.Namespace, version: str, work: Path | None) -> int:
     res = bake(
-        args.from_version, kind=args.kind, platform=args.platform, work=args.work, keep_work=args.keep_work,
+        version, kind=args.kind, platform=args.platform, work=work, keep_work=args.keep_work,
         cache_root=Path(args.cache_root) if args.cache_root else None,
         shared=Endpoint(parse_endpoint(args.to).dest, shared_root=args.shared_root) if args.to else None,
         codec=args.codec, log=_say,
@@ -650,12 +829,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if res.ok:
         why = res.published.reason if res.published else res.reason
-        _say(f"SEED BAKE: SAVED {res.name} ({res.rows} rows), NOT PUBLISHED: {why}. Relay it from the launching laptop: "
-             f"scripts/upgrade_rehearsal_seed_store.py publish --from-version {args.from_version} --from <this host's user@host> --to nxtest@chas")
+        _say(f"SEED BAKE: SAVED {res.name} ({res.rows} rows), NOT PUBLISHED: {why}. "
+             f"Relay it from the launching laptop: scripts/upgrade_rehearsal_seed_store.py publish --from-version {version} "
+             "--from <this host's user@host> --to nxtest@chas")
         return 3
-    _say(f"SEED BAKE: FAILED {args.from_version}: {res.reason}")
+    _say(f"SEED BAKE: FAILED {version}: {res.reason}")
     return 1
 
 
 if __name__ == "__main__":
+    # The parallel script TERMs a fetch it started when it is interrupted; SystemExit unwinds _relay, which kills its ssh children.
+    signal.signal(signal.SIGTERM, lambda _sig, _frame: sys.exit(143))
     sys.exit(main())
