@@ -174,7 +174,7 @@ class TestDegradesRatherThanCrashes:
             raise OSError("no sysctl on this box")
 
         monkeypatch.setattr(bounded, "NOTICES", [])  # this test's spawn failure is not the real session's summary line
-        monkeypatch.setattr(bounded.subprocess, "Popen", boom)
+        setattr_in(monkeypatch, (bounded,), "subprocess.Popen", boom)
         assert mod._sysctl_int("kern.sysv.shmmni") is None
         assert mod.segments_in_use() is None
         assert mod.effective_cap() is None

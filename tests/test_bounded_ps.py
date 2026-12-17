@@ -23,6 +23,7 @@ import structlog
 from tests import _bounded_ps, _manager_probe
 from tests import _tmp_root as tmp_root
 from tests import conftest as cf
+from tests._module_seam import setattr_in
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps and shell-script stand-ins")
 
@@ -49,17 +50,18 @@ def _no_untimed_wait_in_bounded_run(monkeypatch):
     """Every test here runs under a ``Popen.wait`` that raises when ``tests/_bounded_ps.py`` calls it without a
     limit, so every branch of ``bounded_run`` (normal exit, truncation, give-up, failed spawn) is covered, and
     adding a ``proc.wait()`` after a kill, which is the original bug, fails the suite. A caller elsewhere (a test's
-    own ``subprocess.run`` or a timed ``wait``) is untouched."""
-    real_wait = subprocess.Popen.wait
+    own ``subprocess.run`` or a timed ``wait``) is untouched. The guard is a ``Popen`` subclass bound as what
+    ``_bounded_ps`` sees as ``subprocess.Popen``, so no other module or thread in the process sees it."""
     untimed: list[int] = []
 
-    def guarded_wait(self, timeout=None):
-        if timeout is None and sys._getframe(1).f_code.co_filename == _bounded_ps.__file__:
-            untimed.append(self.pid)
-            raise AssertionError("an untimed wait inside tests/_bounded_ps.py")
-        return real_wait(self, timeout)
+    class GuardedPopen(_bounded_ps.subprocess.Popen):
+        def wait(self, timeout=None):
+            if timeout is None and sys._getframe(1).f_code.co_filename == _bounded_ps.__file__:
+                untimed.append(self.pid)
+                raise AssertionError("an untimed wait inside tests/_bounded_ps.py")
+            return super().wait(timeout)
 
-    monkeypatch.setattr(subprocess.Popen, "wait", guarded_wait)
+    setattr_in(monkeypatch, (_bounded_ps,), "subprocess.Popen", GuardedPopen)
     yield
     assert untimed == []
 
@@ -138,7 +140,7 @@ def test_a_spawn_failure_is_noted_and_is_not_a_timeout(tmp_path, monkeypatch) ->
     def eagain(*_a, **_k):
         raise BlockingIOError(11, "Resource temporarily unavailable")
 
-    monkeypatch.setattr(_bounded_ps.subprocess, "Popen", eagain)
+    setattr_in(monkeypatch, (_bounded_ps,), "subprocess.Popen", eagain)
     assert _bounded_ps.bounded_run(["ps"], timeout=5.0) is None
     assert len(_bounded_ps.NOTICES) == 3
 
@@ -146,11 +148,12 @@ def test_a_spawn_failure_is_noted_and_is_not_a_timeout(tmp_path, monkeypatch) ->
 def test_a_reader_thread_that_cannot_start_does_not_leak_the_child(tmp_path, monkeypatch) -> None:
     _fake(tmp_path, monkeypatch, hang=_HANG)
 
-    def cannot_start(self):
-        raise RuntimeError("can't start new thread")
+    class CannotStart(_bounded_ps.threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
 
     with monkeypatch.context() as m:
-        m.setattr(_bounded_ps.threading.Thread, "start", cannot_start)
+        setattr_in(m, (_bounded_ps,), "threading.Thread", CannotStart)
         assert _bounded_ps.bounded_run(["hang"], timeout=5.0) is None
         first = list(_bounded_ps._ABANDONED)
         with pytest.raises(OSError, match="reader"):
@@ -168,12 +171,18 @@ def test_a_truncated_child_that_already_exited_is_not_an_error(tmp_path, monkeyp
     _fake(tmp_path, monkeypatch, loud="exec yes")
     monkeypatch.setattr(_bounded_ps, "MAX_OUTPUT_BYTES", 1024)
 
-    def kill_raises(self):
-        raise ProcessLookupError(3, "No such process")
+    armed = [True]  # the abandoned child keeps this class, and the fixture's teardown kills it for real
+
+    class KillRaises(_bounded_ps.subprocess.Popen):
+        def kill(self):
+            if armed[0]:
+                raise ProcessLookupError(3, "No such process")
+            super().kill()
 
     with monkeypatch.context() as m:
-        m.setattr(subprocess.Popen, "kill", kill_raises)
+        setattr_in(m, (_bounded_ps,), "subprocess.Popen", KillRaises)
         result = _bounded_ps.bounded_run(["loud"], timeout=5.0)
+    armed[0] = False
     # the child was never killed, so it was still running: the bounded wait gave up on it, which is a give-up
     assert result is None
     for child in _bounded_ps._ABANDONED:
@@ -337,21 +346,21 @@ class TestTheExecProbeStillFailsWhenTheScriptCannotRun:
         assert len(_bounded_ps.NOTICES) == 1 and "could not start" in _bounded_ps.NOTICES[0]
 
     def test_a_spawn_that_raises_permission_error_fails_the_same_way(self, tmp_path, monkeypatch) -> None:
-        real_popen = subprocess.Popen
+        real_popen = _bounded_ps.subprocess.Popen
 
         def refuse(argv, *a, **k):
             if str(argv[0]).endswith(".exec-probe.sh"):
                 raise PermissionError(13, "Permission denied", argv[0])
             return real_popen(argv, *a, **k)
 
-        monkeypatch.setattr(subprocess, "Popen", refuse)
+        setattr_in(monkeypatch, (_bounded_ps,), "subprocess.Popen", refuse)
         with pytest.raises(PermissionError, match="cannot run"):
             tmp_root.make_run_dir(tmp_path / "root")
         assert list((tmp_path / "root").iterdir()) == []
 
     def test_a_probe_that_times_out_is_no_verdict_and_a_working_script_passes(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(tmp_root, "_EXEC_PROBE_TIMEOUT_S", 1.0)
-        real_popen = subprocess.Popen
+        real_popen = _bounded_ps.subprocess.Popen
 
         def hang(argv, *a, **k):
             if str(argv[0]).endswith(".exec-probe.sh"):
@@ -359,7 +368,7 @@ class TestTheExecProbeStillFailsWhenTheScriptCannotRun:
             return real_popen(argv, *a, **k)
 
         with monkeypatch.context() as m:
-            m.setattr(subprocess, "Popen", hang)
+            setattr_in(m, (_bounded_ps,), "subprocess.Popen", hang)
             run = tmp_root.make_run_dir(tmp_path / "root")
         assert run.is_dir()
         assert len(_bounded_ps.NOTICES) == 1 and "gave up on" in _bounded_ps.NOTICES[0]
