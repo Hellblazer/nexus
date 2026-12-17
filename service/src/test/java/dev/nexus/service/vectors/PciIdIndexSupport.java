@@ -76,6 +76,8 @@ abstract class PciIdIndexSupport {
     volatile boolean readers = true;
     /** Whether the gate 3 latch row says it latched while PCI was off (pci_off): the id builds then do not wait for gate 2. */
     volatile boolean pciOffLatch;
+    /** nexus-zzbtl: the name family stops building (gate 2 held and the singleton lock taken, as Main wires it). */
+    volatile boolean stopNames;
 
     /** The container a subclass runs on: the per-fork owner-migrated cluster, or (a measurement) a sized one of its own. */
     PostgreSQLContainer<?> startContainer() throws Exception {
@@ -129,6 +131,7 @@ abstract class PciIdIndexSupport {
         gate3 = false;
         readers = true;
         pciOffLatch = false;
+        stopNames = false;
     }
 
     // -- fixtures --------------------------------------------------------------------------------------------
@@ -144,6 +147,7 @@ abstract class PciIdIndexSupport {
         r.idBuildGate(() -> gate2);
         r.retireNameIndexesWhen(() -> gate3);
         r.buildIdIndexesFirstWhen(() -> pciOffLatch);
+        r.stopNameBuildsWhen(() -> stopNames);
         r.idReadersPresent(() -> readers);
         return r;
     }

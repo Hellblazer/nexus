@@ -128,6 +128,49 @@ class PciIdIndexIntegrationTest extends PciIdIndexSupport {
         assertThat(again.drops()).isZero();
     }
 
+    /** nexus-zzbtl: on an upgrade from a pre-PCI store the stamp completes first; the passes after it build ids only. */
+    @Test
+    void afterGate2_withTheNameFamilyStopped_onlyTheIdIndexIsBuilt_andGate3ReadsItAsCovered() throws Exception {
+        String tenant = newTenant("stop");
+        long id = collection(tenant, name("stop"), 300);
+        long heldId = collection(tenant, name("held"), 300);
+        unstampOneRow(tenant, name("held"));
+        PciReconciler r = reconciler(settings(16));
+        gate2 = true;
+        stopNames = true;
+
+        PassReport pass = r.reconcileOnce();
+
+        assertThat(pass.builds()).as("the stamped collection's id index; the unstamped one waits").isEqualTo(1);
+        assertThat(validNameIndexed(tenant)).as("no name index is built after the stamp").isEmpty();
+        assertThat(validIdIndexed(tenant)).containsExactly(id);
+        assertThat(uncovered(r, tenant)).as("the held-back collection is planned and uncovered: gate 3 cannot hold").hasSize(1);
+
+        stamp(tenant, name("held"));
+        r.reconcileOnce();
+        assertThat(validNameIndexed(tenant)).isEmpty();
+        assertThat(validIdIndexed(tenant)).containsExactlyInAnyOrder(id, heldId);
+        assertThat(uncovered(r, tenant)).as("covered by id indexes alone").isEmpty();
+        PassReport again = r.reconcileOnce();
+        assertThat(again.builds()).isZero();
+        assertThat(again.drops()).isZero();
+    }
+
+    @Test
+    void beforeGate2_theFlagBuildsNothingDifferent_theNameIndexIsStillBuilt() throws Exception {
+        String tenant = newTenant("stoppre");
+        collection(tenant, name("stoppre"), 300);
+        PciReconciler r = reconciler(settings(16));
+        gate2 = false;
+        stopNames = true;
+
+        PassReport pass = r.reconcileOnce();
+
+        assertThat(pass.builds()).isEqualTo(1);
+        assertThat(validNameIndexed(tenant)).containsExactly(name("stoppre"));
+        assertThat(validIdIndexed(tenant)).isEmpty();
+    }
+
     @Test
     void aCollectionWithANullIdRow_getsNoIdIndex_keepsItsNameIndex_andGate3DoesNotCountItComplete() throws Exception {
         String tenant = newTenant("null");

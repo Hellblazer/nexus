@@ -46,6 +46,10 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * engine per database: the engine that drops a name index is the one that serves, so {@code IdReaders.PRESENT} is the serving engine's own value,
  * never a peer's. That lock is skipped under {@code NX_ENGINE_SINGLETON_LOCK=off} and behind a connection pooler, where a peer could still serve
  * name-predicate reads: so {@code Main} wires the retire only for an engine that took the lock.
+ *
+ * <p><b>The name stop</b> ({@link #stopNameBuildsHolds}, nexus-zzbtl, read once at the start of a pass): once gate 2 holds on an engine that took the
+ * lock, no name index is built. Nothing on that engine reads one before gate 3 (the boot floor refuses the routes), and gate 3 needs the id index.
+ * Until gate 2 holds, a name index is still the only index a collection can get.
  */
 final class PciIdBuilds {
 
@@ -73,6 +77,21 @@ final class PciIdBuilds {
 
     void gate3(BooleanSupplier gate3) {
         this.gate3 = gate3 == null ? () -> false : gate3;
+    }
+
+    private volatile BooleanSupplier stopNames = () -> false;
+
+    /** nexus-zzbtl: whether the name family stops building (see {@link PciReconcilePlanner.IdPlanInputs}'s {@code stopNameBuilds}). */
+    void stopNameBuilds(BooleanSupplier stopNames) {
+        this.stopNames = stopNames == null ? () -> false : stopNames;
+    }
+
+    boolean stopNameBuildsHolds() {
+        try {
+            return stopNames.getAsBoolean();
+        } catch (RuntimeException e) {   // unknown is not "holds"
+            return false;
+        }
     }
 
     private volatile BooleanSupplier readers = IdReaders::present;
@@ -270,18 +289,19 @@ final class PciIdBuilds {
     static PciReconcilePlanner.Plan plan(DSLContext tx, Leaf leaf, int dimension, Map<String, Integer> counts,
                                          Collection<RegistryRow> registry, Set<String> backedOff, String inFlight,
                                          PciSettings settings, boolean gate2, boolean gate3, int rankCap) {
-        return plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, gate2, gate3, rankCap, Gate3.never());
+        return plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, gate2, gate3, false, rankCap, Gate3.never());
     }
 
     /**
      * {@link #plan} whose recount of the ids' candidates reads each candidate's rows by {@code collection_id} once {@code readGate} holds
      * (RDR-229 P3.5c, nexus-p2m1x.25; {@link PciLeafCounting#count(DSLContext, int, String, String, String, int, Gate3)}): an id build's
      * candidate is a registry row, and a registry row renamed in place has chunk rows under its old label. {@code gate3} (the boolean) is
-     * still P3.4's retire switch and is unchanged; {@code readGate} is the engine's Gate3 read at each count.
+     * still P3.4's retire switch and is unchanged; {@code readGate} is the engine's Gate3 read at each count. {@code stopNames} is nexus-zzbtl's:
+     * with gate 2 held, no name index is built.
      */
     static PciReconcilePlanner.Plan plan(DSLContext tx, Leaf leaf, int dimension, Map<String, Integer> counts,
                                          Collection<RegistryRow> registry, Set<String> backedOff, String inFlight,
-                                         PciSettings settings, boolean gate2, boolean gate3, int rankCap, Gate3 readGate) {
+                                         PciSettings settings, boolean gate2, boolean gate3, boolean stopNames, int rankCap, Gate3 readGate) {
         var inputs = new PciReconcilePlanner.IdPlanInputs(gate2, new PciReconcilePlanner.IdReads() {
             @Override
             public Set<String> nullIdCollections(Collection<RegistryRow> candidates) {
@@ -295,7 +315,7 @@ final class PciIdBuilds {
                     out.put(c, PciLeafCounting.count(tx, dimension, c, idOfLabel(registry, c), leaf.model(), leaf.tenant(), rankCap, readGate)));
                 return out;
             }
-        }, gate3);
+        }, gate3, stopNames);
         return PciReconcilePlanner.planWithIds(leaf, counts, registry, backedOff, inFlight, settings, inputs);
     }
 }

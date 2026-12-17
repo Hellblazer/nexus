@@ -46,6 +46,7 @@ def _load():
 ur = _load()
 
 INDEX = "pci_" + "a" * 24
+ID_INDEX = "pci_" + "b" * 24
 SENTINEL = "rehearse-sentinel-hit"
 CANDIDATE = "8.1.0"
 
@@ -128,12 +129,13 @@ esac
 exit 0
 """
 
-# nx upgrade that runs a pci_ build for `secs` half-seconds and ends with the index valid.
+# nx upgrade that runs a pci_ build for `secs` half-seconds and ends with the index valid: the name-keyed build the restart interrupts
+# (built before the stamp) and the one id-keyed index the single large collection has (nexus-zzbtl).
 UPGRADE_BUILD = """touch $S/building
 i=0
 while [ $i -lt @N@ ]; do echo "upgrading step $i"; sleep 0.5; i=$((i + 1)); done
 rm -f $S/building
-printf '@INDEX@\\tt\\n' > $S/validity
+printf '@INDEX@\\tt\\tf\\n@IDINDEX@\\tt\\tt\\n' > $S/validity
 echo "upgrade complete"
 echo "Summary: 3 step(s) in 2 m 00 s"
 echo "   3. Run the upgrade ladder's data steps  1 m 40 s"
@@ -157,6 +159,7 @@ def _script(path: Path, text: str, state: Path, **subs: str) -> Path:
     body = (
         text.replace("@S@", str(state))
         .replace("@SENTINEL@", SENTINEL)
+        .replace("@IDINDEX@", ID_INDEX)
         .replace("@INDEX@", INDEX)
     )
     for k, v in subs.items():

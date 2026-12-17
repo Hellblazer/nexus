@@ -686,6 +686,9 @@ public final class PciReconciler {
         idBuilds.readers(present);
     }
 
+    /** nexus-zzbtl: with gate 2 held, build no name index (singleton lock held; read at the start of each pass). */
+    public void stopNameBuildsWhen(java.util.function.BooleanSupplier stop) { idBuilds.stopNameBuilds(stop); }
+
     /** Sets what runs at the end of each pass; see the field. A null clears it. */
     public void onPassEnded(Runnable listener) {
         this.passEnded = listener == null ? () -> { } : listener;
@@ -750,6 +753,7 @@ public final class PciReconciler {
             Tally tally = new Tally();
             tally.gate2 = idBuilds.gate2Holds();
             tally.gate3 = idBuilds.gate3Holds();
+            tally.stopNames = idBuilds.stopNameBuildsHolds();
             tally.lastPlannable = lastPlannable(snapshot.leaves());
             for (Leaf leaf : snapshot.leaves()) {
                 if (!pass.live() || Thread.currentThread().isInterrupted()) {
@@ -893,9 +897,9 @@ public final class PciReconciler {
 
     static final class Tally {
         int leaves;
-        /** RDR-229 P3.4: gates 2 and 3 of the completion check as read at the start of the pass. */
+        /** RDR-229 P3.4: gates 2 and 3 of the completion check as read at the start of the pass; nexus-zzbtl: whether the name builds stop. */
         boolean gate2;
-        boolean gate3;
+        boolean gate3, stopNames;
         /**
          * The last leaf of the snapshot that can plan a build (its model and tenant parsed), or null when none can:
          * the {@code boot_work} total is not known before the pass has reached it (nexus-f3yqd.3).
@@ -968,7 +972,7 @@ public final class PciReconciler {
         }
         Planned planned;
         try {
-            planned = pass.transaction(tx -> countAndPlan(tx, leaf, tally.gate2, tally.gate3));
+            planned = pass.transaction(tx -> countAndPlan(tx, leaf, tally.gate2, tally.gate3, tally.stopNames));
         } catch (DataAccessException e) {
             tally.skippedLeaves++;
             noteLeaf(leaf, tally, 0);
@@ -1003,7 +1007,7 @@ public final class PciReconciler {
                            Map<Long, String> idLabels) { }
 
     /** The body of the counting transaction for one leaf; {@code null} means skip the leaf. */
-    private Planned countAndPlan(DSLContext tx, Leaf leaf, boolean gate2, boolean gate3) {
+    private Planned countAndPlan(DSLContext tx, Leaf leaf, boolean gate2, boolean gate3, boolean stopNames) {
         long startedNanos = System.nanoTime();
         String tenant = leaf.tenant();
         String model = leaf.model();
@@ -1063,7 +1067,7 @@ public final class PciReconciler {
         }
         // RDR-229 P3.4: the id half. The null-id read runs only once gate 2 holds, for the collections that could build.
         var plan = PciIdBuilds.plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, gate2, gate3,
-            Math.multiplyExact(b, RANK_CAP_FACTOR), readGate);
+            stopNames, Math.multiplyExact(b, RANK_CAP_FACTOR), readGate);
         List<Action> actions = plan.actions();
         PciAnchorLedger.Reads anchors = readAnchors(tx, leaf, dimension, actions, now);
         // One reading, logged and carried: the pass line's sum and max are over exactly these figures. The per-leaf

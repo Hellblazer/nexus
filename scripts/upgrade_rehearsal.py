@@ -1391,8 +1391,12 @@ PROGRESS_SQL = (
     "select index_relid::regclass::text, pid, phase, blocks_done, blocks_total, tuples_done, "
     "tuples_total from pg_stat_progress_create_index"
 )
+#: The third column says whether the index is id-keyed: its predicate is ``(collection_id = '<id>'::bigint)``; a name-keyed
+#: index's is ``(collection = '<name>'::text)`` (``PciCatalog.COLLECTION_ID_PREDICATE``).
 VALIDITY_SQL = (
-    "select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid "
+    "select c.relname, i.indisvalid, "
+    "coalesce(pg_get_expr(i.indpred, i.indrelid) like '(collection\\_id = %' escape '\\', false) "
+    "from pg_index i join pg_class c on c.oid = i.indexrelid "
     "where c.relname like 'pci\\_%' escape '\\'"
 )
 
@@ -1410,10 +1414,23 @@ def parse_progress(rows: Sequence[Sequence[str]], t: float) -> list[PciObs]:
 
 def parse_validity(rows: Sequence[Sequence[str]]) -> dict[str, bool]:
     out: dict[str, bool] = {}
-    for name, ok in rows:
-        m = PCI_INDEX_RE.match(name)
+    for row in rows:
+        m = PCI_INDEX_RE.match(row[0])
         if m:
-            out[m.group(1)] = ok == "t"
+            out[m.group(1)] = row[1] == "t"
+    return out
+
+
+def parse_id_keyed(rows: Sequence[Sequence[str]]) -> set[str]:
+    """The ``pci_`` indexes whose predicate is on ``collection_id`` (third column of ``VALIDITY_SQL``). A row without
+    the column is an error, never "name-keyed": the key-aware judgement must not pass on a read that cannot tell."""
+    out: set[str] = set()
+    for row in rows:
+        m = PCI_INDEX_RE.match(row[0])
+        if m and len(row) > 2 and row[2] == "t":
+            out.add(m.group(1))
+        elif m and len(row) <= 2:
+            raise ValueError(f"validity row for {row[0]} has no key column")
     return out
 
 
@@ -1643,6 +1660,18 @@ def _find_events(lines: Sequence[str], needles: tuple[str, ...]) -> list[str]:
     return [ln.strip()[:300] for ln in lines if all(n in ln for n in needles)]
 
 
+EVENT_INDEX_RETIRED: tuple[str, ...] = ("event=pci_index_dropped", "reason=replaced_by_id")
+
+
+def retired_indexes(lines: Sequence[str]) -> set[str]:
+    """Name-keyed indexes the engine log says the gate-3 retire dropped (``REPLACED_BY_ID``)."""
+    out: set[str] = set()
+    for ln in lines:
+        if all(n in ln for n in EVENT_INDEX_RETIRED):
+            out.update(_INDEX_FIELD_RE.findall(ln))
+    return out
+
+
 def adopted_indexes(lines: Sequence[str]) -> set[str]:
     """Indexes the engine log says it adopted (a build kept through the restart)."""
     out: set[str] = set()
@@ -1665,6 +1694,8 @@ def judge_pci(
     restart_t: float = 0.0,
     stopped_t: float | None = None,
     probe_errors: int = 0,
+    id_keyed: AbstractSet[str] | None = None,
+    retired: AbstractSet[str] = frozenset(),
 ) -> list[str]:
     """The pass rule. By pid: a build is identified by (index, backend pid); a new pid for the same
     index is a rebuild (what the restart fix must prevent). The same pid is not enough to call a
@@ -1683,7 +1714,17 @@ def judge_pci(
     What the sighting proves: a pid still in the progress view after the stop finished survived the stop (a build the
     stop killed leaves the view at once). It does not prove the build kept running to the end. A kill that a later
     sighting could hide, or a rebuild, is caught by the other rules: the adoption line, a second pid for the index, the
-    failure events and the index being valid at the end."""
+    failure events and the index being valid at the end.
+
+    ``id_keyed`` (nexus-zzbtl) is the set of valid-or-not ``pci_`` indexes whose predicate is on ``collection_id``; None
+    means the read could not tell and the count rule below stays the floor it was (a PCI-era start, which holds name
+    indexes its old engine built). Given, the rule is exact: ``expected`` id-keyed indexes are valid, not "at least
+    ``expected`` indexes of either key", and a valid name-keyed index may remain only if it was in flight at the restart. An
+    engine that holds the singleton lock builds no name index once the stamp is complete, so the only name index a
+    pre-PCI start can hold is the one its first pass built before the stamp, which is the build the restart interrupts and
+    the engine adopts; the retire (the first pass after gate 3 latches, up to a sweep period later) may or may not have
+    dropped it by the time this runs, and both are right: ``retired`` is the set of indexes the engine log shows the retire
+    dropped, which may be absent at the end instead of valid."""
     anchor = restart_t if stopped_t is None else stopped_t
     why: list[str] = []
     pids: dict[str, list[int]] = {}
@@ -1718,16 +1759,35 @@ def judge_pci(
         if len(ps) > 1 and not any(f"{idx} was building" in w for w in why):
             why.append(f"{idx} was built by {len(ps)} pids {ps}")
     v = valid or {}
-    n_valid = sum(1 for ok in v.values() if ok)
     bad = sorted(i for i, ok in v.items() if not ok)
-    if n_valid < expected or bad:
-        part = (
-            f"only {n_valid} of {expected} expected pci_ indexes were valid at the end"
+    if id_keyed is None:
+        n_valid = sum(1 for ok in v.values() if ok)
+        if n_valid < expected or bad:
+            part = f"only {n_valid} of {expected} expected pci_ indexes were valid at the end"
+            if bad:
+                part += f"; invalid: {bad}"
+            why.append(part)
+    else:
+        n_id = sum(1 for i, ok in v.items() if ok and i in id_keyed)
+        if n_id != expected or bad:
+            part = f"{n_id} id-keyed pci_ indexes were valid at the end, expected exactly {expected}"
+            if bad:
+                part += f"; invalid: {bad}"
+            why.append(part)
+        stray = sorted(
+            i
+            for i, ok in v.items()
+            if ok and i not in id_keyed and i not in {o.index for o in in_flight}
         )
-        if bad:
-            part += f"; invalid: {bad}"
-        why.append(part)
+        if stray:
+            why.append(
+                f"name-keyed pci_ index(es) {stray} valid at the end that were not in flight at the restart: "
+                "a name index built after the stamp (the engine builds none once gate 2 holds) or one the "
+                "restart check never saw"
+            )
     for o in in_flight:
+        if id_keyed is not None and o.index in retired and o.index not in v:
+            continue   # dropped by the gate-3 retire, named in the engine log: a name index that did its job
         if not v.get(o.index):
             why.append(
                 f"{o.index}, in flight at the restart under pid {o.pid}, is not valid at the end "
@@ -1769,12 +1829,17 @@ def run_pci_check(
     sleep: Callable[[float], None] = time.sleep,
     note: Callable[[str], None] = lambda _msg: None,
     upgrade: dict | None = None,
+    key_aware: bool = False,
 ) -> PciReport:
     """Judge a restart made DURING nx upgrade. ``record`` is what the trigger did (None: it never saw
     a build in flight while nx upgrade ran, a vacuous FAILURE). After a restart, wait for every pci_
     index to be valid, then judge by pid and by the engine log. ``watcher`` must still be polling (a
     thread in production). ``upgrade`` is nx upgrade's own outcome after the restart, recorded as
-    evidence (the step's own rules judge it)."""
+    evidence (the step's own rules judge it).
+
+    ``key_aware`` (a pre-PCI start, nexus-zzbtl) judges the end state by key: exactly ``expected`` id-keyed
+    indexes are valid, and the only name-keyed one that may remain is a build the restart interrupted
+    (``judge_pci``). The wait for the end state counts id-keyed indexes only."""
     start = clock()
     evidence: dict = {"expected_pci_indexes": expected}
     if upgrade is not None:
@@ -1816,6 +1881,7 @@ def run_pci_check(
 
     deadline = clock() + end_bound_s
     valid: dict[str, bool] | None = None
+    keyed: set[str] | None = set() if key_aware else None   # a read that never answered tells no key: judged as none id-keyed
     reached = False
     while True:
         try:
@@ -1824,11 +1890,16 @@ def run_pci_check(
             rows = None
         if rows is not None:
             valid = parse_validity(rows)
-            if (
-                sum(1 for ok in valid.values() if ok) >= expected
-                and all(valid.values())
-                and not watcher.latest()
-            ):
+            try:
+                keyed = parse_id_keyed(rows) if key_aware else None
+            except ValueError as exc:
+                return done([f"the validity read cannot tell the key of an index: {exc}"])
+            counted = (
+                sum(1 for ok in valid.values() if ok)
+                if keyed is None
+                else sum(1 for i, ok in valid.items() if ok and i in keyed)
+            )
+            if counted >= expected and all(valid.values()) and not watcher.latest():
                 reached = True
                 break
         if clock() >= deadline:
@@ -1839,6 +1910,11 @@ def run_pci_check(
     note(
         f"end state {'reached' if reached else 'NOT reached'} at {evidence['end_state_s']} s: "
         f"{sum(1 for ok in (valid or {}).values() if ok)}/{expected} valid"
+        + (
+            ""
+            if keyed is None
+            else f" ({sum(1 for i, ok in (valid or {}).items() if ok and i in keyed)} id-keyed)"
+        )
     )
     lines, files = engine_log.lines_since(record.marks)
     failure_events = {
@@ -1847,12 +1923,17 @@ def run_pci_check(
     }
     evidence["valid_at_end"] = sorted(i for i, ok in (valid or {}).items() if ok)
     evidence["invalid_at_end"] = sorted(i for i, ok in (valid or {}).items() if not ok)
+    if keyed is not None:
+        ok_at_end = {i for i, ok in (valid or {}).items() if ok}
+        evidence["id_keyed_valid_at_end"] = sorted(ok_at_end & keyed)
+        evidence["name_keyed_valid_at_end"] = sorted(ok_at_end - keyed)
     evidence["log"] = {
         "files": list(files),
         "failure_events": [ln for evs in failure_events.values() for ln in evs],
         "kept": _find_events(lines, EVENT_BUILDERS_KEPT),
         "adopted": _find_events(lines, EVENT_INDEX_ADOPTED),
         "adopted_indexes": sorted(adopted_indexes(lines)),
+        "retired_indexes": sorted(retired_indexes(lines)),
     }
     why = judge_pci(
         in_flight=in_flight,
@@ -1866,6 +1947,8 @@ def run_pci_check(
         restart_t=record.restarted_s if record.restarted_s is not None else record.t_s,
         stopped_t=record.outcome.stopped_s if record.outcome is not None else None,
         probe_errors=watcher.errors,
+        id_keyed=keyed,
+        retired=retired_indexes(lines),
     )
     return done(why)
 
@@ -2109,7 +2192,13 @@ def format_pci(pci: dict | None) -> list[str]:
         return out
     log = pci.get("log") or {}
     out.append(
-        f"pci restart check: valid at end {len(pci.get('valid_at_end') or [])}/{pci.get('expected_pci_indexes')};"
+        f"pci restart check: valid at end {len(pci.get('valid_at_end') or [])}/{pci.get('expected_pci_indexes')}"
+        + (
+            f" ({len(pci['id_keyed_valid_at_end'])} id-keyed, {len(pci.get('name_keyed_valid_at_end') or [])} name-keyed);"
+            if "id_keyed_valid_at_end" in pci
+            else ";"
+        )
+        +
         f" engine log after restart: failure events {len(log.get('failure_events') or [])},"
         f" builders_kept {len(log.get('kept') or [])}, index_adopted {len(log.get('adopted') or [])}"
     )
@@ -3184,6 +3273,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                     end_bound_s=cfg.pci_end_bound_s,
                     note=lambda m: say(f"[{from_version}] {PCI_STEP}: {m}"),
                     upgrade=upgrade_info,
+                    key_aware=is_pre_pci(from_version),
                 )
                 pci_evidence = rep_.evidence
                 steps.append(

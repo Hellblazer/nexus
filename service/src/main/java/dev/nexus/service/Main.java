@@ -795,6 +795,9 @@ public final class Main {
         });
         // linda, 2026-11-22: once gate 3 has LATCHED (the check's cached read of the latch row, never the live gate 3) and the id readers are present (IdReaders.PRESENT, a constant P3.5c flips) the name-predicate indexes retire: a name index is dropped where its collection's id index is VALID, and none is built.
         pciReconciler.retireNameIndexesWhen(() -> singletonLock != null && (gate3Latch.latched() || completionCheck != null && completionCheck.gate3Latched()));
+        // nexus-zzbtl: once gate 2 holds (the stamp is complete, or gate 3 has latched) no name-predicate index is built: the boot floor keeps every route that
+        // reads one closed until gate 3, and gate 3 needs the id index in any case. Only for an engine that took the lock: with NX_ENGINE_SINGLETON_LOCK=off or a pooler a peer may serve names.
+        pciReconciler.stopNameBuildsWhen(() -> singletonLock != null && completionCheck != null && completionCheck.gate2HoldsOrLatched());
         // A latch written while NX_SEARCH_PCI was off (its row says pci_off) required no id index, so with PCI on now the reconciler builds them first,
         // as if gate 2 held. Readers stay on the id either way.
         pciReconciler.buildIdIndexesFirstWhen(() -> gate3Latch.pciOff() || completionCheck != null && completionCheck.gate3LatchedPciOff());

@@ -303,10 +303,20 @@ public final class PciReconcilePlanner {
      * @param gate3   gate 3 of the completion check holds: the name family retires. No name index is built, and each VALID name index whose
      *                collection's id index is VALID is dropped as {@link DropReason#REPLACED_BY_ID}. Gate 3 is computed from the database and
      *                counts a valid id index covered whether or not its name index is gone, so these drops cannot make it false again.
+     * @param stopNameBuilds the engine holds the singleton lock (no peer can serve name-predicate reads) and the boot floor keeps every
+     *                collection-scoped route closed until gate 3 latches (nexus-zzbtl). With {@code gate2} also true no name index is built, since
+     *                nothing on this engine reads one and gate 3 needs the id index anyway; each name index that exists still leaves only by
+     *                its own rules, and the retire above is unchanged. Without {@code gate2} a name index is the only index a collection can get
+     *                (the stamp is not complete), so the flag does nothing.
      */
-    public record IdPlanInputs(boolean gate2, IdReads reads, boolean gate3) {
+    public record IdPlanInputs(boolean gate2, IdReads reads, boolean gate3, boolean stopNameBuilds) {
         public IdPlanInputs {
             Objects.requireNonNull(reads, "reads");
+        }
+
+        /** The name family keeps building until gate 3. */
+        public IdPlanInputs(boolean gate2, IdReads reads, boolean gate3) {
+            this(gate2, reads, gate3, false);
         }
 
         /** Fixed null-id collections and no recount; gate 3 does not hold. */
@@ -316,11 +326,16 @@ public final class PciReconcilePlanner {
 
         /** Fixed null-id collections and no recount. */
         public IdPlanInputs(boolean gate2, Set<String> nullIdCollections, boolean gate3) {
+            this(gate2, nullIdCollections, gate3, false);
+        }
+
+        /** Fixed null-id collections and no recount. */
+        public IdPlanInputs(boolean gate2, Set<String> nullIdCollections, boolean gate3, boolean stopNameBuilds) {
             this(gate2, (IdReads) candidates -> {
                 Set<String> out = new HashSet<>();
                 candidates.forEach(c -> { if (nullIdCollections.contains(c.name())) out.add(c.name()); });
                 return out;
-            }, gate3);
+            }, gate3, stopNameBuilds);
         }
 
         /** No id build: gate 2 does not hold. */
@@ -339,7 +354,10 @@ public final class PciReconcilePlanner {
      * {@link #plan} for the name half plus, for the id predicate (RDR-229 P3.4, residual S-2): the same rules keyed by
      * {@code collection_id}. {@link #plan} itself never reads an id index.
      *
-     * <p><b>Transition.</b> The id index is built beside the name index and the name index is kept until the family retires. Before
+     * <p><b>Transition.</b> Until gate 2 holds only name indexes are built (nothing can build an id index before the stamp is complete). From gate 2 the
+     * id index is built beside the name index and the name index is kept until the family retires, except on an engine that holds the singleton lock
+     * ({@code ids.stopNameBuilds()}, nexus-zzbtl): there no name index is built from gate 2 on, since the boot floor keeps every route that reads one
+     * closed until gate 3 and gate 3 needs the id index; a name index that already exists (built before the stamp) stays until the retire. Before
      * the retire a name index leaves only by its own rules above. The retire ({@code ids.gate3()}, which the reconciler sets only when gate 3
      * has LATCHED and the engine's id readers are present, {@code IdReaders.PRESENT}) builds no name index and drops each VALID name index
      * whose live collection's id index is VALID, as {@link DropReason#REPLACED_BY_ID}; one whose id index is missing or INVALID keeps it. The id
@@ -360,8 +378,10 @@ public final class PciReconcilePlanner {
                                    Set<String> backedOff, String inFlightIndex, PciSettings settings, IdPlanInputs ids) {
         Objects.requireNonNull(ids, "ids");
         List<Action> names = plan(leaf, counts, registry, backedOff, inFlightIndex, settings);
-        if (ids.gate3()) {
-            // The name family is retired: nothing builds a name index again (the REPLACED_BY_ID drop below would otherwise be undone next pass).
+        if (ids.gate3() || ids.gate2() && ids.stopNameBuilds()) {
+            // Gate 3: the name family is retired, nothing builds a name index again (the REPLACED_BY_ID drop below would otherwise be undone
+            // next pass). Before it, once the stamp is complete and this engine alone serves (nexus-zzbtl), no name index is built either: the
+            // floor keeps every route that reads one closed until gate 3, and gate 3 needs the id index in any case.
             names = names.stream().filter(a -> !(a instanceof Build)).toList();
         }
         if (!settings.enabled() || leaf.model() == null || leaf.tenant() == null) {

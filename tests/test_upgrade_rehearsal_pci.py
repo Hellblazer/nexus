@@ -190,6 +190,7 @@ def _run(
     end=900.0,
     upgrade_end=100.0,
     restart_takes=0.0,
+    key_aware=False,
 ):
     """nx upgrade runs 0..upgrade_end on the fake clock with the watcher polling every 0.5 s and the
     trigger looking after each poll; then the post phase (the check) runs, as after the search step."""
@@ -237,6 +238,7 @@ def _run(
         end_bound_s=end,
         clock=cluster.clock,
         sleep=sleep,
+        key_aware=key_aware,
     )
     return rep, restarted, trig
 
@@ -824,3 +826,123 @@ def test_a_watcher_whose_probe_kept_failing_leaves_a_pid_history_nobody_can_trus
     assert not rep.passed
     assert any("PG probe failed" in f for f in rep.findings)
     assert rep.evidence["watcher_probe_errors"] == ur.PCI_PROBE_ERROR_LIMIT + 1
+
+
+# --- the end state by key (nexus-zzbtl) -----------------------------------------------------------
+#
+# A pre-PCI start's engine builds no name index once gate 2 holds, so the end state is: exactly `expected` id-keyed
+# indexes, plus at most the name-keyed build the restart interrupted (built before the stamp, adopted, and dropped by
+# the gate-3 retire when a pass after the latch has run). A is that build here; B and C are the id-keyed indexes.
+
+D = "pci_" + "d" * 24
+
+
+class KeyedCluster(FakeCluster):
+    """FakeCluster whose validity read carries the third column: whether the index is id-keyed."""
+
+    def __init__(self, builds, valid_at, id_keyed):
+        super().__init__(builds, valid_at)
+        self.id_keyed = set(id_keyed)
+
+    def sql(self, query: str):
+        rows = super().sql(query)
+        if rows is not None and "indisvalid" in query:
+            return [r + ["t" if r[0] in self.id_keyed else "f"] for r in rows]
+        return rows
+
+
+ADOPT_A_LINE = ["x event=pci_anchor_adopted reason=missing index=" + A + " leaf=l rows=27001 bytes=1"]
+RETIRE_A_LINE = ["x event=pci_index_dropped leaf=l index=" + A + " collection=c reason=replaced_by_id"]
+
+
+def _keyed(builds, valid_at, id_keyed, **kw):
+    return _check(KeyedCluster(builds, valid_at, id_keyed), key_aware=True, **kw)
+
+
+def test_the_validity_read_asks_for_the_key_and_the_parsers_read_it() -> None:
+    assert "pg_get_expr(i.indpred, i.indrelid)" in ur.VALIDITY_SQL
+    assert "collection\\_id = %" in ur.VALIDITY_SQL
+    rows = [[A, "t", "f"], [B, "t", "t"], [C, "f", "t"], ["not_pci", "t", "t"]]
+    assert ur.parse_validity(rows) == {A: True, B: True, C: False}
+    assert ur.parse_id_keyed(rows) == {B, C}
+    # a two-column row (an old reader) is an error for the key reader, never "name-keyed"
+    try:
+        ur.parse_id_keyed([[A, "t"]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a row without the key column must not read as name-keyed")
+
+
+def test_the_end_state_is_the_in_flight_name_index_plus_exactly_the_expected_id_indexes() -> None:
+    rep, _ = _keyed(
+        [(A, 11, 10.0, 40.0), (B, 12, 40.0, 70.0), (C, 13, 70.0, 100.0)],
+        {A: 40.0, B: 70.0, C: 100.0},
+        {B, C},
+        expected=2,
+        log=FakeLog(ADOPT_A_LINE),
+    )
+    assert rep.passed, rep.findings
+    assert rep.evidence["id_keyed_valid_at_end"] == sorted([B, C])
+    assert rep.evidence["name_keyed_valid_at_end"] == [A]
+    json.dumps(rep.evidence)
+
+
+def test_a_name_index_the_retire_dropped_may_be_absent_at_the_end_when_the_log_says_so() -> None:
+    rep, _ = _keyed(
+        [(A, 11, 10.0, 40.0), (B, 12, 40.0, 70.0), (C, 13, 70.0, 100.0)],
+        {B: 70.0, C: 100.0},  # A was dropped: no pg_index row
+        {B, C},
+        expected=2,
+        log=FakeLog(ADOPT_A_LINE + RETIRE_A_LINE),
+    )
+    assert rep.passed, rep.findings
+    assert rep.evidence["log"]["retired_indexes"] == [A]
+    assert rep.evidence["name_keyed_valid_at_end"] == []
+
+
+def test_a_name_index_absent_at_the_end_without_a_retire_event_is_still_a_finding() -> None:
+    rep, _ = _keyed(
+        [(A, 11, 10.0, 40.0), (B, 12, 40.0, 70.0), (C, 13, 70.0, 100.0)],
+        {B: 70.0, C: 100.0},
+        {B, C},
+        expected=2,
+        log=FakeLog(ADOPT_A_LINE),
+    )
+    assert not rep.passed
+    assert any("is not valid at the end" in w and A in w for w in rep.findings)
+
+
+def test_a_name_index_built_after_the_stamp_is_a_finding_though_the_floor_would_pass() -> None:
+    # A is the interrupted build; D is a second valid name-keyed index: what an engine that kept building both families leaves.
+    builds = [(A, 11, 10.0, 40.0), (D, 12, 40.0, 70.0), (B, 13, 70.0, 100.0), (C, 14, 100.0, 130.0)]
+    valid_at = {A: 40.0, D: 70.0, B: 100.0, C: 130.0}
+    rep, _ = _keyed(builds, valid_at, {B, C}, expected=2, log=FakeLog(ADOPT_A_LINE))
+    assert not rep.passed
+    assert any(D in w and "name-keyed" in w for w in rep.findings), rep.findings
+    # the old floor, which counts either key, passes the same end state: that is what this rule tightens
+    old, _ = _check(FakeCluster(builds, valid_at), expected=2, log=FakeLog(ADOPT_A_LINE))
+    assert old.passed, old.findings
+
+
+def test_too_few_or_too_many_id_keyed_indexes_is_a_finding() -> None:
+    builds = [(A, 11, 10.0, 40.0), (B, 12, 40.0, 70.0)]
+    few, _ = _keyed(builds, {A: 40.0, B: 70.0}, {B}, expected=2, log=FakeLog(ADOPT_A_LINE), end=60.0)
+    assert not few.passed
+    assert any("1 id-keyed" in w and "expected exactly 2" in w for w in few.findings), few.findings
+    many, _ = _keyed(
+        builds + [(C, 13, 70.0, 100.0)],
+        {A: 40.0, B: 70.0, C: 100.0},
+        {B, C},
+        expected=1,
+        log=FakeLog(ADOPT_A_LINE),
+    )
+    assert not many.passed
+    assert any("2 id-keyed" in w and "expected exactly 1" in w for w in many.findings), many.findings
+
+
+def test_a_read_without_the_key_column_fails_a_key_aware_check_rather_than_passing_it() -> None:
+    cluster = FakeCluster([(A, 11, 10.0, 40.0), (B, 12, 40.0, 70.0)], {A: 40.0, B: 70.0})
+    rep, _ = _check(cluster, expected=1, log=FakeLog(ADOPT_A_LINE), key_aware=True)
+    assert not rep.passed
+    assert any("cannot tell the key" in w for w in rep.findings), rep.findings
