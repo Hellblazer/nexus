@@ -4,14 +4,16 @@
 # block a session under ANY conexus CLI a user may still have.
 #
 # A plugin can update before its CLI, and a user can skip releases, so the
-# plugin's hooks.json runs against every CLI still in the field. `nx-hook`
-# from 7.55.0 (its first release) to 7.57.x exits 2 on a verb it does not
-# register, and exit 2 blocks on UserPromptSubmit, PreToolUse and
+# plugin's hooks.json runs against every CLI a real install can still be on.
+# `nx-hook` from 7.55.0 (its first release) to 7.57.x exits 2 on a verb it does
+# not register, and exit 2 blocks on UserPromptSubmit, PreToolUse and
 # PermissionRequest (nexus-t9klx, caught by the 7.58.0 battery). This gate
-# installs each real published CLI from PyPI, plus this checkout's own wheel
-# and a box with no CLI at all, and fires every command-tier hooks.json entry
-# against each (tests/e2e/hook-cli-skew/drive.py). Any exit 2, or stdout that
-# is not JSON, fails the gate.
+# installs each real published CLI from PyPI that VERSIONS names, plus this
+# checkout's own wheel and a box with no CLI at all, and fires every
+# command-tier hooks.json entry against each (tests/e2e/hook-cli-skew/drive.py).
+# Any exit 2, or stdout that is not JSON, fails the gate. The 7.55.0-7.59.0
+# CLIs are no longer driven (nexus-uy54u); 7.57.0 stays only as the positive
+# control below, which reproduces the failure and claims no install is on it.
 #
 # Every entry starts with `uv tool run ... python launch/nx_launch.py ...`
 # (RDR-228), so drive.py puts `uv` alone on the driven PATH and points
@@ -42,10 +44,14 @@ _fail() { echo "HOOK-CLI SKEW GATE FAILED -- $*" >&2; exit 1; }
 _unverified() { echo "HOOK-CLI SKEW GATE UNVERIFIED -- $*" >&2; exit 2; }
 command -v uv >/dev/null || _unverified "uv not on PATH"
 
-# Every release whose nx-hook fails closed, the first that fails open, and the
-# newest published. Extend when a release ships; never drop one: those CLIs
-# are still installed somewhere.
-VERSIONS=(7.55.0 7.55.3 7.56.0 7.57.0 7.58.0 7.59.0)
+# The CLIs a real install can still be on: the floor is the oldest default start
+# of the release upgrade rehearsal (Step 6e) after Sam's drops of 7.76.0 and
+# 7.99.0 (2026-12-17, T2 nexus/sam-ruling-drop-7760-from-6e-2026-12-17 and
+# nexus/sam-ruling-legacy-test-drops-2026-12-17): 8.2.0, then the newest
+# published release at the time of the edit (8.10.4). Nothing else in the repo
+# names a minimum client. Advance the newest entry when a release ships; move
+# the floor when the 6e floor moves.
+VERSIONS=(8.2.0 8.10.4)
 
 _cli() {  # $1 = version -> prints its bin dir, installing on a cache miss
     local v="$1" d="$CACHE/cli-$1"
