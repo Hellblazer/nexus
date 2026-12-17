@@ -161,7 +161,8 @@ def test_the_step_states_the_pre_pci_rung_line_as_sams_and_report_only() -> None
     assert "adds no finding and fails no start" in step
     assert "stays report only: Sam's line is revisited after two releases of readings" in step
     assert "before any move out of report mode" in step
-    assert "An engine data-move wait inside the ladder step shows up on the rung" in step
+    assert "the reading takes it out: the rung is the step less the `data-move wait total`" in step
+    assert "shows up on the rung" not in step
     assert "pre-PCI rung (report only): N s" in step
     # the measurements it rests on, both on the same fixture, are in the history file
     history = _history()
