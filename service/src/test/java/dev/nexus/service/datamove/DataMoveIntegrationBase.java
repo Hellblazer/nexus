@@ -166,6 +166,38 @@ abstract class DataMoveIntegrationBase {
             verificationResource, statementTimeoutMs, onCompleteResource);
     }
 
+    /** A move over {@code dm_test.<table>} whose template is the test resource {@code templateResource}. */
+    void register(String label, String table, int chunkSize, int sleepMs, String templateResource) {
+        DataMoveTestFixtures.register(ctx(), label, table, chunkSize, sleepMs, null, templateResource);
+    }
+
+    /**
+     * Every background worker slot taken by a sleeping pg_background worker but {@code free} of them, as the host looks to a worker
+     * that reads it. {@link DataMoveTestFixtures#releaseWorkerSlots} ends the holders.
+     */
+    void leaveFreeSlots(int free) throws Exception {
+        DataMoveTestFixtures.holdWorkerSlots(su);
+        awaitFreeSlots(0);
+        var pid = DSL.field(DSL.name("pid"), Integer.class);
+        var holders = ctx().select(pid).from(table("pg_catalog", "pg_stat_activity"))
+            .where(DSL.field(DSL.name("query"), String.class).like("%nexus-datamove-slot-holder%"))
+            .and(DSL.field(DSL.name("backend_type"), String.class).ne("client backend"))
+            .orderBy(pid).limit(free).fetch(pid);
+        assertThat(holders).as("holders to end").hasSize(free);
+        for (int p : holders) {
+            ctx().select(DSL.function("pg_terminate_backend", SQLDataType.BOOLEAN, DSL.val(p))).fetch();
+        }
+        awaitFreeSlots(free);
+    }
+
+    void awaitFreeSlots(int free) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (MovePreflight.freeWorkerSlots(ctx()) != free && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        assertThat(MovePreflight.freeWorkerSlots(ctx())).as("free background worker slots").isEqualTo(free);
+    }
+
     int countWhere(String table, Condition where) {
         return ctx().fetchCount(table("dm_test", table), where);
     }

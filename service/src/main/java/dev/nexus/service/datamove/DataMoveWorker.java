@@ -177,12 +177,67 @@ public final class DataMoveWorker implements AutoCloseable {
     }
 
     /**
-     * The worker count for one CALL: the setting, held to the {@code max_worker_processes} slots free now (a chunk worker is a
-     * background worker, and so is a parallel index build's), and never below 1 (the preflight has already refused a pass with
-     * no free slot).
+     * The worker count for one CALL: the setting, held to the {@code max_worker_processes} slots free now less one (a chunk worker
+     * is a background worker, and so is a parallel index build's; the coordinator needs a slot of its own to record a failure or
+     * mark a run cancelled while every chunk worker is in flight), and never below 1 (the preflight has already refused a pass
+     * with no free slot).
      */
     static int effectiveThreads(int configured, int freeSlots) {
-        return Math.max(1, Math.min(configured, freeSlots));
+        return Math.max(1, Math.min(configured, freeSlots - 1));
+    }
+
+    /**
+     * Whether a CALL's failure is a full pool of background worker slots that cost nothing: the failure is class 53 (a launch that
+     * found no slot), no chunk worker recorded an error of its own (a chunk's disk-full or out-of-memory is recorded and is the
+     * move's to retry and count), and more chunks were done when it ended than when it began. Such a pass moved the run forward;
+     * counting it a retry would double the backoff (30, 60, 120, 240 s) for a move that is making headway, and {@code nx upgrade}
+     * stops waiting for a text that stands still for 150 s.
+     */
+    static boolean slotsBusyWithProgress(String sqlstate, boolean workerErrorsRecorded, long doneBefore, long doneAfter) {
+        return sqlstate != null && sqlstate.startsWith("53") && !workerErrorsRecorded && doneAfter > doneBefore;
+    }
+
+    /**
+     * The moves a local engine may run on more than one dml_utils worker. dml_utils hands each chunk to its own worker, in its
+     * own transaction, so with {@code i_threads} above 1 chunks overlap in time: a move is safe only when a chunk's result does not
+     * depend on rows another chunk writes. Each move here was read for that, in its registered template:
+     * <ul>
+     * <li>the {@code rdr229-stamp-*} moves (changeset vectors-070, one per table, and the {@code -rerun-N} copies
+     *     {@code nexus.rdr229_restamp} registers with the same template): {@code UPDATE <table> SET <id> = COALESCE(t.<id>, (SELECT
+     *     cc.collection_id FROM nexus.catalog_collections cc WHERE ...)) WHERE <id> IS NULL AND ... AND <chunking_clause>}. A chunk
+     *     reads the row it writes and {@code nexus.catalog_collections}, which none of these writes; the one over
+     *     {@code catalog_collections} itself writes {@code superseded_by_id} from the {@code collection_id} of other rows, a column
+     *     it never writes;</li>
+     * <li>{@code rdr229-quarantine-origin-id} (vectors-082): the same shape over {@code nexus.chunks}, writing that row's
+     *     {@code collection_id} and {@code metadata} from {@code nexus.catalog_collections} only.</li>
+     * </ul>
+     * Not here: {@code rdr229-reown-repo-stems-from-curator}, whose header documents that a chunk reads what an earlier chunk
+     * wrote, and every move not read. Any other move runs one worker, and a run's stored worker count is left alone.
+     */
+    static final Set<String> THREADED_MOVES = Set.of(
+        "rdr229-stamp-catalog_collections", "rdr229-stamp-catalog_documents", "rdr229-stamp-chash_remap",
+        "rdr229-stamp-pdf_pipeline", "rdr229-stamp-reembed_jobs", "rdr229-stamp-canary_query_ring",
+        "rdr229-stamp-document_aspects", "rdr229-stamp-document_highlights", "rdr229-stamp-taxonomy_meta",
+        "rdr229-stamp-topics", "rdr229-stamp-chunk_orphaned_at", "rdr229-stamp-taxonomy_centroids",
+        "rdr229-stamp-catalog_document_chunks", "rdr229-stamp-topic_assignments", "rdr229-stamp-aspect_extraction_queue",
+        "rdr229-stamp-chunks", "rdr229-quarantine-origin-id");
+
+    private static final String RERUN = "-rerun-";
+
+    /** Whether {@code label} is a move on {@link #THREADED_MOVES}, or a {@code -rerun-N} copy of one. */
+    static boolean threadSafeMove(String label) {
+        if (label == null) {
+            return false;
+        }
+        if (THREADED_MOVES.contains(label)) {
+            return true;
+        }
+        int at = label.lastIndexOf(RERUN);
+        if (at <= 0 || !THREADED_MOVES.contains(label.substring(0, at))) {
+            return false;
+        }
+        String n = label.substring(at + RERUN.length());
+        return !n.isEmpty() && n.chars().allMatch(c -> c >= '0' && c <= '9');
     }
 
     private final AdminConnection admin;
@@ -202,6 +257,38 @@ public final class DataMoveWorker implements AutoCloseable {
     Runnable beforeSessionOpenHook;
     /** Test seam: runs after a CALL has returned and the call connection is clean, before the run's row is read again. */
     Runnable afterCallHook;
+    /** Test seam: runs after the CALL's worker count is settled and just before the CALL; slots taken here are gone when it launches. */
+    Runnable beforeCallHook;
+    /** Test seam: which moves may run on more than one worker; production reads {@link #threadSafeMove}. */
+    volatile java.util.function.Predicate<String> threadedMoves = DataMoveWorker::threadSafeMove;
+
+    /** The reads and writes a CALL starts with to settle its run's worker count and throttle; a test replaces them to make one fail. */
+    interface RunTuning {
+        int freeSlots(DSLContext ctx);
+
+        void setThreads(DSLContext ctx, String runLabel, int threads);
+
+        void setSleepMs(DSLContext ctx, String runLabel, int sleepMs);
+    }
+
+    static final RunTuning DEFAULT_TUNING = new RunTuning() {
+        @Override
+        public int freeSlots(DSLContext ctx) {
+            return MovePreflight.freeWorkerSlots(ctx);
+        }
+
+        @Override
+        public void setThreads(DSLContext ctx, String runLabel, int threads) {
+            DataMoveRuns.setThreads(ctx, runLabel, threads);
+        }
+
+        @Override
+        public void setSleepMs(DSLContext ctx, String runLabel, int sleepMs) {
+            DataMoveRuns.setSleepMs(ctx, runLabel, sleepMs);
+        }
+    };
+
+    volatile RunTuning tuning = DEFAULT_TUNING;
     /**
      * Runs when a move is recorded complete ({@code completed_at}), on the worker's thread: the completion check re-reads then
      * (RDR-229 P3.1, {@link CompletionBootWork#onMoveCompleted}). It must not block; a throw is logged and goes no further.
@@ -977,9 +1064,14 @@ public final class DataMoveWorker implements AutoCloseable {
         }
         int sleepMs = settings.sleepOverrideMs() != null ? settings.sleepOverrideMs() : move.sleepMs();
         if (existing != null && existing.sleepMs() != sleepMs) {
-            DataMoveRuns.setSleepMs(ctx, runLabel, sleepMs);
+            try {
+                tuning.setSleepMs(ctx, runLabel, sleepMs);
+            } catch (DataAccessException e) {   // a tuning write is not the move's failure: the run goes on with the throttle it stored
+                log.warn("event=data_move_sleep_failed label={} run={} stored={} cause=\"{}\"", move.label(), runLabel,
+                    existing.sleepMs(), FailureHandler.oneLine(e.toString()));
+            }
         }
-        int threads = threadsFor(ctx, move, runLabel, existing);
+        int threads = threadsFor(ctx, move, runLabel, existing, sleepMs);
         long errorMark = DataMoveRuns.errorMark(ctx, runLabel);
 
         CallConnection conn;
@@ -1003,10 +1095,21 @@ public final class DataMoveWorker implements AutoCloseable {
             }
             log.info("event=data_move_call label={} run={} pid={} threads={}", move.label(), runLabel, conn.backendPid(), threads);
             states.callStarted(move, runLabel, conn.backendPid());
+            Runnable beforeCall = beforeCallHook;
+            if (beforeCall != null) {
+                beforeCall.run();
+            }
             conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
         } catch (SQLException e) {
             if (stopped) {   // stop() cancelled the CALL at the server (57014): the engine's stop, not a failure to count
                 return stoppedPass(move, "run " + runLabel + " was cancelled by the worker's stop");
+            }
+            String busy = slotsBusyReason(ctx, runLabel, existing, errorMark, e);
+            if (busy != null) {
+                log.info("event=data_move_slots_busy label={} run={} sqlstate={} reason=\"{}\"", move.label(), runLabel,
+                    e.getSQLState(), busy);
+                states.blocked(move, busy, keptPage(move));
+                return false;
             }
             return fail(move, ctx, FailureHandler.Stage.CALL, runLabel, drivingSchema, drivingTable, tenant, errorMark, e,
                 "run " + runLabel + " raised sqlstate=" + e.getSQLState() + ": " + FailureHandler.oneLine(e.getMessage()));
@@ -1033,25 +1136,64 @@ public final class DataMoveWorker implements AutoCloseable {
 
     /**
      * How many dml_utils workers this CALL runs the run's chunks on. A managed engine has no override ({@link Settings#threadsOverride}
-     * is null): one worker, and a run's stored count is left alone. A local engine runs the setting, held to the background-worker
-     * slots free now ({@link #effectiveThreads}); a run created earlier, or resumed after a stop, keeps the count it stored (dml_utils
-     * ignores the CALL's), so the stored count is brought to the one this CALL names first.
+     * is null): one worker, and a run's stored count is left alone; so is a move that is not on {@link #THREADED_MOVES}. A local
+     * engine runs the setting for a vetted move, held to the background-worker slots free now ({@link #effectiveThreads}), or one
+     * worker when the run pauses between chunks ({@code sleepMs} above 0); a run created earlier, or resumed after a stop, keeps
+     * the count it stored (dml_utils ignores the CALL's), so the stored count is brought to the one this CALL names first. A read
+     * or write that fails leaves the stored count in force.
      */
-    private int threadsFor(DSLContext ctx, DataMove move, String runLabel, DataMoveRuns.ActiveRun existing) {
+    private int threadsFor(DSLContext ctx, DataMove move, String runLabel, DataMoveRuns.ActiveRun existing, int sleepMs) {
         Integer configured = settings.threadsOverride();
-        if (configured == null) {
-            return 1;
+        if (configured == null || !threadedMoves.test(move.label())) {
+            return 1;   // a managed engine, or a move not on THREADED_MOVES: one worker, and the run's stored count is left alone
         }
-        int free = MovePreflight.freeWorkerSlots(ctx);
-        int threads = effectiveThreads(configured, free);
-        if (threads != configured) {
-            log.warn("event=data_move_threads_reduced label={} run={} configured={} free_slots={} applied={}",
-                move.label(), runLabel, configured, free, threads);
+        // a run that pauses between chunks is throttled on purpose; a second worker would only move the pause
+        int wanted = sleepMs > 0 ? 1 : configured;
+        try {
+            int free = tuning.freeSlots(ctx);
+            int threads = effectiveThreads(wanted, free);
+            if (threads != wanted) {
+                log.warn("event=data_move_threads_reduced label={} run={} configured={} free_slots={} applied={}",
+                    move.label(), runLabel, wanted, free, threads);
+            }
+            if (existing != null && existing.threads() != threads) {
+                tuning.setThreads(ctx, runLabel, threads);
+            }
+            return threads;
+        } catch (DataAccessException e) {
+            // tuning is not the move's failure: the run goes on with the count it stored (one worker for a run not yet created)
+            int stored = existing == null ? 1 : existing.threads();
+            log.warn("event=data_move_threads_failed label={} run={} stored={} cause=\"{}\"", move.label(), runLabel, stored,
+                FailureHandler.oneLine(e.toString()));
+            return stored;
         }
-        if (existing != null && existing.threads() != threads) {
-            DataMoveRuns.setThreads(ctx, runLabel, threads);
+    }
+
+    /**
+     * A CALL that raised class 53 after more chunks were done than when it began, with no worker error recorded for it
+     * ({@link #slotsBusyWithProgress}): the pass ends blocked for {@link Settings#blockedRetry()} and no failure reaches the
+     * handler, so no retry is counted and the row's backoff does not grow. The reason carries the chunk counts, which change with
+     * every such pass.
+     *
+     * @return the state's reason, or null when the failure is an ordinary one
+     */
+    private String slotsBusyReason(DSLContext ctx, String runLabel, DataMoveRuns.ActiveRun before, long errorMark, SQLException e) {
+        String sqlstate = e.getSQLState();
+        if (sqlstate == null || !sqlstate.startsWith("53")) {
+            return null;
         }
-        return threads;
+        try {
+            DataMoveRuns.ActiveRun after = DataMoveRuns.activeRun(ctx, runLabel);
+            boolean recorded = !DataMoveRuns.errorsAbove(ctx, runLabel, errorMark).isEmpty();
+            long doneBefore = before == null ? 0 : before.done();
+            if (after == null || !slotsBusyWithProgress(sqlstate, recorded, doneBefore, after.done())) {
+                return null;
+            }
+            return "background worker slots were full after " + after.done() + " of " + after.total() + " chunks of run " + runLabel
+                + " (sqlstate " + sqlstate + "); retrying";
+        } catch (DataAccessException read) {
+            return null;   // the run could not be read: the failure is reported as it would have been
+        }
     }
 
     /**

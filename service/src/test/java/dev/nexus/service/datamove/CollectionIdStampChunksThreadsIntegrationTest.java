@@ -4,6 +4,8 @@ package dev.nexus.service.datamove;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.nexus.service.PgContainerHelper;
+import dev.nexus.service.VectorSeeds;
 import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.Record;
@@ -36,6 +38,8 @@ import java.util.concurrent.TimeUnit;
 class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationBase {
 
     private static final String TABLE = "chunks";
+    /** Rows of the killed run: one-row chunks, with no pause between them, so enough that the kill lands part way. */
+    private static final int ROWS_KILLED = 400;
     private static final String LABEL_CHUNKS = StampMoveSpecs.LABEL_PREFIX + TABLE;
     private static final Field<String> FAILURE = DSL.field(DSL.name("failure"), String.class);
 
@@ -131,10 +135,24 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
         }
     }
 
+    /**
+     * An HNSW index on the embedding of the tenant's leaf, as a user's has: every new row version the stamp writes is an insert into
+     * it, which is what the move's time goes to (96% of a batch on the 86,000-row store). The seeds carry 768-wide vectors.
+     */
+    private void hnswOnLeaf(String tenant) throws Exception {
+        var leaves = LeafCatalog.tenantLeaves(ctx(), "nexus", TABLE, tenant);
+        assertThat(leaves).as("the seed made the tenant's leaf").isNotEmpty();
+        for (var tl : leaves) {
+            PgContainerHelper.createHnswIndex(su, tl.leaf().schema(), tl.leaf().name(), "idx_hnsw_" + tl.leaf().name(),
+                VectorSeeds.chunkEmbedding(768).getName());
+        }
+    }
+
     @Test
-    void threeWorkers_stampEveryOldRowOnce_leaveTheStampedRow_andTheMoveCompletes() {
+    void threeWorkers_stampEveryOldRowOnce_leaveTheStampedRow_andTheMoveCompletes() throws Exception {
         String tenant = tenant("three");
         var seeded = StampMoveSeeds.seed(ctx(), TABLE, tenant, StampMoveSeeds.Plan.clean(600));
+        hnswOnLeaf(tenant);
         var before = StampMoveSeeds.rows(ctx(), TABLE, tenant);
         register(25);
 
@@ -152,9 +170,10 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
     }
 
     @Test
-    void threeWorkers_giveTheResultOneWorkerGives() {
+    void threeWorkers_giveTheResultOneWorkerGives() throws Exception {
         String one = tenant("one");
         var seededOne = StampMoveSeeds.seed(ctx(), TABLE, one, StampMoveSeeds.Plan.clean(300));
+        hnswOnLeaf(one);
         var beforeOne = StampMoveSeeds.rows(ctx(), TABLE, one);
         register(25);
         assertThat(productionWorker(0, 1).runCycle()).isEqualTo(1);
@@ -166,6 +185,7 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
         ctx().deleteFrom(table("nexus", "data_moves")).execute();   // the move again, over a second tenant's identical rows
         String three = tenant("three-b");
         var seededThree = StampMoveSeeds.seed(ctx(), TABLE, three, StampMoveSeeds.Plan.clean(300));
+        hnswOnLeaf(three);
         var beforeThree = StampMoveSeeds.rows(ctx(), TABLE, three);
         register(25);
         assertThat(productionWorker(0, 3).runCycle()).isEqualTo(1);
@@ -179,11 +199,12 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
     @Test
     void aThreeWorkerRunKilledPartWay_resumesAtTheNextChunk_andDoesNotWriteWhatItAlreadyStamped() throws Exception {
         String tenant = tenant("kill");
-        var seeded = StampMoveSeeds.seed(ctx(), TABLE, tenant, StampMoveSeeds.Plan.clean(90));
+        var seeded = StampMoveSeeds.seed(ctx(), TABLE, tenant, StampMoveSeeds.Plan.clean(ROWS_KILLED));
+        hnswOnLeaf(tenant);
         var before = StampMoveSeeds.rows(ctx(), TABLE, tenant);
-        register(1);   // one row a chunk, a pause between chunks: the run is in flight for seconds
+        register(1);   // one row a chunk, each an insert into the HNSW graph, three at a time: the run is in flight for seconds
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
-        var first = worker(installed(), 100, 3, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);   // the engine that dies
+        var first = worker(installed(), 0, 3, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);   // the engine that dies
         var cycle = async(first::runCycle);
         long deadline = System.nanoTime() + Duration.ofMinutes(2).toNanos();
         while (StampMoveSeeds.rows(ctx(), TABLE, tenant).values().stream().filter(r -> r.ids().values().stream().allMatch(java.util.Objects::nonNull))
@@ -205,7 +226,7 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
         for (String key : seeded.old()) {
             if (midway.get(key).ids().values().stream().allMatch(java.util.Objects::nonNull)) stamped.add(key);
         }
-        assertThat(stamped).as("some chunks committed before the kill, and not all").isNotEmpty().hasSizeLessThan(90);
+        assertThat(stamped).as("some chunks committed before the kill, and not all").isNotEmpty().hasSizeLessThan(ROWS_KILLED);
         assertThat(completedAt(LABEL_CHUNKS)).as("the killed run did not finish the move").isNull();
 
         assertThat(productionWorker(0, 3).runCycle()).as("the next boot works the same move").isEqualTo(1);
@@ -217,6 +238,6 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
             assertThat(end.get(key).xmin()).as("%s was stamped before the kill and is not written by the resumed run", key)
                 .isEqualTo(midway.get(key).xmin());
         }
-        assertThat(runTotals(tenant)[0]).as("every old row was written by exactly one chunk, before the kill or after it").isEqualTo(90);
+        assertThat(runTotals(tenant)[0]).as("every old row was written by exactly one chunk, before the kill or after it").isEqualTo(ROWS_KILLED);
     }
 }

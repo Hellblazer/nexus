@@ -79,15 +79,74 @@ class DataMoveWorkerSettingsTest {
         assertThat(DataMoveWorker.LOCAL_ENV).isEqualTo("NX_ENGINE_LOCAL");
     }
 
-    /** The worker count a CALL is given: the setting, held to the background-worker slots the cluster has free, never below 1. */
+    /**
+     * The worker count a CALL is given: the setting, held to the background-worker slots the cluster has free less the one the
+     * coordinator needs to record a failure, never below 1.
+     */
     @Test
-    void effectiveThreads_isHeldToTheFreeWorkerSlots_andNeverBelowOne() {
+    void effectiveThreads_isHeldToTheFreeWorkerSlotsLessOne_andNeverBelowOne() {
         assertThat(DataMoveWorker.effectiveThreads(3, 8)).isEqualTo(3);
-        assertThat(DataMoveWorker.effectiveThreads(3, 3)).isEqualTo(3);
-        assertThat(DataMoveWorker.effectiveThreads(3, 2)).isEqualTo(2);
+        assertThat(DataMoveWorker.effectiveThreads(4, 5)).isEqualTo(4);
+        assertThat(DataMoveWorker.effectiveThreads(3, 4)).as("one slot stays free for the coordinator").isEqualTo(3);
+        assertThat(DataMoveWorker.effectiveThreads(3, 3)).isEqualTo(2);
+        assertThat(DataMoveWorker.effectiveThreads(3, 2)).isEqualTo(1);
         assertThat(DataMoveWorker.effectiveThreads(4, 1)).isEqualTo(1);
         assertThat(DataMoveWorker.effectiveThreads(3, 0)).as("the preflight blocks a pass with no slot; never ask for none").isEqualTo(1);
         assertThat(DataMoveWorker.effectiveThreads(1, 8)).isEqualTo(1);
+    }
+
+    /** The stamp moves registered by the product's changeset, read from the changelog: the vetted list covers every one. */
+    private static Set<String> registeredStampMoves() throws Exception {
+        String xml;
+        try (var in = DataMoveWorkerSettingsTest.class.getResourceAsStream("/db/changelog/vectors-070-collection-id-stamp-moves.xml")) {
+            assertThat(in).as("the stamp moves' changeset is on the classpath").isNotNull();
+            xml = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        var found = new java.util.TreeSet<String>();
+        var m = java.util.regex.Pattern.compile("VALUES \\('(rdr229-stamp-[a-z_0-9]+)'").matcher(xml);
+        while (m.find()) {
+            found.add(m.group(1));
+        }
+        return found;
+    }
+
+    @Test
+    void theMovesThatMayRunOnSeveralWorkers_areTheStampMovesAndTheQuarantineBackfill_andNoOther() throws Exception {
+        var stamps = registeredStampMoves();
+        assertThat(stamps).as("the stamp moves the changeset registers (non-vacuity)").hasSize(16);
+        for (String label : stamps) {
+            assertThat(DataMoveWorker.threadSafeMove(label)).as(label).isTrue();
+            assertThat(DataMoveWorker.threadSafeMove(label + "-rerun-1")).as(label + " rerun").isTrue();
+            assertThat(DataMoveWorker.threadSafeMove(label + "-rerun-12")).as(label + " rerun").isTrue();
+        }
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-quarantine-origin-id")).isTrue();
+        var expected = new java.util.ArrayList<>(stamps);
+        expected.add("rdr229-quarantine-origin-id");
+        assertThat(DataMoveWorker.THREADED_MOVES).as("the list is exactly the stamp moves and the backfill")
+            .containsExactlyInAnyOrderElementsOf(expected);
+
+        // the reown move reads rows other chunks write (its header documents it), and the rest are not vetted
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-reown-repo-stems-from-curator")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-chunks-extra")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-chunks-rerun-")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-chunks-rerun-x")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-fkvalidate-topics")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-p41-idnn-chunk_orphaned_at")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-residue-catalog-documents")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("m-t3")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove(null)).isFalse();
+    }
+
+    /** A CALL that failed for want of a background worker slot, after some chunks committed and with no worker error on record, is progress. */
+    @Test
+    void slotsBusyWithProgress_isClass53WithNoRecordedWorkerError_andMoreChunksDone() {
+        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 4, 6)).isTrue();
+        assertThat(DataMoveWorker.slotsBusyWithProgress("53200", false, 0, 1)).isTrue();
+        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 4, 4)).as("no chunk completed: an ordinary transient").isFalse();
+        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", true, 4, 9)).as("a chunk worker recorded it: the chunk's own failure").isFalse();
+        assertThat(DataMoveWorker.slotsBusyWithProgress("40001", false, 4, 9)).isFalse();
+        assertThat(DataMoveWorker.slotsBusyWithProgress("57014", false, 4, 9)).isFalse();
+        assertThat(DataMoveWorker.slotsBusyWithProgress(null, false, 4, 9)).isFalse();
     }
 
     private static DataMove move(String label) {
