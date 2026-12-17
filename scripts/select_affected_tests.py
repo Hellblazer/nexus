@@ -1140,7 +1140,7 @@ def select(
                 # itself changed. One that scans a directory, a glob or a bare "README.md" is not: that would
                 # seed its whole import closure on every docs or plugin edit.
                 seeds.setdefault(f, why)
-            elif tok in DIR_READER_SEEDS:
+            elif tok in DIR_READER_SEEDS and f.startswith("tests/"):  # a scripts/ module that names the dir would seed its fan-in
                 own.setdefault(f, why)
                 seeds.setdefault(f, why)
 

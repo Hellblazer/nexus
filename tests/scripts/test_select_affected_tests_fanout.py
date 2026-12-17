@@ -415,6 +415,17 @@ class TestDocsTriggers:
         assert "tests/test_uses_frags.py" in _sel(tmp_path, ["changelog/unreleased/x.md"]).files
         assert "tests/test_uses_docs_helper.py" not in _sel(tmp_path, ["docs/rdr/a.md"]).files
 
+    def test_a_scripts_module_that_names_the_fragment_directory_does_not_seed_its_fan_in(self, tmp_path: pathlib.Path) -> None:
+        """A fragment change went from 79 to 725 files when ``scripts/push_check_gate.py`` (which names the directory) seeded the
+        importers of a module half the suite imports; only a ``tests/`` helper reads fragments for its tests."""
+        _write(tmp_path, "changelog/unreleased/x.md", "### Fixed\n")
+        _write(tmp_path, "tests/__init__.py")
+        _write(tmp_path, "scripts/gate.py", "PATHS = ('changelog/unreleased/',)\n")
+        _write(tmp_path, "tests/test_uses_gate.py", "import gate\n")
+        _write(tmp_path, "tests/test_other.py", "def test_x():\n    pass\n")
+        got = _sel(tmp_path, ["changelog/unreleased/x.md"])
+        assert "tests/test_uses_gate.py" not in got.files, sorted(got.files)
+
     def test_a_fixture_reader_of_the_fragment_directory_is_selected_the_same_way(self, tmp_path: pathlib.Path) -> None:
         _write(tmp_path, "changelog/unreleased/x.md", "### Fixed\n")
         _write(tmp_path, "tests/test_reads_fragments.py",
