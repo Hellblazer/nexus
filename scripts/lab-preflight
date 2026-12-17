@@ -223,11 +223,13 @@ def _carried(command: list[str]) -> tuple[bool, str | None]:
 
 def _untrackable(command: list[str]) -> bool:
     """A command whose effect on ``NX_TEST_T2_SUBSTRATE`` this script cannot follow: a file sourced, an ``eval``, or any other
-    command that names the variable (``unset``, ``declare``, ``read``, a ``$(...)`` that sets it)."""
+    command that names the variable (``unset``, ``declare -x NAME=v``, ``read``, ``then export NAME=v``, a ``$(...)`` that
+    sets it). A bare assignment or ``export`` never reaches here (``judge`` carries those), so an assignment word naming the
+    variable in any other command is one this script cannot follow."""
     words = [w for w in command if not _ASSIGNMENT.match(w) and os.path.basename(w) != "env"]
     if words and words[0] in _UNTRACKED_WORDS:
         return True
-    return any(SUBSTRATE_ENV in w for w in command if not _ASSIGNMENT.match(w))
+    return any(SUBSTRATE_ENV in w for w in command)
 
 
 #: ``env`` options that take no value. Any other option fails open (the value could read ``pytest``).

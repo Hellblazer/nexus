@@ -739,6 +739,8 @@ def test_a_substrate_the_script_sets_to_none_needs_no_engine_whatever_the_enviro
         ["bash", "-c", "eval \"$(cat env.sh)\"; uv run pytest x"],
         ["bash", "-c", "unset NX_TEST_T2_SUBSTRATE; uv run pytest x"],
         ["bash", "-c", "read NX_TEST_T2_SUBSTRATE < f; uv run pytest x"],
+        ["bash", "-c", "declare -x NX_TEST_T2_SUBSTRATE=none; uv run pytest x"],
+        ["bash", "-c", "if true; then export NX_TEST_T2_SUBSTRATE=none; fi; uv run pytest x"],
         ["bash", "-c", "uv run pytest x; . ./.env"],
         [". ./.env; uv run pytest x"],
     ),
