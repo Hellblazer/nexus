@@ -5,30 +5,42 @@
 start ran past its 900 s ceiling twice while downloading torch (260 of 847 MB), so a slow PyPI download failed the gate
 as non-vacuity. This module keeps what that download costs, once, beside the seed store.
 
-What is kept. The entry is uv's own wheel cache (``UV_CACHE_DIR``) of a cold install of one version, taken at bake time
-from PyPI by uv, which checks the files it downloads. A run points ``UV_CACHE_DIR`` at the entry and runs the SAME command
-as before (``uv tool install --python <py> conexus==<version>``): uv still resolves against the live index, still installs
-the wheels it resolves, and fetches from PyPI whatever the entry lacks. Only the bytes of wheels uv already holds are not
-downloaded again, so the old client that ``prepare`` seeds and ``start-old`` starts is the published one either way.
-A tool venv or a wheel directory used with ``--find-links`` was not chosen: a venv hard-codes its own paths (and its
-interpreter's), and a wheel directory used with ``--no-index`` freezes resolution and drops the index's hashes.
+What is kept. The entry is uv's own wheel cache of a cold install of one version, taken at bake time from PyPI. A run seeds
+the throwaway HOME's OWN uv cache (``$HOME/.cache/uv``) from the entry and runs the SAME command as before
+(``uv tool install --python <py> conexus==<version>``) with ``UV_CACHE_DIR`` left unset, so every later step of that HOME
+(``package-upgrade`` is judged, with a 120 s ceiling) finds the cache exactly where it did before this module existed. uv
+still resolves against the live index, still installs the wheels it resolves, and fetches from PyPI whatever the entry
+lacks; the old client that ``prepare`` seeds and ``start-old`` starts is the published one either way. The entry itself is
+never written: ``archive-v0`` files (immutable, named by content) are hardlinked into HOME's cache, every other file is a
+copy, so a uv that rewrites an index page or adds a wheel changes HOME's cache and nothing else. Where a link is refused
+(another filesystem) the files are copied and the row says so. A tool venv or a wheel directory used with ``--find-links``
+was not chosen: a venv hard-codes its own paths (and its interpreter's), and a wheel directory used with ``--no-index``
+freezes resolution and drops the index's hashes.
+
+Integrity. uv does not hash a populated cache: a file changed under ``archive-v0`` installs as it is (shown by hand,
+2026-12-17). So the bake records a digest of the tree (file count, total bytes, sha256 over each file's path, size and
+content hash) in the manifest, ``fetch`` checks it after the unpack, and every run checks it again before seeding. Wheels
+that uv downloads for itself on a miss are checked by uv as always.
 
 The key is (version, platform, Python): ``<version>-install-<16 hex>``, the hash over those three and the entry schema.
-Not the seed's inputs (a seeder edit does not make a new wheel cache) and not uv's version (a uv whose cache layout differs
-from the entry's finds nothing it can read there and downloads, which the row reports by the cache's growth).
+Not the seed's inputs (a seeder edit does not make a new wheel cache). An entry baked by a uv of another minor version is not
+used (its layout may differ); the row says so.
 
 Layout, on a run host under ``~/.cache/lab-remote/upgrade-rehearsal-installs`` (``$NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE``):
 
-    <name>/manifest.json     schema, key, key inputs, saved_at, last_used_at, uv version, bytes
+    <name>/manifest.json     schema, key, key inputs, saved_at, last_used_at, uv version, bytes, tree digest, store sha
     <name>/uv/               the uv cache
+    .tombstones/<sha>        a store copy this host found defective: ``fetch`` does not relay it again
 
 and in the shared store beside the seeds (``upgrade_rehearsal_seed_store.py``): ``<platform>/<name>.tar.zst`` and
-``<name>.manifest.json``. Entries unused for 30 days are evicted.
+``<name>.manifest.json``. Entries unused for 30 days are evicted, and the temp dirs of a dead fetch or bake after 3 hours.
 
-A hit never blocks and never changes what is judged. No entry, an unreadable root and ``--no-install-cache`` run today's
-plain install. A cached attempt that fails (or runs past its own, shorter ceiling) is followed by the plain install; when
-that works, the cache was at fault and its entry is removed. The step's row says which way it went and how many MB uv still
-fetched from PyPI (``label``).
+A hit never blocks and never changes what is judged. No entry, an unreadable root, a uv of another minor version and
+``--no-install-cache`` run today's plain install. A cached attempt that fails (or runs past its own, shorter ceiling) is
+retried once on the same cache; if that fails too the HOME's tool dir and cache are cleared and the plain install follows,
+and the entry stays. An entry is removed (and tombstoned) only for a named defect of the cache: a failed digest check, or a
+uv error whose text names the cache. A timeout, a network failure or a full disk is not the cache's fault. The step's row
+says which way it went and how many MB uv still fetched from PyPI (``label``).
 
 Standard library only.
 """
@@ -36,18 +48,20 @@ Standard library only.
 from __future__ import annotations
 
 import calendar
+import concurrent.futures
 import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 import uuid
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
-SCHEMA = 1
+SCHEMA = 2
 KIND = "install"
 ROOT_ENV = "NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE"
 UV_SUBDIR = "uv"
@@ -59,6 +73,13 @@ GROWTH_MISS_BYTES = 50 * (1 << 20)
 MIN_ENTRY_BYTES = 1 << 20
 #: A hit installs in seconds; a cached attempt that is still running after this was not a hit, and the plain install follows.
 CACHED_INSTALL_CEILING_S = 600.0
+#: The temp dirs of a fetch or a bake (a dead one leaves them) are swept after this; a live one is far younger.
+TMP_MAX_AGE_S = 3 * 3600.0
+TMP_PREFIXES = (".tmp-fetch-", ".tmp-bake-", ".old-")
+TOMBSTONES = ".tombstones"
+LOCK_FILE = ".lock"
+#: Files under this top-level dir are immutable and named by content: they are linked into HOME's cache, the rest copied.
+LINKED_DIR = "archive-v0"
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 Log = Callable[[str], None]
@@ -118,6 +139,70 @@ def dir_bytes(path: Path) -> int:
     return total
 
 
+
+
+def uv_minor(text: str | None) -> tuple[int, int] | None:
+    """(major, minor) of a ``uv --version`` line, or None for text that is not one."""
+    m = re.match(r"\s*uv\s+(\d+)\.(\d+)", text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+# --- the tree digest --------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Tree:
+    files: int
+    bytes: int
+    sha256: str
+
+
+def _tree_files(base: Path) -> list[tuple[str, str]]:
+    """(relative path, absolute path) of every file and symlink under ``base`` in a fixed order, minus uv's root lock file.
+    Raises OSError for a directory that cannot be read: a digest over part of a tree is no digest."""
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    out: list[tuple[str, str]] = []
+    for dirpath, dirnames, filenames in os.walk(base, onerror=fail):
+        dirnames.sort()
+        names = list(filenames) + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
+        for n in sorted(names):
+            full = os.path.join(dirpath, n)
+            rel = os.path.relpath(full, base)
+            if rel != LOCK_FILE:
+                out.append((rel, full))
+    return out
+
+
+def tree_stats(base: Path) -> tuple[int, int]:
+    """(file count, total bytes) of the tree: the cheap half of ``tree_digest``."""
+    files = _tree_files(Path(base))
+    return len(files), sum(os.lstat(full).st_size for _rel, full in files)
+
+
+def _file_digest(full: str) -> str:
+    if os.path.islink(full):
+        return "l:" + os.readlink(full)
+    with open(full, "rb") as f:
+        return "f:" + hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def tree_digest(base: Path) -> Tree:
+    """File count, total bytes and a sha256 over each file's relative path, size and content hash (a symlink by its target).
+    The same tree digests the same wherever it is. Raises OSError."""
+    files = _tree_files(Path(base))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, (os.cpu_count() or 2))) as pool:
+        hexes = list(pool.map(_file_digest, [full for _rel, full in files]))
+    h = hashlib.sha256()
+    total = 0
+    for (rel, full), digest in zip(files, hexes, strict=True):
+        size = os.lstat(full).st_size
+        total += size
+        h.update(f"{rel}\0{size}\0{digest}\n".encode())
+    return Tree(len(files), total, h.hexdigest())
+
+
 # --- an entry on this host ----------------------------------------------------------------------------------------------
 
 
@@ -125,6 +210,7 @@ def dir_bytes(path: Path) -> int:
 class Entry:
     name: str
     path: Path
+    manifest: dict = field(default_factory=dict, compare=False)
 
     @property
     def uv_dir(self) -> Path:
@@ -142,11 +228,31 @@ def find(root: Path, version: str, platform: str, python: str) -> tuple[Entry | 
         man = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
         if man.get("schema") != SCHEMA or man.get("key") != name or man.get("key_inputs") != key_inputs(version, platform, python):
             return None, f"{name} is not an install cache for this key (schema, key or key inputs differ)"
+        tree = man.get("tree")
+        if not (isinstance(tree, dict) and all(k in tree for k in ("files", "bytes", "sha256"))):
+            return None, f"{name} records no tree digest"
         if not (d / UV_SUBDIR).is_dir():
             return None, f"{name} has no uv cache directory"
     except (OSError, ValueError, AttributeError) as exc:
         return None, f"{name} cannot be read: {type(exc).__name__}: {exc}"
-    return Entry(name, d), ""
+    return Entry(name, d, man), ""
+
+
+def verify(entry: Entry, man: dict | None = None) -> str:
+    """"" when the entry's uv cache is the tree its manifest recorded, else what differs. Checks the count and the bytes first
+    (a directory listing), then reads every file for the digest."""
+    tree = (man if man is not None else entry.manifest).get("tree") or {}
+    try:
+        files, size = tree_stats(entry.uv_dir)
+        if files != tree.get("files"):
+            return f"file count differs ({files} found, {tree.get('files')} recorded)"
+        if size != tree.get("bytes"):
+            return f"total bytes differ ({size} found, {tree.get('bytes')} recorded)"
+        if tree_digest(entry.uv_dir).sha256 != tree.get("sha256"):
+            return "tree digest differs from the one recorded at bake time"
+    except OSError as exc:
+        return f"cannot be read ({type(exc).__name__}: {exc})"
+    return ""
 
 
 def _write_manifest(path: Path, man: dict) -> None:
@@ -163,15 +269,25 @@ def touch(entry: Entry, clock: Callable[[], float] = time.time) -> None:
 
 
 def evict(root: Path, now: float, *, max_age_s: float = MAX_AGE_S) -> list[str]:
-    """Remove the entries under ``root`` not used for ``max_age_s``; the names removed. Hidden dirs (a fetch in flight) and
-    anything that is not a dir are left. Never raises."""
+    """Remove the entries under ``root`` not used for ``max_age_s``, and the temp dirs of a fetch or bake that died (older than
+    ``TMP_MAX_AGE_S``); the names removed. Other hidden dirs and anything that is not a dir are left. Never raises."""
     gone: list[str] = []
     try:
-        names = sorted(p.name for p in Path(root).iterdir() if p.is_dir() and not p.name.startswith("."))
+        dirs = sorted(p for p in Path(root).iterdir() if p.is_dir())
     except OSError:
         return gone
-    for name in names:
-        d = Path(root) / name
+    for d in dirs:
+        if d.name.startswith(TMP_PREFIXES):
+            try:
+                age = now - d.stat().st_mtime
+            except OSError:
+                continue
+            if age > TMP_MAX_AGE_S:
+                shutil.rmtree(d, ignore_errors=True)
+                gone.append(d.name)
+            continue
+        if d.name.startswith("."):
+            continue
         try:
             man = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
             used = _parse(str(man.get("last_used_at") or man["saved_at"]))
@@ -179,8 +295,88 @@ def evict(root: Path, now: float, *, max_age_s: float = MAX_AGE_S) -> list[str]:
             continue  # not an entry this module can date: left alone
         if now - used > max_age_s:
             shutil.rmtree(d, ignore_errors=True)
-            gone.append(name)
+            gone.append(d.name)
     return gone
+
+
+# --- tombstones: a store copy this host found defective ---------------------------------------------------------------------
+
+
+def is_tombstoned(root: Path, sha: str) -> bool:
+    """True when this host found the store copy with this ``tar_sha256`` defective: ``fetch`` does not relay it again."""
+    return bool(sha) and (Path(root) / TOMBSTONES / sha).is_file()
+
+
+def add_tombstone(root: Path, sha: str, note: str) -> None:
+    with contextlib.suppress(OSError):
+        d = Path(root) / TOMBSTONES
+        d.mkdir(parents=True, exist_ok=True)
+        (d / sha).write_text(note + "\n", encoding="utf-8")
+
+
+#: A uv error that names its cache as the thing at fault. Anything else (a timeout, DNS, a 503, a full disk) is not.
+_DEFECT = re.compile(
+    r"failed to (deserialize|read|parse|load)[^\n]{0,60}cache|cache (entry|file)[^\n]{0,60}(corrupt|invalid|deserializ|truncated)"
+    r"|corrupt|invalid archive|unexpected end of archive|failed to (unzip|extract)[^\n]{0,40}(cache|archive-v0)",
+    re.IGNORECASE,
+)
+
+
+def cache_defect(text: str) -> bool:
+    return bool(_DEFECT.search(text or ""))
+
+
+# --- seeding HOME's own uv cache from the entry -----------------------------------------------------------------------------
+
+
+@dataclass
+class SeedStats:
+    linked: int = 0
+    copied_bytes: int = 0  # archive files copied because a link was refused
+    total_bytes: int = 0
+    link_error: str = ""
+
+
+def seed_home_cache(src: Path, dest: Path) -> SeedStats:
+    """Make ``dest`` (a uv cache dir that is absent or empty) from the entry's ``src``: ``archive-v0`` files hardlinked, every
+    other file copied, uv's lock file left behind. ``src`` is not written. Raises OSError (FileExistsError for a ``dest`` that
+    holds files); the caller removes a half-made ``dest``."""
+    src, dest = Path(src), Path(dest)
+    if dest.exists() and any(dest.iterdir()):
+        raise FileExistsError(f"{dest} already holds files")
+    dest.mkdir(parents=True, exist_ok=True)
+    st = SeedStats()
+    for dirpath, dirnames, filenames in os.walk(src, onerror=_raise):
+        dirnames.sort()
+        rel_dir = os.path.relpath(dirpath, src)
+        for d in dirnames:
+            os.makedirs(dest / rel_dir / d, exist_ok=True)
+        for n in [*filenames, *(d for d in dirnames if os.path.islink(os.path.join(dirpath, d)))]:
+            rel = os.path.normpath(os.path.join(rel_dir, n))
+            if rel == LOCK_FILE:
+                continue
+            s, t = os.path.join(src, rel), os.path.join(dest, rel)
+            if os.path.islink(s):
+                if os.path.isdir(t) and not os.path.islink(t):
+                    os.rmdir(t)
+                os.symlink(os.readlink(s), t)
+                continue
+            size = os.lstat(s).st_size
+            st.total_bytes += size
+            if rel.split(os.sep, 1)[0] == LINKED_DIR:
+                try:
+                    os.link(s, t)
+                    st.linked += 1
+                    continue
+                except OSError as exc:
+                    st.link_error = st.link_error or f"{type(exc).__name__}: {exc.strerror or exc}"
+                    st.copied_bytes += size
+            shutil.copy2(s, t)
+    return st
+
+
+def _raise(exc: OSError) -> None:
+    raise exc
 
 
 # --- the step ---------------------------------------------------------------------------------------------------------------
@@ -201,48 +397,107 @@ class InstallOutcome:
                 "fetched_mb": None if self.fetched_bytes is None else round(self.fetched_bytes / (1 << 20), 1)}
 
 
+def _failure(r: object) -> str:
+    return f"{getattr(r, 'status', 'failed')}: {getattr(r, 'reason', '')}".strip()
+
+
+def _says_defect(r: object) -> bool:
+    return cache_defect(f"{getattr(r, 'tail', '')}\n{getattr(r, 'reason', '')}")
+
+
 def install_prev(
     run: Run, *, version: str, python: str, root: Path | None, platform: str, off_reason: str | None, ceiling_s: float,
-    log: Log, clock: Callable[[], float] = time.time,
+    log: Log, home_cache: Callable[[], Path | None], host_uv: Callable[[], str | None], clean: Callable[[], None],
+    clock: Callable[[], float] = time.time,
 ) -> InstallOutcome:
-    """The ``install-prev`` step, from a baked cache when this host holds one for the key and from PyPI otherwise. Never raises."""
+    """The ``install-prev`` step, from a baked cache when this host holds a good one for the key and from PyPI otherwise.
+
+    ``home_cache()`` is the throwaway HOME's own uv cache dir (None when uv cannot say), ``host_uv()`` the host's
+    ``uv --version`` line, ``clean()`` removes what a failed install left in the HOME's uv tool dir. Never raises."""
     t0 = time.monotonic()
     argv = install_argv(python, version)
 
-    def plain(why: str, source: str = "pypi", entry: str | None = None) -> InstallOutcome:
-        r = run("install-prev", argv, {}, ceiling_s, True)
+    def plain(why: str, source: str = "pypi", entry: str | None = None, name: str = "install-prev") -> InstallOutcome:
+        r = run(name, argv, {}, ceiling_s, True)
         return InstallOutcome(bool(getattr(r, "ok", False)), source, why, time.monotonic() - t0, entry, None, r)
 
     if root is None:
         return plain(f"installed from PyPI ({off_reason or 'no install cache directory'})")
     for gone in evict(root, clock()):
-        log(f"install cache: evicted {gone} (unused for 30 days)")
+        log(f"install cache: evicted {gone}")
     entry, why = find(root, version, platform, python)
     if entry is None:
         log(f"install cache: {why}: installing from PyPI")
         return plain(f"installed from PyPI (no baked install cache: {why})")
-    before = dir_bytes(entry.uv_dir)
-    cached = run("install-prev", argv, {"UV_CACHE_DIR": str(entry.uv_dir)}, min(ceiling_s, CACHED_INSTALL_CEILING_S), False)
-    if getattr(cached, "ok", False):
-        grown = max(0, dir_bytes(entry.uv_dir) - before)
-        touch(entry, clock)
-        mb = grown / (1 << 20)
-        if grown < GROWTH_MISS_BYTES:
-            return InstallOutcome(True, "install-cache", f"installed from baked wheel cache {entry.name} ({mb:.1f} MB from PyPI)",
-                                  time.monotonic() - t0, entry.name, grown, cached)
-        return InstallOutcome(True, "install-cache-partial",
-                              f"installed from baked wheel cache {entry.name}, partly: {mb:.0f} MB from PyPI",
-                              time.monotonic() - t0, entry.name, grown, cached)
-    why = f"{getattr(cached, 'status', 'failed')}: {getattr(cached, 'reason', '')}".strip()
-    log(f"install cache: the install from {entry.name} did not finish ({why}): installing from PyPI")
-    r = run("install-prev-pypi", argv, {}, ceiling_s, True)
-    ok = bool(getattr(r, "ok", False))
-    if ok:
-        shutil.rmtree(entry.path, ignore_errors=True)  # PyPI worked where this cache did not: the cache is at fault
-        label = f"installed from PyPI: baked wheel cache {entry.name} failed ({why}) and was removed"
-    else:
-        label = f"install failed from baked wheel cache {entry.name} ({why}) and from PyPI"
-    return InstallOutcome(ok, "pypi-after-cache-failure", label, time.monotonic() - t0, entry.name, None, r)
+    have, want = host_uv(), str(entry.manifest.get("uv_version", ""))
+    if (hm := uv_minor(have)) is not None and (em := uv_minor(want)) is not None and hm != em:
+        note = f"{entry.name} was baked by uv {em[0]}.{em[1]} and this host has uv {hm[0]}.{hm[1]}: its layout may differ, not used"
+        log(f"install cache: {note}: installing from PyPI")
+        return plain(f"installed from PyPI ({note})", entry=entry.name)
+    cache = home_cache()
+    if cache is None:
+        return plain(f"installed from PyPI (the uv cache directory of this HOME cannot be determined; {entry.name} not used)",
+                     entry=entry.name)
+    if cache.exists() and any(cache.iterdir()):
+        return plain(f"installed from PyPI (this HOME's uv cache already holds files; {entry.name} not used)", entry=entry.name)
+
+    def blame(why: str) -> None:
+        shutil.rmtree(entry.path, ignore_errors=True)
+        add_tombstone(root, str(entry.manifest.get("store_tar_sha256") or f"local-{entry.name}"), f"{entry.name}: {why}")
+        log(f"install cache: {entry.name} is defective ({why}): removed")
+
+    def fallback(label: str, *, cleaning: bool) -> InstallOutcome:
+        if cleaning:
+            clean()
+        shutil.rmtree(cache, ignore_errors=True)
+        out = plain(label, "pypi-after-cache-failure", entry.name, "install-prev-pypi")
+        if not out.ok:
+            out.label = f"install failed from baked wheel cache {entry.name} and from PyPI ({label})"
+        return out
+
+    bad = verify(entry)
+    if bad:
+        blame(bad)
+        return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed its check ({bad}) and was removed",
+                        cleaning=False)
+    try:
+        seeded = seed_home_cache(entry.uv_dir, cache)
+    except OSError as exc:
+        shutil.rmtree(cache, ignore_errors=True)
+        return plain(f"installed from PyPI (could not seed this HOME's uv cache from {entry.name}: {type(exc).__name__}: {exc})",
+                     entry=entry.name)
+    before = dir_bytes(cache)
+    ceiling = min(ceiling_s, CACHED_INSTALL_CEILING_S)
+    attempt = run("install-prev", argv, {}, ceiling, False)
+    retried = ""
+    if not getattr(attempt, "ok", False):
+        first = _failure(attempt)
+        log(f"install cache: the install from {entry.name} did not finish ({first})")
+        if _says_defect(attempt):
+            blame(first)
+            return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed ({first}) and was removed", cleaning=True)
+        clean()
+        attempt = run("install-prev-retry", argv, {}, ceiling, False)
+        retried = f"retried once after {first}; "
+        if not getattr(attempt, "ok", False):
+            second = _failure(attempt)
+            if _says_defect(attempt):
+                blame(second)
+                return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed ({second}) and was removed",
+                                cleaning=True)
+            return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed twice ({first}; {second}) and was kept",
+                            cleaning=True)
+    grown = max(0, dir_bytes(cache) - before)
+    touch(entry, clock)
+    mb = grown / (1 << 20)
+    link = f"{seeded.linked} files linked"
+    if seeded.copied_bytes:
+        link += f"; copied {seeded.copied_bytes / (1 << 20):.0f} MB, not linked ({seeded.link_error})"
+    if grown < GROWTH_MISS_BYTES:
+        label = f"installed from baked wheel cache {entry.name} ({retried}{mb:.1f} MB from PyPI; {link})"
+        return InstallOutcome(True, "install-cache", label, time.monotonic() - t0, entry.name, grown, attempt)
+    label = f"installed from baked wheel cache {entry.name}, partly ({retried}{mb:.0f} MB from PyPI; {link})"
+    return InstallOutcome(True, "install-cache-partial", label, time.monotonic() - t0, entry.name, grown, attempt)
 
 
 # --- the bake ---------------------------------------------------------------------------------------------------------------
@@ -262,10 +517,13 @@ def bake_install(
     clock: Callable[[], float] = time.time,
 ) -> BakedInstall:
     """Install ``version`` cold, into a uv cache built aside, and move it in as the entry for its key. A bake that leaves
-    less than ``MIN_ENTRY_BYTES`` keeps nothing, and an entry already there is replaced only by a finished one. Never raises."""
+    less than ``MIN_ENTRY_BYTES`` keeps nothing. An entry already there is replaced only by a finished one, by renames: the old
+    one is moved aside and the new one moved in, so a reader finds a whole entry or none. Never raises."""
     name = entry_name(version, platform, python)
     root = Path(root)
-    tmp = root / f".tmp-bake-{name}.{uuid.uuid4().hex[:8]}"
+    token = uuid.uuid4().hex[:8]
+    tmp = root / f".tmp-bake-{name}.{token}"
+    aside = root / f".old-{name}.{token}"
     try:
         (tmp / UV_SUBDIR).mkdir(parents=True)
         log(f"install cache: installing conexus=={version} cold into {tmp / UV_SUBDIR}")
@@ -275,17 +533,27 @@ def bake_install(
         size = dir_bytes(tmp / UV_SUBDIR)
         if size < MIN_ENTRY_BYTES:
             return BakedInstall(False, f"the install left no cache to keep ({size} bytes under {tmp / UV_SUBDIR})", name, size, True)
+        tree = tree_digest(tmp / UV_SUBDIR)
         now = iso(clock())
         _write_manifest(tmp / "manifest.json", {
             "schema": SCHEMA, "key": name, "key_inputs": key_inputs(version, platform, python), "saved_at": now,
-            "last_used_at": now, "uv_version": uv_version, "uv_bytes": size,
+            "last_used_at": now, "uv_version": uv_version, "uv_bytes": tree.bytes,
+            "tree": {"files": tree.files, "bytes": tree.bytes, "sha256": tree.sha256},
         })
         final = root / name
+        moved = False
         if final.exists():
-            shutil.rmtree(final)
-        os.rename(tmp, final)
-        return BakedInstall(True, "", name, size, True)
+            os.rename(final, aside)
+            moved = True
+        try:
+            os.rename(tmp, final)
+        except OSError:
+            if moved:
+                os.rename(aside, final)
+            raise
+        return BakedInstall(True, "", name, tree.bytes, True)
     except OSError as exc:
         return BakedInstall(False, f"{type(exc).__name__}: {exc}", name)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(aside, ignore_errors=True)
