@@ -22,7 +22,10 @@ and writes what it read to ``tests/meta_surfaces.json.gz``, with a hash of the
 file and the tests/ modules it imports. A conftest above a test is not in that hash (an edit to one
 would stale every test below it until the next build); it is a per-diff dependency instead: a diff that
 names a conftest selects every meta-test below it, and so does one that names a module the conftest
-imports or lists in ``pytest_plugins``. A changed path
+imports or lists in ``pytest_plugins``, and so does one that deletes or moves it away (matched against the paths a
+conftest could sit at, not the files on disk). The cost: a read or import a conftest gains after the manifest
+build is missing from the surfaces until the next ``build``, and the release's per-release rebuild (release
+skill, Step 11d) bounds that. A changed path
 selects a test when the test opened or statted it, listed its directory and the
 path was added or deleted (for a new directory, its first ancestor that exists
 at the base), ran a subprocess
@@ -327,15 +330,18 @@ def _module_files(repo: Path, test: str) -> set[str]:
             for i in range(1, len(parts) + 1):
                 stem = base.joinpath(*parts[:i])
                 for cand in (stem.with_suffix(".py"), stem / "__init__.py"):
-                    if cand.is_file():
+                    # A pytest_plugins string can be an absolute path: a file outside the repo is no dependency.
+                    if cand.is_file() and cand.resolve().is_relative_to(repo.resolve()):
                         out.add(cand.relative_to(repo).as_posix())
     return out
 
 
 def tests_closure(repo: Path, test: str, memo: ImportsMemo | None = None) -> list[str]:
     """The test file and every tests/ module it imports transitively: what can change its scan while the
-    file itself stays put, and what the surface hash covers. The conftests above it are not here (see
-    ``conftests_above``)."""
+    file itself stays put, and what the surface hash covers. A conftest is not here, whether it sits above the
+    test or the test imports it (``from tests.conftest import ...``), and neither is anything only a conftest
+    pulls in (its ``pytest_plugins`` modules): conftests are per-diff dependencies (``conftest_chain``), so
+    an edit to one stales nothing."""
     seen: set[str] = set()
     todo = [test]
     while todo:
@@ -343,21 +349,25 @@ def tests_closure(repo: Path, test: str, memo: ImportsMemo | None = None) -> lis
         if cur in seen:
             continue
         seen.add(cur)
-        todo.extend(m for m in module_files(repo, cur, memo) if m.startswith("tests/") and m not in seen)
+        todo.extend(m for m in module_files(repo, cur, memo)
+                    if m.startswith("tests/") and m not in seen and m.rsplit("/", 1)[-1] != "conftest.py")
     return sorted(seen)
 
 
-def conftests_above(repo: Path, test: str) -> list[str]:
-    """The conftest.py files from tests/ down to the test's directory. Kept out of the surface hash: an edit
-    to one staled every meta-test below it, against the manifest's build time and not the push base, until
-    someone rebuilt (74996a32de staled 269). ``select`` treats them as per-diff dependencies instead."""
-    out = []
+def conftest_chain(test: str) -> list[str]:
+    """Every path a conftest.py could sit at for the test, from tests/ down to the test's directory, whether or
+    not the file exists. A diff that deletes or moves one names a path that is not in the tree, so a diff is
+    matched against this chain and never against the files on disk."""
     parts = test.split("/")[:-1]
-    for i in range(1, len(parts) + 1):
-        conf = "/".join([*parts[:i], "conftest.py"])
-        if (repo / conf).is_file():
-            out.append(conf)
-    return out
+    return ["/".join([*parts[:i], "conftest.py"]) for i in range(1, len(parts) + 1)]
+
+
+def conftests_above(repo: Path, test: str) -> list[str]:
+    """The conftest.py files that exist from tests/ down to the test's directory: the ones whose imports are
+    read. Kept out of the surface hash: an edit to one staled every meta-test below it, against the manifest's
+    build time and not the push base, until someone rebuilt (74996a32de staled 269). ``select`` treats them as
+    per-diff dependencies instead (matching ``changed`` against ``conftest_chain``)."""
+    return [c for c in conftest_chain(test) if (repo / c).is_file()]
 
 
 def surface_hash(repo: Path, test: str, memo: ImportsMemo | None = None) -> str:
@@ -485,7 +495,7 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
         # imports include the modules it lists in pytest_plugins).
         conftests = conftests_above(repo, test)
         imports = set().union(*(module_files(repo, m, memo) for m in [*tests_closure(repo, test, memo), *conftests]))
-        edited = next((c for c in conftests if c in changed), None)
+        edited = next((c for c in conftest_chain(test) if c in changed), None)  # a deleted or moved one is in the diff, not the tree
         if edited:
             sel.selected[test] = f"a conftest above it changed: {edited}"
             continue

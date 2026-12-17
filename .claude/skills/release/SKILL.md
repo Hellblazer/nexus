@@ -783,7 +783,7 @@ Logs for a run you want to keep: add `--out <dir>` (one subdirectory per plugin 
 
 ### 11d. Rebuild the meta-test manifest (Sam, 2026-12-15; owner release; never blocks)
 
-The release owner rebuilds `tests/meta_surfaces.json.gz` after the 11b back-merge has landed, on a clean worktree off `origin/develop`. The file maps each meta-test to the surfaces it reads, and a push runs a meta-test when its surface changed; an entry made stale by a release's changes makes that meta-test run on every push until someone rebuilds. Pushers never rebuild between cuts: one rebuild per release is the whole cost.
+The release owner rebuilds `tests/meta_surfaces.json.gz` after the 11b back-merge has landed, on a clean worktree off `origin/develop`. The file maps each meta-test to the surfaces it reads, and a push runs a meta-test when its surface changed; an entry made stale by a release's changes makes that meta-test run on every push until someone rebuilds. Pushers never rebuild between cuts: one rebuild per release is the whole cost. A conftest is not in a surface's hash (it is a per-diff dependency), so a file a conftest starts reading or importing after the last build is missing from every surface until the next rebuild; this per-release rebuild bounds that gap.
 
 ```bash
 # from the primary checkout (the relative path is the primary's sibling directory, as in Step 11b)
