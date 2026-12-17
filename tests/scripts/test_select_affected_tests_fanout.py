@@ -185,7 +185,7 @@ class TestScanRoots:
 
     def test_the_index_cache_is_not_shared_with_the_repo_wide_reading(self, tree: pathlib.Path) -> None:
         sat.build_index(tree)
-        assert sat.CACHE_VERSION >= 16
+        assert sat.CACHE_VERSION >= 17
         assert "src/nexus/*.py" in sat.build_index(tree).files["tests/test_scans_src.py"]["tokens"]
 
     def test_the_real_tree_scopes_most_of_the_scans(self) -> None:
