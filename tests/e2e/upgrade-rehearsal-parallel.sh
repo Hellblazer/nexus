@@ -19,7 +19,12 @@
 #      98 on a second), so parts that share a host need a worktree each, and a stable path keeps each host copy and its
 #      .venv warm from one release to the next. The release worktree must have no uncommitted change to a tracked file
 #      (the parts run from HEAD), and a lock in the parts root stops a second driver from sharing the part worktrees
-#      (NOT RUN, naming the holder; a lock of a dead pid is taken over). A release worktree that is itself one of the part
+#      (NOT RUN, naming the holder). A lock of a dead pid is taken over by one driver at a time, under a guard
+#      (`<parts root>/.lock.takeover`, a symlink to the taker's pid, made atomically like the lock): the taker re-reads the
+#      lock, and only when it still names the same dead pid removes it and takes it; a live lock is never moved. A driver
+#      that finds the guard held is NOT RUN (run again); a guard whose pid is dead (its driver was killed mid-takeover) is
+#      NOT RUN too, telling the operator to remove it once no driver runs: it is never removed by a driver, because that
+#      would let two takeovers overlap. A release worktree that is itself one of the part
 #      worktrees (its real path is under the parts root's part-N) is NOT RUN before anything is reset: the run would clean
 #      the tree it runs from. The driver prints RELEASE_SHA and each part's HEAD and ends NOT RUN before any lab-remote
 #      run if one differs;
@@ -71,7 +76,11 @@
 #                          (qwent stays at one: AGENTS.md rule 12 limits a hand grant there while develop CI has shards queued)
 #   --class lab-m          lab-remote class of every part, or per host: --class chas=lab-m,qwent=lab-4c8g
 #                          (default lab-m; qwent runs lab-4c8g or smaller while develop CI has shards queued,
-#                          AGENTS.md rule 12; that class has no reading for this gate yet; hellmini takes lab-m as lab-mac-m)
+#                          AGENTS.md rule 12; that class has no reading for this gate yet; hellmini takes lab-m as lab-mac-m).
+#                          A part placed on chas can be moved by lab-remote to qwent and keeps its class there (lab-m by
+#                          default), which AGENTS.md rule 12 limits while develop CI has shards queued; a per-host class
+#                          mapping has been asked of labrun, and until it lands `--class qwent=lab-4c8g` covers only parts
+#                          planned on qwent, not a part moved there
 #   --wait MIN             lab-remote --wait: wait for a host's copy to be free (exit 98 otherwise)
 #   --out DIR              verdicts, outputs, evidence and the merged verdict (default
 #                          output/upgrade-rehearsal-parallel/<tree>-<time>, inside the worktree, git-ignored);
@@ -416,10 +425,26 @@ interrupted() {
 
 # One driver at a time over the part worktrees. The lock is a symlink whose target is the holder's pid, so taking
 # it is one atomic step with its content.
+#
+# A lock of a dead pid is taken over under a second lock of the same kind, $LOCK.takeover (a symlink to the taker's pid;
+# not a mkdir plus a pid file, which would leave a window with no pid; no flock, macOS has none). Holding it, the taker
+# re-reads the lock and only when it still names the dead pid it saw removes it and links its own. A live lock is never
+# renamed or moved, so a driver that saw the same dead pid earlier and arrives late finds the new holder's pid and leaves
+# the lock alone. The guard is dropped on every path, the EXIT trap included. A guard whose pid is dead is not removed by
+# a driver (another taker could hold it by then): the operator removes it when no driver runs.
 LOCK="$PARTS_ROOT/.lock"
+TAKEOVER="$LOCK.takeover"
 LOCK_HELD=0
+GUARD_HELD=0
+drop_guard() {
+    if [ "$GUARD_HELD" = 1 ] && [ "$(readlink "$TAKEOVER" 2>/dev/null || true)" = "$$" ]; then
+        rm -f "$TAKEOVER"
+    fi
+    GUARD_HELD=0
+}
 # shellcheck disable=SC2329  # the EXIT trap
 release_lock() {
+    drop_guard
     if [ "$LOCK_HELD" = 1 ] && [ "$(readlink "$LOCK" 2>/dev/null || true)" = "$$" ]; then
         rm -f "$LOCK"
     fi
@@ -434,17 +459,23 @@ if ! ln -s "$$" "$LOCK" 2>/dev/null; then
     if kill -0 "$holder" 2>/dev/null; then
         die "another upgrade-rehearsal-parallel.sh (pid $holder) holds $LOCK: its part worktrees are in use; wait for it"
     fi
-    # A lock of a dead pid is taken over by renaming it away first: of two drivers that both saw it stale, one rename
-    # succeeds and the other finds nothing, and a lock that changed hands meanwhile is put back.
-    stale="$LOCK.stale.$$"
-    mv "$LOCK" "$stale" 2>/dev/null || die "another driver took over the stale $LOCK first; run again"
-    if [ "$(readlink "$stale" 2>/dev/null || true)" != "$holder" ]; then
-        mv -n "$stale" "$LOCK" 2>/dev/null || true
-        rm -f "$stale"
-        die "$LOCK changed hands while it was being taken over; run again"
+    if ! ln -s "$$" "$TAKEOVER" 2>/dev/null; then
+        taker="$(readlink "$TAKEOVER" 2>/dev/null || true)"
+        case "$taker" in
+            "") die "another driver is taking over the stale $LOCK (pid $holder is dead); run again" ;;
+            *[!0-9]*) die "$TAKEOVER is held by '$taker', which is not a pid: remove it once no upgrade-rehearsal-parallel.sh runs, then run again" ;;
+        esac
+        if kill -0 "$taker" 2>/dev/null; then
+            die "another driver (pid $taker) is taking over the stale $LOCK (pid $holder is dead); run again"
+        fi
+        die "$TAKEOVER names pid $taker, which is dead: a driver was killed while taking over the stale $LOCK; remove $TAKEOVER once no upgrade-rehearsal-parallel.sh runs, then run again"
     fi
-    rm -f "$stale"
+    GUARD_HELD=1
+    [ "$(readlink "$LOCK" 2>/dev/null || true)" = "$holder" ] || die "$LOCK no longer names the dead pid $holder (it changed hands, or was released): left as it is; run again"
+    rm -f "$LOCK"
     ln -s "$$" "$LOCK" 2>/dev/null || die "could not take $LOCK (another driver took it first)"
+    LOCK_HELD=1
+    drop_guard
 fi
 LOCK_HELD=1
 
