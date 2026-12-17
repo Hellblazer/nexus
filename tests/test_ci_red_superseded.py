@@ -242,6 +242,64 @@ def test_a_rerun_of_the_red_tip_that_is_still_running_holds() -> None:
     assert v.state == "holds" and "rerun" in v.reason, v
 
 
+INTEGRATION = "pytest (integration, affected)"
+
+
+def _selection_red(job: str) -> dict[str, list[Any]]:
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, CI, "failure"]], "2026-12-16T10:30:00Z", outcome="failure")
+    return rows
+
+
+@pytest.mark.parametrize("job", ["pytest (integration, affected)", "pytest (integration, affected, shard 2/3)",
+                                 "pytest (docs readers)", "pytest (carry: changelog readers, Python 3.12)"])
+def test_a_failed_job_whose_selection_is_the_pushs_own_range_holds_and_says_so(job: str) -> None:
+    """The later push selects other tests: its green is not the failing test passing (critique r1, Sig 3)."""
+    rows = _selection_red(job)
+    table = _table({RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", job: "failure"}),
+                    GREEN_RUN: jobs(GREEN_RUN, L1, CI, {LINT: "success", job: "success"})})
+    v = _verdict(rows, table)
+    assert v.state == "holds" and job in v.reason and "selection" in v.reason, v
+
+
+def test_a_selection_dependent_job_that_reran_green_on_the_red_tip_itself_still_clears() -> None:
+    rows = _red()
+    rows["push"], rows["done"] = [], rows["done"][:1]
+    v = _verdict(rows, {RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", INTEGRATION: "success"}, attempt=2)})
+    assert v.superseded and v.by == T, v
+
+
+def test_the_selection_dependent_names_are_pinned_and_each_is_a_job_name_of_the_workflow() -> None:
+    assert sup.SELECTION_DEPENDENT_JOBS == ("pytest (integration, affected", "pytest (docs readers)", "pytest (carry: changelog readers")
+    workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml").read_text()
+    for prefix in sup.SELECTION_DEPENDENT_JOBS:
+        assert prefix in workflow, f"{prefix!r} is no job name of ci.yml any more: the hold would never fire"
+
+
+def test_a_done_row_newer_than_the_reds_for_a_push_outside_the_chain_holds() -> None:
+    """A push with no base link is invisible to the chain and cannot revoke the green: it holds the lift (critique r1, Sig 3)."""
+    rows = _red()
+    stray = "e5" * 20
+    rows["done"].append(done(stray, [[NEWER_RUN, 1, CI, "failure"]], "2026-12-16T11:30:00Z", outcome="failure"))
+    v = _verdict(rows, _table({NEWER_RUN: jobs(NEWER_RUN, stray, CI, FAILED)}))
+    assert v.state == "holds" and stray[:7] in v.reason and "chain" in v.reason, v
+
+
+def test_a_done_row_for_a_push_outside_the_chain_older_than_the_reds_does_not_hold() -> None:
+    rows = _red()
+    older = "e6" * 20
+    rows["done"].append(done(older, [[NEWER_RUN, 1, CI, "success"]], "2026-12-16T09:00:00Z"))
+    assert _verdict(rows, _table()).superseded
+
+
+def test_a_newest_descendant_with_no_done_row_does_not_revoke_an_earlier_green() -> None:
+    """A clean in-flight run writes no done row (only a failing state does), so a push still running cannot be seen; the green stands."""
+    rows = _red()
+    rows["push"].append(push(L2, L1, "2026-12-16T11:10:00Z"))
+    v = _verdict(rows, _table())
+    assert v.superseded and v.by == L1, v
+
+
 def test_a_failing_carried_workflow_of_the_red_tip_counts_as_a_failed_run() -> None:
     rows = _red()
     rows["done"][0] = done(T, [[RED_RUN, 1, CI, "success"]], "2026-12-16T10:30:00Z", outcome="failure",

@@ -69,6 +69,14 @@ def _stage0_reads_no_github_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _push_script_reads_no_live_board_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After ``nx ci check-hold`` refuses, ``scripts/git-push-develop.sh`` asks this checkout's ``nexus.ci_red_superseded``, which reads the
+    board of whatever service the environment names. A test that drives the script must not reach one: the switch is off. A test of the
+    step itself turns it on and stubs the interpreter (``test_git_push_develop_sh_superseded.py``); the harness env builder passes it through."""
+    monkeypatch.setenv("NX_PUSH_SUPERSEDED_CHECK", "0")
+
+
+@pytest.fixture(autouse=True)
 def _stage0_runs_heavy_work_here_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """Off a lab host stage 0's meta-tests (the inline leg and the detached job) and its Java leg go through lab-remote (nexus-zzbtl.5), which would
     send a test's scratch tree to a pool host. The tests of the legs themselves run their stubs here; the tests of the route clear this."""

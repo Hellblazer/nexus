@@ -18,13 +18,23 @@ red is superseded by a descendant *L* when, for every failed job *J* of workflow
 
 * *J* is skipped or absent in *L*'s run. A docs-only push skips shards while its workflow reads success, so a workflow-level
   reading would clear a red nothing reran;
-* *J* is still running, or failed, on a newer descendant;
+* *J* failed, or was unreadable, on a newer descendant. "Still running" is observable only through a row that says so: a clean
+  in-flight run writes no ``--done`` row (only a failing state does), so a newest push with no done row, or a listed run with no
+  jobs yet, says nothing about *J* and does not revoke an earlier green;
+* *J* is one of :data:`SELECTION_DEPENDENT_JOBS`: a job whose test selection is the push's own range, so a later push's green does
+  not say the failing tests passed. It clears only when the job reran green on *T* itself;
+* a done row newer than *T*'s is for a sha outside *T* and its descendants: a push with no base link is invisible to the chain
+  and could not revoke the green, so the chain is not trusted past a gap;
 * *T*'s done row is missing, truncated, carries an unknown carry, or names a failed run with no failed job in its latest attempt;
 * any ``gh`` or tuple read fails, runs past the bound, or answers in a shape this cannot read. Nothing is guessed: it never fails
   open.
 
 A rerun that went green on *T* itself (a latest attempt newer than the done row's, with no failed job) supersedes the red
 with *T* as *L*. A newer descendant whose job is skipped or absent says nothing about *J* and does not revoke an earlier green.
+
+A supersession only lifts the push hold. It writes nothing to the board: the red stays on the board until the engine posts its
+clear row, and an ack (which only says the owner has seen it) never clears one. The push script records the lift in the push
+record (``skips``: ``red-superseded``), so it can be read after the board's rows expire.
 
 On a supersession the one marker line :data:`MARKER` is printed (``PUSH_RED_SUPERSEDED <T> by <L> jobs=<W: job; ...>``) and the
 exit code is 0. Anything else exits 1: with no open red nothing is printed, otherwise one :data:`NOT_MARKER` line gives the reason.
@@ -58,6 +68,10 @@ MAX_WORKERS = 6
 MAX_JOB_PAGES = 10
 #: Run and job conclusions that are not a failure.
 NOT_A_FAILURE = frozenset({"success", "neutral", "skipped"})
+#: Name prefixes of the CI jobs whose test selection depends on the push's own range (``.github/workflows/ci.yml``: the affected
+#: integration files by the push's diff, the docs readers by a docs-only push, the changelog readers of a release-PR carry). A later
+#: push selects other tests, so its green for the same job name does not show the failing test passing.
+SELECTION_DEPENDENT_JOBS: tuple[str, ...] = ("pytest (integration, affected", "pytest (docs readers)", "pytest (carry: changelog readers")
 
 Gh = Callable[[list[str], float], str]
 JobsOf = Callable[[int], Sequence[Mapping[str, Any]]]
@@ -312,6 +326,11 @@ def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[str, 
             raise Holds(f"run {run.run_id} ({run.workflow}) of {tip[:7]} failed but its latest attempt shows no failed job")
     if not failed and not self_green:
         raise Holds(f"no failed job is known on {tip[:7]} yet: its failing runs have not failed a job")
+    for workflow, names in failed.items():
+        for name in names:
+            if name.startswith(SELECTION_DEPENDENT_JOBS):
+                raise Holds(f"{workflow}: {name} has its test selection set by the push's own range, so a later push's green does not show it "
+                            f"passing here; rerun it on {tip[:7]}")
     return failed, self_green
 
 
@@ -374,6 +393,7 @@ def _supersession(tip: str, push_rows: Sequence[Any], done_rows: Sequence[Any], 
         raise Holds(f"no push has been recorded after {tip[:7]}")
     if len(later) > MAX_DESCENDANTS:
         raise Holds(f"{len(later)} pushes landed after {tip[:7]}, more than the {MAX_DESCENDANTS} this reads")
+    _no_gap_in_the_chain(tip, newest[tip], later, done_rows)
     dones: dict[str, Done | None] = {}
     unread: list[str] = []
     for sha in later:
@@ -392,6 +412,23 @@ def _supersession(tip: str, push_rows: Sequence[Any], done_rows: Sequence[Any], 
             continue
         return Verdict("superseded", tip, sha, labels)
     raise Holds(_why_not(tip, later, dones, status, unread))
+
+
+def _no_gap_in_the_chain(tip: str, tip_row: Any, later: Sequence[str], done_rows: Sequence[Any]) -> None:
+    """Raises :class:`Holds` when a done row newer than *tip*'s newest is for a sha that is neither *tip* nor one of *later*: a push
+    the chain does not reach (no base link, or one after a gap) could not revoke the green, so the lift is not trusted."""
+    since = ci_reds.instant(tip_row.created_at)
+    if since is None:
+        raise Holds(f"the done row of {tip[:7]} has no readable time")
+    known = {tip, *later}
+    for row in done_rows:
+        sha = _sha_of(row)
+        at = ci_reds.instant(row.created_at)
+        if at is None:
+            raise Holds(f"a done row of {sha[:7] or '?'} has no readable time")
+        if at > since and sha not in known:
+            raise Holds(f"a done row at {row.created_at} is for {sha[:7]}, which the push chain does not connect to {tip[:7]} "
+                        "(a push with no recorded base): the chain is not trusted past that gap")
 
 
 def _why_not(tip: str, later: list[str], dones: Mapping[str, Done | None], status: Mapping[str, Mapping[tuple[str, str], str]],

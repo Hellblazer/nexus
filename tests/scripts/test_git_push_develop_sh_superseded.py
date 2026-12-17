@@ -32,11 +32,12 @@ _hold = sys.modules[_NAME]
 repos = _hold.repos  # fixtures, re-exposed
 fake_nx = _hold.fake_nx
 _commit, _run, _origin_develop, _gate_calls = _hold._commit, _hold._run, _hold._origin_develop, _hold._gate_calls
+_records, _opt = _hold._records, _hold._opt
 REFUSAL, RED = _hold.REFUSAL, _hold.RED
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TIP, LATER = _hold.RED_TIP, "b" * 40
-MARKER_LINE = f"PUSH_RED_SUPERSEDED {TIP} by {LATER} jobs=CI: pytest-gate"
+MARKER_LINE = f"PUSH_RED_SUPERSEDED {TIP} by {LATER} jobs=CI: pytest (lint markers, group 1/2); CI: pytest-gate"
 REFUSED = {"FAKE_NX_GATE_OUT": REFUSAL, "FAKE_NX_GATE_EXIT": "13"}
 
 # The interpreter stand-in: the module's own invocation is logged and answered from $FAKE_NX_SUP_*; with $FAKE_NX_SUP_IMPORT it
@@ -83,10 +84,41 @@ def test_a_red_found_superseded_lets_the_push_land_and_prints_the_ack_line(repos
     assert _origin_develop(origin) == a
     out = proc.stdout.splitlines()
     assert MARKER_LINE in out and out[-1] == f"PUSH_OK n=1 tip={a}", proc.stdout
-    assert any(ln.endswith(f"nx ci ack {TIP}") for ln in out), proc.stdout
+    lifted = [ln for ln in out if ln.startswith("  the hold is lifted")]
+    assert len(lifted) == 1 and lifted[0].endswith(f"nx ci ack {TIP}"), proc.stdout
+    assert "The board stays red until the engine posts its clear" in lifted[0] and "owner can acknowledge" in lifted[0]
+    assert "To clear it on the board" not in proc.stdout, "an ack never clears a red, and only the owner can post one"
     assert RED not in proc.stdout, "the refusal block was the lifted hold: it is on stderr, not in the summary"
     assert RED in proc.stderr
     assert "PUSH_RED_FIX_APPLIED" not in proc.stdout, "no override was used, so none is on the record"
+
+
+def test_a_lifted_hold_is_in_the_push_record_as_a_skip(repos, fake_nx, stub_python) -> None:
+    """A lift leaves what --red-fix leaves: a line in the push record body (the board's rows expire after a day)."""
+    a, proc, _sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_OUT=MARKER_LINE)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (record,) = _records(fake_nx[1])
+    assert _opt(record, "--skip") == [f"red-superseded={TIP[:12]} by {LATER[:12]} jobs=CI: pytest (lint markers, group 1/2); CI: pytest-gate"]
+    assert "--red-fix" not in record and _opt(record, "--to-sha") == [a]
+
+
+def test_a_push_the_hold_did_not_lift_writes_no_superseded_record(repos, fake_nx, stub_python) -> None:
+    """Refused: nothing lands, no record. Not refused at all: no red-superseded skip either."""
+    _origin, work = repos
+    nx_dir, log = fake_nx
+    py, sup_log = stub_python
+    proc = _run(work, _commit(work, "a"), nx_dir=nx_dir, log=log,
+                env={"NX_PUSH_SUPERSEDED_CHECK": "1", "NX_PUSH_CHECK_PYTHON": str(py), "FAKE_NX_SUP_LOG": str(sup_log), "FAKE_NX_REAL_PY": sys.executable})
+    assert proc.returncode == 0 and not sup_log.exists()
+    (record,) = _records(log)
+    assert not any(v.startswith("red-superseded") for v in _opt(record, "--skip"))
+
+
+def test_the_skip_name_is_one_record_push_accepts() -> None:
+    from nexus.commands import ci_cmd  # noqa: PLC0415
+
+    assert ci_cmd._parse_skips((f"red-superseded={TIP[:12]} by {LATER[:12]} jobs=CI: pytest (lint markers, group 1/2); CI: pytest-gate",)) == {
+        "red-superseded": f"{TIP[:12]} by {LATER[:12]} jobs=CI: pytest (lint markers, group 1/2); CI: pytest-gate"}
 
 
 def test_the_module_runs_from_this_checkouts_source_with_the_board_base_and_a_budget_inside_the_bound(repos, fake_nx, stub_python) -> None:
@@ -97,12 +129,60 @@ def test_the_module_runs_from_this_checkouts_source_with_the_board_base_and_a_bu
     assert pythonpath.split("=", 1)[1].split(os.pathsep)[0] == str(REPO_ROOT / "scripts" / ".." / "src"), pythonpath
 
 
+def _decoy(root: Path) -> Path:
+    """A ``nexus`` package that is not the checkout's: whichever import finds it first is the wrong one."""
+    pkg = root / "nexus"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "ci_red_superseded.py").write_text("")
+    return pkg / "ci_red_superseded.py"
+
+
+def _loaded(proc: subprocess.CompletedProcess) -> Path:
+    lines = [ln for ln in proc.stderr.splitlines() if ln.startswith("MODULE_FILE=")]
+    assert lines, proc.stderr
+    return Path(lines[0].split("=", 1)[1]).resolve()
+
+
+SRC_MODULE = (REPO_ROOT / "src" / "nexus" / "ci_red_superseded.py").resolve()
+
+
 def test_the_source_on_the_path_is_the_one_beside_the_script(repos, fake_nx, stub_python) -> None:
-    """Real import through the stand-in: PYTHONPATH makes the checkout's own nexus.ci_red_superseded the module that loads."""
+    """Real import through the stand-in: the checkout's own nexus.ci_red_superseded is the module that loads."""
     _a, proc, _sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_IMPORT="1", FAKE_NX_SUP_EXIT="1")
     assert proc.returncode == 13, proc.stdout + proc.stderr
-    loaded = [ln for ln in proc.stderr.splitlines() if ln.startswith("MODULE_FILE=")]
-    assert loaded and Path(loaded[0].split("=", 1)[1]).resolve() == (REPO_ROOT / "src" / "nexus" / "ci_red_superseded.py").resolve(), proc.stderr
+    assert _loaded(proc) == SRC_MODULE
+
+
+def test_a_decoy_nexus_on_the_callers_pythonpath_does_not_shadow_the_checkouts_source(repos, fake_nx, stub_python, tmp_path: Path) -> None:
+    """The script puts its src first and the caller's PYTHONPATH after it; the interpreter's own site-packages would not
+    tell the two apart (an editable install of this checkout), so the decoy is what makes the test able to fail."""
+    decoy = _decoy(tmp_path / "decoy-path")
+    _a, proc, _sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_IMPORT="1", FAKE_NX_SUP_EXIT="1", PYTHONPATH=str(tmp_path / "decoy-path"))
+    assert proc.returncode == 13, proc.stdout + proc.stderr
+    assert _loaded(proc) == SRC_MODULE != decoy.resolve()
+
+
+def test_a_decoy_nexus_in_the_working_directory_does_not_shadow_the_checkouts_source(repos, fake_nx, stub_python) -> None:
+    """``python -m`` and ``python -c`` put the working directory on sys.path first; PYTHONSAFEPATH=1 keeps it off."""
+    _origin, work = repos
+    decoy = _decoy(work)
+    _a, proc, _sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_IMPORT="1", FAKE_NX_SUP_EXIT="1")
+    assert proc.returncode == 13, proc.stdout + proc.stderr
+    assert _loaded(proc) == SRC_MODULE != decoy.resolve()
+
+
+def test_no_harness_reads_a_live_board_by_default(repos, fake_nx, stub_python) -> None:
+    """tests/scripts/conftest.py turns the step off for every test; a refused hold in a test that says nothing about it asks nobody.
+    Delete the fixture and this goes red: the module is asked, and it would read whatever board the environment names."""
+    assert os.environ.get("NX_PUSH_SUPERSEDED_CHECK") == "0"
+    _origin, work = repos
+    nx_dir, log = fake_nx
+    py, sup_log = stub_python
+    proc = _run(work, _commit(work, "a"), nx_dir=nx_dir, log=log,
+                env={**REFUSED, "NX_PUSH_CHECK_PYTHON": str(py), "FAKE_NX_SUP_LOG": str(sup_log), "FAKE_NX_REAL_PY": sys.executable,
+                     "FAKE_NX_SUP_OUT": MARKER_LINE})
+    assert proc.returncode == 13 and not sup_log.exists(), proc.stdout + proc.stderr
 
 
 def test_a_red_that_stands_keeps_the_refusal_exactly_and_the_reason_goes_to_stderr(repos, fake_nx, stub_python) -> None:

@@ -1060,7 +1060,7 @@ fi
 # PUSH_RED_FIX_APPLIED line (PUSH_RED_FIX_UNNEEDED when nothing held the push), and this script passes the
 # reason to `nx ci record-push`, which writes it into the push record body. After a refusal, _red_superseded_check asks this
 # checkout's nexus.ci_red_superseded whether the red's failed jobs have since rerun green on a later push; if so the push goes on
-# (PUSH_RED_SUPERSEDED, no --red-fix) and the line to clear the board is printed. A check that cannot be made (no installed nx, a read that failed, an nx that has no such
+# (PUSH_RED_SUPERSEDED, no --red-fix), and the lift goes into the push record as a red-superseded skip. A check that cannot be made (no installed nx, a read that failed, an nx that has no such
 # command or crashes, or one past NX_PUSH_GATE_TIMEOUT_S, default 20 s) is one PUSH_GATE_UNCHECKED line on
 # stderr and the push goes on: the gate holds a push for a red it can name, not for its own fault.
 # Develop only.
@@ -1108,17 +1108,20 @@ _red_superseded_check() {
     return 0
   fi
   out="$_gate_file.superseded"   # beside the gate's temp file, which the EXIT trap removes with it
-  # PYTHONPATH puts this checkout's src ahead of any editable install, so the code that runs is the code beside this script.
-  _bounded "$_gate_limit" "$out" env "PYTHONPATH=$src${PYTHONPATH:+:$PYTHONPATH}" "$py" -m nexus.ci_red_superseded \
+  # PYTHONPATH puts this checkout's src ahead of any editable install, and PYTHONSAFEPATH keeps the working directory off
+  # sys.path, so the code that runs is the code beside this script, whatever the caller's PYTHONPATH or directory holds.
+  _bounded "$_gate_limit" "$out" env "PYTHONPATH=$src${PYTHONPATH:+:$PYTHONPATH}" PYTHONSAFEPATH=1 "$py" -m nexus.ci_red_superseded \
     --base "nexus-$branch" --budget-s "$(( _gate_limit > 7 ? _gate_limit - 6 : 1 ))" || rc=$?
   if (( rc == 124 )); then
     echo "PUSH_GATE_UNCHECKED the superseded-red check ran past ${_gate_limit}s and was stopped; the refusal stands" >&2
   else
     if (( rc == 0 )); then
       line="$(grep -m1 '^PUSH_RED_SUPERSEDED ' "$out" || true)"
-      if [[ "$line" =~ ^PUSH_RED_SUPERSEDED\ ([0-9a-f]{40})\ by\ [0-9a-f]{40}\ jobs= ]]; then
+      if [[ "$line" =~ ^PUSH_RED_SUPERSEDED\ ([0-9a-f]{40})\ by\ ([0-9a-f]{40})\ jobs=(.+)$ ]]; then
         _superseded_line="$line"
         _superseded_tip="${BASH_REMATCH[1]}"
+        # The push record carries the lift (as it carries --red-fix), so it can be read after the board's rows expire.
+        _check_skip_records+=("red-superseded=${BASH_REMATCH[1]:0:12} by ${BASH_REMATCH[2]:0:12} jobs=${BASH_REMATCH[3]}")
       else
         line=""
       fi
@@ -1192,7 +1195,7 @@ if [[ "$branch" == "develop" ]]; then
       _record_tmp=""
       if [[ -n "$_superseded_line" ]]; then
         echo "$_superseded_line"
-        echo "  the hold is lifted: the red's failed jobs reran green on a later push. To clear it on the board: nx ci ack $_superseded_tip"
+        echo "  the hold is lifted: the red's failed jobs reran green on a later push, and the push record says so. The board stays red until the engine posts its clear; the red's owner can acknowledge it with: nx ci ack $_superseded_tip"
       fi
       if (( _gate_code == 13 )) && [[ -z "$_red_fix_escape" && -z "$_superseded_line" ]]; then exit 13; fi
     fi

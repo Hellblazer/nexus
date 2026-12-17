@@ -138,15 +138,15 @@ def _clean_path() -> str:
 
 
 def _env(work: Path, nx_dir: Path | None, log: Path, env: dict | None = None) -> dict[str, str]:
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("NX_PUSH_", "FAKE_NX_"))}
+    # NX_PUSH_SUPERSEDED_CHECK passes through: tests/scripts/conftest.py sets it to 0 for every test (a refused hold asks this
+    # checkout's nexus.ci_red_superseded, which reads the board of whatever service the environment names)
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("NX_PUSH_", "FAKE_NX_")) or k == "NX_PUSH_SUPERSEDED_CHECK"}
     path = _clean_path()
     if nx_dir is not None:
         path = f"{nx_dir}{os.pathsep}{path}"
     return {**base, "PATH": path, "FAKE_NX_LOG": str(log), "FAKE_NX_ORIGIN": str(work.parent / "origin"),
             "NX_PUSH_SKIP_SCOPE_AUDIT": "record test, scope not under test", "NX_PUSH_BATCH_MINUTES": "0",
-            # a refused hold asks this checkout's nexus.ci_red_superseded, which reads the board of whatever service the
-            # environment names: off here, on only in test_git_push_develop_sh_superseded.py (which stubs the interpreter)
-            "NX_PUSH_SUPERSEDED_CHECK": "0", **(env or {})}
+            **(env or {})}
 
 
 def _run(work: Path, *argv: str, nx_dir: Path | None, log: Path, env: dict | None = None) -> subprocess.CompletedProcess:
