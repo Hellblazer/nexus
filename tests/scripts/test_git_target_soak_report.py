@@ -490,6 +490,17 @@ def test_two_identical_log_lines_and_one_routing_row_are_one_both_and_one_log_on
     assert rep["oracle_counts"] == {"log_only": 1, "routing_only": 0, "both": 1}
 
 
+def test_a_routing_row_pairs_with_the_nearest_log_line_not_an_older_one_whose_row_was_lost(tmp_path):
+    # nexus-h0krx.8: the 12-14 soak had stop rows paired with same-key log lines 6 to 9 hours older, so the wrong lines read log-only
+    row_at = NOW - timedelta(days=1)
+    older = log_rec(seen_by="(subagent stop)", ts=(row_at - timedelta(hours=6)).timestamp())
+    own = log_rec(seen_by="(subagent stop)", ts=(row_at - timedelta(milliseconds=1)).timestamp())
+    rep = report([row("target:oracle_candidate", reason=oracle_reason())], oracle_log=log_of(tmp_path, [older, own]))
+    assert rep["oracle_counts"] == {"log_only": 1, "routing_only": 0, "both": 1}
+    left = [o for o in rep["oracle"] if o["source"] == "oracle.log"]
+    assert [o["_dt"] for o in left] == [row_at - timedelta(hours=6)]
+
+
 def test_a_routing_line_cut_at_300_characters_matches_its_full_log_line(tmp_path):
     candidate = "git stash push -m " + "x" * 400
     log = log_of(tmp_path, [log_rec(changed=["stash"], candidate_command=candidate)])

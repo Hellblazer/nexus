@@ -423,13 +423,16 @@ def _same_candidate(routing: dict, log: dict) -> bool:
 
 def merge_oracle(routing: list[dict], log: list[dict]) -> list[dict]:
     """The routing items and the oracle.log items as one list, a line seen in both once. Two items are the same line when they share
-    (session, changed, candidate[:150]); a log line serves one routing row at most, so two identical commands count twice. The merged
-    item is the log's (full candidate, ``primary``) with ``source`` ``both``; the rest keep their own source."""
+    (session, changed, candidate[:150]); a log line serves one routing row at most, so two identical commands count twice. Of the log
+    lines with a row's key, the row takes the one nearest it in time: the guard writes both within milliseconds, and the earliest
+    one can be a line hours older whose own routing row was lost (nexus-h0krx.8). The merged item is the log's (full candidate,
+    ``primary``) with ``source`` ``both``; the rest keep their own source."""
     unmatched = sorted(log, key=lambda i: i["_dt"])
     merged = []
     for item in sorted(routing, key=lambda i: i["_dt"]):
-        hit = next((o for o in unmatched if o["session"] == item["session"] and (o["changed"] == item["changed"] or (item["truncated"] and not item["changed"]))
-                    and _same_candidate(item, o)), None)
+        same = [o for o in unmatched if o["session"] == item["session"] and (o["changed"] == item["changed"] or (item["truncated"] and not item["changed"]))
+                and _same_candidate(item, o)]
+        hit = min(same, key=lambda o: abs((o["_dt"] - item["_dt"]).total_seconds())) if same else None
         if hit is None:
             merged.append(item)
         else:
