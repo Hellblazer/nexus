@@ -52,7 +52,7 @@ Exit 0: the cut point and every pick passed, or a commit is release-only (zero c
 refused release sha and its reason. Exit 2: ``gh`` or ``git`` could not be read; that is never a pass.
 
 Known limit of 4: lines are counted per file, not placed. A revert of a change made only of lines D still carries as many of as X's file
-does (a lone ``}``) passes. A pick the release carries in a conflict-resolved form is judged by X's lines, not the release's own.
+does (a lone ``}``) passes; so does one on a release base that holds fewer copies of the line than develop. A binary file the pick changes and develop regenerates later refuses (the release carries the pick's bytes, CI tested others): re-pick at the regenerating commit. A pick the release carries in a conflict-resolved form is judged by X's lines, not the release's own.
 """
 from __future__ import annotations
 
