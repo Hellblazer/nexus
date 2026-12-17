@@ -197,7 +197,12 @@ def _has_unscoped_walk(tree: ast.AST, scope: _Scope) -> bool:
             continue
         fn = node.func
         if isinstance(fn, ast.Attribute) and fn.attr == "walk":
-            roots = scope.path(node.args[0]) if node.args else scope.path(fn.value)
+            if isinstance(fn.value, ast.Name) and fn.value.id == "os":
+                roots = scope.path(node.args[0]) if node.args else None
+            else:  # ``ast.walk(tree)`` walks a syntax tree; only ``Path.walk()`` on a path the source spells out is a file walk
+                roots = scope.path(fn.value)
+                if roots is None:
+                    continue
         elif isinstance(fn, ast.Attribute) and (fn.attr in _RECURSIVE_ATTRS or (fn.attr in _GLOB_ATTRS and node.args)):
             arg = node.args[0] if node.args else None
             const = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None

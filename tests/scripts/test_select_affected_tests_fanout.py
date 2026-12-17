@@ -151,6 +151,16 @@ class TestScanRoots:
                 "def g(somewhere, pattern):\n    " + walk.replace("\n", "\n    ").rstrip(" ") + "\n")
         assert "*.py" in _scan_tokens(body) and "src/nexus/*.py" not in _scan_tokens(body)
 
+    def test_an_ast_walk_is_not_a_tree_walk(self) -> None:
+        """tests/daemon/test_lifecycle_gate.py scans ``SRC_ROOT.rglob('*.py')`` and walks syntax trees with ``ast.walk``."""
+        body = ("import ast\nfrom pathlib import Path\nSRC = Path(__file__).resolve().parents[1] / 'src' / 'nexus'\n"
+                "def f(tree):\n    return list(SRC.rglob('*.py')), [n for n in ast.walk(tree)]\n")
+        assert "src/nexus/*.py" in _scan_tokens(body)
+
+    def test_the_real_lifecycle_gate_stays_scoped_to_src_nexus(self) -> None:
+        facts = sat.extract_facts((REPO_ROOT / "tests/daemon/test_lifecycle_gate.py").read_text(), "tests/daemon/test_lifecycle_gate.py")
+        assert "src/nexus/*.py" in facts["tokens"] and "*.py" not in facts["tokens"]
+
     def test_a_walk_of_a_known_directory_for_another_extension_does_not_unscope_the_py_scan(self) -> None:
         body = ("from pathlib import Path\nSRC = Path(__file__).resolve().parents[1] / 'src' / 'nexus'\nDOCS = Path('docs')\n"
                 "def f():\n    return list(SRC.rglob('*.py')), list(DOCS.rglob('*.md'))\n")
@@ -229,7 +239,7 @@ class TestScanRoots:
 
     def test_the_index_cache_is_not_shared_with_the_repo_wide_reading(self, tree: pathlib.Path) -> None:
         sat.build_index(tree)
-        assert sat.CACHE_VERSION >= 18
+        assert sat.CACHE_VERSION >= 19
         assert "src/nexus/*.py" in sat.build_index(tree).files["tests/test_scans_src.py"]["tokens"]
 
     def test_the_real_tree_scopes_most_of_the_scans(self) -> None:
