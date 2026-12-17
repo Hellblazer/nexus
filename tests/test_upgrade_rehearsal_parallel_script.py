@@ -61,7 +61,9 @@ def lab(tmp_path: Path) -> Iterator[dict]:
     (bin_dir / "lab-remote").write_text(FAKE)
     (bin_dir / "lab-remote").chmod(0o755)
     out = f"output/upgrade-rehearsal-parallel/test-{uuid.uuid4().hex[:8]}"
-    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_LAB_DIR": str(fake_dir)}
+    # the seed fetch ssh's to the pool hosts: off here, and pinned in tests/test_upgrade_rehearsal_parallel_seed_fetch.py
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_LAB_DIR": str(fake_dir),
+           "NEXUS_UPGRADE_REHEARSAL_SEED_FETCH": "0"}
     yield {"dir": fake_dir, "out": out, "env": env}
     shutil.rmtree(REPO / out, ignore_errors=True)
 

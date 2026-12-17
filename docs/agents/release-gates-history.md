@@ -407,7 +407,14 @@ a PG start and stop, and a catalog rewrite). Once a start's store is prepared, t
 saves it on the run host under `~/.cache/lab-remote/upgrade-rehearsal-seeds/`
 (`$NEXUS_UPGRADE_REHEARSAL_SEED_CACHE` moves the root; it is never the work dir or the repo),
 keyed on the previous release, the engine tag that release pins, the platform, the Python, the
-prepare command and its collection arguments, and the sha256 of the seeder scripts. A later
+prepare command and its collection arguments, and `SEED_FORMAT` (nexus-zzbtl; it was the sha256
+of the seeder scripts until the 8.10.2 6e seeded every start, 1680 s from 8.10.1 and 1656 s
+from 7.99.0, because the cache was per host and any seeder edit missed it in silence). The
+entry records the seeder files' hashes, and a hit whose files differ names it on the prepare
+row ("seeder changed since bake <date>; bump SEED_FORMAT and rebake if its output changed").
+A shared baked store on chas, `scripts/upgrade_rehearsal_seed_store.py`, holds one entry per
+platform and start; the parallel script fetches each host's entries into its cache before it
+dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake` makes them. A later
 run with the same key restores that store, its PG cleanly stopped, in place of running the
 seeder, and goes on to start-old as before. One entry is kept per start and per prepare
 family (real or `--standin`), and an entry unused for 30 days is removed by the next run, so

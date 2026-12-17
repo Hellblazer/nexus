@@ -9,6 +9,9 @@
 #   2. one background `lab-remote --host <h>! -c <class> --fetch <file> -- tests/e2e/upgrade-rehearsal.sh
 #      --from-version <starts> --json-out <file> --run-id <id>` per host, in parallel; each part's output
 #      goes to part-N.out and, when it ends, its lab-remote exit code to part-N.rc;
+#   2b. before that dispatch, each part's host gets the shared seed store's baked entries for its starts
+#      (`scripts/upgrade_rehearsal_seed_store.py fetch`, relayed through this laptop: hellmini cannot ssh to chas);
+#      a fetch that cannot finish says why in part-N.fetch and in this output, and that start seeds in full;
 #   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts, the exit
 #      codes and the last gate lines prints each start's step table and the usual "UPGRADE REHEARSAL GATE:
 #      <word> ..." last line, and this script exits with its code (0 PASSED, 1 FAILED, 2 NOT RUN or NOT THE
@@ -33,7 +36,12 @@
 #                          a directory that already exists is refused
 #   --candidate X.Y.Z, --published-versions CSV    for `plan`: the candidate (default this tree's pyproject
 #                          version) and an offline PyPI listing
-#   --dry-run              print the lab-remote and merge commands and run nothing
+#   --seed-dest H=U@A[,..] where to fetch each host's seeds with ssh (default chas=nxtest@chas,
+#                          hellmini=hhildebrand@hellmini; a host not named is not fetched to)
+#   --seed-store U@A       the host with the shared seed store (default nxtest@chas)
+#   --no-seed-fetch        do not fetch (also NEXUS_UPGRADE_REHEARSAL_SEED_FETCH=0); every start seeds unless its
+#                          host's own cache holds the entry. A seed fetch changes no criterion and is not a non-default setting
+#   --dry-run              print the seed fetch, lab-remote and merge commands and run nothing
 # A driver flag after `--` (--engine-jar, a ceiling, ...) is a non-default option: the merge ends NOT THE RELEASE GATE.
 # Do not use lab-remote's --no-git: a part records the tree sha it ran from, and a copy without git has none.
 # $OUT/commands.txt holds each part's command and the merge command: a dead part is rerun by its line there
@@ -53,6 +61,10 @@ e2e_python_resolve 11 || die "no usable Python for the harness (see the message 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOSTS="chas,qwent"
 CLASS_SPEC="lab-m"
+SEED_FETCH=1
+[ "${NEXUS_UPGRADE_REHEARSAL_SEED_FETCH:-1}" = 0 ] && SEED_FETCH=0
+SEED_DEST_SPEC="chas=nxtest@chas,hellmini=hhildebrand@hellmini"
+SEED_STORE_HOST="nxtest@chas"
 WAIT=""
 OUT=""
 DRY=0
@@ -66,6 +78,9 @@ while [ $# -gt 0 ]; do
         --hosts) value $# "$1"; HOSTS="$2"; shift 2 ;;
         --class) value $# "$1"; CLASS_SPEC="$2"; shift 2 ;;
         --wait) value $# "$1"; WAIT="$2"; shift 2 ;;
+        --seed-dest) value $# "$1"; SEED_DEST_SPEC="$2"; shift 2 ;;
+        --seed-store) value $# "$1"; SEED_STORE_HOST="$2"; shift 2 ;;
+        --no-seed-fetch) SEED_FETCH=0; shift ;;
         --out) value $# "$1"; OUT="$2"; shift 2 ;;
         --candidate) value $# "$1"; PLAN_ARGS+=(--candidate "$2"); shift 2 ;;
         --published-versions) value $# "$1"; PLAN_ARGS+=(--published-versions "$2"); shift 2 ;;
@@ -108,6 +123,23 @@ class_for() {
 }
 case "$CLASS_SPEC" in ""|,*|*,|*,,*|*=|*=,*) die "--class '$CLASS_SPEC' has an empty class" ;; esac
 
+seed_dest_for() { # a host's ssh destination from --seed-dest (empty: none known)
+    local item
+    local -a items
+    IFS=',' read -r -a items <<<"$SEED_DEST_SPEC"
+    for item in "${items[@]}"; do
+        case "$item" in "$1"=*) echo "${item#*=}"; return ;; esac
+    done
+}
+SEED_STORE="$REPO_ROOT/scripts/upgrade_rehearsal_seed_store.py"
+fetch_cmd() { # part index -> FETCH (an array; empty when the host's ssh destination is not known)
+    local dest
+    dest="$(seed_dest_for "${HOST_LIST[$1]}")"
+    FETCH=()
+    [ -n "$dest" ] || return 0
+    FETCH=("$E2E_PYTHON" "$SEED_STORE" fetch --from-version "${PLAN[$1]}" --from "$SEED_STORE_HOST" --to "$dest")
+}
+
 MERGE="$REPO_ROOT/scripts/upgrade_rehearsal_merge.py"
 PLAN_OUT="$("$E2E_PYTHON" "$MERGE" plan --parts "${#HOST_LIST[@]}" "${PLAN_ARGS[@]+"${PLAN_ARGS[@]}"}")" || {
     die "the start plan could not be made (see the message above)"
@@ -143,6 +175,10 @@ MERGE_CMD=("$E2E_PYTHON" "$MERGE" merge --run-id "$RUN_ID" --expect-starts "$ALL
 
 if [ "$DRY" = 1 ]; then
     for i in "${!PLAN[@]}"; do
+        if [ "$SEED_FETCH" = 1 ]; then
+            fetch_cmd "$i"
+            [ "${#FETCH[@]}" -eq 0 ] || echo "DRY RUN: ${FETCH[*]}"
+        fi
         part_cmd "$i"
         echo "DRY RUN: ${CMD[*]}"
     done
@@ -154,6 +190,10 @@ mkdir -p "$(dirname "$OUT")"
 mkdir "$OUT"
 {
     for i in "${!PLAN[@]}"; do
+        if [ "$SEED_FETCH" = 1 ]; then
+            fetch_cmd "$i"
+            [ "${#FETCH[@]}" -eq 0 ] || echo "seed fetch $((i + 1)): ${FETCH[*]} > ${FILES[$i]%.json}.fetch 2>&1"
+        fi
         part_cmd "$i"
         echo "part $((i + 1)): ${CMD[*]} > ${FILES[$i]%.json}.out 2>&1; echo \$? > ${FILES[$i]%.json}.rc"
     done
@@ -177,6 +217,28 @@ interrupted() {
 trap interrupted INT TERM HUP
 
 echo "upgrade rehearsal (parallel): run $RUN_ID, $PARTS_N parts, output in $OUT"
+if [ "$SEED_FETCH" = 1 ]; then
+    # Each host's seeds, relayed from the shared store before any part starts. A fetch never fails the gate: the
+    # restore checks what arrived, and a start with no entry seeds in full (the prepare row of its table says which).
+    for i in "${!PLAN[@]}"; do
+        n=$((i + 1))
+        fetch_cmd "$i"
+        if [ "${#FETCH[@]}" -eq 0 ]; then
+            echo "part $n (${HOST_LIST[$i]}): no ssh destination for the seed fetch (--seed-dest ${HOST_LIST[$i]}=user@host); it seeds in full unless its cache holds the entry"
+            continue
+        fi
+        "${FETCH[@]}" >"$OUT/part-$n.fetch" 2>&1 || echo "SEED FETCH: failed (the fetch command exited $?)" >>"$OUT/part-$n.fetch" &
+        PIDS+=("$!")
+    done
+    for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
+        wait "$pid" || true
+    done
+    PIDS=()
+    for i in "${!PLAN[@]}"; do
+        n=$((i + 1))
+        [ -f "$OUT/part-$n.fetch" ] && sed "s/^/part $n (${HOST_LIST[$i]}) /" "$OUT/part-$n.fetch"
+    done
+fi
 for i in "${!PLAN[@]}"; do
     n=$((i + 1))
     echo "part $n on ${HOST_LIST[$i]} ($(class_for "${HOST_LIST[$i]}")): ${PLAN[$i]}"

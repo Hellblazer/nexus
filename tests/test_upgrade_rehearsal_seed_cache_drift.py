@@ -83,3 +83,11 @@ def test_a_miss_beside_an_entry_of_another_start_is_a_plain_miss(tmp_path: Path)
     c, k, _ = seeded_cache(tmp_path)
     res = c.restore(key(from_version="7.99.0"), new_run(tmp_path), floor=FLOOR)
     assert (res.ok, res.reason) == (False, "no entry")
+
+
+def test_discard_removes_one_keys_entry_and_nothing_else(tmp_path: Path) -> None:
+    c, k, _ = seeded_cache(tmp_path)
+    other = key(from_version="7.99.0")
+    assert c.save(other, make_run(tmp_path, "seed-b"), floor=FLOOR).saved
+    assert c.discard(k) is True and c.discard(k) is False
+    assert sorted(p.name for p in (tmp_path / "cache").iterdir() if p.is_dir()) == [other.name]

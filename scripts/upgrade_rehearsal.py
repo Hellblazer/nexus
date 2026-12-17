@@ -153,6 +153,7 @@ def _load_sibling(name: str):
 
 seed_cache = _load_sibling("upgrade_rehearsal_seed_cache")
 seed_format = _load_sibling("upgrade_rehearsal_seed_format")
+seed_store = _load_sibling("upgrade_rehearsal_seed_store")
 
 # --- named limits, from the 2026-11-10 real-store runs (slowest measured in brackets) ---------
 DEFAULT_SILENCE_LIMIT_S: float = (
@@ -2719,6 +2720,19 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                         if saved.saved
                         else f"seeded (cache miss, {why}not saved: {saved.reason})"
                     )
+                    if saved.saved:  # a full seed on the host that holds the shared store also publishes it
+                        try:
+                            pub = seed_store.publish_after_save(
+                                cfg.seed_cache_dir, key_.name, lambda m: say(f"[{from_version}] {m}")
+                            )
+                        except Exception as exc:  # noqa: BLE001 - a publish never fails a start
+                            pub = seed_store.Published("failed", key_.name, f"{type(exc).__name__}: {exc}")
+                        if pub is not None:
+                            label += (
+                                "; published to the shared store"
+                                if pub.status in ("published", "exists")
+                                else f"; not published: {pub.reason}"
+                            )
                     setup_prepare = {
                         "source": "seeded",
                         "key": key_.name,

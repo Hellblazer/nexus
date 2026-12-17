@@ -39,13 +39,27 @@
 # Seed cache (preparation only): the prepared store of each start is kept on the run host under
 # ~/.cache/lab-remote/upgrade-rehearsal-seeds/ ($NEXUS_UPGRADE_REHEARSAL_SEED_CACHE moves it; never the work
 # dir above) and restored in place of the seeder when the key matches: the previous release, the engine tag it
-# pins, the platform, the prepare command and the sha256 of the seeder scripts. One entry per start and prepare
+# pins, the platform, the prepare command and SEED_FORMAT (scripts/upgrade_rehearsal_seed_format.py: bump it when the
+# seeder's output changes; the seeder files' hashes are recorded in the entry, and a hit whose files differ says "seeder
+# changed since bake <date>" on its prepare row instead of missing). One entry per start and prepare
 # family (real or --standin); one unused for 30 days is removed. The cache changes no criterion: a corrupt,
 # partial or mismatched entry, a dirty destination, a failing read of the restored store, or a row count under the
 # floor or different from the manifest, seeds in full (a defective entry is deleted). A hit gives the store a fresh
 # PG port and rewrites the old run dir to the new one in text files and the catalog's path columns. Each start's
 # table has a "prepare (setup)" row that says "store restored from cache <key> (saved <date>)" or "seeded (cache
 # miss, saved <key>)". The cache is on by default and does not make a run non-default; --no-seed-cache does.
+#
+# Shared seed store (nexus-zzbtl): the entries are baked once and kept on chas (~nxtest/.cache/lab-remote/
+# upgrade-rehearsal-seeds-shared/<platform>/<key>.tar.zst), so a fresh host or a new seeder edit does not pay the
+# 13 to 20 minute seed. The parallel script fetches each host's entries into its cache before it dispatches. For this
+# single form, fetch by hand from the laptop first (only the laptop reaches every host; hellmini cannot ssh to chas):
+#   uv run python scripts/upgrade_rehearsal_seed_store.py fetch --from-version 7.76.0,7.99.0,8.9.0 --to hhildebrand@hellmini
+# and bake an entry (after a SEED_FORMAT bump, or for a new release line) on a lab host of its platform:
+#   lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0 --platform linux-x86_64 --to local
+#   lab-remote --host hellmini! -c lab-mac-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0 --platform darwin-arm64
+#   uv run python scripts/upgrade_rehearsal_seed_store.py publish --from-version 7.76.0 --from hhildebrand@hellmini --to nxtest@chas
+# A full seed on chas also publishes its save. A fetch that cannot finish says why and the start seeds in full. The store
+# changes no criterion: the restore checks a fetched entry as it checks any (inventory, row floor, manifest row count).
 #
 # Heavy: run it on a lab host, e.g.
 #   lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh

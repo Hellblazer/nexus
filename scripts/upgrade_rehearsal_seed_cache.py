@@ -1256,6 +1256,19 @@ class SeedCache:
                 shutil.rmtree(tmp, ignore_errors=True)
         return Save(True, name=name, rows=read.rows)
 
+    def discard(self, inputs: KeyInputs) -> bool:
+        """Remove this key's entry, so a rebake replaces it. True when there was one."""
+        entry = self.entry(inputs)
+        if not entry.is_dir():
+            return False
+        with _locked(self.root, exclusive=True, timeout_s=min(self.lock_timeout_s, 30.0)) as got:
+            if not got:
+                raise TransientError("the cache lock was not free in time")
+            if not entry.is_dir():
+                return False
+            self._evict(entry)
+            return True
+
     # -- bounded size --------------------------------------------------------------------------
 
     def _evict(self, d: Path) -> None:
