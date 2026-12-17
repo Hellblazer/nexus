@@ -19,7 +19,10 @@ The meta-tests (``known``):
 Each Python meta-test's surface is derived, never declared: ``build`` runs
 each test file in its own pytest process under ``tests/_surface_trace.py``
 and writes what it read to ``tests/meta_surfaces.json.gz``, with a hash of the
-file, the tests/ modules it imports and the conftests above it. A changed path
+file and the tests/ modules it imports. A conftest above a test is not in that hash (an edit to one
+would stale every test below it until the next build); it is a per-diff dependency instead: a diff that
+names a conftest selects every meta-test below it, and so does one that names a module the conftest
+imports or lists in ``pytest_plugins``. A changed path
 selects a test when the test opened or statted it, listed its directory and the
 path was added or deleted (for a new directory, its first ancestor that exists
 at the base), ran a subprocess
@@ -256,6 +259,29 @@ def module_files(repo: Path, test: str, memo: ImportsMemo | None = None) -> set[
     return found
 
 
+def _plugin_modules(tree: ast.AST) -> set[str]:
+    """The module names a file lists in ``pytest_plugins``: the strings of ``pytest_plugins = [...]`` and of
+    ``pytest_plugins.insert(i, "...")`` / ``.append`` / ``.extend``. pytest imports them by name, so no import
+    statement names them; each is a dependency of every test below the conftest that lists it."""
+    out: set[str] = set()
+
+    def strings(node: ast.AST | None) -> None:
+        if node is not None:
+            out.update(c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == "pytest_plugins" for t in targets):
+                strings(node.value)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in ("insert", "append", "extend")
+              and isinstance(node.func.value, ast.Name) and node.func.value.id == "pytest_plugins"):
+            for arg in node.args:
+                strings(arg)
+    return out
+
+
 def _module_files(repo: Path, test: str) -> set[str]:
     try:
         tree = ast.parse((repo / test).read_text())
@@ -263,6 +289,7 @@ def _module_files(repo: Path, test: str) -> set[str]:
         return set()
     names: set[str] = set()
     relative: set[str] = set()
+    names.update(_plugin_modules(tree))
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(a.name for a in node.names)
@@ -306,8 +333,9 @@ def _module_files(repo: Path, test: str) -> set[str]:
 
 
 def tests_closure(repo: Path, test: str, memo: ImportsMemo | None = None) -> list[str]:
-    """The test file, every tests/ module it imports transitively, and the conftest.py files from
-    tests/ down to its directory: what can change its scan while the file itself stays put."""
+    """The test file and every tests/ module it imports transitively: what can change its scan while the
+    file itself stays put, and what the surface hash covers. The conftests above it are not here (see
+    ``conftests_above``)."""
     seen: set[str] = set()
     todo = [test]
     while todo:
@@ -316,12 +344,20 @@ def tests_closure(repo: Path, test: str, memo: ImportsMemo | None = None) -> lis
             continue
         seen.add(cur)
         todo.extend(m for m in module_files(repo, cur, memo) if m.startswith("tests/") and m not in seen)
+    return sorted(seen)
+
+
+def conftests_above(repo: Path, test: str) -> list[str]:
+    """The conftest.py files from tests/ down to the test's directory. Kept out of the surface hash: an edit
+    to one staled every meta-test below it, against the manifest's build time and not the push base, until
+    someone rebuilt (74996a32de staled 269). ``select`` treats them as per-diff dependencies instead."""
+    out = []
     parts = test.split("/")[:-1]
     for i in range(1, len(parts) + 1):
         conf = "/".join([*parts[:i], "conftest.py"])
         if (repo / conf).is_file():
-            seen.add(conf)
-    return sorted(seen)
+            out.append(conf)
+    return out
 
 
 def surface_hash(repo: Path, test: str, memo: ImportsMemo | None = None) -> str:
@@ -429,7 +465,7 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
             sel.stale.add(test)
             continue
         if not path.is_file() or entry.get("sha256") != surface_hash(repo, test, memo):
-            sel.always[test] = ("it, a tests/ module it imports or a conftest above it changed since the manifest"
+            sel.always[test] = ("it or a tests/ module it imports changed since the manifest"
                                 " was built: surface may have moved")
             sel.stale.add(test)
             continue
@@ -445,8 +481,14 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
         if not any(entry.get(k) for k in ("opened", "statted", "listed", "prefixes")):
             sel.always[test] = "the trace recorded no read (a cached or shared scan?): surface unknown"
             continue
-        # Imports of the test file and of the tests/ helpers and conftests it pulls in.
-        imports = set().union(*(module_files(repo, m, memo) for m in tests_closure(repo, test, memo)))
+        # Imports of the test file and of the tests/ helpers and conftests it pulls in (a conftest's
+        # imports include the modules it lists in pytest_plugins).
+        conftests = conftests_above(repo, test)
+        imports = set().union(*(module_files(repo, m, memo) for m in [*tests_closure(repo, test, memo), *conftests]))
+        edited = next((c for c in conftests if c in changed), None)
+        if edited:
+            sel.selected[test] = f"a conftest above it changed: {edited}"
+            continue
         hit = _hit(test, entry, changed, existing, imports, repo)
         if hit:
             sel.selected[test] = hit

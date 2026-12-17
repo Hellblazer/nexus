@@ -326,17 +326,19 @@ def test_a_meta_test_whose_trace_recorded_nothing_or_did_not_finish_runs_whateve
     assert sel.always["tests/test_census.py"].endswith("pytest exit 1: x")
 
 
-def test_a_changed_conftest_or_imported_tests_helper_makes_the_surface_stale(repo: Path) -> None:
+def test_a_changed_imported_tests_helper_makes_the_surface_stale_and_a_changed_conftest_does_not(repo: Path) -> None:
     _write(repo, {"tests/_helper.py": "ROOT = 'docs'\n", "tests/test_scan.py": LINT + "from tests._helper import ROOT\n"})
     manifest = _manifest(repo, test_scan={"opened": ["docs/a.md"]})
     assert "tests/_helper.py" in mt.tests_closure(repo, "tests/test_scan.py")
-    assert "tests/conftest.py" in mt.tests_closure(repo, "tests/test_scan.py")
+    assert "tests/conftest.py" not in mt.tests_closure(repo, "tests/test_scan.py")
+    assert mt.conftests_above(repo, "tests/test_scan.py") == ["tests/conftest.py"]
     assert "tests/test_scan.py" not in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always
     (repo / "tests/_helper.py").write_text("ROOT = 'src'\n")
     assert "changed since the manifest" in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always["tests/test_scan.py"]
     _write(repo, {"tests/_helper.py": "ROOT = 'docs'\n"})
     (repo / "tests/conftest.py").write_text(CONFTEST + "# edited\n")
-    assert "changed since the manifest" in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always["tests/test_scan.py"]
+    sel = mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest)
+    assert "tests/test_scan.py" not in sel.always and "tests/test_scan.py" not in sel.stale
 
 
 def test_a_manifest_traced_by_another_recipe_is_stale_for_every_entry(repo: Path) -> None:
