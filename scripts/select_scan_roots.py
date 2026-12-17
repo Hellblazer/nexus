@@ -8,8 +8,8 @@ when the source spells out where the scan starts (``ROOT / "src" / "nexus"``, a 
 the pattern becomes ``src/nexus/*.py``, and only a change under that directory selects the test.
 
 A receiver the source does not spell out (a function parameter, a loop variable, a name imported from another module)
-returns nothing for that call, and the caller keeps the repo-wide pattern. When only a prefix is known (``ROOT / rel``
-with ``rel`` unknown) the prefix is the root: the scan can only go deeper, so the prefix over-selects and never misses.
+returns nothing for that call, and the caller keeps the repo-wide pattern. So does a path with a part the source does not
+spell out (``ROOT / rel``: ``rel`` could be ``..``) or that climbs (``".."``): the whole path is unknown, not its prefix.
 
 Stdlib only.
 """
@@ -30,20 +30,11 @@ Roots = set[tuple[str, ...]]
 
 
 def _segments(text: str) -> tuple[str, ...] | None:
-    """The segments of a relative path string; None for an absolute path or one that climbs above its start."""
+    """The segments of a relative path string; None for an absolute path or one with a ``..`` part (where it ends is not ours to guess)."""
     if text.startswith("/"):
         return None
-    out: list[str] = []
-    for part in text.split("/"):
-        if part in ("", "."):
-            continue
-        if part == "..":
-            if not out:
-                return None
-            out.pop()
-        else:
-            out.append(part)
-    return tuple(out)
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    return None if ".." in parts else tuple(parts)
 
 
 def _pop(roots: Roots, count: int) -> Roots | None:
@@ -71,6 +62,11 @@ class _Scope:
                 self.assigns.setdefault(node.target.id, []).append(node.value)
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
                 self.opaque.update((a.asname or a.name).split(".")[0] for a in node.names)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+                if node.name:  # a def, a class, ``except E as name``, a match capture
+                    self.opaque.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                self.opaque.add(node.rest)
             if isinstance(node, (ast.Assign, ast.For, ast.AsyncFor, ast.comprehension, ast.With, ast.AsyncWith, ast.AugAssign, ast.NamedExpr)):
                 self._bind_others(node)
 
@@ -84,8 +80,10 @@ class _Scope:
             targets = [node.target]
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             targets = [i.optional_vars for i in node.items if i.optional_vars is not None]
+        elif isinstance(node, (ast.AugAssign, ast.NamedExpr)):
+            targets = [node.target]
         else:
-            targets = [node.target]  # AugAssign, NamedExpr
+            return
         for t in targets:
             self.opaque.update(n.id for n in ast.walk(t) if isinstance(n, ast.Name))
 
@@ -96,8 +94,9 @@ class _Scope:
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             left, right = self.text(node.left, seen), self.text(node.right, seen)
             return left + right if left is not None and right is not None else None
-        if isinstance(node, ast.JoinedStr) and all(isinstance(v, ast.Constant) for v in node.values):
-            return "".join(v.value for v in node.values)
+        if isinstance(node, ast.JoinedStr):
+            consts = [v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)]
+            return "".join(consts) if len(consts) == len(node.values) else None
         if isinstance(node, ast.Name):
             values = self._values(node.id, seen)
             if values is None:
@@ -111,14 +110,14 @@ class _Scope:
             return None
         return self.assigns[name]
 
-    def joined(self, base: Roots, parts: list[ast.expr], seen: frozenset[str]) -> Roots:
-        """``base`` joined with the leading parts that spell out a string; the first one that does not ends the path."""
+    def joined(self, base: Roots, parts: list[ast.expr], seen: frozenset[str]) -> Roots | None:
+        """``base`` joined with parts that each spell out a string; None when one does not (or has a ``..``)."""
         out = base
         for p in parts:
             t = self.text(p, seen)
             segs = _segments(t) if t is not None else None
             if segs is None:
-                break
+                return None
             out = {r + segs for r in out}
         return out
 

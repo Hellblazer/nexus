@@ -79,12 +79,9 @@ class TestScanRoots:
             # one name assigned twice is each of its values
             ("from pathlib import Path\nR = Path('src')\nR = Path('scripts')\nlist(R.rglob('*.py'))\n",
              ["scripts/*.py", "src/*.py"]),
-            # only a prefix is known: the scan can only go deeper, so the prefix is its root
-            ("from pathlib import Path\nROOT = Path('src')\ndef scan(rel):\n    return list((ROOT / rel).rglob('*.py'))\n",
-             ["src/*.py"]),
         ],
         ids=["constant", "two-constants", "inline", "joinpath", "own-directory", "string-constant", "flat-root", "recursive-glob",
-             "function-local", "assigned-twice", "known-prefix"],
+             "function-local", "assigned-twice"],
     )
     def test_a_root_the_source_spells_out_scopes_the_pattern(self, body: str, expected: list[str]) -> None:
         assert _scan_tokens(body) == expected
@@ -100,11 +97,45 @@ class TestScanRoots:
             "from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nlist(ROOT.rglob('*.py'))\n",
             "from pathlib import Path\nlist(Path(__file__).resolve().parents[9].rglob('*.py'))\n",
             "import glob\nlist(glob.glob('**/*.py', recursive=True))\n",
+            # a part the source does not spell out could be ``..``: the whole path is unknown (review blocker B3)
+            "from pathlib import Path\nROOT = Path('src')\ndef scan(rel):\n    return list((ROOT / rel).rglob('*.py'))\n",
+            "from pathlib import Path\nlist((Path('src') / '..').rglob('*.py'))\n",
+            "from pathlib import Path\nlist(Path('src').joinpath('nexus', '..', '..', 'tests').rglob('*.py'))\n",
+            "from pathlib import Path\nlist(Path('src/../tests').rglob('*.py'))\n",
+            "from pathlib import Path\nlist((Path('src') / '../scripts').rglob('*.py'))\n",
+            "from pathlib import Path\nlist(Path('/abs/src').rglob('*.py'))\n",
+            # names bound where an Assign is not: an ``except ... as``, a match capture, a def, a class
+            "from pathlib import Path\nR = Path('src')\ntry:\n    pass\nexcept OSError as R:\n    pass\nlist(R.rglob('*.py'))\n",
+            "from pathlib import Path\nR = Path('src')\nmatch 1:\n    case [R]:\n        pass\nlist(R.rglob('*.py'))\n",
+            "from pathlib import Path\nR = Path('src')\nmatch 1:\n    case {'k': 1, **R}:\n        pass\nlist(R.rglob('*.py'))\n",
+            "from pathlib import Path\nR = Path('src')\nmatch 1:\n    case [1, *R]:\n        pass\nlist(R.rglob('*.py'))\n",
+            "from pathlib import Path\nR = Path('src')\ndef R():\n    pass\nlist(R.rglob('*.py'))\n",
+            "from pathlib import Path\nR = Path('src')\nclass R:\n    pass\nlist(R.rglob('*.py'))\n",
         ],
-        ids=["parameter", "imported", "loop-variable", "one-value-unknown", "dot", "repo-root", "above-the-repo", "module-glob"],
+        ids=["parameter", "imported", "loop-variable", "one-value-unknown", "dot", "repo-root", "above-the-repo", "module-glob",
+             "unknown-part", "dotdot-div", "dotdot-joinpath", "dotdot-in-string", "dotdot-in-div-string", "absolute",
+             "except-as", "match-capture", "match-rest", "match-star", "def", "class"],
     )
     def test_a_root_the_source_does_not_spell_out_stays_repo_wide(self, body: str) -> None:
-        assert _scan_tokens(body) == ["*.py"] or _scan_tokens(body) == ["**/*.py"]
+        assert _scan_tokens(body) in (["*.py"], ["**/*.py"])
+
+    def test_a_scan_that_cannot_be_read_does_not_break_the_facts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An error while reading roots (a deep expression, any bug) leaves the scan repo-wide, never the facts unread."""
+        def boom(tree: object, rel: str) -> dict[int, list[str]]:
+            raise RecursionError
+
+        monkeypatch.setattr(sat.select_scan_roots, "scan_globs", boom)
+        body = "from pathlib import Path\nlist(Path('src').rglob('*.py'))\nX = 'docs/a.md'\n"
+        facts = sat.extract_facts(body, "tests/test_x.py")
+        assert "*.py" in facts["tokens"] and "docs/a.md" in facts["tokens"]
+
+    def test_a_scoped_scan_token_survives_the_token_cap(self) -> None:
+        """``tokens`` keeps the first 600 sorted: a file with more path literals than that must not drop its scan root."""
+        lits = "\n".join(f"L{i} = 'a{i:04d}/b.md'" for i in range(700))
+        body = f"from pathlib import Path\nlist(Path('zz').rglob('*.py'))\n{lits}\n"
+        facts = sat.extract_facts(body, "tests/test_x.py")
+        assert "zz/*.py" in facts["tokens"]
+        assert len(facts["tokens"]) <= 601
 
     def test_a_flat_glob_is_not_a_tree_scan(self) -> None:
         body = "from pathlib import Path\nlist(Path('src').glob('*.py'))\nx = list(Path('src').rglob('*.py'))\n"

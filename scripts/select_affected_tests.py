@@ -493,7 +493,12 @@ def extract_facts(text: str, rel: str) -> dict:
     adds: list[tuple[str, str | None]] = []
     uses_subprocess = "subprocess" in text
     #: a bare-extension scan whose root the source spells out: its pattern constant -> the root-scoped patterns
-    scoped = select_scan_roots.scan_globs(tree, rel) if is_test else {}
+    scoped: dict[int, list[str]] = {}
+    if is_test:
+        try:
+            scoped = select_scan_roots.scan_globs(tree, rel)
+        except Exception:  # noqa: BLE001 - a root the reader chokes on (a deep expression, a bug) leaves the scan repo-wide
+            scoped = {}
     scan_tokens: set[str] = set()
     for node in ast.walk(tree):
         if is_test and isinstance(node, (ast.Name, ast.Attribute, ast.keyword)):
@@ -580,7 +585,8 @@ def extract_facts(text: str, rel: str) -> dict:
     facts["scan_globs"] = sorted(scan_tokens)
     facts["imports"] = sorted(imports)
     facts["modrefs"] = sorted(modrefs)
-    facts["tokens"] = sorted(tokens)[:600]
+    # a scan's root-scoped pattern is kept whatever the cap: it is what selects the scan
+    facts["tokens"] = [*sorted(tokens - scan_tokens)[:600], *sorted(scan_tokens)]
     # a token seen only inside sentences: it selects a test file that names it, but a helper that merely mentions
     # a file reads nothing, so it must not count as changed and drag in every importer
     facts["mentions"] = sorted(prose - literal_tokens)
