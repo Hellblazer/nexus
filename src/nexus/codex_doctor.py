@@ -256,7 +256,7 @@ def hook_trust(home: Path, deadline: float, *, require_unique: bool = False) -> 
                 if (status == "trusted" and event == "SessionStart" and not group.get("matcher")
                         and handler.get("type") == "command"
                         and handler.get("command") == "nx-hook codex-session-start --codex"):
-                    from nexus.codex_wake_context import read_policy  # noqa: PLC0415
+                    from nexus.codex_wake.context import read_policy  # noqa: PLC0415
 
                     _, wake_context = read_policy(root)
                 out.append(HookTrust(event, status, mailbox_peek=peek, mail_wake_context=wake_context))
