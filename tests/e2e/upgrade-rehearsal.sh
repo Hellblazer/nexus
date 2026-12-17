@@ -50,16 +50,24 @@
 # miss, saved <key>)". The cache is on by default and does not make a run non-default; --no-seed-cache does.
 #
 # Shared seed store (nexus-zzbtl): the entries are baked once and kept on chas (~nxtest/.cache/lab-remote/
-# upgrade-rehearsal-seeds-shared/<platform>/<key>.tar.zst), so a fresh host or a new seeder edit does not pay the
-# 13 to 20 minute seed. The parallel script fetches each host's entries into its cache before it dispatches. For this
-# single form, fetch by hand from the laptop first (only the laptop reaches every host; hellmini cannot ssh to chas):
+# upgrade-rehearsal-seeds-shared/<platform>/<key>.tar.zst, or .tar.gz for darwin-arm64: hellmini has no zstd), so a fresh
+# host or a new seeder edit does not pay the seed (13 minutes for an 86,000-row start on chas and qwent, 20 for 7.76.0,
+# 45 for 7.76.0 on hellmini). The parallel script fetches each host's entries into its cache before it dispatches, and
+# lists the starts whose store entry cannot serve this tree (another SEED_FORMAT, Python or prepare command) as
+# "NEEDS BAKE: <start> <platform> (store holds SEED_FORMAT n, tree has m)" instead of relaying a useless entry.
+# For this single form, fetch by hand from the laptop first (only the laptop reaches every host; hellmini cannot ssh to chas):
 #   uv run python scripts/upgrade_rehearsal_seed_store.py fetch --from-version 7.76.0,7.99.0,8.9.0 --to hhildebrand@hellmini
-# and bake an entry (after a SEED_FORMAT bump, or for a new release line) on a lab host of its platform:
-#   lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0 --platform linux-x86_64 --to local
-#   lab-remote --host hellmini! -c lab-mac-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0 --platform darwin-arm64
+# First use, and after a SEED_FORMAT bump or for a new release line: bake each platform's entries, one command per host
+# (bake takes several starts, X.Y.Z[,X.Y.Z...], and each is published when it is done):
+#   lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0,7.99.0 --platform linux-x86_64
+#   lab-remote --host hellmini! -c lab-mac-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0,7.99.0 --platform darwin-arm64
+# hellmini cannot reach chas, so its bake ends with exit 3 ("SAVED ..., NOT PUBLISHED") and the entry is relayed from the
+# laptop, once per start:
 #   uv run python scripts/upgrade_rehearsal_seed_store.py publish --from-version 7.76.0 --from hhildebrand@hellmini --to nxtest@chas
-# A full seed on chas also publishes its save. A fetch that cannot finish says why and the start seeds in full. The store
-# changes no criterion: the restore checks a fetched entry as it checks any (inventory, row floor, manifest row count).
+# A full seed on chas publishes its save only into an empty slot or over the same key, and says why on its prepare row
+# when it does not (another host: "no shared store on this host"; another key: "bake to replace it"). A fetch that cannot
+# finish says why and the start seeds in full. The store changes no criterion: the restore checks a fetched entry as it
+# checks any (inventory, row floor, manifest row count).
 #
 # Heavy: run it on a lab host, e.g.
 #   lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh

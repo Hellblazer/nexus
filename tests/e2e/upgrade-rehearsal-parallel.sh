@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # nexus-6e-parallel: the parallel form of Step 6e (the upgrade rehearsal), a release gate under Sam's
-# ruling of 2026-12-14: per-start runs on different hosts whose verdicts a merge step combines.
+# ruling of 2026-12-14: the starts are split over hosts, one part (one lab-remote run, one grant) per host, and the
+# parts' verdicts are combined by a merge step.
 #
 # What it does, from a worktree (laptop side, nothing heavy runs here):
 #   1. `scripts/upgrade_rehearsal_merge.py plan` splits the starts the serial run would run for this
@@ -11,7 +12,9 @@
 #      goes to part-N.out and, when it ends, its lab-remote exit code to part-N.rc;
 #   2b. before that dispatch, each part's host gets the shared seed store's baked entries for its starts
 #      (`scripts/upgrade_rehearsal_seed_store.py fetch`, relayed through this laptop: hellmini cannot ssh to chas);
-#      a fetch that cannot finish says why in part-N.fetch and in this output, and that start seeds in full;
+#      a fetch that cannot finish says why in part-N.fetch and in this output, and that start seeds in full; a store
+#      entry that cannot serve this tree (another SEED_FORMAT, Python or prepare command) is not relayed and is
+#      listed in one "SEEDS NEED A BAKE" block before dispatch, with the command that rebakes it;
 #   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts, the exit
 #      codes and the last gate lines prints each start's step table and the usual "UPGRADE REHEARSAL GATE:
 #      <word> ..." last line, and this script exits with its code (0 PASSED, 1 FAILED, 2 NOT RUN or NOT THE
@@ -37,7 +40,8 @@
 #   --candidate X.Y.Z, --published-versions CSV    for `plan`: the candidate (default this tree's pyproject
 #                          version) and an offline PyPI listing
 #   --seed-dest H=U@A[,..] where to fetch each host's seeds with ssh (default chas=nxtest@chas,
-#                          hellmini=hhildebrand@hellmini; a host not named is not fetched to)
+#                          hellmini=hhildebrand@hellmini,qwent=nxtest@qwent-test: lab-remote's own ssh for each;
+#                          a host not named is not fetched to)
 #   --seed-store U@A       the host with the shared seed store (default nxtest@chas)
 #   --no-seed-fetch        do not fetch (also NEXUS_UPGRADE_REHEARSAL_SEED_FETCH=0); every start seeds unless its
 #                          host's own cache holds the entry. A seed fetch changes no criterion and is not a non-default setting
@@ -63,7 +67,7 @@ HOSTS="chas,qwent"
 CLASS_SPEC="lab-m"
 SEED_FETCH=1
 [ "${NEXUS_UPGRADE_REHEARSAL_SEED_FETCH:-1}" = 0 ] && SEED_FETCH=0
-SEED_DEST_SPEC="chas=nxtest@chas,hellmini=hhildebrand@hellmini"
+SEED_DEST_SPEC="chas=nxtest@chas,hellmini=hhildebrand@hellmini,qwent=nxtest@qwent-test"
 SEED_STORE_HOST="nxtest@chas"
 WAIT=""
 OUT=""
@@ -220,6 +224,7 @@ echo "upgrade rehearsal (parallel): run $RUN_ID, $PARTS_N parts, output in $OUT"
 if [ "$SEED_FETCH" = 1 ]; then
     # Each host's seeds, relayed from the shared store before any part starts. A fetch never fails the gate: the
     # restore checks what arrived, and a start with no entry seeds in full (the prepare row of its table says which).
+    FETCH_PIDS=()
     for i in "${!PLAN[@]}"; do
         n=$((i + 1))
         fetch_cmd "$i"
@@ -227,17 +232,33 @@ if [ "$SEED_FETCH" = 1 ]; then
             echo "part $n (${HOST_LIST[$i]}): no ssh destination for the seed fetch (--seed-dest ${HOST_LIST[$i]}=user@host); it seeds in full unless its cache holds the entry"
             continue
         fi
-        "${FETCH[@]}" >"$OUT/part-$n.fetch" 2>&1 || echo "SEED FETCH: failed (the fetch command exited $?)" >>"$OUT/part-$n.fetch" &
+        # a direct child, so $! is the fetch itself and the INT trap can TERM it (the fetch then stops its own ssh children)
+        "${FETCH[@]}" >"$OUT/part-$n.fetch" 2>&1 &
         PIDS+=("$!")
+        FETCH_PIDS[i]=$!
     done
-    for pid in "${PIDS[@]+"${PIDS[@]}"}"; do
-        wait "$pid" || true
+    for i in "${!PLAN[@]}"; do
+        [ -n "${FETCH_PIDS[$i]:-}" ] || continue
+        frc=0
+        wait "${FETCH_PIDS[$i]}" || frc=$?
+        [ "$frc" = 0 ] || echo "SEED FETCH: failed (the fetch command exited $frc)" >>"$OUT/part-$((i + 1)).fetch"
     done
     PIDS=()
+    NEEDS=()
     for i in "${!PLAN[@]}"; do
         n=$((i + 1))
-        [ -f "$OUT/part-$n.fetch" ] && sed "s/^/part $n (${HOST_LIST[$i]}) /" "$OUT/part-$n.fetch"
+        [ -f "$OUT/part-$n.fetch" ] || continue
+        grep -v '^NEEDS BAKE:' "$OUT/part-$n.fetch" | sed "s/^/part $n (${HOST_LIST[$i]}) /" || true
+        while IFS= read -r line; do
+            NEEDS+=("part $n (${HOST_LIST[$i]}): $line")
+        done < <(grep '^NEEDS BAKE:' "$OUT/part-$n.fetch" || true)
     done
+    if [ "${#NEEDS[@]}" -gt 0 ]; then
+        echo "SEEDS NEED A BAKE: the shared store has no entry for this tree for these starts, so each seeds in full (13 to 45 minutes, and a part that seeds all its starts can pass lab-run's 7200 s grant):"
+        printf '    %s\n' "${NEEDS[@]}"
+        BAKE_STARTS="$(printf '%s\n' "${NEEDS[@]}" | sed -n 's/.*NEEDS BAKE: \([^ ]*\) .*/\1/p' | sort -u | paste -sd, -)"
+        echo "    rebake it, on a host of each platform named above (tests/e2e/upgrade-rehearsal.sh, 'Shared seed store'): scripts/upgrade_rehearsal_seed_store.py bake --from-version $BAKE_STARTS"
+    fi
 fi
 for i in "${!PLAN[@]}"; do
     n=$((i + 1))
