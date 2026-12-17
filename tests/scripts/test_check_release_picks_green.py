@@ -475,3 +475,74 @@ def test_a_release_only_fix_on_a_cut_branch_is_listed_and_not_refused(repo, caps
     assert code == 0, out
     assert f"{_short(own)}  {gate.RELEASE_ONLY}" in out
     assert "2 commits examined (1 at the cut point, 0 picks from develop, 1 release-only)" in out
+
+
+# ---- a red covering run superseded by a later green one (the 8.10.4 RDR-260 guard picks) ------------------------------------
+
+def test_a_red_pick_whose_fix_is_also_picked_passes_at_the_fixs_green_run(repo, capsys):
+    x = repo.develop("a.txt", "a\nbug\n", "guard")
+    fix = repo.develop("a.txt", "a\nfixed\n", "fix the guard")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(fix)
+    repo.release_from_main()
+    pick = repo.pick(x)
+    repo.pick(fix)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 0, out
+    assert f"{_short(pick)}  twin={_short(x)}  covering={_short(fix)}  ok (red at {_short(x)}, superseded by {_short(fix)}" in out
+
+
+def test_a_red_pick_whose_green_fix_is_not_picked_refuses_naming_the_fix(repo, capsys):
+    x = repo.develop("a.txt", "a\nb\n", "guard")
+    fix = repo.develop("a.txt", "a\nb\nc\n", "fix the guard")  # keeps every line of x, so only the unpicked fix can refuse
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(fix)
+    repo.release_from_main()
+    pick = repo.pick(x)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1, out
+    assert (
+        f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: "
+        f"{_short(fix)} changes a.txt before {_short(fix)} and the release does not carry it"
+    ) in out
+
+
+def test_a_red_pick_whose_change_is_gone_at_the_green_run_refuses(repo, capsys):
+    x = repo.develop("a.txt", "a\nbug\n", "guard")
+    fix = repo.develop("a.txt", "a\nfixed\n", "fix the guard")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(fix)
+    repo.release_from_main()
+    pick = repo.pick(x)  # the release carries "bug", which CI at the fix never tested
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1, out
+    assert f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: at {_short(fix)}: release carries content" in out
+
+
+def test_an_unpicked_commit_between_that_touches_other_files_does_not_block_the_supersede(repo, capsys):
+    x = repo.develop("a.txt", "a\n", "guard")
+    other = repo.develop("b.txt", "b\n", "unrelated, and the push that went green")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(other)
+    repo.release_from_main()
+    repo.pick(x)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 0, out
+    assert f"superseded by {_short(other)}" in out
+
+
+def test_a_red_with_no_later_green_run_still_refuses(repo, capsys):
+    x = repo.develop("a.txt", "a\n", "guard")
+    y = repo.develop("a.txt", "a\nb\n", "next")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.run(y, conclusion="failure")
+    repo.release_from_main()
+    pick = repo.pick(x)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1, out
+    assert f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: no later green run" in out

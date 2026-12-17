@@ -37,6 +37,14 @@ B. Every other non-merge commit R in ``fork..<release-ref>`` (a pick, a develop 
    run still active on an earlier commit is passed over too; it is the answer only if no later commit has a verdict.
 3. D's verdict: the ``CI`` push run concluded ``success``; the ``pytest-gate`` check-run on D is ``success`` (read page by page;
    develop carries 31+); and, when X touches ``service/``, Java as in A, for D's ``service/`` tree.
+   A red D is superseded, and the pick judged at G instead, when all of these hold (the coordinator's rule for 8.10.4, where two
+   RDR-260 guard pushes went red before their fix pushes went green):
+   - G is the first commit after D on ``--ancestry-path D..<develop>`` whose run is green (a later red or an active run is passed over);
+   - G passes 3 itself (``pytest-gate``, Java when X touches ``service/``) and 4 below, so the pick's change is intact at G;
+   - every non-merge commit on ``--ancestry-path X..G`` (G included) that touches a path X touches is the develop twin of a commit
+     this release also carries, so the fix that made it green ships with it.
+   Otherwise the red refuses as before, naming why it was not superseded. Known limit: merge commits on that path are not read, so
+   a fix that reached develop only through a merge is not seen as a fix and does not block either.
 4. The release must carry nothing CI at D did not test, limited to what X changed. R is the release-ref's tree, P is X^. For each
    path X touches, lines are counted as multisets (stripped, blank lines ignored). Refuse when:
    - the release carries a line X adds that D lacks (``count_R > count_D``, and D holds fewer copies than X's own file does);
@@ -231,6 +239,8 @@ class Row:
     covering: str | None = None
     refusal: str | None = None
     release_only: bool = False
+    #: a red covering commit that a later green G superseded (step 3); *covering* is then G
+    red_at: str | None = None
 
     def line(self) -> str:
         if self.release_only:
@@ -238,6 +248,8 @@ class Row:
         if self.twin is None:
             return f"{_short(self.release_sha)}  refused: {self.refusal}"
         verdict = f"refused: {self.refusal}" if self.refusal else "ok"
+        if self.red_at and not self.refusal:
+            verdict = f"ok (red at {_short(self.red_at)}, superseded by {_short(self.covering)} with its fixes picked)"
         return f"{_short(self.release_sha)}  twin={_short(self.twin)}  covering={_short(self.covering)}  {verdict}"
 
 
@@ -263,6 +275,8 @@ class Checker:
     _ci: dict[str, tuple[str, sv.RunRecord | None]] = field(default_factory=dict)
     _checks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     _patch_map: dict[str, str] | None = None
+    #: the develop twins of every commit the release carries after the cut point (step 3's supersede rule)
+    picked: frozenset[str] = frozenset()
 
     # -- mapping (step 1)
     def twin(self, sha: str) -> tuple[str | None, str | None]:
@@ -322,6 +336,29 @@ class Checker:
             elif state in ("green", "red"):
                 return d, state, run, pending
         return None, "none", None, pending
+
+    def _touched(self, sha: str) -> set[str]:
+        return set(_git_text(["-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha], self.cwd).splitlines())
+
+    def supersede(self, x: str, red: str) -> tuple[str | None, str]:
+        """``(G, why_not)``: the green commit that supersedes the red covering commit *red* for twin *x* (step 3), or None and why not."""
+        later = _git_text(["rev-list", "--topo-order", "--reverse", "--ancestry-path", f"{red}..{self.develop}"], self.cwd).split()
+        g = next((c for c in later if self._ci_state(c)[0] == "green"), None)
+        if g is None:
+            return None, "no later green run"
+        reason = _named_verdict(self.check_runs(g), PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
+        if reason is None and self.touches_service(x):
+            reason = self.java(g)
+        reason = reason or self.untested(x, g)
+        if reason:
+            return None, f"at {_short(g)}: {reason}"
+        paths = self._touched(x)
+        between = _git_text(["rev-list", "--no-merges", "--topo-order", "--reverse", "--ancestry-path", f"{x}..{g}"], self.cwd).split()
+        for c in between:
+            shared = sorted(paths & self._touched(c))
+            if shared and c not in self.picked and not _is_ancestor(c, self.release, self.cwd):
+                return None, f"{_short(c)} changes {shared[0]} before {_short(g)} and the release does not carry it"
+        return g, ""
 
     # -- the release carries nothing CI at D did not test (step 4)
     def untested(self, x: str, d: str) -> str | None:
@@ -443,7 +480,10 @@ class Checker:
         if d is None:
             return Row(release_sha, x, None, f"in progress (run on {_short(pending)})" if pending else "no covering run yet")
         if state == "red":
-            return Row(release_sha, x, d, f"red (CI run concluded {run.conclusion if run else '?'} on {_short(d)})")
+            g, why_not = self.supersede(x, d)
+            if g is None:
+                return Row(release_sha, x, d, f"red (CI run concluded {run.conclusion if run else '?'} on {_short(d)}); not superseded: {why_not}")
+            return Row(release_sha, x, g, red_at=d)
         reason = _named_verdict(self.check_runs(d), PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
         if reason is None and self.touches_service(x):
             reason = self.java(d)
@@ -457,6 +497,7 @@ def examine_all(release_ref: str, base: str, develop: str, repo: str, gh_json: G
     picks = _git_text(["rev-list", "--no-merges", "--reverse", release_sha, f"^{base_sha}", f"^{fork}"], cwd).split()
     checker = Checker(gh_json, repo, cwd, develop_sha, release_sha)
     cut = checker.judge_cut(base_sha, fork, len(behind)) if behind else None
+    checker.picked = frozenset(t for t in (checker.twin(c)[0] for c in picks) if t)
     return cut, [checker.examine(c) for c in picks]
 
 
