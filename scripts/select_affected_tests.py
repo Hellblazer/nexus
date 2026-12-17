@@ -54,6 +54,10 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    directory in the scan's own ``SKIP_DIRS`` (read from the scan's source, never copied here). Selected in both
    tiers and left out of the size the cutoff judges (nexus-kp0xx: develop red on 78a8b679c5).
 
+8. **Manifest readers.** A checker that opens, by name, the files a manifest lists (``tests/plugin-audience.yaml`` and its hook
+   modules) is reached by no import or path literal: a changed path the manifest names selects the tests that import the checker
+   (``MANIFEST_READERS``), in both tiers, left out of the size the cutoff judges.
+
 **Cutoff (Sam 2026-11-23).** When that selection is more than ``DEFAULT_CAP_PCT`` (30%) of the suite's test files,
 the direct tier is printed instead and stderr says so: the changed test files, the tests that import a changed
 module themselves (one hop, not through a conftest), the tests that name a changed file by path or basename, the
@@ -208,6 +212,15 @@ RENDER_TESTS: dict[str, tuple[str, ...]] = {
     )
     for test in ("tests/test_codex_residue.py", "tests/test_codex_distribution.py")
 }
+#: A manifest a checker reads, and the checker: ``tests/plugin-audience.yaml`` names every hook module, constant and registration
+#: it classifies, and ``tests/_audience_manifest.py`` opens those files by the names the yaml holds, so no import and no path
+#: literal in ``test_plugin_audience_lint.py`` reaches them (a hook text edit went red at 3ce55ad157 with nothing selecting it).
+#: A changed path the manifest names selects the test files that import the checker, in both tiers. ``paths`` are the manifest
+#: spellings read as repo paths: ``hooks/...`` is ``conexus/hooks/...``, ``nexus.x.y`` is ``src/nexus/x/y.py``.
+MANIFEST_READERS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("tests/plugin-audience.yaml", "tests._audience_manifest", ("conexus/hooks/hooks.json",)),
+)
+_MANIFEST_PATH_RE = re.compile(r"(?<![\w/.])(hooks/[\w./\-]+\.(?:py|sh|json)|nexus(?:\.\w+)+)")
 #: An engine source file as a scan's allowed set names it, and how many of them make a set an allowed set (a dict of
 #: fixture files or a lone pinned path is not one).
 _ENGINE_SOURCE_RE = re.compile(r"service/src/(?:main|test)/\S+\.java")
@@ -883,6 +896,30 @@ def _census(changed: list[str], sel: Selection) -> None:
                 break
 
 
+def _manifest_paths(text: str) -> set[str]:
+    """The repo paths a manifest names (see ``MANIFEST_READERS``)."""
+    out: set[str] = set()
+    for name in _MANIFEST_PATH_RE.findall(text):
+        out.add("src/" + name.replace(".", "/") + ".py" if name.startswith("nexus.") else "conexus/" + name)
+    return out
+
+
+def _manifest_readers(repo: Path, idx: Index, changed: list[str], tbl: Selection) -> None:
+    """Rule 8: a changed path a manifest names (or the manifest itself) selects the test files that import its checker."""
+    for manifest, checker, extra in MANIFEST_READERS:
+        try:
+            text = (repo / manifest).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        named = _manifest_paths(text) | {manifest, *extra}
+        hit = next((c for c in changed if c in named), None)
+        if hit is None:
+            continue
+        for f in sorted(idx.importers.get(checker, ())):
+            if is_test_file(f):
+                tbl.add(f, f"reads {manifest}, which names {hit}; {hit} changed and may no longer match it")
+
+
 def _naming_scans(idx: Index, changed: list[str], tbl: Selection) -> None:
     """Rule 7: a changed path a naming scan reads (not ``.md``, not under its own SKIP_DIRS) selects that scan."""
     for f, facts in sorted(idx.files.items()):
@@ -1103,6 +1140,7 @@ def select(
     _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)
     _census(changed, sel)
     _naming_scans(idx, changed, tbl)
+    _manifest_readers(repo, idx, changed, tbl)
 
     cl_files, cl_everything = _closure_tier(idx, seeds, max_depth, direct=False)
 

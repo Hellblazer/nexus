@@ -613,3 +613,48 @@ class TestEstimate:
             capture_output=True, text=True, check=True,
         )
         assert "workers" not in out.stderr
+
+
+# ── a manifest read by a checker: a change to a path the manifest names selects the checker's tests ──────
+
+
+class TestManifestReaders:
+    """``tests/test_plugin_audience_lint.py`` loads ``tests/plugin-audience.yaml`` and reads every module file and constant it
+    names through ``tests/_audience_manifest.py``: no import and no path literal in the test reaches a hook module, so a change to
+    ``conexus/hooks/scripts/routing/_git_target.py`` went red at 3ce55ad157 with nothing selecting it."""
+
+    MANIFEST = "tests/plugin-audience.yaml"
+
+    @pytest.fixture()
+    def tree(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        _write(tmp_path, "tests/__init__.py")
+        _write(tmp_path, self.MANIFEST,
+               "modules:\n  hooks/scripts/a.py:\n    wrapper: none\n  nexus.hooks.b:\n    wrapper: none\n"
+               "constants:\n- id: hooks/scripts/routing/c.py:TEXT\n")
+        _write(tmp_path, "tests/_audience_manifest.py", "def load():\n    return 1\n")
+        _write(tmp_path, "tests/test_audit.py", "from tests import _audience_manifest as am\n\ndef test_x():\n    assert am.load()\n")
+        _write(tmp_path, "tests/test_unrelated.py", "def test_x():\n    pass\n")
+        _write(tmp_path, "conexus/hooks/scripts/a.py", "A = 'text'\n")
+        _write(tmp_path, "conexus/hooks/scripts/routing/c.py", "TEXT = 'x'\n")
+        _write(tmp_path, "conexus/hooks/scripts/z.py", "Z = 1\n")
+        _write(tmp_path, "src/nexus/hooks/b.py", "B = 1\n")
+        _write(tmp_path, "conexus/hooks/hooks.json", "{}\n")
+        return tmp_path
+
+    @pytest.mark.parametrize("changed", [
+        "conexus/hooks/scripts/a.py", "conexus/hooks/scripts/routing/c.py", "src/nexus/hooks/b.py", "conexus/hooks/hooks.json",
+    ])
+    @pytest.mark.parametrize("cap", [None, 1.0], ids=["full", "capped"])
+    def test_a_path_the_manifest_names_selects_the_checker_in_both_tiers(self, tree: pathlib.Path, changed: str, cap: float | None) -> None:
+        got = _sel(tree, [changed], cap_pct=cap)
+        assert "tests/test_audit.py" in got.files, sorted(got.files)
+        assert "tests/test_unrelated.py" not in got.files
+
+    def test_a_hook_file_the_manifest_does_not_name_selects_nothing_through_it(self, tree: pathlib.Path) -> None:
+        assert "tests/test_audit.py" not in _sel(tree, ["conexus/hooks/scripts/z.py"]).files
+
+    def test_the_real_tree_selects_the_audience_lint_for_the_3ce55ad157_diff(self) -> None:
+        changed = ["conexus/hooks/scripts/routing/_git_target.py", "conexus/hooks/scripts/routing/_git_target_tables.py"]
+        for cap in (None, 1.0):
+            got = sat.select(REPO_ROOT, changed, base="HEAD", use_meta=False, use_docs=False, cap_pct=cap)
+            assert "tests/test_plugin_audience_lint.py" in got.files, (cap, sorted(got.files)[:10])
