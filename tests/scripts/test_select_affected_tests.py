@@ -413,7 +413,7 @@ class TestCap:
 
     def test_the_direct_tier_leaves_the_engine_booting_set_to_develop_ci(self, tree: pathlib.Path) -> None:
         # a service/ main change selects every engine-booting test in the full closure (hundreds of files);
-        # the direct tier keeps the wire-route readers and drops that set
+        # under the cap and over it the list keeps the wire-route readers and drops that set (step 7: the cap no longer decides)
         _write(tree, "service/src/main/java/dev/nexus/service/http/WidgetHandler.java",
                'class WidgetHandler { static final String R = "/v1/widgets/{id}"; }\n')
         _write(tree, "tests/test_boots_engine.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")
@@ -421,7 +421,9 @@ class TestCap:
         _write(tree, "src/nexus/widget_client.py", "URL = '/v1/widgets'\n")
         _write(tree, "tests/test_widget_client.py", "import nexus.widget_client\n")
         changed = ["service/src/main/java/dev/nexus/service/http/WidgetHandler.java"]
-        assert "tests/test_boots_engine.py" in _sel(tree, changed, service_substrate=True, cap_pct=100).files
+        assert "tests/test_boots_engine.py" in _sel(tree, changed, service_substrate=True, cap_pct=None).files
+        under = _sel(tree, changed, service_substrate=True, cap_pct=100)
+        assert under.capped is None and "tests/test_boots_engine.py" not in under.files
         assert "tests/test_widget_client.py" in _sel(tree, changed, cap_pct=100).files
         got = _sel(tree, changed, service_substrate=True, cap_pct=5)
         assert got.capped
@@ -525,7 +527,8 @@ class TestServiceChange:
         """The flag defaults on at the command line: the replay's one diff-caused miss was missed only without it."""
         _write(tree, "service/src/main/java/dev/nexus/service/Util.java", "class Util {}\n")
         _write(tree, "tests/test_boots_engine.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")
-        base = [sys.executable, str(SCRIPT), "--repo", str(tree), "--no-meta", "--no-docs", "--no-cache"]
+        # --full-closure: the engine-booting set is printed only without the cap
+        base = [sys.executable, str(SCRIPT), "--repo", str(tree), "--no-meta", "--no-docs", "--no-cache", "--full-closure"]
         path = "service/src/main/java/dev/nexus/service/Util.java"
         on = subprocess.run([*base, path], capture_output=True, text=True, check=True).stdout
         off = subprocess.run([*base, "--no-service-substrate", path], capture_output=True, text=True, check=True).stdout
@@ -617,7 +620,7 @@ class TestServiceTableReaders:
         cap = 150.0 / total  # 1.5 files: the engine-booting test fits, with the table readers (2 more) it would not
         got = _sel(table_tree, [self.REPO], service_substrate=True, cap_pct=cap)
         assert not got.capped, got.capped
-        assert "tests/test_boots_engine.py" in got.files
+        assert "tests/test_boots_engine.py" not in got.files  # the engine-booting set is left to develop CI under the cap too
         assert "tests/test_widget_store.py" in got.files
         # and past the cutoff the readers stay while the substrate set goes
         small = _sel(table_tree, [self.REPO], service_substrate=True, cap_pct=1.0)

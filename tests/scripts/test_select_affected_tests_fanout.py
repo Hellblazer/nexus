@@ -756,16 +756,20 @@ class TestWideReadersUnderTheCap:
         assert "tests/test_scan_src.py" in _sel(tree, ["src/nexus/a.py"], cap_pct=100).files
         assert "tests/test_audit.py" in _sel(tree, ["conexus/hooks/scripts/a.py"], cap_pct=100).files
 
-    def test_the_engine_booting_set_and_the_route_readers_are_as_before_under_the_cap(self, tree: pathlib.Path) -> None:
-        """Step 7 touches the directory and glob readers only: the engine-booting set still rides a small selection."""
+    def test_the_engine_booting_set_is_left_to_ci_under_the_cap_and_the_route_readers_stay(self, tree: pathlib.Path) -> None:
+        """5264eb0f1e went 292 to 898 files as its closure crossed the cutoff: the engine-booting set printed just under it. It is
+        printed by ``--full-closure`` alone now, so no side of the line differs by hundreds of files."""
         _write(tree, "service/src/main/java/dev/nexus/service/http/WidgetHandler.java",
                'class WidgetHandler { static final String R = "/v1/widgets/{id}"; }\n')
         _write(tree, "tests/test_boots_engine.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")
         _write(tree, "tests/test_widget_wire.py", "def test_x():\n    assert '/v1/widgets/abc'\n")
         changed = ["service/src/main/java/dev/nexus/service/http/WidgetHandler.java"]
-        got = _sel(tree, changed, service_substrate=True, cap_pct=100)
-        assert got.capped is None
-        assert "tests/test_boots_engine.py" in got.files and "tests/test_widget_wire.py" in got.files
+        assert "tests/test_boots_engine.py" in _sel(tree, changed, service_substrate=True, cap_pct=None).files
+        under = _sel(tree, changed, service_substrate=True, cap_pct=100)
+        over = _sel(tree, changed, service_substrate=True, cap_pct=1)
+        assert under.capped is None and over.capped
+        assert "tests/test_boots_engine.py" not in under.files and "tests/test_boots_engine.py" not in over.files
+        assert "tests/test_widget_wire.py" in under.files and "tests/test_widget_wire.py" in over.files
 
 
 # ── step 1: "scripts" and "conexus" are not directory reads; the console-script test has its own rule ──────
