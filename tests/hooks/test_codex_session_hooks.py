@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
+
 from nexus.hooks import codex_binding as cb
 from nexus.hooks import codex_checkpoint as cp
 from nexus.hooks import codex_session_start as start
@@ -195,11 +196,14 @@ def test_a_receipt_failure_never_costs_the_session_context(home: Path, tmp_path:
     """Review I3: Path.home() raises RuntimeError, not OSError, when no home can be found, and that used to unwind the whole hook."""
     monkeypatch.setenv("PLUGIN_ROOT", str(_plugin(tmp_path)))
 
-    def no_home() -> Path:
-        raise RuntimeError("Could not determine home directory.")
+    class NoHomePath(type(Path())):  # the concrete PosixPath/WindowsPath, so Path(...) still works in the module
+        @classmethod
+        def home(cls) -> Path:
+            raise RuntimeError("Could not determine home directory.")
 
     with monkeypatch.context() as broken:
-        broken.setattr("nexus.codex_wake_context.nexus_config_dir", no_home)
+        broken.delenv("NEXUS_CONFIG_DIR", raising=False)
+        broken.setattr("nexus.codex_wake_context.Path", NoHomePath)
         result = start.run({"session_id": THREAD, "source": "startup", "hook_event_name": "SessionStart"})
     assert not result.crashed
     text = _context(result)
