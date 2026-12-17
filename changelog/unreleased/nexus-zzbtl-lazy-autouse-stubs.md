@@ -1,0 +1,3 @@
+### Changed
+
+- **The test suite's two autouse stubs no longer import `nexus.mcp.core` and `nexus.plans.request_coverage` into every test process.** Both modules read repository files at import (the `.lua` procedures and the lifecycle table), so every meta-test surface recorded those reads and a `.lua` edit selected 258 of 269 meta-tests. The stubs now live in `tests/_lazy_stubs.py`: a module already loaded is patched at once, and one first imported inside a test body is patched right after its own exec by a `sys.meta_path` finder that lives for that test only. Test-only; no product behaviour changes.

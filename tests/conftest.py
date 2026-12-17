@@ -3086,46 +3086,13 @@ def _no_live_structured_extraction(monkeypatch: pytest.MonkeyPatch) -> None:
     reach the coverage boundary on every run: the refusal below would turn each into a failed assessment (state
     ``unassessed``, an extra call per stream), changing outputs that hundreds of tests assert on for no reason of
     theirs. A test about the boundary opts in with ``monkeypatch.setenv("NX_ANSWER_COVERAGE", "1")``, or
-    ``delenv`` to read the shipped default; the refusal below stays as the backstop for those tests."""
-    import functools  # noqa: PLC0415 — test-only import
+    ``delenv`` to read the shipped default; the refusal below stays as the backstop for those tests.
 
-    from nexus.operators import dispatch as _dispatch  # noqa: PLC0415 — test-only import
-    from nexus.plans import eligibility as _eligibility  # noqa: PLC0415 — test-only import
-    from nexus.plans import switches as _switches  # noqa: PLC0415 — test-only import
+    The body lives in ``tests/_lazy_stubs.py`` and never imports ``nexus.plans.request_coverage`` (it reads
+    the lifecycle table at import); the failure-run reset reaches that module only when it is already loaded."""
+    from tests import _lazy_stubs  # noqa: PLC0415 — test-only import
 
-    monkeypatch.delenv("NX_ANSWER_STRUCTURED_EXTRACT", raising=False)
-    monkeypatch.delenv("NX_ANSWER_KIND_ELIGIBILITY", raising=False)
-    monkeypatch.delenv("NX_ANSWER_RESOLUTION_REPAIR", raising=False)  # RDR-147: tests read the shipped default (on since Phase 2); a developer's export must not change it
-    monkeypatch.delenv("NX_ANSWER_POOL_KEY_SCAN", raising=False)  # RDR-250: ships off; a developer's export must not turn the pool scan on in a test
-    monkeypatch.setenv("NX_ANSWER_COVERAGE", "0")
-    real = _dispatch.claude_dispatch
-
-    @functools.wraps(real)
-    async def _guarded(*args, **kwargs):
-        if kwargs.get("operator") == "request_coverage_extract":
-            raise RuntimeError("a unit test must not make the live structured extraction call; patch claude_dispatch")
-        # RDR-232 Phase 3 (nexus-jypmj.3.3): nx_answer now hands the runner a coverage boundary, whose facet
-        # assessment is an operator_check call. A unit test that drives the real runner with its own operator stubs
-        # must not reach a live model through it either: the call fails the way an assessor outage does (state
-        # unassessed). A test about the assessment stubs the dispatcher or patches claude_dispatch, as the ledger tests do.
-        prompt = str(args[0]) if args else str(kwargs.get("prompt", ""))
-        # The marker is the ledger module's own constant, so retuning the prompt cannot silently unguard the suite
-        # (tests/test_rdr232_coverage_ledger.py pins that the built instruction carries it).
-        from nexus.plans.coverage_ledger import INSTRUCTION_MARKER  # noqa: PLC0415 — test-only import, taken when an operator_check is dispatched
-
-        if kwargs.get("operator") == "operator_check" and INSTRUCTION_MARKER in prompt:
-            raise RuntimeError("a unit test must not make the live coverage assessment call; stub the dispatcher or patch claude_dispatch")
-        return await real(*args, **kwargs)
-
-    monkeypatch.setattr(_dispatch, "claude_dispatch", _guarded)
-    _eligibility.reset_library_memo()
-    _eligibility._warned_libraries.clear()
-    _switches.reset_warned()
-    # nexus-jypmj.16: the guard above makes every extraction in the suite fail (outcome ``error``), which is the
-    # failure run the process-level warning counts; each test starts with no run counted and the warning unspent.
-    from nexus.plans import request_coverage as _request_coverage  # noqa: PLC0415 — test-only import
-
-    _request_coverage.reset_extraction_health()
+    _lazy_stubs.guard_live_structured_extraction(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -3917,7 +3884,7 @@ def _isolate_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture(autouse=True)
-def _stub_plan_grow_generalizer(request, monkeypatch: pytest.MonkeyPatch) -> None:
+def _stub_plan_grow_generalizer(request, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Stub the grow-time match-text generalizer (nexus-93cc6 D2).
 
     nx_answer's plan-grow path now awaits ``_generalize_grown_match_description``
@@ -3932,15 +3899,14 @@ def _stub_plan_grow_generalizer(request, monkeypatch: pytest.MonkeyPatch) -> Non
     Tests of the generalizer itself opt out with
     ``@pytest.mark.plan_grow_generalizer`` — they patch ``claude_dispatch``
     directly and never reach a real subprocess either.
-    """
-    if request.node.get_closest_marker("plan_grow_generalizer"):
-        return
-    from unittest.mock import AsyncMock  # noqa: PLC0415 — test-only import
 
-    monkeypatch.setattr(
-        "nexus.mcp.core._generalize_grown_match_description",
-        AsyncMock(return_value=None),
-    )
+    The stub never imports ``nexus.mcp.core`` itself (it reads the ``.lua`` procedures at import and every
+    meta-test surface would record them); ``tests/_lazy_stubs.py`` patches a loaded module at once and a
+    module imported later in the test body right after its exec.
+    """
+    from tests import _lazy_stubs  # noqa: PLC0415 — test-only import
+
+    yield from _lazy_stubs.stub_plan_grow_generalizer(request, monkeypatch)
 
 
 @pytest.fixture(autouse=True)

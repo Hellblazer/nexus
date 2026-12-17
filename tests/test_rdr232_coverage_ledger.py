@@ -577,8 +577,8 @@ def test_the_conftest_guard_matches_a_marker_the_built_instruction_carries() -> 
     group = _facets(2)
     assert coverage_ledger.INSTRUCTION_MARKER in coverage_ledger._instruction(group)
     assert coverage_ledger._instruction(group).startswith(coverage_ledger.INSTRUCTION_MARKER)
-    guard = (Path(__file__).resolve().parent / "conftest.py").read_text(encoding="utf-8")
-    assert "INSTRUCTION_MARKER" in guard, "conftest matches the exported constant"
+    guard = (Path(__file__).resolve().parent / "_lazy_stubs.py").read_text(encoding="utf-8")  # the conftest fixture's body lives here (nexus-zzbtl)
+    assert "INSTRUCTION_MARKER" in guard, "the guard matches the exported constant"
     assert "Coverage assessment. For each facet" not in guard, "and keeps no literal copy of the prompt"
 
 

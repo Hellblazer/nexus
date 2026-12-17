@@ -196,9 +196,11 @@ def test_the_switch_reads_an_on_value_as_on_and_unset_off_or_unrecognised_as_off
 
 def test_the_suite_clears_the_switch_for_every_test() -> None:
     """The conftest must ``delenv`` the switch before every test, so a developer's export cannot leak in."""
-    tree = ast.parse((Path(__file__).parent / "conftest.py").read_text(encoding="utf-8"))
+    # The autouse fixture that clears it keeps its body in tests/_lazy_stubs.py behind a thin wrapper in conftest.py (nexus-zzbtl).
+    trees = [ast.parse((Path(__file__).parent / name).read_text(encoding="utf-8")) for name in ("conftest.py", "_lazy_stubs.py")]
     cleared = {
         call.args[0].value
+        for tree in trees
         for call in ast.walk(tree)
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "delenv"
         and call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)
