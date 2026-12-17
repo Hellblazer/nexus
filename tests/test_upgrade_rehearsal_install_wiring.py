@@ -5,8 +5,8 @@
 Pinned: with no cache configured the step is the plain install it always was; with a baked entry the same command runs (no
 ``UV_CACHE_DIR``) against a HOME whose own uv cache was seeded from the entry, so the judged ``package-upgrade`` step (a fake
 uv that fails a ``--force`` install on an empty HOME cache, as a cold torch download would) passes, the start is judged as
-before and the setup row says which entry and how many MB uv still fetched; a cached attempt that fails for a named cache
-defect is followed by the plain install, leaves no finding when that works, and removes the entry; a flake is retried on the
+before and the setup row says which entry and how many MB uv still fetched; a cached attempt that fails with text about the cache is
+retried and falls back with the entry kept, unless the entry no longer matches its digest, which removes it (no tombstone); a flake is retried on the
 same cache and the entry stays; a start whose install fails both ways fails with its own reason and keeps the entry; the
 table row, the verdict and the option (``--no-install-cache``, a non-default setting like ``--no-seed-cache``) carry the way
 the install went; ``main`` reads the root from the environment, and the store's shell copy of that default is the driver's.
@@ -40,7 +40,10 @@ case "$*" in
   *--force*)
     if [ -e $S/uv_force_needs_cache ] && [ "$N" = 0 ]; then echo "cold download of torch: 847 MB" >&2; exit 1; fi ;;
   *)
-    if [ "$N" != 0 ] && [ -e $S/uv_fail_cached ]; then echo "error: Failed to deserialize cache entry: corrupt" >&2; exit 1; fi
+    if [ -e "$HOME/.local/share/uv/tools/conexus" ]; then echo present >> $S/tooldir.log; else echo absent >> $S/tooldir.log; fi
+    mkdir -p "$HOME/.local/share/uv/tools/conexus"
+    if [ "$N" != 0 ] && [ -e $S/uv_fail_cached ]; then echo "error: Failed to deserialize cache entry: invalid archive" >&2; exit 1; fi
+    if [ "$N" != 0 ] && [ -e $S/uv_scribble ]; then rm $S/uv_scribble; printf WRITTEN >> "$C/archive-v0/abc/torch.bin"; echo "error: Failed to deserialize cache entry: invalid archive" >&2; exit 1; fi
     if [ "$N" != 0 ] && [ -e $S/uv_flake_once ]; then rm $S/uv_flake_once; echo "connection reset by peer" >&2; exit 1; fi
     if [ -e $S/uv_grow ]; then mkdir -p "$C"; head -c "$(cat $S/uv_grow)" /dev/zero > "$C/fetched.whl"; fi ;;
 esac
@@ -119,18 +122,31 @@ def test_a_cache_that_had_to_fetch_a_wheel_is_a_partial_hit_in_the_row(world: Wo
     assert v["state"] == "PASSED" and row(v)["source"] == "install-cache-partial" and row(v)["fetched_mb"] == 3.0
 
 
-def test_a_cache_defect_is_followed_by_the_plain_install_on_an_empty_cache_and_the_entry_goes(world: World) -> None:
+def test_uv_text_about_the_cache_on_an_intact_entry_is_retried_then_falls_back_and_the_entry_stays(world: World) -> None:
     d = entry(world)
     world.flag("uv_fail_cached")
     v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
-    assert v["state"] == "PASSED" and v["findings"] == [], "the failed cached attempt is not a finding when PyPI then works"
+    assert v["state"] == "PASSED" and v["findings"] == [], "the failed cached attempts are not a finding when PyPI then works"
+    first, second, third = installs(world)
+    assert first.startswith("UV_CACHE_DIR=unset files=2 ") and second.startswith("UV_CACHE_DIR=unset files=2 ")
+    assert third.startswith("UV_CACHE_DIR=unset files=0 "), "the plain install starts from an empty HOME cache"
+    assert row(v)["source"] == "pypi-after-cache-failure" and "kept" in row(v)["label"] and d.is_dir()
+    assert not (world.root / "installs" / ".tombstones").exists()
+    assert (world.state / "tooldir.log").read_text().split() == ["absent", "absent", "absent"], \
+        "each retry and the fallback found the tool dir removed (the fake's `uv tool uninstall` removes nothing)"
+    logs = world.run_dir(FROM) / "logs"
+    assert (logs / "install-prev.log").exists() and (logs / "install-prev-pypi.log").exists(), "the attempts keep their log"
+
+
+def test_an_install_that_writes_into_the_entry_through_a_link_removes_it_and_the_store_copy_is_not_blamed(world: World) -> None:
+    d = entry(world)
+    world.flag("uv_scribble")
+    v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
+    assert v["state"] == "PASSED" and v["findings"] == [] and not d.exists()
     first, second = installs(world)
     assert first.startswith("UV_CACHE_DIR=unset files=2 ") and second.startswith("UV_CACHE_DIR=unset files=0 ")
-    assert row(v)["source"] == "pypi-after-cache-failure" and "removed" in row(v)["label"] and not d.exists()
-    assert (world.state / "uninstalls.log").exists(), "the half-made tool is uninstalled before the plain install"
-    assert ur.install_cache.is_tombstoned(world.root / "installs", f"local-{d.name}")
-    logs = world.run_dir(FROM) / "logs"
-    assert (logs / "install-prev.log").exists() and (logs / "install-prev-pypi.log").exists(), "both attempts keep their log"
+    assert row(v)["source"] == "pypi-after-cache-failure" and "removed" in row(v)["label"]
+    assert not (world.root / "installs" / ".tombstones").exists()
 
 
 def test_a_flake_is_retried_on_the_same_cache_and_the_entry_stays(world: World) -> None:
@@ -141,6 +157,7 @@ def test_a_flake_is_retried_on_the_same_cache_and_the_entry_stays(world: World) 
     first, second = installs(world)
     assert first.startswith("UV_CACHE_DIR=unset files=2 ") and second.startswith("UV_CACHE_DIR=unset files=2 ")
     assert row(v)["source"] == "install-cache" and "retried" in row(v)["label"]
+    assert (world.state / "tooldir.log").read_text().split() == ["absent", "absent"], "the half-made tool dir was removed before the retry"
     assert not (world.root / "installs" / ".tombstones").exists()
 
 
@@ -157,7 +174,7 @@ def test_an_entry_whose_files_changed_is_refused_before_uv_runs_on_it(world: Wor
     d = entry(world)
     (d / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z" * 2 * MB)
     v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
-    assert v["state"] == "PASSED" and not d.exists()
+    assert v["state"] == "PASSED" and not d.exists() and not (world.root / "installs" / ".tombstones").exists()
     (only,) = installs(world)
     assert only.startswith("UV_CACHE_DIR=unset files=0 ") and "digest" in row(v)["label"]
 

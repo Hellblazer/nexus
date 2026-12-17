@@ -30,7 +30,7 @@ Layout, on a run host under ``~/.cache/lab-remote/upgrade-rehearsal-installs`` (
 
     <name>/manifest.json     schema, key, key inputs, saved_at, last_used_at, uv version, bytes, tree digest, store sha
     <name>/uv/               the uv cache
-    .tombstones/<sha>        a store copy this host found defective: ``fetch`` does not relay it again
+    .tombstones/<sha>        a store copy whose unpacked tree failed its own digest on this host: ``fetch`` does not relay it again
 
 and in the shared store beside the seeds (``upgrade_rehearsal_seed_store.py``): ``<platform>/<name>.tar.zst`` and
 ``<name>.manifest.json``. Entries unused for 30 days are evicted, and the temp dirs of a dead fetch or bake after 3 hours.
@@ -38,9 +38,15 @@ and in the shared store beside the seeds (``upgrade_rehearsal_seed_store.py``): 
 A hit never blocks and never changes what is judged. No entry, an unreadable root, a uv of another minor version and
 ``--no-install-cache`` run today's plain install. A cached attempt that fails (or runs past its own, shorter ceiling) is
 retried once on the same cache; if that fails too the HOME's tool dir and cache are cleared and the plain install follows,
-and the entry stays. An entry is removed (and tombstoned) only for a named defect of the cache: a failed digest check, or a
-uv error whose text names the cache. A timeout, a network failure or a full disk is not the cache's fault. The step's row
-says which way it went and how many MB uv still fetched from PyPI (``label``).
+and the entry stays. An entry is removed only when its files no longer match its digest: at the check before the attempt, or
+after an attempt whose uv error names the cache AND a new check fails (uv text alone is not evidence: a TLS "corrupt message"
+or a permission error on a path under ``.cache/uv`` says nothing about the entry). That is a mutation on this host, so the
+store's copy is not blamed and the next fetch relays it again; a tombstone is written only by ``fetch``, for a store copy whose
+unpacked tree fails the digest it was baked with. A timeout, a network failure or a full disk is not the cache's fault. The
+step's row says which way it went and how many MB uv still fetched from PyPI (``label``).
+
+Worst case, the step's wall time is the cached attempt's 600 s, the retry's 600 s and the plain install's own 900 s ceiling
+(2100 s), plus the digest check and the seeding before the first attempt (9 and 1 s on chas for 7.76.0).
 
 Standard library only, and runnable on a host's own python3 (3.9 or later): ``fetch`` ships this file there to check the tree.
 """
@@ -72,6 +78,7 @@ GROWTH_MISS_BYTES = 50 * (1 << 20)
 #: nothing, and an empty entry would pass as a hit while proving nothing.
 MIN_ENTRY_BYTES = 1 << 20
 #: A hit installs in seconds; a cached attempt that is still running after this was not a hit, and the plain install follows.
+#: With the retry and the plain install's own ceiling the step's worst case is 600 + 600 + 900 s.
 CACHED_INSTALL_CEILING_S = 600.0
 #: The temp dirs of a fetch or a bake (a dead one leaves them) are swept after this; a live one is far younger.
 TMP_MAX_AGE_S = 3 * 3600.0
@@ -317,10 +324,11 @@ def add_tombstone(root: Path, sha: str, note: str) -> None:
         (d / sha).write_text(note + "\n", encoding="utf-8")
 
 
-#: A uv error that names its cache as the thing at fault. Anything else (a timeout, DNS, a 503, a full disk) is not.
+#: A uv error that says a cache entry is unreadable. Only a hint: a run acts on it after ``verify`` fails too, because the
+#: words also turn up in text about something else (a TLS flake says "corrupt message"; every uv path contains ``.cache/uv``).
 _DEFECT = re.compile(
-    r"failed to (deserialize|read|parse|load)[^\n]{0,60}cache|cache (entry|file)[^\n]{0,60}(corrupt|invalid|deserializ|truncated)"
-    r"|corrupt|invalid archive|unexpected end of archive|failed to (unzip|extract)[^\n]{0,40}(cache|archive-v0)",
+    r"failed to deserialize[^\n]{0,60}cache|cache (entry|file)[^\n]{0,60}(corrupt|invalid|deserializ|truncated)"
+    r"|invalid archive|unexpected end of archive|failed to (unzip|extract)[^\n]{0,40}(cache|archive-v0)",
     re.IGNORECASE,
 )
 
@@ -444,10 +452,18 @@ def install_prev(
     if cache.exists() and any(cache.iterdir()):
         return plain(f"installed from PyPI (this HOME's uv cache already holds files; {entry.name} not used)", entry=entry.name)
 
-    def blame(why: str) -> None:
+    def drop(why: str) -> None:
+        """This host's copy no longer matches its digest: remove it (no tombstone: the store's copy is not what is bad, and
+        the next fetch relays it again)."""
         shutil.rmtree(entry.path, ignore_errors=True)
-        add_tombstone(root, str(entry.manifest.get("store_tar_sha256") or f"local-{entry.name}"), f"{entry.name}: {why}")
-        log(f"install cache: {entry.name} is defective ({why}): removed")
+        log(f"install cache: {entry.name} no longer matches its digest ({why}): removed")
+
+    def mutated(r: object) -> str:
+        """Why the entry is bad, when uv's failure text names the cache and the entry now fails its digest; else ''."""
+        if not _says_defect(r):
+            return ""
+        now = verify(entry)
+        return "" if now.startswith("cannot be read") else now
 
     def fallback(label: str, *, cleaning: bool) -> InstallOutcome:
         if cleaning:
@@ -459,8 +475,10 @@ def install_prev(
         return out
 
     bad = verify(entry)
+    if bad.startswith("cannot be read"):
+        return plain(f"installed from PyPI ({entry.name} could not be checked: {bad}; kept)", entry=entry.name)
     if bad:
-        blame(bad)
+        drop(bad)
         return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed its check ({bad}) and was removed",
                         cleaning=False)
     try:
@@ -476,17 +494,18 @@ def install_prev(
     if not getattr(attempt, "ok", False):
         first = _failure(attempt)
         log(f"install cache: the install from {entry.name} did not finish ({first})")
-        if _says_defect(attempt):
-            blame(first)
-            return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed ({first}) and was removed", cleaning=True)
+        if bad := mutated(attempt):
+            drop(bad)
+            return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed ({first}) and was removed ({bad})",
+                            cleaning=True)
         clean()
         attempt = run("install-prev-retry", argv, {}, ceiling, False)
         retried = f"retried once after {first}; "
         if not getattr(attempt, "ok", False):
             second = _failure(attempt)
-            if _says_defect(attempt):
-                blame(second)
-                return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed ({second}) and was removed",
+            if bad := mutated(attempt):
+                drop(bad)
+                return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed ({second}) and was removed ({bad})",
                                 cleaning=True)
             return fallback(f"installed from PyPI: baked wheel cache {entry.name} failed twice ({first}; {second}) and was kept",
                             cleaning=True)

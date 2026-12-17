@@ -12,8 +12,9 @@ the unchanged install command. These tests pin the module's decisions with a fak
 * HOME's cache is the entry's files hardlinked (``archive-v0``) or copied, never the entry itself, and the row says which;
 * a hit runs the SAME command as a miss; the row says which way it went, by how much HOME's cache grew;
 * a miss, an unreadable root, a uv of another minor version and a failed attempt fall back to today's plain install and never
-  block; an entry is removed only for a defect the cache is named in (a failed digest, a uv error that names the cache),
-  with a tombstone so the store's copy is not relayed again; a timeout, a network failure or a full disk keeps it;
+  block; an entry is removed only when its files no longer match its digest (checked before the attempt, and after an attempt
+  whose uv error names the cache), with no tombstone: a mutation on this host says nothing about the store's copy; uv text
+  alone, a timeout, a network failure or a full disk keeps the entry;
 * a bake installs cold into a temp dir, records the tree digest, refuses an empty cache, and replaces an older entry by a rename;
 * entries unused for 30 days, and the temp dirs of a dead fetch or bake, are swept.
 """
@@ -435,19 +436,56 @@ def test_a_full_disk_dns_or_a_503_never_blames_the_entry(root: Path, home: Path,
     assert d.is_dir() and not (root / ".tombstones").exists()
 
 
-def test_a_uv_error_that_names_the_cache_removes_the_entry_and_writes_a_tombstone(root: Path, home: Path) -> None:
+TLS_FLAKE = "error: error sending request: invalid peer certificate: received corrupt message of type InvalidContentType"
+PERMISSION = "error: Failed to read /home/nxtest/.cache/uv/simple-v18/pypi/torch.rkyv: Permission denied (os error 13)"
+CACHE_ERROR = "error: Failed to deserialize cache entry: invalid archive"
+
+
+@pytest.mark.parametrize("text", [TLS_FLAKE, PERMISSION])
+def test_text_that_only_looks_like_a_cache_error_is_a_flake_and_costs_the_entry_nothing(root: Path, home: Path, text: str) -> None:
+    assert not ic.cache_defect(text)
+    d = entry_dir(root)
+    run = FakeRun(text, True, grow=1 * MB, cache=home / "uvcache")
+    out = go(run, root, home)
+    assert out.ok and out.source == "install-cache" and "retried" in out.label and d.is_dir()
+    assert [c.name for c in run.calls] == ["install-prev", "install-prev-retry"] and not (root / ".tombstones").exists()
+
+
+@pytest.mark.parametrize("text", [TLS_FLAKE, PERMISSION, CACHE_ERROR])
+def test_whatever_uv_says_an_entry_that_still_matches_its_digest_is_kept_through_a_fallback(root: Path, home: Path, text: str) -> None:
+    d = entry_dir(root)
+    out = go(FakeRun(text, text, True, cache=home / "uvcache"), root, home)
+    assert out.ok and out.source == "pypi-after-cache-failure" and d.is_dir() and "kept" in out.label
+    assert not (root / ".tombstones").exists()
+
+
+class MutatingRun(FakeRun):
+    """The first attempt writes into a hardlinked archive file in HOME's cache, which is the entry's own inode, and fails."""
+
+    def __init__(self, entry: Path, *outcomes, **kw) -> None:
+        super().__init__(*outcomes, **kw)
+        self.entry = entry
+
+    def __call__(self, name, argv, env_extra, ceiling_s, record):
+        if not self.calls:
+            with open(self.entry / "uv" / "archive-v0" / "abc" / "torch.bin", "r+b") as f:
+                f.write(b"WRITTEN IN PLACE")
+        return super().__call__(name, argv, env_extra, ceiling_s, record)
+
+
+def test_a_uv_error_naming_the_cache_with_an_entry_that_no_longer_matches_removes_it_without_a_tombstone(root: Path, home: Path) -> None:
     d = entry_dir(root, store_tar_sha256="ab" * 32)
     cleaned: list = []
-    run = FakeRun("error: Failed to deserialize cache entry: corrupt archive", True, cache=home / "uvcache")
+    run = MutatingRun(d, CACHE_ERROR, True, cache=home / "uvcache")
     out = go(run, root, home, cleaned=cleaned)
     assert out.ok and out.source == "pypi-after-cache-failure" and "removed" in out.label and not d.exists()
-    assert [c.name for c in run.calls] == ["install-prev", "install-prev-pypi"], "no retry on a named defect"
-    assert run.calls[1].record is True and (run.calls[1].cache_files in (None, []))
-    assert ic.is_tombstoned(root, "ab" * 32)
+    assert [c.name for c in run.calls] == ["install-prev", "install-prev-pypi"], "no retry on a mutated entry"
+    assert run.calls[1].record is True and run.calls[1].cache_files in (None, [])
+    assert not (root / ".tombstones").exists() and not ic.is_tombstoned(root, "ab" * 32), "the store's copy is not what is bad"
     assert cleaned
 
 
-def test_a_corrupt_entry_by_digest_is_removed_before_any_attempt_and_tombstoned(root: Path, home: Path) -> None:
+def test_a_digest_failure_before_any_attempt_removes_the_entry_without_a_tombstone(root: Path, home: Path) -> None:
     d = entry_dir(root, store_tar_sha256="cd" * 32)
     (d / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z" * 2 * MB)
     run = FakeRun(True)
@@ -455,14 +493,15 @@ def test_a_corrupt_entry_by_digest_is_removed_before_any_attempt_and_tombstoned(
     assert out.ok and out.source == "pypi-after-cache-failure" and not d.exists()
     (call,) = run.calls
     assert call.name == "install-prev-pypi" and call.record is True, "the only install is the plain one"
-    assert "digest" in out.label and "removed" in out.label and ic.is_tombstoned(root, "cd" * 32)
+    assert "digest" in out.label and "removed" in out.label
+    assert not (root / ".tombstones").exists() and not ic.is_tombstoned(root, "cd" * 32)
 
 
-def test_a_locally_baked_entry_is_tombstoned_under_its_own_name(root: Path, home: Path) -> None:
+def test_an_entry_that_cannot_be_read_for_the_check_is_kept(root: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     d = entry_dir(root)
-    (d / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z")
-    go(FakeRun(True), root, home)
-    assert ic.is_tombstoned(root, f"local-{d.name}")
+    monkeypatch.setattr(ic, "verify", lambda *_a, **_k: "cannot be read (OSError: EIO)")
+    out = go(FakeRun(True), root, home)
+    assert out.ok and out.source == "pypi" and d.is_dir() and "could not be checked" in out.label
 
 
 def test_when_pypi_fails_too_the_entry_stays_and_the_step_fails(root: Path, home: Path) -> None:
@@ -596,6 +635,7 @@ def test_uv_minor_reads_the_version_line() -> None:
 def test_only_a_text_that_names_the_cache_is_a_defect() -> None:
     assert ic.cache_defect("error: Failed to deserialize cache entry")
     assert ic.cache_defect("failed to read from the cache: invalid archive")
+    assert not ic.cache_defect(TLS_FLAKE) and not ic.cache_defect(PERMISSION)
     assert not ic.cache_defect("connection reset by peer")
     assert not ic.cache_defect("No space left on device")
     assert not ic.cache_defect("")

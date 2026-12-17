@@ -52,8 +52,8 @@ relayed exactly like a seed entry, from its own root on a host (``~/.cache/lab-r
 ``fetch`` puts the seed and the install of each start in the host's two roots (``--no-install`` skips the install,
 ``--kind install`` fetches only it); ``bake`` makes both from one install (``--no-install-cache`` skips the install entry,
 ``--install-only`` makes only it). A start with no install entry is a line, ``INSTALL FETCH: none ...``, and a store entry this
-host will not take is ``needs-bake`` (baked by another uv minor version) or ``blamed`` (this host found that very copy
-defective and left a tombstone): the run installs from PyPI as it always did. A fetch checks the unpacked tree against the
+host will not take is ``needs-bake`` (baked by another uv minor version) or ``blamed`` (that very copy's unpacked tree failed its digest on this
+host, which left a tombstone): the run installs from PyPI as it always did. A fetch checks the unpacked tree against the
 digest the bake recorded and stamps the store's ``tar_sha256`` into the entry, which is how a rebake under the same name
 reaches a host that already holds the old bake.
 
@@ -450,6 +450,10 @@ def publish(
         group = f"{version}-{kind}"
         if man.get("key") != name or not re.fullmatch(rf"{re.escape(group)}-[0-9a-f]{{16}}", name):
             raise StoreError(f"the entry's manifest names key {man.get('key')!r}, not {name!r}")
+        if area == "install":
+            _checked, bad = _verify_remote_tree(src, root, name)
+            if bad:
+                raise StoreError(f"the entry is not the tree its manifest recorded ({bad}): not published; bake it again")
         d = f'S={shared.shared()}; d="$S"/{shlex.quote(plat)}'
         if not replace and shared.test(f'{d}; [ -f "$d"/{shlex.quote(name)}.manifest.json ]'):
             return Published("exists", name, "the shared store already holds it", seconds=time.monotonic() - t0, area=area)
@@ -539,7 +543,7 @@ def _install_refusal(target: Endpoint, c: str, man: dict) -> tuple[str, str] | N
     this host's uv may not read. None otherwise."""
     sha = str(man.get("tar_sha256", ""))
     if re.fullmatch(r"[0-9a-f]{64}", sha) and target.test(f'R={c}; [ -f "$R"/{install_cache.TOMBSTONES}/{sha} ]'):
-        return "blamed", (f"this host found the store's copy ({sha[:12]}) defective and removed it; rebake and publish "
+        return "blamed", (f"the store's copy ({sha[:12]}) failed its tree digest after the unpack on this host; rebake and publish "
                           "(bake --install-only) to replace it")
     store_uv = install_cache.uv_minor(str(man.get("uv_version") or ""))
     if store_uv is not None:
@@ -724,6 +728,11 @@ def fetch(
         if area == "install":
             checked, bad = _verify_remote_tree(target, c, tmp)
             if bad:
+                # the stream matched the store's hash, so the store's copy itself fails its digest: do not relay it again
+                with contextlib.suppress(StoreError):
+                    if not re.fullmatch(r"[0-9a-f]{64}", want[0]):
+                        raise StoreError("no sha to key a tombstone by")
+                    target.run(f'R={c}; mkdir -p "$R"/{install_cache.TOMBSTONES} && echo defective > "$R"/{install_cache.TOMBSTONES}/{want[0]}')
                 raise StoreError(f"the unpacked cache is not the tree that was baked: {bad}")
             if not checked:
                 note = "not digest-checked here (no python3 on the host); every run checks it before use"

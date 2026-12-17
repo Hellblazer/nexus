@@ -350,13 +350,13 @@ def test_a_locally_baked_entry_that_is_the_stores_copy_is_present_and_a_differen
     assert res.status == "fetched" and "replaced" in res.reason
 
 
-def test_a_copy_this_host_found_defective_is_not_relayed_again_until_the_store_has_a_new_one(places: Places, hosts: Hosts, ssh: Path) -> None:
+def test_a_store_copy_that_failed_its_digest_here_is_not_relayed_again_until_the_store_has_a_new_one(places: Places, hosts: Hosts, ssh: Path) -> None:
     publish(places, hosts, bake_entry(places))
     sha = _store_sha(hosts)
     ic.add_tombstone(places.run_installs, sha, "found corrupt")
     ssh.write_text("")
     res = st.fetch(hosts.store("nxtest@chas"), places.runner("me@run"), VER, kind="install", platform=PLAT, tree=st.InstallTree(PY))
-    assert res.status == "blamed" and "defective" in res.reason and "bake --install-only" in res.reason
+    assert res.status == "blamed" and "tree digest" in res.reason and "bake --install-only" in res.reason
     assert res.line().startswith(f"INSTALL FETCH: blamed {NAME}")
     assert not [ln for ln in ssh.read_text().splitlines() if ".tar.zst" in ln], "nothing was relayed"
     assert not (places.run_installs / NAME).exists()
@@ -378,13 +378,29 @@ def test_a_store_entry_baked_by_another_uv_minor_is_needs_bake_and_not_relayed(p
     assert fetch(places, hosts).status == "fetched", "a patch release of the same minor is fine"
 
 
-def test_a_tree_that_is_not_what_its_manifest_recorded_is_refused_after_the_unpack_and_leaves_nothing(places: Places, hosts: Hosts) -> None:
+def test_publish_refuses_an_entry_whose_files_changed_since_the_bake_and_stores_nothing(places: Places, hosts: Hosts) -> None:
     name = bake_entry(places)
-    (places.baker_installs / name / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z" * 2 * 1024 * 1024)  # same size, other bytes
-    assert publish(places, hosts, name).status == "published"
+    (places.baker_installs / name / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z" * 2 * 1024 * 1024)  # same size
+    res = publish(places, hosts, name)
+    assert res.status == "failed" and "digest" in res.reason and "not published" in res.reason
+    assert shared_names(hosts) == []
+
+
+def test_a_store_copy_that_fails_its_digest_after_the_unpack_leaves_nothing_and_a_tombstone_so_it_is_not_relayed_again(
+    places: Places, hosts: Hosts, ssh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = bake_entry(places)
+    (places.baker_installs / name / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z" * 2 * 1024 * 1024)
+    with monkeypatch.context() as m:  # a bad copy as an older publish, or a corrupted bake, could have left in the store
+        m.setattr(st, "_verify_remote_tree", lambda *_a: (True, ""))
+        assert publish(places, hosts, name).status == "published"
     res = fetch(places, hosts)
     assert res.status == "failed" and "digest" in res.reason and "not the tree that was baked" in res.reason
-    assert not places.run_installs.exists() or list(places.run_installs.iterdir()) == []
+    assert [p.name for p in places.run_installs.iterdir()] == [".tombstones"]
+    assert ic.is_tombstoned(places.run_installs, _store_sha(hosts))
+    ssh.write_text("")
+    again = st.fetch(hosts.store("nxtest@chas"), places.runner("me@run"), VER, kind="install", platform=PLAT, tree=st.InstallTree(PY))
+    assert again.status == "blamed" and not [ln for ln in ssh.read_text().splitlines() if ".tar.zst" in ln], "nothing was relayed"
 
 
 def test_an_interrupt_in_the_middle_of_a_fetch_leaves_no_temp_dir(places: Places, hosts: Hosts, monkeypatch: pytest.MonkeyPatch) -> None:
