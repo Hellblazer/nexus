@@ -145,3 +145,92 @@ class TestScanRoots:
         bare = {f for f, facts in idx.files.items() if f.startswith("tests/") and any(t in ("*.py", "**/*.py") for t in facts["tokens"])}
         assert len(scoped) >= 40, sorted(scoped)
         assert len(bare) < len(scoped) + 60, (len(bare), len(scoped))
+
+
+# ── step 3: a file selected only by the meta-tests rule leaves the pytest list ───
+
+
+class TestMetaOnlyFiles:
+    """A lint or census file that only ``scripts/meta_tests.py`` picked is run by ``meta_tests.py run``, and by develop CI;
+    it is not in the list a hand ``pytest`` run takes (a lint-marked test is deselected there anyway)."""
+
+    STUB = (
+        "class _Sel:\n"
+        "    def __init__(self, selected, always):\n"
+        "        self.selected, self.always, self.java = selected, always, {}\n"
+        "def select(repo, changed, base):\n"
+        "    return _Sel({'tests/test_lint_only.py': 'scans src/nexus', 'tests/test_direct.py': 'scans src/nexus'},\n"
+        "                {'tests/test_always.py': 'incomplete trace'})\n"
+        "def java_command(ms):\n    return None\n"
+    )
+
+    @pytest.fixture()
+    def tree(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        _write(tmp_path, "src/nexus/__init__.py")
+        _write(tmp_path, "src/nexus/a.py", "A = 1\n")
+        _write(tmp_path, "scripts/meta_tests.py", self.STUB)
+        _write(tmp_path, "tests/meta_surfaces.json.gz")
+        _write(tmp_path, "tests/__init__.py")
+        for name in ("test_lint_only", "test_always", "test_other_1", "test_other_2", "test_other_3"):
+            _write(tmp_path, f"tests/{name}.py", "def test_x():\n    pass\n")
+        _write(tmp_path, "tests/test_direct.py", "import nexus.a\n")
+        return tmp_path
+
+    @staticmethod
+    def _sel(repo: pathlib.Path, **kw: object) -> sat.Selection:
+        return sat.select(repo, ["src/nexus/a.py"], base="origin/develop", use_docs=False, **kw)
+
+    def test_a_file_only_the_meta_rule_picked_is_not_in_the_list(self, tree: pathlib.Path) -> None:
+        got = self._sel(tree)
+        assert "tests/test_lint_only.py" not in got.files
+        assert "tests/test_lint_only.py" in got.meta_run
+
+    def test_a_file_another_rule_also_picked_stays(self, tree: pathlib.Path) -> None:
+        got = self._sel(tree)
+        assert "tests/test_direct.py" in got.files
+        assert "tests/test_direct.py" not in got.meta_run
+        assert any(w.startswith("meta-test:") for w in got.files["tests/test_direct.py"])
+
+    def test_the_files_that_run_whatever_the_diff_are_not_listed_either(self, tree: pathlib.Path) -> None:
+        got = self._sel(tree)
+        assert "tests/test_always.py" not in got.files
+        assert "tests/test_always.py" in got.meta_always
+
+    def test_the_note_names_the_command_that_runs_them(self, tree: pathlib.Path) -> None:
+        notes = "\n".join(self._sel(tree).notes)
+        assert "scripts/meta_tests.py run --base origin/develop" in notes
+        assert "1 meta-test file(s) selected only by the lint/census rule" in notes
+
+    def test_the_flag_lists_them_again(self, tree: pathlib.Path) -> None:
+        got = self._sel(tree, include_always=True)
+        assert {"tests/test_lint_only.py", "tests/test_always.py"} <= set(got.files)
+        assert not got.meta_run
+
+    def test_the_cap_still_judges_the_size_with_them_in(self, tree: pathlib.Path) -> None:
+        """Leaving them out of the list must not move a selection under the cap: 2 of 6 test files is 33% with the meta-only
+        file counted and 1 of 6 (17%) without it."""
+        got = self._sel(tree, cap_pct=30)
+        assert got.capped, got.files
+        assert "tests/test_lint_only.py" not in got.files
+
+    def test_meta_tests_run_still_runs_exactly_what_the_list_dropped(self) -> None:
+        """The pin: dropping a file from the hand run must not drop it everywhere. On this checkout every dropped file is one
+        ``scripts/meta_tests.py run`` picks for the same diff, and that command runs lint and census tests both."""
+        mt = sat._load_sibling(REPO_ROOT, "meta_tests")
+        changed = ["src/nexus/catalog/tumbler.py"]
+        got = sat.select(REPO_ROOT, changed, base="HEAD", use_docs=False)
+        picked = mt.select(REPO_ROOT, changed, "HEAD")
+        assert got.meta_run, "a src change drops no meta-only file: the rule is not exercised"
+        assert set(got.meta_run) <= set(picked.selected)
+        assert "(lint or census)" in mt.META_RUN
+
+    def test_develop_ci_runs_every_lint_test_and_the_shards_run_every_census_test(self) -> None:
+        """Where a dropped file still runs on develop: the lint job names no path, and addopts deselects lint, not census."""
+        ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text()
+        marker = 'uv run pytest -m "lint and not class_a"'
+        assert marker in ci, "no CI step runs the lint-marked tests"
+        line = next(ln for ln in ci.splitlines() if marker in ln)
+        assert line.split(marker, 1)[1].lstrip().startswith("-q"), line  # options only: no test path narrows the lint run
+        assert "\n  test-lint:" in ci
+        addopts = next(ln for ln in (REPO_ROOT / "pyproject.toml").read_text().splitlines() if ln.startswith("addopts"))
+        assert "not lint" in addopts and "census" not in addopts, addopts

@@ -28,7 +28,10 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    (``docs/*.md``, ``rdr-*.md``); a bare extension glob (``*.py``) counts only in a test that walks the tree
    (``rglob``, ``**``), which is a lint over every file of that type; a regex is not a glob.
 3. **Meta-tests.** ``scripts/meta_tests.py``'s selection (the lint and census tests the diff reaches), and
-   ``scripts/select_docs_reader_tests.py``'s (the tests that read ``docs/``) when a docs path changed.
+   ``scripts/select_docs_reader_tests.py``'s (the tests that read ``docs/``) when a ``docs/`` path changed. A file only
+   the meta-tests rule picked is not printed (``Selection.meta_run``): ``scripts/meta_tests.py run --base <ref>`` runs
+   it, develop CI's lint job runs every lint-marked test and its shards every census test (pinned in
+   tests/scripts/test_select_affected_tests_fanout.py). ``--include-meta-always`` prints them.
 4. **Run-everything.** A change to ``tests/conftest.py``, ``pyproject.toml`` or ``uv.lock``, or to a helper that
    a conftest imports (so every test loads it), prints ``tests`` and says why on stderr. A nested conftest
    selects the tests below its directory. This narrows the blunt "any ``tests/_*.py`` selects everything" to the
@@ -60,7 +63,7 @@ change, the engine-booting set. ``--full-closure`` prints the whole closure as b
 Selected paths go to stdout, one per line; every note goes to stderr, so ``pytest $(...)`` is clean. An empty
 stdout means nothing was selected (do not run a bare ``pytest``, which runs everything). The index is cached
 per file (path, size, mtime) in ``.pytest_cache/``. pytest's default ``-m`` deselects integration, slow and
-lint tests: a selected file runs only its default-marker tests, and the lint and census tests need the
+lint tests: a selected file runs only its default-marker tests, and the lint tests need the
 ``scripts/meta_tests.py run`` invocation.
 
 Stdlib only.
@@ -694,6 +697,9 @@ class Selection:
     #: They carry marks pytest's default -m deselects, so a bare ``pytest <files>`` would run none of them;
     #: ``scripts/meta_tests.py run`` runs them, and ``--include-meta-always`` lists them here.
     meta_always: dict[str, str] = field(default_factory=dict)
+    #: lint/census files that only the meta-tests rule picked for this diff: left out of ``files``, because
+    #: ``scripts/meta_tests.py run`` runs them (and develop CI's lint job and shards run every one of them)
+    meta_run: dict[str, str] = field(default_factory=dict)
 
     def add(self, rel: str, why: str) -> None:
         reasons = self.files.setdefault(rel, [])
@@ -1083,16 +1089,33 @@ def select(
                 del out.files[f]
         return out
 
+    def finish(out: Selection) -> Selection:
+        """Rule 3: a file only the meta-tests rule picked is not printed (``include_always`` prints it); the cap has judged
+        the size with it in, so a selection does not move under the cap because they left the list."""
+        if include_always:
+            return out
+        only = [f for f, whys in out.files.items() if all(w.startswith("meta-test: ") for w in whys)]
+        for f in only:
+            out.meta_run[f] = out.files.pop(f)[0].removeprefix("meta-test: ")
+        if only:
+            out.notes.append(
+                f"{len(only)} meta-test file(s) selected only by the lint/census rule are not in the list: "
+                f"`scripts/meta_tests.py run --base {base or 'origin/develop'}` runs them; develop CI's lint job runs every "
+                "lint test and its shards every census test"
+            )
+        return out
+
     full = assemble(cl_files, cl_everything, True)
     total = sum(1 for f in idx.files if is_test_file(f))
     # the cutoff judges the selection without the table readers: they are chosen by name, not by reach
     size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False).files)
     if cap_pct is None or not total or size * 100 <= cap_pct * total:
-        return full
+        return finish(full)
     d_files, _ = _closure_tier(idx, own, 1, direct=True)
     # The run-everything triggers (a root conftest, pyproject.toml, uv.lock) are not honoured in the direct tier.
     direct = assemble(d_files, None, False)
     direct.everything = None
+    finish(direct)
     direct.capped = (
         f"closure is {size * 100 / total:.0f}% of the suite ({size} of {total} test files), over the {cap_pct:g}% cap; "
         f"printing the direct tier ({len(direct.files)} files); develop CI runs the full suite "
@@ -1232,7 +1255,8 @@ def main(argv: list[str] | None = None) -> int:
                          "nexus_rdr/258-research-17; --no-service-substrate takes the cheap route derivation instead)")
     ap.add_argument("--no-meta", action="store_true")
     ap.add_argument("--include-meta-always", action="store_true",
-                    help="also list the lint/census tests meta_tests.py runs whatever the diff (default: left to meta_tests.py run)")
+                    help="also list the lint/census files meta_tests.py picks, those selected only by it and those that run whatever "
+                         "the diff (default: left to meta_tests.py run)")
     ap.add_argument("--no-docs", action="store_true")
     ap.add_argument("--no-cache", action="store_true")
     ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="workers assumed by the time estimate")
