@@ -35,6 +35,10 @@ A = "pci_" + "a" * 24
 B = "pci_" + "b" * 24
 C = "pci_" + "c" * 24
 
+#: The wall clock (UTC epoch seconds) at fake time 0: 2026-12-17 22:00:00. The engine logs in UTC, so a log line stamped
+#: ``2026-12-17 22:00:45,000`` is read as fake time 45 s.
+WALL0 = 1797544800.0
+
 
 # --- the named constants -------------------------------------------------------------------
 
@@ -198,7 +202,7 @@ def _run(
 ):
     """nx upgrade runs 0..upgrade_end on the fake clock with the watcher polling every 0.5 s and the
     trigger looking after each poll; then the post phase (the check) runs, as after the search step."""
-    w = ur.PciWatcher(cluster.sql, clock=cluster.clock)
+    w = ur.PciWatcher(cluster.sql, clock=cluster.clock, wall=lambda: WALL0 + cluster.now)
     log = log or FakeLog()
     restarted: dict = {}
 

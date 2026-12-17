@@ -109,6 +109,7 @@ passed under a flag that changes what is judged: --standin, --rows-floor, --sile
 from __future__ import annotations
 
 import argparse
+import calendar
 import contextlib
 import dataclasses
 import errno
@@ -1445,9 +1446,11 @@ class PciWatcher:
         *,
         poll_s: float = PCI_POLL_S,
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self._sql, self._poll_s, self._clock = sql, poll_s, clock
         self._t0 = clock()
+        self._wall0 = wall()   # the UTC epoch at ``now() == 0``: how a sighting is tied to an engine-log stamp
         self._lock = threading.Lock()
         self._history: list[PciObs] = []
         self._latest: list[PciObs] = []
@@ -1457,6 +1460,10 @@ class PciWatcher:
 
     def now(self) -> float:
         return self._clock() - self._t0
+
+    def wall_at(self, t: float) -> float:
+        """UTC epoch seconds of watcher time ``t``."""
+        return self._wall0 + t
 
     def poll_once(self) -> list[PciObs]:
         try:
@@ -1720,31 +1727,60 @@ DATA_MOVE_TERMINATION_REASON: str = "reason=data_move_on_complete"
 _TERMINATED_COUNT_RE = re.compile(r"\bcount=(\d+)\b")
 _TERMINATED_MOVE_RE = re.compile(r"\bmove=(\S+)")
 _RERUN_SUFFIX_RE = re.compile(r"-rerun-[0-9]+$")
-#: The moves whose completion locks no chunk leaf, so it must end no build (``ChunkFamily.FK_TABLE_NO_CONFLICT_LABELS``:
-#: each only validates a constraint of its own foreign-key table). ``rdr229-stamp-chunks`` is not one: it validates on
-#: ``nexus.chunks``, which reaches every leaf, and it legitimately ends the builders.
+#: The moves whose first run's completion locks no chunk leaf, so it must end no build: the four foreign-key-table stamp and
+#: validation moves (``ChunkFamily.FK_TABLE_NO_CONFLICT_LABELS``) and the three P4.1 id NOT NULL moves
+#: (``ChunkFamily.ID_NOT_NULL_LABELS``), each of which only validates a constraint of its own table. Matched by exact label: a
+#: ``-rerun-N`` registers after gate 2, when an id-unique build can be running on that table, and ends builders by the engine's rule.
 NO_CONFLICT_MOVES: frozenset[str] = frozenset(
     {
         "rdr229-stamp-catalog_document_chunks",
         "rdr229-stamp-topic_assignments",
         "rdr229-stamp-chunk_orphaned_at",
         "rdr229-fkvalidate-topic_assignments",
+        "rdr229-p41-idnn-chunk_orphaned_at",
+        "rdr229-p41-idnn-catalog_document_chunks",
+        "rdr229-p41-idnn-topic_assignments",
     }
 )
+#: The one move family whose completion reaches every chunk leaf and so legitimately ends the builders: it validates on
+#: ``nexus.chunks``. A ``-rerun-N`` of it is the same move.
+LEGIT_KILL_MOVE: str = "rdr229-stamp-chunks"
+#: A kill is tied to a build by time within this slack: the watcher stamps a sighting after its query returns, the engine
+#: stamps the kill as it logs it, and both read one host's clock.
+PCI_KILL_TIE_TOLERANCE_S: float = 1.0
+_LOG_STAMP_RE = re.compile(r"^\s*(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)(?:[,.](\d{1,3}))?")
+
+
+def log_epoch(line: str) -> float | None:
+    """UTC epoch seconds of the engine-log stamp a line starts with (``%d{ISO8601, UTC}``: ``2026-12-17 22:34:58,559``), or None
+    when it has none."""
+    m = _LOG_STAMP_RE.match(line)
+    if m is None:
+        return None
+    y, mo, d, h, mi, s = (int(g) for g in m.groups()[:6])
+    ms = m.group(7)
+    return float(calendar.timegm((y, mo, d, h, mi, s))) + (int(ms.ljust(3, "0")) / 1000.0 if ms else 0.0)
 
 
 @dataclasses.dataclass(frozen=True)
 class DataMoveKill:
-    """One ``pci_builders_terminated`` line that ended at least one builder, and the data move that did it."""
+    """One ``pci_builders_terminated`` line that ended at least one builder, the data move that did it, and when (UTC epoch
+    seconds from the line's stamp; None when it has none)."""
 
     move: str
     count: int
     line: str
+    ts: float | None = None
 
     @property
     def no_conflict(self) -> bool:
         """True when the move is one whose completion conflicts with no build: ending builders for it is the bug."""
-        return _RERUN_SUFFIX_RE.sub("", self.move, count=1) in NO_CONFLICT_MOVES
+        return self.move in NO_CONFLICT_MOVES
+
+    @property
+    def legit(self) -> bool:
+        """True for ``rdr229-stamp-chunks`` and its ``-rerun-N``: it reaches the leaves, so ending the builders is its rule."""
+        return _RERUN_SUFFIX_RE.sub("", self.move, count=1) == LEGIT_KILL_MOVE
 
 
 def data_move_terminations(lines: Sequence[str]) -> list[DataMoveKill]:
@@ -1758,16 +1794,29 @@ def data_move_terminations(lines: Sequence[str]) -> list[DataMoveKill]:
         mv = _TERMINATED_MOVE_RE.search(ln)
         if n is None or mv is None or int(n.group(1)) == 0:
             continue
-        out.append(DataMoveKill(mv.group(1), int(n.group(1)), ln.strip()[:300]))
+        out.append(DataMoveKill(mv.group(1), int(n.group(1)), ln.strip()[:300], log_epoch(ln)))
     return out
 
 
-def failed_build_drops(lines: Sequence[str]) -> set[str]:
-    """Indexes the engine log says it dropped as ``failed_build`` (an INVALID index no build is making)."""
-    out: set[str] = set()
+def builders_kept(lines: Sequence[str]) -> bool:
+    """True when the boot kept at least one builder: a ``pci_builders_kept`` line whose parsed ``count`` is above 0. A line
+    with no count, or ``count=0`` (``SchemaMigrator`` logs it when there was nothing to keep), kept nothing."""
+    for ln in lines:
+        if all(n in ln for n in EVENT_BUILDERS_KEPT):
+            n = _TERMINATED_COUNT_RE.search(ln)
+            if n is not None and int(n.group(1)) > 0:
+                return True
+    return False
+
+
+def failed_build_drops(lines: Sequence[str]) -> dict[str, list[float | None]]:
+    """For each index the engine log says it dropped as ``failed_build`` (an INVALID index no build is making), the stamp
+    of each such line (None when a line has none)."""
+    out: dict[str, list[float | None]] = {}
     for ln in lines:
         if all(n in ln for n in PCI_FAILURE_EVENTS["pci_index_dropped"]):
-            out.update(_INDEX_FIELD_RE.findall(ln))
+            for idx in _INDEX_FIELD_RE.findall(ln):
+                out.setdefault(idx, []).append(log_epoch(ln))
     return out
 
 
@@ -1775,26 +1824,51 @@ def in_flight_kills(
     in_flight: Sequence[PciObs],
     adopted: AbstractSet[str],
     kills: Sequence[DataMoveKill],
-    builders_kept: bool,
+    kept: bool,
+    *,
+    history: Sequence[PciObs] = (),
+    present: AbstractSet[str] = frozenset(),
+    drops: Mapping[str, Sequence[float | None]] | None = None,
+    wall_of: Callable[[float], float] | None = None,
 ) -> tuple[dict[str, list[DataMoveKill]], dict[str, list[DataMoveKill]]]:
     """Which in-flight indexes a data move ended, as (blamed, legitimate). Needs positive evidence, never mere absence:
-    the boot kept the builders (``pci_builders_kept``), the index was never adopted, and a data move's completion ended
-    builders after the restart. ``blamed``: a move whose completion conflicts with no build did it (a product bug).
-    ``legitimate``: only moves that reach the leaves did (``rdr229-stamp-chunks``), which the check does not hold against
-    the build. The log carries no index on a termination line, so a termination is attributed to every in-flight index
-    that was not adopted; the engine's boot line and the index's own failure lines are the other evidence."""
+    the boot kept builders (``kept``: a ``pci_builders_kept`` line with count above 0), the index was never adopted, and a
+    data move's completion ended builders after the restart AND the kill is tied to this index by time. The termination
+    line names no index, so the tie is the clock: the engine logs UTC and ``wall_of`` maps a watcher time to it. The kill
+    must fall after the index's last sighting under its old pid (the build was still there before it), and no later than
+    the point the build's fate is otherwise known: the new pid's first sighting when the index was rebuilt, else the
+    engine's ``failed_build`` drop line when the index is absent (``present`` holds the indexes in pg_index at the end).
+    A kill with no stamp, or with no ``wall_of``, ties to nothing. ``blamed``: a move whose completion conflicts with no
+    build did it (a product bug). ``legitimate``: ``rdr229-stamp-chunks`` (or its re-run) did, which reaches the leaves, so
+    ending the builders is its rule. A kill by any other label is neither: it is not explained here."""
     blamed: dict[str, list[DataMoveKill]] = {}
     legit: dict[str, list[DataMoveKill]] = {}
-    if not kills or not builders_kept:
+    if not kills or not kept or wall_of is None:
         return blamed, legit
-    bad = [k for k in kills if k.no_conflict]
+    tol = PCI_KILL_TIE_TOLERANCE_S
     for o in in_flight:
         if o.index in adopted:
             continue
+        mine = [h for h in history if h.index == o.index]
+        last_old = max((h.t for h in mine if h.pid == o.pid), default=o.t)
+        new_first = min((h.t for h in mine if h.pid != o.pid and h.t > last_old), default=None)
+        tied: list[DataMoveKill] = []
+        for k in kills:
+            if k.ts is None or k.ts < wall_of(last_old) - tol:
+                continue
+            if new_first is not None:
+                if k.ts > wall_of(new_first) + tol:
+                    continue
+            elif o.index not in present:
+                if not any(d is not None and d >= k.ts - tol for d in (drops or {}).get(o.index, ())):
+                    continue
+            tied.append(k)
+        bad = [k for k in tied if k.no_conflict]
+        ok = [k for k in tied if k.legit]
         if bad:
             blamed[o.index] = bad
-        else:
-            legit[o.index] = list(kills)
+        elif ok:
+            legit[o.index] = ok
     return blamed, legit
 
 
@@ -1815,8 +1889,9 @@ def judge_pci(
     retired: AbstractSet[str] = frozenset(),
     build_starts: Mapping[str, Sequence[bool | None]] | None = None,
     data_move_kills: Sequence[DataMoveKill] = (),
-    builders_kept: bool = False,
-    failed_build_drop_indexes: AbstractSet[str] = frozenset(),
+    boot_kept: bool = False,
+    failed_build_drops: Mapping[str, Sequence[float | None]] | None = None,
+    wall_of: Callable[[float], float] | None = None,
 ) -> list[str]:
     """The pass rule. By pid: a build is identified by (index, backend pid); a new pid for the same
     index is a rebuild (what the restart fix must prevent). The same pid is not enough to call a
@@ -1851,18 +1926,30 @@ def judge_pci(
 
     Data moves (nexus-zzbtl). A data move's completion ends every in-flight builder when it reaches the chunk leaves
     (``rdr229-stamp-chunks``), and the engine logs ``pci_builders_terminated ... reason=data_move_on_complete move=<label>``
-    (``data_move_kills``, count above 0 only). An in-flight index the boot kept (``builders_kept``: the
-    ``pci_builders_kept`` line) and that no adoption line names was then ended by a move, not by the boot: the finding
-    names the move. Such a kill is held against the build only when the move is one whose completion conflicts with no
-    build (``NO_CONFLICT_MOVES``: ending anything for it is the product bug). A kill by a move that reaches the leaves is
-    legitimate, and then the index may be absent at the end (an INVALID leftover is still reported by the end-state rule)
-    and its own failure events (the drop as ``failed_build``) are not findings. The exemption is separate from ``retired``, which is the gate-3 retire
-    (``replaced_by_id``) alone: it rests on the kill line, never on absence. An index absent from pg_index also needs its
-    own ``failed_build`` drop line (``failed_build_drop_indexes``): something dropped it, and the log must say it was the
-    engine's own clean-up of the killed build. Failure events count only for the in-flight indexes: a later, legitimate
-    kill of an unrelated build is not this check's business."""
+    (``data_move_kills``, count above 0 only). An in-flight index the boot kept (``boot_kept``: a ``pci_builders_kept`` line
+    with count above 0) and that no adoption line names was then ended by a move, not by the boot: the finding names the
+    move, provided the kill is tied to the index by time (``in_flight_kills``: after its last sighting under the old pid,
+    and no later than the drop line or the new pid's first sighting; ``wall_of`` maps watcher time to the log's UTC
+    stamps). Such a kill is held against the build when the move is one whose completion conflicts with no build
+    (``NO_CONFLICT_MOVES``: ending anything for it is the product bug). A kill by ``rdr229-stamp-chunks`` or its re-run
+    reaches the leaves and is legitimate: the index may then be absent at the end or rebuilt under a new pid (the
+    reconciler's rebuild; the report names the move), an INVALID leftover is still reported by the end-state rule, and the
+    index's own failure events (the drop as ``failed_build``) are not findings. A kill by any other label, or one the
+    clock does not tie to the index, explains nothing: the unexplained-kill finding stands. The exemption is separate from
+    ``retired``, which is the gate-3 retire (``replaced_by_id``) alone: it rests on a tied kill, never on absence.
+    Failure events count only for the in-flight indexes: a later, legitimate kill of an unrelated build is not this
+    check's business."""
     anchor = restart_t if stopped_t is None else stopped_t
-    blamed, legit = in_flight_kills(in_flight, adopted, data_move_kills, builders_kept)
+    blamed, legit = in_flight_kills(
+        in_flight,
+        adopted,
+        data_move_kills,
+        boot_kept,
+        history=history,
+        present=set((valid or {}).keys()),
+        drops=failed_build_drops,
+        wall_of=wall_of,
+    )
     why: list[str] = []
     for k in data_move_kills:
         if k.no_conflict:
@@ -1878,7 +1965,7 @@ def judge_pci(
     still = {o.index: o.pid for o in still_building}
     for o in in_flight:
         seen = pids.get(o.index, [o.pid])
-        if len(seen) > 1:
+        if len(seen) > 1 and o.index not in legit:   # a legitimate kill, then the reconciler's rebuild: not the restart's doing
             why.append(
                 f"{o.index} was building under pid {o.pid} at the restart and was then built "
                 f"under pid(s) {[p for p in seen if p != o.pid]}: the restart killed the build "
@@ -1909,7 +1996,7 @@ def judge_pci(
                 "not kept"
             )
     for idx, ps in sorted(pids.items()):
-        if len(ps) > 1 and not any(f"{idx} was building" in w for w in why):
+        if len(ps) > 1 and idx not in legit and not any(f"{idx} was building" in w for w in why):
             why.append(f"{idx} was built by {len(ps)} pids {ps}")
     v = valid or {}
     bad = sorted(i for i, ok in v.items() if not ok)
@@ -1947,14 +2034,9 @@ def judge_pci(
                     "engine builds no name index once the stamp is complete"
                 )
     for o in in_flight:
-        if o.index in legit:
-            if o.index not in v and o.index not in failed_build_drop_indexes:
-                why.append(
-                    f"{o.index}, in flight at the restart under pid {o.pid} and ended by data move "
-                    f"{', '.join(sorted({k.move for k in legit[o.index]}))}, is absent from pg_index and the engine log "
-                    f"carries no {' '.join(PCI_FAILURE_EVENTS['pci_index_dropped'])} line naming it: nothing says who dropped it"
-                )
-            continue   # killed by a move that reaches the leaves: the build's absence is what that kill leaves (an INVALID row is reported above)
+        if o.index in legit and o.index not in v:
+            continue   # ended by a move that reaches the leaves, tied by time to the engine's own drop: the absence is what that leaves
+                       # (a rebuilt index is in v and is judged below; an INVALID row is reported by the end-state rule)
         if id_keyed is not None and o.index in retired and o.index not in v:
             continue   # dropped by the gate-3 retire, named in the engine log: a name index that did its job
         if not v.get(o.index):
@@ -2109,10 +2191,27 @@ def run_pci_check(
         "retired_indexes": sorted(retired_indexes(lines)),
         "data_move_terminations": [k.line for k in kills],
     }
-    blamed, legit = in_flight_kills(in_flight, adopted_indexes(lines), kills, bool(evidence["log"]["kept"]))
+    boot_kept = builders_kept(lines)
+    drops = failed_build_drops(lines)
+    blamed, legit = in_flight_kills(
+        in_flight,
+        adopted_indexes(lines),
+        kills,
+        boot_kept,
+        history=watcher.history(),
+        present=set((valid or {}).keys()),
+        drops=drops,
+        wall_of=watcher.wall_at,
+    )
+    new_pids = _builders(watcher.history())
     evidence["in_flight_ended_by_data_move"] = {
         "no_conflict_move": {i: sorted({k.move for k in ks}) for i, ks in sorted(blamed.items())},
         "reaches_the_leaves": {i: sorted({k.move for k in ks}) for i, ks in sorted(legit.items())},
+        "rebuilt_after": {
+            o.index: [p for p in new_pids.get(o.index, []) if p != o.pid]
+            for o in in_flight
+            if o.index in legit and len(new_pids.get(o.index, [])) > 1
+        },
     }
     starts = name_build_starts(engine_log.all_lines()) if key_aware else None
     if starts is not None:
@@ -2133,8 +2232,9 @@ def run_pci_check(
         retired=retired_indexes(lines),
         build_starts=starts,
         data_move_kills=kills,
-        builders_kept=bool(evidence["log"]["kept"]),
-        failed_build_drop_indexes=failed_build_drops(lines),
+        boot_kept=boot_kept,
+        failed_build_drops=drops,
+        wall_of=watcher.wall_at,
     )
     return done(why)
 
@@ -2348,6 +2448,14 @@ def format_pci(pci: dict | None) -> list[str]:
             f"{rs.get('upgrade_running_at_start')}): {f['index']} pid {f['pid']}"
             f" ({f['phase']}; blocks {f['blocks_done']}/{f['blocks_total']},"
             f" tuples {f['tuples_done']}/{f['tuples_total']}) at {f['t_s']} s"
+        )
+    ended = pci.get("in_flight_ended_by_data_move") or {}
+    for idx, moves in sorted((ended.get("reaches_the_leaves") or {}).items()):
+        then = (ended.get("rebuilt_after") or {}).get(idx)
+        out.append(
+            f"pci restart check: {idx} ended by {', '.join(moves)}, then rebuilt (pid(s) {then})"
+            if then
+            else f"pci restart check: {idx} ended by {', '.join(moves)} (a move that reaches the chunk leaves)"
         )
     if not pci.get("in_flight_at_restart"):
         out.append(

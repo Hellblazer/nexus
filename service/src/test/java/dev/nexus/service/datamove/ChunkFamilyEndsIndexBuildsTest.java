@@ -8,9 +8,10 @@ import org.junit.jupiter.api.Test;
 
 /**
  * nexus-zzbtl: which stamp and validation moves end the in-flight index builders. The four foreign-key-table moves validate a constraint of their own table
- * and conflict with no chunk leaf, so they end none (Sam 2026-11-23: do not end a build that is not in the way); {@code rdr229-stamp-chunks} validates on
- * {@code nexus.chunks}, which reaches every leaf, and keeps ending them. A re-run ({@code <label>-rerun-N}, from {@code nexus.rdr229_restamp}) is judged as its
- * base label is, by that exact suffix and nothing looser. No database.
+ * and conflict with no chunk leaf, so their first runs end none (Sam 2026-11-23: do not end a build that is not in the way); {@code rdr229-stamp-chunks}
+ * validates on {@code nexus.chunks}, which reaches every leaf, and keeps ending them. A re-run ({@code <label>-rerun-N}, from {@code nexus.rdr229_restamp})
+ * is NOT exempt: it registers after gate 2, when an {@code IdUniqueIndexPass} build can be running on that move's own table, and the validation's SHARE UPDATE
+ * EXCLUSIVE conflicts with it (r1 critique S3), so a re-run ends builders like any other chunk-family move. No database.
  */
 class ChunkFamilyEndsIndexBuildsTest {
 
@@ -27,13 +28,23 @@ class ChunkFamilyEndsIndexBuildsTest {
         "rdr229-fkvalidate-topic_assignments", "topic_assignments");
 
     @Test
-    void theFourForeignKeyTableMoves_andTheirReruns_endNoBuilder() {
+    void theFourForeignKeyTableMoves_endNoBuilder() {
         NO_CONFLICT.forEach((label, table) -> {
-            for (String l : new String[] {label, label + "-rerun-1", label + "-rerun-12"}) {
+            DataMove m = move(label, table);
+            assertThat(ChunkFamily.touches(m)).as("non-vacuity: %s is chunk-family", label).isTrue();
+            assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s ends no builder", label).isFalse();
+            assertThat(ChunkFamily.validatesWithoutConflict(m)).as("%s validates without conflict", label).isTrue();
+        });
+    }
+
+    @Test
+    void aRerunOfTheFour_endsBuildersAgain() {
+        NO_CONFLICT.forEach((label, table) -> {
+            for (String l : new String[] {label + "-rerun-1", label + "-rerun-12"}) {
                 DataMove m = move(l, table);
                 assertThat(ChunkFamily.touches(m)).as("non-vacuity: %s is chunk-family", l).isTrue();
-                assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s ends no builder", l).isFalse();
-                assertThat(ChunkFamily.validatesWithoutConflict(m)).as("%s validates without conflict", l).isTrue();
+                assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s registers after gate 2 and ends builders", l).isTrue();
+                assertThat(ChunkFamily.validatesWithoutConflict(m)).as("%s is not named", l).isFalse();
             }
         });
     }
@@ -47,13 +58,12 @@ class ChunkFamilyEndsIndexBuildsTest {
         }
     }
 
-    /** The suffix is stripped as the exact {@code -rerun-<digits>} tail and nothing looser: a near miss is a move nobody decided on. */
+    /** The exemption is by exact label: a near miss is a move nobody decided on. */
     @Test
-    void aLabelThatIsNotExactlyAnExemptLabelOrItsRerun_endsBuilders() {
+    void aLabelThatIsNotExactlyOneOfTheFour_endsBuilders() {
         for (String l : new String[] {
-            "rdr229-stamp-catalog_document_chunks-rerun-", "rdr229-stamp-catalog_document_chunks-rerun-x", "rdr229-stamp-catalog_document_chunks-rerun-1-2",
-            "rdr229-stamp-catalog_document_chunks-again-1", "rdr229-stamp-catalog_document_chunks2", "rdr229-stamp-catalog_document_chunks-rerun-1x",
-            "x-rdr229-stamp-catalog_document_chunks", "rdr229-stamp-catalog_document_chunks-rerun-1-rerun-1", "rdr229-stamp-"}) {
+            "rdr229-stamp-catalog_document_chunks-rerun-", "rdr229-stamp-catalog_document_chunks-again-1", "rdr229-stamp-catalog_document_chunks2",
+            "x-rdr229-stamp-catalog_document_chunks", "rdr229-stamp-"}) {
             DataMove m = move(l, "catalog_document_chunks");
             assertThat(ChunkFamily.endsIndexBuilds(m)).as("%s is not named, so it ends builders", l).isTrue();
         }
