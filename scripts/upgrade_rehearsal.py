@@ -154,6 +154,7 @@ def _load_sibling(name: str):
 seed_cache = _load_sibling("upgrade_rehearsal_seed_cache")
 seed_format = _load_sibling("upgrade_rehearsal_seed_format")
 seed_store = _load_sibling("upgrade_rehearsal_seed_store")
+install_cache = _load_sibling("upgrade_rehearsal_install_cache")
 
 # --- named limits, from the 2026-11-10 real-store runs (slowest measured in brackets) ---------
 DEFAULT_SILENCE_LIMIT_S: float = (
@@ -2119,6 +2120,12 @@ def format_table(verdict: dict) -> str:
     head = f"upgrade rehearsal: from {verdict['from_version']} to {verdict['target']}"
     cols = f"{'step':<19}{'status':<9}{'wall s':>9}{'longest gap s':>15}{'out bytes':>11}{'exit':>6}  note"
     lines = [head, cols, "-" * len(cols)]
+    inst = (verdict.get("setup") or {}).get("install")
+    if inst:
+        # a setup row: how the previous client was installed (a baked wheel cache or PyPI); it judges nothing
+        lines.append(
+            f"{'install (setup)':<19}{'setup':<9}{inst.get('wall_s', 0.0):>9.1f}{'':>15}{'':>11}{'':>6}  {inst['label']}"
+        )
     prep = (verdict.get("setup") or {}).get("prepare")
     if prep:
         # a setup row: it says how the store was prepared and judges nothing
@@ -2304,6 +2311,10 @@ class Config:
     seed_cache_dir: Path | None = None
     seed_cache_off: str | None = None
     seed_inputs: tuple[Path, ...] = ()
+    # The install cache (``install-prev`` only; see upgrade_rehearsal_install_cache.py). None: the plain install, and
+    # ``install_cache_off`` says why for the setup row.
+    install_cache_dir: Path | None = None
+    install_cache_off: str | None = None
 
 
 def _ambient_uv_dir() -> str:
@@ -2653,6 +2664,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
     write_rate_info: dict | None = None
     store_rows: dict | None = None
     setup_prepare: dict | None = None
+    setup_install: dict | None = None
     pci_evidence: dict | None = None
     why_not_run = (
         "an earlier step failed"  # the real reason, set where a step stops the run
@@ -2671,12 +2683,15 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         ceiling: float,
         where: Path = cwd,
         judged: bool = True,
+        env_extra: dict[str, str] | None = None,
+        record: bool = True,
     ) -> StepResult:
-        say(f"[{from_version}] {name}: {' '.join(shlex.quote(a) for a in argv)}")
+        shown = "".join(f"{k}={shlex.quote(v)} " for k, v in (env_extra or {}).items())
+        say(f"[{from_version}] {name}: {shown}{' '.join(shlex.quote(a) for a in argv)}")
         r = run_step(
             name,
             argv,
-            env=cur["env"],
+            env={**cur["env"], **(env_extra or {})},
             cwd=where,
             silence_limit_s=silence,
             ceiling_s=ceiling,
@@ -2687,7 +2702,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         )
         if judged:
             steps.append(r)
-        elif not r.ok:
+        elif not r.ok and record:
             findings.append(
                 f"setup step {name} {r.status}: {r.reason}; tail: {r.tail[-200:]}"
             )
@@ -2744,22 +2759,24 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 stopped_s = watcher.now()   # the anchor of "seen after the restart" (judge_pci)
         return RestartOutcome(None, done, stopped_s)
 
+    def install_step(name, argv, env_extra, ceiling_s, record) -> StepResult:
+        return go(name, argv, silence=None, ceiling=ceiling_s, judged=False, env_extra=env_extra, record=record)
+
     try:
-        r = go(
-            "install-prev",
-            [
-                "uv",
-                "tool",
-                "install",
-                "--python",
-                cfg.python,
-                f"conexus=={version}",
-            ],
-            silence=None,
-            ceiling=INSTALL_PREV_CEILING_S,
-            judged=False,
+        installed = install_cache.install_prev(
+            install_step,
+            version=version,
+            python=cfg.python,
+            root=cfg.install_cache_dir,
+            platform=seed_cache.platform_tag(),
+            off_reason=cfg.install_cache_off,
+            ceiling_s=INSTALL_PREV_CEILING_S,
+            log=lambda m: say(f"[{from_version}] {m}"),
         )
-        stop = not r.ok
+        setup_install = installed.as_row()
+        say(f"[{from_version}] install-prev: {installed.label} ({installed.seconds:.1f}s)")
+        r = installed.result
+        stop = not installed.ok
         if stop:
             why_not_run = f"setup step install-prev {r.status}: {r.reason}"
         elif not Path(nx).exists():
@@ -3252,7 +3269,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         engine_jar=cfg.engine_jar,
         store_rows=store_rows,
         engine=serving_engine_from_doctor(texts.get("doctor", "")),
-        setup={"prepare": setup_prepare} if setup_prepare is not None else None,
+        setup={k: v for k, v in (("install", setup_install), ("prepare", setup_prepare)) if v is not None} or None,
         pre_pci_rung=pre_pci_rung_report(from_version, texts.get("upgrade", ""), upgrade_ok=upgrade_ok),
         data_move_phases=data_move_phases(texts.get("upgrade", "")),
         data_move_wait_s=data_move_wait_seconds(texts.get("upgrade", "")),
@@ -3390,6 +3407,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="seed every start in full instead of restoring a cached prepared store (the cache is "
         "on by default; it changes only the preparation, never what is judged, and a run that "
         "turns it off is not the release gate like any other non-default setting)",
+    )
+    ap.add_argument(
+        "--no-install-cache",
+        action="store_true",
+        help="install each previous client from PyPI with uv's own cache only, instead of from a baked wheel cache "
+        "when this host holds one (the cache is on by default; install-prev is a setup step and the same published "
+        "version is installed either way, but a run that turns it off is not the release gate like any other "
+        "non-default setting, as with --no-seed-cache)",
     )
     ap.add_argument(
         "--keep-work",
@@ -3545,6 +3570,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed_cache_dir=None if seed_off else seed_cache.default_cache_root(),
         seed_cache_off=seed_off,
         seed_inputs=seed_inputs,
+        install_cache_dir=None if args.no_install_cache else install_cache.default_root(),
+        install_cache_off="--no-install-cache" if args.no_install_cache else None,
     )
     cfg.work.mkdir(parents=True, exist_ok=True)
     say(f"upgrade rehearsal: candidate {label}; starting from {', '.join(versions)}")
