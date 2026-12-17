@@ -1084,6 +1084,7 @@ _bounded() {
 }
 
 _red_fix_escape=""   # the --red-fix reason once the hold was actually overridden; the push record carries it (Sam, 2026-11-22)
+_release_ci_report=""   # the release-PR CI count line nx ci check-hold printed (nexus-zzbtl.11); the push record carries it
 _gate_nx="${_nx_bin:-}"
 if [[ "$branch" == "develop" ]]; then
   [[ -n "$_gate_nx" ]] || _gate_nx="$(installed_nx_resolve || true)"
@@ -1105,12 +1106,14 @@ if [[ "$branch" == "develop" ]]; then
       # takes, as PUSH_HOLD_REPORT release-pr-ci lines in the summary. Report mode, owner release: the push goes on. An
       # installed nx older than the flag exits 2 "No such option"; the check is then run again without it, so the red hold
       # is still checked.
-      _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" --release-pr-ci || _gate_code=$?
+      # The command is told its bound (NX_PUSH_GATE_BUDGET_S) and measures the release-PR probe against what is left of it, so a
+      # slow red read plus a slow gh cannot get nx killed (exit 124) with a computed refusal unprinted.
+      NX_PUSH_GATE_BUDGET_S="$_gate_limit" _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" --release-pr-ci || _gate_code=$?
       # Click words it "No such option: --release-pr-ci" or "No such option '--release-pr-ci'." by version.
       if (( _gate_code == 2 )) && grep -Eq -- "No such option:? '?--release-pr-ci" "$_gate_file"; then
         _gate_code=0
         echo "PUSH_GATE_UNCHECKED release-pr-ci the installed client predates --release-pr-ci; the release-PR CI report was not made (the red hold is checked)" >&2
-        _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
+        NX_PUSH_GATE_BUDGET_S="$_gate_limit" _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
       fi
       if (( _gate_code == 0 || _gate_code == 13 )); then
         # The command's own lines: PUSH_GATE_UNCHECKED is a warning (stderr), everything else is the push summary.
@@ -1120,6 +1123,8 @@ if [[ "$branch" == "develop" ]]; then
             echo "$_gate_line" >&2
           else
             echo "$_gate_line"
+            # The count line of the release-PR report (nexus.ci_release_pr.COUNT_TOPIC): the push record carries its text.
+            if [[ "$_gate_line" == "PUSH_HOLD_REPORT release-pr-ci-count "* ]]; then _release_ci_report="${_gate_line#PUSH_HOLD_REPORT release-pr-ci-count }"; fi
             # The marker nx ci check-hold prints for an override (nexus.ci_push_gate.RED_FIX_APPLIED), matched as a line
             # prefix and nothing else: the reason after it is free text. The flag nothing needed prints another marker.
             if [[ "$_gate_line" == "PUSH_RED_FIX_APPLIED "* ]]; then _red_fix_escape="${NX_PUSH_RED_FIX:-}"; fi
@@ -1393,11 +1398,12 @@ _write_push_record() {
   local extra_args=() entry
   for entry in "${_check_skip_records[@]+"${_check_skip_records[@]}"}"; do extra_args+=(--skip "$entry"); done
   for entry in "${_check_proof_records[@]+"${_check_proof_records[@]}"}"; do extra_args+=(--proof-info "$entry"); done
+  [[ -z "$_release_ci_report" ]] || extra_args+=(--release-ci "$_release_ci_report")
   _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" || code=$?
-  # An installed nx that predates `--skip` and `--proof-info` answers "No such option" (exit 2): write the record without them
+  # An installed nx that predates `--skip`, `--proof-info` and `--release-ci` answers "No such option" (exit 2): write the record without them
   # rather than lose it, and say so, since the board then lacks them (the push summary above still names them).
   if (( code == 2 && ${#extra_args[@]} > 0 )) && grep -q "No such option" "$outfile"; then
-    echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --skip' or '--proof-info': the record was written without the check overrides and proofs (upgrade nx: scripts/reinstall-tool.sh)" >&2
+    echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --skip', '--proof-info' or '--release-ci': the record was written without the check overrides, proofs and release-PR CI count (upgrade nx: scripts/reinstall-tool.sh)" >&2
     code=0
     _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" || code=$?
   fi

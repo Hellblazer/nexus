@@ -488,18 +488,43 @@ def _base_options(fn: Any) -> Any:
     return fn
 
 
-def _report_release_pr_ci() -> None:
-    """Print the release-PR CI report lines of ``nx ci check-hold --release-pr-ci``; a read that fails warns and goes on."""
+#: When this module was imported, which is when ``nx ci check-hold`` starts running: the command's own clock for the budget the
+#: push script gives it (``NX_PUSH_GATE_BUDGET_S``), measured by :func:`_report_release_pr_ci`.
+_STARTED = time.monotonic()
+
+
+def _gate_budget() -> float | None:
+    """The push script's bound on this whole command, in seconds, from ``NX_PUSH_GATE_BUDGET_S``; None when not given or unusable."""
+    import os  # noqa: PLC0415 -- used here only
+
     from nexus import ci_release_pr  # noqa: PLC0415 -- deferred: CLI startup cost
 
     try:
-        running = ci_release_pr.probe()
+        value = float(os.environ.get(ci_release_pr.BUDGET_ENV, ""))
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _report_release_pr_ci() -> None:
+    """Print the release-PR CI report lines of ``nx ci check-hold --release-pr-ci``, then one count line (so a quiet pass says
+    what it read); a read that fails warns and goes on. The probe gets what is left of the push script's bound on the command, up
+    to its own 5 s, so a slow red read before it cannot get the command killed."""
+    from nexus import ci_release_pr  # noqa: PLC0415 -- deferred: CLI startup cost
+
+    deadline = ci_release_pr.probe_deadline(_gate_budget(), time.monotonic() - _STARTED)
+    if deadline <= 0:
+        click.echo("PUSH_GATE_UNCHECKED release-pr-ci no time left in the push gate's bound; the release-PR CI report was not made", err=True)
+        return
+    try:
+        probed = ci_release_pr.probe(deadline_s=deadline)
     except Exception as exc:  # noqa: BLE001 -- report mode: a probe that fails never holds or breaks a push
         seen = (f"{type(exc).__name__}: {exc}".splitlines() or [""])[0][:300]
         click.echo(f"PUSH_GATE_UNCHECKED release-pr-ci could not be read ({seen}); the release-PR CI report was not made", err=True)
         return
-    for line in ci_release_pr.report_lines(running):
+    for line in ci_release_pr.report_lines(probed.running):
         click.echo(line)
+    click.echo(f"{ci_release_pr.REPORT} {ci_release_pr.COUNT_TOPIC} {probed.count_line()}")
 
 
 @ci_group.command(name="check-hold")
@@ -523,7 +548,9 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
     could not be read, warns (PUSH_GATE_UNCHECKED on standard error) and exits 0.
 
     `--release-pr-ci` also prints a PUSH_HOLD_REPORT release-pr-ci line for each queued or running CI run of an open release/*
-    PR into main, whose runners this push would take. Report mode, owner release: it never refuses.
+    PR into main, whose runners this push would take, then one `PUSH_HOLD_REPORT release-pr-ci-count` line (release PRs, runs
+    examined, runs in flight). Report mode, owner release: it never refuses. The verdict's lines are printed before the probe runs,
+    and the probe gets at most what is left of `NX_PUSH_GATE_BUDGET_S` (the push script's bound on this command) less a margin.
     """
     from nexus import ci_push_gate, ci_push_record  # noqa: PLC0415 -- deferred: CLI startup cost
 
@@ -548,10 +575,20 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
         if red_fix is not None:
             click.echo(f"{ci_push_gate.RED_FIX_UNNEEDED} {reason} (not needed: the red could not be read)")
         return
-    # The report runs after the red read, so its gh calls never spend the hold's time bound, and before the verdict's lines,
-    # so a refused push still shows it.
+    # The verdict's lines are printed (click.echo flushes each) before the report's gh calls run, so a probe that runs long
+    # cannot take a computed refusal with it when the push script's bound ends the command.
+    refused = _emit_hold(verdict, identity, identity_error, base, tips, red_fix, reason, blank_red_fix)
     if release_pr_ci:
         _report_release_pr_ci()
+    if refused:
+        raise SystemExit(CHECK_HOLD_REFUSED)
+
+
+def _emit_hold(verdict: Any, identity: str, identity_error: Exception | None, base: str, tips: tuple[str, ...],
+               red_fix: str | None, reason: str, blank_red_fix: bool) -> bool:
+    """Print what the hold's verdict says; True when the push is refused (the caller exits 13 once it has run the rest)."""
+    from nexus import ci_push_gate  # noqa: PLC0415 -- deferred: CLI startup cost
+
     who = f"{verdict.owner or 'no owner'}" + (f" ({verdict.owner_alias})" if verdict.owner_alias else "")
     if verdict.refuse and identity_error is not None:
         seen = (f"{type(identity_error).__name__}: {identity_error}".splitlines() or [""])[0][:300]
@@ -559,10 +596,10 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
                    f"({seen}); the hold was not applied. `nx identity show` says what this process holds", err=True)
         if red_fix is not None:
             click.echo(f"{ci_push_gate.RED_FIX_UNNEEDED} {reason} (not needed: the caller's identity could not be read)")
-        return
+        return False
     if verdict.refuse and red_fix is not None:
         click.echo(f"{ci_push_gate.RED_FIX_APPLIED} {reason} ({base} is red at {verdict.sha}, owned by {who}; the hold was overridden)")
-        return
+        return False
     if verdict.refuse:
         ending = f" ({tips[-1][:12]})" if tips else ""
         click.echo(f"PUSH_REFUSED_DEVELOP_RED {base} is red at {verdict.sha} and owned by {who}; this push{ending} is from neither the "
@@ -579,11 +616,12 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
                        "--red-fix '<reason>', so the push is on the record.")
         click.echo("Hold your pushes until the red clears, or hand the fix to the owner. A push that is the fix: "
                    "--red-fix '<reason>', on the record.")
-        raise SystemExit(CHECK_HOLD_REFUSED)
+        return True
     if verdict.unchecked:
         click.echo(f"PUSH_GATE_UNCHECKED {verdict.detail}", err=True)
     if red_fix is not None:
         click.echo(f"{ci_push_gate.RED_FIX_UNNEEDED} {reason} (not needed: {verdict.detail})")
+    return False
 
 
 _SKIP_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
@@ -626,11 +664,14 @@ def _parse_proofs(values: tuple[str, ...]) -> dict[str, dict[str, Any]]:
               help="CHECK=REASON (repeatable): a push-time check the push overrode, written into the record body under skips.")
 @click.option("--proof-info", "proofs", multiple=True, callback=lambda _ctx, _param, values: _parse_proofs(values),
               help="LEG=TREE12,STARTED,SECONDS,HOST (repeatable): a heavy-leg proof the push relied on, written under proofs.")
+@click.option("--release-ci", default=None, help="The release-PR CI count line the push saw (release PRs, runs examined, in flight): "
+              "written into the record body as release_ci, report data for a later hold decision.")
 def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_sha: str, to_sha: str, count: int | None,
-                       red_fix: str | None, skips: dict[str, str], proofs: dict[str, dict[str, Any]]) -> None:
+                       red_fix: str | None, skips: dict[str, str], proofs: dict[str, dict[str, Any]],
+                       release_ci: str | None) -> None:
     """Write the push record of a push that landed: one tuple on board/ci/<BASE>--push.
 
-    The record's dims are from=<your identity id, or unknown>, kind=push, sha=<TO_SHA>; its body {base: FROM_SHA, n, proofs, skips, red_fix} (each only when given).
+    The record's dims are from=<your identity id, or unknown>, kind=push, sha=<TO_SHA>; its body {base: FROM_SHA, n, proofs, skips, release_ci, red_fix} (each only when given).
     The owner stamper links base to tip to order the branch's tips and maps the record's sender-session stamp to the pusher.
     A failed stamped write is retried once as a minimal unstamped record (base, tip, from), so the chain keeps its link. The
     red_fix reason (the push script passes it when --red-fix overrode the hold), each --skip CHECK=REASON (a push-time check
@@ -652,4 +693,4 @@ def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_s
     except Exception as exc:  # noqa: BLE001 -- the push landed
         click.echo(f"PUSH_RECORD_FAILED the tuple store could not be opened: {type(exc).__name__}: {exc} (the push stands, no record was written)")
         return
-    click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs))
+    click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs, release_ci))

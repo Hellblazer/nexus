@@ -595,9 +595,9 @@ jobs:
       - name: Release-PR carry (nexus-zzbtl.9; owner release; off unless vars.NX_RELEASE_PR_CARRY is on)
         id: carry
         # A push to a release PR (into main) that changes only changelogs (changelog/unreleased/*.md, CHANGELOG.md, conexus/CHANGELOG.md)
-        # reruns the units that failed on the previous head; the pytest legs and integration shards that passed there are carried
-        # (skipped inside their own job, which ends success). The lint family and the changelog readers (test-carry-changed) always
-        # rerun. On 2026-12-15 a CHANGELOG-only commit restarted all 40 checks because the predicate above diffs against main. The
+        # on a previous head whose run COMPLETED fully green carries the pytest legs and integration shards (skipped inside their own
+        # job, which ends success). The lint family and the changelog readers (test-carry-changed) always rerun, and any other state
+        # of the previous head (red, cancelled, still running, cut off part way) is a full run. On 2026-12-15 a CHANGELOG-only commit restarted all 40 checks because the predicate above diffs against main. The
         # script reads the previous head's check runs of this workflow (paginated) and answers a full run on any doubt: an API
         # failure, a run still in progress, any path outside the three changelog paths (a tests/ file included), a previous head
         # whose carry-base-<sha> artifact is missing or differs from this run's tested base, an event other than synchronize.

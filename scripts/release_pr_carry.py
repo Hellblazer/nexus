@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Release-PR carry: a changelog-only push to a release PR reruns what failed, not all 40 checks.
+"""Release-PR carry: after a fully green run, a changelog-only push to a release PR carries the shard legs and the integration
+family instead of rerunning all 40 checks.
 
 nexus-zzbtl.9 (Sam, 2026-12-15, T2 nexus/release-process-deep-cut-analysis-2026-12-15 section 3 and 6; owner: release).
 On 2026-12-15 a CHANGELOG-only commit pushed to the 8.9.0 release PR cancelled a run at 13 min and restarted every check,
@@ -50,8 +51,7 @@ judgement, by induction (a carried head's own gate steps end ``success`` only be
 way). The fan-in is skipped whenever the verdict fails, so a red shard, lint group or integration shard on the previous head, a
 gate that was cancelled, timed out, skipped or absent, or a run cut off part way (the 8.9.0 changelog push came 13 minutes into a
 run, with legs cancelled) is a full run. A failed unit never explains a failed gate; the earlier "explained by a failed unit"
-rule is gone. What this narrows: a carry now needs a fully green previous run, so the per-unit rerun of a failed shard is reached
-only for a unit the gate did not judge red.
+rule is gone. What this narrows: a carry needs a fully green previous run, and it never reruns one red shard on its own.
 
 ``pytest-gate`` accepts the carried units only against the proof this writes (``carry_proof``) and re-reads each proof check
 run by id from the API: ``success`` and the recorded head sha. The whole-run fan-in needs every shard's report, so it does
@@ -59,7 +59,7 @@ not run on a carry. Every doubt, an API failure included, is a full run.
 
 Shadow mode (``release_pr_carry.py shadow``, nexus-zzbtl.12; report only, owner: release): while the switch is off, ci.yml
 still runs the decision on the real evidence with the switch forced on, and records the answer: the step summary and one JSON
-line, ``carry-shadow-<head sha>`` (``would_carry``, ``carried``, ``rerun``, ``reason``, ``notes``, ``error``). It changes
+line, ``carry-shadow-<head sha>`` (``would_carry``, ``carried``, ``rerun``, ``reason``, ``notes``, ``error``, ``run_id``, ``run_attempt``). It changes
 nothing: it has no step output, nothing reads it, every job runs, and a failure in it (an exception, an unwritable file, a bad
 argument) is a note and exit 0. With the switch on the real decision runs and the shadow does not.
 
@@ -532,7 +532,8 @@ def shadow_record(a: argparse.Namespace, d: "Decision | None", error: str = "") 
     return {"head": a.head, "before": a.before, "tested_base": a.tested_base, "switch": "off",
             "would_carry": bool(d and d.carry), "carried": list(d.carried) if d else [], "rerun": list(d.rerun) if d else [],
             "reason": _flat(d.reason) if d else "", "notes": [_flat(n) for n in d.notes] if d else [],
-            "error": _flat(error)}
+            "error": _flat(error), "run_id": _flat(os.environ.get("GITHUB_RUN_ID", "")),
+            "run_attempt": _flat(os.environ.get("GITHUB_RUN_ATTEMPT", ""))}
 
 
 def shadow_markdown(rec: dict) -> str:

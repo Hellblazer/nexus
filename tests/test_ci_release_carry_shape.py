@@ -239,8 +239,16 @@ def test_the_shadow_changes_nothing_no_output_no_if_no_env_reads_it():
     for j, job in JOBS.items():
         assert "carry-shadow" not in str(job.get("if", "")) and "shadow" not in str(job.get("needs", ""))
     assert "shadow" not in re.sub(r"#.*", "", json.dumps(JOBS["pytest-gate"]))
-    # a carry decision never reads the artifact names it uploads: carry-base- and carry-shadow- do not overlap
-    assert not re.fullmatch(r"carry-base-([0-9a-f]{40})", "carry-shadow-" + "a" * 40)
+    # a carry decision never reads the shadow record: the artifact names ci.yml really uploads, rendered with a sha, go through the
+    # parser the decision uses, and only the carry-base one is a tested base
+    sha = "a" * 40
+    base_up = [s for s in JOBS["changes"]["steps"] if str(s.get("with", {}).get("name", "")).startswith("carry-base-")]
+    assert len(base_up) == 1
+    base_name = base_up[0]["with"]["name"].replace("${{ steps.tested.outputs.base }}", sha)
+    shadow_name = up["with"]["name"].replace("${{ github.event.pull_request.head.sha }}", sha)
+    assert base_name == f"carry-base-{sha}" and shadow_name == f"carry-shadow-{sha}"
+    assert carry.bases_from_artifacts([{"name": shadow_name}]) == []
+    assert carry.bases_from_artifacts([{"name": base_name}, {"name": shadow_name}]) == [sha]
 
 
 def test_the_shadow_record_is_uploaded_under_the_head_sha_after_a_failed_shadow_too():
@@ -253,7 +261,9 @@ def test_the_shadow_record_is_uploaded_under_the_head_sha_after_a_failed_shadow_
 
 def test_the_switch_on_still_runs_the_real_decision_with_no_shadow():
     assert "vars.NX_RELEASE_PR_CARRY == 'on'" in _carry_step()["run"]
-    assert "!_shadow" not in str(_carry_step().get("if", "")) and not _carry_step().get("if")
+    real = _carry_step()
+    assert not real.get("if") and "shadow" not in json.dumps(real).lower(), "the real decision step knows nothing of the shadow"
+    assert "--enabled" in real["run"] and "--json" not in real["run"]
 
 
 # --- a carried unit starts, finds its name, skips every later step and ends success ------------------------
