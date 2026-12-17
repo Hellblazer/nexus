@@ -428,8 +428,10 @@ pointed `UV_CACHE_DIR` at the entry, which left HOME's cache empty, so the judge
 
 Measured on chas (lab-s, 2026-12-16, 7.76.0, uv 0.12.24, a scratch install root; PyPI was fast that
 night, a cold install took 44 s): digest check of the 8,090 MB entry 8.7 s, seeding HOME's cache 1.4 s
-(41,708 files hardlinked, none copied), `install-prev` 0.9 s with 0.0 MB from PyPI (11.5 s with both
-checks). A `package-upgrade`-shaped `uv tool install --force` of 7.99.0 in that HOME took 1.5 s and
+(41,708 `archive-v0` files hardlinked, none of them refused; the other files of the tree are copies),
+`install-prev` itself 0.9 s with 0.0 MB from PyPI. The whole step took 11.5 s: the 11.0 s of those three
+and about 0.5 s for the entry lookup, two short uv calls and the manifest touch. The step's worst case is
+2100 s (a cached attempt's 600 s ceiling, the retry's 600 s, the plain install's 900 s), plus the 10 s above. A `package-upgrade`-shaped `uv tool install --force` of 7.99.0 in that HOME took 1.5 s and
 fetched 45.9 MB; the same command on an empty HOME cache fetched 793.6 MB (3.8 s that night). The slow
 download that broke the 900 s ceiling did not recur, so the slow case itself is not measured.
 

@@ -79,7 +79,7 @@
 # conexus==X.Y.Z`: uv still resolves against PyPI and installs what it resolves, and only wheels it already holds are not
 # downloaded again. The "install (setup)" row of each table says which way it went, how many MB uv still fetched and how the
 # files were put in HOME. A host with no entry, an entry baked by another uv minor version, a failed digest check, or a cached
-# attempt that failed twice installs from PyPI as before, and none of that changes what is judged (--no-install-cache does the
+# attempt that failed twice installs from PyPI as before (worst case for the step: 600 + 600 + 900 s), and none of that changes what is judged (--no-install-cache does the
 # same on purpose and, like --no-seed-cache, is a non-default setting). A start with no usable entry in the store is listed as
 # "INSTALL CACHES MISSING"; add it, with no seed: scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version X.Y.Z.
 #

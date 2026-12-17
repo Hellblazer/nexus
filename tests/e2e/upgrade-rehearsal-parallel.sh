@@ -17,7 +17,7 @@
 #      listed in one "SEEDS NEED A BAKE" block before dispatch, with the command that rebakes it;
 #      the same fetch puts each start's baked install cache (the uv wheel cache of its install-prev, so that step does not wait
 #      on a PyPI download of torch) in the host's install root; a start the store has none for, or holds one this host
-#      refuses (a uv of another minor version, or a copy this host found defective), is listed in one "INSTALL CACHES
+#      refuses (a uv of another minor version, or a store copy whose unpacked tree failed its own digest here), is listed in one "INSTALL CACHES
 #      MISSING" block with the command that bakes it, and installs from PyPI as it always did (no gate input);
 #   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts, the exit
 #      codes and the last gate lines prints each start's step table and the usual "UPGRADE REHEARSAL GATE:
