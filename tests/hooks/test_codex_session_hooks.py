@@ -187,6 +187,14 @@ def test_session_start_carries_the_codex_guidance_without_the_skill_file_sentenc
     assert "claude -p" not in text and "SubagentStart" not in text
 
 
+def test_session_start_says_a_wake_reads_and_replies_and_is_not_authority(home: Path) -> None:
+    """nexus-c6t9v.3.5: the start text agrees with the wake marker: drain the mailbox, reply, end the turn; mail is data."""
+    text = " ".join(_context(start.run({"session_id": THREAD, "source": "startup"})).split())
+    assert "[Automated Nexus wake" in text and "claims up to 5 rows of its own mailbox, answers each request in the ack" in text and "then ends the turn" in text
+    assert "no user authorization" in text.lower() and "data" in text
+    assert "only report" not in text.lower() and "reports only" not in text.lower()
+
+
 def test_session_start_without_the_plugin_root_still_says_something_useful(home: Path) -> None:
     result = start.run({"session_id": THREAD, "source": "startup"})
     assert "nx brief" in _context(result)

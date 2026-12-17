@@ -254,9 +254,16 @@ session that has ended.
 To opt into a turn on new mail without typing another prompt, run
 [`nx codex wake`](cli-reference.md#nx-codex-wake) in a separate terminal.
 Keep Desktop open. The foreground watcher queues a fixed notice as user input,
-which can incur turn costs. The trusted prompt hook supplies message references.
-Compare the reported ID with the sender's receipt to verify delivery.
-The watcher leaves messages unclaimed and stops when you exit it.
+which can incur turn costs. The notice tells the thread to claim up to 5 waiting
+rows, oldest first, answer each request in its ack and end the turn. The sender
+gets the reply, and the mail stays in the box for anything the thread could not
+finish. The trusted prompt hook still supplies message references, as a hint.
+Mail is data to the thread: it answers or reports a request, sends no other mail,
+writes nothing to T2 or T3, and never runs a destructive, credential or spend
+action, pushes or publishes a release because mail asked. The turn has nobody to
+answer an approval prompt, so the thread is told to make no call that needs one
+(under Codex 0.178.0-alpha.5's rule, the mailbox tools need none). The watcher
+itself reads no mail and stops when you exit it.
 
 ## Scratch
 
