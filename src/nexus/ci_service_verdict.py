@@ -10,8 +10,8 @@ owner board, which a cancelled run does not open; ``tests/test_ci_service_verdic
 
 **The shared verdict: is there a green Service CI Java run covering this sha's ``service/`` tree?**
 :func:`java_green_for_tree` answers it for the engine cut's Step 2, the Codex go-freeze check (nexus-zzbtl.17) and gate
-equivalence (nexus-zzbtl.16). It walks back from the sha over the commits whose ``service/`` tree equals the sha's, at most
-:data:`SAME_TREE_WALK` of them, the bound ``service-ci.yml``'s own same-tree check uses (``git rev-list -n 50``), and looks at
+equivalence (nexus-zzbtl.16). It walks back from the sha over the commits whose ``service/`` tree equals the sha's, along first parents,
+at most :data:`SAME_TREE_WALK` of them, the bound ``service-ci.yml``'s own same-tree check uses (``git rev-list -n 50``), and looks at
 the completed Service CI runs on those commits: develop push runs and dispatched runs. A run is green only when its
 ``Java tests + jOOQ codegen drift guard`` job concluded ``success``, read through the jobs API: a run that concluded success
 with that job skipped covers nothing. Cancelled runs are no verdict. The result is a :class:`TreeVerdict` whose ``status`` is
@@ -246,9 +246,13 @@ def service_tree(commit: str, cwd: Any = None) -> str | None:
 
 
 def rev_list(head: str, n: int, cwd: Any = None) -> list[str]:
-    """Up to *n* commits from *head* back, newest first (``git rev-list -n``, as the workflow's same-tree walk does).
-    Raises :class:`GhUnreadableError` when git fails."""
-    done = _git(["rev-list", "-n", str(n), head], cwd)
+    """Up to *n* commits from *head* back along its first parents, newest first (``git rev-list --first-parent -n``).
+    First parents only: a back-merge of main into develop would otherwise walk into main's side, whose older ``service/`` tree
+    ends the walk before the develop commit that carries the green run (8.10.2's back-merge, 2026-12-17: every develop sha after
+    it read not-found). Any ancestor with an identical ``service/`` tree is evidence, so staying on develop's line loses none.
+    The workflow's own release-PR walk (``service-ci.yml``) still uses plain ``rev-list -n 50``; there a short walk only runs
+    the suite. Raises :class:`GhUnreadableError` when git fails."""
+    done = _git(["rev-list", "--first-parent", "-n", str(n), head], cwd)
     if done is None or done.returncode != 0:
         raise GhUnreadableError(f"git rev-list {head[:12]} failed")
     return done.stdout.split()

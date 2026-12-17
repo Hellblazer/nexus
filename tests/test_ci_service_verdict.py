@@ -405,6 +405,32 @@ def test_the_real_layers_do_not_cover_across_a_service_change(repo: Path, gh: _G
     assert sv.java_green_for_tree(REPO, tip, cwd=repo).status == "not-found"
 
 
+def test_the_walk_follows_first_parents_across_a_back_merge_of_an_older_service_tree(repo: Path, gh: _Gh, monkeypatch: pytest.MonkeyPatch) -> None:
+    """8.10.2's back-merge (2026-12-17): plain rev-list walked into main's side, met main's older service/ tree and stopped, so
+    every develop sha after the merge read not-found although the develop commit with the same tree had a green Java job."""
+    clock = iter(range(1_700_000_000, 1_700_100_000, 60))  # rev-list orders by committer date: main's release is newer than green
+
+    def at(fn, *args):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"@{next(clock)} +0000")
+        return fn(repo, *args)
+
+    at(_vcs, "checkout", "-q", "-b", "main")
+    at(_commit, "service/a.txt", "1")
+    at(_vcs, "checkout", "-q", "-b", "develop")
+    green = at(_commit, "service/a.txt", "2")          # develop's service/ tree, Java green here
+    at(_vcs, "checkout", "-q", "main")
+    at(_commit, "docs/release.md", "r")                # a release commit on main, main's older service/ tree, newer than green
+    at(_vcs, "checkout", "-q", "develop")
+    at(_vcs, "merge", "-q", "--no-ff", "-m", "back-merge main", "main")
+    tip = at(_commit, "docs/y.md", "y")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    assert _vcs(repo, "rev-parse", f"{tip}:service") == _vcs(repo, "rev-parse", f"{green}:service")
+    gh.runs[green] = [_run(8, head=green, conclusion="success")]
+    gh.jobs[8] = [{"name": sv.JAVA_JOB, "conclusion": "success"}]
+    got = sv.java_green_for_tree(REPO, tip, cwd=repo)
+    assert (got.status, got.covering_sha) == ("green", green)
+
+
 def test_the_java_job_is_read_through_the_jobs_api_not_the_run_conclusion(repo: Path, gh: _Gh) -> None:
     tip = _commit(repo, "service/a.txt", "1")
     gh.runs[tip] = [_run(7, head=tip, conclusion="success")]
