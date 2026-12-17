@@ -201,7 +201,7 @@ def test_a_wait_longer_than_the_steps_own_rounding_is_unreadable_and_says_why() 
     ("step_s", "wait_s", "state"),
     [(100.0, 100.4, "within"), (100.0, 100.6, "unreadable"),   # "1 m 40 s": rounded to the second, so half a second
      (30.0, 30.04, "within"), (30.0, 30.2, "unreadable"),       # "30.0 s": rounded to a tenth
-     (3720.0, 3745.0, "within"), (3720.0, 3760.0, "unreadable")],   # "1 h 02 m": rounded to the minute, so 30 s
+     (3720.0, 3775.0, "within"), (3720.0, 3790.0, "unreadable")],   # "1 h 02 m": seconds dropped, so up to 59.5 s under
 )
 def test_the_clamp_allows_only_the_rounding_of_the_form_the_step_was_printed_in(step_s: float, wait_s: float, state: str) -> None:
     rung = ur.pre_pci_rung_report("7.76.0", _with_wait(step_s, wait_s), upgrade_ok=True)
@@ -310,3 +310,21 @@ def test_a_mismatched_split_shows_in_the_table_and_fails_nothing() -> None:
     )
     assert v["state"] == "PASSED" and v["findings"] == []
     assert "data-move split (record only)" in ur.format_table(v) and "600" in ur.format_table(v)
+
+
+def test_a_split_with_many_phases_is_judged_within_its_own_rounding_not_a_flat_second() -> None:
+    phases = {f"p{i}": 10.1 for i in range(30)}
+    near = ur.data_move_split_check(_with_wait(900.0, 301.5, phases))  # sum 303.0: 1.5 s off, within 30 tenths-halves (1.55 s)
+    assert near["mismatch"] is False
+    far = ur.data_move_split_check(_with_wait(900.0, 301.0, phases))  # 2.0 s off: over 1.55 s
+    assert far["mismatch"] is True
+
+
+def test_a_mismatch_with_no_total_says_so_in_the_table_and_never_prints_none() -> None:
+    v = ur.build_verdict(
+        from_version="8.2.0", target="wheel w", steps=_steps(), findings=[], prepare=PREPARED, floor=50_000,
+        data_move_phases={"a": 600.0}, data_move_wait_s=None,
+        data_move_split_check={"phases_sum_s": 600.0, "total_s": None, "mismatch": True, "unparsed": []},
+    )
+    table = ur.format_table(v)
+    assert "the wait printed no total" in table and "None" not in table.split("data-move split", 1)[1].splitlines()[0]

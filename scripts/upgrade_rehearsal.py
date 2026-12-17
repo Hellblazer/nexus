@@ -1177,9 +1177,9 @@ def upgrade_ceiling_for(
 _SUMMARY_DURATION_RE = re.compile(r"^\s*(?:(\d+) h (\d+) m|(\d+) m (\d+) s|(\d+(?:\.\d+)?) s)\s*(?:\(failed\))?\s*$")
 
 
-#: What the step summary's duration rounds to (``step_report.format_duration``): a tenth of a second under a minute, the second to
-#: the hour, the minute from an hour up. A figure read back is within this of the true time.
-_ROUNDING_S = {"plain": 0.05, "minutes": 0.5, "hours": 30.0}
+#: How far the step summary's duration can read under the true time (``progress.step_report.format_duration``): a tenth of a second
+#: under a minute, the second to the hour, and from an hour up the seconds are dropped after rounding to the second, so up to 59.5 s.
+_ROUNDING_S = {"plain": 0.05, "minutes": 0.5, "hours": 60.0}
 _SUMMARY_ROW_RE = re.compile(
     r"^\s*\d+\.\s+(?P<what>.+?)\s{2,}(?P<dur>\d+ h \d+ m|\d+ m \d+ s|\d+(?:\.\d+)? s)\s*(?:\(failed\))?\s*$"
 )
@@ -1230,8 +1230,8 @@ def step_rows(upgrade_text: str) -> dict[str, float]:
 
 _DATA_MOVE_PHASE_RE = re.compile(r"^data-move phase (?P<name>.+): (?P<secs>\d+\.\d)s$")
 _DATA_MOVE_TOTAL_RE = re.compile(r"^data-move wait total: (\d+\.\d)s$")
-#: The split's own rounding: each of its lines is to a tenth, so the sum of N lines is within N tenths of the total, and a gap of more
-#: than a second is a split that does not add up (the wait's lines are not all there, or are from another wait).
+#: The split's own rounding: each line and the total are to a tenth, so N phases sum to within 0.05 * (N + 1) s of the total. A gap
+#: over that, or over this floor when N is small, is a split that does not add up (lines missing, or from another wait).
 DATA_MOVE_SPLIT_TOLERANCE_S: float = 1.0
 
 
@@ -1276,7 +1276,7 @@ def data_move_split_check(upgrade_text: str) -> dict | None:
     if not phases and total is None and not unparsed:
         return None
     total_sum = round(sum(phases.values()), 1)
-    mismatch = bool(unparsed) or total is None or not phases or abs(total_sum - total) > DATA_MOVE_SPLIT_TOLERANCE_S
+    mismatch = bool(unparsed) or total is None or not phases or abs(total_sum - total) > max(DATA_MOVE_SPLIT_TOLERANCE_S, 0.05 * (len(phases) + 1))
     return {"phases_sum_s": total_sum, "total_s": total, "mismatch": mismatch, "unparsed": unparsed}
 
 
@@ -2140,7 +2140,8 @@ def format_table(verdict: dict) -> str:
     if verdict.get("data_move_phases_mismatch"):
         lines.append(
             f"data-move split (record only): the phases add up to {verdict.get('data_move_phases_sum_s'):g} s "
-            f"and the wait's total is {verdict.get('data_move_wait_s')} s, or a phase line was malformed"
+            + ("and the wait printed no total" if verdict.get("data_move_wait_s") is None else f"and the wait's total is {verdict['data_move_wait_s']:g} s")
+            + ", or a phase line was malformed"
         )
     sr = verdict.get("store_rows")
     if sr:
