@@ -69,6 +69,9 @@ def test_engine_compares_endpoints_and_ignores_working_copy(repo: Path) -> None:
     ("engine-3h", "src/nexus/db/t2/__init__.py"),
     ("engine-3h", "uv.lock"),
     ("engine", "src/nexus/catalog/client.py"),
+    # Every wheel input reaches the legs that boot the client.
+    *[(leg, path) for leg in ("engine-3h", "engine-3j")
+      for path in ("pyproject.toml", "conexus/plans/x.yaml", "conexus/daemon/x.py", "dt/scripts/x.scpt", "README.md", "LICENSE")],
 ])
 def test_changed_input_is_named_but_report_does_not_block(repo: Path, leg: str, path: str) -> None:
     tree = commit(repo, "service/A.java")
@@ -125,6 +128,7 @@ def test_a_path_outside_every_engine_leg_stays_equivalent(repo: Path, leg: str) 
     ("engine-java", "src/nexus/catalog/client.py"),   # Service CI never runs the client
     ("engine-native", "src/nexus/catalog/client.py"),
     ("engine-3h", "tests/e2e/cloud-leg.sh"),           # only 3j drives the cloud leg
+    ("engine-3j", "scripts/upgrade_boot_seed.py"),      # only 3h seeds an upgrade
 ])
 def test_another_legs_input_does_not_void_this_leg(repo: Path, leg: str, outside: str) -> None:
     tree = commit(repo, "service/pom.xml")

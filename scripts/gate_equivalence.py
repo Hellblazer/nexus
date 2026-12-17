@@ -33,7 +33,7 @@ from native_trip_wire_svc import INPUT_PREFIXES as NATIVE_INPUTS
 # Files, directories (trailing slash) and filename prefixes (trailing *).
 _BUILD: tuple[str, ...] = ("service/", "scripts/build-gate-jar.sh", "scripts/mvnw-leased.sh",
                            "scripts/lib/", "src/nexus/engine_version.py")
-_ENV: tuple[str, ...] = ("pyproject.toml", "uv.lock", "constraints.txt", "overrides.txt")
+_ENV: tuple[str, ...] = ("pyproject.toml", "uv.lock")
 _WHEEL: tuple[str, ...] = (*_ENV, "src/", "conexus/plans/", "conexus/daemon/", "dt/scripts/", "README.md", "LICENSE")
 _SUBSTRATE: tuple[str, ...] = ("tests/_*", "tests/db/_*", "tests/fixtures/")
 _JAVA: tuple[str, ...] = (
@@ -43,8 +43,8 @@ _JAVA: tuple[str, ...] = (
     "scripts/assert_bge_gates_ran.py",
 )
 # 3h boots this checkout's client (uv run --project REPO nx daemon service
-# start, nx doctor) and the seed imports nexus.db and nexus.catalog, so the
-# whole wheel is an input, not just the engine build.
+# start, nx doctor), so the whole wheel is an input, not just the engine
+# build. The seed itself runs under the previous release's client (uvx).
 _BOOT: tuple[str, ...] = (*_BUILD, *_WHEEL, "scripts/upgrade_boot_writes.py", "scripts/upgrade_boot_seed.py")
 _ROUTES: tuple[str, ...] = (
     *_BUILD, *_WHEEL, *_SUBSTRATE, "tests/e2e/cloud-leg.sh", "tests/e2e/lib/cloud_leg*", "tests/e2e/lib/python.sh",
