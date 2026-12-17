@@ -435,6 +435,10 @@ class TestSrcScansInTheCappedTier:
 
     @pytest.fixture()
     def repo(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        return self.make_repo(tmp_path)
+
+    @staticmethod
+    def make_repo(tmp_path: pathlib.Path) -> pathlib.Path:
         def git(*a: str) -> None:
             subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
 
@@ -444,7 +448,7 @@ class TestSrcScansInTheCappedTier:
         _write(tmp_path, "scripts/tool.py", "T = 1\n")
         _write(tmp_path, "tests/__init__.py")
         _write(tmp_path, "tests/daemon/__init__.py")
-        _write(tmp_path, self.GATE,
+        _write(tmp_path, TestSrcScansInTheCappedTier.GATE,
                "from pathlib import Path\nSRC_ROOT = Path(__file__).resolve().parents[2] / 'src' / 'nexus'\n"
                "def test_flock_users_are_allowed():\n    assert all('lock_fd' not in p.read_text() for p in SRC_ROOT.rglob('*.py'))\n")
         _write(tmp_path, "tests/test_scans_scripts.py",
@@ -469,18 +473,29 @@ class TestSrcScansInTheCappedTier:
         assert self.GATE in got.files, sorted(got.files)
         assert any('"src/nexus/*.py"' in w for w in got.files[self.GATE]), got.files[self.GATE]
 
+    def test_a_change_outside_src_does_not_bring_the_scan_into_the_direct_tier(self, repo: pathlib.Path) -> None:
+        got = sat.select(repo, ["src/nexus/codex_wake.py", "scripts/tool.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert self.GATE in got.files  # src/nexus/codex_wake.py is still in the diff
+        only = sat.select(repo, ["scripts/tool.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert self.GATE not in only.files
+
+class TestStep5LeavesTheCappedTierNarrow:
+    """Guards, not drivers: these held before step 5 and must hold after it. Step 5 added the src-rooted scans to the capped
+    tier; these pin what it must not add with them (repo-wide scans, scans rooted outside ``src/``, hand-written globs) and
+    that the uncapped selection is as it was."""
+
+    GATE = TestSrcScansInTheCappedTier.GATE
+
+    @pytest.fixture()
+    def repo(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        return TestSrcScansInTheCappedTier.make_repo(tmp_path)
+
     def test_the_other_wide_readers_stay_out_of_the_capped_tier(self, repo: pathlib.Path) -> None:
         got = sat.select(repo, ["src/nexus/codex_wake.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
         assert got.capped
         assert "tests/test_scans_anywhere.py" not in got.files  # repo-wide: no root to read
         assert "tests/test_scans_scripts.py" not in got.files  # rooted outside src/
         assert "tests/test_imports_wake.py" in got.files  # the direct importer, as before
-
-    def test_a_change_outside_src_does_not_bring_the_scan_into_the_direct_tier(self, repo: pathlib.Path) -> None:
-        got = sat.select(repo, ["src/nexus/codex_wake.py", "scripts/tool.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
-        assert self.GATE in got.files  # src/nexus/codex_wake.py is still in the diff
-        only = sat.select(repo, ["scripts/tool.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
-        assert self.GATE not in only.files
 
     def test_the_uncapped_selection_is_unchanged(self, repo: pathlib.Path) -> None:
         got = sat.select(repo, ["src/nexus/codex_wake.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=None)
@@ -492,7 +507,6 @@ class TestSrcScansInTheCappedTier:
         _write(repo, "tests/test_names_glob.py", "from pathlib import Path\nL = list(Path('.').glob('src/nexus/*.py'))\n")
         got = sat.select(repo, ["src/nexus/codex_wake.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
         assert "tests/test_names_glob.py" not in got.files
-
 
 # ── step 6: the estimate counts tests with no recorded time, and reads wall time from CI's fit ─────
 
@@ -559,11 +573,20 @@ class TestEstimate:
         est = sat.estimate(tree, ["tests/test_a.py"], everything=False)
         assert est["missing"] == 2
 
-    def test_wall_time_is_cis_fit_of_the_total_in_minutes(self, tree: pathlib.Path) -> None:
-        a, b = sat.CI_WALL_FIT
-        assert (a, b) == (2.65, 0.277)
-        est = sat.estimate(tree, ["tests/test_a.py", "tests/test_b.py"], everything=False)
-        assert est["wall_min"] == pytest.approx(a + b * est["total_s"] / 60)
+    def test_wall_time_is_between_serial_over_eight_and_serial(self, tmp_path: pathlib.Path) -> None:
+        """Behaviour of the fit, not its constants: a fixed start-up cost plus a share of the serial time, so a big selection
+        is far under its serial time and well over the old serial-over-eight, and doubling it less than doubles the wall."""
+        def wall(n: int) -> tuple[float, float]:
+            root = tmp_path / f"n{n}"
+            _write(root, ".test_durations.json", json.dumps({f"tests/test_big.py::test_{i}": 2.0 for i in range(n)}))
+            _write(root, "tests/test_big.py", "\n".join(f"def test_{i}():\n    pass\n" for i in range(n)))
+            est = sat.estimate(root, ["tests/test_big.py"], everything=False)
+            return est["wall_min"], est["serial_s"] / 60
+
+        small_wall, small_serial = wall(300)  # 10 min serial
+        big_wall, big_serial = wall(600)  # 20 min serial
+        assert big_serial / 8 < big_wall < big_serial
+        assert small_wall < big_wall < 2 * small_wall
 
     def test_everything_reads_the_whole_recorded_suite(self, tree: pathlib.Path) -> None:
         est = sat.estimate(tree, ["tests"], everything=True)
@@ -580,6 +603,8 @@ class TestEstimate:
         )
         line = next(ln for ln in out.stderr.splitlines() if "recorded" in ln and "test(s)" in ln)
         assert "2 recorded" in line and "2 with no recorded time" in line and "CI" in line and "workers" not in line, line
+        # a lower bound, with the measured multiplier and who measured it (pyrrho's two lab-remote runs, not the replay)
+        assert "lower bound" in line and "2 measured lab runs took 2.1-4.2x this" in line, line
 
     def test_the_worker_flag_is_still_accepted(self, tree: pathlib.Path) -> None:
         out = subprocess.run(

@@ -125,11 +125,18 @@ def ci_docs_only(changed: list[str]) -> bool:
 #: The recorded per-test seconds, for the time estimate.
 DURATIONS = ".test_durations.json"
 #: CI's wall minutes for a selection of ``m`` recorded minutes: ``a + b * m`` (2.65 + 0.277 * m, so a run goes about 3.6 times
-#: faster than its serial time, not 8 times). A fit of develop CI's pytest shards, which run ``-n 4`` on 6 CPUs
-#: with the times of .test_durations.json (refreshed dd3161f332, 2026-11-19, from those shards). It is CI's figure: a lab host,
-#: a run that replaces ``-m``, or the engine substrate (a boot per worker) takes longer, and a test with no recorded time counts
-#: at the suite mean, so a selection full of new tests is under-estimated.
+#: faster than its serial time, not 8 times). A fit of develop CI's pytest shards, which run ``-n 4`` on 6 CPUs with the times of
+#: .test_durations.json (refreshed dd3161f332, 2026-11-19, from those shards). The fit was handed over as the two constants; the
+#: number of runs behind it was not recorded, so treat the second digit as unearned. It is CI's figure, and a lower bound for
+#: anything else: a test with no recorded time counts at the suite mean, and the engine substrate, a ``-m`` override or a lab host
+#: make a run longer (``LAB_RUN_MULTIPLE``).
 CI_WALL_FIT = (2.65, 0.277)
+#: What two measured lab-remote runs took against this estimate's wall time: pyrrho's runs of 2026-12-16 on chas lab-m (``-n 8``
+#: clamped to 4 workers, engine substrate on, ``-o addopts= -m "not class_a"``): estimates of 10.3 and 13.1 min, actual 42.8 and
+#: 28.1 min, so 4.2x and 2.1x. Two points, one host and one command: a range to be read as a lower bound, not a model. It is not
+#: the 124-push replay, which ran the selector and no tests.
+LAB_RUN_MULTIPLE = (2.1, 4.2)
+LAB_RUNS = 2
 #: Tests that scan the engine tree from a subprocess (RDR-229 censuses): the test names its script and its
 #: committed census, never the Java or SQL the script walks, so neither the import closure nor the file-read
 #: rule reaches them (nexus-bocft). test -> path patterns: a trailing "/" is a directory prefix, anything else
@@ -1420,9 +1427,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(
             f"select_affected_tests: {len(files)} file(s), ~{int(est['tests'])} recorded test(s) + {int(est['missing'])} with no "
             f"recorded time (counted at the suite mean {est['mean_s']:.2f}s each; a new parametrized test counts once); "
-            f"{est['total_s']:.0f}s serial, about {est['wall_min']:.0f} min on CI's runners "
-            f"(CI's fit {CI_WALL_FIT[0]} + {CI_WALL_FIT[1]} x serial minutes at -n 4; a lab host, a -m override or the engine "
-            "substrate runs longer)\n"
+            f"{est['total_s']:.0f}s serial, at least {est['wall_min']:.0f} min on CI's runners (lower bound: CI's fit {CI_WALL_FIT[0]} + "
+            f"{CI_WALL_FIT[1]} x serial minutes at -n 4; {LAB_RUNS} measured lab runs took {LAB_RUN_MULTIPLE[0]:g}-{LAB_RUN_MULTIPLE[1]:g}x this "
+            "with the engine substrate on and a -m override, pyrrho 2026-12-16, not the replay)\n"
         )
     if files and not sel.everything:
         sys.stderr.write(
