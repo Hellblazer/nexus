@@ -398,11 +398,13 @@ class TestCap:
         assert {"tests/test_none.py", "tests/test_reads.py"} <= set(got.files)
 
     def test_the_direct_tier_drops_a_test_that_names_the_file_only_by_a_glob(self, tree: pathlib.Path) -> None:
-        # a lint that globs a directory is every file's reader: the full selection keeps it, the direct tier does not
+        # a lint that globs a directory is every file's reader: only --full-closure (no cap) prints it; under the cap and over it
+        # it is left to develop CI (step 7, 5264eb0f1e)
         _write(tree, "tests/test_globs.py", "import pathlib\nL = list(pathlib.Path('.').glob('conf/*.toml'))\n")
         _write(tree, "tests/test_names.py", "import pathlib\nP = pathlib.Path('conf/x.toml')\n")
         changed = ["src/nexus/b.py", "conf/x.toml"]
-        assert "tests/test_globs.py" in _sel(tree, changed, cap_pct=100).files
+        assert "tests/test_globs.py" in _sel(tree, changed, cap_pct=None).files
+        assert "tests/test_globs.py" not in _sel(tree, changed, cap_pct=100).files
         got = _sel(tree, changed, cap_pct=5)
         assert got.capped
         assert "tests/test_globs.py" not in got.files
@@ -598,7 +600,7 @@ class TestServiceTableReaders:
         """The incident, on this checkout: an AspectRepository change names the red test by its table, in the
         direct tier too (the engine-booting set that held it in a small selection is dropped there)."""
         path = "service/src/main/java/dev/nexus/service/db/AspectRepository.java"
-        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=1.0)
+        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=0.001)
         assert got.capped
         assert any("document_aspects" in w for w in got.files["tests/test_collection_rename.py"]), got.files.get("tests/test_collection_rename.py")
         by_table = [f for f, whys in got.files.items() if any(w.startswith("names table") for w in whys)]
@@ -910,7 +912,7 @@ class TestNamingScans:
         A path no scan names, and a cap that forces the direct tier, so only the rule itself can select them."""
         scans = self._real_scans()
         path = "service/src/main/java/dev/nexus/service/http/NewHandler.java"
-        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=1.0)
+        got = sat.select(REPO_ROOT, [path], base="HEAD", use_meta=False, use_docs=False, cap_pct=0.001)
         assert got.capped
         assert scans <= set(got.files), sorted(scans - set(got.files))
         found = {f for f, facts in sat.build_index(REPO_ROOT).files.items() if facts.get("walks_engine_sources")}

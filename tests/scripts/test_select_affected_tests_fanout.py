@@ -658,3 +658,69 @@ class TestManifestReaders:
         for cap in (None, 1.0):
             got = sat.select(REPO_ROOT, changed, base="HEAD", use_meta=False, use_docs=False, cap_pct=cap)
             assert "tests/test_plugin_audience_lint.py" in got.files, (cap, sorted(got.files)[:10])
+
+
+# ── step 7: the wide readers are left to develop CI under the cap too ────────────
+
+
+class TestWideReadersUnderTheCap:
+    """A test that names a changed path only by a directory or a glob (a lint over the tree) was kept when the closure was under
+    the cap and dropped over it, so a small docs or scripts diff selected more than a src diff did (5264eb0f1e: 292 to 898
+    files). The direct tier's rule now holds under the cap too; ``--full-closure`` (no cap) still prints them."""
+
+    @pytest.fixture()
+    def tree(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        _write(tmp_path, "src/nexus/__init__.py")
+        _write(tmp_path, "src/nexus/a.py", "A = 1\n")
+        _write(tmp_path, "conf/x.toml", "x = 1\n")
+        _write(tmp_path, "tests/__init__.py")
+        _write(tmp_path, "tests/test_globs.py", "import pathlib\nL = list(pathlib.Path('.').glob('conf/*.toml'))\n")
+        _write(tmp_path, "tests/test_dir.py", "import pathlib\nL = list(pathlib.Path('.').joinpath('scripts').rglob('x'))\nN = 'conf/'\n")
+        _write(tmp_path, "tests/test_names.py", "import pathlib\nP = pathlib.Path('conf/x.toml')\n")
+        _write(tmp_path, "tests/test_direct.py", "import nexus.a\n")
+        for i in range(6):
+            _write(tmp_path, f"tests/test_filler_{i}.py", "def test_x():\n    pass\n")
+        return tmp_path
+
+    def test_under_the_cap_a_glob_reader_is_left_to_ci_and_a_named_reader_stays(self, tree: pathlib.Path) -> None:
+        got = _sel(tree, ["conf/x.toml"], cap_pct=100)
+        assert got.capped is None
+        assert "tests/test_names.py" in got.files
+        assert "tests/test_globs.py" not in got.files
+        assert any("left to develop CI" in n for n in got.notes), got.notes
+
+    def test_the_full_closure_still_prints_them(self, tree: pathlib.Path) -> None:
+        assert "tests/test_globs.py" in _sel(tree, ["conf/x.toml"], cap_pct=None).files
+
+    def test_a_small_non_src_diff_selects_no_more_than_the_same_diff_over_the_cap(self, tree: pathlib.Path) -> None:
+        under = set(_sel(tree, ["conf/x.toml"], cap_pct=100).files)
+        over = set(_sel(tree, ["conf/x.toml"], cap_pct=1).files)
+        assert under == over
+
+    def test_the_importers_still_come_through_the_closure_under_the_cap(self, tree: pathlib.Path) -> None:
+        _write(tree, "tests/test_deep.py", "import tests.test_direct\n")
+        got = _sel(tree, ["src/nexus/a.py"], cap_pct=100)
+        assert got.capped is None
+        assert "tests/test_direct.py" in got.files
+
+    def test_the_src_scans_and_the_manifest_readers_stay_under_the_cap(self, tree: pathlib.Path) -> None:
+        _write(tree, "tests/test_scan_src.py",
+               "from pathlib import Path\nSRC = Path(__file__).resolve().parents[1] / 'src' / 'nexus'\n"
+               "def test_x():\n    assert list(SRC.rglob('*.py'))\n")
+        _write(tree, "tests/plugin-audience.yaml", "modules:\n  hooks/scripts/a.py:\n    wrapper: none\n")
+        _write(tree, "tests/_audience_manifest.py", "X = 1\n")
+        _write(tree, "tests/test_audit.py", "from tests import _audience_manifest as am\n")
+        _write(tree, "conexus/hooks/scripts/a.py", "A = 1\n")
+        assert "tests/test_scan_src.py" in _sel(tree, ["src/nexus/a.py"], cap_pct=100).files
+        assert "tests/test_audit.py" in _sel(tree, ["conexus/hooks/scripts/a.py"], cap_pct=100).files
+
+    def test_the_engine_booting_set_and_the_route_readers_are_as_before_under_the_cap(self, tree: pathlib.Path) -> None:
+        """Step 7 touches the directory and glob readers only: the engine-booting set still rides a small selection."""
+        _write(tree, "service/src/main/java/dev/nexus/service/http/WidgetHandler.java",
+               'class WidgetHandler { static final String R = "/v1/widgets/{id}"; }\n')
+        _write(tree, "tests/test_boots_engine.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")
+        _write(tree, "tests/test_widget_wire.py", "def test_x():\n    assert '/v1/widgets/abc'\n")
+        changed = ["service/src/main/java/dev/nexus/service/http/WidgetHandler.java"]
+        got = _sel(tree, changed, service_substrate=True, cap_pct=100)
+        assert got.capped is None
+        assert "tests/test_boots_engine.py" in got.files and "tests/test_widget_wire.py" in got.files

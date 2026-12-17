@@ -58,6 +58,11 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    modules) is reached by no import or path literal: a changed path the manifest names selects the tests that import the checker
    (``MANIFEST_READERS``), in both tiers, left out of the size the cutoff judges.
 
+9. **Directory and glob readers are left to develop CI under the cap too.** Tests that name a changed path only through a
+   directory or a glob are printed only by ``--full-closure``; the cap no longer decides whether they are in (it did: a small
+   non-src diff selected more than a larger one, 5264eb0f1e). The src scans (rule 5), the table readers, the engine-booting set
+   and every explicit rule are as before.
+
 **Cutoff (Sam 2026-11-23).** When that selection is more than ``DEFAULT_CAP_PCT`` (30%) of the suite's test files,
 the direct tier is printed instead and stderr says so: the changed test files, the tests that import a changed
 module themselves (one hop, not through a conftest), the tests that name a changed file by path or basename, the
@@ -1089,16 +1094,17 @@ def select(
         if c in RUN_EVERYTHING:
             sel.everything = sel.everything or f"{c} changed"
 
-    #: tests the full selection keeps and the direct tier leaves to develop CI: those that name a changed file only
-    #: through a directory or a glob (lints that walk the tree), and every test that boots the engine substrate
+    #: tests the full selection keeps and the direct tier leaves to develop CI: every test that boots the engine substrate
     #: when service/src/main changed (a few hundred files; the wire-route readers stay in the direct tier)
     wide = Selection()
+    #: the tests that name a changed path only through a directory or a glob (rule 9): printed by ``--full-closure`` alone
+    globs = Selection()
     #: the tests that name a table a changed engine file reads or writes (nexus-8ps97), and the naming scans (rule 7):
     #: in both tiers, and not part of the size the cutoff judges, or a few of them tip a selection over it and drop the whole engine-booting set
     tbl = Selection()
     #: the tests that scan ``src/`` whole (``SRC.rglob("*.py")``, the root read from their source) when a changed file lies
     #: under it: the lints a src change breaks (a new ``lock_fd`` the flock allowlist does not know). In both tiers; they are
-    #: in ``wide`` too, so the size the cutoff judges is the same
+    #: in ``globs`` too
     src_scans = Selection()
     seeds: dict[str, str] = {}
     #: the seeds that are themselves changed (a changed module, a module beside changed package data). The rest
@@ -1125,7 +1131,7 @@ def select(
                 continue
             why = f'names "{tok}" ({c} changed)'
             if is_test_file(f):
-                (sel if _specific(tok) else wide).add(f, why)
+                (sel if _specific(tok) else globs).add(f, why)
                 if tok.startswith("src/") and (tok, f) in idx.scan_globs:
                     src_scans.add(f, why)
             elif _specific(tok) and tok not in idx.files[f].get("mentions", ()) and ("/" in tok or c.startswith(f.rsplit("/", 1)[0] + "/")):
@@ -1156,7 +1162,9 @@ def select(
     if use_meta:
         _meta(repo, changed, base, late, include_always)
 
-    def assemble(tier: dict[str, list[str]], everything: str | None, with_wide: bool, with_tables: bool = True) -> Selection:
+    def assemble(
+        tier: dict[str, list[str]], everything: str | None, with_wide: bool, with_tables: bool = True, with_globs: bool = False
+    ) -> Selection:
         out = Selection(files={f: list(w) for f, w in sel.files.items()}, everything=sel.everything or everything,
                         notes=list(sel.notes), changed=changed)
         for f, whys in tbl.files.items() if with_tables else ():
@@ -1166,6 +1174,9 @@ def select(
             for why in whys:
                 out.add(f, why)
         for f, whys in wide.files.items() if with_wide else ():
+            for why in whys:
+                out.add(f, why)
+        for f, whys in globs.files.items() if with_globs else ():
             for why in whys:
                 out.add(f, why)
         for f, whys in tier.items():
@@ -1206,10 +1217,21 @@ def select(
             )
         return out
 
-    full = assemble(cl_files, cl_everything, True)
+    #: Rule 9: the tests that name a changed path only through a directory or a glob are printed only by ``--full-closure``
+    #: (no cap): under the cap they were kept and over it dropped, so a small non-src diff selected more than a larger one
+    #: (5264eb0f1e: 898 files against 292). Develop CI runs them either way. The engine-booting set (``wide``) still goes by size.
+    keep_globs = cap_pct is None
+    full = assemble(cl_files, cl_everything, True, with_globs=keep_globs)
+    if not keep_globs:
+        n = sum(1 for f in globs.files if f not in full.files and (repo / f).is_file())
+        if n:
+            full.notes.append(
+                f"{n} file(s) that name a changed path only through a directory or a glob are left to develop CI "
+                "(--full-closure prints them)"
+            )
     total = sum(1 for f in idx.files if is_test_file(f))
     # the cutoff judges the selection without the table readers: they are chosen by name, not by reach
-    size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False).files)
+    size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False, with_globs=keep_globs).files)
     if cap_pct is None or not total or size * 100 <= cap_pct * total:
         return finish(full)
     d_files, _ = _closure_tier(idx, own, 1, direct=True)
