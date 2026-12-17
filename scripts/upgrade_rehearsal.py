@@ -2762,6 +2762,25 @@ def rehearse(from_version: str, cfg: Config) -> dict:
     def install_step(name, argv, env_extra, ceiling_s, record) -> StepResult:
         return go(name, argv, silence=None, ceiling=ceiling_s, judged=False, env_extra=env_extra, record=record)
 
+    def uv_says(*args: str, timeout: float = 30.0) -> str | None:
+        """One short uv command in the step environment (its HOME is the throwaway one); None when it does not answer."""
+        try:
+            out = subprocess.run(
+                ["uv", *args], env=cur["env"], capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    def home_uv_cache() -> Path | None:
+        said = uv_says("cache", "dir")
+        return Path(said) if said else None
+
+    def clean_tool_dir() -> None:
+        """After an install that did not finish: no half-made conexus tool left for the next one to trip over."""
+        uv_says("tool", "uninstall", "conexus")
+        shutil.rmtree(home / ".local" / "share" / "uv" / "tools" / "conexus", ignore_errors=True)
+
     try:
         installed = install_cache.install_prev(
             install_step,
@@ -2772,6 +2791,9 @@ def rehearse(from_version: str, cfg: Config) -> dict:
             off_reason=cfg.install_cache_off,
             ceiling_s=INSTALL_PREV_CEILING_S,
             log=lambda m: say(f"[{from_version}] {m}"),
+            home_cache=home_uv_cache,
+            host_uv=lambda: uv_says("--version"),
+            clean=clean_tool_dir,
         )
         setup_install = installed.as_row()
         say(f"[{from_version}] install-prev: {installed.label} ({installed.seconds:.1f}s)")

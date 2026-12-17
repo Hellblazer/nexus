@@ -2,29 +2,47 @@
 """``rehearse()``'s ``install-prev`` step with the install cache (nexus-zzbtl), against the fake world of
 ``tests/test_upgrade_rehearsal_rehearse.py`` with a fake uv that records the ``UV_CACHE_DIR`` it was run with.
 
-Pinned: with no cache configured the step is the plain install it always was (no ``UV_CACHE_DIR``); with a baked entry the same
-command runs against the entry's uv dir, the start is judged as before and the setup row says which entry and how many MB uv
-still fetched; a cached attempt that fails is followed by the plain install, leaves no finding when that works, and removes
-its entry; a start whose install fails both ways fails with its own reason; the table row, the verdict and the option
-(``--no-install-cache``, a non-default setting like ``--no-seed-cache``) carry the way the install went.
+Pinned: with no cache configured the step is the plain install it always was; with a baked entry the same command runs (no
+``UV_CACHE_DIR``) against a HOME whose own uv cache was seeded from the entry, so the judged ``package-upgrade`` step (a fake
+uv that fails a ``--force`` install on an empty HOME cache, as a cold torch download would) passes, the start is judged as
+before and the setup row says which entry and how many MB uv still fetched; a cached attempt that fails for a named cache
+defect is followed by the plain install, leaves no finding when that works, and removes the entry; a flake is retried on the
+same cache and the entry stays; a start whose install fails both ways fails with its own reason and keeps the entry; the
+table row, the verdict and the option (``--no-install-cache``, a non-default setting like ``--no-seed-cache``) carry the way
+the install went; ``main`` reads the root from the environment, and the store's shell copy of that default is the driver's.
 """
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests.test_upgrade_rehearsal_install_cache import MB, entry_dir
 from tests.test_upgrade_rehearsal_rehearse import UV, World, _script, ur
+from tests.test_upgrade_rehearsal_seed_cache_wiring import _main, main_env  # noqa: F401
+from tests.test_upgrade_rehearsal_seed_store import st
 
 FROM = "8.0.0"
 PY = "3.12"
 GROW = """
-echo "UV_CACHE_DIR=${UV_CACHE_DIR-unset} $*" >> $S/uv_env.log
-case "$*" in *--force*) ;; *)
-  if [ -n "$UV_CACHE_DIR" ] && [ -e $S/uv_fail_cached ]; then echo "corrupt cache entry" >&2; exit 1; fi
-  if [ -n "$UV_CACHE_DIR" ] && [ -e $S/uv_grow ]; then head -c "$(cat $S/uv_grow)" /dev/zero > "$UV_CACHE_DIR/fetched.whl"; fi ;;
+case "$*" in
+  "cache dir") echo "${UV_CACHE_DIR:-$HOME/.cache/uv}"; exit 0 ;;
+  "--version") echo "uv 0.12.24 (fake)"; exit 0 ;;
+  "tool uninstall conexus") echo x >> $S/uninstalls.log; exit 0 ;;
+esac
+C="${UV_CACHE_DIR:-$HOME/.cache/uv}"
+N=$(find "$C" -type f 2>/dev/null | wc -l | tr -d ' ')
+echo "UV_CACHE_DIR=${UV_CACHE_DIR-unset} files=$N $*" >> $S/uv_env.log
+case "$*" in
+  *--force*)
+    if [ -e $S/uv_force_needs_cache ] && [ "$N" = 0 ]; then echo "cold download of torch: 847 MB" >&2; exit 1; fi ;;
+  *)
+    if [ "$N" != 0 ] && [ -e $S/uv_fail_cached ]; then echo "error: Failed to deserialize cache entry: corrupt" >&2; exit 1; fi
+    if [ "$N" != 0 ] && [ -e $S/uv_flake_once ]; then rm $S/uv_flake_once; echo "connection reset by peer" >&2; exit 1; fi
+    if [ -e $S/uv_grow ]; then mkdir -p "$C"; head -c "$(cat $S/uv_grow)" /dev/zero > "$C/fetched.whl"; fi ;;
 esac
 """
 
@@ -55,7 +73,7 @@ def entry(w: World) -> Path:
 
 def test_no_cache_configured_is_the_plain_install_and_the_row_says_why(world: World) -> None:
     v = ur.rehearse(FROM, cfg(world))
-    assert v["state"] == "PASSED" and installs(world) == [f"UV_CACHE_DIR=unset tool install --python {PY} conexus=={FROM}"]
+    assert v["state"] == "PASSED" and installs(world) == [f"UV_CACHE_DIR=unset files=0 tool install --python {PY} conexus=={FROM}"]
     assert row(v)["source"] == "pypi" and "PyPI" in row(v)["label"] and row(v)["entry"] is None
 
 
@@ -66,19 +84,31 @@ def test_a_cache_turned_off_says_the_option(world: World) -> None:
 
 def test_no_entry_under_a_configured_root_is_the_plain_install(world: World) -> None:
     v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
-    assert v["state"] == "PASSED" and installs(world)[0].startswith("UV_CACHE_DIR=unset ")
+    assert v["state"] == "PASSED" and installs(world)[0].startswith("UV_CACHE_DIR=unset files=0 ")
     assert row(v)["source"] == "pypi" and "no baked install cache" in row(v)["label"]
 
 
-def test_a_baked_entry_is_used_by_the_same_command_and_the_start_is_judged_as_ever(world: World) -> None:
+def test_a_baked_entry_seeds_homes_own_cache_so_the_judged_package_upgrade_is_warm_too(world: World) -> None:
     d = entry(world)
+    world.flag("uv_force_needs_cache")  # a --force install on an empty HOME cache fails, as a cold torch download would
     v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
     assert v["state"] == "PASSED" and v["findings"] == []
-    assert installs(world) == [f"UV_CACHE_DIR={d / 'uv'} tool install --python {PY} conexus=={FROM}"]
+    assert installs(world) == [f"UV_CACHE_DIR=unset files=2 tool install --python {PY} conexus=={FROM}"]
+    (upgrade,) = [ln for ln in (world.state / "uv_env.log").read_text().splitlines() if "--force" in ln]
+    assert upgrade.startswith("UV_CACHE_DIR=unset files=2 "), "package-upgrade ran against HOME's own, still warm, cache"
     r = row(v)
     assert r["source"] == "install-cache" and r["entry"] == d.name and d.name in r["label"] and "MB from PyPI" in r["label"]
+    assert "files linked" in r["label"]
     plain = ur.rehearse(FROM, cfg(world, "plain"))
     assert [s["name"] for s in v["steps"]] == [s["name"] for s in plain["steps"]], "the same judged steps, with or without the cache"
+
+
+def test_the_entry_is_not_written_by_a_run(world: World) -> None:
+    d = entry(world)
+    world.flag("uv_grow", str(3 * MB))
+    before = ur.install_cache.tree_digest(d / "uv")
+    assert ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))["state"] == "PASSED"
+    assert ur.install_cache.tree_digest(d / "uv") == before
 
 
 def test_a_cache_that_had_to_fetch_a_wheel_is_a_partial_hit_in_the_row(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,25 +119,47 @@ def test_a_cache_that_had_to_fetch_a_wheel_is_a_partial_hit_in_the_row(world: Wo
     assert v["state"] == "PASSED" and row(v)["source"] == "install-cache-partial" and row(v)["fetched_mb"] == 3.0
 
 
-def test_a_cached_attempt_that_fails_is_followed_by_the_plain_install_and_the_entry_goes(world: World) -> None:
+def test_a_cache_defect_is_followed_by_the_plain_install_on_an_empty_cache_and_the_entry_goes(world: World) -> None:
     d = entry(world)
     world.flag("uv_fail_cached")
     v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
     assert v["state"] == "PASSED" and v["findings"] == [], "the failed cached attempt is not a finding when PyPI then works"
     first, second = installs(world)
-    assert first.startswith(f"UV_CACHE_DIR={d / 'uv'} ") and second.startswith("UV_CACHE_DIR=unset ")
+    assert first.startswith("UV_CACHE_DIR=unset files=2 ") and second.startswith("UV_CACHE_DIR=unset files=0 ")
     assert row(v)["source"] == "pypi-after-cache-failure" and "removed" in row(v)["label"] and not d.exists()
+    assert (world.state / "uninstalls.log").exists(), "the half-made tool is uninstalled before the plain install"
+    assert ur.install_cache.is_tombstoned(world.root / "installs", f"local-{d.name}")
     logs = world.run_dir(FROM) / "logs"
     assert (logs / "install-prev.log").exists() and (logs / "install-prev-pypi.log").exists(), "both attempts keep their log"
 
 
-def test_an_install_that_fails_both_ways_fails_the_start_with_its_own_reason(world: World) -> None:
+def test_a_flake_is_retried_on_the_same_cache_and_the_entry_stays(world: World) -> None:
+    d = entry(world)
+    world.flag("uv_flake_once")
+    v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
+    assert v["state"] == "PASSED" and v["findings"] == [] and d.is_dir()
+    first, second = installs(world)
+    assert first.startswith("UV_CACHE_DIR=unset files=2 ") and second.startswith("UV_CACHE_DIR=unset files=2 ")
+    assert row(v)["source"] == "install-cache" and "retried" in row(v)["label"]
+    assert not (world.root / "installs" / ".tombstones").exists()
+
+
+def test_an_install_that_fails_both_ways_fails_the_start_with_its_own_reason_and_keeps_the_entry(world: World) -> None:
     d = entry(world)
     world.flag("uv_fail_prev")
     v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
-    assert v["state"] == "FAILED" and d.is_dir()
+    assert v["state"] == "FAILED" and d.is_dir() and len(installs(world)) == 3
     assert any("setup step install-prev-pypi failed" in f for f in v["findings"]), v["findings"]
     assert row(v)["source"] == "pypi-after-cache-failure" and "from PyPI" in row(v)["label"]
+
+
+def test_an_entry_whose_files_changed_is_refused_before_uv_runs_on_it(world: World) -> None:
+    d = entry(world)
+    (d / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z" * 2 * MB)
+    v = ur.rehearse(FROM, cfg(world, install_cache_dir=world.root / "installs"))
+    assert v["state"] == "PASSED" and not d.exists()
+    (only,) = installs(world)
+    assert only.startswith("UV_CACHE_DIR=unset files=0 ") and "digest" in row(v)["label"]
 
 
 def test_the_table_has_an_install_setup_row_and_judges_nothing_by_it(world: World) -> None:
@@ -128,3 +180,40 @@ def test_the_option_is_a_non_default_setting_like_no_seed_cache(tmp_path: Path) 
     args = ap.parse_args(["--work", str(tmp_path), "--target-release", "9.9.9", "--no-install-cache"])
     assert args.no_install_cache is True and ur.non_default_flags(ap, args) == ["--no-install-cache"]
     assert ap.parse_args(["--work", str(tmp_path), "--target-release", "9.9.9"]).no_install_cache is False
+
+
+# --- through main(): the root and the option -------------------------------------------------------------------------------
+
+def test_main_reads_the_install_root_from_the_environment_and_it_is_not_a_non_default_setting(
+    tmp_path: Path, main_env: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ur.install_cache.ROOT_ENV, str(tmp_path / "env-installs"))
+    rc, verdict = _main(tmp_path)
+    assert rc == 0 and verdict["non_default_flags"] == []
+    c = main_env[0]
+    assert c.install_cache_dir == tmp_path / "env-installs" and c.install_cache_off is None
+
+
+def test_main_without_the_variable_uses_the_default_under_the_hosts_lab_remote_cache(
+    tmp_path: Path, main_env: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(ur.install_cache.ROOT_ENV, raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    _main(tmp_path)
+    assert main_env[0].install_cache_dir == tmp_path / "xdg" / "lab-remote" / "upgrade-rehearsal-installs"
+
+
+def test_main_no_install_cache_turns_it_off_and_the_pass_into_not_the_release_gate(tmp_path: Path, main_env: list) -> None:
+    rc, verdict = _main(tmp_path, "--no-install-cache")
+    assert rc == 2 and verdict["non_default_flags"] == ["--no-install-cache"] and verdict["result"] == "NOT THE RELEASE GATE"
+    c = main_env[0]
+    assert c.install_cache_dir is None and c.install_cache_off == "--no-install-cache"
+
+
+@pytest.mark.parametrize("env", [{}, {"XDG_CACHE_HOME": "/xdg"}, {"NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE": "/set/by/env"}])
+def test_the_stores_shell_default_is_the_drivers_default(env: dict, tmp_path: Path) -> None:
+    """Fetch writes where the driver reads: the store's shell expression and ``default_root`` agree on every input."""
+    expr = st.Endpoint(None).installs()
+    clean = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "h"), **env}
+    out = subprocess.run(["sh", "-c", f"echo {expr}"], env=clean, capture_output=True, text=True, check=True).stdout.strip()
+    assert out == str(ur.install_cache.default_root(clean, tmp_path / "h"))
