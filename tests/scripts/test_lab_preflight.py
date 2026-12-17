@@ -8,6 +8,7 @@ file red instead of letting the script disagree with the run it predicts.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -45,18 +46,60 @@ def lp() -> ModuleType:
     return _load()
 
 
-def _repo(tmp_path: Path, *, jar: bool) -> Path:
+LIB = REPO / "scripts" / "lib" / "gate-jar-cache.sh"
+SERVICE_FILES = {
+    "service/pom.xml": "<project/>\n",
+    "service/mvnw": "#!/bin/sh\n",
+    "service/src/main/java/A.java": "class A {}\n",
+    "service/src/main/resources/META-INF/nexus/release.properties": "release_version=\nbuild_ref=\n",
+    "service/src/test/java/T.java": "class T {}\n",  # not a build input
+}
+
+
+def _bash(script: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", "-c", script, "bash", *args], capture_output=True, text=True, timeout=60)
+
+
+def _stamp(root: Path) -> None:
+    """What build-gate-jar.sh does after a build: the real library writes the stamp from the sources as they are now."""
+    done = _bash(
+        'source "$1" && h="$(gate_jar_inputs_hash "$2")" && gate_jar_write_stamp "$2" "$3" "$h"',
+        str(LIB), str(root), str(root / JAR_REL),
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def _repo(tmp_path: Path, *, jar: bool, stamp: bool = True) -> Path:
+    """A checkout: a git repository holding a service/ tree and the gate-jar library; with *jar*, a jar and its stamp."""
     root = tmp_path / "checkout"
     root.mkdir(parents=True)
+    for rel, text in SERVICE_FILES.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    (root / "scripts" / "lib").mkdir(parents=True)
+    shutil.copy2(LIB, root / "scripts" / "lib" / LIB.name)
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
     if jar:
         (root / JAR_REL).parent.mkdir(parents=True)
         (root / JAR_REL).write_bytes(b"PK")
+        if stamp:
+            _stamp(root)
     return root
 
 
+def _fake_docker(tmp_path: Path, *, rc: int = 0, hang: bool = False) -> str:
+    """A PATH that starts with a ``docker`` that answers ``docker info`` with *rc* (or never answers); the real daemon is never asked."""
+    bindir = tmp_path / f"fakebin-{rc}-{int(hang)}"
+    bindir.mkdir(exist_ok=True)
+    exe = bindir / "docker"
+    exe.write_text("#!/bin/sh\nexec sleep 30\n" if hang else f"#!/bin/sh\nexit {rc}\n")
+    exe.chmod(0o755)
+    return f"{bindir}{os.pathsep}{os.environ['PATH']}"
+
+
 def _run(lp: ModuleType, argv: list[str], root: Path, tmp_path: Path, **env: str) -> tuple[int, list[str]]:
-    # A lease root of our own, so the box's real leases never reach a verdict.
-    return lp.check(argv, {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), **env}, root)
+    # A lease root of our own, so the box's real leases never reach a verdict; a docker that answers, so the box's does not either.
+    return lp.check(argv, {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": _fake_docker(tmp_path), **env}, root)
 
 
 def _dead_pid() -> int:
@@ -144,19 +187,14 @@ def test_a_command_that_starts_no_pytest_session_needs_no_engine(lp, tmp_path, a
 @pytest.mark.parametrize(
     "argv",
     [
-        # a compound command may build the jar first: fail open
+        # a compound command that builds the jar is not checked against it: the build comes first
         ["scripts/build-gate-jar.sh", "&&", "uv", "run", "pytest", "-n", "auto"],
         ["scripts/build-gate-jar.sh --lab-run lab-l && uv run pytest -n auto"],
         ["bash", "-c", "scripts/build-gate-jar.sh && uv run pytest tests/a.py"],
         ["sh", "-c", "scripts/build-gate-jar.sh; uv run pytest"],
         ["./mvnw", "-f", "service/pom.xml", "package", ";", "uv", "run", "pytest"],
         ["scripts/mvnw-leased.sh", "--lab-run", "lab-s", "package", "&&", "uv", "run", "pytest"],
-        ["export", "NX_FOO=1;", "uv", "run", "pytest"],
-        ["export NX_TEST_T2_SUBSTRATE=optin; uv run pytest"],
-        ["true", "||", "uv", "run", "pytest"],
-        ["uv", "run", "pytest", "|", "tee", "out.txt"],
-        ["uv", "run", "pytest", "&"],
-        ["uv run pytest\nuv run pytest"],
+        ["echo", "built;", "ls"],
         # the word pytest is an argument, not the command
         ["uv", "pip", "install", "pytest"],
         ["echo", "pytest"],
@@ -181,7 +219,7 @@ def test_a_command_that_starts_no_pytest_session_needs_no_engine(lp, tmp_path, a
     ],
     ids=lambda argv: " ".join(argv)[:70].replace("\n", "\\n"),
 )
-def test_a_command_that_is_compound_or_only_mentions_pytest_is_not_judged(lp, tmp_path, argv):
+def test_a_command_that_builds_the_jar_or_only_mentions_pytest_is_not_judged(lp, tmp_path, argv):
     assert _run(lp, argv, _repo(tmp_path, jar=False), tmp_path) == (0, [])
 
 
@@ -223,7 +261,7 @@ def test_an_unreadable_service_target_counts_as_a_present_jar(lp, tmp_path):
         except OSError:
             pass
         assert lp.jar_present(root) is True
-        assert _run(lp, PYTEST_ARGV, root, tmp_path) == (0, [])
+        assert _run(lp, PYTEST_ARGV, root, tmp_path)[0] == 0  # the stamp is as unreadable: a warning, never a refusal
     finally:
         target.chmod(0o755)
 
@@ -436,14 +474,13 @@ CAP_S = 5
 
 def _installed_copy(tmp_path: Path, *, jar: bool) -> Path:
     root = _repo(tmp_path, jar=jar)
-    (root / "scripts").mkdir()
     shutil.copy2(SCRIPT, root / "scripts" / "lab-preflight")
     return root
 
 
 def _cli(root: Path, tmp_path: Path, *argv: str, **env: str) -> subprocess.CompletedProcess[str]:
     clean = {k: v for k, v in os.environ.items() if k != "NX_TEST_T2_SUBSTRATE"}
-    clean.update({"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), **env})
+    clean.update({"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": _fake_docker(tmp_path), **env})
     return subprocess.run(
         [sys.executable, str(root / "scripts" / "lab-preflight"), *argv],
         capture_output=True, text=True, env=clean, cwd=root, timeout=CAP_S,
@@ -536,3 +573,306 @@ def test_end_to_end_a_no_engine_substrate_goes_ahead_where_the_script_exits_0(lp
     child = _child_pytest(tmp_path, ["--collect-only"], NX_TEST_T2_SUBSTRATE="none")
     assert child.returncode == 0, child.stdout + child.stderr
     assert lp.check(["uv", "run", "pytest", "--collect-only"], {"NX_TEST_T2_SUBSTRATE": "none"}, tmp_path) == (0, [])
+
+
+# --- (f) the stamp: the jar was built from exactly the sources this copy holds now (nexus-zzbtl) ----------------
+
+
+def _git(root: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", str(root), *args],
+        capture_output=True, text=True, check=True,
+    )
+    return done.stdout.strip()
+
+
+def _edit(root: Path, rel: str = "service/src/main/java/A.java", text: str = "class A { int x; }\n") -> None:
+    (root / rel).write_text(text)
+
+
+def test_a_missing_stamp_refuses_with_the_remedy(lp, tmp_path):
+    code, lines = _run(lp, PYTEST_ARGV, _repo(tmp_path, jar=True, stamp=False), tmp_path)
+    assert code == 75 and len(lines) == 1
+    assert "scripts/build-gate-jar.sh --lab-run lab-m" in lines[0] and "gate-jar.stamp is missing" in lines[0]
+
+
+def test_a_stamp_for_the_sources_the_copy_holds_passes(lp, tmp_path):
+    assert _run(lp, PYTEST_ARGV, _repo(tmp_path, jar=True), tmp_path) == (0, [])
+
+
+def test_a_stale_stamp_refuses_after_a_rebase_changes_service_sources(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    _stamp(root)
+    assert _run(lp, PYTEST_ARGV, root, tmp_path) == (0, [])
+    _edit(root)  # what a rebase onto a develop that touched service/ leaves
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "service change")
+    code, lines = _run(lp, PYTEST_ARGV, root, tmp_path)
+    assert code == 75 and len(lines) == 1
+    assert "scripts/build-gate-jar.sh --lab-run lab-m" in lines[0] and "differ" in lines[0]
+
+
+def test_an_uncommitted_edit_after_the_build_refuses_and_a_rebuild_passes(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    _edit(root)
+    assert _run(lp, PYTEST_ARGV, root, tmp_path)[0] == 75
+    _stamp(root)  # build-gate-jar.sh again, from the edited tree
+    assert _run(lp, PYTEST_ARGV, root, tmp_path) == (0, [])
+    _edit(root, text="class A { int y; }\n")  # a second edit, same size, after the rebuild
+    assert _run(lp, PYTEST_ARGV, root, tmp_path)[0] == 75
+
+
+def test_an_untracked_new_source_file_refuses(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    _edit(root, "service/src/main/java/B.java", "class B {}\n")
+    assert _run(lp, PYTEST_ARGV, root, tmp_path)[0] == 75
+
+
+def test_an_edit_outside_the_jars_build_inputs_does_not_refuse(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    _edit(root, "service/src/test/java/T.java", "class T { int z; }\n")
+    _edit(root, "service/target/other.txt", "x")
+    assert _run(lp, PYTEST_ARGV, root, tmp_path) == (0, [])
+
+
+def test_a_synced_copys_fresh_mtimes_do_not_matter(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    later = time.time() + 3600
+    os.utime(root / "service/src/main/java/A.java", (later, later))  # same bytes, newer mtime: still the jar's sources
+    assert _run(lp, PYTEST_ARGV, root, tmp_path) == (0, [])
+
+
+def test_the_release_properties_stamp_lines_are_not_part_of_the_hash(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    props = "service/src/main/resources/META-INF/nexus/release.properties"
+    _edit(root, props, "release_version=9.9.9\nbuild_ref=abc+1-2\n")  # what a stamped tree holds mid-build
+    assert _run(lp, PYTEST_ARGV, root, tmp_path) == (0, [])
+
+
+def test_a_copy_where_git_fails_is_not_refused_and_says_so(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    shutil.rmtree(root / ".git")
+    code, lines = _run(lp, PYTEST_ARGV, root, tmp_path)
+    assert code == 0
+    assert len(lines) == 1 and "warning" in lines[0] and "could not hash" in lines[0]
+
+
+def test_a_missing_gate_jar_library_in_the_copy_is_not_a_refusal(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    (root / "scripts" / "lib" / LIB.name).unlink()
+    assert _run(lp, PYTEST_ARGV, root, tmp_path)[0] == 0
+
+
+def test_the_stamp_is_not_read_for_a_run_that_needs_no_engine(lp, tmp_path):
+    root = _repo(tmp_path, jar=True, stamp=False)
+    assert _run(lp, PYTEST_ARGV, root, tmp_path, NX_TEST_T2_SUBSTRATE="none") == (0, [])
+    assert _run(lp, ["ls"], root, tmp_path) == (0, [])
+
+
+# --- (g) the stamp writer, run through the library build-gate-jar.sh sources ------------------------------------
+
+
+def _read_stamp_file(root: Path) -> dict[str, str]:
+    text = (root / "service" / "target" / "gate-jar.stamp").read_text()
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+def test_the_stamp_writer_records_the_input_hash_the_tree_and_dirtiness(tmp_path):
+    root = _repo(tmp_path, jar=True)
+    dirty = _read_stamp_file(root)
+    assert set(dirty) == {"inputs", "head_service_tree", "dirty"}
+    assert dirty["head_service_tree"] == "none" and dirty["dirty"] == "yes"  # nothing committed yet: every file is new
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    _stamp(root)
+    clean = _read_stamp_file(root)
+    assert clean["dirty"] == "no" and clean["head_service_tree"] == _git(root, "rev-parse", "HEAD:service")
+    assert clean["inputs"] == dirty["inputs"] and len(clean["inputs"]) == 64  # a commit is not a content change
+    _edit(root)
+    _stamp(root)
+    after = _read_stamp_file(root)
+    assert after["dirty"] == "yes" and after["inputs"] != clean["inputs"]
+    assert after["head_service_tree"] == clean["head_service_tree"]
+
+
+def test_the_stamp_writer_writes_nothing_without_a_hash_and_leaves_no_temp_file(tmp_path):
+    root = _repo(tmp_path, jar=True, stamp=False)
+    done = _bash('source "$1" && gate_jar_write_stamp "$2" "$3" ""', str(LIB), str(root), str(root / JAR_REL))
+    assert done.returncode == 1 and "no inputs hash" in done.stderr
+    assert sorted(p.name for p in (root / "service" / "target").iterdir()) == [JAR_REL.name]
+
+
+def test_the_cache_key_still_folds_in_the_inputs_hash_it_always_did(tmp_path):
+    """gate_jar_cache_key was split to share gate_jar_inputs_hash; the key must not move (every cached jar is named by it)."""
+    root = _repo(tmp_path, jar=False)
+    inputs = _bash('source "$1" && gate_jar_inputs_hash "$2"', str(LIB), str(root)).stdout.strip()
+    key = _bash('source "$1" && gate_jar_cache_key "$2" 1.2.3 "-Pa"', str(LIB), str(root)).stdout.strip()
+    want = hashlib.sha256(f"inputs={inputs}\nrelease_version=1.2.3\nargs=-Pa\n".encode()).hexdigest()[:40]
+    assert key == want
+
+
+def test_build_gate_jar_removes_the_stale_stamp_first_and_writes_it_on_a_hit_and_on_a_build():
+    text = (REPO / "scripts" / "build-gate-jar.sh").read_text()
+    assert text.count("gate_jar_write_stamp ") == 2  # the cache-hit exit and the build's end
+    assert text.index('rm -f "$(gate_jar_stamp_path') < text.index("gate_jar_cache_lookup")
+    assert text.index("gate_jar_write_stamp") < text.index('echo "gate jar cache HIT')
+    assert text.rindex("gate_jar_write_stamp") > text.index("leased_build_run")
+
+
+def test_drift_the_stamp_name_and_library_path_are_the_build_scripts(lp):
+    assert lp.STAMP_LIB == ("scripts", "lib", "gate-jar-cache.sh") and (REPO.joinpath(*lp.STAMP_LIB)).is_file()
+    done = _bash('source "$1" && gate_jar_stamp_path "$2"', str(LIB), "/x/service/target/nexus-service-1.0-SNAPSHOT.jar")
+    assert done.stdout.strip() == f"/x/service/target/{lp.STAMP_NAME}"
+    assert lp.REMEDY in (REPO / "docs" / "agents" / "test-running.md").read_text()
+
+
+def test_the_real_checkout_hashes_within_the_budget_and_the_script_agrees_with_the_library(lp):
+    start = time.monotonic()
+    mine = lp.current_inputs_hash(REPO)
+    elapsed = time.monotonic() - start
+    theirs = _bash('source "$1" && gate_jar_inputs_hash "$2"', str(LIB), str(REPO)).stdout.strip()
+    assert mine == theirs and mine is not None
+    assert elapsed < lp.HASH_TIMEOUT_S
+
+
+# --- (h) compound commands are judged by the pytest inside them ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["export", "NX_FOO=1;", "uv", "run", "pytest"],
+        ["export NX_TEST_T2_SUBSTRATE=optin; uv run pytest"],
+        ["true", "||", "uv", "run", "pytest"],
+        ["uv", "run", "pytest", "|", "tee", "out.txt"],
+        ["uv", "run", "pytest", "&"],
+        ["uv run pytest\nuv run pytest"],
+        ["bash", "-c", "cd service && uv run pytest tests/a.py"],
+        ["bash", "-lc", "uv run pytest tests/a.py 2>&1 | tail -5"],
+        ["sh", "-c", "echo hi; NX_TEST_T2_SUBSTRATE=optin uv run pytest"],
+        ["bash -c 'uv run pytest -k \"a or b\"'"],
+        ["bash", "-c", "bash -c 'uv run pytest'"],
+        ["uv", "run", "pytest", "-n", "auto", "$(uv", "run", "python", "scripts/select_affected_tests.py)"],
+    ],
+    ids=lambda argv: " ".join(argv)[:70].replace("\n", "\\n"),
+)
+def test_a_compound_command_without_a_jar_build_is_checked_like_its_pytest(lp, tmp_path, argv):
+    code, lines = _run(lp, argv, _repo(tmp_path / "a", jar=False), tmp_path)
+    assert code == 75 and "build-gate-jar.sh" in lines[0]
+    root = _repo(tmp_path / "b", jar=True)
+    assert _run(lp, argv, root, tmp_path) == (0, [])
+    _edit(root)
+    assert _run(lp, argv, root, tmp_path)[0] == 75  # a stale stamp too
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["bash", "-c", "scripts/build-gate-jar.sh --lab-run lab-m && uv run pytest tests/a.py"],
+        ["scripts/mvnw-leased.sh", "--lab-run", "lab-s", "package", ";", "uv", "run", "pytest"],
+        ["bash", "-c", "cd service && ./mvnw -q package -DskipTests; cd .. && uv run pytest"],
+        ["mvn -f service/pom.xml package && uv run pytest"],
+    ],
+    ids=lambda argv: " ".join(argv)[:70],
+)
+def test_a_compound_command_with_a_jar_build_skips_the_jar_and_stamp_checks(lp, tmp_path, argv):
+    assert _run(lp, argv, _repo(tmp_path / "a", jar=False), tmp_path) == (0, [])
+    assert _run(lp, argv, _repo(tmp_path / "b", jar=True, stamp=False), tmp_path) == (0, [])
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["bash", "-c", "echo pytest && ls"],
+        ["bash", "-c", "uv run pytest --help && ls"],
+        ["bash", "-c", "NX_TEST_T2_SUBSTRATE=none uv run pytest; ls"],
+        ["bash", "-c", "grep -E 'pytest|ruff' pyproject.toml | head"],
+        ["bash", "-c", "echo 'unterminated"],  # unreadable: not judged
+        ["bash", "-c", "bash -c 'bash -c \"bash -c \\\"bash -c pytest\\\"\"'"],
+    ],
+    ids=lambda argv: " ".join(argv)[:70],
+)
+def test_a_compound_command_with_no_engine_pytest_in_it_is_not_judged(lp, tmp_path, argv):
+    assert _run(lp, argv, _repo(tmp_path, jar=False), tmp_path) == (0, [])
+
+
+def test_simple_commands_splits_at_every_shell_separator_and_unwraps_shell_scripts(lp):
+    assert lp.simple_commands(["a", "&&", "b", "|", "c"]) == [["a"], ["b"], ["c"]]
+    assert lp.simple_commands(["a;b\nc & d"]) == [["a"], ["b"], ["c"], ["d"]]
+    assert lp.simple_commands(["uv run pytest 2>&1 | tee o"]) == [["uv", "run", "pytest", "2", "1"], ["tee", "o"]]
+    assert lp.simple_commands(["bash", "-c", "x && y"]) == [["x"], ["y"]]
+    assert lp.simple_commands(["cd s && sh -ec 'y; z'"]) == [["cd", "s"], ["y"], ["z"]]
+    assert lp.simple_commands(["grep", "a|b", "f"]) == [["grep", "a"], ["b", "f"]]  # one argv word with a pipe in it is read as shell
+    assert lp.simple_commands(["echo 'x"]) is None  # an unclosed quote: unreadable, so not judged
+    assert lp.simple_commands([]) == []
+
+
+# --- (i) docker ------------------------------------------------------------------------------------------------
+
+
+def test_a_docker_that_does_not_answer_refuses_and_names_the_remedy(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    code, lines = lp.check(PYTEST_ARGV, {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": _fake_docker(tmp_path, rc=1)}, root)
+    assert code == 75 and len(lines) == 1
+    assert "docker" in lines[0] and "NX_TEST_T2_SUBSTRATE=none" in lines[0]
+
+
+def test_a_docker_info_that_hangs_refuses_inside_the_budget(lp, tmp_path, monkeypatch):
+    monkeypatch.setattr(lp, "DOCKER_TIMEOUT_S", 0.4)
+    root = _repo(tmp_path, jar=True)
+    start = time.monotonic()
+    code, lines = lp.check(
+        PYTEST_ARGV, {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": _fake_docker(tmp_path, hang=True)}, root,
+    )
+    assert code == 75 and "did not answer" in lines[0]
+    assert time.monotonic() - start < 10
+
+
+def test_a_missing_docker_socket_with_no_answer_refuses_and_names_the_socket(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    sock = tmp_path / "no" / "docker.sock"
+    env = {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": _fake_docker(tmp_path, rc=1), "DOCKER_HOST": f"unix://{sock}"}
+    code, lines = lp.check(PYTEST_ARGV, env, root)
+    assert code == 75 and str(sock) in lines[0] and "missing" in lines[0]
+    # no docker client at all and no socket: down as well
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    code, lines = lp.check(PYTEST_ARGV, {**env, "PATH": str(empty)}, root)
+    assert code == 75 and str(sock) in lines[0]
+
+
+def test_no_docker_client_with_the_socket_present_cannot_be_asked_and_only_warns(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    sock = tmp_path / "docker.sock"
+    sock.write_text("")
+    empty = tmp_path / "emptybin"
+    empty.mkdir()
+    code, lines = lp.check(PYTEST_ARGV, {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": str(empty), "DOCKER_HOST": f"unix://{sock}"}, root)
+    assert code == 0 and len(lines) == 1 and "warning" in lines[0] and "no docker client" in lines[0]
+
+
+def test_docker_is_not_asked_for_a_run_that_needs_no_engine(lp, tmp_path):
+    root = _repo(tmp_path, jar=True)
+    env = {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": _fake_docker(tmp_path, rc=1)}
+    assert lp.check(["ls"], env, root) == (0, [])
+    assert lp.check(PYTEST_ARGV, {**env, "NX_TEST_T2_SUBSTRATE": "none"}, root) == (0, [])
+
+
+def test_docker_is_asked_even_when_the_command_builds_the_jar_first(lp, tmp_path):
+    root = _repo(tmp_path, jar=False)
+    env = {"NX_BUILD_LEASE_ROOT": str(tmp_path / "leases"), "PATH": _fake_docker(tmp_path, rc=1)}
+    code, lines = lp.check(["bash", "-c", "scripts/build-gate-jar.sh && uv run pytest"], env, root)
+    assert code == 75 and "docker" in lines[0]
+
+
+def test_docker_socket_comes_from_docker_host_or_the_default(lp):
+    assert lp.docker_socket({}) == "/var/run/docker.sock"
+    assert lp.docker_socket({"DOCKER_HOST": "unix:///run/user/1/docker.sock"}) == "/run/user/1/docker.sock"
+    assert lp.docker_socket({"DOCKER_HOST": "tcp://h:2375"}) is None
+
+
+def test_the_whole_preflight_stays_inside_its_ten_second_budget_at_the_script_caps(lp):
+    # lab-remote kills the script at 10 s: the stamp hash, the docker probe and the lease-root git call must sum to less
+    assert lp.HASH_TIMEOUT_S + lp.DOCKER_TIMEOUT_S + lp.GIT_TIMEOUT_S < 10

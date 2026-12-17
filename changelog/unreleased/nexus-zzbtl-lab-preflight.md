@@ -1,0 +1,3 @@
+### Changed
+
+- **`scripts/lab-preflight` refuses, before the grant, an engine run on a stale gate jar, a missing docker daemon, or a compound command's pytest.** `build-gate-jar.sh` now writes `service/target/gate-jar.stamp`, a content hash of the jar's build inputs (committed or not); the preflight exits 75 naming `scripts/build-gate-jar.sh --lab-run lab-m` when the stamp is missing or differs from the copy's `service/` sources, or when `docker info` does not answer in 3 s. A compound command (`&&`, `;`, `|`, `bash -c`) is split and its pytest judged unless it builds the jar itself. A hash that cannot be taken never refuses (nexus-zzbtl).

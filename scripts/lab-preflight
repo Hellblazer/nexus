@@ -13,36 +13,43 @@ rc=75 since 10-18; of the 9 whose cause was read, 6 were "service jar not built"
 held suite lease. This script stops the jar case; the lease refusals remain (a lease
 can be gone by the time the run leaves the queue, so they only warn).
 
-Exit 75, one stderr line naming the remedy, when BOTH hold:
+Exit 75, one stderr line naming the remedy, when the command needs the engine and any of these holds:
 
-  1. The argv is, as one simple command, a pytest run that gets as far as
-     ``tests/conftest.py``'s session start, and ``NX_TEST_T2_SUBSTRATE`` can boot the
-     engine (``_selected_t2_substrate_boots_engine``: anything but ``none`` and the
-     retired values ``_RETIRED_T2_SUBSTRATES``; unset boots). The command word, after
-     leading ``NAME=value`` words, ``env``, ``export``, ``uv run``, ``python -m`` and
-     ``watched_pytest.py`` with its options up to ``--``, must itself be ``pytest`` or
-     ``py.test``: ``uv pip install pytest``, ``echo pytest`` and ``grep pytest`` are not.
-     A ``NX_TEST_T2_SUBSTRATE=<v>`` word before it (also after the wrapper's ``--``)
-     wins over the environment, because ``lab-remote`` does not carry the environment.
-     ``--help``, ``-h``, ``--version``, ``-V`` and ``--markers`` print and exit before
-     any session starts, so they need no engine. ``-m lint`` and ``--collect-only`` do
-     NOT exempt a run: the engine preflight (``_preflight_engine_substrate``) reads only
-     that variable (measured 2026-11-22: both exit 75 on a checkout with no jar).
+  1. The argv is a pytest run that gets as far as ``tests/conftest.py``'s session start, and
+     ``NX_TEST_T2_SUBSTRATE`` can boot the engine (``_selected_t2_substrate_boots_engine``: anything but ``none`` and
+     the retired values ``_RETIRED_T2_SUBSTRATES``; unset boots). The command word, after leading ``NAME=value``
+     words, ``env``, ``export``, ``uv run``, ``python -m`` and ``watched_pytest.py`` with its options up to ``--``,
+     must itself be ``pytest`` or ``py.test``: ``uv pip install pytest``, ``echo pytest`` and ``grep pytest`` are not.
+     A ``NX_TEST_T2_SUBSTRATE=<v>`` word before it (also after the wrapper's ``--``) wins over the environment,
+     because ``lab-remote`` does not carry the environment. ``--help``, ``-h``, ``--version``, ``-V`` and ``--markers``
+     print and exit before any session starts, so they need no engine. ``-m lint`` and ``--collect-only`` do NOT
+     exempt a run: the engine preflight (``_preflight_engine_substrate``) reads only that variable (measured
+     2026-11-22: both exit 75 on a checkout with no jar).
+     A compound command (``&&``, ``||``, ``;``, ``|``, ``&``, parentheses, a newline, a ``sh -c`` / ``bash -c`` script,
+     nested) is split into its simple commands (``simple_commands``) and any one of them can be that pytest run
+     (labrun-0uy.2.4: 4 of 6 rc=75 hand grants on chas 12-16 were ``bash -c ...``).
   2. The gate jar ``service/target/nexus-service-1.0-SNAPSHOT.jar`` is absent
-     (``tests/db/_service_fixture.py`` ``_SERVICE_JAR``; ``jar_freshness_skip_reason``
-     returns "service jar not built" on ``not jar.exists()``).
+     (``tests/db/_service_fixture.py`` ``_SERVICE_JAR``; ``jar_freshness_skip_reason`` returns "service jar not
+     built" on ``not jar.exists()``).
+  3. The jar's stamp ``service/target/gate-jar.stamp`` (written by ``scripts/build-gate-jar.sh``,
+     ``scripts/lib/gate-jar-cache.sh`` THE JAR'S STAMP) is missing, or its ``inputs=`` content hash differs from the one
+     this copy's ``service/`` build inputs give now (committed or not: a rebase that moved ``service/``, an edit after
+     the build). A hash, never an mtime: a synced copy's mtimes say nothing (nexus-zzbtl). The hash is taken with the
+     build's own shell function, so the two cannot disagree; when it cannot be taken (no git, no bash, no history in the
+     copy) the script warns and does not refuse.
+  4. No docker daemon answers ``docker info`` within ``DOCKER_TIMEOUT_S`` (the socket is ``DOCKER_HOST``'s, else
+     ``/var/run/docker.sock``; a ``docker`` that answers through another context passes). With no docker client and the
+     socket present it warns only.
 
-Otherwise exit 0. Fail open: a compound command (``&&``, ``||``, ``;``, ``|``, ``&``, a
-newline, anywhere in the argv, a ``sh -c`` payload included) is not judged, because
-the shell may build the jar first; and any error of this script's own exits 0, so a bug
-here costs a wasted grant, never a refused good run.
+A command line that contains a jar build (``build-gate-jar.sh``, ``mvnw-leased.sh``, ``mvnw``, ``mvn``, in any word) skips
+checks 2 and 3 (the build comes first), not check 4. Any other command, and any error of this script's own, exits 0, so a
+bug here costs a wasted grant, never a refused good run. The three lines of work (hash, docker, lease-root git) are capped
+at 4 s, 3 s and 1.5 s, inside the 10 s ``lab-remote`` gives the script.
 
-Out of scope, so the conftest still refuses these after dispatch: a STALE or corrupt
-jar (a synced copy's mtimes say nothing), the PG bundle, and a lease held by another
-copy (the lease root lives in each copy's own git dir unless ``NX_BUILD_LEASE_ROOT``
-is shared). A held suite lease (``tests/_suite_lease.py`` ``holder``) or a held service
-build lease (``_service_fixture.build_in_progress_reason``) in THIS copy only warns on
-stderr, exit 0.
+Out of scope, so the conftest still refuses these after dispatch: a corrupt jar, the PG bundle, and a lease held by another
+copy (the lease root lives in each copy's own git dir unless ``NX_BUILD_LEASE_ROOT`` is shared). A held suite lease
+(``tests/_suite_lease.py`` ``holder``) or a held service build lease (``_service_fixture.build_in_progress_reason``) in THIS
+copy only warns on stderr, exit 0.
 
 Stdlib only, no network, no engine. The constants below are copies of the ones in
 those two modules (this script must run where ``tests/`` cannot be imported with
@@ -71,32 +78,109 @@ POPULATE_GRACE_ENV = "_BUILD_LEASE_POPULATE_GRACE_S"
 POPULATE_GRACE_DEFAULT_S = 10.0
 EXIT_REFUSED = 75
 GIT_TIMEOUT_S = 1.5
+# scripts/lib/gate-jar-cache.sh: the stamp beside the jar (gate_jar_stamp_path) and the hash it holds (gate_jar_inputs_hash).
+STAMP_NAME = "gate-jar.stamp"
+STAMP_LIB = ("scripts", "lib", "gate-jar-cache.sh")
+HASH_TIMEOUT_S = 4.0
+DOCKER_TIMEOUT_S = 3.0
+DEFAULT_DOCKER_SOCKET = "/var/run/docker.sock"
+REMEDY = "scripts/build-gate-jar.sh --lab-run lab-m"
 
 _PYTEST_WORDS = frozenset({"pytest", "py.test"})
 _WRAPPER = "watched_pytest.py"
 _NO_SESSION_FLAGS = frozenset({"--help", "-h", "--version", "-V", "--markers"})
-_COMPOUND_MARKS = ("&&", "||", ";", "|", "\n", "\r")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PYTHON = re.compile(r"^python[0-9.]*$")
 
 
-def flatten(argv: list[str]) -> list[str]:
-    """Split an argument that holds a whole command line (``'uv run pytest -x'``)."""
-    out: list[str] = []
-    for arg in argv:
-        if any(ch.isspace() for ch in arg):
-            try:
-                out.extend(shlex.split(arg))
-                continue
-            except ValueError:
-                pass
-        out.append(arg)
+#: Characters the command lexer treats as shell punctuation: list, pipe, background, group, redirect, newline.
+_PUNCT = ";&|()<>\n"
+_SEPARATOR_CHARS = frozenset(";&|()\n")
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+_SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+#: A word that, anywhere in a command, may build the service jar: the script, the leased wrapper, Maven itself.
+_JAR_BUILDERS = frozenset({"build-gate-jar.sh", "mvnw-leased.sh", "mvnw", "mvn"})
+_MAX_SHELL_DEPTH = 3
+
+
+def _lex(text: str) -> list[str | None]:
+    """Words of *text*, with ``None`` for an unquoted separator (``&&``, ``||``, ``;``, ``|``, ``&``, ``(``, ``)``, a newline).
+
+    A redirect (``>``, ``2>&1``) is dropped. A quote that never closes raises ``ValueError``.
+    """
+    lex = shlex.shlex(text, posix=True, punctuation_chars=_PUNCT)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
+    out: list[str | None] = []
+    for tok in lex:
+        if set(tok) <= set(_PUNCT):
+            if "<" not in tok and ">" not in tok:
+                out.append(None)
+        else:
+            out.append(tok)
     return out
 
 
-def is_compound(words: list[str]) -> bool:
-    """A shell list, pipe, background or newline anywhere: the command may build the jar first."""
-    return any(mark in w for w in words for mark in _COMPOUND_MARKS) or "&" in words
+def _shell_payload(words: list[str]) -> str | None:
+    """The script of ``[NAME=value] [env] sh|bash|zsh ... -c <script>``, else ``None``."""
+    i, n = 0, len(words)
+    while i < n and (_ASSIGNMENT.match(words[i]) or os.path.basename(words[i]) == "env"):
+        i += 1
+    if i >= n or os.path.basename(words[i]) not in _SHELLS:
+        return None
+    i += 1
+    while i < n and words[i].startswith(("-", "+")):
+        if _SHELL_C.match(words[i]):
+            return words[i + 1] if i + 1 < n else None
+        i += 2 if words[i] in ("-o", "+o", "-O", "+O") else 1
+    return None
+
+
+def simple_commands(argv: list[str], depth: int = 0) -> list[list[str]] | None:
+    """The simple commands of *argv*: split at ``&&``, ``||``, ``;``, ``|``, ``&``, parentheses and newlines, and the script of a
+    ``sh -c`` / ``bash -c`` unwrapped into its own commands. ``None`` when it cannot be read (an unclosed quote, a shell nested
+    deeper than ``_MAX_SHELL_DEPTH``): not judged.
+
+    An argument holding whitespace or punctuation is one whole command line (``'uv run pytest -x'``, ``'a && b'``).
+    """
+    if depth > _MAX_SHELL_DEPTH:
+        return None
+    try:
+        if (payload := _shell_payload(argv)) is not None:
+            return simple_commands([payload], depth + 1)
+        words: list[str | None] = []
+        for arg in argv:
+            if any(ch.isspace() or ch in _PUNCT for ch in arg):
+                words.extend(_lex(arg))
+            else:
+                words.append(arg)
+        commands: list[list[str]] = []
+        current: list[str] = []
+        for word in [*words, None]:
+            if word is not None:
+                current.append(word)
+                continue
+            if current:
+                if (payload := _shell_payload(current)) is not None:
+                    inner = simple_commands([payload], depth + 1)
+                    if inner is None:
+                        return None
+                    commands.extend(inner)
+                else:
+                    commands.append(current)
+            current = []
+        return commands
+    except ValueError:
+        return None
+
+
+def builds_jar(commands: list[list[str]]) -> bool:
+    """True when some command names a jar builder (``build-gate-jar.sh``, ``mvnw-leased.sh``, ``mvnw``, ``mvn``) in any word.
+
+    Generous on purpose: a command that only mentions one still skips the jar checks, which costs a missed refusal, not a refused good run.
+    """
+    return any(os.path.basename(w) in _JAR_BUILDERS for cmd in commands for w in cmd)
 
 
 #: ``env`` options that take no value. Any other option fails open (the value could read ``pytest``).
@@ -160,11 +244,8 @@ def substrate_boots_engine(selected: str | None) -> bool:
     return selected != NO_ENGINE_SUBSTRATE and selected not in RETIRED_SUBSTRATES
 
 
-def needs_engine(argv: list[str], env: dict[str, str]) -> bool:
-    """True when *argv* is one simple pytest command that reaches the conftest's engine preflight."""
-    tokens = flatten(argv)
-    if is_compound(argv) or is_compound(tokens):
-        return False
+def command_needs_engine(tokens: list[str], env: dict[str, str]) -> bool:
+    """True when *tokens*, one simple command, is a pytest run that reaches the conftest's engine preflight."""
     found = locate_pytest(tokens)
     if found is None:
         return False
@@ -172,6 +253,11 @@ def needs_engine(argv: list[str], env: dict[str, str]) -> bool:
     if any(tok in _NO_SESSION_FLAGS for tok in rest):
         return False  # prints help, a version or the marker list before any session starts
     return substrate_boots_engine(assigned if assigned is not None else env.get(SUBSTRATE_ENV))
+
+
+def needs_engine(commands: list[list[str]], env: dict[str, str]) -> bool:
+    """True when any of *commands* is a pytest run that reaches the engine preflight."""
+    return any(command_needs_engine(cmd, env) for cmd in commands)
 
 
 def jar_path(repo_root: Path) -> Path:
@@ -312,17 +398,118 @@ def build_lease_held(root: Path, repo_root: Path, env: dict[str, str]) -> str | 
         return None
 
 
+def _read_stamp(repo_root: Path) -> str | None:
+    """The ``inputs=`` hash recorded beside the jar, or ``None`` when the stamp is absent or holds none.
+
+    Raises ``OSError`` when it cannot be read for a reason other than absence (a directory this user cannot enter).
+    """
+    try:
+        text = (jar_path(repo_root).parent / STAMP_NAME).read_text(errors="replace")
+    except FileNotFoundError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("inputs="):
+            return line.partition("=")[2].strip() or None
+    return None
+
+
+def current_inputs_hash(repo_root: Path) -> str | None:
+    """``gate_jar_inputs_hash`` of this copy through the shell library the build uses, or ``None`` when it cannot be taken (no
+    git, no bash, a copy without history, a timeout): the caller must not refuse on that."""
+    lib = repo_root.joinpath(*STAMP_LIB)
+    try:
+        done = subprocess.run(
+            ["bash", "-c", 'source "$1" && gate_jar_inputs_hash "$2"', "bash", str(lib), str(repo_root)],
+            capture_output=True, text=True, timeout=HASH_TIMEOUT_S, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = done.stdout.strip()
+    if done.returncode != 0 or len(out) != 64 or not all(c in "0123456789abcdef" for c in out):
+        return None
+    return out
+
+
+def stamp_verdict(repo_root: Path) -> tuple[str, str]:
+    """``("ok" | "missing" | "stale" | "unknown", detail)``: is the jar's stamp the one for the sources this copy holds now."""
+    try:
+        recorded = _read_stamp(repo_root)
+    except OSError:
+        return "unknown", "the jar's stamp could not be read, so the jar was not checked against the sources"
+    if recorded is None:
+        return "missing", f"{'/'.join(SERVICE_JAR[:2])}/{STAMP_NAME} is missing (the jar was not built by build-gate-jar.sh, or before it wrote one)"
+    now = current_inputs_hash(repo_root)
+    if now is None:
+        return "unknown", "could not hash service/ sources (git or bash failed here), so the jar was not checked against them"
+    if now != recorded:
+        return "stale", f"the service/ sources in this copy differ from the ones the jar was built from (stamp {recorded[:12]}, now {now[:12]})"
+    return "ok", ""
+
+
+def docker_socket(env: dict[str, str]) -> str | None:
+    """The unix socket the docker client will use: ``DOCKER_HOST``'s when it is a ``unix://`` path, the default when unset, else ``None``."""
+    host = env.get("DOCKER_HOST", "")
+    if not host:
+        return DEFAULT_DOCKER_SOCKET
+    return host[len("unix://"):] if host.startswith("unix://") else None
+
+
+def docker_verdict(env: dict[str, str]) -> tuple[str, str]:
+    """``("ok" | "down" | "unknown", detail)``: does a docker daemon answer ``docker info`` within ``DOCKER_TIMEOUT_S``.
+
+    ``docker info`` is the authority, so a context that names another socket (colima) still answers; a missing socket with no
+    answer is down. With no ``docker`` client here and the socket present, the daemon cannot be asked: unknown.
+    """
+    sock = docker_socket(env)
+    full = {**os.environ, **env}
+    try:
+        done = subprocess.run(
+            ["docker", "info"], capture_output=True, text=True, env=full, timeout=DOCKER_TIMEOUT_S, stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        if sock is not None and not os.path.exists(sock):
+            return "down", f"{sock} is missing and there is no docker client"
+        return "unknown", "no docker client here, so the daemon was not asked"
+    except subprocess.TimeoutExpired:
+        return "down", f"docker info did not answer within {DOCKER_TIMEOUT_S:g} s"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown", "docker info could not be started"
+    if done.returncode == 0:
+        return "ok", ""
+    where = f" ({sock} is missing)" if sock is not None and not os.path.exists(sock) else ""
+    return "down", f"docker info failed{where}"
+
+
 def check(argv: list[str], env: dict[str, str], repo_root: Path) -> tuple[int, list[str]]:
     """Exit code and the stderr lines."""
-    if not needs_engine(argv, env):
+    commands = simple_commands(argv)
+    if commands is None or not needs_engine(commands, env):
         return 0, []
-    if not jar_present(repo_root):
-        return EXIT_REFUSED, [
-            f"lab-preflight: {'/'.join(SERVICE_JAR)} is not built, so this run would exit 75 at session start "
-            "(engine substrate preflight); first run scripts/build-gate-jar.sh --lab-run <class> in the copy as its own step "
-            f"(an engine build is not wrapped in lab-run), or set {SUBSTRATE_ENV}=none for a run that needs no engine"
-        ]
     lines: list[str] = []
+    if not builds_jar(commands):  # a jar built in the same command line is built before the run, so none of it is checked
+        if not jar_present(repo_root):
+            return EXIT_REFUSED, [
+                f"lab-preflight: {'/'.join(SERVICE_JAR)} is not built, so this run would exit 75 at session start "
+                "(engine substrate preflight); first run scripts/build-gate-jar.sh --lab-run <class> in the copy as its own step "
+                f"(an engine build is not wrapped in lab-run), or set {SUBSTRATE_ENV}=none for a run that needs no engine"
+            ]
+        state, detail = stamp_verdict(repo_root)
+        if state in ("missing", "stale"):
+            return EXIT_REFUSED, [
+                f"lab-preflight: {detail}, so this run would test old sources or exit 75 at session start; "
+                f"first run {REMEDY} in the copy as its own step (an engine build is not wrapped in lab-run), "
+                f"or set {SUBSTRATE_ENV}=none for a run that needs no engine"
+            ]
+        if state == "unknown":
+            lines.append(f"lab-preflight: warning: {detail}")
+    state, detail = docker_verdict(env)
+    if state == "down":
+        return EXIT_REFUSED, [
+            f"lab-preflight: no docker daemon answers ({detail}), which engine runs need; "
+            f"start docker on this host, or set {SUBSTRATE_ENV}=none for a run that needs no engine"
+        ]
+    if state == "unknown":
+        lines.append(f"lab-preflight: warning: {detail}")
     root = lease_root(repo_root, env)
     if (who := suite_lease_held(root)) is not None:
         lines.append(f"lab-preflight: warning: the suite lease is held by {who}; the run may queue behind it")
