@@ -583,7 +583,7 @@ if __name__ == "__main__":
 def _verify_remote_tree(target: Endpoint, c: str, entry: str) -> tuple[bool, str]:
     """(checked, why not): the unpacked ``entry`` against the tree digest its manifest recorded at bake time, computed where it
     lies. ``checked`` False when the host has no python3 (every run checks again before it uses the entry)."""
-    if not target.test("command -v python3 >/dev/null 2>&1"):
+    if not target.test(have_command("python3")):
         return False, ""
     program = Path(install_cache.__file__).read_text(encoding="utf-8") + _VERIFY_TAIL
     out = target.run(f'R={c}; python3 - "$R"/{shlex.quote(entry)}', input=program.encode(), timeout=1800.0).decode().strip()
