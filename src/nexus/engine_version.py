@@ -916,12 +916,6 @@ def parse_engine_version(raw: str | None) -> tuple[int, int, int] | None:
     pre-release/build qualifiers (``-rc1``, ``+meta``) and a non-3-segment
     version (``0.1``, ``1.2.3.4``) are rejected rather than silently accepted
     — a dev/malformed identity is by definition not a comparable release.
-
-    This is the union of the two previously-duplicated parsers
-    (``guided_upgrade._parse_semver`` and ``managed_endpoint.
-    _parse_release_version``) — read side by side, their bodies were
-    byte-for-byte identical, so no behavior merge was needed beyond picking
-    one canonical home.
     """
     if not raw:
         return None

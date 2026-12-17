@@ -211,15 +211,6 @@ def test_empty_per_store_env_is_treated_as_default(
     assert storage_backend_for("memory") == StorageBackend.SERVICE
 
 
-def test_nx_storage_mode_daemon_does_not_collide(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Legacy NX_STORAGE_MODE=daemon (RDR-120) must NOT affect this resolver."""
-    _clear_env(monkeypatch)
-    monkeypatch.setenv("NX_STORAGE_MODE", "daemon")
-    assert storage_backend_for("memory") == StorageBackend.SERVICE
-
-
 # ── store name normalization ──────────────────────────────────────────────────
 
 

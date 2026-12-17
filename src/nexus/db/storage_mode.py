@@ -19,14 +19,6 @@ stranded-install redirect (see :mod:`nexus.stranded_install`): silently
 handing the engine to an operator who explicitly asked for the old
 SQLite baseline would be the silent-fallback class the project bans.
 Any other value raises the generic invalid-value error.
-
-Namespace note
---------------
-The env var prefix ``NX_STORAGE_BACKEND`` (not ``NX_STORAGE_MODE``) is
-intentional.  The legacy ``NX_STORAGE_MODE`` env var is used by
-``nexus.config.storage_mode()`` with completely different semantics
-(``daemon|direct``; RDR-120).  ``NX_STORAGE_BACKEND`` is the RDR-152
-namespace; ``NX_STORAGE_MODE`` is the RDR-120 namespace.
 """
 from __future__ import annotations
 
@@ -107,8 +99,7 @@ T2_FACADE_STORES: tuple[str, ...] = (
 #: invalid-value error.
 _VALID_BACKENDS: frozenset[str] = frozenset({"service"})
 
-#: Global env-var name (no per-store suffix).  ``NX_STORAGE_BACKEND`` to avoid
-#: collision with the legacy ``NX_STORAGE_MODE`` (RDR-120, daemon|direct).
+#: Global env-var name (no per-store suffix).
 _GLOBAL_ENV: str = "NX_STORAGE_BACKEND"
 
 #: Format string for per-store env vars.  ``{store}`` is upper-cased at call time.
