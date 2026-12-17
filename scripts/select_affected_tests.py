@@ -101,6 +101,11 @@ SINGLE_DIRS = {"scripts", "conexus", "service", "changelog", ".github", "mcpb", 
 #: A change under one of these wakes the docs readers (``select_docs_reader_tests.py``). ``changelog/`` is not one: its
 #: readers name it by path, so the file-read rule finds them (a fragment alone woke 49 to 71 docs readers on a src push).
 DOCS_TRIGGERS = ("docs/",)
+#: A directory a non-test module reads whole, whose change makes that module changed (its importers are selected, in both
+#: tiers). Every other directory a helper names stays a plain name (a helper that scans ``docs/`` would seed its whole closure
+#: on every docs edit). ``tests/_changelog.py`` reads every fragment, and the doc-pin tests that import it were found only by the
+#: ``changelog/`` docs trigger that step 4 took away.
+DIR_READER_SEEDS = ("changelog/unreleased/",)
 DOCS_FILES = ("README.md", "CHANGELOG.md", "LICENSE", "LICENSING.md")
 #: The recorded per-test seconds, for the time estimate.
 DURATIONS = ".test_durations.json"
@@ -1062,6 +1067,9 @@ def select(
                 # A module that reads the exact file (by path, or by basename from its own directory tree) is
                 # itself changed. One that scans a directory, a glob or a bare "README.md" is not: that would
                 # seed its whole import closure on every docs or plugin edit.
+                seeds.setdefault(f, why)
+            elif tok in DIR_READER_SEEDS:
+                own.setdefault(f, why)
                 seeds.setdefault(f, why)
 
     _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)

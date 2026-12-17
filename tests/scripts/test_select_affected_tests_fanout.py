@@ -271,6 +271,28 @@ class TestDocsTriggers:
         assert reader in got.files, sorted(got.files)
         assert any(w.startswith('names "changelog/unreleased/"') for w in got.files[reader]), got.files[reader]
 
+    @pytest.mark.parametrize("cap", [None, 1.0], ids=["full", "capped"])
+    def test_the_importers_of_the_helper_that_reads_every_fragment_are_selected(self, cap: float | None) -> None:
+        """tests/_changelog.py reads changelog/unreleased/*.md; the doc-pin tests that import it assert on a fragment's
+        text, and only the changelog docs trigger found them before step 4 (review blocker B1)."""
+        got = sat.select(REPO_ROOT, [self.FRAGMENT], base="HEAD", use_meta=False, cap_pct=cap)
+        for reader in ("tests/test_rdr232_question_source_review.py", "tests/test_rdr232_request_coverage.py"):
+            assert reader in got.files, (reader, sorted(got.files)[:20])
+            assert any("tests/_changelog.py" in w or "changelog/unreleased" in w for w in got.files[reader]), got.files[reader]
+
+    def test_a_helper_that_reads_a_fragment_directory_seeds_its_importers_but_one_that_scans_docs_does_not(self, tmp_path: pathlib.Path) -> None:
+        _write(tmp_path, "changelog/unreleased/x.md", "### Fixed\n")
+        _write(tmp_path, "docs/a.md", "a\n")
+        _write(tmp_path, "tests/__init__.py")
+        _write(tmp_path, "tests/_frags.py",
+               "from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nFRAG = ROOT / 'changelog' / 'unreleased'\n")
+        _write(tmp_path, "tests/_docs_helper.py",
+               "from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nD = ROOT / 'docs' / 'rdr'\n")
+        _write(tmp_path, "tests/test_uses_frags.py", "from tests._frags import FRAG\n")
+        _write(tmp_path, "tests/test_uses_docs_helper.py", "from tests._docs_helper import D\n")
+        assert "tests/test_uses_frags.py" in _sel(tmp_path, ["changelog/unreleased/x.md"]).files
+        assert "tests/test_uses_docs_helper.py" not in _sel(tmp_path, ["docs/rdr/a.md"]).files
+
     def test_a_fixture_reader_of_the_fragment_directory_is_selected_the_same_way(self, tmp_path: pathlib.Path) -> None:
         _write(tmp_path, "changelog/unreleased/x.md", "### Fixed\n")
         _write(tmp_path, "tests/test_reads_fragments.py",
