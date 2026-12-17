@@ -59,7 +59,7 @@ def test_the_curation_step_runs_in_the_background_and_restates_the_stop() -> Non
 
 def test_the_step_lists_and_the_plugin_only_lane_name_the_curation_step() -> None:
     text = SKILL.read_text(encoding="utf-8")
-    assert re.search(r"11c, 11d, 6f, 12, 12a\.", text), (
+    assert re.search(r"11c, 11d, 11e, 6f, 12, 12a\.", text), (
         "the Steps that remain enumeration names 12a"
     )
     lane_doc = SKILL.parents[3] / "docs" / "agents" / "plugin-only-fast-lane.md"  # the lane moved out of the skill

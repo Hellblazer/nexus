@@ -397,8 +397,42 @@ def test_the_release_runs_the_parallel_form_because_a_grant_ends_at_7200_s() -> 
     assert "the 8.10.2 serial run on hellmini was ended at that cap" in step and "6050 s of the 7200" in step
     assert "The script makes one part per host" in step and "name every pool host in `--hosts`" in step
     assert "The serial command above is for iterating on one start" in step
-    # the time of a run is said for a miss and for a hit, and no total nobody measured is claimed
-    assert "**What a run takes.**" in step and "45 minutes for 7.76.0 on hellmini" in step
-    assert "A hit replaces the seed with a copy" in step and "fetches each host's entries before the parts are dispatched" in step
+    # the time of a run is said for a miss and for a hit, each with its host, and no total nobody measured is claimed
+    assert "**What a run takes.**" in step and "6050 s together, 7.76.0 alone 2721 s (hellmini, 2026-12-16, nexus-w7df4)" in step
+    assert "the host those were taken on is not recorded" in step
+    assert "A hit replaces the seed with a copy" in step and "puts each host's entries in its cache before the parts are dispatched" in step
+    assert "all five starts in one part on qwent took 37 minutes" in step and "so it is not a hit-run figure" in step
+    assert "Measured wall time of a parallel run whose starts are all hits from the shared store: (to be filled in after the first real run)" in step
+    assert "30 minutes" not in step.split("**What a run takes.**")[1].split("**The parallel form.**")[0], "no unmeasured total is claimed"
     assert "about an hour" not in step
     assert "about an hour" not in (SKILL.parent.parent.parent.parent / "tests" / "e2e" / "upgrade-rehearsal.sh").read_text(encoding="utf-8")
+
+
+def test_a_drift_label_is_a_finding_and_a_pass_that_carries_one_does_not_clear_6e() -> None:
+    step = _step()
+    assert "**A drift label is a finding.**" in step
+    assert "seeder changed since bake <date>; bump SEED_FORMAT and rebake if its output changed" in step
+    assert "A pass that carries a drift label on any prepare row does not clear 6e: rebake, then run the gate again" in step
+    assert "says so when the pin was updated without a `SEED_FORMAT` bump" in step
+
+
+def test_the_first_use_of_the_store_has_its_exact_commands() -> None:
+    step = _step()
+    assert "**First use of the store, and after a bump.**" in step
+    assert "lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0,7.99.0," in step
+    assert "--platform linux-x86_64" in step and "--host hellmini! -c lab-mac-m" in step and "--platform darwin-arm64" in step
+    assert "it ends with exit 3 (`SAVED ..., NOT PUBLISHED`)" in step
+    assert "publish --from-version <start> --from hhildebrand@hellmini --to nxtest@chas" in step
+    assert "fetch --from-version <starts> --to <user@host>" in step
+    assert "`NEEDS BAKE: <start> <platform> (store holds SEED_FORMAT n, tree has m)` in one block before it dispatches" in step
+    assert "chas, hellmini and qwent have default destinations" in step
+
+
+def test_a_published_version_is_baked_for_both_platforms_after_publish() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    step = " ".join(text[text.index("### 11e. ") : text.index("### 6f. ")].split())
+    assert text.index("### 11d. ") < text.index("### 11e. ") < text.index("### 6f. ")
+    assert "bake --from-version X.Y.Z --platform linux-x86_64" in step and "bake --from-version X.Y.Z --platform darwin-arm64" in step
+    assert "publish --from-version X.Y.Z --from hhildebrand@hellmini --to nxtest@chas" in step
+    assert "never blocks" in step and "1680 s" in step
+    assert "per-start runs on different hosts" not in _step(), "a part is one host's run of some of the starts"

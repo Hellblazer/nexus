@@ -215,7 +215,7 @@ version surfaces as undeclared drift.
 **7. Post-publish.** Once Step 11 shows PyPI at X.Y.N, on the laptop (it needs the
 `claude` CLI), run Step 11c exactly as written (`tests/e2e/fresh-install-mvv.sh
 --published X.Y.N` and the `--package-upgrade` leg with `NEXUS_TARGET_RELEASE`;
-they are the only check of the published bytes), then Step 11d (the meta-test manifest rebuild, as written; it runs after every client release), and in addition:
+they are the only check of the published bytes), then Step 11d (the meta-test manifest rebuild, as written; it runs after every client release), then Step 11e (the seed bake for the version just published, as written), and in addition:
 
 ```bash
 tests/e2e/plugin-delivery-proof.sh --prev X.Y.Z --new X.Y.N   # must print PLUGIN DELIVERY PROOF PASSED; exit 2 (UNVERIFIED) is not a pass

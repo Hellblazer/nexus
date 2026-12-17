@@ -407,15 +407,27 @@ a PG start and stop, and a catalog rewrite). Once a start's store is prepared, t
 saves it on the run host under `~/.cache/lab-remote/upgrade-rehearsal-seeds/`
 (`$NEXUS_UPGRADE_REHEARSAL_SEED_CACHE` moves the root; it is never the work dir or the repo),
 keyed on the previous release, the engine tag that release pins, the platform, the Python, the
-prepare command and its collection arguments, and `SEED_FORMAT` (nexus-zzbtl; it was the sha256
+prepare command and its collection arguments, and `SEED_FORMAT` (it was the sha256
 of the seeder scripts until the 8.10.2 6e seeded every start, 1680 s from 8.10.1 and 1656 s
 from 7.99.0, because the cache was per host and any seeder edit missed it in silence). The
 entry records the seeder files' hashes, and a hit whose files differ names it on the prepare
 row ("seeder changed since bake <date>; bump SEED_FORMAT and rebake if its output changed").
 A shared baked store on chas, `scripts/upgrade_rehearsal_seed_store.py`, holds one entry per
 platform and start; the parallel script fetches each host's entries into its cache before it
-dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake` makes them. A later
-run with the same key restores that store, its PG cleanly stopped, in place of running the
+dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake` makes them.
+
+Timings on record, each with its host. Seeding, a cache miss: 2721 s for 7.76.0 on hellmini,
+and 6050 s for the three cache-miss starts of the 8.10.2 serial run there (2026-12-16), which
+lab-run ended at its 7200 s cap; the 13 and 20 minute figures above are from the first measured
+parts and the host they were taken on is not recorded. Whole runs, both 2026-12-14 on the 8.8.0
+tree at lab-m (T2 `nexus/6e-parallel-first-runs-2026-12-14`): all five starts in one part on
+qwent took 37 minutes with the seed cache restoring the stores, and the first two-host run
+(chas: 7.76.0 and 8.2.0; qwent: the other three) took 49 minutes wall. The record does not say
+whether each part of the two-host run started from a cache that held its starts, so 49 minutes
+is that run's wall time and not a hit-run figure. A parallel run whose starts all come from the
+shared store: (to be filled in after the first real run).
+
+A later run with the same key restores that store, its PG cleanly stopped, in place of running the
 seeder, and goes on to start-old as before. One entry is kept per start and per prepare
 family (real or `--standin`), and an entry unused for 30 days is removed by the next run, so
 the host holds the starts of the releases cut in the last 30 days, about 2.4 to 2.6 GB each

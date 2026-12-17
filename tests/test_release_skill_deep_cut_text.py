@@ -236,10 +236,10 @@ def test_6f_runs_once_after_the_deploy_off_the_tag_path() -> None:
     assert "--require-deployed" in step and "--window <window-id>" in step
     assert "once" in step and "after the deploy" in step and "off the tag path" in step
     assert "never blocks the tag" in step
-    assert text.index("### 11d. ") < text.index("### 6f. ") < text.index("### 12. Reinstall"), "6f follows 11d, before 12"
+    assert text.index("### 11d. ") < text.index("### 11e. ") < text.index("### 6f. ") < text.index("### 12. Reinstall"), "6f follows 11e, before 12"
     assert "--require-deployed" in CLOUD_LEG.read_text(encoding="utf-8")
     order = text[text.index("## Order: one gated sha") : text.index("## What a change voids")]
-    assert re.search(r"\| 9 \| 10, 11, 11b, 11c, 11d, 6f, 12, 12a \|", order)
+    assert re.search(r"\| 9 \| 10, 11, 11b, 11c, 11d, 11e, 6f, 12, 12a \|", order)
     assert "| 6d, 6e, 6f |" not in order and "| 6e |" in order
 
 
@@ -251,10 +251,10 @@ def test_the_order_table_runs_stage_0_then_the_battery_then_6e_then_the_merge() 
         < order.index("| 8b, 1 |")
         < order.index("| 6e |")
         < order.index("| 7b (merge), 9 |")
-        < order.index("| 10, 11, 11b, 11c, 11d, 6f, 12, 12a |")
+        < order.index("| 10, 11, 11b, 11c, 11d, 11e, 6f, 12, 12a |")
     )
     assert re.search(
-        r"in the order they run \(.*?\): 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 8, 7b, 8b, 1, 6e, 7b, 9, 10, 11, 11b, 11c, 11d, 6f, 12, 12a\.", text
+        r"in the order they run \(.*?\): 7, 0, 2, 3, 4, 4a, 4b, 5, 5a, 8, 7b, 8b, 1, 6e, 7b, 9, 10, 11, 11b, 11c, 11d, 11e, 6f, 12, 12a\.", text
     )
 
 
@@ -411,7 +411,8 @@ def test_the_lane_document_follows_the_renumbering() -> None:
     assert "--enforce" not in lane
     post = lane[lane.index("**7. Post-publish.**"):]
     assert "Step 11d" in post, "the manifest rebuild runs after every client release, this lane included"
-    assert "11b, 11c, 11d, 12 and 12a" in _section("## Plugin-only fast lane")
+    assert "Step 11e" in post, "the seed bake for the version just published runs after every client release, this lane included"
+    assert "11b, 11c, 11d, 11e, 12 and 12a" in _section("## Plugin-only fast lane")
 
 
 def test_the_contributing_walk_names_the_steps_that_exist() -> None:
