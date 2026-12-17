@@ -170,12 +170,21 @@ def _bash_has_namerefs() -> bool:
     return subprocess.run(["bash", "-c", "declare -n r=x"], capture_output=True).returncode == 0
 
 
+def _env_runs_an_attached_cluster() -> bool:
+    """Does this ``env`` take ``-iS"NAME=value ..."`` (a cluster whose valued letter has its operand attached)? GNU coreutils and the BSD env
+    do; uutils coreutils 0.10 (chas) runs nothing for it, so there the cluster form cannot run a program and is skipped."""
+    done = subprocess.run(["bash", "-c", f'env -iS"A=1 PATH={os.environ["PATH"]}" env'], capture_output=True, text=True)
+    return "A=1" in done.stdout.splitlines()
+
+
 @pytest.mark.skipif(not _bash_has_namerefs(), reason="needs a bash with `declare -n` (4.3 or later)")
 @pytest.mark.parametrize("form", ["nameref", "env-S-attached", "env-S-cluster"])
 @pytest.mark.parametrize("live", [True, False], ids=["program", "control"])
 def test_a_name_set_through_a_reference_or_env_dash_s_really_runs_the_program(form: str, live: bool, repo: pathlib.Path, tmp_path: pathlib.Path) -> None:
     """The two forms the text scan alone would miss: ``declare -n r=HOME; r=<dir>`` and ``env -S"HOME=<dir>"`` set HOME, and git reads
     the config file under it. The control runs the same with a program that writes no marker."""
+    if form == "env-S-cluster" and not _env_runs_an_attached_cluster():
+        pytest.skip("this env (uutils coreutils on chas) runs nothing for `env -iS\"A=1\"`: the form cannot run a program here; the deny rows stand")
     marker = tmp_path / "ran"
     prog = _script(tmp_path / "prog", marker if live else None)
     home = tmp_path / "home"
