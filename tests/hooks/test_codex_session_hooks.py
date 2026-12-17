@@ -199,7 +199,7 @@ def test_a_receipt_failure_never_costs_the_session_context(home: Path, tmp_path:
         raise RuntimeError("Could not determine home directory.")
 
     with monkeypatch.context() as broken:
-        broken.setattr("nexus.codex_wake.context.nexus_config_dir", no_home)
+        broken.setattr("nexus.codex_wake_context.nexus_config_dir", no_home)
         result = start.run({"session_id": THREAD, "source": "startup", "hook_event_name": "SessionStart"})
     assert not result.crashed
     text = _context(result)
