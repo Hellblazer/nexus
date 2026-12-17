@@ -16,48 +16,50 @@ cut tree, not commit by commit. The gate therefore judges two things:
 
 A. The cut point, once. ``fork = git merge-base <release-ref> <develop>``. The ``K`` non-merge commits of ``<base>..fork`` are
    covered by one verdict on fork, listed as one line ("K commits covered by the cut point <fork12> (green)"). fork needs a develop
-   CI run of its own: the ``CI`` workflow's push run concluded ``success``, the ``pytest-gate`` check-run is ``success``, and, when any
-   of the K commits touches ``service/``, the Java job is ``success``. A fork with no run of its own, a run still going, or a cancelled
-   run refuses: "the cut point <fork12> has no CI run of its own; cut at a commit that has one". (The alternative, a later descendant
-   whose diff from fork touches no path the release takes from fork, was not built: it is subtle to state and to test, and the
-   remedy for the refusal is one command, cutting at a commit that has a run.) Nothing is judged when K is 0.
+   CI run of its own: the ``CI`` workflow's push run concluded ``success`` and its ``pytest-gate`` check-run is ``success``. When any
+   of the K commits touches ``service/``, Java is read the way the engine skill reads it (:func:`nexus.ci_service_verdict.java_green_for_tree`):
+   Service CI is its own workflow, path-filtered to ``service/**``, so most commits have no run, and a green run on an earlier
+   commit with an identical ``service/`` tree counts. A fork with no run of its own, a run still going, or a cancelled run refuses:
+   "the cut point <fork12> has no CI run of its own; cut at a commit that has one". Nothing is judged when K is 0.
 
-B. Every other non-merge commit R in ``fork..<release-ref>`` (a pick, a commit merged in from develop after the cut, a release-only
+B. Every other non-merge commit R in ``fork..<release-ref>`` (a pick, a develop commit merged in after the cut, a release-only
    fix), one by one:
 
 1. Its develop twin X. R itself when R is an ancestor of ``<develop>``; else the sha in R's ``(cherry picked from commit <sha>)``
-   trailer when that sha is an ancestor of develop; else the develop commit with R's ``git patch-id --stable`` among the last
-   :data:`PATCH_ID_WINDOW` develop commits. No twin: R is release-only (a fix written on the release branch), listed as
-   "release-only, judged by release-PR CI" and not refused.
+   trailer: a sha this clone lacks exits 2 ("fetch origin develop first"), a commit that is not on develop refuses ("pick from
+   <sha>, which is not on develop"), one that is on develop is X; else the develop commit with R's ``git patch-id --stable`` among
+   the last :data:`PATCH_ID_WINDOW` develop commits. No trailer and no patch-id match: R is release-only (a fix written on the release
+   branch), listed as "release-only, judged by release-PR CI" and not refused.
 2. The covering commit D: the first commit on ``X`` then ``git rev-list --topo-order --reverse --ancestry-path X..<develop>`` that has a
    develop CI run with a verdict. By ancestry, never by time, and not through ``ci_service_verdict.covering_commits``, which walks
    BACKWARD over commits sharing a ``service/`` tree and so cannot find descendants. Batched pushes leave intermediate commits with
    no run of their own, so a run on a later descendant covers an earlier pick. A cancelled run judged nothing and is passed over. A
    run still active on an earlier commit is passed over too; it is the answer only if no later commit has a verdict.
-3. X's change must still be in D's tree. First try: the reverse of X's patch applies to D's tree (``git apply --reverse --check
-   --cached`` against a temporary index; the repository is not touched). When it does not apply, which an edit beside X's hunk also
-   causes, the fallback is presence: every line X adds is still in D's blob of the same file (stripped, blank lines ignored, counted
-   with multiplicity), a file X deletes is still absent, a binary file X changes is still there. A revert or rewrite removes X's
-   lines and fails it: "change not intact at covering commit D (first missing: file:text; N of M changes missing; git apply: <first stderr line>)", the
-   line cut to :data:`CLIP` characters.
-4. D's verdict: the ``CI`` workflow's develop push run concluded ``success``; the ``pytest-gate`` check-run on D is ``success``;
-   and, when X touches ``service/``, the ``Java tests + jOOQ codegen drift guard`` check-run on D is ``success``. Check-runs are
-   read page by page (develop carries 31+; the first page alone has missed one).
+3. D's verdict: the ``CI`` push run concluded ``success``; the ``pytest-gate`` check-run on D is ``success`` (read page by page;
+   develop carries 31+); and, when X touches ``service/``, Java as in A, for D's ``service/`` tree.
+4. The release must carry nothing CI at D did not test, limited to what X changed. R is the release-ref's tree, P is X^. For each
+   path X touches, lines are counted as multisets (stripped, blank lines ignored). Refuse when:
+   - the release carries a line X adds that D lacks (``count_R > count_D``, and D holds fewer copies than X's own file does);
+   - the release lacks a line X deletes that D has back (``count_R < count_D``, and D holds more copies than X's own file does);
+   - a binary path: R's blob differs from D's and equals X's;
+   - X's content is in the release at a path D lacks, or a path X deletes is gone from the release and present at D.
+   A revert on develop (deletion-only, binary, duplicate-line) refuses. A series of picks where a later one rewrites an earlier
+   one's lines passes, because the release does not carry the old line either. The "D holds fewer copies than X's file" clause
+   keeps a line other picks also add (a lone ``}``) from refusing a pick whose covering commit is X itself.
+   Reason: ``release carries content CI at D did not test: path:line[:80] (N of M)``; a deleted line shows with a leading ``-``.
 
 Exit 0: the cut point and every pick passed, or a commit is release-only (zero commits examined is a legitimate 0 and says so). Exit 1: names every
 refused release sha and its reason. Exit 2: ``gh`` or ``git`` could not be read; that is never a pass.
 
-Known limit of step 3: presence is a count of lines, not of places. A revert of a change made only of lines D still carries elsewhere
-in the file (a lone ``}``) passes the fallback; the reverse apply is the exact test and the fallback is the tolerance.
+Known limit of 4: lines are counted per file, not placed. A revert of a change made only of lines D still carries as many of as X's file
+does (a lone ``}``) passes. A pick the release carries in a conflict-resolved form is judged by X's lines, not the release's own.
 """
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import subprocess
 import sys
-import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -133,33 +135,54 @@ def _is_ancestor(candidate: str, descendant: str, cwd: Path | None) -> bool:
     return _run_git(["merge-base", "--is-ancestor", candidate, descendant], cwd, None, None).returncode == 0
 
 
-def _blob_id(commit: str, path: str, cwd: Path | None) -> str:
-    done = _run_git(["rev-parse", "--verify", "--quiet", f"{commit}:{path}"], cwd, None, None)
-    return done.stdout.decode().strip() if done.returncode == 0 else ""
+def _blob(rev: str, path: str, cwd: Path | None) -> bytes | None:
+    """The bytes of *path* at *rev*, None when the path is not in that tree."""
+    done = _run_git(["show", f"{rev}:{path}"], cwd, None, None)
+    return done.stdout if done.returncode == 0 else None
 
 
-def _added_lines(patch: str) -> tuple[dict[str, list[str]], list[str], list[str]]:
-    """``(added, deleted, binary)`` of a ``git diff -U0 --no-renames`` text: the lines each file gains, the files removed, the binary files."""
-    added: dict[str, list[str]] = {}
-    deleted: list[str] = []
-    binary: list[str] = []
-    path: str | None = None
+def _line_counts(blob: bytes | None) -> Counter[str]:
+    """The lines of a text blob as a multiset: stripped, blank lines ignored."""
+    if blob is None:
+        return Counter()
+    return Counter(t for t in (ln.strip() for ln in blob.decode(errors="replace").splitlines()) if t)
+
+
+@dataclass
+class PathChange:
+    """What one commit does to one path: the lines it adds and removes, and whether it deletes or creates the file or changes a binary."""
+
+    added: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    deleted: bool = False
+    created: bool = False
+    binary: bool = False
+
+
+def _patch_changes(patch: str) -> dict[str, PathChange]:
+    """The per-path changes of a ``git diff -U0 --no-renames`` text (a rename reads as a delete and a create)."""
+    changes: dict[str, PathChange] = {}
+    current: PathChange | None = None
     in_hunk = False
     for line in patch.splitlines():
         header = _DIFF_HEADER.match(line)
         if header:
-            path, in_hunk = header.group(1), False
-        elif path is None:
+            current, in_hunk = changes.setdefault(header.group(1), PathChange()), False
+        elif current is None:
             continue
         elif in_hunk and line.startswith("+"):
-            added.setdefault(path, []).append(line[1:])
+            current.added.append(line[1:])
+        elif in_hunk and line.startswith("-"):
+            current.removed.append(line[1:])
         elif line.startswith("@@"):
             in_hunk = True
         elif not in_hunk and line.startswith("deleted file mode"):
-            deleted.append(path)
+            current.deleted = True
+        elif not in_hunk and line.startswith("new file mode"):
+            current.created = True
         elif not in_hunk and (line.startswith("Binary files ") or line.startswith("GIT binary patch")):
-            binary.append(path)
-    return added, [p for p in deleted if p not in added], binary
+            current.binary = True
+    return changes
 
 
 def _patch_ids(log_bytes: bytes, cwd: Path | None) -> list[tuple[str, str]]:
@@ -207,14 +230,13 @@ class Row:
     twin: str | None = None
     covering: str | None = None
     refusal: str | None = None
-
-    @property
-    def release_only(self) -> bool:
-        return self.twin is None
+    release_only: bool = False
 
     def line(self) -> str:
         if self.release_only:
             return f"{_short(self.release_sha)}  {RELEASE_ONLY}"
+        if self.twin is None:
+            return f"{_short(self.release_sha)}  refused: {self.refusal}"
         verdict = f"refused: {self.refusal}" if self.refusal else "ok"
         return f"{_short(self.release_sha)}  twin={_short(self.twin)}  covering={_short(self.covering)}  {verdict}"
 
@@ -237,20 +259,26 @@ class Checker:
     repo: str
     cwd: Path | None
     develop: str
+    release: str
     _ci: dict[str, tuple[str, sv.RunRecord | None]] = field(default_factory=dict)
     _checks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
-    _indexes: dict[str, str] = field(default_factory=dict)
     _patch_map: dict[str, str] | None = None
-    _tmp: tempfile.TemporaryDirectory[str] | None = None
 
     # -- mapping (step 1)
-    def twin(self, sha: str) -> str | None:
+    def twin(self, sha: str) -> tuple[str | None, str | None]:
+        """``(X, refusal)``: the develop twin of *sha*, or a refusal for a trailer that names a commit not on develop, or neither (a
+        release-only commit). A trailer sha this clone lacks raises :class:`GhUnreadableError`: fetch develop and run again."""
         if _is_ancestor(sha, self.develop, self.cwd):
-            return sha
+            return sha, None
         trailers = _TRAILER.findall(_git_text(["show", "-s", "--format=%B", sha], self.cwd))
-        if trailers and _is_ancestor(trailers[-1], self.develop, self.cwd):
-            return trailers[-1]
-        return self._by_patch_id(sha)
+        if trailers:
+            source = trailers[-1]
+            if _run_git(["cat-file", "-e", f"{source}^{{commit}}"], self.cwd, None, None).returncode != 0:
+                raise GhUnreadableError(f"{_short(sha)} names (cherry picked from commit {_short(source)}), which this clone lacks: fetch origin develop first")
+            if _is_ancestor(source, self.develop, self.cwd):
+                return source, None
+            return None, f"pick from {_short(source)}, which is not on develop"
+        return self._by_patch_id(sha), None
 
     def _by_patch_id(self, sha: str) -> str | None:
         if self._patch_map is None:
@@ -295,73 +323,46 @@ class Checker:
                 return d, state, run, pending
         return None, "none", None, pending
 
-    # -- the change is still there (step 3)
-    def _index(self, d: str) -> str:
-        if d not in self._indexes:
-            if self._tmp is None:
-                self._tmp = tempfile.TemporaryDirectory(prefix="release-picks-")
-            path = os.path.join(self._tmp.name, f"index-{len(self._indexes)}")
-            _git(["read-tree", d], self.cwd, env={**os.environ, "GIT_INDEX_FILE": path})
-            self._indexes[d] = path
-        return self._indexes[d]
+    # -- the release carries nothing CI at D did not test (step 4)
+    def untested(self, x: str, d: str) -> str | None:
+        """None when the release carries nothing CI at D did not test of what X changed, else why not (see the module docstring)."""
+        patch = _git_text(["-c", "core.quotepath=off", "diff-tree", "-p", "-U0", "--no-renames", "--root", "--no-commit-id", x], self.cwd)
+        first: str | None = None
+        bad = items = 0
 
-    def intact(self, x: str, d: str) -> str | None:
-        """None when X's change is still in D's tree, else why not (the first missing line and git's own complaint).
+        def lost(where: str) -> None:
+            nonlocal first, bad
+            first = first or where
+            bad += 1
 
-        First try: the reverse of X's patch applies to D (a throw-away index; nothing in the repository moves). When it does not,
-        which a neighbouring edit also causes, fall back to presence: every line X adds is still in D's blob of the same file
-        (stripped, blank lines ignored, counted with multiplicity), and a file X deletes is still absent."""
-        if x == d:
-            return None
-        patch = _git(["diff-tree", "-p", "--binary", "--root", "--no-commit-id", x], self.cwd)
-        if not patch.strip():
-            return None
-        env = {**os.environ, "GIT_INDEX_FILE": self._index(d)}
-        done = _run_git(["apply", "--reverse", "--check", "--cached", "--whitespace=nowarn"], self.cwd, patch, env)
-        if done.returncode == 0:
-            return None
-        lines = done.stderr.decode(errors="replace").strip().splitlines()
-        complaint = lines[0] if lines else ""
-        first, missing, total = self._missing(x, d)
+        for path, change in _patch_changes(patch).items():
+            items += 1
+            rel, ci, twin = (_blob(rev, path, self.cwd) for rev in (self.release, d, x))
+            if change.deleted:
+                if rel is None and ci is not None:
+                    lost(f"{path}:(deleted by the pick, back at D)")
+                continue
+            if ci is None and rel is not None and rel == twin:
+                lost(f"{path}:(absent at D, in the release)")
+                continue
+            if change.binary:
+                if rel != ci and rel == twin:
+                    lost(f"{path}:(binary: the release carries the pick's version, D has another)")
+                continue
+            c_rel, c_ci, c_twin = _line_counts(rel), _line_counts(ci), _line_counts(twin)
+            for text in dict.fromkeys(t for t in (ln.strip() for ln in change.added) if t):
+                items += 1
+                if c_rel[text] > c_ci[text] and c_ci[text] < c_twin[text]:
+                    lost(f"{path}:{text[:CLIP]}")
+            for text in dict.fromkeys(t for t in (ln.strip() for ln in change.removed) if t):
+                items += 1
+                if c_rel[text] < c_ci[text] and c_ci[text] > c_twin[text]:
+                    lost(f"{path}:-{text[:CLIP]}")
         if first is None:
             return None
-        return f"first missing: {first}; {missing} of {total} changes missing" + (f"; git apply: {complaint}" if complaint else "")
+        return f"release carries content CI at {_short(d)} did not test: {first} ({bad} of {items})"
 
-    def _missing(self, x: str, d: str) -> tuple[str | None, int, int]:
-        """``(first, missing, total)`` over X's changes: the lines it adds (counted with multiplicity), the files it deletes and the
-        binary files it changes. *first* is ``path:text`` of the first missing one (cut to :data:`CLIP` characters), None when all
-        are still at D. A binary file is judged by presence only: it cannot be compared line by line, and a generated one is
-        rewritten by later commits."""
-        added, deleted, binary = _added_lines(_git_text(["-c", "core.quotepath=off", "diff-tree", "-p", "-U0", "--no-renames", "--root", "--no-commit-id", x], self.cwd))
-        first: str | None = None
-        missing = total = 0
-
-        def lost(where: str, n: int = 1) -> None:
-            nonlocal first, missing
-            first = first or where
-            missing += n
-
-        for path in deleted:
-            total += 1
-            if _run_git(["cat-file", "-e", f"{d}:{path}"], self.cwd, None, None).returncode == 0:
-                lost(f"{path}:(deleted by the pick, present again)")
-        for path in binary:
-            total += 1
-            if not _blob_id(d, path, self.cwd):
-                lost(f"{path}:(binary file gone)")
-        for path, lines in added.items():
-            stripped = [t for t in (ln.strip() for ln in lines) if t]
-            wanted = Counter(stripped)
-            blob = _run_git(["show", f"{d}:{path}"], self.cwd, None, None)
-            have = Counter(t for t in (ln.strip() for ln in blob.stdout.decode(errors="replace").splitlines()) if t) if blob.returncode == 0 else Counter()
-            total += len(stripped)
-            for text in dict.fromkeys(stripped):  # first-seen order
-                short = wanted[text] - have[text]
-                if short > 0:
-                    lost(f"{path}:{text[:CLIP]}", short)
-        return first, missing, total
-
-    # -- the verdict on D (step 4)
+    # -- the verdict on D (step 3)
     def check_runs(self, sha: str) -> list[dict[str, Any]]:
         if sha in self._checks:
             return self._checks[sha]
@@ -382,6 +383,33 @@ class Checker:
         self._checks[sha] = out
         return out
 
+    def _service_runs(self, sha: str) -> list[sv.RunRecord]:
+        got = self.gh_json(f"repos/{self.repo}/actions/workflows/{sv.WORKFLOW_FILE}/runs?per_page={sv.RUNS_READ}&head_sha={sha}")
+        if not isinstance(got, dict) or not isinstance(got.get("workflow_runs"), list):
+            raise GhUnreadableError(f"Service CI runs of {_short(sha)}: unexpected shape")
+        return sv.parse_runs(got["workflow_runs"])
+
+    def _java_job(self, run_id: int) -> str | None:
+        got = self.gh_json(f"repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=100&filter=latest")
+        if not isinstance(got, dict) or not isinstance(got.get("jobs"), list):
+            raise GhUnreadableError(f"jobs of Service CI run {run_id}: unexpected shape")
+        found = [j.get("conclusion") for j in got["jobs"] if isinstance(j, dict) and j.get("name") == JAVA_JOB]
+        return found[0] if found and isinstance(found[0], str) else None
+
+    def java(self, sha: str) -> str | None:
+        """A refusal reason for Java at *sha*, or None when green. Read as the engine skill reads it: a green Service CI run on an
+        earlier commit with an identical ``service/`` tree counts, because Service CI runs only on pushes that touch ``service/``."""
+        v = sv.java_green_for_tree(self.repo, sha, cwd=self.cwd, runs_for=self._service_runs, java=self._java_job)
+        if v.status == sv.GREEN:
+            return None
+        if v.status == sv.UNREADABLE:
+            raise GhUnreadableError(v.detail)
+        if v.status == sv.PENDING:
+            return f"Java still running ({v.detail})"
+        if v.status == sv.RED:
+            return f"Java red (Service CI run {v.run_id} on {_short(v.covering_sha)} with the same service/ tree)"
+        return f"Java job missing ({v.detail})"
+
     def touches_service(self, x: str) -> bool:
         names = _git_text(["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", x], self.cwd).splitlines()
         return any(n.startswith("service/") for n in names)
@@ -391,7 +419,7 @@ class Checker:
         return any(n.startswith("service/") for n in names)
 
     def judge_cut(self, base: str, fork: str, covered: int) -> Cut:
-        """The one verdict on the cut point: fork's own develop CI run, its ``pytest-gate`` and, with ``service/`` behind it, the Java job."""
+        """The one verdict on the cut point: fork's own develop CI run, its ``pytest-gate`` and, with ``service/`` behind it, Java."""
         name = _short(fork)
         state, run = self._ci_state(fork)
         if state == "none":
@@ -400,33 +428,26 @@ class Checker:
             return Cut(fork, covered, f"the cut point {name} has a CI run in progress")
         if state == "red":
             return Cut(fork, covered, f"the cut point {name} is red (CI run concluded {run.conclusion if run else '?'})")
-        checks = self.check_runs(fork)
-        reason = _named_verdict(checks, PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
+        reason = _named_verdict(self.check_runs(fork), PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
         if reason is None and self.service_in_range(base, fork):
-            reason = _named_verdict(checks, JAVA_JOB, "Java", "Java job missing")
+            reason = self.java(fork)
         return Cut(fork, covered, f"the cut point {name}: {reason}" if reason else None)
 
     def examine(self, release_sha: str) -> Row:
-        x = self.twin(release_sha)
+        x, refusal = self.twin(release_sha)
+        if refusal:
+            return Row(release_sha, refusal=refusal)
         if x is None:
-            return Row(release_sha)
+            return Row(release_sha, release_only=True)
         d, state, run, pending = self.covering(x)
         if d is None:
             return Row(release_sha, x, None, f"in progress (run on {_short(pending)})" if pending else "no covering run yet")
-        gone = self.intact(x, d)
-        if gone:
-            return Row(release_sha, x, d, f"change not intact at covering commit {_short(d)} ({gone})")
         if state == "red":
             return Row(release_sha, x, d, f"red (CI run concluded {run.conclusion if run else '?'} on {_short(d)})")
-        checks = self.check_runs(d)
-        reason = _named_verdict(checks, PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
+        reason = _named_verdict(self.check_runs(d), PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
         if reason is None and self.touches_service(x):
-            reason = _named_verdict(checks, JAVA_JOB, "Java", "Java job missing")
-        return Row(release_sha, x, d, reason)
-
-    def close(self) -> None:
-        if self._tmp is not None:
-            self._tmp.cleanup()
+            reason = self.java(d)
+        return Row(release_sha, x, d, reason or self.untested(x, d))
 
 
 def examine_all(release_ref: str, base: str, develop: str, repo: str, gh_json: GhJson, cwd: Path | None) -> tuple[Cut | None, list[Row]]:
@@ -434,12 +455,9 @@ def examine_all(release_ref: str, base: str, develop: str, repo: str, gh_json: G
     fork = _git_text(["merge-base", release_sha, develop_sha], cwd).strip()
     behind = _git_text(["rev-list", "--no-merges", f"{base_sha}..{fork}"], cwd).split()
     picks = _git_text(["rev-list", "--no-merges", "--reverse", release_sha, f"^{base_sha}", f"^{fork}"], cwd).split()
-    checker = Checker(gh_json, repo, cwd, develop_sha)
-    try:
-        cut = checker.judge_cut(base_sha, fork, len(behind)) if behind else None
-        return cut, [checker.examine(c) for c in picks]
-    finally:
-        checker.close()
+    checker = Checker(gh_json, repo, cwd, develop_sha, release_sha)
+    cut = checker.judge_cut(base_sha, fork, len(behind)) if behind else None
+    return cut, [checker.examine(c) for c in picks]
 
 
 def report(cut: Cut | None, rows: list[Row], release_ref: str, base: str) -> int:

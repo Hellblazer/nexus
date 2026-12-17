@@ -864,4 +864,45 @@ def test_the_picks_gate_text_names_flags_and_exits_the_script_has() -> None:
     src = (ROOT / _PICKS_GATE).read_text(encoding="utf-8")
     for flag in ("--release-ref", "--base", "--develop"):
         assert f'"{flag}"' in src, f"the skill names {flag}; the script has no such flag"
-    assert "Exit 2 means gh or git could not be read" in _step("7")
+    assert "exit 2 means gh or git could not be read" in _step("7")
+
+
+def test_the_picks_gate_call_is_preceded_by_a_fetch_and_the_picks_are_made_with_x() -> None:
+    step7 = _step("7")
+    gate_paragraph = step7[step7.index("After any cherry-pick or merge into the release branch") :]  # the cut's own fetch is above it
+    assert gate_paragraph.index("git fetch origin develop main") < gate_paragraph.index(f"python {_PICKS_GATE}")
+    assert "git cherry-pick -x <sha>" in step7
+    assert "git fetch origin develop main" in _numbered_rule(7)
+    assert "git cherry-pick -x" in _numbered_rule(4)
+
+
+def test_each_refusal_reason_of_the_picks_gate_has_a_remedy_line_in_step_7() -> None:
+    text = _text()
+    start = text.index("The remedy by reason:")
+    block = _flat(text[start : text.index("\n\n", start)])
+    for reason, remedy in (
+        ("no covering run yet, or in progress", "wait for the develop run"),
+        ("red:", "rerun that develop run, or fix on develop and pick the fix"),
+        ("release carries content CI at D did not test", "re-pick at a develop commit that has a green run, or wait for one"),
+        ("pick from a commit not on develop", "land it on develop first"),
+        ("the cut point has no CI run of its own", "cut at a commit that has one"),
+        ("Java job missing or not green", "Service CI on that `service/` tree"),
+    ):
+        assert reason in block and remedy in block, f"no remedy line for: {reason}"
+    src = (ROOT / _PICKS_GATE).read_text(encoding="utf-8")
+    for reason in ("no covering run yet", "which is not on develop", "release carries content CI at", "cut at a commit that has one", "fetch origin develop first"):
+        assert reason in src, f"the skill documents a refusal the script does not print: {reason}"
+
+
+def test_rule_1_reads_the_cut_point_from_the_gate_not_a_parallel_recipe() -> None:
+    rule1 = _numbered_rule(1)
+    assert "the picks gate's cut-point line" in rule1
+    assert f"{_PICKS_GATE} --release-ref <develop-sha> --base origin/main" in rule1
+    assert "the gate's same-`service/`-tree rule decides Java" in rule1
+
+
+def test_the_plugin_only_fast_lane_names_the_picks_gate_where_the_picks_happen() -> None:
+    lane = _flat(LANE.read_text(encoding="utf-8"))
+    assert f"git fetch origin develop uv run python {_PICKS_GATE} --release-ref HEAD --base vX.Y.Z --develop origin/develop" in lane
+    assert lane.index("git cherry-pick -x <sha>") < lane.index(_PICKS_GATE)
+    assert "The picks gate refuses a pick whose develop twin has no green develop CI run yet" in lane
