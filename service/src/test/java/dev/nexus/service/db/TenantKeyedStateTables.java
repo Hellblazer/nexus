@@ -242,6 +242,8 @@ final class TenantKeyedStateTables {
         notKeyed.put("DataMoveWorker.callConnection", DATA_MOVE_CALL);
         notKeyed.put("DataMoveWorker.threadedMoves", "nexus-zzbtl: the test of which move labels may run on several dml_utils workers, "
             + "bound to the closed list THREADED_MOVES (labels only) and replaced only by a test; a predicate, no tenant data");
+        notKeyed.put("DataMoveWorker.lastApplied", "nexus-zzbtl: the worker count the last pass applied to each run, by run label, so a reduction "
+            + "is warned about only when it changes; dropped with the move; a number per run, no tenant data");
         notKeyed.put("DataMoveWorker.tuning", "nexus-zzbtl: the reads and writes of a run's worker count and throttle, bound to the "
             + "dml_utils calls and replaced only by a test; behaviour over the run label, holds no tenant, collection or row");
         notKeyed.put("CallConnection.running", DATA_MOVE_CALL);

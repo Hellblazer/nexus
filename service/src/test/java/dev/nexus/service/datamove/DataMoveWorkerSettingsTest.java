@@ -116,6 +116,9 @@ class DataMoveWorkerSettingsTest {
         assertThat(stamps).as("the stamp moves the changeset registers (non-vacuity)").hasSize(16);
         for (String label : stamps) {
             assertThat(DataMoveWorker.threadSafeMove(label)).as(label).isTrue();
+            if (label.equals("rdr229-stamp-catalog_documents")) {
+                continue;   // its reruns run one worker: aRerunOfTheCatalogDocumentsStamp_runsOneWorker_...
+            }
             assertThat(DataMoveWorker.threadSafeMove(label + "-rerun-1")).as(label + " rerun").isTrue();
             assertThat(DataMoveWorker.threadSafeMove(label + "-rerun-12")).as(label + " rerun").isTrue();
         }
@@ -137,16 +140,50 @@ class DataMoveWorkerSettingsTest {
         assertThat(DataMoveWorker.threadSafeMove(null)).isFalse();
     }
 
-    /** A CALL that failed for want of a background worker slot, after some chunks committed and with no worker error on record, is progress. */
+    /**
+     * A CALL that failed for want of a background worker slot (53000, "could not register background process"), after some chunks
+     * committed and with no worker error on record, is progress. The other class-53 codes are not a full slot pool: a full disk
+     * (53100), an out of memory (53200) and too many connections (53300) take the ordinary failure path and count.
+     */
     @Test
-    void slotsBusyWithProgress_isClass53WithNoRecordedWorkerError_andMoreChunksDone() {
+    void slotsBusyWithProgress_is53000WithNoRecordedWorkerError_andMoreChunksDone() {
         assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 4, 6)).isTrue();
-        assertThat(DataMoveWorker.slotsBusyWithProgress("53200", false, 0, 1)).isTrue();
+        assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 0, 1)).isTrue();
+        for (String other : new String[] {"53100", "53200", "53300", "53400", "53"}) {
+            assertThat(DataMoveWorker.slotsBusyWithProgress(other, false, 4, 9)).as(other + " is not a full slot pool").isFalse();
+        }
         assertThat(DataMoveWorker.slotsBusyWithProgress("53000", false, 4, 4)).as("no chunk completed: an ordinary transient").isFalse();
         assertThat(DataMoveWorker.slotsBusyWithProgress("53000", true, 4, 9)).as("a chunk worker recorded it: the chunk's own failure").isFalse();
         assertThat(DataMoveWorker.slotsBusyWithProgress("40001", false, 4, 9)).isFalse();
         assertThat(DataMoveWorker.slotsBusyWithProgress("57014", false, 4, 9)).isFalse();
         assertThat(DataMoveWorker.slotsBusyWithProgress(null, false, 4, 9)).isFalse();
+    }
+
+    /**
+     * What the status and {@code nx upgrade} read of a busy pass is MoveReasons' public phrase for the move's own full-slot wait,
+     * with no sqlstate and no chunk counts: the text the client sees does not change from pass to pass.
+     */
+    @Test
+    void theSlotsBusyReason_readsAsTheWaitForABackgroundWorkerSlot_inItsPublicForm() {
+        String reason = DataMoveWorker.slotsBusyText("rdr229-stamp-chunks/t1/chunks_m0", 4, 40);
+
+        assertThat(reason).contains("4 of 40 chunks").contains("rdr229-stamp-chunks/t1/chunks_m0");
+        assertThat(MoveReasons.publicForm(reason)).isEqualTo("waiting for a background worker slot");
+        assertThat(MoveReasons.publicForm(DataMoveWorker.slotsBusyText("rdr229-stamp-chunks/t1/chunks_m0", 5, 40)))
+            .as("a later pass reads the same").isEqualTo(MoveReasons.publicForm(reason));
+    }
+
+    /**
+     * A rerun of the catalog_documents stamp after vectors-078-4 fires the owner-to-collection trigger, which updates
+     * {@code nexus.catalog_collections} rows other chunks' rows share: that one rerun runs one worker. The other reruns do not.
+     */
+    @Test
+    void aRerunOfTheCatalogDocumentsStamp_runsOneWorker_theOtherRerunsMayRunSeveral() {
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-catalog_documents")).as("the first run precedes the trigger").isTrue();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-catalog_documents-rerun-1")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-catalog_documents-rerun-12")).isFalse();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-chunks-rerun-1")).isTrue();
+        assertThat(DataMoveWorker.threadSafeMove("rdr229-stamp-catalog_collections-rerun-3")).isTrue();
     }
 
     private static DataMove move(String label) {

@@ -9,6 +9,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import org.jooq.DSLContext;
 import org.jooq.Field;
+import org.jooq.Table;
 import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +44,9 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     /** 0.5 s a chunk: a run of {@value #SLOW_CHUNK} rows a chunk takes seconds, so a test can stop it part way. */
     private static final String SLOW = "slow-stamp-template.sql";
     private static final int SLOW_CHUNK = 5_000;
+    /** 3 s a chunk, five chunks of {@value #HOLD_CHUNK} rows: a dead CALL's workers outlast the next engine's start. */
+    private static final String HOLD = "hold-stamp-template.sql";
+    private static final int HOLD_CHUNK = 20_000;
 
     private DataMoveWorker threaded(Integer sleepOverrideMs, Integer threadsOverride) {
         var w = worker(installed(), sleepOverrideMs, threadsOverride, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);
@@ -78,6 +83,29 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
             .where(LABEL.eq(label)).fetchOne(0, Integer.class);
     }
 
+    /** The database's clock, the one {@code migration_boundary}'s timestamps are read from. */
+    private OffsetDateTime dbNow() {
+        return ctx().select(DSL.function("clock_timestamp", SQLDataType.TIMESTAMPWITHTIMEZONE)).fetchOne(0, OffsetDateTime.class);
+    }
+
+    /** How many of the run's chunks were claimed before {@code at} and committed after it: a chunk that was running at {@code at}. */
+    private int chunksRunningAt(String runLabel, OffsetDateTime at) {
+        Table<?> b = table("dml_utils_data", "migration_boundary").as("b");
+        Table<?> r = table("dml_utils_data", "migration_run").as("r");
+        return ctx().selectCount().from(b).join(r).on(DSL.field(DSL.name("r", "run_id"), Long.class).eq(DSL.field(DSL.name("b", "run_id"), Long.class)))
+            .where(DSL.field(DSL.name("r", "label"), String.class).eq(runLabel)).and(DSL.field(DSL.name("r", "archived_at")).isNull())
+            .and(DSL.field(DSL.name("b", "started_at"), SQLDataType.TIMESTAMPWITHTIMEZONE).lt(at))
+            .and(DSL.field(DSL.name("b", "completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE).gt(at))
+            .fetchOne(0, Integer.class);
+    }
+
+    /** Chunk workers blocked on a row lock right now: a chunk's claim of a boundary another transaction holds. */
+    private int chunkWorkersWaitingOnALock() {
+        return ctx().fetchCount(table("pg_catalog", "pg_stat_activity"), DSL.field(DSL.name("query"), String.class).like("%process_migration_chunk%")
+            .and(DSL.field(DSL.name("backend_type"), String.class).ne("client backend"))
+            .and(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock")));
+    }
+
     /** How many pairs of the run's chunks were claimed and finished while another was: two chunks ran at once. */
     private int overlappingChunkPairs(String runLabel) {
         return overlappingChunkPairs(RUN_LABEL.eq(runLabel));
@@ -108,6 +136,11 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
 
     /** Every {@code event=data_move_*} line the datamove loggers write while {@code body} runs. */
     private static List<String> logged(java.util.concurrent.Callable<?> body) throws Exception {
+        return logged(ch.qos.logback.classic.Level.ALL, body);
+    }
+
+    /** As {@link #logged(java.util.concurrent.Callable)}, only the lines at {@code atLeast} or above. */
+    private static List<String> logged(ch.qos.logback.classic.Level atLeast, java.util.concurrent.Callable<?> body) throws Exception {
         Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
         ListAppender<ILoggingEvent> logs = new ListAppender<>();
         logs.start();
@@ -115,6 +148,7 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
         try {
             body.call();
             return List.copyOf(logs.list).stream().filter(e -> e.getLoggerName().startsWith("dev.nexus.service.datamove"))
+                .filter(e -> e.getLevel().isGreaterOrEqual(atLeast))
                 .map(ILoggingEvent::getFormattedMessage).filter(m -> m.contains("event=data_move_")).toList();
         } finally {
             root.detachAppender(logs);
@@ -222,9 +256,21 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
      * already launched are waited out; without it the caller goes on while they still run their chunk.
      */
     private DataMoveRuns.Progress killMidMove(DataMoveWorker first, String label, long afterChunks, boolean drain) throws Exception {
+        return killMidMove(first, label, afterChunks, drain, 0);
+    }
+
+    /** As above, and the kill waits until {@code inFlight} chunk workers hold a slot: they are the dead CALL's orphans. */
+    private DataMoveRuns.Progress killMidMove(DataMoveWorker first, String label, long afterChunks, boolean drain, int inFlight)
+        throws Exception {
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
         var cycle = async(first::runCycle);
         awaitProgress(label, afterChunks);
+        long busyBy = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (baselineFree - MovePreflight.freeWorkerSlots(ctx()) < inFlight && System.nanoTime() < busyBy) {
+            Thread.sleep(5);
+        }
+        assertThat(baselineFree - MovePreflight.freeWorkerSlots(ctx())).as("chunk workers in flight when the CALL is ended")
+            .isGreaterThanOrEqualTo(inFlight);
         int pid = -1;
         for (int i = 0; i < 100 && pid < 0; i++) {
             pid = callPid();
@@ -263,19 +309,41 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     }
 
     /**
-     * The new engine starts while the dead one's chunk workers are still inside their chunk: its coordinator claims a boundary
-     * one of them holds, waits for the row lock, and sees it completed when the worker commits. Nothing is moved twice.
+     * The new engine starts while the dead one's chunk workers are still inside their chunk. Each of those chunks takes 3 s, the
+     * second worker is built before the kill (its schema migration is behind it), and the kill waits until two chunk workers
+     * are in flight, so the new CALL starts well inside them. Its coordinator picks the lowest chunks not yet completed, which are
+     * the ones the dead CALL's workers hold; each of its own workers blocks on the boundary's row lock, and sees the boundary
+     * completed when the dead one's worker commits (the benign P0C01). Nothing is moved twice.
+     *
+     * <p>The overlap is asserted, not assumed: chunks of the run were claimed before the new CALL started and committed after it,
+     * and while the orphans held their rows a chunk worker of the new CALL was waiting on a lock.
      */
     @Test
     void aRunResumedWhileTheDeadCallsChunkWorkersAreStillRunning_movesEveryRowOnce() throws Exception {
-        register("m-nodrain", "plain_rows", SLOW_CHUNK, 0, SLOW);
+        register("m-nodrain", "plain_rows", HOLD_CHUNK, 0, HOLD);
+        var first = threaded(0, 3);
+        var second = threaded(0, 3);
+        var callStart = new java.util.concurrent.atomic.AtomicReference<OffsetDateTime>();
+        second.beforeCallHook = () -> callStart.set(dbNow());
         int baselineFree = MovePreflight.freeWorkerSlots(ctx());
-        var midway = killMidMove(threaded(0, 3), "m-nodrain", 4, false);
+
+        var midway = killMidMove(first, "m-nodrain", 3, false, 2);   // the first wave of three is done; chunks 4 and 5 are running
         assertThat(MovePreflight.freeWorkerSlots(ctx())).as("chunk workers of the dead CALL are still in their chunk")
-            .isLessThan(baselineFree);
+            .isLessThanOrEqualTo(baselineFree - 2);
 
-        assertThat(threaded(0, 3).runCycle()).isEqualTo(1);
+        var resumed = async(second::runCycle);
+        long waiting = 0;
+        long until = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+        while (waiting == 0 && System.nanoTime() < until) {
+            waiting = chunkWorkersWaitingOnALock();
+            Thread.sleep(10);
+        }
+        assertThat(resumed.get(2, TimeUnit.MINUTES)).isEqualTo(1);
 
+        assertThat(callStart.get()).as("the new CALL started").isNotNull();
+        assertThat(chunksRunningAt("m-nodrain", callStart.get())).as("chunks of the dead CALL still running when the new CALL started")
+            .isGreaterThanOrEqualTo(2);
+        assertThat(waiting).as("a chunk worker of the new CALL waited on the boundary a dead worker held").isPositive();
         var end = progress("m-nodrain");
         assertThat(end.done()).isEqualTo(end.total()).isEqualTo(midway.total());
         assertEveryRowMovedOnce("plain_rows", ROWS);
@@ -354,14 +422,71 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     }
 
     /**
+     * A host that stays short of slots is told once, not on every pass: the second pass of the same run computes the same
+     * count and says so at DEBUG, below the engine's log level. The first pass here ends blocked on a launch with no slot, so
+     * the same worker takes a second pass at the same free-slot count.
+     */
+    @Test
+    void aReductionThatDoesNotChangeBetweenPasses_isWarnedOnce() throws Exception {
+        register("m-twice", "plain_rows", SLOW_CHUNK, 0, SLOW);
+        var worker = threaded(0, 3);
+        worker.beforeCallHook = () -> {
+            try {
+                leaveFreeSlots(1);   // the first CALL launches one chunk and finds no slot for the second
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        List<String> warned;
+        try {
+            leaveFreeSlots(3);   // threads = min(3, 3 - 1) = 2
+            warned = logged(ch.qos.logback.classic.Level.WARN, () -> {
+                assertThat(worker.runCycle()).isEqualTo(1);
+                var part = progress("m-twice");
+                assertThat(part.total()).as("the run exists").isPositive();
+                assertThat(part.done()).as("the first pass ended part way").isBetween(1L, part.total() - 1);
+                worker.beforeCallHook = null;
+                leaveFreeSlots(3);   // the same short host for the second pass
+                for (int i = 0; i < 20 && DataMoveRuns.activeRun(ctx(), "m-twice").completedAt() == null; i++) {
+                    Thread.sleep(50);
+                    worker.runCycle();
+                }
+                return null;
+            });
+        } finally {
+            DataMoveTestFixtures.releaseWorkerSlots(su);
+        }
+
+        assertThat(DataMoveRuns.activeRun(ctx(), "m-twice").completedAt()).as("the run completed in a second pass").isNotNull();
+        assertThat(storedThreads("m-twice")).isEqualTo(2);
+        assertThat(warned.stream().filter(l -> l.contains("event=data_move_threads_reduced")).count())
+            .as("one warning for a reduction that held across two passes").isEqualTo(1);
+        assertEveryRowMovedOnce("plain_rows", ROWS);
+    }
+
+    /**
      * A slot is taken between the worker's read of the free slots and the CALL's launches (a parallel index build starting): the
      * second launch fails with 53000 after the first chunk committed. That is progress, not a failure: no retry is counted, no
      * backoff grows, and the move finishes.
      */
     @Test
     void aLaunchThatFindsNoSlotAfterChunksCommitted_isProgress_notARetry() throws Exception {
-        register("m-slots", "plain_rows", 2_000, 0);
-        var worker = engineHandled(0, 3);
+        // 0.5 s a chunk: the chunk that does launch is still running when the next launch fails, and the coordinator drains it
+        register("m-slots", "plain_rows", SLOW_CHUNK, 0, SLOW);
+        var forgotten = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var worker = worker(installed(), 0, 3, new DataMoveFailureHandler(adminConnection, WORKER_NAME, Clock.systemUTC()),
+            new MoveFinisher() {
+                @Override
+                public Result finish(Context context) {
+                    return Result.leftOpen();
+                }
+
+                @Override
+                public void forget(String label) {
+                    forgotten.add(label);
+                }
+            });
+        worker.threadedMoves = label -> true;
         worker.beforeCallHook = () -> {
             try {
                 leaveFreeSlots(1);
@@ -377,7 +502,10 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
         assertThat(transientRetries("m-slots")).as("no retry is counted for a full slot pool after progress").isZero();
         var state = worker.states().state("m-slots").orElseThrow();
         assertThat(state.kind()).isEqualTo(MoveStates.Kind.BLOCKED);
-        assertThat(state.reason()).contains("background worker slots").contains(first.done() + " of " + first.total());
+        assertThat(state.reason()).contains(first.done() + " of " + first.total());
+        assertThat(MoveReasons.publicForm(state.reason())).as("what the status and nx upgrade read")
+            .isEqualTo("waiting for a background worker slot");
+        assertThat(forgotten).as("a pass that ends blocked ends the finisher's run of deferrals, as a failure does").contains("m-slots");
         assertThat(completedAt("m-slots")).isNull();
 
         worker.beforeCallHook = null;

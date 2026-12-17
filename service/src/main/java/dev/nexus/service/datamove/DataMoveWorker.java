@@ -186,15 +186,29 @@ public final class DataMoveWorker implements AutoCloseable {
         return Math.max(1, Math.min(configured, freeSlots - 1));
     }
 
+    /** The sqlstate of a {@code pg_background_launch} that found no free background worker slot ("could not register background process"). */
+    static final String NO_FREE_SLOT = "53000";
+
     /**
-     * Whether a CALL's failure is a full pool of background worker slots that cost nothing: the failure is class 53 (a launch that
-     * found no slot), no chunk worker recorded an error of its own (a chunk's disk-full or out-of-memory is recorded and is the
-     * move's to retry and count), and more chunks were done when it ended than when it began. Such a pass moved the run forward;
-     * counting it a retry would double the backoff (30, 60, 120, 240 s) for a move that is making headway, and {@code nx upgrade}
-     * stops waiting for a text that stands still for 150 s.
+     * Whether a CALL's failure is a full pool of background worker slots that cost nothing: the failure is 53000 (a launch that
+     * found no slot), no chunk worker recorded an error of its own, and more chunks were done when it ended than when it began.
+     * Such a pass moved the run forward; counting it a retry would double the backoff (30, 60, 120, 240 s) for a move that is
+     * making headway. The other class-53 codes are not this: a full disk (53100), an out of memory (53200) and too many
+     * connections (53300) take the ordinary failure path and count.
+     *
+     * <p>{@code nx upgrade} stops waiting for a progress signature that stands still for 150 s. A busy pass changes it: the done
+     * count rises, and the move's state goes from blocked to working and back. The public text stays the same.
      */
     static boolean slotsBusyWithProgress(String sqlstate, boolean workerErrorsRecorded, long doneBefore, long doneAfter) {
-        return sqlstate != null && sqlstate.startsWith("53") && !workerErrorsRecorded && doneAfter > doneBefore;
+        return NO_FREE_SLOT.equals(sqlstate) && !workerErrorsRecorded && doneAfter > doneBefore;
+    }
+
+    /**
+     * The reason of a busy pass. It carries {@link MoveReasons}' phrase for a wait on a background worker slot, so the public form
+     * (what the status and the client read) is that phrase and nothing else; the chunk counts stay in the engine's own text.
+     */
+    static String slotsBusyText(String runLabel, long done, long total) {
+        return "waiting for a background worker slot: " + done + " of " + total + " chunks of run " + runLabel + " done; retrying";
     }
 
     /**
@@ -205,14 +219,18 @@ public final class DataMoveWorker implements AutoCloseable {
      * <li>the {@code rdr229-stamp-*} moves (changeset vectors-070, one per table, and the {@code -rerun-N} copies
      *     {@code nexus.rdr229_restamp} registers with the same template): {@code UPDATE <table> SET <id> = COALESCE(t.<id>, (SELECT
      *     cc.collection_id FROM nexus.catalog_collections cc WHERE ...)) WHERE <id> IS NULL AND ... AND <chunking_clause>}. A chunk
-     *     reads the row it writes and {@code nexus.catalog_collections}, which none of these writes; the one over
-     *     {@code catalog_collections} itself writes {@code superseded_by_id} from the {@code collection_id} of other rows, a column
-     *     it never writes;</li>
+     *     reads the row it writes and other rows' {@code collection_id} in {@code nexus.catalog_collections} (the one over
+     *     {@code catalog_collections} itself writes {@code superseded_by_id} from them), and nothing updates a {@code collection_id}
+     *     once the row is inserted, so no chunk reads what another chunk writes;</li>
      * <li>{@code rdr229-quarantine-origin-id} (vectors-082): the same shape over {@code nexus.chunks}, writing that row's
      *     {@code collection_id} and {@code metadata} from {@code nexus.catalog_collections} only.</li>
      * </ul>
      * Not here: {@code rdr229-reown-repo-stems-from-curator}, whose header documents that a chunk reads what an earlier chunk
      * wrote, and every move not read. Any other move runs one worker, and a run's stored worker count is left alone.
+     *
+     * <p>One copy is out as well: a {@code -rerun-N} of {@code rdr229-stamp-catalog_documents} writes
+     * {@code physical_collection_id}, and from vectors-078-4 the trigger {@code catalog_documents_owner_to_collection} fires on
+     * that update and updates {@code nexus.catalog_collections} rows that other chunks' rows share ({@link #SINGLE_WORKER_RERUNS}).
      */
     static final Set<String> THREADED_MOVES = Set.of(
         "rdr229-stamp-catalog_collections", "rdr229-stamp-catalog_documents", "rdr229-stamp-chash_remap",
@@ -224,7 +242,10 @@ public final class DataMoveWorker implements AutoCloseable {
 
     private static final String RERUN = "-rerun-";
 
-    /** Whether {@code label} is a move on {@link #THREADED_MOVES}, or a {@code -rerun-N} copy of one. */
+    /** The listed moves whose {@code -rerun-N} copies run one worker (see {@link #THREADED_MOVES}). */
+    static final Set<String> SINGLE_WORKER_RERUNS = Set.of("rdr229-stamp-catalog_documents");
+
+    /** Whether {@code label} is a move on {@link #THREADED_MOVES}, or a {@code -rerun-N} copy of one not on {@link #SINGLE_WORKER_RERUNS}. */
     static boolean threadSafeMove(String label) {
         if (label == null) {
             return false;
@@ -233,7 +254,7 @@ public final class DataMoveWorker implements AutoCloseable {
             return true;
         }
         int at = label.lastIndexOf(RERUN);
-        if (at <= 0 || !THREADED_MOVES.contains(label.substring(0, at))) {
+        if (at <= 0 || !THREADED_MOVES.contains(label.substring(0, at)) || SINGLE_WORKER_RERUNS.contains(label.substring(0, at))) {
             return false;
         }
         String n = label.substring(at + RERUN.length());
@@ -799,6 +820,8 @@ public final class DataMoveWorker implements AutoCloseable {
      * pass finds it not so blocked.
      */
     private final Set<String> libraryBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** The worker count the last pass applied to each run (by run label): a reduction is warned about when this changes. */
+    private final java.util.Map<String, Integer> lastApplied = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The floor's name for a missing worker library ({@link BootFloor#PG_BACKGROUND}, or {@link BootFloor#DATA_MOVE_LIBRARIES}). */
     static String causeOf(String installReason) {
@@ -841,6 +864,7 @@ public final class DataMoveWorker implements AutoCloseable {
     /** The move is no longer open: what the states and the failure handler keep for it goes. */
     private void forgetMove(String label) {
         libraryBlocked.remove(label);
+        lastApplied.keySet().removeIf(run -> run.equals(label) || run.startsWith(label + "/"));
         states.forget(label);
         failures.forget(label);
         finisher.forget(label);
@@ -1108,6 +1132,7 @@ public final class DataMoveWorker implements AutoCloseable {
             if (busy != null) {
                 log.info("event=data_move_slots_busy label={} run={} sqlstate={} reason=\"{}\"", move.label(), runLabel,
                     e.getSQLState(), busy);
+                finisher.forget(move.label());   // as a failure does: a run of deferrals that began in an earlier pass ends here
                 states.blocked(move, busy, keptPage(move));
                 return false;
             }
@@ -1152,9 +1177,16 @@ public final class DataMoveWorker implements AutoCloseable {
         try {
             int free = tuning.freeSlots(ctx);
             int threads = effectiveThreads(wanted, free);
+            Integer previous = lastApplied.put(runLabel, threads);
             if (threads != wanted) {
-                log.warn("event=data_move_threads_reduced label={} run={} configured={} free_slots={} applied={}",
-                    move.label(), runLabel, wanted, free, threads);
+                // a host that stays short of slots is told once; the same count on the next pass is debug
+                boolean changed = previous == null || previous != threads;
+                String line = "event=data_move_threads_reduced label={} run={} configured={} free_slots={} applied={}";
+                if (changed) {
+                    log.warn(line, move.label(), runLabel, wanted, free, threads);
+                } else {
+                    log.debug(line, move.label(), runLabel, wanted, free, threads);
+                }
             }
             if (existing != null && existing.threads() != threads) {
                 tuning.setThreads(ctx, runLabel, threads);
@@ -1170,16 +1202,17 @@ public final class DataMoveWorker implements AutoCloseable {
     }
 
     /**
-     * A CALL that raised class 53 after more chunks were done than when it began, with no worker error recorded for it
-     * ({@link #slotsBusyWithProgress}): the pass ends blocked for {@link Settings#blockedRetry()} and no failure reaches the
-     * handler, so no retry is counted and the row's backoff does not grow. The reason carries the chunk counts, which change with
-     * every such pass.
+     * A CALL that raised 53000 (no free background worker slot) after more chunks were done than when it began, with no worker
+     * error recorded for it ({@link #slotsBusyWithProgress}): the pass ends blocked for {@link Settings#blockedRetry()} and no
+     * failure reaches the handler, so no retry is counted and the row's backoff does not grow. The reason is the public phrase for
+     * a wait on a slot ({@link #slotsBusyText}); the client sees that phrase only, and its stall clock moves because the done count
+     * rises and the move's state toggles, not because the text changes.
      *
      * @return the state's reason, or null when the failure is an ordinary one
      */
     private String slotsBusyReason(DSLContext ctx, String runLabel, DataMoveRuns.ActiveRun before, long errorMark, SQLException e) {
         String sqlstate = e.getSQLState();
-        if (sqlstate == null || !sqlstate.startsWith("53")) {
+        if (!NO_FREE_SLOT.equals(sqlstate)) {
             return null;
         }
         try {
@@ -1189,8 +1222,7 @@ public final class DataMoveWorker implements AutoCloseable {
             if (after == null || !slotsBusyWithProgress(sqlstate, recorded, doneBefore, after.done())) {
                 return null;
             }
-            return "background worker slots were full after " + after.done() + " of " + after.total() + " chunks of run " + runLabel
-                + " (sqlstate " + sqlstate + "); retrying";
+            return slotsBusyText(runLabel, after.done(), after.total());
         } catch (DataAccessException read) {
             return null;   // the run could not be read: the failure is reported as it would have been
         }
