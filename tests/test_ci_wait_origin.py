@@ -244,7 +244,23 @@ def test_only_a_404_or_422_counts_as_absent(monkeypatch: pytest.MonkeyPatch, std
         raise subprocess.CalledProcessError(1, cmd, output="", stderr=stderr)
 
     monkeypatch.setattr(ci_wait, "run_bounded", fake)
-    assert ci_wait.gh_commit_absent("acme/ah", SHA) is absent
+    assert ci_wait.gh_commit_absent("acme/ah", SHA, sleep=lambda s: None) is absent
+
+
+def test_a_sha_github_finds_on_the_re_ask_is_not_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Right after a push GitHub may answer 404 for a moment; the second ask, after a pause, decides."""
+    answers = iter([subprocess.CalledProcessError(1, ["gh"], output="", stderr="gh: Not Found (HTTP 404)"), None])
+    slept: list[float] = []
+
+    def fake(cmd: list[str], **kw: Any) -> Any:
+        exc = next(answers)
+        if exc is not None:
+            raise exc
+        return subprocess.CompletedProcess(cmd, 0, stdout=SHA, stderr="")
+
+    monkeypatch.setattr(ci_wait, "run_bounded", fake)
+    assert ci_wait.gh_commit_absent("acme/ah", SHA, sleep=slept.append) is False
+    assert slept == [ci_wait.GH_COMMIT_RECHECK_S]
 
 
 def test_a_lookup_that_cannot_run_never_refuses(monkeypatch: pytest.MonkeyPatch) -> None:

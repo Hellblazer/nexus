@@ -523,18 +523,30 @@ _MIN_READ_S: float = 5.0
 _MAX_READ_S: float = 60.0
 
 
-def gh_commit_absent(gh_repo: str, sha: str, timeout: float = 30) -> bool:
+#: Seconds before the one re-ask after a 404 or 422: the wait is printed right after a push, and a lag in GitHub's view
+#: of a sha it was just sent must not refuse it.
+GH_COMMIT_RECHECK_S: float = 5.0
+
+
+def gh_commit_absent(gh_repo: str, sha: str, timeout: float = 30, *,
+                     sleep: Callable[[float], None] = time.sleep) -> bool:
     """Whether GitHub's *gh_repo* says it has no commit *sha*: True only when ``gh api repos/<gh_repo>/commits/<sha>``
-    answers HTTP 404 or 422. Anything else (found, gh missing, no login, a timeout, another error) is False, so a
-    lookup that cannot be made never refuses a wait."""
-    try:
-        run_bounded(["gh", "api", f"repos/{gh_repo}/commits/{sha}", "--jq", ".sha"], timeout=timeout, check=True,
-                    stdin=subprocess.DEVNULL)
-    except subprocess.CalledProcessError as exc:
-        return bool(re.search(r"HTTP (?:404|422)\b", str(exc.stderr or "")))
-    except (OSError, subprocess.SubprocessError):
+    answers HTTP 404 or 422 twice, :data:`GH_COMMIT_RECHECK_S` apart. Anything else (found, gh missing, no login, a
+    timeout, another error) is False, so a lookup that cannot be made never refuses a wait."""
+    for attempt in range(2):
+        if attempt:
+            sleep(GH_COMMIT_RECHECK_S)
+        try:
+            run_bounded(["gh", "api", f"repos/{gh_repo}/commits/{sha}", "--jq", ".sha"], timeout=timeout, check=True,
+                        stdin=subprocess.DEVNULL)
+        except subprocess.CalledProcessError as exc:
+            if not re.search(r"HTTP (?:404|422)\b", str(exc.stderr or "")):
+                return False
+            continue
+        except (OSError, subprocess.SubprocessError):
+            return False
         return False
-    return False
+    return True
 
 
 def gh_check_runs(gh_repo: str, sha: str, timeout: float = _MAX_READ_S) -> list[CheckRun]:
