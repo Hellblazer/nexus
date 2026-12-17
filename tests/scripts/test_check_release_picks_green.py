@@ -505,7 +505,7 @@ def test_a_red_pick_whose_green_fix_is_not_picked_refuses_naming_the_fix(repo, c
     assert code == 1, out
     assert (
         f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: "
-        f"{_short(fix)} changes a.txt before {_short(fix)} and the release does not carry it"
+        f"{_short(fix)} landed between the red run on {_short(x)} and the green run on {_short(fix)} and the release does not carry it"
     ) in out
 
 
@@ -522,17 +522,75 @@ def test_a_red_pick_whose_change_is_gone_at_the_green_run_refuses(repo, capsys):
     assert f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: at {_short(fix)}: release carries content" in out
 
 
-def test_an_unpicked_commit_between_that_touches_other_files_does_not_block_the_supersede(repo, capsys):
+def test_a_red_pick_whose_fix_is_in_another_file_and_not_picked_refuses(repo, capsys):
     x = repo.develop("a.txt", "a\n", "guard")
-    other = repo.develop("b.txt", "b\n", "unrelated, and the push that went green")
+    fix = repo.develop("test_b.txt", "b\n", "fix the test the guard broke")  # shares no path with x: still the fix
     gh = _Gh()
     gh.run(x, conclusion="failure")
-    gh.green(other)
+    gh.green(fix)
+    repo.release_from_main()
+    pick = repo.pick(x)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1, out
+    assert f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: {_short(fix)} landed between" in out
+
+
+def test_a_red_pick_whose_other_file_fix_is_picked_passes(repo, capsys):
+    x = repo.develop("a.txt", "a\n", "guard")
+    fix = repo.develop("test_b.txt", "b\n", "fix the test the guard broke")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(fix)
     repo.release_from_main()
     repo.pick(x)
+    repo.pick(fix)
     code, out, _ = _run(repo, gh, capsys)
     assert code == 0, out
-    assert f"superseded by {_short(other)}" in out
+    assert f"superseded by {_short(fix)}" in out
+
+
+def test_a_commit_batched_before_the_red_run_in_other_files_need_not_be_carried(repo, capsys):
+    x = repo.develop("a.txt", "a\n", "guard")
+    batched = repo.develop("c.txt", "c\n", "pushed with the guard, other files")
+    fix = repo.develop("a.txt", "a\nb\n", "fix the guard")
+    gh = _Gh()
+    gh.run(batched, conclusion="failure")
+    gh.green(fix)
+    repo.release_from_main()
+    repo.pick(x)
+    repo.pick(fix)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 0, out
+    assert f"red at {_short(batched)}, superseded by {_short(fix)}" in out
+
+
+def test_a_red_pick_superseded_by_a_green_run_whose_pytest_gate_is_red_refuses(repo, capsys):
+    x = repo.develop("a.txt", "a\n", "guard")
+    fix = repo.develop("a.txt", "a\nb\n", "fix")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.run(fix)
+    gh.checks[fix] = [{"name": PYTEST_GATE, "status": "completed", "conclusion": "failure"}]
+    repo.release_from_main()
+    pick = repo.pick(x)
+    repo.pick(fix)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1, out
+    assert f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: at {_short(fix)}: pytest-gate red" in out
+
+
+def test_a_red_service_pick_superseded_by_a_green_run_with_java_red_refuses(repo, capsys):
+    x = repo.develop("service/a.java", "a\n", "guard")
+    fix = repo.develop("service/a.java", "a\nb\n", "fix")
+    gh = _Gh()
+    gh.run(x, conclusion="failure")
+    gh.green(fix, java="failure")
+    repo.release_from_main()
+    pick = repo.pick(x)
+    repo.pick(fix)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1, out
+    assert f"REFUSED {_short(pick)}: red (CI run concluded failure on {_short(x)}); not superseded: at {_short(fix)}: Java red" in out
 
 
 def test_a_red_with_no_later_green_run_still_refuses(repo, capsys):
