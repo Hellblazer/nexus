@@ -9,6 +9,7 @@ Here too: the push gate's timeout tail and unbuffered, faulthandler pytest child
 from __future__ import annotations
 
 import io
+import os
 import re
 import shlex
 import subprocess
@@ -145,6 +146,75 @@ def test_an_item_is_marked_in_your_diff_when_its_file_is_in_the_outbound_paths_a
 def test_the_label_is_path_based_and_says_so_in_its_wording() -> None:
     assert leg.IN_DIFF == "[in a file you changed]" and leg.AT_BASE == "[in a file you did not change]"
     assert leg.changed_file_item("CLASS_A_ITEM chk mod.py:3\tx", {"mod.py"}) and not leg.changed_file_item("CLASS_A_ITEM chk mod.py:3\tx", {"other.py"})
+
+
+def test_an_item_that_is_a_node_id_is_in_a_changed_file_when_its_failure_text_names_a_changed_path_as_an_exact_token() -> None:
+    item = "CLASS_A_ITEM test_tmp_root tests/test_tmp_root.py::TestX::test_every_override"
+    node = "tests/test_tmp_root.py::TestX::test_every_override"
+    texts = {node: "a TMPDIR override outside the helper:   tests/scripts/test_class_a_bg.py:117 (nx)"}
+    assert leg.changed_file_item(item, {"tests/scripts/test_class_a_bg.py"}, texts), "the offender the failure names is a file the push changed"
+    assert not leg.changed_file_item(item, {"tests/scripts/test_class_a_bg.py"}), "without the failure text the node id's own file decides"
+    assert not leg.changed_file_item(item, {"tests/scripts/test_class_a"}, texts), "a prefix of a name is not the name"
+    assert not leg.changed_file_item(item, {"scripts/test_class_a_bg.py"}, texts), "nor is a suffix of a path"
+    assert not leg.changed_file_item(item, {"tests/scripts/test_class_a_bg.py.bak"}, texts)
+    assert leg.changed_file_item(item, {"tests/test_tmp_root.py"}, texts), "the node id's own file, when changed, still counts"
+    line, changed = leg.count_line([item], 1, {"tests/scripts/test_class_a_bg.py"}, "", texts)
+    assert changed == 1 and "changed=1" in line
+    assert leg.marked_items([item], {"tests/scripts/test_class_a_bg.py"}, texts) == [f"{item}  [in a file you changed]"]
+
+
+def _run_reporter(tmp_path: Path, test_source: str) -> subprocess.CompletedProcess:
+    probe = tmp_path / "test_planted.py"
+    probe.write_text(test_source)
+    return subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "class_a_report.py"), "--name", "t", "--min-tests", "1", "--", sys.executable, "-m", "pytest",
+                           "-p", "no:cacheprovider", "-o", "addopts=", "-m", "class_a", "-q", str(probe)], capture_output=True, text=True, cwd=tmp_path, check=False,
+                          env={**os.environ, "NX_TEST_T2_SUBSTRATE": "none"})      # the child needs no engine, so it reads no build lease
+
+
+def test_the_reporter_prints_each_failing_tests_text_and_path_tokens_on_one_line_after_a_block_marker(tmp_path: Path) -> None:
+    done = _run_reporter(tmp_path, 'import pytest\n\n@pytest.mark.class_a\ndef test_bare():\n    assert False, "offenders:\\n  docs/a.md:3 (bad)\\n  docs/b.md:9 (bad)"\n')
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    block = [i for i, ln in enumerate(lines) if ln.startswith(leg.FAIL_BLOCK_PREFIX)]
+    assert len(block) == 1 and lines[block[0]] == f"{leg.FAIL_BLOCK_PREFIX}1"
+    fail = [ln for ln in lines if ln.startswith(leg.FAIL_PREFIX)]
+    assert len(fail) == 1 and lines.index(fail[0]) == block[0] + 1 and fail[0].count("\t") == 2
+    node, text, tokens = fail[0][len(leg.FAIL_PREFIX):].split("\t")
+    assert node.endswith("test_planted.py::test_bare") and "docs/a.md:3 (bad) docs/b.md:9 (bad)" in text
+    assert tokens.split() == ["docs/a.md", "docs/b.md"] or {"docs/a.md", "docs/b.md"} <= set(tokens.split())
+    assert leg.fail_texts(done.stdout) == {node: tokens}
+
+
+def test_a_path_past_the_clip_is_still_found_and_tabs_newlines_and_control_characters_cannot_break_the_line(tmp_path: Path) -> None:
+    source = ('import pytest\n\n@pytest.mark.class_a\ndef test_long():\n'
+              '    assert False, "offenders:\\n" + "padding words " * 400 + "\\t\\x00\\x1b[31m\\r\\n  tests/late.py:7 (bad)\\x07"\n')
+    done = _run_reporter(tmp_path, source)
+    assert done.returncode == 0, done.stdout + done.stderr
+    (fail,) = [ln for ln in done.stdout.splitlines() if ln.startswith(leg.FAIL_PREFIX)]
+    assert fail.count("\t") == 2 and not any(ord(c) < 32 and c != "\t" for c in fail) and "\x7f" not in fail
+    node, text, tokens = fail[len(leg.FAIL_PREFIX):].split("\t")
+    assert len(text) <= 4000 and "tests/late.py" not in text, "the human text is clipped before the late path"
+    assert "tests/late.py" in tokens.split(), "the tokens read the whole text"
+    item = f"CLASS_A_ITEM test_planted {node}"
+    assert leg.changed_file_item(item, {"tests/late.py"}, leg.fail_texts(done.stdout))
+    assert not leg.changed_file_item(item, {"tests/other.py"}, leg.fail_texts(done.stdout))
+
+
+def test_a_failing_tests_own_output_cannot_inject_a_failure_line() -> None:
+    real = f"{leg.FAIL_PREFIX}tests/t.py::test_real\tthe real text\tdocs/real.md"
+    out = "\n".join([
+        f"{leg.FAIL_PREFIX}tests/t.py::test_fake\tinjected\ttests/inj.py",           # the test's own output, before the block
+        f"{leg.FAIL_BLOCK_PREFIX}1",                                                  # a forged block marker in the test's output
+        f"{leg.FAIL_PREFIX}tests/t.py::test_fake2\tinjected\ttests/inj2.py",
+        "class-A report [t]: 0 passed, 1 failed, 0 skipped",
+        "CLASS_A_ITEM t tests/t.py::test_real",
+        f"{leg.FAIL_BLOCK_PREFIX}1", real,
+        f"{leg.FAIL_PREFIX}tests/t.py::test_after\tafter the block\ttests/after.py",    # nothing the reporter wrote follows its block, but if it did it is not counted
+    ])
+    assert leg.fail_texts(out) == {"tests/t.py::test_real": "docs/real.md"}
+    assert leg.fail_texts(f"{leg.FAIL_PREFIX}tests/t.py::x\tt\tp") == {}, "no block, nothing"
+    assert leg.fail_texts(f"{leg.FAIL_BLOCK_PREFIX}many\n{real}") == {}
+    assert leg.fail_texts(f"{leg.FAIL_BLOCK_PREFIX}1\n{leg.FAIL_PREFIX}old\tonly two fields") == {"old": "only two fields"}, "an older two-field line still reads"
 
 
 def test_the_count_line_names_the_counts_and_up_to_three_ids_in_the_diff_first() -> None:

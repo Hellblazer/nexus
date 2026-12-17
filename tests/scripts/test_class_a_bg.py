@@ -22,8 +22,11 @@ from pathlib import Path
 import pytest
 
 import class_a_bg as cb
+import push_check_gate as gate
 import stage0_handover as handover
 import stage0_meta_bg as meta
+from tests._settle import settle
+from tests._tmp_root import child_env_with_tmpdir
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _GIT_ID = ["-c", "user.email=t@t", "-c", "user.name=t"]
@@ -113,8 +116,11 @@ def nx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, Path]:
     stub.parent.mkdir()
     stub.write_text(STUB_NX)
     stub.chmod(0o755)
-    (tmp_path / "tmp").mkdir()
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    job_tmp = tmp_path / "tmp"
+    job_tmp.mkdir()
+    real_env = gate._env
+    monkeypatch.setattr(gate, "_env", lambda: child_env_with_tmpdir(real_env(), job_tmp))      # every child the launcher starts gets this TMPDIR, through the helper
+    monkeypatch.setattr(cb, "tmp_root", lambda: job_tmp)                                          # and the launcher's own reap looks there
     monkeypatch.setenv("STUB_NX_LOG", str(log))
     monkeypatch.setenv("NX_LOCAL_HEAVY", "1")
     return str(stub), log
@@ -136,13 +142,22 @@ def _body(call: list[str]) -> str:
     return call[call.index("--body") + 1]
 
 
+def _log_tail(files: meta.Files) -> str:
+    return files.log.read_text()[-3000:] if files.log.exists() else "(no log)"
+
+
 def _wait(files: meta.Files, limit: float = 240) -> dict:
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline:
-        if files.verdict.exists():
-            return json.loads(files.verdict.read_text())
-        time.sleep(0.25)
-    raise AssertionError(f"no verdict in {limit}s; log:\n{files.log.read_text() if files.log.exists() else '(none)'}")
+    """The job's verdict, as soon as it is written; a hang fails with the log's tail. The deadline only bounds a hang, so it is generous under load."""
+    settle(lambda: "" if files.verdict.exists() else f"no verdict yet; the log ends:\n{_log_tail(files)}", limit, interval=0.25, what="the class-A job")
+    return json.loads(files.verdict.read_text())
+
+
+def _wait_path(path: Path, what: str, limit: float = 120) -> None:
+    settle(lambda: "" if path.exists() else f"{path} is not there", limit, interval=0.05, what=what)
+
+
+def _wait_gone(pid: int, what: str, limit: float = 30) -> None:
+    settle(lambda: f"pid {pid} is still alive" if _alive(pid) else "", limit, interval=0.1, what=what)
 
 
 def _launch(repo: Path, base: str, tip: str, tree: str, directory: Path, nx_path: str, to: str = "i7") -> meta.Started:
@@ -164,7 +179,7 @@ def _worktrees(repo: Path) -> list[str]:
 
 def _clean(repo: Path) -> None:
     assert _worktrees(repo) == [f"worktree {repo.resolve()}"], "the job's worktree entry was left"
-    assert not list(Path(os.environ["TMPDIR"]).glob("class-a-job.*")), "the job's temp directory was left"
+    assert not list(cb.tmp_root().glob("class-a-job.*")), "the job's temp directory was left"
 
 
 def _wrap_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rules: str) -> Path:
@@ -207,6 +222,37 @@ def test_findings_are_mailed_marked_by_the_path_in_the_agreed_kind_and_the_workt
     assert "CLASS_A_ITEM test_probe_a mod_a.py:1\tpatches os  [in a file you did not change]" in body
     assert "PUSH_CHECK_CLASS_A items=2 changed=1 files=1" in body and "reproduce: NX_TEST_T2_SUBSTRATE=none" in body
     _clean(repo)
+
+
+PROBE_NAMES_THE_FILE = textwrap.dedent('''\
+    import pathlib
+
+    import pytest
+
+    pytestmark = [pytest.mark.lint, pytest.mark.class_a]
+
+
+    def test_offenders():
+        text = (pathlib.Path("docs") / "notes.md").read_text()
+        assert "BAD" not in text, "offenders:\\n  docs/notes.md:1 (a bad line)"
+    ''')
+
+
+def test_an_item_that_is_a_test_s_own_node_id_is_marked_by_the_changed_path_its_failure_text_names(tmp_path: Path, nx) -> None:
+    """The scanner test is a file the push did not change; the offender it lists is one the push did."""
+    nx_path, log = nx
+    repo, _base, _tip, _tree = _job_repo(tmp_path, {"README2.md": "x\n"})
+    _write(repo, {"tests/test_probe_a.py": PROBE_NAMES_THE_FILE, "docs/notes.md": "fine\n"})
+    base2, _ = _commit_all(repo, "the scanner and a clean notes file")
+    _write(repo, {"docs/notes.md": "BAD\n"})
+    tip2, tree2 = _commit_all(repo, "the offence")
+    started = _launch(repo, base2, tip2, tree2, _private(tmp_path), nx_path)
+    verdict = _wait(started.files)
+    assert verdict["result"] == "findings" and verdict["items"] == 1, verdict
+    body = _body(_mail(log)[0])
+    assert "CLASS_A_ITEM test_probe_a tests/test_probe_a.py::test_offenders  [in a file you changed]" in body, body
+    assert "[in a file you did not change]" not in body
+    assert "changed=1" in body
 
 
 def test_items_in_files_you_did_not_change_are_repeated_only_when_that_set_changed(tmp_path: Path, nx) -> None:
@@ -267,10 +313,7 @@ def test_a_job_past_its_bound_kills_its_process_group_and_mails_a_note_with_the_
     (mail,) = _mail(log)
     assert f"class-a report for {tip[:12]} did not finish (timeout)" in _body(mail) and "20s bound" in _body(mail)
     pid = int(pidfile.read_text())
-    deadline = time.monotonic() + 15
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    assert not _alive(pid), "the test's own grandchild went with the process group"
+    _wait_gone(pid, "the test's own grandchild, which went with the process group")
     _clean(repo)
 
 
@@ -298,10 +341,8 @@ def test_a_hang_before_the_selection_still_ends_within_the_bound_plus_the_margin
     assert verdict["result"] == "timeout" and "'outbound paths'" in verdict["detail"] and "killed its own process group" in verdict["detail"], verdict
     (mail,) = _mail(log)
     assert "did not finish (timeout)" in _body(mail) and verdict["mail"] == "mailed"
-    deadline = time.monotonic() + 10
-    while _alive(started.pid) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    assert not _alive(started.pid) and not _alive(int(pidfile.read_text())), "the job and the hung git are gone"
+    _wait_gone(started.pid, "the job")
+    _wait_gone(int(pidfile.read_text()), "the hung git")
     assert not meta._held(started.files.lock)
 
 
@@ -359,9 +400,7 @@ def test_one_job_runs_at_a_time_and_a_superseded_push_is_not_dropped_its_range_a
     slow = _probe(f"import pathlib, time; g = pathlib.Path({str(gate)!r}); [time.sleep(0.1) for _ in range(5400) if not g.exists()]")
     repo, base, tip_a, tree_a = _job_repo(tmp_path, {"tests/test_probe_a.py": slow})
     a = _launch(repo, base, tip_a, tree_a, directory, nx_path, "i7")
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline and "$ " not in (a.files.log.read_text() if a.files.log.exists() else ""):
-        time.sleep(0.25)                                              # A's reporter is running
+    _wait_log(a.files, "$ ", 240)                                         # A's reporter is running
     _write(repo, {"tests/test_probe_b.py": _probe(ONE_ITEM.replace("mod_a.py:1", "tests/test_probe_b.py:1"))})   # B changes a file with an offender
     tip_b, tree_b = _commit_all(repo, "b")
     b = _launch(repo, tip_a, tip_b, tree_b, directory, nx_path, "i8")
@@ -445,18 +484,14 @@ def test_on_a_laptop_the_reporter_goes_through_lab_remote_like_the_meta_tests_jo
     assert "PUSH_CLASS_A_UNMAILED" in (meta.last_class_a_unmailed_line(files.verdict.parent) or "")
 
 
-def _wait_log(files: meta.Files, text: str, limit: float = 120) -> None:
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline and text not in (files.log.read_text() if files.log.exists() else ""):
-        time.sleep(0.1)
-    assert text in files.log.read_text(), f"{text!r} never reached the log"
+def _wait_log(files: meta.Files, text: str, limit: float = 240) -> None:
+    settle(lambda: "" if text in (files.log.read_text() if files.log.exists() else "") else f"{text!r} is not in the log, which ends:\n{_log_tail(files)}",
+           limit, interval=0.1, what="the job's log")
 
 
-def _wait_unlocked(files: meta.Files, limit: float = 60) -> None:
-    deadline = time.monotonic() + limit
-    while meta._held(files.lock) and time.monotonic() < deadline:
-        time.sleep(0.1)                                           # the verdict is written a moment before the process exits and the kernel frees the lock
-    assert not meta._held(files.lock), "the kernel did not release the lock"
+def _wait_unlocked(files: meta.Files, limit: float = 120) -> None:
+    """The verdict is written a moment before the process exits and the kernel frees the lock."""
+    settle(lambda: "the lock is still held" if meta._held(files.lock) else "", limit, interval=0.1, what="the kernel to release the job's lock")
 
 
 def test_the_job_is_detached_in_its_own_session_holds_the_lock_and_a_second_launch_says_already_running(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -489,12 +524,12 @@ def test_the_job_is_detached_in_its_own_session_holds_the_lock_and_a_second_laun
 def test_the_next_launch_removes_only_the_dead_jobs_own_worktree_entries_and_prunes_nothing_else(tmp_path: Path, nx) -> None:
     nx_path, _log = nx
     repo, base, tip, tree = _job_repo(tmp_path, {"tests/test_probe_a.py": PROBE_CLEAN})
-    dead = Path(os.environ["TMPDIR"]) / "class-a-job.dead"
+    dead = cb.tmp_root() / "class-a-job.dead"
     (dead / "pc-x").mkdir(parents=True)
     _git("worktree", "add", "-q", "--detach", str(dead / "pc-x" / "tree"), tip, cwd=repo)
     old = time.time() - 3 * (cb.queue_s() + cb.bound_s() + cb.margin_s())
     os.utime(dead, (old, old))
-    young = Path(os.environ["TMPDIR"]) / "class-a-job.young"
+    young = cb.tmp_root() / "class-a-job.young"
     young.mkdir()
     foreign = tmp_path / "somebody-elses" / "tree"
     _git("worktree", "add", "-q", "--detach", str(foreign), tip, cwd=repo)
@@ -512,9 +547,7 @@ def test_a_signal_during_the_selection_stops_the_job_mails_a_note_and_removes_th
     _wrap_git(tmp_path, monkeypatch, f'case " $* " in *" check-ignore "*) echo $$ > {pidfile}; sleep 30;; esac')
     repo, base, tip, tree = _job_repo(tmp_path, {"tests/test_probe_a.py": PROBE_FAILS})
     started = _launch(repo, base, tip, tree, _private(tmp_path), nx_path)
-    deadline = time.monotonic() + 60
-    while not pidfile.exists() and time.monotonic() < deadline:
-        time.sleep(0.1)                                                 # the selection is in its hung git call
+    _wait_path(pidfile, "the selection's hung git call")
     os.kill(started.pid, signal.SIGTERM)
     verdict = _wait(started.files, 60)
     assert verdict["result"] == "aborted" and "signal" in verdict["detail"]
@@ -528,9 +561,7 @@ def test_a_signal_during_the_checkout_waits_for_it_then_stops_the_job_and_remove
     _wrap_git(tmp_path, monkeypatch, f'case " $* " in *" worktree add "*) echo $$ > {pidfile}; sleep 3;; esac')
     repo, base, tip, tree = _job_repo(tmp_path, {"tests/test_probe_a.py": PROBE_FAILS})
     started = _launch(repo, base, tip, tree, _private(tmp_path), nx_path)
-    deadline = time.monotonic() + 60
-    while not pidfile.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)                                                # the checkout is under way
+    _wait_path(pidfile, "the checkout")
     os.kill(started.pid, signal.SIGTERM)
     verdict = _wait(started.files, 60)
     assert verdict["result"] == "aborted" and "signal" in verdict["detail"], verdict
@@ -542,9 +573,7 @@ def test_a_signal_while_the_reporter_runs_stops_it_mails_a_note_and_removes_the_
     nx_path, log = nx
     repo, base, tip, tree = _job_repo(tmp_path, {"tests/test_probe_a.py": SLEEPS})
     started = _launch(repo, base, tip, tree, _private(tmp_path), nx_path)
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline and "$ " not in (started.files.log.read_text() if started.files.log.exists() else ""):
-        time.sleep(0.25)                                            # the reporter is running
+    _wait_log(started.files, "$ ")                                  # the reporter is running
     os.kill(started.pid, signal.SIGTERM)
     verdict = _wait(started.files, 60)
     assert verdict["result"] == "aborted" and "did not finish (aborted)" in _body(_mail(log)[0])
@@ -601,11 +630,7 @@ def test_the_watchdog_kills_the_reporter_child_that_has_a_session_of_its_own(tmp
         ''')
     proc = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
     assert proc.wait(timeout=60) == -signal.SIGKILL, "the watchdog killed its own process group"
-    deadline = time.monotonic() + 10
-    pid = int(pidfile.read_text())
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert not _alive(pid), "and the reporter child, whose session the group kill does not reach"
+    _wait_gone(int(pidfile.read_text()), "the reporter child, whose session the group kill does not reach")
 
 
 def test_the_prune_covers_the_flight_latest_seen_and_owed_files(tmp_path: Path) -> None:
@@ -651,12 +676,8 @@ def _stage_dir(work: Path) -> Path:
 
 
 def _wait_for(directory: Path, pattern: str, limit: float = 240) -> list[Path]:
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline:
-        if found := list(directory.glob(pattern)):
-            return found
-        time.sleep(0.25)
-    return []
+    settle(lambda: "" if list(directory.glob(pattern)) else f"nothing matches {pattern} in {directory}", limit, interval=0.25, what="the job's file")
+    return list(directory.glob(pattern))
 
 
 def test_a_pushed_tip_starts_one_detached_job_with_its_sha_after_PUSH_OK(armed, fake_nx, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -687,7 +708,7 @@ def test_a_refused_push_and_the_print_only_step_start_no_job(armed, fake_nx) -> 
     assert "PUSH_CLASS_A" not in refused.stdout + refused.stderr
     print_only = _push(work, fake_nx, "--allowed-paths-from-range", big)
     assert "PUSH_CLASS_A" not in print_only.stdout + print_only.stderr and print_only.returncode != 0
-    time.sleep(1)
+    # No wait: a job is started by the push script itself, before it exits, so a push that returned without one left no file.
     assert not list(_stage_dir(work).glob("*.class-a.*")) if _stage_dir(work).exists() else True, "no job file was made"
 
 

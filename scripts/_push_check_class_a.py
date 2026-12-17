@@ -18,7 +18,7 @@ scan after the push too. This module holds the parts that are not process handli
 3. :func:`command`: the reporter call, serial (a parallel pytest run is heavy and does not run on the laptop), the one place it is built, so the
    reproduce line is that command and not a paraphrase of it.
 4. :func:`marked_items` and :func:`count_line`: each ``CLASS_A_ITEM`` line as the reporter wrote it, marked ``[in a file you changed]`` when the file the
-   item names is among the outbound paths and ``[in a file you did not change]`` when it is not (an inference: an edit can raise an item in a file it did not
+   item names is among the outbound paths or a changed path is an exact token of the failure text of the test the item is (``CLASS_A_FAIL`` lines), and ``[in a file you did not change]`` when it is not (an inference: an edit can raise an item in a file it did not
    touch), and the count line ``PUSH_CHECK_CLASS_A items=N changed=K files=M [ids=a,b,c] [note=token]``.
 
 Environment: the job pins ``NX_TEST_T2_SUBSTRATE=none``, as CI's report job does; collection resolves ``pg_bin_dir()``
@@ -39,6 +39,10 @@ REPORTER = "scripts/class_a_report.py"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 JOB = "test-class-a-report"
 ITEM_PREFIX = "CLASS_A_ITEM "
+#: The reporter's ``CLASS_A_FAIL <node id><TAB><assertion text><TAB><path tokens of the whole text>`` line (``scripts/class_a_report.py``), one per failing test,
+#: in a block that starts with ``CLASS_A_FAIL_BLOCK <n>``.
+FAIL_PREFIX = "CLASS_A_FAIL "
+FAIL_BLOCK_PREFIX = "CLASS_A_FAIL_BLOCK "
 #: The count line of a report: ``PUSH_CHECK_CLASS_A items=N changed=K files=M [ids=a,b,c] [note=<token>]``.
 COUNT_TOKEN = "PUSH_CHECK_CLASS_A"
 NOTHING_LINE = f"{LEG}: nothing reached"
@@ -189,10 +193,46 @@ def item_path(ident: str) -> str:
     return re.sub(r":\d+$", "", ident.split("::", 1)[0].strip())
 
 
-def count_line(items: list[str], files: int, paths: set[str], note: str = "") -> tuple[str, int]:
-    """``(the PUSH_CHECK_CLASS_A line, the number of items in the diff)``: the count, the count of items whose file is among the outbound
-    *paths*, up to three item ids (those in the diff first, each cut) and the note token, if any."""
-    ids = [(item_path(i) in paths, i) for i in (item_id(ln) for ln in items)]
+_PATH_TOKEN = re.compile(r"[A-Za-z0-9_./\-]+")
+
+
+def fail_texts(output: str) -> dict[str, str]:
+    """``{node id: the path tokens of its failure text}`` from a reporter's *output*: the ``n`` ``CLASS_A_FAIL`` lines right after the LAST
+    ``CLASS_A_FAIL_BLOCK n`` line, and no others (a failing test's own output can print a line that starts like one, but before the block). The value
+    is the third field, the tokens of the whole text; a reporter that printed two fields gives the clipped text instead. Nothing from a reporter that
+    prints no block."""
+    lines = output.splitlines()
+    starts = [i for i, ln in enumerate(lines) if ln.startswith(FAIL_BLOCK_PREFIX)]
+    if not starts:
+        return {}
+    count = lines[starts[-1]][len(FAIL_BLOCK_PREFIX):].strip()
+    if not count.isdigit():
+        return {}
+    found: dict[str, str] = {}
+    for line in lines[starts[-1] + 1:starts[-1] + 1 + int(count)]:
+        if line.startswith(FAIL_PREFIX):
+            node, _tab, rest = line[len(FAIL_PREFIX):].partition("\t")
+            text, _tab, tokens = rest.partition("\t")
+            found[node.strip()] = tokens or text
+    return found
+
+
+def changed_file_item(item: str, paths: set[str], texts: dict[str, str] | None = None) -> bool:
+    """Whether the item is in a file the push changed. PATH-BASED: it says nothing about whether this diff caused the item, only that the file the
+    item names is among the outbound *paths*, or that a changed path is an exact token of the failure text of the test the item is (an item that is
+    a test's own node id names the test's file; the offender is in the text, e.g. a scanner test that lists the files it flags). Exact tokens only:
+    ``tests/a.py`` is not found in ``tests/a.py.bak`` or ``mytests/a.py``."""
+    ident = item_id(item)
+    if item_path(ident) in paths:
+        return True
+    text = (texts or {}).get(ident)
+    return bool(text) and any(token in paths for token in _PATH_TOKEN.findall(text))
+
+
+def count_line(items: list[str], files: int, paths: set[str], note: str = "", texts: dict[str, str] | None = None) -> tuple[str, int]:
+    """``(the PUSH_CHECK_CLASS_A line, the number of items in a file the push changed)``: the count, the count of items that :func:`changed_file_item`
+    finds in a changed file, up to three item ids (those first, each cut) and the note token, if any."""
+    ids = [(changed_file_item(ln, paths, texts), item_id(ln)) for ln in items]
     ordered = [i for _hit, i in sorted(ids, key=lambda p: not p[0])]
     shown = ",".join(i[:MAX_ID_CHARS] for i in ordered[:MAX_RECORD_IDS])[:MAX_IDS_CHARS]
     in_diff = sum(1 for hit, _ in ids if hit)
@@ -204,12 +244,6 @@ def count_line(items: list[str], files: int, paths: set[str], note: str = "") ->
     return f"{COUNT_TOKEN} {' '.join(parts)}", in_diff
 
 
-def changed_file_item(item: str, paths: set[str]) -> bool:
-    """Whether the file the item names is among the outbound *paths*. PATH-BASED: it says nothing about whether this diff caused the item (an edit
-    can raise an item in a file it did not touch), only whether the file is one the push changed."""
-    return item_path(item_id(item)) in paths
-
-
-def marked_items(items: list[str], paths: set[str]) -> list[str]:
+def marked_items(items: list[str], paths: set[str], texts: dict[str, str] | None = None) -> list[str]:
     """Each ``CLASS_A_ITEM`` line of *items* followed by two spaces and ``[in a file you changed]`` or ``[in a file you did not change]``."""
-    return [f"{item}  {IN_DIFF if changed_file_item(item, paths) else AT_BASE}" for item in items]
+    return [f"{item}  {IN_DIFF if changed_file_item(item, paths, texts) else AT_BASE}" for item in items]

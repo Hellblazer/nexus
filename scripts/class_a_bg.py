@@ -217,22 +217,23 @@ def send_mail(nx: str, to: str, tip: str, body: str) -> str:
     return "" if done.returncode == 0 else f"not mailed: nx tuple out exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
 
 
-def findings_mail(tip: str, files: list[str], items: list[str], paths: set[str], note: str, command: str, seen: set[str]) -> tuple[str, list[str]]:
+def findings_mail(tip: str, files: list[str], items: list[str], paths: set[str], note: str, command: str, seen: set[str],
+                  texts: dict[str, str] | None = None) -> tuple[str, list[str]]:
     """``(the mail body or "", the ids of the items in files the push did not change)``. The items in a changed file are in full. The others are in
     full only when their set differs from *seen* (the last set mailed to this identity), else one count line; with nothing in a changed file and
     nothing new among the others there is no mail ("")."""
-    mine = [i for i in items if lib.changed_file_item(i, paths)]
+    mine = [i for i in items if lib.changed_file_item(i, paths, texts)]
     others = [i for i in items if i not in mine]
     other_ids = sorted({lib.item_id(i) for i in others})
     new = bool(others) and set(other_ids) != seen
     if not mine and not new:
         return "", other_ids
-    line, changed = lib.count_line(items, len(files), paths, note)
+    line, changed = lib.count_line(items, len(files), paths, note, texts)
     head = (f"class-a report for {tip[:12]}: {len(items)} class-A item(s), {changed} in a file you changed, in the {len(files)} class-A test file(s) the "
-            f"push reaches ({lib.named(files)}). The mark is path-based: it says whether the file is one you changed, not whether your diff caused the item.")
-    body = [head, *lib.marked_items(mine, paths)]
+            f"push reaches ({lib.named(files)}). The mark is path-based: it says whether the file the item names, or a file its failure text names, is one you changed, not whether your diff caused the item.")
+    body = [head, *lib.marked_items(mine, paths, texts)]
     if others and new:
-        body += [f"{len(others)} item(s) in files you did not change (new since the last report to you):", *lib.marked_items(others, paths)]
+        body += [f"{len(others)} item(s) in files you did not change (new since the last report to you):", *lib.marked_items(others, paths, texts)]
     elif others:
         body.append(f"{len(others)} more item(s) in files you did not change, the same as in the last report to you (not repeated).")
     body += [line, f"reproduce: {command}"]
@@ -427,13 +428,13 @@ def _log_size(log: Path) -> int:
         return 0
 
 
-def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str]) -> str:
+def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], texts: dict[str, str] | None = None) -> str:
     """The mail for a push a newer tip superseded before its report ran: the items in the files THAT push changed, from the newer tip's run, or ""."""
-    mine = [i for i in items if lib.changed_file_item(i, entry_paths)]
+    mine = [i for i in items if lib.changed_file_item(i, entry_paths, texts)]
     if not mine:
         return ""
     return "\n".join([f"class-a report for your push {entry['tip'][:12]}: it was superseded by the newer push {tip[:12]} before its report ran, so this is the "
-                      f"report of the newer tree. {len(mine)} class-A item(s) in files your push changed (the mark is path-based):", *lib.marked_items(mine, entry_paths)])
+                      f"report of the newer tree. {len(mine)} class-A item(s) in files your push changed (the mark is path-based):", *lib.marked_items(mine, entry_paths, texts)])
 
 
 def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], log: Path, keep: tuple[int, ...], deadline: float, result: dict,
@@ -463,6 +464,7 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
     out = _read_since(log, mark)
     items = [ln for ln in out.splitlines() if ln.startswith(lib.ITEM_PREFIX)]
     result["items"] = len(items)
+    texts = lib.fail_texts(out)
     command = lib.reproduce(gate.PYTEST_BASE, files, kept)
     if code is None:
         detail = f"the reporter ran past the job's {bound_s()}s bound and its process group was killed. Its last output:\n{gate.output_tail(out)}"
@@ -479,11 +481,11 @@ def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], l
     elif code != 0:
         note, problem = f"crash-exit-{code}", f"the reporter or pytest crashed (exit {code}). Its last output:\n{gate.output_tail(out)}"
     for entry, entry_paths in owed:
-        if entry.get("to") and (text := owed_mail(tip, entry, items, entry_paths)):
+        if entry.get("to") and (text := owed_mail(tip, entry, items, entry_paths, texts)):
             extra.append((entry["to"], text))
     if items:
         result.update(result="findings", exit_code=code, detail=problem or floor_note)
-        body, other_ids = findings_mail(tip, files, items, paths, note, command, seen)
+        body, other_ids = findings_mail(tip, files, items, paths, note, command, seen, texts)
         seen_out[:] = other_ids
         if not body:
             result["quiet"] = f"{len(other_ids)} item(s) in files you did not change, the same as the last report"
