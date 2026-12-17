@@ -605,13 +605,45 @@ jobs:
         # script must fail this job, never leave empty outputs.
         env:
           GH_TOKEN: ${{ github.token }}
+          # A branch name is not a trusted string: it goes through the environment, never into the script text.
+          NX_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           python3 scripts/release_pr_carry.py --repo . --event "${{ github.event_name }}" --action "${{ github.event.action }}" \
-            --base-ref "${{ github.base_ref }}" --tested-base "${{ steps.tested.outputs.base }}" \
+            --base-ref "$NX_BASE_REF" --tested-base "${{ steps.tested.outputs.base }}" \
             --head "${{ github.event.pull_request.head.sha }}" \
             --before "${{ github.event.before }}" --enabled "${{ vars.NX_RELEASE_PR_CARRY == 'on' }}" \
             --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      # nexus-zzbtl.12: SHADOW MODE, report only (RDR-258 rule (h); owner: release process; incident: the Phase 2 review of
+      # nexus-zzbtl.9, the carry has never run live; no alarm line). While the switch is off, every push to a release PR still
+      # asks the carry what it WOULD do on the real evidence and records the answer: the step summary, and the artifact
+      # carry-shadow-<head sha> (one JSON line: would_carry, carried, rerun, reason) so the answers can be counted later. It changes
+      # nothing: no id, no output, nothing in an `if` or a `needs` reads it, every job runs as before, and a failure in it is a note
+      # (the script exits 0 and the step is continue-on-error). With the switch on the real step above decides and this step does
+      # not run.
+      - name: Release-PR carry, shadow (nexus-zzbtl.12; report only, never read by a job)
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.action == 'synchronize' && vars.NX_RELEASE_PR_CARRY != 'on'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NX_BASE_REF: ${{ github.base_ref }}
+        run: |
+          python3 scripts/release_pr_carry.py shadow --repo . --event "${{ github.event_name }}" --action "${{ github.event.action }}" \
+            --base-ref "$NX_BASE_REF" --tested-base "${{ steps.tested.outputs.base }}" \
+            --head "${{ github.event.pull_request.head.sha }}" --before "${{ github.event.before }}" \
+            --json carry-shadow.json --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the shadow record (artifact carry-shadow-<sha>; counted later, read by no job)
+        if: ${{ !cancelled() && hashFiles('carry-shadow.json') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: carry-shadow-${{ github.event.pull_request.head.sha }}
+          path: carry-shadow.json
+          retention-days: 30
+          overwrite: true
 
       - name: List commits that change shipped code and have no changelog fragment (report only, RDR-258 Phase 4 step 2)
         # Sam, 2026-11-28: a develop push and a pull request into develop LIST the missing fragments and never fail on one; the

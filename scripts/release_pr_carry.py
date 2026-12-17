@@ -23,6 +23,7 @@ A unit is carried only when ALL of these hold:
 * every changed path between ``before`` and ``head`` is in the allowlist;
 * the previous head's check runs (this workflow's check suites only, read in full) are complete, and the base that run
   tested equals the base this run tests: a moved ``main`` is a full run (see below);
+* the previous head's ``pytest-gate`` job concluded ``success``, and so did its verdict and whole-run steps (below);
 * the previous head's ``test-carry-changed`` check runs (both Pythons) are ``success``, never ``skipped``;
 * the unit's own check run on the previous head concluded ``success``.
 
@@ -41,14 +42,26 @@ on, which is what the tests ran against; ``origin/main`` as fetched could be new
 named ``carry-base-<sha>``. A carry needs the previous head's pull-request runs to hold exactly one such non-expired artifact
 and its sha to equal this run's own tested base; missing, unreadable, several or different is a full run.
 
-Known gap: ``pytest-gate`` fails on a whole-run check (DDL ratchet, storage-touch, shard-collection fan-in) that a carry
-skips. A failed gate on the previous head is "explained" only when at least one carried-or-rerun unit failed there; the unit
-is rerun, so its failure is judged again, but a whole-run failure that coincides with a failed unit is not re-judged until the
-next full run, which on a release PR is after the tag.
+The previous run must have COMPLETED green (the limit of this carry). It carries from a previous head whose ``pytest-gate`` job
+concluded ``success`` and whose two whole-run steps, the verdict (:data:`VERIFY_STEP`) and the whole-run fan-in
+(:data:`WHOLE_RUN_STEP`), both ended ``success`` (read by the gate check run's id from ``GET /actions/jobs/{id}``). The fan-in
+needs every shard's report, which a carry does not produce, so a carry cannot re-judge it: it stands on the previous head's
+judgement, by induction (a carried head's own gate steps end ``success`` only because the head before it was proven the same
+way). The fan-in is skipped whenever the verdict fails, so a red shard, lint group or integration shard on the previous head, a
+gate that was cancelled, timed out, skipped or absent, or a run cut off part way (the 8.9.0 changelog push came 13 minutes into a
+run, with legs cancelled) is a full run. A failed unit never explains a failed gate; the earlier "explained by a failed unit"
+rule is gone. What this narrows: a carry now needs a fully green previous run, so the per-unit rerun of a failed shard is reached
+only for a unit the gate did not judge red.
 
 ``pytest-gate`` accepts the carried units only against the proof this writes (``carry_proof``) and re-reads each proof check
 run by id from the API: ``success`` and the recorded head sha. The whole-run fan-in needs every shard's report, so it does
 not run on a carry. Every doubt, an API failure included, is a full run.
+
+Shadow mode (``release_pr_carry.py shadow``, nexus-zzbtl.12; report only, owner: release): while the switch is off, ci.yml
+still runs the decision on the real evidence with the switch forced on, and records the answer: the step summary and one JSON
+line, ``carry-shadow-<head sha>`` (``would_carry``, ``carried``, ``rerun``, ``reason``, ``notes``, ``error``). It changes
+nothing: it has no step output, nothing reads it, every job runs, and a failure in it (an exception, an unwritable file, a bad
+argument) is a note and exit 0. With the switch on the real decision runs and the shadow does not.
 
 Standard library only: it runs under the runner's bare python3.
 """
@@ -74,6 +87,11 @@ LINT_NAMES: tuple[str, ...] = tuple(f"pytest (lint markers, group {g}/2)" for g 
 INTEGRATION_NAMES: tuple[str, ...] = tuple(f"pytest (integration, affected, shard {s}/3)" for s in (1, 2, 3)) + (
     "integration release floor (all shards)",)
 GATE_NAME: str = "pytest-gate"
+#: The two ``pytest-gate`` steps (ci.yml) whose success on the previous head says the whole run was judged: the verdict over
+#: every job's result, and the whole-run fan-in (DDL ratchet, storage-touch, shard collection). The fan-in is skipped whenever
+#: the verdict step fails, so a ``success`` here means no shard, no lint group and no integration shard was red there.
+VERIFY_STEP: str = "Verify the pytest suite or its legitimate skip"
+WHOLE_RUN_STEP: str = "Whole-run gate (DDL/bytes fan-in, storage-touch fan-in, shard collection; every one evaluated)"
 #: The job (ci.yml ``test-carry-changed``, not a required check) that runs the changelog readers, one check run per Python.
 CHANGED_JOBS: tuple[str, ...] = tuple(f"pytest (carry: changelog readers, Python {py})" for py in PYTHONS_MAIN)
 #: ci.yml's file name, for the workflow-run lookup that names this workflow's check suites.
@@ -81,9 +99,9 @@ WORKFLOW_FILE: str = "ci.yml"
 
 #: Characters a shell word, a glob or a matrix cannot carry safely. A changed path or a reader with one is a full run.
 _UNSAFE_PATH = re.compile(r"[\s'\"`$\\;&|<>*?()\[\]{}!~#%]")
-_FAILED = frozenset({"failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale"})
 
 RowsFor = Callable[[str], list[dict]]
+GateSteps = Callable[[int], list[dict]]
 
 
 class IncompleteCheckRuns(Exception):
@@ -97,7 +115,9 @@ def leg_name(python: str, shard: int) -> str:
 
 def is_carry_path(path: str) -> bool:
     """A path whose change leaves a carried green result standing: a changelog, and nothing else."""
-    p = path.strip()
+    p = path  # never stripped: " CHANGELOG.md" and a name ending in a newline are not the changelog
+    if _UNSAFE_PATH.search(p):
+        return False
     if p in ("CHANGELOG.md", "conexus/CHANGELOG.md"):
         return True
     if p.startswith("changelog/unreleased/"):
@@ -197,8 +217,13 @@ def _units(pythons: tuple[str, ...]) -> list[_Unit]:
 def decide(*, event: str, action: str, base_ref: str, tested_base: str, enabled: bool, head: str, before: str,
            rows_for: RowsFor, bases_for: Callable[[str], list[str]], changed_between: Callable[[str, str], "list[str] | None"],
            integration_affected: Callable[[list[str]], bool],
-           readers_for: Callable[[], list[str]] = lambda: []) -> Decision:
-    """What this push carries. Any doubt, an exception included, is :meth:`Decision.full`."""
+           readers_for: Callable[[], list[str]] = lambda: [],
+           gate_steps_for: GateSteps = lambda _job_id: []) -> Decision:
+    """What this push carries. Any doubt, an exception included, is :meth:`Decision.full`.
+
+    ``gate_steps_for(job_id)`` returns the steps (``name``, ``conclusion``) of the previous head's ``pytest-gate`` job; the
+    default returns none, so a caller that passes no reader gets a full run, never a carry.
+    """
     if not enabled:
         return Decision.full("carry is off (NX_RELEASE_PR_CARRY is not 'on'): full run")
     if event != "pull_request" or action != "synchronize" or base_ref != "main":
@@ -208,13 +233,14 @@ def decide(*, event: str, action: str, base_ref: str, tested_base: str, enabled:
     if not re.fullmatch(r"[0-9a-f]{40}", tested_base or "") or tested_base == ZERO_SHA:
         return Decision.full(f"this run recorded no tested base ({tested_base!r}): full run")
     try:
-        return _decide(head, before, tested_base, rows_for, bases_for, changed_between, integration_affected, readers_for)
+        return _decide(head, before, tested_base, rows_for, bases_for, changed_between, integration_affected, readers_for,
+                       gate_steps_for)
     except Exception as exc:  # noqa: BLE001 - any failure to read the evidence answers "run everything"
         return Decision.full(f"could not read the evidence ({type(exc).__name__}: {exc}): full run")
 
 
 def _decide(head: str, before: str, tested_base: str, rows_for: RowsFor, bases_for, changed_between, integration_affected,
-            readers_for) -> Decision:
+            readers_for, gate_steps_for) -> Decision:
     raw = rows_for(before)
     if not raw:
         return Decision.full(f"no check runs of this workflow on the previous head {before[:12]}: full run")
@@ -240,12 +266,23 @@ def _decide(head: str, before: str, tested_base: str, rows_for: RowsFor, bases_f
         if r is None or r.get("conclusion") != "success":
             return Decision.full(f"{name!r} was {(r or {}).get('conclusion') or 'absent'} on {before[:12]}: its readers are not proven, full run")
     units = _units(PYTHONS_MAIN)
-    names = [n for u in units for n in u.names] + list(LINT_NAMES)
-    failed_before = [n for n in names if (latest.get(n) or {}).get("conclusion") in _FAILED]
+    # The previous head's whole run must have been judged and passed. A carry skips the fan-in, so it cannot re-judge what the
+    # previous head left unjudged: a gate that was cancelled, timed out, skipped or absent, or whose verdict or whole-run step
+    # did not end success (a red shard skips the fan-in, so a failed unit never explains a failed gate), is a full run.
     gate = latest.get(GATE_NAME)
-    if gate is not None and gate.get("conclusion") == "failure" and not failed_before:
-        return Decision.full(f"{GATE_NAME} failed on {before[:12]} with no failed unit to explain it "
-                             "(a whole-run check a carry skips): full run")
+    if gate is None or gate.get("conclusion") != "success":
+        return Decision.full(f"{GATE_NAME} was {(gate or {}).get('conclusion') or 'absent'} on {before[:12]}: "
+                             "the previous run did not complete green, full run")
+    if not gate.get("id"):
+        return Decision.full(f"{GATE_NAME} check run of {before[:12]} has no id to read its steps by: full run")
+    conclusions: dict[str, list[str | None]] = {}
+    for st in gate_steps_for(int(gate["id"])):
+        conclusions.setdefault(str(st.get("name", "")), []).append(st.get("conclusion"))
+    for step in (VERIFY_STEP, WHOLE_RUN_STEP):
+        got = conclusions.get(step)
+        if not got or any(c != "success" for c in got):
+            return Decision.full(f"{GATE_NAME} step {step.split(' (')[0]!r} was {'/'.join(map(str, got)) if got else 'absent'} on "
+                                 f"{before[:12]}: the whole run was not judged green, full run")
 
     proof: dict[str, dict] = {}
     rerun: list[str] = []
@@ -293,8 +330,8 @@ def render_outputs(d: Decision) -> dict[str, str]:
 
 
 def summary_markdown(d: Decision) -> str:
-    lines = ["### Release-PR carry (nexus-zzbtl.9, owner: release)", "", f"{d.reason}", ""]
-    lines += [f"- {n}" for n in d.notes] or ["- every job runs"]
+    lines = ["### Release-PR carry (nexus-zzbtl.9, owner: release)", "", _flat(d.reason), ""]
+    lines += [f"- {_flat(n)}" for n in d.notes] or ["- every job runs"]
     if d.changed_files:
         lines += ["", f"{len(d.changed_files)} changelog reader file(s) run in `test-carry-changed`."]
     return "\n".join(lines) + "\n"
@@ -365,6 +402,21 @@ def api_evidence(repository: str, token: str, workflow: str = WORKFLOW_FILE, api
             found += bases_from_artifacts(arts)
         return found
     return rows_for, bases_for
+
+
+def api_gate_steps(repository: str, token: str, api: str = "https://api.github.com") -> GateSteps:
+    """``gate_steps_for``: the steps of one Actions job. A check run of GitHub Actions has the job's id, so the gate's check run
+    id names its job (``GET /actions/jobs/{id}``, one job, so nothing to page). The answer must be that job, named
+    ``pytest-gate``; anything else raises, and a raise is a full run."""
+    def steps_for(job_id: int) -> list[dict]:
+        body = _get(api, token, f"/repos/{repository}/actions/jobs/{job_id}")
+        if int(body.get("id") or 0) != job_id or body.get("name") != GATE_NAME:
+            raise ValueError(f"job {job_id} is {body.get('name')!r} (id {body.get('id')}), not {GATE_NAME}")
+        steps = body.get("steps")
+        if not isinstance(steps, list):
+            raise ValueError(f"job {job_id} lists no steps")
+        return steps
+    return steps_for
 
 
 # --- running the readers, with a floor ---------------------------------------------------------------------
@@ -443,11 +495,12 @@ def main_run_changed(argv: list[str]) -> int:
     return run_changed(a.files, Path(a.repo), a.workers)
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "run-changed":
-        return main_run_changed(argv[1:])
-    ap = argparse.ArgumentParser(prog="release_pr_carry.py")
+def _flat(text: str) -> str:
+    """One line: a changed path in a reason or a note may hold a newline, and a line of stdout can be a workflow command."""
+    return " ".join(str(text).split())
+
+
+def _add_decision_args(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--repo", default=".")
     ap.add_argument("--event", required=True)
     ap.add_argument("--action", default="")
@@ -455,11 +508,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tested-base", default="", help="first parent of the merge commit this run checked out")
     ap.add_argument("--head", default="")
     ap.add_argument("--before", default="")
-    ap.add_argument("--enabled", default="false", help="true only when the repository variable NX_RELEASE_PR_CARRY is on")
     ap.add_argument("--workflow", default=WORKFLOW_FILE)
-    ap.add_argument("--output", required=True, help="file to append the outputs to ($GITHUB_OUTPUT)")
     ap.add_argument("--summary", default="", help="file to append the report to ($GITHUB_STEP_SUMMARY)")
-    a = ap.parse_args(argv)
+
+
+def _decide_from_cli(a: argparse.Namespace, enabled: bool) -> Decision:
     repo = Path(a.repo)
     token, repository = os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
 
@@ -467,13 +520,82 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError("no GH_TOKEN or GITHUB_REPOSITORY: cannot read the previous head's check runs")
 
     rows_for, bases_for = api_evidence(repository, token, a.workflow) if token and repository else (no_api, no_api)
-    d = decide(event=a.event, action=a.action, base_ref=a.base_ref, tested_base=a.tested_base, enabled=a.enabled.lower() == "true",
-               head=a.head, before=a.before, rows_for=rows_for, bases_for=bases_for,
-               changed_between=git_changed_between(repo), integration_affected=selector_integration_affected(repo),
-               readers_for=lambda: readers(repo))
-    sys.stdout.write(f"release-PR carry: {d.reason}\n")
+    steps_for: GateSteps = api_gate_steps(repository, token) if token and repository else no_api
+    return decide(event=a.event, action=a.action, base_ref=a.base_ref, tested_base=a.tested_base, enabled=enabled,
+                  head=a.head, before=a.before, rows_for=rows_for, bases_for=bases_for,
+                  changed_between=git_changed_between(repo), integration_affected=selector_integration_affected(repo),
+                  readers_for=lambda: readers(repo), gate_steps_for=steps_for)
+
+
+def shadow_record(a: argparse.Namespace, d: "Decision | None", error: str = "") -> dict:
+    """What a shadow run writes to its JSON file: one flat record per release-PR run, so the results can be counted later."""
+    return {"head": a.head, "before": a.before, "tested_base": a.tested_base, "switch": "off",
+            "would_carry": bool(d and d.carry), "carried": list(d.carried) if d else [], "rerun": list(d.rerun) if d else [],
+            "reason": _flat(d.reason) if d else "", "notes": [_flat(n) for n in d.notes] if d else [],
+            "error": _flat(error)}
+
+
+def shadow_markdown(rec: dict) -> str:
+    head = "would carry" if rec["would_carry"] else "would run everything"
+    lines = ["### Release-PR carry, shadow mode (nexus-zzbtl.12; report only, owner: release)", "",
+             f"The switch NX_RELEASE_PR_CARRY is off, so every job ran. On the evidence read now the carry {head}.", ""]
+    if rec["error"]:
+        lines += [f"Note: the shadow computation failed and recorded nothing: {rec['error']}", ""]
+    else:
+        lines += [f"reason: {rec['reason']}", f"carried: {len(rec['carried'])} unit(s)", f"rerun: {len(rec['rerun'])} unit(s)", ""]
+        lines += [f"- {n}" for n in rec["notes"]]
+    return "\n".join(lines) + "\n"
+
+
+def main_shadow(argv: list[str]) -> int:
+    """Report what the carry would do while its switch is off. It writes a JSON record and a summary and nothing a job reads.
+
+    Every failure is a note: an exception in the computation, a file that cannot be written, a bad argument. The exit
+    status is always 0, and ci.yml also runs the step with continue-on-error.
+    """
+    ap = argparse.ArgumentParser(prog="release_pr_carry.py shadow", exit_on_error=False)
+    _add_decision_args(ap)
+    ap.add_argument("--json", required=True, help="file to write the record to (uploaded as the artifact carry-shadow-<sha>)")
+    try:
+        a = ap.parse_args(argv)
+    except (SystemExit, argparse.ArgumentError) as exc:
+        sys.stdout.write(f"release-PR carry shadow: bad arguments, nothing recorded ({_flat(repr(exc))})\n")
+        return 0
+    d: Decision | None = None
+    error = ""
+    try:
+        d = _decide_from_cli(a, enabled=True)
+    except Exception as exc:  # noqa: BLE001 - a shadow is a report; its failure is a note
+        error = f"{type(exc).__name__}: {exc}"
+    rec = shadow_record(a, d, error)
+    sys.stdout.write(f"release-PR carry shadow: {'would carry' if rec['would_carry'] else 'would run everything'}"
+                     f"{' (' + rec['reason'] + ')' if rec['reason'] else ''}{' [error: ' + rec['error'] + ']' if error else ''}\n")
+    for path, text in ((a.json, json.dumps(rec, sort_keys=True) + "\n"), (a.summary, shadow_markdown(rec))):
+        if not path:
+            continue
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(text)
+        except OSError as exc:
+            sys.stdout.write(f"release-PR carry shadow: could not write {path}: {_flat(str(exc))}\n")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "run-changed":
+        return main_run_changed(argv[1:])
+    if argv and argv[0] == "shadow":
+        return main_shadow(argv[1:])
+    ap = argparse.ArgumentParser(prog="release_pr_carry.py")
+    _add_decision_args(ap)
+    ap.add_argument("--enabled", default="false", help="true only when the repository variable NX_RELEASE_PR_CARRY is on")
+    ap.add_argument("--output", required=True, help="file to append the outputs to ($GITHUB_OUTPUT)")
+    a = ap.parse_args(argv)
+    d = _decide_from_cli(a, enabled=a.enabled.lower() == "true")
+    sys.stdout.write(f"release-PR carry: {_flat(d.reason)}\n")
     for n in d.notes:
-        sys.stdout.write(f"  {n}\n")
+        sys.stdout.write(f"  {_flat(n)}\n")
     with open(a.output, "a", encoding="utf-8") as f:
         for k, v in render_outputs(d).items():
             f.write(f"{k}={v}\n")

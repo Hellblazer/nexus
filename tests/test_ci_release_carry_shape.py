@@ -134,8 +134,9 @@ def _gate_script() -> str:
 
 
 def _carry_step() -> dict:
-    found = [s for s in JOBS["changes"]["steps"] if "release_pr_carry.py" in s.get("run", "")]
-    assert len(found) == 1, "the changes job must run scripts/release_pr_carry.py exactly once"
+    found = [s for s in JOBS["changes"]["steps"] if s.get("id") == "carry"]
+    assert len(found) == 1 and "release_pr_carry.py" in found[0]["run"], "the changes job's carry decision is one step, id carry"
+    assert "shadow" not in found[0]["run"]
     return found[0]
 
 
@@ -176,10 +177,12 @@ def test_no_unused_carry_rerun_output():
 def test_the_carry_step_reads_before_and_head_and_the_event_shape():
     run = _carry_step()["run"]
     for needle in ("github.event.before", "github.event.pull_request.head.sha", "steps.tested.outputs.base",
-                   "github.event.action", "github.base_ref", "--event", "--action", "--base-ref", "--tested-base", "--head",
+                   "github.event.action", "--event", "--action", "--base-ref", "--tested-base", "--head",
                    "--before", "--output"):
         assert needle in run, needle
     assert _carry_step()["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert _carry_step()["env"]["NX_BASE_REF"] == "${{ github.base_ref }}"
+    assert '--base-ref "$NX_BASE_REF"' in run and "github.base_ref" not in run, "a branch name never goes into the script text"
     assert JOBS["changes"]["permissions"]["checks"] == "read"
     assert JOBS["changes"]["permissions"]["actions"] == "read", "the workflow-run lookup that names this workflow's check suites"
 
@@ -194,6 +197,63 @@ def test_the_carry_step_runs_after_the_integration_selection_and_never_continues
 def test_every_carry_output_is_declared_on_the_changes_job(output: str):
     declared = JOBS["changes"]["outputs"]
     assert declared[output] == f"${{{{ steps.carry.outputs.{output} }}}}"
+
+
+# --- shadow mode (nexus-zzbtl.12): report what the carry would do while its switch is off ---------------------
+
+def _shadow_steps() -> tuple[dict, dict]:
+    steps = JOBS["changes"]["steps"]
+    run = [s for s in steps if "release_pr_carry.py shadow" in s.get("run", "")]
+    up = [s for s in steps if str(s.get("with", {}).get("name", "")).startswith("carry-shadow-")]
+    assert len(run) == 1 and len(up) == 1, "one shadow step and one record upload"
+    return run[0], up[0]
+
+
+def test_the_shadow_runs_only_on_a_synchronize_into_main_with_the_switch_off_and_after_the_real_decision():
+    shadow, up = _shadow_steps()
+    cond = shadow["if"]
+    for need in ("github.event_name == 'pull_request'", "github.base_ref == 'main'", "github.event.action == 'synchronize'",
+                 "vars.NX_RELEASE_PR_CARRY != 'on'"):
+        assert need in cond, need
+    steps = JOBS["changes"]["steps"]
+    assert steps.index(_carry_step()) < steps.index(shadow) < steps.index(up)
+    assert "steps.tested.outputs.base" in shadow["run"] and shadow["env"]["NX_BASE_REF"] == "${{ github.base_ref }}"
+    assert "github.base_ref" not in shadow["run"] and "--json" in shadow["run"] and "--summary" in shadow["run"]
+
+
+def test_the_shadow_cannot_fail_the_job():
+    shadow, up = _shadow_steps()
+    assert shadow["continue-on-error"] is True and up["continue-on-error"] is True
+    assert shadow["timeout-minutes"] <= 5
+    assert "--output" not in shadow["run"] and "GITHUB_OUTPUT" not in shadow["run"], "it writes no step output"
+
+
+def test_the_shadow_changes_nothing_no_output_no_if_no_env_reads_it():
+    """The shadow step has no id, no job output names it, and nothing in the workflow refers to it or to its record file."""
+    shadow, up = _shadow_steps()
+    assert "id" not in shadow and "id" not in up
+    assert not re.search(r"carry-shadow|shadow", json.dumps(JOBS["changes"]["outputs"]))
+    others = [(j, s.get("name") or s.get("uses")) for j, job in JOBS.items() for s in job.get("steps", [])
+              if s is not shadow and s is not up and re.search(r"carry-shadow|carry_shadow|release_pr_carry\.py shadow", json.dumps(s))]
+    assert not others, others
+    for j, job in JOBS.items():
+        assert "carry-shadow" not in str(job.get("if", "")) and "shadow" not in str(job.get("needs", ""))
+    assert "shadow" not in re.sub(r"#.*", "", json.dumps(JOBS["pytest-gate"]))
+    # a carry decision never reads the artifact names it uploads: carry-base- and carry-shadow- do not overlap
+    assert not re.fullmatch(r"carry-base-([0-9a-f]{40})", "carry-shadow-" + "a" * 40)
+
+
+def test_the_shadow_record_is_uploaded_under_the_head_sha_after_a_failed_shadow_too():
+    shadow, up = _shadow_steps()
+    assert up["with"]["name"] == "carry-shadow-${{ github.event.pull_request.head.sha }}"
+    assert up["with"]["path"] == "carry-shadow.json" and "carry-shadow.json" in shadow["run"]
+    assert "hashFiles('carry-shadow.json') != ''" in up["if"] and "!cancelled()" in up["if"]
+    assert "actions/upload-artifact@" in up["uses"] and up["with"]["overwrite"] is True, "a rerun of the same sha replaces its record"
+
+
+def test_the_switch_on_still_runs_the_real_decision_with_no_shadow():
+    assert "vars.NX_RELEASE_PR_CARRY == 'on'" in _carry_step()["run"]
+    assert "!_shadow" not in str(_carry_step().get("if", "")) and not _carry_step().get("if")
 
 
 # --- a carried unit starts, finds its name, skips every later step and ends success ------------------------
@@ -223,18 +283,39 @@ def test_the_first_step_names_itself_by_the_job_name_so_the_proof_lookup_matches
         assert unit == name
 
 
-@pytest.mark.parametrize("units,unit,expected", [
-    ('["pytest (Python 3.12, shard 1/6)"]', "pytest (Python 3.12, shard 1/6)", "carried=true"),
-    ('["pytest (Python 3.12, shard 1/6)"]', "pytest (Python 3.12, shard 2/6)", "carried=false"),
-    ("", "pytest (Python 3.12, shard 1/6)", "carried=false"),
-    ("[]", "pytest (Python 3.12, shard 1/6)", "carried=false"),
-])
-def test_the_lookup_step_answers_true_only_for_a_named_unit(units: str, unit: str, expected: str):
+def _lookup(job: str, units: str, matrix: dict[str, object]) -> subprocess.CompletedProcess:
+    """Run job's carry lookup step as written in ci.yml, its NX_UNIT rendered for ``matrix``, against a ``carry_units`` string."""
+    step = next(s for s in JOBS[job]["steps"] if s.get("id") == "carry")
+    unit = _render(step["env"]["NX_UNIT"], **matrix)
     env = dict(os.environ, NX_CARRY_UNITS=units, NX_UNIT=unit)
-    out = subprocess.run(["bash", "-c", next(s for s in JOBS["test"]["steps"] if s.get("id") == "carry")["run"].replace("| tee -a \"$GITHUB_OUTPUT\"", "")],
-                         env=env, capture_output=True, text=True)
-    assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == expected
+    return subprocess.run(["bash", "-c", step["run"].replace('| tee -a "$GITHUB_OUTPUT"', "")], env=env, capture_output=True, text=True)
+
+
+LOOKUP_CASES: list[tuple[str, dict[str, object], str, str]] = [
+    # job, matrix, a name this job's lookup must find, another carried unit's name it must not find
+    ("test", {"matrix.python-version": "3.12", "matrix.shard": 1}, "pytest (Python 3.12, shard 1/6)", "pytest (Python 3.12, shard 2/6)"),
+    ("test-integration-affected", {"matrix.shard": 2, "strategy.job-total": 3}, "pytest (integration, affected, shard 2/3)",
+     "pytest (integration, affected, shard 3/3)"),
+    ("integration-release-floor", {}, "integration release floor (all shards)", "pytest (integration, affected, shard 1/3)"),
+]
+
+
+@pytest.mark.parametrize("job,matrix,own,other", LOOKUP_CASES, ids=[c[0] for c in LOOKUP_CASES])
+def test_the_lookup_step_answers_true_only_for_a_named_unit(job: str, matrix: dict, own: str, other: str):
+    """Pinned for every carry-capable job: a lookup that always answers carried skips a job whose result was never earned."""
+    def answer(units: str) -> str:
+        out = _lookup(job, units, matrix)
+        assert out.returncode == 0, out.stderr
+        return out.stdout.strip()
+    assert answer(json.dumps([own, other])) == "carried=true"
+    assert answer(json.dumps([other])) == "carried=false"
+    assert answer("") == "carried=false"
+    assert answer("[]") == "carried=false"
+    assert answer(json.dumps([own + " x"])) == "carried=false", "a name that merely starts with this unit's is not this unit"
+
+
+def test_every_carry_capable_job_is_a_lookup_case():
+    assert {c[0] for c in LOOKUP_CASES} == set(CARRY_UNITS)
 
 
 def test_the_whole_run_fan_in_skips_itself_and_its_download_is_harmless_when_shards_were_carried():
@@ -457,6 +538,14 @@ def test_the_gate_reads_the_carry_proof_and_demands_success_on_the_previous_head
     assert env["NX_CARRY_PROOF"] == "${{ needs.changes.outputs.carry_proof }}"
     assert env["NX_CARRY_UNITS"] == "${{ needs.changes.outputs.carry_units }}"
     assert '.get("conclusion") != "success"' in _gate_script()
+
+
+def test_the_gate_steps_the_carry_reads_on_the_previous_head_are_the_steps_ci_yml_names():
+    """A renamed step would make every carry read 'absent' and fall back to a full run: safe, but it would turn the carry off for good."""
+    names = [str(s.get("name")) for s in JOBS["pytest-gate"]["steps"]]
+    assert carry.VERIFY_STEP in names and carry.WHOLE_RUN_STEP in names
+    assert carry.GATE_NAME == JOBS["pytest-gate"]["name"]
+    assert JOBS["changes"]["permissions"]["actions"] == "read", "GET /actions/jobs/{id}"
 
 
 def test_the_gate_has_no_default_pass_for_a_carry():

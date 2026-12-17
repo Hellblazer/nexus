@@ -81,11 +81,22 @@ def test_the_real_runner_ends_a_run_past_its_timeout_with_exit_124(tmp_path: Pat
     assert (ok.returncode, ok.output.strip()) == (0, "hi")
 
 
-def test_the_timeout_kill_reaches_a_grandchild_in_the_runs_group(tmp_path: Path) -> None:
+def test_the_timeout_kill_reaches_a_grandchild_in_the_runs_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pid_file = tmp_path / "grandchild.pid"
-    script = ("import subprocess, sys, time; g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+    # The child is slow on purpose (1.5 s, longer than the run's 1 s timeout): the timeout must start only once the child has
+    # recorded its grandchild, or a loaded box kills the group before there is a second member and the pidfile is never written.
+    script = ("import subprocess, sys, time; time.sleep(1.5); g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
               f"open({str(pid_file)!r}, 'w').write(str(g.pid)); time.sleep(60)")
-    done = stress.make_runner(2)([sys.executable, "-c", script], dict(os.environ), tmp_path)
+    real_popen = subprocess.Popen
+
+    def popen_then_wait(*args, **kwargs):  # type: ignore[no-untyped-def]
+        child = real_popen(*args, **kwargs)
+        settle(lambda: not (pid_file.exists() and pid_file.read_text()), 30.0, what="the child's grandchild pidfile")
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", popen_then_wait)
+    done = stress.make_runner(1)([sys.executable, "-c", script], dict(os.environ), tmp_path)
+    monkeypatch.setattr(subprocess, "Popen", real_popen)
     assert done.returncode == 124
     grandchild = int(pid_file.read_text())
     settle(lambda: pid_alive(grandchild), 10.0, what="the grandchild (killing the child alone leaves it running)")

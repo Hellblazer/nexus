@@ -51,6 +51,8 @@ def artifacts_listing(*names: str, expired: bool = False) -> list[dict]:
              "expires_at": "2027-01-14T10:00:00Z", "workflow_run": {"id": 55, "head_sha": B0}} for i, n in enumerate(names)]
 
 
+GREEN_STEPS = [{"name": n, "conclusion": "success"} for n in
+               ("Set up job", carry.VERIFY_STEP, "Check out the ratchet and its ceilings", carry.WHOLE_RUN_STEP, "Complete job")]
 TESTED = [*artifacts_listing("ddl-report-shard-1", f"carry-base-{BASE}", "ddl-report-shard-2")]
 
 
@@ -67,10 +69,17 @@ class World:
     """Check-runs per sha and the paths each range changed."""
 
     def __init__(self, runs: dict[str, list[dict]], changed: dict[tuple[str, str], list[str] | None], integration: bool = False,
-                 artifacts: list[dict] | None = None):
+                 artifacts: list[dict] | None = None, gate_steps: list[dict] | None = None):
         self.runs, self.changed, self.integration = runs, changed, integration
         self.artifacts = TESTED if artifacts is None else artifacts
+        self.gate_steps = GREEN_STEPS if gate_steps is None else gate_steps
         self.api_calls = 0
+        self.step_reads: list[int] = []
+
+    def steps_for(self, job_id: int) -> list[dict]:
+        self.api_calls += 1
+        self.step_reads.append(job_id)
+        return self.gate_steps
 
     def bases_for(self, sha: str) -> list[str]:
         self.api_calls += 1
@@ -91,7 +100,8 @@ def decide(world: World, readers=lambda: list(READERS), **kw):
     args = dict(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD, before=B0)
     args.update(kw)
     return carry.decide(rows_for=world.rows_for, bases_for=world.bases_for, changed_between=world.changed_between,
-                        integration_affected=world.integration_affected, readers_for=readers, **args)
+                        integration_affected=world.integration_affected, readers_for=readers,
+                        gate_steps_for=world.steps_for, **args)
 
 
 def simple(paths: list[str], runs: list[dict] | None = None, **kw):
@@ -228,6 +238,16 @@ def test_everything_else_is_not_allowlisted(path: str):
     assert not carry.is_carry_path(path)
 
 
+@pytest.mark.parametrize("path", [" CHANGELOG.md", "CHANGELOG.md ", "CHANGELOG.md\n", "\tconexus/CHANGELOG.md", "changelog/unreleased/x.md\n",
+                                  " changelog/unreleased/x.md", "changelog/unreleased/x y.md", "changelog/unreleased/x\ny.md",
+                                  "changelog/unreleased/x;y.md", "changelog/unreleased/$(x).md"])
+def test_a_path_is_never_stripped_or_unsafe_before_the_allowlist_reads_it(path: str):
+    """``git diff -z`` names a path exactly: a leading space or a trailing newline is part of its name, not the changelog."""
+    assert not carry.is_carry_path(path)
+    d, _ = simple(["CHANGELOG.md", path])
+    _full(d)
+
+
 # --- the decision -------------------------------------------------------------------------------------------
 
 def test_a_changelog_only_commit_carries_every_leg_and_the_integration_family_and_reruns_lint():
@@ -307,20 +327,91 @@ def test_no_check_runs_on_the_previous_head_forces_a_full_run():
     assert d.carry is False and "no check" in d.reason
 
 
-def test_a_failed_gate_that_no_unit_explains_forces_a_full_run():
-    """pytest-gate runs the whole-run DDL fan-in only on a full run: a red there, with every unit green, must not be carried."""
-    runs = [r for r in full_run() if r["name"] != "pytest-gate"] + [row("pytest-gate", "failure")]
-    d, _ = simple(["CHANGELOG.md"], runs)
-    assert d.carry is False and "pytest-gate" in d.reason
+def _with_gate(conclusion: str | None, **over: str | None) -> list[dict]:
+    """A full green run whose pytest-gate check run concluded ``conclusion`` (None: no gate check run at all)."""
+    runs = [r for r in full_run(**over) if r["name"] != "pytest-gate"]
+    return runs if conclusion is None else runs + [row("pytest-gate", conclusion)]
 
 
-def test_a_failed_gate_that_a_failed_unit_explains_still_carries_the_rest():
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", "neutral", "action_required", None])
+def test_a_previous_gate_that_did_not_conclude_success_is_a_full_run(conclusion: str | None):
+    """Every doubt is a full run: a carry skips the whole-run fan-in, so it must stand on a gate that judged the whole run."""
+    d, w = simple(["CHANGELOG.md"], _with_gate(conclusion))
+    _full(d)
+    assert "pytest-gate" in d.reason and w.step_reads == [], "no step read is needed to refuse"
+
+
+def test_a_failed_gate_is_a_full_run_even_when_a_failed_unit_would_explain_it():
+    """A red shard skips the fan-in on that head: its whole-run checks were never judged, so a unit's failure explains nothing."""
     bad = carry.leg_name("3.12", 1)
-    runs = [r for r in full_run(**{bad: "failure"}) if r["name"] != "pytest-gate"] + [row("pytest-gate", "failure")]
-    d, _ = simple(["CHANGELOG.md"], runs)
-    assert d.carry is True and d.rerun == (bad,)
+    d, _ = simple(["CHANGELOG.md"], _with_gate("failure", **{bad: "failure"}))
+    _full(d)
 
 
+@pytest.mark.parametrize("step", [carry.VERIFY_STEP, carry.WHOLE_RUN_STEP])
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped", None])
+def test_a_previous_gate_whose_verdict_or_whole_run_step_was_not_success_is_a_full_run(step: str, conclusion: str | None):
+    """A unit failed together with a whole-run step failed (the review's case): the gate step said success or not, and only
+    success carries. ``skipped`` is what the fan-in reads on a head with a red shard."""
+    steps = [{"name": s["name"], "conclusion": conclusion if s["name"] == step else s["conclusion"]} for s in GREEN_STEPS]
+    d, _ = simple(["CHANGELOG.md"], gate_steps=steps)
+    _full(d)
+    assert step.split(" (")[0] in d.reason
+
+
+@pytest.mark.parametrize("steps", [[], [{"name": "Set up job", "conclusion": "success"}],
+                                   GREEN_STEPS + [{"name": carry.WHOLE_RUN_STEP, "conclusion": "failure"}]],
+                         ids=["no steps", "neither gate step listed", "a second whole-run step that failed"])
+def test_a_gate_with_no_proof_in_its_steps_is_a_full_run(steps: list[dict]):
+    d, _ = simple(["CHANGELOG.md"], gate_steps=steps)
+    _full(d)
+
+
+def test_a_gate_whose_steps_cannot_be_read_is_a_full_run():
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
+
+    def boom(job_id: int):
+        raise OSError("HTTP 502")
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD, before=B0,
+                     rows_for=w.rows_for, bases_for=w.bases_for, changed_between=w.changed_between,
+                     integration_affected=w.integration_affected, readers_for=lambda: list(READERS), gate_steps_for=boom)
+    _full(d)
+    assert "OSError" in d.reason
+
+
+def test_a_caller_that_passes_no_gate_step_reader_never_carries():
+    w = World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]})
+    d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD, before=B0,
+                     rows_for=w.rows_for, bases_for=w.bases_for, changed_between=w.changed_between,
+                     integration_affected=w.integration_affected, readers_for=lambda: list(READERS))
+    _full(d)
+
+
+def test_the_gate_steps_are_read_by_the_id_of_the_latest_gate_check_run():
+    runs = [r for r in full_run() if r["name"] != "pytest-gate"] + [row("pytest-gate", "success", rid=77), row("pytest-gate", "failure", rid=70)]
+    d, w = simple(["CHANGELOG.md"], runs)
+    assert d.carry is True and w.step_reads == [77]
+
+
+# --- the previous run was cut off part way (the 8.9.0 shape) ---------------------------------------------
+
+def _cut_off_run(gate: str | None, in_progress: bool = False) -> list[dict]:
+    """A changelog push 13 minutes into a run: the first legs had finished green, the rest and the integration family were
+    cancelled, the changelog readers were green, and the gate was cancelled or skipped or red."""
+    cancelled = {n: "cancelled" for n in LEGS[6:] + INTEG}
+    runs = _with_gate(gate, **cancelled)
+    if in_progress:
+        runs = [r if r["name"] not in LEGS[6:] else row(r["name"], None, "in_progress") for r in runs]
+    return runs
+
+
+@pytest.mark.parametrize("gate", ["cancelled", "skipped", "failure", None])
+@pytest.mark.parametrize("in_progress", [False, True], ids=["legs cancelled", "legs still running"])
+def test_a_run_cut_off_part_way_is_never_carried(gate: str | None, in_progress: bool):
+    """The previous run must have completed: legs that were cancelled or are still running prove nothing, and the six green
+    legs of a cut-off run do not carry because the whole-run fan-in never judged them."""
+    d, _ = simple(["changelog/unreleased/nexus-1.md", "CHANGELOG.md"], _cut_off_run(gate, in_progress))
+    _full(d)
 def test_the_latest_check_run_of_a_name_wins():
     """A rerun adds a second check run of the same name: the later id is the verdict."""
     leg = carry.leg_name("3.12", 5)
@@ -483,7 +574,7 @@ def test_an_unreadable_artifact_listing_is_a_full_run():
         raise OSError("HTTP 500")
     d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD,
                      before=B0, rows_for=w.rows_for, bases_for=boom, changed_between=w.changed_between,
-                     integration_affected=w.integration_affected, readers_for=lambda: list(READERS))
+                     integration_affected=w.integration_affected, readers_for=lambda: list(READERS), gate_steps_for=w.steps_for)
     assert d.carry is False and "OSError" in d.reason
 
 
@@ -495,11 +586,11 @@ def test_two_changelog_pushes_in_a_row_stand_on_the_previous_carried_success():
     w = World({h1: full_run(changed="success")}, {(h1, h2): ["CHANGELOG.md", "changelog/unreleased/x.md"]})
     d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=h2, before=h1,
                      rows_for=w.rows_for, bases_for=w.bases_for, changed_between=w.changed_between, integration_affected=w.integration_affected,
-                     readers_for=lambda: list(READERS))
+                     readers_for=lambda: list(READERS), gate_steps_for=w.steps_for)
     assert d.carry is True and set(d.carried) == set(CARRIED_ALL)
     assert {v["sha"] for v in d.proof.values()} == {h1}
     assert d.changed_files == READERS
-    assert w.api_calls == 2, "its check runs and its tested base, both of the previous head, never an ancestor"
+    assert w.api_calls == 3, "its check runs, its tested base and its gate's steps, all of the previous head, never an ancestor"
     assert h0 not in w.runs
 
 
@@ -553,7 +644,8 @@ def test_an_api_failure_is_a_full_run():
         raise OSError("HTTP 502")
     w = World({}, {(B0, HEAD): ["CHANGELOG.md"]})
     d = carry.decide(event="pull_request", action="synchronize", base_ref="main", tested_base=BASE, enabled=True, head=HEAD, before=B0,
-                     rows_for=boom, bases_for=w.bases_for, changed_between=w.changed_between, integration_affected=w.integration_affected)
+                     rows_for=boom, bases_for=w.bases_for, changed_between=w.changed_between, integration_affected=w.integration_affected,
+                     gate_steps_for=w.steps_for)
     _full(d)
     assert "OSError" in d.reason
 
@@ -592,12 +684,52 @@ def test_a_carry_writes_what_each_unit_and_the_gate_read():
     assert not any("\n" in v for v in out.values()), "a GITHUB_OUTPUT value must be one line"
 
 
-def test_the_cli_is_off_by_default(tmp_path: Path):
+def _wire_cli_evidence(monkeypatch: pytest.MonkeyPatch, world: World, readers_=lambda repo: list(READERS)) -> None:
+    """Make the CLI read ``world`` where it would read the API and git: evidence that carries when the switch is on."""
+    monkeypatch.setenv("GH_TOKEN", "tok")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setattr(carry, "api_evidence", lambda repository, token, workflow=carry.WORKFLOW_FILE: (world.rows_for, world.bases_for))
+    monkeypatch.setattr(carry, "api_gate_steps", lambda repository, token: world.steps_for)
+    monkeypatch.setattr(carry, "git_changed_between", lambda repo: world.changed_between)
+    monkeypatch.setattr(carry, "selector_integration_affected", lambda repo: world.integration_affected)
+    monkeypatch.setattr(carry, "readers", readers_)
+
+
+def _cli(tmp_path: Path, *extra: str) -> tuple[int, dict[str, str]]:
+    out = tmp_path / "out"
+    out.write_text("")
+    rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
+                     "--tested-base", BASE, "--head", HEAD, "--before", B0, "--output", str(out), *extra])
+    return rc, dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+def test_the_cli_is_off_by_default_even_on_evidence_that_would_carry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """With no --enabled the CLI must answer a full run on evidence that carries when ``--enabled true`` is given."""
+    _wire_cli_evidence(monkeypatch, World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}))
+    rc, off = _cli(tmp_path)
+    assert rc == 0 and off["carry"] == "false" and off["carry_units"] == "[]"
+    rc, on = _cli(tmp_path, "--enabled", "true")
+    assert on["carry"] == "true" and len(json.loads(on["carry_units"])) == 16, "the same evidence carries when the switch is on"
+    rc, still_off = _cli(tmp_path, "--enabled", "false")
+    assert still_off["carry"] == "false"
+    rc, other = _cli(tmp_path, "--enabled", "on")
+    assert other["carry"] == "false", "only the string true switches it on; ci.yml passes true"
+
+
+def test_the_cli_prints_one_line_per_reason_whatever_a_path_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    """A changed path with a newline in it must not start a second stdout line (a line can be a workflow command)."""
+    evil = "x\n::set-output name=carry::true"
+    _wire_cli_evidence(monkeypatch, World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md", evil]}))
+    summary = tmp_path / "summary"
     out = tmp_path / "out"
     rc = carry.main(["--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
-                     "--tested-base", BASE, "--head", HEAD, "--before", B0, "--output", str(out)])
+                     "--tested-base", BASE, "--head", HEAD, "--before", B0, "--enabled", "true", "--output", str(out),
+                     "--summary", str(summary)])
     assert rc == 0
-    assert "carry=false" in out.read_text().splitlines()
+    printed = capsys.readouterr().out
+    assert all(not line.startswith("::") for line in printed.splitlines()), printed
+    assert "::" in printed and "carry=false" in out.read_text()
+    assert not any(line.startswith("::") for line in summary.read_text().splitlines())
 
 
 def test_the_cli_writes_a_full_run_when_off_and_a_report(tmp_path: Path):
@@ -619,6 +751,103 @@ def test_the_cli_with_no_token_is_a_full_run_not_a_crash(tmp_path: Path, monkeyp
                      "--tested-base", BASE, "--head", HEAD, "--before", B0, "--enabled", "true", "--output", str(out)])
     assert rc == 0
     assert "carry=false" in out.read_text().splitlines()
+
+
+# --- the gate's steps, from the jobs API ----------------------------------------------------------------------
+
+def _job(job_id: int = 41, name: str = "pytest-gate", steps: object = None) -> dict:
+    return {"id": job_id, "name": name, "steps": GREEN_STEPS if steps is None else steps}
+
+
+def _steps_via(monkeypatch: pytest.MonkeyPatch, body: dict, job_id: int = 41):
+    calls: list[str] = []
+    monkeypatch.setattr(carry, "_get", lambda api, token, path: (calls.append(path), body)[1])
+    return carry.api_gate_steps("o/r", "tok")(job_id), calls
+
+
+def test_the_gate_steps_are_read_from_the_jobs_endpoint_by_the_check_run_id(monkeypatch: pytest.MonkeyPatch):
+    steps, calls = _steps_via(monkeypatch, _job(41))
+    assert [s["name"] for s in steps] == [s["name"] for s in GREEN_STEPS]
+    assert calls == ["/repos/o/r/actions/jobs/41"]
+
+
+@pytest.mark.parametrize("body", [_job(99), _job(41, name="some other job"), {"id": 41, "name": "pytest-gate"},
+                                  {"id": 41, "name": "pytest-gate", "steps": "x"}],
+                         ids=["another job id", "another job name", "no steps", "steps not a list"])
+def test_a_jobs_answer_that_is_not_the_gate_job_raises_so_the_decision_is_a_full_run(monkeypatch: pytest.MonkeyPatch, body: dict):
+    with pytest.raises(ValueError):
+        _steps_via(monkeypatch, body)
+
+
+# --- shadow mode: what the carry would do while its switch is off ------------------------------------------
+
+def _shadow(tmp_path: Path, *extra: str) -> tuple[int, dict | None, str]:
+    rec, summary = tmp_path / "shadow.json", tmp_path / "summary.md"
+    rc = carry.main(["shadow", "--repo", str(tmp_path), "--event", "pull_request", "--action", "synchronize", "--base-ref", "main",
+                     "--tested-base", BASE, "--head", HEAD, "--before", B0, "--json", str(rec), "--summary", str(summary), *extra])
+    return rc, (json.loads(rec.read_text()) if rec.exists() else None), (summary.read_text() if summary.exists() else "")
+
+
+def test_shadow_records_would_carry_on_evidence_that_carries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _wire_cli_evidence(monkeypatch, World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}))
+    rc, rec, summary = _shadow(tmp_path)
+    assert rc == 0 and rec is not None
+    assert rec["would_carry"] is True and len(rec["carried"]) == 16 and rec["rerun"] == [] and rec["error"] == ""
+    assert rec["head"] == HEAD and rec["before"] == B0 and rec["switch"] == "off" and rec["reason"].startswith("carry from ")
+    assert "would carry" in summary and "shadow" in summary.lower()
+    assert list(tmp_path.glob("*")) and not (tmp_path / "out").exists(), "no GITHUB_OUTPUT: nothing a job could read"
+
+
+def test_shadow_records_would_run_everything_with_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _wire_cli_evidence(monkeypatch, World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md", "src/nexus/a.py"]}))
+    rc, rec, summary = _shadow(tmp_path)
+    assert rc == 0 and rec["would_carry"] is False and rec["carried"] == []
+    assert "outside the changelog allowlist" in rec["reason"] and "would run everything" in summary
+
+
+def test_shadow_ignores_the_switch_and_does_not_need_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The record is the answer the carry would give: it computes with the switch forced on, whatever ci.yml passes."""
+    _wire_cli_evidence(monkeypatch, World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}))
+    _, rec, _ = _shadow(tmp_path, "--workflow", "ci.yml")
+    assert rec["would_carry"] is True
+
+
+def test_a_shadow_that_fails_is_a_note_never_a_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _wire_cli_evidence(monkeypatch, World({}, {}))
+
+    def boom(*a, **k):
+        raise RuntimeError("the evidence reader blew up")
+    monkeypatch.setattr(carry, "_decide_from_cli", boom)
+    rc, rec, summary = _shadow(tmp_path)
+    assert rc == 0 and rec["would_carry"] is False and "RuntimeError" in rec["error"]
+    assert "failed" in summary and "recorded nothing" in summary
+
+
+def test_a_shadow_with_no_token_records_a_full_run_not_a_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
+    rc, rec, _ = _shadow(tmp_path)
+    assert rc == 0 and rec["would_carry"] is False
+
+
+def test_a_shadow_that_cannot_write_its_files_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+    _wire_cli_evidence(monkeypatch, World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md"]}))
+    missing = tmp_path / "no-such-dir" / "x.json"
+    rc = carry.main(["shadow", "--repo", str(tmp_path), "--event", "pull_request", "--head", HEAD, "--before", B0,
+                     "--tested-base", BASE, "--json", str(missing), "--summary", str(missing)])
+    assert rc == 0 and "could not write" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [["shadow"], ["shadow", "--bogus"], ["shadow", "--event"]])
+def test_a_shadow_with_bad_arguments_exits_zero(argv: list[str]):
+    assert carry.main(argv) == 0
+
+
+def test_a_shadow_record_is_one_flat_line_whatever_a_path_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _wire_cli_evidence(monkeypatch, World({B0: full_run()}, {(B0, HEAD): ["CHANGELOG.md", "x\n::error::bad"]}))
+    rc, rec, summary = _shadow(tmp_path)
+    assert len((tmp_path / "shadow.json").read_text().splitlines()) == 1
+    assert not any(line.startswith("::") for line in summary.splitlines())
 
 
 # --- the git side, against a real repository ---------------------------------------------------------------
