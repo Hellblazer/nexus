@@ -553,6 +553,8 @@ modules:
   hooks/scripts/routing/_git_target.py:
     wrapper: none
     predicates: []
+    not_injected:
+      FORCED_CLAUSE_MIN: a byte count measured from the forced-strict clause text the gate appends; never injected
   hooks/scripts/routing/_git_target_gate.py:
     wrapper: none
     predicates: []
