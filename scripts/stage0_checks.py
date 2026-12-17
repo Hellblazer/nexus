@@ -38,8 +38,10 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
   says nothing about the code). Where ``lab-run`` is not on PATH (a laptop) the run goes through ``lab-remote -c <class> -- env
   NX_BUILD_LEASE_WAIT=<n> scripts/mvnw-leased.sh ...`` from the checkout, never as local Maven; a lab-remote exit of 75, 97, 98 or 255 or no lab-remote on
   PATH is UNVERIFIED, and ``NX_LOCAL_HEAVY=1`` runs Maven here as before;
-* with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate and
-  ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``).
+* with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate,
+  ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``) and the go-freeze report
+  (``scripts/check_release_go.py`` on ``--go-tag-sha`` and ``--go-client-sha``, release rule 1). The go-freeze leg is report mode
+  (owner release, nexus-zzbtl.17): its finding is reported and never red, so ``--enforce`` does not refuse on it.
 
 Report mode (the default) exits 0 whatever the legs found; ``--enforce`` exits 1 on any red. Exit 2 is stage 0's own failure to run. A SIGINT
 or SIGTERM stops the legs' children and exits 128 + the signal (130, 143): a caller reads that as "the user stopped it", never as a failure to
@@ -178,6 +180,8 @@ class Ctx:
     paired_deploy: str = ""
     paired_tag_max_age_hours: str = ""     # hours, forwarded to the --paired-deploy floor leg only when given (the floor check's own default is 72)
     require_windows: str = ""
+    go_tag_sha: str = ""                   # --release: the engine TAG_SHA the go froze (the go-freeze report leg)
+    go_client_sha: str = ""                # --release: the develop sha the release branch is cut from (the go-freeze report leg)
     java_lab_class: str = ""
     meta_background: bool = False          # the meta-tests leg is deferred to a detached job the push script launches after PUSH_OK (a hand run: inline)
     artifact_dir: Path | None = None       # the hand-over file's private directory, where the detached job's files are (the last-job advisory reads it)
@@ -532,6 +536,29 @@ def _plugins_static_leg() -> Leg:
     return Leg("release-plugins-static", MEDIUM, run, needs=(script,), pure=False, reproduce=reproduce)
 
 
+GO_FREEZE_MARKER = re.compile(r"^RELEASE_GO_FREEZE_(OK|REPORT) ", re.M)
+
+
+def _go_freeze_leg(tag_sha: str, client_sha: str) -> Leg:
+    """Release rule 1's freeze reading of the two shas the go named. Report mode (owner release, nexus-zzbtl.17): always green; a REPORT
+    line, a run with no marker or no sha named is the leg's reported finding. Promotion past report mode is the release owner's later call."""
+    flags = [*(["--tag-sha", tag_sha] if tag_sha else []), *(["--client-sha", client_sha] if client_sha else [])]
+    reproduce = "uv run python scripts/check_release_go.py " + (" ".join(flags) or "--tag-sha <TAG_SHA> --client-sha <develop-sha>")
+
+    def run(ctx: Ctx) -> LegResult:
+        if not flags:
+            return LegResult(True, "unchecked: name the go's shas with --go-tag-sha and/or --go-client-sha", reported=True, reproduce=reproduce)
+        code, out = _exec([ctx.python, "scripts/check_release_go.py", *flags], ctx.repo, CHEAP)
+        found = GO_FREEZE_MARKER.search(out)
+        if code != 0 or not found:
+            return LegResult(True, f"unchecked: check_release_go.py exited {code} with no RELEASE_GO_FREEZE_ line.\n{_clip(out)}", reported=True,
+                             reproduce=reproduce)
+        line = out[found.start():].splitlines()[0]
+        return LegResult(True, "" if found.group(1) == "OK" else line, reported=found.group(1) != "OK", reproduce=reproduce)
+
+    return Leg("release-go-freeze", CHEAP, run, needs=("scripts/check_release_go.py",), pure=False, reproduce=reproduce)
+
+
 def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
     """(the legs this range and mode call for, a reason for each leg that is not selected)."""
     legs: list[Leg] = []
@@ -561,7 +588,8 @@ def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
         legs.append(_release_floor_leg("release-floor", "--paired-deploy" if ctx.paired_deploy else "", ctx.paired_deploy, window))
         if ctx.require_windows:
             legs.append(_release_floor_leg("release-floor-windows", "--require-windows", ctx.require_windows))
-        legs += [_step8_greps_leg(), _step8_pytest_leg(), _first_run_triage_leg(), _plugins_static_leg()]
+        legs += [_step8_greps_leg(), _step8_pytest_leg(), _first_run_triage_leg(), _plugins_static_leg(),
+                 _go_freeze_leg(ctx.go_tag_sha, ctx.go_client_sha)]
     return legs, skipped
 
 
@@ -807,7 +835,7 @@ def _build_ctx(args: argparse.Namespace, tree: Path) -> Ctx:
         clean=not gate._git(repo, "status", "--porcelain").strip(), head_is_tip=gate._git(repo, "rev-parse", "HEAD").strip() == tip,
         hand=not os.environ.get("GITHUB_ACTIONS"), with_java=args.with_java, paired_deploy=args.paired_deploy,
         paired_tag_max_age_hours="" if args.paired_tag_max_age_hours is None else f"{args.paired_tag_max_age_hours:g}",
-        require_windows=args.require_windows, java_lab_class=args.java_lab_class, meta_background=args.meta_background,
+        require_windows=args.require_windows, go_tag_sha=args.go_tag_sha, go_client_sha=args.go_client_sha, java_lab_class=args.java_lab_class, meta_background=args.meta_background,
         artifact_dir=args.handover.parent if args.handover else None)
 
 
@@ -836,12 +864,15 @@ def main(argv: list[str] | None = None, *, legs_factory: Callable[[Ctx], tuple[l
     parser.add_argument("--repo", type=Path, default=Path("."), help="the checkout (default: the current directory)")
     parser.add_argument("--base", default="origin/develop", help="the ref the push replaces (default origin/develop)")
     parser.add_argument("--tip", default="HEAD", help="the commit to judge (default HEAD)")
-    parser.add_argument("--release", action="store_true", help="add the release legs: floor check, Step 8 greps and pytest lines, first-run triage, plugins --static-only")
+    parser.add_argument("--release", action="store_true", help="add the release legs: floor check, Step 8 greps and pytest lines, first-run triage, plugins --static-only, go-freeze report")
     parser.add_argument("--enforce", action="store_true", help="exit 1 on any red (the default reports and exits 0)")
     parser.add_argument("--paired-deploy", default="", metavar="TAG", help="--release: run the floor check as --paired-deploy TAG")
     parser.add_argument("--paired-tag-max-age-hours", type=float, default=None, metavar="H",
                         help="--release, with --paired-deploy: forward the floor check's tag-age window (hours; its default is 72), for a paired cut that slipped past it and still pins the tag")
     parser.add_argument("--require-windows", default="", metavar="TAG", help="--release: also run the floor check as --require-windows TAG")
+    parser.add_argument("--go-tag-sha", default="", metavar="SHA", help="--release: the engine TAG_SHA the go froze (go-freeze report leg)")
+    parser.add_argument("--go-client-sha", default="", metavar="SHA",
+                        help="--release: the develop sha the release branch is cut from (go-freeze report leg)")
     parser.add_argument("--with-java", action="store_true", help="run the Java walker leg although no service/ path is in the range")
     parser.add_argument("--java-lab-class", default="", metavar="CLASS", help="on a lab host: pass --lab-run CLASS to scripts/mvnw-leased.sh")
     parser.add_argument("--only", action="append", default=[], metavar="LEG", help="run only the named leg (repeatable; no hand-over is written)")

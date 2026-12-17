@@ -373,7 +373,8 @@ def test_a_walker_class_the_tree_lacks_is_a_red_naming_it_and_the_others_still_r
 def test_release_legs_are_added_only_with_release(tmp_path: Path) -> None:
     plain = {leg.name for leg in s0.build_legs(_ctx(tmp_path))[0]}
     rel = {leg.name for leg in s0.build_legs(_ctx(tmp_path, release=True))[0]}
-    extra = {"release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage", "release-plugins-static"}
+    extra = {"release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage", "release-plugins-static",
+             "release-go-freeze"}
     assert not (extra & plain) and extra <= rel
 
 
@@ -413,6 +414,52 @@ def test_the_tag_age_window_does_not_reach_the_windows_leg_and_needs_a_paired_ta
     assert both["release-floor-windows"][-2:] == ["--require-windows", "engine-service-v0.1.9"]
     with pytest.raises(SystemExit):
         s0.main(["--release", "--paired-tag-max-age-hours", "120"])  # a window with no paired tag to apply it to is a usage error
+
+
+TAG_SHA, CLIENT_SHA = "a" * 40, "b" * 40
+
+
+def _go_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: tuple[int, str] | None, **over: str) -> tuple[s0.LegResult, list[list[str]]]:
+    """The go-freeze leg's result and the commands it ran, through the module's own seam (_exec); no GitHub read."""
+    ctx = _ctx(tmp_path, release=True, **over)
+    ran: list[list[str]] = []
+
+    def fake(command: list[str], cwd: Path, cost: int, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
+        ran.append(command)
+        assert reply is not None, "no sha named: nothing is run"
+        return reply
+
+    monkeypatch.setattr(s0, "_exec", fake)
+    leg = next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "release-go-freeze")
+    return leg.run(ctx), ran
+
+
+def test_the_go_freeze_leg_forwards_only_the_shas_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ok = (0, f"RELEASE_GO_FREEZE_OK owner=release --tag-sha {TAG_SHA} green\n")
+    _, ran = _go_leg(tmp_path, monkeypatch, ok, go_tag_sha=TAG_SHA, go_client_sha=CLIENT_SHA)
+    assert ran[0][1:] == ["scripts/check_release_go.py", "--tag-sha", TAG_SHA, "--client-sha", CLIENT_SHA]
+    _, ran = _go_leg(tmp_path, monkeypatch, ok, go_client_sha=CLIENT_SHA)
+    assert ran[0][1:] == ["scripts/check_release_go.py", "--client-sha", CLIENT_SHA], "a client-only cut names one sha"
+
+
+def test_the_go_freeze_leg_is_report_mode_a_report_is_green_and_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ok, _ = _go_leg(tmp_path, monkeypatch, (0, "RELEASE_GO_FREEZE_OK owner=release --tag-sha x green\n"), go_tag_sha=TAG_SHA)
+    assert ok.ok and not ok.reported and not ok.detail
+    line = f"RELEASE_GO_FREEZE_REPORT owner=release --tag-sha {TAG_SHA} CodeQL cancelled"
+    found, _ = _go_leg(tmp_path, monkeypatch, (0, f"noise\n{line}\n"), go_tag_sha=TAG_SHA)
+    assert found.ok and found.reported and found.detail == line, "report mode (rule (h)): the finding is reported, never red"
+
+
+@pytest.mark.parametrize("reply", [(1, "Traceback (most recent call last):\nImportError: nexus"), (0, "no marker at all")])
+def test_the_go_freeze_leg_with_no_marker_is_reported_unchecked_never_green_silently(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                                   reply: tuple[int, str]) -> None:
+    result, _ = _go_leg(tmp_path, monkeypatch, reply, go_tag_sha=TAG_SHA)
+    assert result.ok and result.reported and result.detail.startswith("unchecked:") and "RELEASE_GO_FREEZE_" in result.detail
+
+
+def test_the_go_freeze_leg_with_no_sha_reports_unchecked_and_runs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, ran = _go_leg(tmp_path, monkeypatch, None)
+    assert ran == [] and result.ok and result.reported and "--go-tag-sha" in result.detail
 
 
 def test_step8_greps_flag_a_manifest_that_disagrees_with_pyproject(tmp_path: Path) -> None:
@@ -631,7 +678,7 @@ def _checkout_legs(ctx: s0.Ctx) -> dict[str, s0.Leg]:
 
 
 CHECKOUT_LEGS = ["meta-tests", "java-walkers", "release-floor", "release-step8-greps", "release-step8-pytest", "release-first-run-triage",
-                 "release-plugins-static"]
+                 "release-plugins-static", "release-go-freeze"]
 
 
 @pytest.mark.parametrize("name", CHECKOUT_LEGS)
