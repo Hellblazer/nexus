@@ -311,8 +311,8 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
   twice the 209 to 211 s whole-upgrade measurement, which is a whole-upgrade figure. Measured on the same fixture (140,042 rows) on chas lab-m on 2026-12-10, one run each:
   the rung took 103 s inside a 128 s `nx upgrade` with the fix (conexus 8.7.1, engine 0.1.209) and 513 s inside
   a 528 s `nx upgrade` before it (conexus 8.1.0, engine 0.1.186). The engine data-move wait runs inside the
-  ladder step, and since 2026-12-17 the reading takes it out (the step less the `data-move wait total` `nx upgrade` prints;
-  a wait that does not fit inside the step reads `unreadable`). Before that the wait showed up on the rung: engine 0.1.208's
+  ladder step, and from nexus-zzbtl the reading takes it out (the step less the `data-move wait total` `nx upgrade` prints;
+  a wait longer than the step by more than its printed rounding, or one that opened and printed no total, reads `unreadable`). Before that the wait showed up on the rung: engine 0.1.208's
   accepted 448 s upgrade put its rung near 428 s, by estimate, and the 7.76.0 start read 826 s on 2026-12-16. The rung stays
   report only: Sam's line is revisited after two releases of readings before any move out of report mode. Read the
   line `pre-PCI rung (report only): N s ...` and judge it yourself. Owner: halcyon (release conductor).
