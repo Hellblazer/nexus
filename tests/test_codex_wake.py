@@ -186,6 +186,13 @@ def test_marker_tells_the_thread_to_drain_its_mailbox_reply_and_end_the_turn() -
         assert step in text
     assert 'mailbox/i34' in text and '"to": "i34"' in text and "timeout_s 0" in text
     assert "mailbox skill" in text and "reply" in text and "end your turn" in text.lower()
+    # steps folded in from astra's opt-in variant (97384e1ff3), each pinned on its own
+    assert "only pending reference IDs from this thread's trusted Nexus prompt hook" in text and "if it shows none, say so" in text
+    assert "stop if your own address disagrees with mailbox/i34" in text
+    assert "a fresh claimant unique to this turn, a short lease_s" in text
+    assert "returned id matches a hook reference before you use the message" in text
+    assert "release it with mcp__nexus__tuple_release (its claim_id and claimant)" in text
+    assert "Never consume unrelated mail to reach a later row" in text
     assert "never wait or poll" in text.lower()
     assert f"generation {OWNER.generation}" in text
 
