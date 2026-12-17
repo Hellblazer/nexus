@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 import select_affected_tests as sat
+from tests import _audience_manifest as am
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -721,6 +722,17 @@ class TestManifestReaders:
     def test_a_path_the_checker_does_not_scan_selects_nothing_through_it(self, tree: pathlib.Path, changed: str) -> None:
         _write(tree, changed, "X = 1\n")
         assert "tests/test_audit.py" not in _sel(tree, [changed]).files
+
+    def test_the_scanned_set_covers_what_the_checker_scans(self) -> None:
+        """MANIFEST_READERS copies the checker's scan set by hand: a directory or module added to ``HOOK_DIRS`` or ``EXTRA_MODULES``
+        without a matching entry would leave a hook file the lint walks unable to select it."""
+        (manifest, checker, scanned), = sat.MANIFEST_READERS
+        assert manifest == "tests/plugin-audience.yaml" and checker == "tests._audience_manifest"
+        for d in am.HOOK_DIRS:
+            assert sat.census_covers(scanned, d + "/new_module.py"), d
+        for m in am.EXTRA_MODULES:
+            assert sat.census_covers(scanned, m), m
+        assert sat.census_covers(scanned, "conexus/hooks/hooks.json")  # tests/_audience_rules.py walks conexus/hooks whole
 
     def test_the_real_tree_selects_the_audience_lint_for_the_3ce55ad157_diff(self) -> None:
         changed = ["conexus/hooks/scripts/routing/_git_target.py", "conexus/hooks/scripts/routing/_git_target_tables.py"]
