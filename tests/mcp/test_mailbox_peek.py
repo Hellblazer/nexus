@@ -341,3 +341,47 @@ def test_the_codex_profile_names_the_tool_read_only() -> None:
 def test_the_route_is_one_the_client_sends_the_identity_token_on() -> None:
     assert token_header.is_fenced("POST", "/v1/tuples/mailbox_peek") is True
     assert token_header.is_fenced("POST", "/v1/tuples/rd") is False
+
+
+# ── the shared read deadline (GH-1711) ───────────────────────────────────────
+@pytest.mark.parametrize("spent", ["before_peek", "in_probe", "probe_done"])
+def test_a_shared_deadline_spent_before_the_read_returns_the_notice_and_never_reads(spent: str) -> None:
+    """GH-1711: the Codex identity bind, the capability probe and the read share one deadline. Whichever step spends
+    it, the engine is not read, the fixed notice comes back, and no breaker failure is counted."""
+    w = World(answers=[{"messages": [ref()]}])
+    deadline = w.now + 0.25
+    probe_timeouts: list[float] = []
+    if spent == "before_peek":
+        w.now = deadline
+    elif spent == "probe_done":
+        mp._STATE.capability = True  # cached: the read is the next step after the token
+        w.token = _ClockAdvancingToken(w, deadline)
+
+    def capability(timeout: float) -> bool:
+        probe_timeouts.append(timeout)
+        if spent == "in_probe":
+            w.now = deadline
+        return True
+
+    deps = mp.Deps(scope=lambda: w.scope, token=w.token if callable(w.token) else lambda: w.token, capability=capability,
+                   read=w.read, identity_of=w.identity_of, clock=lambda: w.now)
+    token = mp._READ_DEADLINE.set(deadline)
+    try:
+        assert context(mp.peek(deps)) == mp.NOTICE_UNCHECKED
+    finally:
+        mp._READ_DEADLINE.reset(token)
+    assert w.reads == [], "the engine was read after the shared deadline was spent"
+    assert mp._STATE.failures == 0, "a spent budget is not an engine failure"
+    if spent == "in_probe":
+        assert probe_timeouts == [pytest.approx(0.25)], "the probe gets what is left of the shared deadline, no more"
+
+
+@dataclass
+class _ClockAdvancingToken:
+    """A token check that spends the rest of the deadline, as a slow bind or refresh would."""
+    world: World
+    deadline: float
+
+    def __call__(self) -> object:
+        self.world.now = self.deadline
+        return object()

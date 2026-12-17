@@ -121,17 +121,19 @@ Codex timeouts are whole seconds, so the 2.5 s design budget of the mail check i
 loaded by a hook: Codex reads `AGENTS.md` itself.
 
 Codex runs a plugin hook only after you trust it, and it skips an untrusted
-hook without a message. A fresh install has every hook untrusted. Open `/hooks`
-in Codex and trust the conexus hooks once. Codex distrusts them again when a hook's
-declaration changes or any file of the plugin changes, which includes every plugin
-upgrade, so trust them again after one. `nx doctor` (a `codex` row) and the Codex
+hook without a message. Choose **Review hooks** when offered or enter `/hooks`
+inside the interactive Codex CLI. In desktop chat this sends a message.
+See [Trust the hooks](codex.md#trust-the-hooks) for the bundled desktop CLI and
+individual approval steps. A change to a hook's declaration can invalidate its
+approval. Even a version-only change to the plugin can invalidate all five.
+`nx doctor` (a `codex` row) and the Codex
 `setup_status` report hooks that are untrusted or changed since trusted; they
 recompute that from `config.toml` in `$CODEX_HOME` (default `~/.codex`) and the
 installed plugin, run only `codex --version` (in an empty temporary `CODEX_HOME`, removed afterwards, because the real Codex writes there even for that), and never trust a hook or start
 `codex app-server`. A trust approval the check cannot judge (one an older Codex wrote) is reported as such, with a pointer
-to `/hooks`.
+to the interactive CLI's `/hooks` screen.
 
-The hooks are `nx-hook` commands, which Codex runs through your login shell with the
+UserPromptSubmit uses MCP. The other four use `nx-hook` commands, which Codex runs through your login shell with the
 `PATH` Codex was started with. A desktop app started from an icon may not have
 `~/.local/bin` on that `PATH`; if `nx-hook` is not found, the hooks do nothing, and `nx doctor` does not see that.
 Check with `command -v nx-hook` in a login shell.
@@ -292,6 +294,8 @@ The host label is for display only. No existing seat is claimed. Set
    or identity and omit the sender override. The recipient can reply to
    the identity in `from`. Check your mailbox explicitly with `tuple_rd`
    for a non-consuming read. A subscription alone does not wake Codex.
+   For an opt-in foreground watcher on a loaded Desktop thread, see
+   [`nx codex wake`](cli-reference.md#nx-codex-wake).
 3. For a shared threads board, put `identity: i…` on the first line of
    your own entry. Use the bound MCP server for these writes.
 4. If no mailbox appears, use an agreed `board/<topic>` for replies.

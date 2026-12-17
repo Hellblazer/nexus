@@ -3255,7 +3255,59 @@ Writes the push record of a push that landed (RDR-252): one tuple on `board/ci/<
 
 ## nx codex
 
-Setup for the Codex CLI and app.
+Setup and optional mailbox notifications for the Codex CLI and app.
+
+### nx codex wake
+
+```
+nx codex wake --thread UUID --identity ID [--once] [--timeout SECONDS]
+```
+
+Watch one loaded local Desktop thread's mailbox in the foreground. **Each wake
+can start a paid turn and appears as automated user input in the conversation.**
+Run this only for a thread you control. No watcher runs by default.
+
+1. In the receiving Codex thread, get the exact `CODEX_THREAD_ID` with
+   `printenv CODEX_THREAD_ID` and the identity after `mailbox/` from
+   `mcp__nexus__tuple_subscriptions`. Use the identity ID (such as `i123`),
+   even if the seat has a name.
+2. In a local terminal with the same Nexus config and `CODEX_HOME`, run the
+   command above with those values. For a first test add `--once --timeout 120`.
+   Keep Desktop running. Use a Codex CLI with `queue --thread` support.
+   Set `NX_CODEX_BIN` to its absolute path if needed. The engine must advertise
+   `mailbox_peek_supported` and the Conexus [prompt hook](codex.md#trust-the-hooks)
+   must be trusted. The watcher requires one enabled Conexus plugin and a
+   single cached version so it never guesses between installations. Check
+   `nx doctor` and the active hook in Desktop after an upgrade.
+3. Wait for `Armed` before sending a new Nexus message. Check the **receiving
+   thread** for the matching reference ID. Queue admission alone proves only
+   that the CLI accepted the request. A busy thread may handle it later.
+
+`--once` stops after the first accepted submission. `--timeout` limits the
+watch in positive seconds, excluding completion of in-flight calls. Expiry
+without a submission exits with an error. Otherwise use Ctrl-C to stop.
+Only one watcher per thread and Nexus config can run at a time. On a binding
+change or a failed check, verify the thread and start again. Check the thread
+before retrying an ambiguous queue failure. The watcher never retries that submission.
+
+The watcher checks the thread's current session index against the live local
+holder, process start and binding generation. It polls tenant-visible mailbox
+counts and timestamps every five seconds and rechecks the binding immediately
+before queueing. It sends a fixed notice with
+the mailbox ID and generation, without sender data, message ID or body. It never
+resumes an unloaded thread. The receiving thread's own hook performs the
+owner-checked read. Desktop assigns the notice the user role. Its automated
+label is plain text. Neither the notice nor mail authorizes further action.
+
+This is a best-effort signal. The watcher starts at the latest write and keeps
+its cursor in memory. It coalesces bursts to one submission per 30 seconds.
+It looks for a newer write while **some** mail is claimable. Equal timestamps,
+delayed messages and downtime can hide arrivals. A write already handled can
+still trigger a notice when older mail remains. A rebind after submission or
+an earlier prompt check can leave the turn with no new references. The hook
+reads up to eight pending references per turn, oldest first after its cursor.
+A ninth arrival in the same burst can wait until a later prompt. Check the
+mailbox explicitly for backlog and missed mail.
 
 ### nx codex install-servers
 

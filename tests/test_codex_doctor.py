@@ -17,11 +17,17 @@ import re
 import shutil
 import tempfile
 import stat
+import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
 from nexus import codex_doctor as cd
+from nexus import codex_servers, plugin_lockstep
+from nexus.cli import main
+from nexus.mcp import _first_run, setup_tools
 
 ROOT = Path(__file__).resolve().parents[1]
 FLOOR = "0.177.4"
@@ -122,6 +128,126 @@ def test_some_untrusted_names_them_and_counts_the_trusted(home: tuple[Path, Path
     rows = _check(codex_home, tmp_path)
     assert "2 untrusted (SessionEnd, Stop)" in _texts(rows, "warn")
     assert "3 of 5 conexus hooks trusted" in _texts(rows, "ok")
+
+
+def _assert_review(text: str, reason: str) -> None:
+    assert "hook review pending" in text.lower() and reason in text
+    assert "Review hooks" in text and "interactive Codex CLI" in text and "/hooks" in text
+    assert "desktop chat" in text and "conexus@" in text
+    assert "Nothing is missing" not in text
+
+
+def test_desktop_setup_without_codex_on_path_preserves_approval_state(
+        home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed, skip={"Stop"})
+    config = codex_home / "config.toml"
+    before = config.read_bytes()
+    bundle = tmp_path / "ChatGPT.app" / "bin" / "codex"
+    bundle.parent.mkdir(parents=True)
+    bundle.touch(mode=0o755)
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("NX_MCP_HOST", "codex")
+    monkeypatch.delenv(cd.CODEX_BIN_ENV, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(cd, "MAC_APP_CODEX", (bundle,))
+    monkeypatch.setattr(cd, "_run", _run())
+    monkeypatch.setattr(_first_run, "stranded_notice", lambda: None)
+    monkeypatch.setattr(setup_tools, "usable_service", lambda: True)
+    monkeypatch.setattr(setup_tools, "setup_script", lambda: None)
+    assert cd.find_codex() == bundle
+    for answer in (setup_tools.run_setup("local", False), _first_run.codex_status_answer(setup_tools.run_status()),
+                   cd.render(cd.check(codex=cd.find_codex()))):
+        _assert_review(answer, "1 untrusted (Stop)")
+        assert str(bundle) in answer
+    assert config.read_bytes() == before
+    monkeypatch.setattr(codex_servers, "which_off_cwd", lambda name: f"/bin/{name}")
+    result = CliRunner().invoke(main, ["codex", "install-servers", "--home", str(codex_home), "--no-agents"])
+    assert result.exit_code == 0, result.output
+    _assert_review(result.output, "1 untrusted (Stop)")
+    assert str(bundle) in result.output
+    assert tomllib.loads(config.read_text())["hooks"] == tomllib.loads(before.decode())["hooks"]
+    monkeypatch.setattr(cd, "MAC_APP_CODEX", ())
+    emitted: list[str] = []
+    cd.print_check(emitted.append)
+    for answer in (*emitted, _first_run.codex_status_answer(setup_tools.run_status())):
+        _assert_review(answer, "1 untrusted (Stop)")
+        assert str(bundle) not in answer
+    monkeypatch.delenv("NX_MCP_HOST")
+    assert setup_tools.run_setup("local", False) == setup_tools.NOTHING_MISSING
+    assert _first_run.codex_status_answer("plain") == "plain"
+
+
+@pytest.mark.parametrize(("mode", "usable", "script", "expected"), [
+    ("local", False, False, "nx init"),
+    ("cli-only", False, False, "CLI is already installed"),
+    ("local", True, True, "Setup failed"),
+    ("cloud", True, False, "a Nexus service is configured"),
+])
+def test_pending_review_keeps_the_setup_result_and_never_runs_codex(
+        home: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, mode: str, usable: bool, script: bool, expected: str) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed, skip={"SessionStart"})
+    config = codex_home / "config.toml"
+    before = config.read_bytes()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("NX_MCP_HOST", "codex")
+    monkeypatch.setattr(cd, "find_codex", lambda: pytest.fail("setup only needs the cached plugin"))
+    monkeypatch.setattr(setup_tools, "usable_service", lambda: usable)
+    monkeypatch.setattr(setup_tools, "setup_script", lambda: Path("setup") if script else None)
+    monkeypatch.setattr(setup_tools, "_call_script", lambda *_: {"state": "failed", "log": "/setup.log"})
+    result = setup_tools.run_setup(mode, False)
+    assert expected in result
+    _assert_review(result, "1 untrusted (SessionStart)")
+    assert config.read_bytes() == before
+
+
+def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_them(
+        home: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    codex_home, installed = home
+    root = codex_home / "plugins/cache/nexus-plugins/conexus"
+    root.mkdir(parents=True)
+    old = installed.rename(root / "8.10.0")
+    manifest = old / "plugin.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "version": "8.10.0"}))
+    _config(codex_home, old)
+    config = codex_home / "config.toml"
+    config.write_text(config.read_text().replace("conexus@nexus-local", "conexus@nexus-plugins")
+                      + '\n[marketplaces.nexus-plugins]\nsource_type="git"\nsource="https://github.com/Hellblazer/nexus.git"\n')
+    before = config.read_bytes()
+    hooks = (old / "hooks/hooks.json").read_bytes()
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    monkeypatch.setenv("NX_MCP_HOST", "codex")
+    monkeypatch.setattr(plugin_lockstep, "wheel_version", lambda: "8.10.1")
+    monkeypatch.setattr(cd, "find_codex", lambda: Path("/bin/codex"))
+    monkeypatch.setattr(cd, "_run", _run())
+    monkeypatch.setattr(_first_run, "stranded_notice", lambda: "stranded notice")
+    assert "5 conexus hooks trusted" in cd.render(cd.check(codex=cd.find_codex()))
+    new = root / "8.10.1"
+
+    def run(argv, **kwargs):
+        if argv[2:] == ["marketplace", "upgrade", "nexus-plugins"]:
+            old.rename(new)
+            changed = new / "plugin.json"
+            changed.write_text(changed.read_text().replace('"8.10.0"', '"8.10.1"'))
+        else:
+            assert argv[2] == "list"
+        version = json.loads(((new if new.exists() else old) / "plugin.json").read_text())["version"]
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"installed": [
+            {"pluginId": "conexus@nexus-plugins", "version": version}]}))
+
+    def upgrade():
+        return plugin_lockstep.converge_codex(home=codex_home, dry_run=False, run=run, codex_path="/bin/codex")
+
+    first = upgrade()
+    assert first and "Codex plugins updated" in first
+    assert (new / "hooks/hooks.json").read_bytes() == hooks
+    answer = _first_run.codex_status_answer(setup_tools.NOTHING_MISSING)
+    assert "stranded notice" in answer
+    for text in (first, upgrade(), answer, cd.render(cd.check(codex=cd.find_codex()))):
+        _assert_review(text or "", "5 changed since trusted")
+    assert "service unavailable" in _first_run.codex_status_answer("service unavailable")
+    assert config.read_bytes() == before
 
 
 def test_a_changed_plugin_file_distrusts_every_hook(home: tuple[Path, Path], tmp_path: Path) -> None:
@@ -271,7 +397,6 @@ def _fake_codex(tmp_path: Path) -> tuple[Path, Path]:
 def test_no_code_path_runs_codex_beyond_version(home: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The doctor and the Codex ``setup_status`` answer run only ``codex --version`` against the real ``CODEX_HOME``: no app-server,
     no ``mcp list``, and nothing created in the home (at 0.177.4 an app-server start creates databases there and syncs plugins)."""
-    from nexus.mcp import _first_run  # noqa: PLC0415 -- the second caller
 
     codex_home, installed = home
     _config(codex_home, installed)

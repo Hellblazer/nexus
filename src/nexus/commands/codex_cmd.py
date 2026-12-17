@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from uuid import UUID
 
 import click
 
@@ -16,6 +17,28 @@ _HOME = click.option("--home", type=click.Path(file_okay=False, path_type=Path),
 @click.group("codex")
 def codex_group() -> None:
     """Set up Nexus for the Codex CLI and app."""
+
+
+@codex_group.command("wake")
+@click.option("--thread", required=True, type=click.UUID, help="Exact local Desktop thread UUID.")
+@click.option("--identity", required=True, help="Bound mailbox identity from tuple_subscriptions, e.g. i123.")
+@click.option("--once", is_flag=True, help="Stop after one accepted queue submission.")
+@click.option("--timeout", type=click.IntRange(min=1), help="Stop watching after this many seconds.")
+def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None) -> None:
+    """Watch new mail in the foreground. A wake can start a paid turn and appears as user input."""
+    from nexus import codex_wake  # noqa: PLC0415
+    from nexus.identity.board import is_identity_id  # noqa: PLC0415
+
+    if not is_identity_id(identity):
+        raise click.BadParameter("Use the identity after mailbox/ in tuple_subscriptions.", param_hint="--identity")
+    try:
+        sent = codex_wake.run(str(thread), identity, once=once, timeout=timeout, emit=click.echo)
+    except codex_wake.WakeError as exc:
+        raise click.ClickException(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 -- never echo credentials or a subprocess command
+        raise click.ClickException(f"Wake stopped ({type(exc).__name__}). Check the thread before retrying.") from exc
+    if not sent:
+        raise click.ClickException("Timed out without queueing a wake.")
 
 
 def _say_agents(result: codex_agents.AgentsResult, *, remove: bool) -> None:
@@ -69,6 +92,11 @@ def install_servers_cmd(home: Path | None, dry_run: bool, remove: bool, no_agent
         click.echo(f"Note: {note}")
     if profiles is not None:
         _say_agents(profiles, remove=remove)
+    if not remove and not dry_run:
+        from nexus.codex_doctor import review_notice  # noqa: PLC0415
+
+        if review := review_notice(result.path.parent):
+            click.echo(review)
     if result.status in {"written", "would-write"} or (profiles is not None and profiles.status in {"written", "would-write"}):
         click.echo("Start a new Codex session to load them.")
 

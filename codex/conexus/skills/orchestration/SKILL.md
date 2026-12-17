@@ -45,8 +45,10 @@ hook events and channels do not apply here. This package registers five Codex ho
 before a compaction (a checkpoint that the next thread start restores), at stop (a
 review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
 of flagged scratch, best effort). Codex runs a hook only after the user trusts it
-in `/hooks`, and skips an untrusted one without a message; `nx doctor` reports
-that. This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
+and skips an untrusted one without a message. When `nx doctor` reports pending review,
+point the user to **Review hooks** if offered, or to `/hooks` inside the interactive Codex CLI.
+In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all five hooks.
+This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
 A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
@@ -136,7 +138,7 @@ After the session is cleared or restarted, prefer a fresh child over resuming th
 
 ## Sending a Mid-Turn Message to an Agent
 
-To send a directive or other message to a dispatched agent while it works, `mailbox_send(to="<agent id>", body=...)` (an agent id is used as is); tell it in the brief to re-check its inbox (`mailbox/<agent id>`) right before composing a hand-back, and no hook enforces that. A caller that wants a resend to land on the same tuple rather than pile up sends raw `tuple_out` with its own nonce instead. Full convention, dead-letter rule, and the template shape: `$conexus:mailbox`. Choosing between `send_message`, the mailbox and T2, and messaging peer sessions rather than your own agents: `$conexus:peer-messaging`.
+For your own active Codex child use `send_message` with its task name or agent ID, then `wait_agent` for its reply. For Nexus mail, have the recipient confirm its own `mailbox/i…` with `mcp__nexus__tuple_subscriptions`. Never address Nexus mail to a Codex task name or thread UUID. Follow `$conexus:peer-messaging` for host delivery and `$conexus:mailbox` for claims.
 
 ## VERIFY Line Convention (MANDATORY)
 

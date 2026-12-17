@@ -6,6 +6,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.10.2] - 2026-12-16
+
+Engine pairing: engine-service-v0.1.213 (`REQUIRED_ENGINE_VERSION` unchanged from 8.10.1). A Codex patch off v8.10.1.
+
+### Added
+
+- `nx codex wake` can start a turn on new mail for an opted-in local Codex Desktop thread. The watcher queues a fixed notice and the thread's trusted hook supplies the message references (nexus-938lx).
+
+### Fixed
+
+- **Codex returns a mailbox fallback when a fresh thread cannot reach Nexus.**
+  Identity binding shares the prompt hook's read deadline, so a stalled bind does
+  not prevent the prompt from continuing. (GH #1711)
+- Codex communication skills now explain prompt-time mail notices, bounded waits and reply matching across hosts. The tutorial uses the thread's Nexus mailbox and leaves unrelated mail alone. (nexus-1keic)
+- Codex setup, doctor and upgrade now flag pending Conexus hook reviews and show how to open the interactive CLI from a desktop install. Even a version-only upgrade can require fresh approval of all five hooks. (nexus-5196l, #1710)
+
 ## [8.10.1] - 2026-12-16
 
 Engine pairing: engine-service-v0.1.213 (`REQUIRED_ENGINE_VERSION` unchanged from 8.10.0). A plugin-only patch off v8.10.0.

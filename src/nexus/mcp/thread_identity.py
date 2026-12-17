@@ -44,12 +44,13 @@ import threading
 import time
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from typing import Any
 
 import structlog
 
 from nexus.identity import thread_session
-from nexus.mcp import codex_profile
+from nexus.mcp import codex_profile, mail_peek
 
 _log = structlog.get_logger(__name__)
 
@@ -143,6 +144,8 @@ class ThreadIdentities:
         self._busy: Counter[str] = Counter()
         #: thread id -> the build of its lease in progress, so concurrent first calls of one thread make one lease.
         self._making_lease: dict[str, concurrent.futures.Future] = {}
+        # Prompt hooks on the server's event loop share one in-flight bind per thread.
+        self._peek_binds: dict[str, asyncio.Task[None]] = {}
         self._closed = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -190,6 +193,34 @@ class ThreadIdentities:
             return None
         lease.ensure_live()
         return lease
+
+    async def ensure_for_call(self, thread_id: str, deadline: float | None) -> bool:
+        """Wait for the identity, bounded by the read deadline for a mailbox peek. False when the bind was still running
+        at the deadline."""
+        async def bind() -> None:
+            try:
+                await asyncio.to_thread(self.ensure, thread_id)
+            except Exception as exc:  # noqa: BLE001 — an unavailable identity must not prevent the tool call
+                _log.warning("thread_identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
+
+        if deadline is None:
+            await bind()
+            return True
+
+        task = self._peek_binds.get(thread_id)
+        if task is None:
+            async def bind_for_peek() -> None:
+                try:
+                    await bind()
+                finally:
+                    self._peek_binds.pop(thread_id, None)
+                    self.unpin(thread_id)
+
+            # Keep the lease pinned until the bind actually finishes, even if the prompt stops waiting.
+            self.pin(thread_id)
+            task = self._peek_binds[thread_id] = asyncio.create_task(bind_for_peek())
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, deadline - time.monotonic()))
+        return task in done
 
     def _make_lease(self, thread_id: str, making: concurrent.futures.Future) -> Any | None:
         """Build the lease of *thread_id* with no lock held and publish it. A lease finished after :meth:`shutdown` is shut
@@ -566,20 +597,23 @@ async def _bound_call(identities: ThreadIdentities, ctx: Any, call_next: Callabl
         finally:
             _NO_THREAD_CALL.reset(flag)
     tree_id = tree_of(ctx.params) or thread_id
+    budget = mail_peek.read_budget() if ctx.params.get("name") == "mailbox_peek" else nullcontext()
     identities.pin(thread_id)  # before the lease is made: nothing can let the thread go between its bind and its call
     try:
-        try:
-            await asyncio.to_thread(identities.ensure, thread_id)
-        except Exception as exc:  # noqa: BLE001 — identity is additive: a call goes on without one
-            _log.warning("thread_identity_bind_failed", error=f"{type(exc).__name__}: {exc}")
-        token, tree_token = _THREAD.set(thread_id), _TREE.set(tree_id)
-        identities.enter(tree_id)
-        try:
-            return await call_next(ctx)
-        finally:
-            identities.leave(tree_id)
-            _TREE.reset(tree_token)
-            _THREAD.reset(token)
+        with budget as deadline:
+            skipping = deadline is not None and mail_peek.breaker_open()
+            if skipping:
+                deadline = time.monotonic()  # the peek will not ask the engine: start or join the bind, do not wait on it
+            if not await identities.ensure_for_call(thread_id, deadline) and not skipping:
+                mail_peek.bind_timed_out()
+            token, tree_token = _THREAD.set(thread_id), _TREE.set(tree_id)
+            identities.enter(tree_id)
+            try:
+                return await call_next(ctx)
+            finally:
+                identities.leave(tree_id)
+                _TREE.reset(tree_token)
+                _THREAD.reset(token)
     finally:
         identities.unpin(thread_id)
 

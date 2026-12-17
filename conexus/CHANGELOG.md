@@ -1,5 +1,9 @@
 # Changelog
 
+## [8.10.2] - 2026-12-16
+
+Plugin version aligned with conexus 8.10.2. Only the Codex packages changed (`codex/conexus`, `codex/sn`, `codex/conexus-prose-edit`); the Claude plugin content is unchanged.
+
 ## [8.10.1] - 2026-12-16
 
 Plugin version aligned with conexus 8.10.1. The eight eval-fixture plugins under `conexus/evals` (o21 to o27 `denial-guard`, o34 `repo-watch`) no longer carry a nested `.claude-plugin/plugin.json`, so claude.ai account marketplaces accept conexus again and it reaches Desktop chat and Cowork (GH #1708).
