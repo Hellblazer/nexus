@@ -295,9 +295,9 @@ def test_a_connection_lost_build_and_a_57p01_ddl_failure_are_findings() -> None:
     cluster = FakeCluster([(A, 11, 10.0, 40.0)], {A: 40.0})
     log = FakeLog(
         [
-            "x event=pci_index_build_not_done index=A outcome=CONNECTION_LOST",
-            "x event=pci_ddl_failed index=A sqlstate=57P01",
-            "x event=pci_ddl_failed index=A sqlstate=42P07",
+            "x event=pci_index_build_not_done index=" + A + " outcome=CONNECTION_LOST",
+            "x event=pci_ddl_failed index=" + A + " sqlstate=57P01",
+            "x event=pci_ddl_failed index=" + A + " sqlstate=42P07",
         ]
     )
     rep, _ = _check(cluster, expected=1, log=log)
