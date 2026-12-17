@@ -106,6 +106,7 @@ from select_explicit_rules import (  # noqa: E402,F401  (re-exported)
     CONSOLE_SCRIPT_TESTS,
     MANIFEST_READERS,
     RENDER_TESTS,
+    _CODEX_PLUGIN_SOURCES,
     _census,
     _console_script_files,
     _console_scripts,
