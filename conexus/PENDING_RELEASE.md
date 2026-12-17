@@ -57,5 +57,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/routing/_git_target_tables.py`: the program-running variable table and the hash-object/stash create rows (nexus-h0krx.19, nexus-h0krx.21)
 - `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the cd-and-git habit line for subagents (nexus-h0krx.7)
 - `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the codex render of the same line (nexus-h0krx.7)
+- `codex/conexus/hooks/mail-wake.md`: the Codex Desktop wake procedure the SessionStart hook injects: claim, ack, release a backlog row, the authority list (nexus-8j27o)
+- `codex/conexus/skills/mailbox/SKILL.md`: the Codex mailbox skill says the session start hook, not the wake notice, supplies the handling procedure (nexus-8j27o)
+- `codex/conexus/skills/peer-messaging/SKILL.md`: the Codex peer-messaging skill, the same wording (nexus-8j27o)
 
 ## Deferred to the next client release
