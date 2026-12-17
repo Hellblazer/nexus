@@ -3208,7 +3208,7 @@ The board wake is best effort: a run set the adapter could not fold posts no row
 | 2 | no row for the sha before `--timeout`, and GitHub does not show every run finished |
 | 3 | runs were cancelled or stale and none failed |
 | 4 | a conclusion could not be read, is one this table does not know, or disagrees with the board's outcome; or the board row was capped (its `n` counts more runs than it lists, none listed failed) and GitHub's runs for the sha are not exactly the missing ones |
-| 5 | the wait could not run: not a sha, no tuple store, a refused board read, or the engine unreachable until the deadline, or a `--gh-repo` that is not `OWNER/NAME` (checked before either mode), or no `--repo` and no origin remote with a repo name to read it from, or a `--repo` that is not the origin remote's repository with no `--gh-repo` (there is no default repo or owner: the wait refuses and names the flag) |
+| 5 | the wait could not run: not a sha, a sha the current checkout does not hold (or an ambiguous prefix) when the origin remote would name the board's repo or the GitHub repository (run from a checkout of the sha's repository, fetching first, or give `--repo NAME --gh-repo OWNER/NAME`), no tuple store, a refused board read, or the engine unreachable until the deadline, or a `--gh-repo` that is not `OWNER/NAME` (checked before either mode), or no `--repo` and no origin remote with a repo name to read it from, or a `--repo` that is not the origin remote's repository with no `--gh-repo` (there is no default repo or owner: the wait refuses and names the flag) |
 
 Click's own usage errors (a missing sha, `--timeout` out of range) exit 2, as for every `nx` command.
 

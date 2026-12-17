@@ -169,3 +169,46 @@ def test_a_sha_this_checkout_holds_waits_on_its_origin(
     result = CliRunner().invoke(ci_group, ["wait", sha, "--timeout", "1"])
     assert result.exit_code == 0, result.output
     assert set(store.reads) == {"board/ci/ah-develop--done"} and set(github) == {"acme/ah"}
+
+
+def _foreign(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Run from a real checkout of acme/nexus that does not hold SHA (a peer's push not yet fetched)."""
+    _checkout(tmp_path / "nexus", "git@github.com:acme/nexus.git")
+    monkeypatch.chdir(tmp_path / "nexus")
+    monkeypatch.setattr(ci_cmd, "_has_commit", ci_cmd.ci_base.has_commit)
+    monkeypatch.setattr(ci_cmd, "_origin_url", lambda: ci_cmd.ci_base.remote_url("origin"))
+    monkeypatch.setattr(ci_cmd, "_default_branch", lambda: "develop")
+
+
+def test_a_named_repo_is_taken_as_named_for_a_sha_not_yet_fetched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, board: _Store, github: list[str],
+) -> None:
+    _foreign(monkeypatch, tmp_path)
+    result = _wait("--repo", "nexus")
+    assert result.exit_code == 0, result.output
+    assert set(board.reads) == {"board/ci/nexus-develop--done"} and set(github) == {"acme/nexus"}
+
+
+def test_gh_repo_alone_on_a_board_branch_is_refused_since_the_board_repo_would_come_from_the_origin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, board: _Store, github: list[str],
+) -> None:
+    _foreign(monkeypatch, tmp_path)
+    result = _wait("--gh-repo", "acme/nexus")
+    assert result.exit_code == ci_wait.EXIT_UNUSABLE, result.output
+    assert board.reads == [] and github == []
+
+
+def test_gh_repo_alone_on_a_github_only_branch_reads_no_board_and_needs_no_commit_here(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, board: _Store,
+) -> None:
+    _foreign(monkeypatch, tmp_path)
+    asked: list[str] = []
+
+    def github_only(sha: str, gh_repo: str, branch: str, timeout_s: float) -> None:
+        asked.append(gh_repo)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(ci_cmd, "_github_only", github_only)
+    result = _wait("--gh-repo", "acme/nexus", "--branch", "release/v1.2.3")
+    assert result.exit_code == 0, result.output
+    assert asked == ["acme/nexus"] and board.reads == []

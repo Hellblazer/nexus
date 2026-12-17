@@ -51,7 +51,7 @@ def ci_group() -> None:
                    "Ignored in GitHub-only mode, which reads the latest attempts already.")
 @click.option("--repo", default=None,
               help="Repository part of the board topic [default: the repository name of the origin remote; "
-                   "the wait refuses when there is none].")
+                   "the wait refuses when there is none, and when this checkout does not hold SHA].")
 @click.option("--branch", default=None,
               help="Branch part of the board topic. Only the branches the board tracks have one; any other branch "
                    "(a release or feature branch) is waited on through GitHub's check-runs, not the board. "
@@ -87,7 +87,8 @@ def ci_wait_cmd(
     conclusion could not be read, the board's outcome disagrees with the
     conclusions, or the row lists fewer runs than its count (the board's
     size cap) and GitHub's runs for the sha are not exactly the missing ones,
-    and 5 when the wait could not run (a bad SHA, no tuple store, a refused
+    and 5 when the wait could not run (a bad SHA, a SHA this checkout does not
+    hold while --repo or --gh-repo would come from its origin, no tuple store, a refused
     board read, or the board unreachable until the deadline).
     Click's own usage errors (a missing SHA, --timeout out of range) exit 2.
 
@@ -125,12 +126,15 @@ def ci_wait_cmd(
     sha = sha.lower()
     # No default repo and no default owner: the origin remote names both, and when it cannot the flag is named.
     origin = _slug_from_origin(_origin_url())
-    if (repo is None or gh_repo is None) and not _has_commit(sha):
-        # The origin speaks for the sha only when this checkout holds it: run from another repository, the wait would
-        # park an hour on a board topic and a GitHub repository that can never list the sha (halcyon, 2026-12-17).
-        click.echo(f"{sha[:12]} unusable: {sha} is not a commit in this checkout, so its origin remote does not say which "
-                   "repository the sha is in; run from a checkout of that repository (fetch first), or give --repo and "
-                   "--gh-repo OWNER/NAME")
+    # The origin speaks for the sha only when this checkout holds it: run from another repository, the wait parked an
+    # hour on a board topic and a GitHub repository that could never list the sha (halcyon, 2026-12-16). The check runs
+    # only where the origin would choose: the board's repo when --repo is absent and the wait may use the board (a
+    # GitHub-only wait reads no board), and every wait with no --gh-repo. A --repo the user names is taken as named.
+    board_repo_from_origin = repo is None and (branch is None or branch in ci_wait.BOARD_BRANCHES)
+    if (board_repo_from_origin or (repo is None and gh_repo is None)) and not _has_commit(sha):
+        click.echo(f"{sha[:12]} unusable: {sha} is not a commit in this checkout (or is an ambiguous prefix), so its "
+                   "origin remote does not say which repository the sha is in; run from a checkout of that repository "
+                   "(fetch first), or give --repo NAME --gh-repo OWNER/NAME")
         raise SystemExit(ci_wait.EXIT_UNUSABLE)
     if repo is None:
         if origin is None:
