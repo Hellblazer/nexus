@@ -87,7 +87,7 @@ def gate(
     message = v.message
     if clause:  # no deny is over 400 bytes (RDR-260): the clause takes what room the row's own text leaves
         room = 400 - len(message.encode("utf-8")) - 4
-        if room >= 40:
+        if room >= G.FORCED_CLAUSE_MIN:  # the row texts leave this much (_git_target.FORCED_CLAUSE_RESERVE)
             message += " (" + clause.encode("utf-8")[:room].decode("utf-8", "ignore") + ")"
     lib.deny(message, summary=f"subagent git command denied by the target rule ({v.row}: {v.reason}).")
 
