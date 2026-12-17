@@ -337,8 +337,9 @@ class TestFileReferences:
         assert "tests/test_one.py" in _sel(tree, ["scripts/one.py"]).files
 
     def test_a_bare_directory_literal_still_names_the_directory(self, tree: pathlib.Path) -> None:
-        _write(tree, "tests/test_scan.py", "import pathlib\nL = sorted(pathlib.Path('.').joinpath('scripts').rglob('x'))\nN = 'scripts'\n")
-        assert "tests/test_scan.py" in _sel(tree, ["scripts/two.py"]).files
+        _write(tree, "service/two.yaml", "a: 1\n")
+        _write(tree, "tests/test_scan.py", "import pathlib\nL = sorted(pathlib.Path('.').joinpath('service').rglob('x'))\nN = 'service'\n")
+        assert "tests/test_scan.py" in _sel(tree, ["service/two.yaml"]).files
 
     def test_a_glob_with_a_directory_part_still_selects(self, tree: pathlib.Path) -> None:
         _write(tree, "tests/test_dirglob.py", "import pathlib\nL = list(pathlib.Path('.').glob('docs/rdr/*.md'))\n")
