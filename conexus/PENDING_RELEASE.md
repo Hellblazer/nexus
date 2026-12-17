@@ -43,7 +43,7 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.10.3)
+## Awaiting the next release (pinned: v8.10.4)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
@@ -51,14 +51,5 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_board_reminder.py`: the stale needs_sam reminder the mail hook runs on user prompts (nexus-xmqr2)
 - `conexus/hooks/scripts/_interpreter.py`: reexec_if_needed takes needs_nexus for the reminder's guarded import (nexus-xmqr2)
 - `conexus/hooks/scripts/mailbox_drain.py`: the mail hook runs the board reminder after it writes mail (nexus-xmqr2)
-- `conexus/hooks/scripts/routing/_git_target.py`: the RDR-260 subagent git guard's rows: object writers pass from the primary, program-running variables and hidden settings deny there, a subagent's cd-less deny text (nexus-h0krx.19, nexus-h0krx.21, nexus-h0krx.22)
-- `conexus/hooks/scripts/routing/_git_target_gate.py`: the forced-strict clause keeps its whole head inside the 400-byte deny cap (nexus-h0krx.22)
-- `conexus/hooks/scripts/routing/_git_target_parse.py`: the reader re-reads the command word after a splice and marks an env -S naming GIT_DIR unresolved (nexus-h0krx.21)
-- `conexus/hooks/scripts/routing/_git_target_tables.py`: the program-running variable table and the hash-object/stash create rows (nexus-h0krx.19, nexus-h0krx.21)
-- `conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the cd-and-git habit line for subagents (nexus-h0krx.7)
-- `codex/conexus/resources/agent-shared/CONTEXT_PROTOCOL.md`: the codex render of the same line (nexus-h0krx.7)
-- `codex/conexus/hooks/mail-wake.md`: the Codex Desktop wake procedure the SessionStart hook injects: claim, ack, release a backlog row, the authority list (nexus-8j27o)
-- `codex/conexus/skills/mailbox/SKILL.md`: the Codex mailbox skill says the session start hook, not the wake notice, supplies the handling procedure (nexus-8j27o)
-- `codex/conexus/skills/peer-messaging/SKILL.md`: the Codex peer-messaging skill, the same wording (nexus-8j27o)
 
 ## Deferred to the next client release

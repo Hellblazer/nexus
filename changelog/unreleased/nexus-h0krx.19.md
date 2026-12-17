@@ -1,3 +1,0 @@
-### Changed
-
-- **The subagent git guard lets `hash-object -w` and `stash create` pass from the main checkout.** Each adds unreferenced objects to the object store and writes no ref, no tree contents and no HEAD (`stash create` may refresh the index file's stat data under `index.lock`, as `git status` does). `merge-tree --write-tree` and the two-operand `merge-tree` stay denied because they can run a configured merge driver with the main checkout as the working directory. `write-tree`, `stash store`, `stash push`, `update-ref`, `commit-tree` and the other writing forms stay denied, and a command that makes the new object reachable is judged as its own command (nexus-h0krx.19).
