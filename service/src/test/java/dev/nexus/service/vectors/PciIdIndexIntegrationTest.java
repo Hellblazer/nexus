@@ -156,6 +156,58 @@ class PciIdIndexIntegrationTest extends PciIdIndexSupport {
         assertThat(again.drops()).isZero();
     }
 
+    /**
+     * nexus-zzbtl, review S1: a pass that reads gate 2 false at its start plans a name build for every large collection and builds them one at a time;
+     * the stamp can complete while it runs. The stop is re-read before each name build: here the gate flips once the first name index is valid, so the
+     * pass ends after one name build and the next pass builds the id indexes of all three, and no further name index.
+     */
+    @Test
+    void aGateThatFlipsMidPass_skipsTheRemainingNameBuilds_andTheNextPassBuildsTheIds() throws Exception {
+        String tenant = newTenant("flip");
+        long a = collection(tenant, name("flipa"), 300);
+        long b = collection(tenant, name("flipb"), 300);
+        long c = collection(tenant, name("flipc"), 300);
+        PciReconciler r = reconciler(settings(16));
+        // the stamp "completes" when the first name index lands: gate 2 holds from then on, and the lock is held (stopNames follows it)
+        r.idBuildGate(() -> !validNameIndexed(tenant).isEmpty());
+        r.stopNameBuildsWhen(() -> !validNameIndexed(tenant).isEmpty());
+
+        PassReport first = r.reconcileOnce();
+
+        assertThat(first.builds()).as("one name build began before the flip; the other two planned ones are skipped").isEqualTo(1);
+        assertThat(validNameIndexed(tenant)).hasSize(1);
+        assertThat(validIdIndexed(tenant)).isEmpty();
+
+        PassReport second = r.reconcileOnce();
+
+        assertThat(second.builds()).as("the id indexes of all three; no second name index").isEqualTo(3);
+        assertThat(validNameIndexed(tenant)).hasSize(1);
+        assertThat(validIdIndexed(tenant)).containsExactlyInAnyOrder(a, b, c);
+        assertThat(uncovered(r, tenant)).isEmpty();
+    }
+
+    /** nexus-zzbtl, review M4: the planner's flags are read once, at the start of a pass; a pass with nothing to build reads each supplier once. */
+    @Test
+    void theGateAndTheStopAreReadOncePerPass_whenNoNameBuildIsPlanned() throws Exception {
+        String tenant = newTenant("once");
+        long id = collection(tenant, name("once"), 300);
+        PciReconciler r = reconciler(settings(16));
+        gate2 = true;
+        stopNames = true;
+        r.reconcileOnce();                                   // builds the id index
+        assertThat(validIdIndexed(tenant)).containsExactly(id);
+        var gateReads = new java.util.concurrent.atomic.AtomicInteger();
+        var stopReads = new java.util.concurrent.atomic.AtomicInteger();
+        r.idBuildGate(() -> { gateReads.incrementAndGet(); return true; });
+        r.stopNameBuildsWhen(() -> { stopReads.incrementAndGet(); return true; });
+
+        PassReport pass = r.reconcileOnce();
+
+        assertThat(pass.builds()).isZero();
+        assertThat(gateReads.get()).as("gate 2, once").isEqualTo(1);
+        assertThat(stopReads.get()).as("the stop, once").isEqualTo(1);
+    }
+
     @Test
     void beforeGate2_theFlagBuildsNothingDifferent_theNameIndexIsStillBuilt() throws Exception {
         String tenant = newTenant("stoppre");

@@ -158,15 +158,15 @@ class PciIdRingIntegrationTest extends PciIdIndexSupport {
         String nameIndex = PciCatalog.indexName(M384, tenant, coll);
         String idIndex = PciCatalog.indexNameById(M384, tenant, id);
 
-        assertThat(PciReconciler.canaryFamily(leaf, java.util.Set.of(), false)).as("before the latch: the name index").containsExactly(nameIndex);
-        assertThat(PciReconciler.canaryFamily(leaf, java.util.Set.of(), true)).as("latched: the id index").containsExactly(idIndex);
-        assertThat(PciReconciler.canaryFamily(leaf, java.util.Set.of(idIndex), true)).as("one the plan drops is not observed").isEmpty();
+        assertThat(PciCanaryTargets.family(leaf, java.util.Set.of(), false)).as("before the latch: the name index").containsExactly(nameIndex);
+        assertThat(PciCanaryTargets.family(leaf, java.util.Set.of(), true)).as("latched: the id index").containsExactly(idIndex);
+        assertThat(PciCanaryTargets.family(leaf, java.util.Set.of(idIndex), true)).as("one the plan drops is not observed").isEmpty();
 
         // through the schedule: a vacuum that reaped deletes arms the family the canary measures, and only it
         var t0 = java.time.Instant.parse("2026-11-23T00:00:00Z");
         for (boolean latched : new boolean[] {false, true}) {
             var schedule = new PciCanarySchedule(new PciReindexIntegrationTest.ScriptedCanary());
-            var family = PciReconciler.canaryFamily(leaf, java.util.Set.of(), latched);
+            var family = PciCanaryTargets.family(leaf, java.util.Set.of(), latched);
             schedule.observeLeaf("nexus.leaf", family, PciCanaryScheduleTest.stats(0, 0, 0, null, t0));                         // the baseline
             schedule.observeLeaf("nexus.leaf", family, PciCanaryScheduleTest.stats(10, 0, 0, null, t0.plusSeconds(600)));       // a vacuum after deletes
             assertThat(schedule.pending(latched ? idIndex : nameIndex)).as("latched=%s: the measured family is armed", latched)

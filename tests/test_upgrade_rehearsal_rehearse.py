@@ -132,6 +132,8 @@ exit 0
 # nx upgrade that runs a pci_ build for `secs` half-seconds and ends with the index valid: the name-keyed build the restart interrupts
 # (built before the stamp) and the one id-keyed index the single large collection has (nexus-zzbtl).
 UPGRADE_BUILD = """touch $S/building
+mkdir -p "$NEXUS_CONFIG_DIR/logs"
+echo "2026-12-17 01:25:10 INFO [x] d.n.s.v.PciReconciler - event=pci_build_start leaf=l index=@INDEX@ collection=c by_id=false gate2=false" >> "$NEXUS_CONFIG_DIR/logs/storage_service_native.log"
 i=0
 while [ $i -lt @N@ ]; do echo "upgrading step $i"; sleep 0.5; i=$((i + 1)); done
 rm -f $S/building

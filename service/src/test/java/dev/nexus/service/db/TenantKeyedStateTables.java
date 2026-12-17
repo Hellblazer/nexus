@@ -891,6 +891,7 @@ final class TenantKeyedStateTables {
         notKeyed.put("PciAnchorLedger.Reads.readings", PCI_OFF);
         notKeyed.put("PciAnchorLedger.Reads.writes", PCI_OFF);
         notKeyed.put("PciReconciler.tenantBinder", PCI_OFF);
+        notKeyed.put("PciBuiltAnchor.tenantBinder", PCI_OFF);   // the reconciler's binder, handed to the anchor writer split out of it (nexus-zzbtl)
         // nexus-4lnn1.1.10 (RDR-230 Phase 2): the REINDEX phase's in-memory fields; the list and why.
         PciReindexNotKeyedFields.FIELDS.forEach(f -> notKeyed.put(f, PCI_OFF));
         // nexus-f3yqd.3: GET /v1/status's boot_work. The registry lists the heavy work this engine is doing

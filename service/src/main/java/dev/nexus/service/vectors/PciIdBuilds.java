@@ -47,9 +47,11 @@ import static dev.nexus.service.jooq.nexus.Tables.CHUNKS;
  * never a peer's. That lock is skipped under {@code NX_ENGINE_SINGLETON_LOCK=off} and behind a connection pooler, where a peer could still serve
  * name-predicate reads: so {@code Main} wires the retire only for an engine that took the lock.
  *
- * <p><b>The name stop</b> ({@link #stopNameBuildsHolds}, nexus-zzbtl, read once at the start of a pass): once gate 2 holds on an engine that took the
- * lock, no name index is built. Nothing on that engine reads one before gate 3 (the boot floor refuses the routes), and gate 3 needs the id index.
- * Until gate 2 holds, a name index is still the only index a collection can get.
+ * <p><b>The name stop</b> ({@link #stopNameBuildsHolds}, nexus-zzbtl): once gate 2 holds on an engine that took the lock, no name index is
+ * PLANNED, and the executor re-reads the stop before each name build, so a pass that began before the stamp completed stops building name
+ * indexes at the next build. A name build that began before gate 2 is not touched: a real upgrade's first pass builds name indexes while the
+ * stamp runs, so it still builds some, and the id indexes follow. Nothing on that engine reads a name index before gate 3 (the boot floor
+ * refuses the routes), and gate 3 needs the id index. Until gate 2 holds, a name index is still the only index a collection can get.
  */
 final class PciIdBuilds {
 

@@ -356,8 +356,10 @@ public final class PciReconcilePlanner {
      *
      * <p><b>Transition.</b> Until gate 2 holds only name indexes are built (nothing can build an id index before the stamp is complete). From gate 2 the
      * id index is built beside the name index and the name index is kept until the family retires, except on an engine that holds the singleton lock
-     * ({@code ids.stopNameBuilds()}, nexus-zzbtl): there no name index is built from gate 2 on, since the boot floor keeps every route that reads one
-     * closed until gate 3 and gate 3 needs the id index; a name index that already exists (built before the stamp) stays until the retire. Before
+     * ({@code ids.stopNameBuilds()}, nexus-zzbtl): there no name build is planned from gate 2 on (the executor also re-reads the stop before each name build, so one planned before the
+     * stamp completed is skipped once it has), since the boot floor keeps every route that reads one closed until gate 3 and gate 3 needs the id
+     * index. A real upgrade's first pass builds name indexes before the stamp, overlapping it; those, and any name index that already exists,
+     * stay until the retire. Before
      * the retire a name index leaves only by its own rules above. The retire ({@code ids.gate3()}, which the reconciler sets only when gate 3
      * has LATCHED and the engine's id readers are present, {@code IdReaders.PRESENT}) builds no name index and drops each VALID name index
      * whose live collection's id index is VALID, as {@link DropReason#REPLACED_BY_ID}; one whose id index is missing or INVALID keeps it. The id

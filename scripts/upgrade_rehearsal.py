@@ -132,7 +132,7 @@ import threading
 import time
 import urllib.request
 import zipfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 
@@ -1629,6 +1629,16 @@ class EngineLog:
         files.append(path.name)
         return True
 
+    def all_lines(self) -> list[str]:
+        """Every line both stems still hold: the rotated ``.1`` file, then the current one. The judge of a name-keyed
+        index needs the line its build began on, which the pre-restart engine wrote (read from no mark)."""
+        lines: list[str] = []
+        for stem in ENGINE_LOG_STEMS:
+            path = self._dir / f"{stem}.log"
+            self._read(Path(f"{path}.1"), 0, lines, [])
+            self._read(path, 0, lines, [])
+        return lines
+
     def lines_since(self, marks: dict[str, int]) -> tuple[list[str], list[str]]:
         lines: list[str] = []
         files: list[str] = []
@@ -1672,6 +1682,28 @@ def retired_indexes(lines: Sequence[str]) -> set[str]:
     return out
 
 
+EVENT_BUILD_START: str = "event=pci_build_start"
+_BY_ID_RE = re.compile(r"\bby_id=(true|false)\b")
+_GATE2_RE = re.compile(r"\bgate2=(true|false)\b")
+
+
+def name_build_starts(lines: Sequence[str]) -> dict[str, list[bool | None]]:
+    """For each name-keyed index, the ``gate2`` value of every ``event=pci_build_start`` line naming it: True when gate 2
+    held when the build began (the engine reads it just before the statement goes out), False when it did not, None
+    when the line has no ``gate2`` field. An id-keyed build (``by_id=true``) is not listed."""
+    out: dict[str, list[bool | None]] = {}
+    for ln in lines:
+        if EVENT_BUILD_START not in ln:
+            continue
+        idx = _INDEX_FIELD_RE.search(ln)
+        by_id = _BY_ID_RE.search(ln)
+        if idx is None or by_id is None or by_id.group(1) == "true":
+            continue
+        g = _GATE2_RE.search(ln)
+        out.setdefault(idx.group(1), []).append(None if g is None else g.group(1) == "true")
+    return out
+
+
 def adopted_indexes(lines: Sequence[str]) -> set[str]:
     """Indexes the engine log says it adopted (a build kept through the restart)."""
     out: set[str] = set()
@@ -1696,6 +1728,7 @@ def judge_pci(
     probe_errors: int = 0,
     id_keyed: AbstractSet[str] | None = None,
     retired: AbstractSet[str] = frozenset(),
+    build_starts: Mapping[str, Sequence[bool | None]] | None = None,
 ) -> list[str]:
     """The pass rule. By pid: a build is identified by (index, backend pid); a new pid for the same
     index is a rebuild (what the restart fix must prevent). The same pid is not enough to call a
@@ -1716,15 +1749,17 @@ def judge_pci(
     sighting could hide, or a rebuild, is caught by the other rules: the adoption line, a second pid for the index, the
     failure events and the index being valid at the end.
 
-    ``id_keyed`` (nexus-zzbtl) is the set of valid-or-not ``pci_`` indexes whose predicate is on ``collection_id``; None
-    means the read could not tell and the count rule below stays the floor it was (a PCI-era start, which holds name
-    indexes its old engine built). Given, the rule is exact: ``expected`` id-keyed indexes are valid, not "at least
-    ``expected`` indexes of either key", and a valid name-keyed index may remain only if it was in flight at the restart. An
-    engine that holds the singleton lock builds no name index once the stamp is complete, so the only name index a
-    pre-PCI start can hold is the one its first pass built before the stamp, which is the build the restart interrupts and
-    the engine adopts; the retire (the first pass after gate 3 latches, up to a sweep period later) may or may not have
-    dropped it by the time this runs, and both are right: ``retired`` is the set of indexes the engine log shows the retire
-    dropped, which may be absent at the end instead of valid."""
+    ``id_keyed`` (nexus-zzbtl) is the set of ``pci_`` indexes whose predicate is on ``collection_id``; None means the
+    read could not tell and the count rule below stays the floor it was (a PCI-era start, which holds name indexes its
+    old engine built). Given, the rule is exact: ``expected`` id-keyed indexes are valid, not "at least ``expected``
+    indexes of either key", and every name-keyed index is judged by WHEN ITS BUILD BEGAN. An engine that holds the
+    singleton lock builds no name index once gate 2 holds (it re-reads the gate before each name build), so a name
+    build is legitimate only if it began before gate 2, however many there were (a first pass builds them one by one
+    while the stamp runs) and whether the index is still valid or the gate-3 retire has dropped it
+    (``retired``: the engine log's ``reason=replaced_by_id``). ``build_starts`` (``name_build_starts``) is each name
+    index's ``event=pci_build_start`` lines, each with the ``gate2`` value the engine read as the build began. A name
+    index with no start line, or a start line with no ``gate2`` field, is a finding, never a pass: the check does not
+    pass on an absent line. A name index began after gate 2 is a finding wherever it ended."""
     anchor = restart_t if stopped_t is None else stopped_t
     why: list[str] = []
     pids: dict[str, list[int]] = {}
@@ -1774,17 +1809,25 @@ def judge_pci(
             if bad:
                 part += f"; invalid: {bad}"
             why.append(part)
-        stray = sorted(
-            i
-            for i, ok in v.items()
-            if ok and i not in id_keyed and i not in {o.index for o in in_flight}
-        )
-        if stray:
-            why.append(
-                f"name-keyed pci_ index(es) {stray} valid at the end that were not in flight at the restart: "
-                "a name index built after the stamp (the engine builds none once gate 2 holds) or one the "
-                "restart check never saw"
-            )
+        name_keyed = {i for i, ok in v.items() if ok and i not in id_keyed} | set(retired)
+        for idx in sorted(name_keyed):
+            gates = list((build_starts or {}).get(idx) or [])
+            gone = " (dropped by the gate-3 retire)" if idx in retired and idx not in v else ""
+            if not gates:
+                why.append(
+                    f"name-keyed {idx}{gone}: the engine log has no {EVENT_BUILD_START} line naming it, so when its "
+                    "build began against gate 2 cannot be told; not passed on an absent line"
+                )
+            elif any(g is None for g in gates):
+                why.append(
+                    f"name-keyed {idx}{gone}: its {EVENT_BUILD_START} line carries no gate2 field, so when its build "
+                    "began against gate 2 cannot be told; not passed on an absent field"
+                )
+            elif any(gates):
+                why.append(
+                    f"name-keyed {idx}{gone} began building after gate 2 held ({EVENT_BUILD_START} gate2=true): the "
+                    "engine builds no name index once the stamp is complete"
+                )
     for o in in_flight:
         if id_keyed is not None and o.index in retired and o.index not in v:
             continue   # dropped by the gate-3 retire, named in the engine log: a name index that did its job
@@ -1838,8 +1881,9 @@ def run_pci_check(
     evidence (the step's own rules judge it).
 
     ``key_aware`` (a pre-PCI start, nexus-zzbtl) judges the end state by key: exactly ``expected`` id-keyed
-    indexes are valid, and the only name-keyed one that may remain is a build the restart interrupted
-    (``judge_pci``). The wait for the end state counts id-keyed indexes only."""
+    indexes are valid, and every name-keyed index (valid, or dropped by the retire) began building before gate 2,
+    which the engine log's ``pci_build_start`` lines say (``judge_pci``). The wait for the end state counts id-keyed
+    indexes only."""
     start = clock()
     evidence: dict = {"expected_pci_indexes": expected}
     if upgrade is not None:
@@ -1935,6 +1979,9 @@ def run_pci_check(
         "adopted_indexes": sorted(adopted_indexes(lines)),
         "retired_indexes": sorted(retired_indexes(lines)),
     }
+    starts = name_build_starts(engine_log.all_lines()) if key_aware else None
+    if starts is not None:
+        evidence["log"]["name_build_starts"] = {i: list(g) for i, g in sorted(starts.items())}
     why = judge_pci(
         in_flight=in_flight,
         history=watcher.history(),
@@ -1949,6 +1996,7 @@ def run_pci_check(
         probe_errors=watcher.errors,
         id_keyed=keyed,
         retired=retired_indexes(lines),
+        build_starts=starts,
     )
     return done(why)
 
