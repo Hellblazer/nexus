@@ -848,7 +848,7 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None, burners
                         help="an environment variable for the integration runs on top of the affected-integration job's own (repeatable)")
     parser.add_argument("--proof", type=Path, default=Path("stress.json"), help="where to write the proof (default stress.json, against --repo)")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for JUnit files and PATH shadows (default: a temp dir, removed)")
-    parser.add_argument("--run-timeout", type=int, default=DEFAULT_RUN_TIMEOUT_S, help="seconds one pytest run may take (default 1800)")
+    parser.add_argument("--run-timeout", type=int, default=DEFAULT_RUN_TIMEOUT_S, help="seconds one unit pytest run may take (default 1800); the integration session is bounded by --max-minutes instead")
     parser.add_argument("--max-minutes", type=float, default=None,
                         help=f"the whole loop's limit in minutes (default {DEFAULT_MAX_MINUTES}, {DEFAULT_MAX_MINUTES_INTEGRATION} when a stressed file has integration "
                              "tests); reaching it, or an estimate over 1.5x of it after run 1, writes state partial")
