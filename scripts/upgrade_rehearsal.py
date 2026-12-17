@@ -2633,6 +2633,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 cfg, version, home, lambda m: say(f"[{from_version}] {m}")
             )
             rejected: str | None = None
+            missed: str | None = None
             if not isinstance(plan, str):
                 cache_, key_ = plan
                 res = cache_.restore(key_, run_dir, floor=cfg.rows_floor)
@@ -2659,6 +2660,10 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                         f"{res.seconds:.1f}s, {res.relocated.files} files and {res.relocated.links} "
                         "links rewritten to this run dir)"
                     )
+                elif res.reason.startswith("no entry for this key"):
+                    # nothing was rejected: the cache holds another key (a bumped SEED_FORMAT, a new engine pin)
+                    missed = res.reason
+                    say(f"[{from_version}] seed cache: {res.reason}: seeding in full")
                 elif res.reason != "no entry":
                     rejected = res.reason
                     say(
@@ -2715,7 +2720,13 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 elif not stop and prepare is not None:
                     cache_, key_ = plan
                     saved = cache_.save(key_, run_dir, floor=cfg.rows_floor)
-                    why = f"rejected: {rejected}; " if rejected is not None else ""
+                    why = (
+                        f"rejected: {rejected}; "
+                        if rejected is not None
+                        else f"{missed}; "
+                        if missed is not None
+                        else ""
+                    )
                     label = (
                         f"seeded (cache miss, {why}saved {key_.name})"
                         if saved.saved

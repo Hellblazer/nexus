@@ -11,8 +11,9 @@ changes. This check is the nudge: it hashes the seeder's files against ``SEEDER_
 
     seeder changed: bump SEED_FORMAT if its output changed, then update the pin
 
-Value: the number of seeder files whose hash differs from the pin (0 at rest). Alarm line: the number of pinned files, which the value
-cannot pass, so this check reports and never fails on a change; a missing seeder file counts as a change, and a scan that hashed no
+Value: the number of seeder files whose hash differs from the pin plus the number re-pinned without a bump (0 at rest; the history
+in ``SEEDER_PIN_HISTORY`` carries the SEED_FORMAT each hash was taken at, so a file whose last two entries share a format says so).
+Alarm line: twice the number of pinned files, which the value cannot pass, so this check reports and never fails on a change; a missing seeder file counts as a change, and a scan that hashed no
 file at all fails, because it would have checked nothing. One line is printed on every run (``tests/_report_mode.py``), the job
 summary and history are the shared ones (``tests/_count_report.py``). The line is read by ``scripts/check_review.py`` from the
 ``test-class-a-report`` log.
@@ -39,6 +40,7 @@ NAME = "upgrade_rehearsal_seed_format_pin"
 KEY = "seeder_files_changed"
 HISTORY_ENV = "NX_UPGRADE_REHEARSAL_SEED_PIN_HISTORY"
 INSTRUCTION = "seeder changed: bump SEED_FORMAT if its output changed, then update the pin"
+UNBUMPED = "pin updated without a SEED_FORMAT bump: right if the edit left the seeder's output alone, else bump and rebake"
 
 
 def _load_format():
@@ -62,22 +64,35 @@ def live_hashes(scripts: Path, names: Mapping[str, str]) -> dict[str, str | None
     return out
 
 
-def assess(live: Mapping[str, str | None], pinned: Mapping[str, str], env: count.Environment | None = None) -> count.Assessment:
+def unbumped(history: Mapping[str, tuple[tuple[int, str], ...]]) -> list[str]:
+    """Files whose newest pin was taken at the SEED_FORMAT of the one before it: re-pinned without a bump."""
+    return sorted(n for n, h in history.items() if len(h) > 1 and h[-1][0] == h[-2][0] and h[-1][1] != h[-2][1])
+
+
+def assess(
+    live: Mapping[str, str | None], pinned: Mapping[str, str], env: count.Environment | None = None,
+    history: Mapping[str, tuple[tuple[int, str], ...]] | None = None,
+) -> count.Assessment:
     changed = sorted(n for n in pinned if live.get(n) != pinned[n])
+    repinned = unbumped(history or {})
     notes = [f"{n}: {'missing' if live.get(n) is None else 'hash differs from the pin'}" for n in changed]
+    notes += [f"{n}: pinned again at SEED_FORMAT {history[n][-1][0]}" for n in repinned]  # type: ignore[index]
     return count.assess(
-        name=NAME, key=KEY, live_total=len(changed), pin=0, alarm_line=len(pinned),
-        notes=([INSTRUCTION, *notes] if changed else []),
+        name=NAME, key=KEY, live_total=len(changed) + len(repinned), pin=0, alarm_line=2 * len(pinned),
+        notes=([*([INSTRUCTION] if changed else []), *([UNBUMPED] if repinned else []), *notes]),
         previous_runs=env.previous if env else (), label=env.label if env else "",
         unit="changed seeder files", context="nexus-zzbtl; report only, the line is the file count",
         directive="Bump SEED_FORMAT in scripts/upgrade_rehearsal_seed_format.py if the seeder's output changed, then update SEEDER_PIN.",
     )
 
 
-def settle(live: Mapping[str, str | None], pinned: Mapping[str, str]) -> count.Assessment:
+def settle(
+    live: Mapping[str, str | None], pinned: Mapping[str, str],
+    history: Mapping[str, tuple[tuple[int, str], ...]] | None = None,
+) -> count.Assessment:
     assert pinned and any(h is not None for h in live.values()), "no seeder file was hashed: the scan is vacuous"
     env = count.environment(KEY, HISTORY_ENV)
-    outcome = assess(live, pinned, env)
+    outcome = assess(live, pinned, env, history)
     count.publish(outcome, env, KEY, "6e seeder pin: files changed", "seed-format-pin")
     if outcome.failed:
         pytest.fail(outcome.failure())
@@ -94,7 +109,7 @@ def _no_ambient_report_files(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_live_seeder_is_reported_against_its_pin() -> None:
     """The pin test of the tree: a seeder edit shows here as a report item with the instruction, and never fails."""
     with pytest.warns(UserWarning) as caught:
-        outcome = settle(live_hashes(SCRIPTS, fmt.SEEDER_PIN), fmt.SEEDER_PIN)
+        outcome = settle(live_hashes(SCRIPTS, fmt.SEEDER_PIN), fmt.SEEDER_PIN, fmt.SEEDER_PIN_HISTORY)
     (message,) = [str(w.message) for w in caught]
     assert rm.parse_report_line(message.splitlines()[0])["name"] == NAME
     assert outcome.verdict in (rm.OK, rm.REPORT) and (outcome.verdict == rm.OK) == (INSTRUCTION not in message)
@@ -160,3 +175,31 @@ def test_a_run_appends_the_line_to_the_job_summary_and_the_history(tmp_path: Pat
         settle(live, pinned)
     assert [r["label"] for r in json.loads(history.read_text())] == ["abc123"]
     assert f"{NAME} value=" in summary.read_text()
+
+
+def test_the_pin_is_derived_from_its_history_and_names_the_format_it_was_taken_at() -> None:
+    assert fmt.SEEDER_PIN == {n: h[-1][1] for n, h in fmt.SEEDER_PIN_HISTORY.items()}
+    assert fmt.SEEDER_PIN_FORMAT == max(h[-1][0] for h in fmt.SEEDER_PIN_HISTORY.values())
+    assert fmt.SEEDER_PIN_FORMAT <= fmt.SEED_FORMAT, "a pin cannot have been taken at a format that does not exist yet"
+    assert all(hist and [f for f, _ in hist] == sorted(f for f, _ in hist) for hist in fmt.SEEDER_PIN_HISTORY.values()), "oldest first"
+
+
+def test_the_live_pin_history_has_no_unbumped_repin_at_rest() -> None:
+    assert unbumped(fmt.SEEDER_PIN_HISTORY) == []
+
+
+def test_a_pin_updated_without_a_bump_is_reported_and_one_after_a_bump_is_not(tmp_path: Path) -> None:
+    pinned, live = _pinned(tmp_path)
+    history = {"a.py": ((1, "x"), (1, pinned["a.py"])), "b.py": ((1, "y"), (2, pinned["b.py"]))}
+    assert unbumped(history) == ["a.py"]
+    with pytest.warns(UserWarning) as caught:
+        out = settle(live, pinned, history)
+    message = str(caught[0].message)
+    assert out.verdict == rm.REPORT and out.value == 1, "the files match their pin and the re-pin is still the item"
+    assert UNBUMPED in message and "a.py: pinned again at SEED_FORMAT 1" in message and "b.py" not in message
+    assert INSTRUCTION not in message, "the files themselves are unchanged"
+    assert not out.failed
+
+
+def test_a_first_pin_and_an_unchanged_repin_are_not_reported(tmp_path: Path) -> None:
+    assert unbumped({"a.py": ((1, "x"),), "b.py": ((1, "x"), (1, "x"))}) == []

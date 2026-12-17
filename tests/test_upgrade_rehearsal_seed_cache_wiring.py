@@ -288,7 +288,8 @@ def test_a_bumped_seed_format_seeds_in_full_and_replaces_the_entry(
     monkeypatch.setattr(ur.seed_format, "SEED_FORMAT", ur.seed_format.SEED_FORMAT + 1)
     v = ur.rehearse(FROM, cfg(cached, "w2"))
     assert seeded_runs(cached) == 2
-    assert f"rejected: no entry for this key; the cache holds {before[0]} (key differs in seed_format); saved " in label(v)
+    assert f"seeded (cache miss, no entry for this key; the cache holds {before[0]} (key differs in seed_format); saved " in label(v)
+    assert "rejected" not in label(v), "nothing was rejected: the cache holds another key"
     after = [p.name for p in entries(cached)]
     assert len(after) == 1 and after != before, "one entry per start: the old format's entry was evicted"
 
