@@ -37,8 +37,9 @@ def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check
     try:
         if check:
             target = codex_wake.check(str(thread), identity)
-            click.echo(f"Mailbox {target.identity}, generation {target.generation}, thread {target.thread}: "
-                       "installed mail hook and live binding verified.")
+            click.echo(f"Mailbox {target.identity}, generation {target.generation}, thread {target.thread}: the SessionStart hook "
+                       "ran for this thread from the installed plugin and nx, and the live binding matches. This does not show "
+                       "the model follows the procedure: confirm with a one-shot watcher test.")
             return
         sent = codex_wake.run(str(thread), identity, once=once, timeout=timeout, emit=click.echo)
     except codex_wake.WakeError as exc:

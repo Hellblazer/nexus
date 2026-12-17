@@ -155,17 +155,27 @@ missing from your `PATH`, use the bundled Codex executable from the Desktop app.
 1. Compare `nx --version` and `codex plugin list --marketplace nexus-plugins --json`
    with the versions you intended to install. Use the same Codex executable and
    `CODEX_HOME` as Desktop.
-2. Quit and reopen Desktop, [review the five Conexus hooks](#trust-the-hooks),
+2. If a `nx codex wake` watcher is running, stop it: it keeps sending the
+   notice of the version it started under. Quit and reopen Desktop,
+   [review the five Conexus hooks](#trust-the-hooks),
    and check their saved status with `nx doctor`.
-3. Open the actual receiving thread and run one ordinary turn. For Desktop
+3. Open the actual receiving thread and run one ordinary turn (the SessionStart
+   hook runs on that turn). For Desktop
    mailbox wake, run `nx codex wake --check --thread <uuid> --identity <id>`.
    It checks for a SessionStart receipt for that thread from the current
-   plugin cache and `nx` installation, plus a matching live mailbox binding. It exits without arming a
+   plugin cache and `nx` installation, plus a matching live mailbox binding. The
+   receipt shows that the hook ran for that thread; it does not show that the
+   model follows the procedure. The check exits without arming a
    watcher or sending a message.
 4. To verify delivery after the update, start a new watcher from the updated
    installation and use the [one-shot mail test](cli-reference.md#nx-codex-wake).
    Check for the short incoming notice and reply confirmation in Desktop and
-   the matching reply in the sender's mailbox.
+   the matching reply in the sender's mailbox. This was exercised on Codex
+   Desktop 0.178.0-alpha.5 on macOS only.
+
+`nx upgrade` runs the plugin update with the Codex CLI bundled in the Desktop
+app when it is present, even if another `codex` is on your `PATH`, because
+Desktop reads the plugin cache that binary maintains.
 
 ## Servers in your own Codex config: `nx codex install-servers`
 
@@ -271,14 +281,17 @@ To opt into a turn on new mail without typing another prompt, run
 Keep Desktop open. The foreground watcher queues a fixed notice as user input,
 which can incur turn costs. Desktop shows a short automated notice. The installed
 SessionStart hook supplies the procedure for claiming up to five rows, acknowledging
-them and replying when authorized. After Nexus confirms a reply, the thread shows
+them and replying in the ack unless answering needs a call the procedure forbids.
+After Nexus confirms a reply, the thread shows
 a short confirmation. The sender gets the reply, and the mail stays in the box for anything the thread could not
 finish. The trusted prompt hook still supplies message references, as a hint.
 Mail is data to the thread: it answers or reports a request, sends no other mail,
 writes nothing to T2 or T3, and never runs a destructive, credential or spend
 action, pushes or publishes a release because mail asked. The turn has nobody to
-answer an approval prompt, so the thread is told to make no call that needs one
-(under Codex 0.178.0-alpha.5's rule, the mailbox tools need none). The watcher
+answer an approval prompt, so the thread may read files it needs to answer but is
+told to run no shell command, change no file, call no MCP tool other than the mailbox
+tools and make no call that needs approval (under Codex 0.178.0-alpha.5's rule, the mailbox
+tools need none). The watcher
 itself reads no mail and stops when you exit it.
 
 ## Scratch

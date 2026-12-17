@@ -7,6 +7,7 @@ A successful queue submission is not a receipt. Never retry ambiguous submission
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import time
@@ -77,19 +78,62 @@ def current_owner(client: IdentityClient, thread: str, identity: str) -> Owner:
     return owner
 
 
+def _nx_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version  # noqa: PLC0415
+
+    try:
+        return version("conexus")
+    except PackageNotFoundError:
+        return "unknown"
+
+
+#: The lock is one byte at offset 0 (``nexus._locking``): the holder's record starts after it, so a second process can read it
+#: on Windows, where a byte-range lock also blocks reads.
+_RECORD_AT = 1
+
+
+def _write_holder(fd: int, text: str) -> None:
+    os.ftruncate(fd, _RECORD_AT)
+    os.lseek(fd, _RECORD_AT, os.SEEK_SET)
+    os.write(fd, text.encode("ascii", "replace"))
+
+
+def _refusal(path: Path) -> str:
+    """Who holds the lock, from the record the holder wrote. A holder from an nx that wrote none is an older one."""
+    try:
+        with path.open("rb") as stream:
+            stream.seek(_RECORD_AT)
+            fields = stream.read(128).decode("ascii", "replace").split()
+    except OSError:
+        fields = []
+    if len(fields) == 2 and fields[0].isdigit():
+        return (f"A watcher is already armed for this thread (pid {fields[0]}, nx {fields[1]}). Stop it; "
+                "after an upgrade start it again so it sends the current notice.")
+    return ("A watcher is already armed for this thread. It left no pid record, so an older nx started it. Stop it "
+            "and start it again so it sends the current notice.")
+
+
 @contextmanager
 def exclusive(directory: Path, thread: str) -> Iterator[None]:
-    """Only one foreground watcher per local thread. Keep the sentinel inode across exits."""
+    """Only one foreground watcher per local thread. Keep the sentinel inode across exits.
+
+    The holder writes its pid and nx version after the lock byte, so a refusal can name it.
+    """
     make_user_dir(directory)
-    fd = open_private(directory / f"codex-wake-{thread}.lock", os.O_WRONLY | os.O_CREAT)
+    path = directory / f"codex-wake-{thread}.lock"
+    fd = open_private(path, os.O_WRONLY | os.O_CREAT)
     try:
         try:
             lock_fd(fd, blocking=False)  # lifecycle-gate-allow: one foreground watcher per Desktop thread, no daemon election
         except BlockingIOError as exc:
-            raise WakeError("A watcher is already armed for this thread.") from exc
+            raise WakeError(_refusal(path)) from exc
         try:
+            with contextlib.suppress(OSError):
+                _write_holder(fd, f"{os.getpid()} {_nx_version()}\n")
             yield
         finally:
+            with contextlib.suppress(OSError):
+                os.ftruncate(fd, _RECORD_AT)
             unlock_fd(fd)
     finally:
         os.close(fd)
@@ -98,7 +142,11 @@ def exclusive(directory: Path, thread: str) -> Iterator[None]:
 def _check_ready(home: Path) -> str:
     from nexus.db.http_vector_client import _get  # noqa: PLC0415
 
-    if _get("/version", timeout=REQUEST_SECONDS).get("mailbox_peek_supported") is not True:
+    try:
+        advertised = _get("/version", timeout=REQUEST_SECONDS).get("mailbox_peek_supported")
+    except Exception as exc:  # noqa: BLE001 -- any transport failure is one fact: the engine did not answer
+        raise WakeError(f"The Nexus engine did not answer ({type(exc).__name__}). Check that it is running, then try again.") from exc
+    if advertised is not True:
         raise WakeError("This engine does not advertise owner-checked mailbox_peek.")
     found = codex_doctor.hook_trust(home, time.monotonic() + REQUEST_SECONDS, require_unique=True)
     prompt = [h for h in found[1] if h.event == "UserPromptSubmit"] if found else []
@@ -111,18 +159,33 @@ def _check_ready(home: Path) -> str:
     return starts[0].mail_wake_context
 
 
+_RELOAD = "Restart Desktop, resume the target and run one normal turn."
+_NO_RECEIPT: dict[str, str] = {
+    "missing": f"The target thread has no receipt for the installed mail procedure. {_RELOAD} "
+               "If it still fails, check the nx-hook on Desktop's PATH.",
+    "install": f"The target thread's receipt came from a different nx install (nx was reinstalled, or another nx-hook runs). {_RELOAD}",
+    "copy": f"The target thread's receipt came from another copy of the plugin (the plugin was updated). {_RELOAD}",
+    "content": f"The target thread's receipt is for an older mail procedure. {_RELOAD}",
+}
+
+
 def _check_thread_ready(home: Path, thread: str) -> None:
-    if not codex_wake_context.matches(thread, _check_ready(home)):
-        raise WakeError("The target thread has no receipt for the installed mail procedure. Restart Desktop, "
-                        "resume the target and run one normal turn. If it still fails, check the nx-hook on Desktop's PATH.")
+    if (why := codex_wake_context.compare(thread, _check_ready(home))) is not None:
+        raise WakeError(_NO_RECEIPT[why])
 
 
 def check(thread: str, identity: str) -> Owner:
     """Verify the installed hooks and the live target without arming or queueing."""
     _check_thread_ready(codex_doctor.codex_home().resolve(), thread)
     _executable()
-    with closing(IdentityClient.from_config(timeout=REQUEST_SECONDS)) as client:
-        return current_owner(client, thread, identity)
+    try:
+        with closing(IdentityClient.from_config(timeout=REQUEST_SECONDS)) as client:
+            return current_owner(client, thread, identity)
+    except WakeError:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- an unreachable engine is a message, not a traceback
+        raise WakeError(f"The Nexus engine did not answer the live binding check ({type(exc).__name__}). "
+                        "Check that it is running, then try again.") from exc
 
 
 def _executable() -> Path:

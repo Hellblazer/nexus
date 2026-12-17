@@ -191,6 +191,22 @@ def test_session_start_carries_the_codex_guidance_without_the_skill_file_sentenc
     assert "grants no new authority" in text
 
 
+def test_a_receipt_failure_never_costs_the_session_context(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review I3: Path.home() raises RuntimeError, not OSError, when no home can be found, and that used to unwind the whole hook."""
+    monkeypatch.setenv("PLUGIN_ROOT", str(_plugin(tmp_path)))
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("nexus.codex_wake.context.nexus_config_dir", no_home)
+        result = start.run({"session_id": THREAD, "source": "startup", "hook_event_name": "SessionStart"})
+    assert not result.crashed
+    text = _context(result)
+    assert "## Nexus mail wake" in text and "## Running this workflow in Codex" in text
+    assert not (home / "codex-mail-wake-context").exists()
+
+
 def test_session_start_without_the_asset_does_not_instruct_mail_handling(home: Path) -> None:
     text = " ".join(_context(start.run({"session_id": THREAD, "source": "startup"})).split())
     assert "## Nexus mail wake" not in text

@@ -3,32 +3,53 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID
 
+import structlog
+
 from nexus._winsec import make_user_dir
 from nexus.config import nexus_config_dir
 
+_log = structlog.get_logger(__name__)
+
+_DIGEST_HEX = 64
+#: Three sha256 digests, ``<content>.<copy>.<install>``: the procedure's bytes, the resolved path of its cached copy and the
+#: ``sys.prefix`` of the nx that wrote the receipt. They are separate so a mismatch can say which one moved.
+_FINGERPRINT_LEN = 3 * _DIGEST_HEX + 2
+
+
+def _digest(*parts: bytes) -> str:
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(part)
+    return digest.hexdigest()
+
 
 def read_policy(root: Path | None) -> tuple[str, str]:
-    """Return the bounded procedure and a fingerprint of its specific cached copy."""
+    """Return the bounded procedure and a fingerprint of its specific cached copy.
+
+    The fingerprint holds no modification time: the content digest already covers a changed file, so an mtime term only
+    turned a harmless re-extraction of the same bytes into a stopped watcher.
+    """
     if root is None:
         return "", ""
     path = root / "hooks" / "mail-wake.md"
     try:
         with path.open("rb") as stream:
             data = stream.read(4097)
-            mtime_ns = os.fstat(stream.fileno()).st_mtime_ns
-        if len(data) <= 4096 and (text := data.decode("utf-8").strip()):
-            digest = hashlib.sha256(data)
-            digest.update(f"\0{path.resolve()}\0{mtime_ns}\0{Path(sys.prefix).resolve()}".encode())
-            return text, digest.hexdigest()
+        if len(data) > 4096 or not (text := data.decode("utf-8").strip()):
+            return "", ""
     except (OSError, UnicodeError):
-        pass
-    return "", ""
+        return "", ""
+    try:
+        parts = (_digest(data), _digest(str(path.resolve()).encode()), _digest(str(Path(sys.prefix).resolve()).encode()))
+    except Exception:  # noqa: BLE001 -- a receipt problem must not cost the thread its procedure text
+        _log.warning("codex_wake_fingerprint_failed", exc_info=True)
+        return text, ""
+    return text, ".".join(parts)
 
 
 def _receipt_path(thread: object) -> Path | None:
@@ -43,11 +64,15 @@ def _receipt_path(thread: object) -> Path | None:
 
 
 def record(thread: object, fingerprint: str) -> None:
-    """Record the hook's output for this thread, clearing old evidence on an empty output."""
-    path = _receipt_path(thread)
-    if path is None or (not fingerprint and not path.is_file()):
-        return
+    """Record the hook's output for this thread, clearing old evidence on an empty output.
+
+    Never raises: a failure here (no home directory, an unwritable config directory) leaves the thread without a receipt,
+    which wake refuses, and the rest of the SessionStart output stays available.
+    """
     try:
+        path = _receipt_path(thread)
+        if path is None or (not fingerprint and not path.is_file()):
+            return
         make_user_dir(path.parent)
         stream = NamedTemporaryFile(dir=path.parent, delete=False)
         temporary = Path(stream.name)
@@ -57,18 +82,32 @@ def record(thread: object, fingerprint: str) -> None:
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
-    except OSError:
-        # Wake refuses a missing receipt. Keep the rest of the SessionStart output available.
-        return
+    except Exception:  # noqa: BLE001 -- see the docstring
+        _log.warning("codex_wake_receipt_failed", exc_info=True)
+
+
+def compare(thread: str, fingerprint: str) -> str | None:
+    """None when the thread's receipt is for this copy and install, else why not: ``missing``, ``install``, ``copy`` or ``content``."""
+    path = _receipt_path(thread)
+    if path is None or not fingerprint:
+        return "missing"
+    try:
+        with path.open("rb") as stream:
+            held = stream.read(_FINGERPRINT_LEN + 1).decode("ascii")
+    except (OSError, UnicodeError):
+        return "missing"
+    if held == fingerprint:
+        return None
+    have, want = held.split("."), fingerprint.split(".")
+    if len(have) != 3 or len(want) != 3:
+        return "content"
+    # the install is named first: after nx is reinstalled every receipt differs there, whatever else did or did not change
+    for reason, index in (("install", 2), ("copy", 1), ("content", 0)):
+        if have[index] != want[index]:
+            return reason
+    return "content"
 
 
 def matches(thread: str, fingerprint: str) -> bool:
     """Check the exact receiving thread and installed copy without inspecting its transcript."""
-    path = _receipt_path(thread)
-    if path is None or not fingerprint:
-        return False
-    try:
-        with path.open("rb") as stream:
-            return stream.read(65) == fingerprint.encode("ascii")
-    except OSError:
-        return False
+    return compare(thread, fingerprint) is None
