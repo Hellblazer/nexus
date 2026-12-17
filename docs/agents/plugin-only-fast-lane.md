@@ -51,7 +51,12 @@ git worktree add ../nexus-wt/release-vX.Y.N -b release/vX.Y.N vX.Y.Z
 # their commits: pick the ledger's commits, not everything the range lists.
 git log --reverse --format='%h %s' vX.Y.Z..origin/develop -- conexus sn tool-spill prose-edit codex .claude-plugin/marketplace.json .agents/plugins/marketplace.json
 git cherry-pick -x <sha> [<sha> ...]     # -x records the develop sha in each message
+# before the first push, and again before every later push of this branch (nexus-zzbtl):
+git fetch origin develop
+uv run python scripts/check_release_picks_green.py --release-ref HEAD --base vX.Y.Z --develop origin/develop
 ```
+
+The picks gate refuses a pick whose develop twin has no green develop CI run yet (wait for the run), a pick from a commit that is not on develop, and a pick whose content CI at its covering develop commit did not test; exit 2 means gh or git could not be read, and a pick whose source sha this clone lacks says to fetch. On this lane the cut point has nothing behind it, so only the picks are judged one by one. A commit written on the branch (the bump) is listed as release-only.
 
 The nx code under test is the tag's own, so there is no main/develop skew and
 The skill's Step 7 pre-merge of `main` has nothing to do. A conflict in `CHANGELOG.md` or

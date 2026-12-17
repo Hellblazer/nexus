@@ -236,7 +236,8 @@ def test_the_skill_keeps_a_pointer_section_to_the_lane_document() -> None:
     text = SKILL.read_text(encoding="utf-8")
     assert f"## {HEADING}" in text
     assert "docs/agents/plugin-only-fast-lane.md" in text
-    assert "cherry-pick -x" not in text, "the lane's steps have crept back into the skill"
+    # the picks gate's call (nexus-zzbtl) says `git cherry-pick -x <sha>` for any release branch; the lane's own pick line stays in the document
+    assert "git cherry-pick -x <sha> [<sha> ...]" not in text, "the lane's steps have crept back into the skill"
 
 
 def test_lane_states_its_full_tree_coverage_without_the_removed_battery_legs() -> None:
