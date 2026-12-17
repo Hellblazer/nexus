@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import time
 from pathlib import Path
@@ -54,6 +55,7 @@ def places(hosts: Hosts) -> Places:
 
 
 def bake_entry(places: Places, version: str = VER, py: str = PY, **kw) -> str:
+    kw.setdefault("uv_version", "unknown")  # a uv the host's own uv is not compared with (a test below fakes one)
     return entry_dir(places.baker_installs, version, PLAT, py, **kw).name
 
 
@@ -80,6 +82,8 @@ def test_publish_writes_the_install_entry_beside_the_seeds_with_the_streams_hash
     assert man["tar_sha256"] == hashlib.sha256(tar.read_bytes()).hexdigest() and man["tar_bytes"] == tar.stat().st_size
     assert (man["name"], man["platform"], man["from_version"], man["kind"]) == (name, PLAT, VER, "install")
     assert man["key_inputs"] == ic.key_inputs(VER, PLAT, PY) and man["cache_schema"] == ic.SCHEMA
+    ent = json.loads((places.baker_installs / name / "manifest.json").read_text())
+    assert man["tree"] == ent["tree"] and man["uv_version"] == ent["uv_version"], "the store's record carries the entry's digest"
 
 
 def test_an_install_entry_is_read_from_the_install_root_not_the_seed_cache(places: Places, hosts: Hosts) -> None:
@@ -113,8 +117,10 @@ def test_publishing_what_the_store_holds_is_a_skip_unless_replace(places: Places
 def test_cache_entry_of_names_the_install_of_a_version(places: Places) -> None:
     name = bake_entry(places)
     assert st.cache_entry_of(places.baker(), VER, "install") == name
-    with pytest.raises(st.StoreError, match="7.99.0-install"):
+    with pytest.raises(st.StoreError, match="7.99.0-install.*install cache"):
         st.cache_entry_of(places.baker(), "7.99.0", "install")
+    with pytest.raises(st.StoreError, match="seed cache"):
+        st.cache_entry_of(places.baker(), VER, "real")
 
 
 # --- fetch --------------------------------------------------------------------------------------------------------------
@@ -134,7 +140,7 @@ def test_a_fetched_install_entry_is_found_by_the_run_and_holds_the_bakes_files(p
     assert res.line().startswith(f"INSTALL FETCH: fetched {name}") and f"-> {places.run_installs}" in res.line()
     found, why = ic.find(places.run_installs, VER, PLAT, PY)
     assert found is not None, why
-    assert (found.uv_dir / "archive-v0" / "torch.bin").read_bytes() == (places.baker_installs / name / "uv" / "archive-v0" / "torch.bin").read_bytes()
+    assert (found.uv_dir / "archive-v0" / "abc" / "torch.bin").read_bytes() == (places.baker_installs / name / "uv" / "archive-v0" / "abc" / "torch.bin").read_bytes()
     assert not [p for p in places.run_installs.iterdir() if p.name.startswith(".")], "no temp dir left"
     assert not hosts.run_cache.exists(), "the seed cache is not where it went"
 
@@ -292,3 +298,109 @@ def test_an_install_entry_is_relayed_under_a_longer_ceiling_than_a_seed(places: 
     k, _ = baked(hosts, Path(hosts.root), from_version="7.99.0", platform=PLAT)
     assert st.publish(hosts.baker("me@baker"), k.name, hosts.store("me@chas")).status == "published"
     assert seen == [st.INSTALL_RELAY_CEILING_S, st.INSTALL_RELAY_CEILING_S, st.RELAY_CEILING_S]
+
+
+# --- a rebake reaches the hosts; a defective copy is not relayed again; a digest is checked after the unpack ---------------
+
+
+def _rebake(places: Places, hosts: Hosts, uv_bytes: int) -> str:
+    """The same key baked again with other content, published over the old one."""
+    shutil.rmtree(places.baker_installs / NAME)
+    name = bake_entry(places, uv_bytes=uv_bytes)
+    assert name == NAME and publish(places, hosts, name, replace=True).status == "published"
+    return name
+
+
+def _store_sha(hosts: Hosts) -> str:
+    return json.loads((hosts.shared / PLAT / f"{NAME}.manifest.json").read_text())["tar_sha256"]
+
+
+def test_a_fetch_stamps_the_stores_hash_into_the_hosts_manifest(places: Places, hosts: Hosts) -> None:
+    publish(places, hosts, bake_entry(places))
+    assert fetch(places, hosts).status == "fetched"
+    man = json.loads((places.run_installs / NAME / "manifest.json").read_text())
+    assert man["store_tar_sha256"] == _store_sha(hosts) and man["tree"]["sha256"]
+
+
+def test_a_rebaked_entry_replaces_the_hosts_copy_and_nothing_is_left_beside_it(places: Places, hosts: Hosts) -> None:
+    publish(places, hosts, bake_entry(places, uv_bytes=2 * 1024 * 1024))
+    assert fetch(places, hosts).status == "fetched"
+    first = _store_sha(hosts)
+    _rebake(places, hosts, 3 * 1024 * 1024)
+    assert _store_sha(hosts) != first
+    res = fetch(places, hosts)
+    assert res.status == "fetched" and "replaced" in res.reason, (res.status, res.reason)
+    d = places.run_installs / NAME
+    assert (d / "uv" / "archive-v0" / "abc" / "torch.bin").stat().st_size == 3 * 1024 * 1024
+    assert json.loads((d / "manifest.json").read_text())["store_tar_sha256"] == _store_sha(hosts)
+    assert [p.name for p in places.run_installs.iterdir()] == [NAME]
+    assert fetch(places, hosts).status == "present", "and the next fetch finds it current"
+
+
+def test_a_locally_baked_entry_that_is_the_stores_copy_is_present_and_a_different_bake_is_stale(places: Places, hosts: Hosts) -> None:
+    """A bake host's own root holds the entry it published (no store hash stamped): the tree digests say whether it is current."""
+    name = bake_entry(places)
+    publish(places, hosts, name)
+    here = st.Endpoint(None, install_root=str(places.baker_installs))
+    assert st.fetch(hosts.store(), here, VER, kind="install", platform=PLAT, tree=st.InstallTree(PY)).status == "present"
+    _rebake(places, hosts, 5 * 1024 * 1024)
+    shutil.rmtree(places.baker_installs / NAME)
+    entry_dir(places.baker_installs, VER, PLAT, PY, uv_bytes=2 * 1024 * 1024, uv_version="unknown")  # the older bake, still on this host
+    res = st.fetch(hosts.store(), here, VER, kind="install", platform=PLAT, tree=st.InstallTree(PY))
+    assert res.status == "fetched" and "replaced" in res.reason
+
+
+def test_a_copy_this_host_found_defective_is_not_relayed_again_until_the_store_has_a_new_one(places: Places, hosts: Hosts, ssh: Path) -> None:
+    publish(places, hosts, bake_entry(places))
+    sha = _store_sha(hosts)
+    ic.add_tombstone(places.run_installs, sha, "found corrupt")
+    ssh.write_text("")
+    res = st.fetch(hosts.store("nxtest@chas"), places.runner("me@run"), VER, kind="install", platform=PLAT, tree=st.InstallTree(PY))
+    assert res.status == "blamed" and "defective" in res.reason and "bake --install-only" in res.reason
+    assert res.line().startswith(f"INSTALL FETCH: blamed {NAME}")
+    assert not [ln for ln in ssh.read_text().splitlines() if ".tar.zst" in ln], "nothing was relayed"
+    assert not (places.run_installs / NAME).exists()
+    _rebake(places, hosts, 3 * 1024 * 1024)
+    assert fetch(places, hosts).status == "fetched", "a rebake has another hash, so the tombstone does not hold it"
+
+
+def test_a_store_entry_baked_by_another_uv_minor_is_needs_bake_and_not_relayed(places: Places, hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    publish(places, hosts, bake_entry(places, uv_version="uv 0.12.24 (x86_64-unknown-linux-gnu)"))
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    (bindir / "uv").write_text('#!/bin/sh\necho "uv 0.13.6 (329bf9448 2026-10-26 aarch64-apple-darwin)"\n')
+    (bindir / "uv").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    res = fetch(places, hosts)
+    assert res.status == "needs-bake" and "uv 0.12" in res.reason and "uv 0.13" in res.reason
+    assert not places.run_installs.exists()
+    (bindir / "uv").write_text('#!/bin/sh\necho "uv 0.12.99 (x)"\n')
+    assert fetch(places, hosts).status == "fetched", "a patch release of the same minor is fine"
+
+
+def test_a_tree_that_is_not_what_its_manifest_recorded_is_refused_after_the_unpack_and_leaves_nothing(places: Places, hosts: Hosts) -> None:
+    name = bake_entry(places)
+    (places.baker_installs / name / "uv" / "archive-v0" / "abc" / "torch.bin").write_bytes(b"z" * 2 * 1024 * 1024)  # same size, other bytes
+    assert publish(places, hosts, name).status == "published"
+    res = fetch(places, hosts)
+    assert res.status == "failed" and "digest" in res.reason and "not the tree that was baked" in res.reason
+    assert not places.run_installs.exists() or list(places.run_installs.iterdir()) == []
+
+
+def test_an_interrupt_in_the_middle_of_a_fetch_leaves_no_temp_dir(places: Places, hosts: Hosts, monkeypatch: pytest.MonkeyPatch) -> None:
+    publish(places, hosts, bake_entry(places))
+
+    def boom(*_a, **_k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(st, "_stamp_use", boom)
+    with pytest.raises(KeyboardInterrupt):
+        fetch(places, hosts)
+    assert list(places.run_installs.iterdir()) == []
+
+
+def test_a_host_without_python3_skips_the_digest_check_and_says_so(places: Places, hosts: Hosts, monkeypatch: pytest.MonkeyPatch) -> None:
+    publish(places, hosts, bake_entry(places))
+    monkeypatch.setattr(st, "_verify_remote_tree", lambda *_a: (False, ""))
+    res = fetch(places, hosts)
+    assert res.status == "fetched" and "not digest-checked" in res.reason

@@ -87,7 +87,12 @@ STORE_SCHEMA = 1
 #: A relay of one entry (about 1 GB compressed, seconds on a LAN) that runs longer than this is killed and reported.
 RELAY_CEILING_S = 600.0
 #: An install cache is bigger: conexus 7.76.0's is 8.5 GB unpacked and 3.8 GB compressed (chas, 2026-12-16), against 2 GB a seed.
+#: The 1800 s is a GUESS (three times the seed's), not a measurement: a same-host fetch took 22 s and a publish 66 s on chas, and
+#: no relay of an install cache over a real LAN has been timed. It is only the point where a stuck relay is killed.
 INSTALL_RELAY_CEILING_S = 1800.0
+#: The cold install of a bake (also a guess: the 7.76.0 install took 245 s on chas on a good day; the step's own 900 s ceiling
+#: was passed twice on a slow one). A bake has no gate to fail, so it gets room.
+INSTALL_BAKE_CEILING_S = 3600.0
 #: ServerAlive: a relay whose far end dies without a FIN is found in about two minutes, not at the 600 s ceiling.
 SSH_OPTIONS: tuple[str, ...] = (
     "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4",
@@ -454,6 +459,8 @@ def publish(
             "seeder": man.get("seeder"), "saved_at": man.get("saved_at"), "baked_at": _now(),
             "cache_schema": man.get("schema"), "compression": codec, "tar_sha256": rel.sha256, "tar_bytes": rel.size,
         }
+        if area == "install":
+            record["tree"], record["uv_version"] = man.get("tree"), man.get("uv_version")
         _read_back(shared, d, tmp_tar, codec, rel.size)
         tmp_json = f".tmp-{name}.{token}.json"
         shared.run(
@@ -480,7 +487,7 @@ def cache_entry_of(src: Endpoint, from_version: str, kind: str) -> str:
     out = src.run(f'R={root}; ls -1 "$R" 2>/dev/null; exit 0').decode().split()
     names = sorted(n for n in out if re.fullmatch(rf"{re.escape(group)}-[0-9a-f]{{16}}", n))
     if not names:
-        raise StoreError(f"{src.label} holds no {group} entry in its seed cache")
+        raise StoreError(f"{src.label} holds no {group} entry in its {'install' if kind == install_cache.KIND else 'seed'} cache")
     if len(names) == 1:
         return names[0]
     saved = {}
@@ -495,7 +502,7 @@ def cache_entry_of(src: Endpoint, from_version: str, kind: str) -> str:
 
 @dataclass
 class Fetched:
-    status: str  # fetched | present | none | needs-bake | failed
+    status: str  # fetched | present | none | needs-bake | blamed | failed
     from_version: str = ""
     name: str = ""
     reason: str = ""
@@ -513,6 +520,67 @@ class Fetched:
         where = f" -> {self.cache_root}" if self.cache_root else ""
         what = self.name or self.from_version
         return f"{self.area.upper()} FETCH: {self.status} {what}{extra}{where}{': ' + self.reason if self.reason else ''}"
+
+
+def _drop_tmp(target: Endpoint, area: str, tmp: str) -> None:
+    """Remove a fetch's temp dir on the target. Never raises: it runs while an error or a signal is on its way out."""
+    if not tmp:
+        return
+    with contextlib.suppress(Exception):
+        target.run(f'R={target.area(area)}; rm -rf "$R"/{shlex.quote(tmp)}', timeout=120)
+
+
+def _install_refusal(target: Endpoint, c: str, man: dict) -> tuple[str, str] | None:
+    """(status, why) when the store's install entry is not to be relayed to ``target``: this host found that very copy
+    defective and left a tombstone (relaying it again would only fail the same way), or it was baked by a uv whose cache layout
+    this host's uv may not read. None otherwise."""
+    sha = str(man.get("tar_sha256", ""))
+    if re.fullmatch(r"[0-9a-f]{64}", sha) and target.test(f'R={c}; [ -f "$R"/{install_cache.TOMBSTONES}/{sha} ]'):
+        return "blamed", (f"this host found the store's copy ({sha[:12]}) defective and removed it; rebake and publish "
+                          "(bake --install-only) to replace it")
+    store_uv = install_cache.uv_minor(str(man.get("uv_version") or ""))
+    if store_uv is not None:
+        with contextlib.suppress(StoreError):
+            here = install_cache.uv_minor(target.run("command -v uv >/dev/null 2>&1 && uv --version; exit 0").decode())
+            if here is not None and here != store_uv:
+                return "needs-bake", (f"baked by uv {store_uv[0]}.{store_uv[1]}, and {target.label} has uv {here[0]}.{here[1]}: "
+                                      "bake on a host with this uv")
+    return None
+
+
+def _install_entry_is_stale(target: Endpoint, c: str, name: str, man: dict) -> bool:
+    """True when the host's entry ``name`` is not the store's copy: a fetch stamps the store's ``tar_sha256`` into the entry's
+    manifest; a locally baked entry has none and is the store's copy when the two recorded tree digests agree."""
+    try:
+        have = json.loads(target.run(f'R={c}; cat "$R"/{shlex.quote(name)}/manifest.json'))
+    except (StoreError, ValueError):
+        return True
+    if have.get("store_tar_sha256"):
+        return have["store_tar_sha256"] != man.get("tar_sha256")
+    return (have.get("tree") or {}).get("sha256") != (man.get("tree") or {}).get("sha256")
+
+
+#: Run on the host that holds the unpacked entry, after the install cache module's own source (``python3 -``): the tree digest
+#: check of ``install_cache.verify``, which needs nothing the host may lack but a python3 (3.9 is enough).
+_VERIFY_TAIL = """
+
+if __name__ == "__main__":
+    import sys as _sys
+
+    _d = Path(_sys.argv[1])
+    _man = json.loads((_d / "manifest.json").read_text(encoding="utf-8"))
+    print(verify(Entry(str(_man.get("key", "")), _d, _man), _man) or "ok")
+"""
+
+
+def _verify_remote_tree(target: Endpoint, c: str, entry: str) -> tuple[bool, str]:
+    """(checked, why not): the unpacked ``entry`` against the tree digest its manifest recorded at bake time, computed where it
+    lies. ``checked`` False when the host has no python3 (every run checks again before it uses the entry)."""
+    if not target.test("command -v python3 >/dev/null 2>&1"):
+        return False, ""
+    program = Path(install_cache.__file__).read_text(encoding="utf-8") + _VERIFY_TAIL
+    out = target.run(f'R={c}; python3 - "$R"/{shlex.quote(entry)}', input=program.encode(), timeout=1800.0).decode().strip()
+    return True, "" if out == "ok" else out
 
 
 def list_group(shared: Endpoint, platform: str, group: str) -> list[dict]:
@@ -533,11 +601,20 @@ def list_group(shared: Endpoint, platform: str, group: str) -> list[dict]:
     return sorted(found, key=lambda m: (str(m.get("baked_at", "")), str(m["name"])), reverse=True)
 
 
-def _finalize_script(cache: str, tmp: str, name: str) -> str:
+def _finalize_script(cache: str, tmp: str, name: str, *, replace: bool = False) -> str:
     """Put the unpacked ``tmp`` dir in the cache as ``name`` without clobbering. ``mv`` of a directory onto an existing one
     moves it INSIDE, so a fetch that lost the race to a concurrent fetch of the same name would nest its dir in the winner's:
-    the check and the mv are not one step, and the leftover is removed after."""
+    the check and the mv are not one step, and the leftover is removed after. ``replace`` is for an entry that is there but
+    stale (the store was rebaked): the old one is renamed aside, the new one renamed in, and the old one removed, so a
+    reader finds a whole entry or none."""
     n, t = shlex.quote(name), shlex.quote(tmp)
+    if replace:
+        return (
+            f'R={cache}; T="$R"/{t}; N="$R"/{n}; A="$R"/.old-{n}.$$; '
+            'if [ -e "$N" ]; then mv "$N" "$A" || exit 1; mv "$T" "$N" || { mv "$A" "$N"; rm -rf "$T"; exit 1; }; '
+            'else mv "$T" "$N" || exit 1; fi; '
+            'rm -rf "$A" "$T"; [ -f "$N"/manifest.json ] || exit 1'
+        )
     return (
         f'R={cache}; T="$R"/{t}; N="$R"/{n}; '
         'if [ -e "$N" ]; then rm -rf "$T"; else mv "$T" "$N" 2>/dev/null || true; fi; '
@@ -545,7 +622,7 @@ def _finalize_script(cache: str, tmp: str, name: str) -> str:
     )
 
 
-def _stamp_use(target: Endpoint, c: str, entry: str) -> None:
+def _stamp_use(target: Endpoint, c: str, entry: str, extra: dict | None = None) -> None:
     """Make the fetch a use: set ``last_used_at`` to now in the manifest of ``entry`` (a dir of the cache: the one just
     unpacked, or one already there). The cache ages an entry from it (30 days), and a value already older than that gets the
     entry swept by the first restore beside it. Written through a temp file and a rename, as the cache's own ``_touch`` does,
@@ -553,6 +630,7 @@ def _stamp_use(target: Endpoint, c: str, entry: str) -> None:
     t = shlex.quote(entry)
     man = json.loads(target.run(f'R={c}; cat "$R"/{t}/manifest.json'))
     man["last_used_at"] = _now()
+    man.update(extra or {})
     target.run(f'R={c}; T="$R"/{t}; cat > "$T"/.manifest.json.tmp && mv "$T"/.manifest.json.tmp "$T"/manifest.json',
                input=(json.dumps(man, indent=1) + "\n").encode())
 
@@ -591,13 +669,21 @@ def fetch(
         name = _safe(str(man["name"]), "entry name")
         c = target.area(area)
         root = target.run(f"echo {c}").decode().strip()
+        replacing = False
+        if area == "install":
+            blamed = _install_refusal(target, c, man)
+            if blamed:
+                return Fetched(blamed[0], version, name, blamed[1], seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
         if target.test(f'R={c}; [ -f "$R"/{shlex.quote(name)}/manifest.json ]'):
-            why = "already in the host's cache"
-            try:
-                _stamp_use(target, c, name)  # finding it is a use too: a present entry can be as old as a fetched one
-            except (StoreError, ValueError, KeyError) as exc:
-                why += f"; its last use could not be recorded ({exc})"
-            return Fetched("present", version, name, why, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
+            if area == "install" and _install_entry_is_stale(target, c, name, man):
+                replacing = True  # the store was rebaked under this name: the host's copy is the old bake
+            else:
+                why = "already in the host's cache"
+                try:
+                    _stamp_use(target, c, name)  # finding it is a use too: a present entry can be as old as a fetched one
+                except (StoreError, ValueError, KeyError) as exc:
+                    why += f"; its last use could not be recorded ({exc})"
+                return Fetched("present", version, name, why, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
         codec = str(man.get("compression") or "zstd")  # an entry from before the field was zstd
         if codec not in CODECS:
             raise StoreError(f"the entry is compressed with {codec!r}, which this fetch does not know")
@@ -631,14 +717,26 @@ def fetch(
                 raise StoreError(f"the stream is {rel.size} bytes with sha256 {rel.sha256[:12]}, the store's manifest says "
                                  f"{want[1]} bytes and {want[0][:12]}")
             size = rel.size
-        _stamp_use(target, c, tmp)
-        target.run(_finalize_script(c, tmp, name))
-        return Fetched("fetched", version, name, bytes=size, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
+        note = ""
+        if area == "install":
+            checked, bad = _verify_remote_tree(target, c, tmp)
+            if bad:
+                raise StoreError(f"the unpacked cache is not the tree that was baked: {bad}")
+            if not checked:
+                note = "not digest-checked here (no python3 on the host); every run checks it before use"
+            _stamp_use(target, c, tmp, {"store_tar_sha256": want[0]})
+        else:
+            _stamp_use(target, c, tmp)
+        target.run(_finalize_script(c, tmp, name, replace=replacing))
+        if replacing:
+            note = "; ".join(x for x in ("replaced the older bake of this entry", note) if x)
+        return Fetched("fetched", version, name, note, bytes=size, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
     except (StoreError, KeyError, ValueError, TypeError, OSError) as exc:
-        if tmp:
-            with contextlib.suppress(StoreError):
-                target.run(f'R={target.area(area)}; rm -rf "$R"/{shlex.quote(tmp)}')
+        _drop_tmp(target, area, tmp)
         return Fetched("failed", version, name, f"{type(exc).__name__}: {exc}", seconds=time.monotonic() - t0, platform=plat, area=area)
+    except BaseException:
+        _drop_tmp(target, area, tmp)  # a signal or an interrupt in the middle of a relay leaves no 8 GB temp dir behind
+        raise
 
 
 # --- after a full seed: publish from the run host, when it holds the store -----------------------------------------------
@@ -770,7 +868,7 @@ def bake(
                 return ur.run_step(name, argv, env={**env, **env_extra}, cwd=cwd, silence_limit_s=None, ceiling_s=ceiling_s, log_dir=logs)
 
             ib = install_cache.bake_install(runner, version=version, python=cfg.python, root=iroot, platform=here,
-                                            uv_version=_uv_version(env), ceiling_s=ur.INSTALL_PREV_CEILING_S, log=log)
+                                            uv_version=_uv_version(env), ceiling_s=INSTALL_BAKE_CEILING_S, log=log)
             out.install = InstallBaked(ib.ok, ib.reason, ib.name, ib.uv_bytes)
             if ib.ok:
                 if target is None:

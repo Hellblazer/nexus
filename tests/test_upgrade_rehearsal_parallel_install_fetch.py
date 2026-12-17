@@ -24,7 +24,7 @@ def _with_install(pool: dict, tmp_path: Path) -> tuple[str, Path]:
     run_installs = tmp_path / "runner" / "installs"
     pool["env"]["NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE"] = str(run_installs)
     baker = tmp_path / "baker" / "installs"
-    name = entry_dir(baker, START, sc.platform_tag(), st.install_tree().python).name
+    name = entry_dir(baker, START, sc.platform_tag(), st.install_tree().python, uv_version="unknown").name
     res = st.publish(st.Endpoint(None, install_root=str(baker)), name, h.store(), area="install")
     assert res.status == "published", res.reason
     return name, run_installs

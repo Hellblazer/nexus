@@ -42,7 +42,7 @@ and the entry stays. An entry is removed (and tombstoned) only for a named defec
 uv error whose text names the cache. A timeout, a network failure or a full disk is not the cache's fault. The step's row
 says which way it went and how many MB uv still fetched from PyPI (``label``).
 
-Standard library only.
+Standard library only, and runnable on a host's own python3 (3.9 or later): ``fetch`` ships this file there to check the tree.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ import re
 import shutil
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -184,8 +184,11 @@ def tree_stats(base: Path) -> tuple[int, int]:
 def _file_digest(full: str) -> str:
     if os.path.islink(full):
         return "l:" + os.readlink(full)
+    h = hashlib.sha256()
     with open(full, "rb") as f:
-        return "f:" + hashlib.file_digest(f, "sha256").hexdigest()
+        while block := f.read(1 << 20):
+            h.update(block)
+    return "f:" + h.hexdigest()
 
 
 def tree_digest(base: Path) -> Tree:
@@ -196,7 +199,7 @@ def tree_digest(base: Path) -> Tree:
         hexes = list(pool.map(_file_digest, [full for _rel, full in files]))
     h = hashlib.sha256()
     total = 0
-    for (rel, full), digest in zip(files, hexes, strict=True):
+    for (rel, full), digest in zip(files, hexes):
         size = os.lstat(full).st_size
         total += size
         h.update(f"{rel}\0{size}\0{digest}\n".encode())

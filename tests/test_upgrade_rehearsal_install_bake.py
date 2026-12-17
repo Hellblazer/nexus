@@ -187,3 +187,16 @@ def test_install_only_prints_no_seed_line_and_exits_by_the_install(monkeypatch: 
     assert rc == 0 and "SEED BAKE" not in out and "INSTALL BAKE: PUBLISHED" in out
     rc, out, _ = _main_with(monkeypatch, st.Baked(False, reason="this host is linux-x86_64, not plan9-mips"), capsys, "--install-only")
     assert rc == 1 and "INSTALL BAKE: FAILED 7.76.0: this host is" in out
+
+
+def test_the_bake_installs_under_its_own_larger_ceiling_not_the_steps(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float] = []
+    real = st.install_cache.bake_install
+
+    def spy(run, **kw):
+        seen.append(kw["ceiling_s"])
+        return real(run, **kw)
+
+    monkeypatch.setattr(st.install_cache, "bake_install", spy)
+    assert run_bake(world, install_only=True).ok
+    assert seen == [st.INSTALL_BAKE_CEILING_S] and st.INSTALL_BAKE_CEILING_S > ur.INSTALL_PREV_CEILING_S
