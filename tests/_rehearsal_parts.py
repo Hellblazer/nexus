@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -117,3 +120,31 @@ def _two(tmp_path: Path, a: dict, b: dict) -> list[Path]:
 
 def _split() -> tuple[dict, dict]:
     return _part(["7.76.0", "8.7.1"]), _part(["7.99.0", "8.2.0", "8.2.0+engine-first"], host="qwent")
+
+
+#: What the parallel script needs from a tree: itself, the interpreter resolver, the merge and driver modules, the seed
+#: store and the seeder files the seed key hashes. The tests run it from a throwaway git repository holding copies of
+#: these, so the clean-tree and part-worktree rules apply to a tree the test controls and not to the checkout under test.
+SANDBOX_GLOBS = (
+    "tests/e2e/upgrade-rehearsal-parallel.sh",
+    "tests/e2e/upgrade-rehearsal.sh",
+    "tests/e2e/lib/python.sh",
+    "scripts/upgrade_rehearsal*.py",
+    "scripts/upgrade_boot_*.py",
+    "pyproject.toml",
+)
+GIT_QUIET = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+
+
+def make_sandbox(dest: Path) -> Path:
+    """A one-commit git repository at ``dest`` holding the files the parallel script runs from."""
+    for pattern in SANDBOX_GLOBS:
+        for src in REPO.glob(pattern):
+            target = dest / src.relative_to(REPO)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["git", "init", "-q", "-b", "main", str(dest)], check=True, env=env)
+    subprocess.run(["git", "-C", str(dest), "add", "-A"], check=True, env=env)
+    subprocess.run([*GIT_QUIET, "-C", str(dest), "commit", "-q", "-m", "sandbox"], check=True, env=env)
+    return dest

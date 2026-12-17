@@ -415,8 +415,11 @@ from 7.99.0, because the cache was per host and any seeder edit missed it in sil
 entry records the seeder files' hashes, and a hit whose files differ names it on the prepare
 row ("seeder changed since bake <date>; bump SEED_FORMAT and rebake if its output changed").
 A shared baked store on chas, `scripts/upgrade_rehearsal_seed_store.py`, holds one entry per
-platform and start; the parallel script fetches each host's entries into its cache before it
-dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake` makes them.
+platform and start; the parallel script fetches each start's entry into the cache of the
+start's planned host and of the other Linux hosts in `--hosts` (lab-remote moves a plain
+`--host` run only within an OS family), and into hellmini only for a start planned there,
+before it dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake`
+makes them.
 The 7.76.0 start's `install-prev` ran past its 900 s ceiling twice on chas (2026-12-16, torch
 at 260 of 847 MB; a bake of the same version earlier that night got through), so a slow PyPI
 download failed the start as non-vacuity. A bake now also keeps the uv wheel cache of its cold

@@ -369,11 +369,23 @@ def test_the_step_names_the_parallel_form_and_what_clears_it() -> None:
     assert "the merge is given the worktree the script ran from" in step
     assert "voids on ANY new commit or tracked change, so it is stricter than the void table" in step
     assert "uncommitted bump" not in step and "Record the merge's last line and `merged.json` on the bead" in step
-    assert "goes to the first host in `--hosts`, chas by default" in step
+    assert "default `chas=3,qwent=1,hellmini=1`" in step and "each start to the first host with a free slot" in step
+    assert "Slots are placement only" in step and "every part is dispatched at once, the longest first" in step
+    assert "chas gets 7.76.0, 7.99.0 and 8.2.0, qwent 8.2.0+engine-first, hellmini the newest-below start" in step
+    parallel = step.split("**The parallel form.**")[1].split("**The five starts.**")[0]
+    for stale in ("one after another", "would wait for the first", "longer than 7.76.0 alone"):
+        assert stale not in parallel, stale
+    assert "the rest are placed in a second round by the same rule and the script says so in one line" in step
+    assert "Each start is a part" in step and "its own stable detached worktree, `<main checkout>/../nexus-wt/.6e-parts/part-N`" in step
     # evidence stays on each part's host; the cut bead gets every part's lines
     assert "stays on that part's host" in step and "read every `part-N.out`" in step
     assert "per-part lines (host, lab-remote exit, starts, wheel digest)" in step
-    assert "`--host chas!`" in step and "--class chas=lab-m,qwent=lab-4c8g" in step
+    assert "lab-remote moves a plain `--host` run only to a host of the same OS family" in step and "so dropping the pin helps only a part whose copy is cold" in step
+    assert "A moved part keeps the class of the host it was planned on" in step and "`git worktree remove --force <dir>`" in step
+    assert "one lock covers every release worktree that uses that root" in step and "`TRUNCATED.txt`" in step and "--class chas=lab-m,qwent=lab-4c8g" in step
+    assert "`part-N/evidence`" in step and "`NEXUS_6E_PARTS_ROOT` moves the root" in step
+    assert "no uncommitted change to a tracked file" in step and "prints `RELEASE_SHA` and each part's HEAD" in step
+    assert "then its `collect N` line, then the merge line" in step
     assert "AGENTS.md rule 12" in step
 
 
@@ -397,12 +409,13 @@ def test_the_release_runs_the_parallel_form_because_a_grant_ends_at_7200_s() -> 
     step = _step()
     assert "**Which form the release runs.** The parallel form below" in step and "lab-run ends a grant at 7200 s" in step
     assert "the 8.10.2 serial run on hellmini was ended at that cap" in step and "6050 s of the 7200" in step
-    assert "The script makes one part per host" in step and "name every pool host in `--hosts`" in step
+    assert "The script makes one part per start, so a grant holds one start and no more" in step
+    assert "spread over chas, qwent and hellmini (the `--hosts` default, with three slots on chas and one each on qwent and hellmini" in step
     assert "The serial command above is for iterating on one start" in step
     # the time of a run is said for a miss and for a hit, each with its host, and no total nobody measured is claimed
     assert "**What a run takes.**" in step and "6050 s together, 7.76.0 alone 2721 s (hellmini, 2026-12-16, nexus-w7df4)" in step
     assert "the host those were taken on is not recorded" in step
-    assert "A hit replaces the seed with a copy" in step and "puts each host's entries in its cache before the parts are dispatched" in step
+    assert "A hit replaces the seed with a copy" in step and "puts each start's entry in the cache of its planned host and of the other Linux hosts in `--hosts` before the parts are dispatched" in step
     assert "all five starts in one part on qwent took 37 minutes" in step and "so it is not a hit-run figure" in step
     assert "Measured wall time of a parallel run whose starts are all hits from the shared store: 1513 s (25 minutes) on chas and qwent" in step
     assert "rdr229-stamp-chunks" in step and "no 7.76.0 upgrade in it" in step

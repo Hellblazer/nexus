@@ -35,6 +35,13 @@
 #   --keep-work                 keep the work tree on success too (failure always keeps the logs) and each
 #                               start's PG store (base, pg_wal), which the driver frees after every start otherwise
 #   --no-seed-cache             seed every start in full (see "Seed cache"); a non-default setting
+#   --evidence-dir DIR          keep each start's small evidence (its step logs with the chunk log of `nx upgrade`, the engine
+#                               logs, pg.log, verdict.json and prepare.json, and the run's verdict.json and build.log) under DIR
+#                               on success as well as on failure; DIR is relative, inside this copy, and is created at the
+#                               start so a fetch of it always finds a directory; a file over 20 MiB (a pg.log or engine log)
+#                               keeps its last 20 MiB and TRUNCATED.txt in DIR names it. The parallel script gives each part one and
+#                               fetches it. config.yml, credentials and tokens are never copied. A wrapper option: the driver
+#                               never sees it, so it is not a non-default setting
 #
 # Seed cache (preparation only): the prepared store of each start is kept on the run host under
 # ~/.cache/lab-remote/upgrade-rehearsal-seeds/ ($NEXUS_UPGRADE_REHEARSAL_SEED_CACHE moves it; never the work
@@ -93,7 +100,7 @@
 #                                 wheel version already published), or a start's ceiling is pending
 #           NOT THE RELEASE GATE  every start passed under any non-default flag (--standin, a single
 #                                 --from-version, --engine-jar or NEXUS_SERVICE_JAR, any --*-ceiling, ...):
-#                                 a development run. --work, the target and --json-out, --keep-work do not count.
+#                                 a development run. --work, the target and --json-out, --keep-work and --evidence-dir do not count.
 # Only the "GATE:" line counts; the per-start lines never start with it. A run whose driver ends without
 # one (a crash, a bad flag) prints "UPGRADE REHEARSAL GATE: FAILED" and exits 1, whatever the driver's code
 # was. Run it in the background. A start costs its installs and nx upgrade (13 to 1018 s measured) plus, on a seed cache
@@ -109,27 +116,78 @@ e2e_python_resolve || {
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 KEEP_WORK=0
+EVIDENCE_DIR=""
 DRIVER_ARGS=()
-for arg in "$@"; do
-    case "$arg" in
-        --keep-work) KEEP_WORK=1; DRIVER_ARGS+=("$arg") ;; # the driver keeps the PG store too
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --keep-work) KEEP_WORK=1; DRIVER_ARGS+=("$1"); shift ;; # the driver keeps the PG store too
+        --evidence-dir|--evidence-dir=*)
+            if [ "$1" = --evidence-dir ]; then
+                [ $# -ge 2 ] || { echo "UPGRADE REHEARSAL GATE: NOT RUN: --evidence-dir needs a value (see --help)"; exit 2; }
+                EVIDENCE_DIR="$2"; shift 2
+            else
+                EVIDENCE_DIR="${1#--evidence-dir=}"; shift
+            fi
+            case "/$EVIDENCE_DIR/" in
+                "//"|/../*|*/../*|*/./*) EVIDENCE_DIR="/" ;; # not a path inside the copy
+            esac
+            case "$EVIDENCE_DIR" in
+                /*) echo "UPGRADE REHEARSAL GATE: NOT RUN: --evidence-dir must be a relative path inside the copy, without .."; exit 2 ;;
+            esac
+            ;;
         -h|--help)
             sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
             exit 0
             ;;
-        *) DRIVER_ARGS+=("$arg") ;;
+        *) DRIVER_ARGS+=("$1"); shift ;;
     esac
 done
+EVIDENCE_ABS=""
+[ -z "$EVIDENCE_DIR" ] || EVIDENCE_ABS="$REPO_ROOT/${EVIDENCE_DIR%/}"
 
 MVV_TMP="${TMPDIR:-/tmp}"
 MVV_TMP="${MVV_TMP%/}"
 WORK="$(mktemp -d "$MVV_TMP/upgrade-rehearsal-XXXXXX")"
+[ -z "$EVIDENCE_ABS" ] || mkdir -p "$EVIDENCE_ABS"
 GATE_OK=0
 GATE_MATCH='^UPGRADE REHEARSAL GATE: (PASSED|FAILED|NOT RUN|NOT THE RELEASE GATE)'
 LAST_LINE="UPGRADE REHEARSAL GATE: FAILED: the harness did not finish"
 
+EVIDENCE_MAX_BYTES=20971520
+# shellcheck disable=SC2329  # called from copy_evidence, which cleanup runs
+truncate_evidence() { # truncate_evidence DEST: a file over 20 MiB keeps its last 20 MiB, and TRUNCATED.txt names it
+    local f size
+    while IFS= read -r f; do
+        size="$(wc -c <"$f" | tr -d ' ')"
+        if tail -c "$EVIDENCE_MAX_BYTES" "$f" >"$f.tail" 2>/dev/null && mv "$f.tail" "$f"; then
+            echo "${f#"$1"/}: kept the last $EVIDENCE_MAX_BYTES of $size bytes" >>"$1/TRUNCATED.txt"
+        else
+            rm -f "$f.tail"
+        fi
+    done < <(find "$1" -type f -size +20480k 2>/dev/null)
+}
+
+# shellcheck disable=SC2329  # called from cleanup, which the EXIT trap runs
+copy_evidence() { # copy_evidence DEST: the small evidence of every start, and the run's own verdict and build log
+    local dest=$1 run rdest
+    mkdir -p "$dest"
+    for run in "$WORK"/from-*; do
+        [ -d "$run" ] || continue
+        rdest="$dest/${run##*/}"
+        mkdir -p "$rdest"
+        cp -R "$run/logs" "$rdest/logs" 2>/dev/null || true
+        cp "$run/verdict.json" "$run/prepare.json" "$rdest/" 2>/dev/null || true
+        [ -d "$run/config/logs" ] && cp -R "$run/config/logs" "$rdest/engine-logs" 2>/dev/null || true
+        [ -f "$run/config/postgres/pg.log" ] && cp "$run/config/postgres/pg.log" "$rdest/pg.log" 2>/dev/null || true
+    done
+    cp "$WORK/verdict.json" "$WORK/build.log" "$dest/" 2>/dev/null || true
+    truncate_evidence "$dest"
+}
+
 cleanup() {
     local rc=$?
+    # --evidence-dir: the evidence is kept whatever the outcome, before anything below can end the cleanup early
+    [ -z "$EVIDENCE_ABS" ] || copy_evidence "$EVIDENCE_ABS"
     # A postmaster still running over a work dir we are about to delete holds a SysV shm segment
     # for good. The driver stops its own stack; this only verifies, by the pid the cluster wrote
     # in OUR work dir, and keeps the tree rather than orphan one.
@@ -147,18 +205,8 @@ cleanup() {
         # Keep only small evidence: step logs, verdicts, the prepare JSON and the service-side
         # root causes under the sandbox config dir. config.yml, credentials and tokens are never
         # copied. The multi-GB tree is removed.
-        local evidence="$MVV_TMP/${WORK##*/}-logs" run
-        mkdir -p "$evidence"
-        for run in "$WORK"/from-*; do
-            [ -d "$run" ] || continue
-            local dest="$evidence/${run##*/}"
-            mkdir -p "$dest"
-            cp -R "$run/logs" "$dest/logs" 2>/dev/null || true
-            cp "$run/verdict.json" "$run/prepare.json" "$dest/" 2>/dev/null || true
-            [ -d "$run/config/logs" ] && cp -R "$run/config/logs" "$dest/engine-logs" 2>/dev/null || true
-            [ -f "$run/config/postgres/pg.log" ] && cp "$run/config/postgres/pg.log" "$dest/pg.log" 2>/dev/null || true
-        done
-        cp "$WORK/verdict.json" "$WORK/build.log" "$evidence/" 2>/dev/null || true
+        local evidence="$MVV_TMP/${WORK##*/}-logs"
+        copy_evidence "$evidence"
         echo "FAILURE EVIDENCE PRESERVED: $evidence (work tree removed; --keep-work keeps it)" >&2
     fi
     if [ "$GATE_OK" = 1 ] && [ "$KEEP_WORK" = 1 ]; then
