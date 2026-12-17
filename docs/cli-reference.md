@@ -3306,8 +3306,8 @@ seconds), and end the turn when it returns nothing or after 5. The claim is keye
 to the thread's own address, so the engine checks ownership. The hook's references
 are a hint, not a precondition: a row the hook showed in an earlier prompt is
 still claimed and handled. Each request is answered in the `tuple_ack`, with the
-reply addressed to the mailbox of the row's `dims.from` and carrying its
-correlation ID. A row that is itself a reply or an ack (`dims.kind`), or needs no
+reply addressed to the mailbox of the row's `dims.from`, carrying its
+correlation ID and `dims.kind` `reply`. A row that is itself a reply or an ack (`dims.kind`), or needs no
 answer, is acked with no reply, so two woken threads do not answer each other
 forever. The thread sends no other mail, writes nothing to T2 or T3 and makes no
 model-spending call such as `nx_answer` because mail asked. A row it cannot
