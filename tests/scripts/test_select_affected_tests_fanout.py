@@ -119,6 +119,49 @@ class TestScanRoots:
     def test_a_root_the_source_does_not_spell_out_stays_repo_wide(self, body: str) -> None:
         assert _scan_tokens(body) in (["*.py"], ["**/*.py"])
 
+    MIXED = (
+        "from pathlib import Path\nREPO = Path(__file__).resolve().parents[1]\nCOMMANDS = REPO / 'src' / 'nexus' / 'commands'\n"
+        "SCOPES = ('src', 'scripts')\nSUFFIXES = ('.py', '.sh')\n"
+        "def commands():\n    return sorted(COMMANDS.rglob('*.py'))\n"
+        "def callers():\n    out = []\n    for scope in SCOPES:\n        root = REPO / scope\n"
+        "        out.extend(p for p in root.rglob('*') if p.suffix in SUFFIXES)\n    return out\n"
+    )
+
+    def test_a_file_with_a_walk_it_cannot_scope_keeps_its_py_scan_repo_wide(self) -> None:
+        """tests/test_retired_command_callers_lint.py has one scoped walk (``COMMANDS.rglob('*.py')``) and one it cannot scope
+        (``root.rglob('*')`` with a suffix filter over a loop variable): the second reads ``.py`` files anywhere, so the first
+        must not narrow the file to ``src/nexus/commands``."""
+        assert "*.py" in _scan_tokens(self.MIXED)
+        assert "src/nexus/commands/*.py" not in _scan_tokens(self.MIXED)
+
+    def test_the_same_scoped_walk_without_the_unscoped_one_is_still_scoped(self) -> None:
+        only = self.MIXED.split("def callers")[0]
+        assert _scan_tokens(only) == ["src/nexus/commands/*.py"]
+
+    @pytest.mark.parametrize("walk", [
+        "for p in os.walk(somewhere):\n    pass\n",
+        "for p in somewhere.rglob('**/*'):\n    pass\n",
+        "for p in Path.cwd().rglob('*'):\n    pass\n",
+        "for p in somewhere.rglob(pattern):\n    pass\n",
+    ])
+    def test_any_walk_it_cannot_scope_unscopes_the_files_py_scans(self, walk: str) -> None:
+        body = ("import os\nfrom pathlib import Path\nSRC = Path(__file__).resolve().parents[1] / 'src' / 'nexus'\n"
+                "def f(somewhere, pattern):\n    return list(SRC.rglob('*.py'))\n"
+                "def g(somewhere, pattern):\n    " + walk.replace("\n", "\n    ").rstrip(" ") + "\n")
+        assert "*.py" in _scan_tokens(body) and "src/nexus/*.py" not in _scan_tokens(body)
+
+    def test_a_walk_of_a_known_directory_for_another_extension_does_not_unscope_the_py_scan(self) -> None:
+        body = ("from pathlib import Path\nSRC = Path(__file__).resolve().parents[1] / 'src' / 'nexus'\nDOCS = Path('docs')\n"
+                "def f():\n    return list(SRC.rglob('*.py')), list(DOCS.rglob('*.md'))\n")
+        assert "src/nexus/*.py" in _scan_tokens(body)
+
+    def test_the_real_retired_command_callers_lint_is_selected_by_a_py_change_anywhere(self) -> None:
+        """develop selected it for any changed ``.py`` file; the scoped walk alone had narrowed it to src/nexus/commands."""
+        lint = "tests/test_retired_command_callers_lint.py"
+        for changed in ("scripts/select_affected_tests.py", "conexus/hooks/scripts/routing/_git_target.py", "tests/e2e/lib/x.py"):
+            got = sat.select(REPO_ROOT, [changed], base="HEAD", use_meta=False, use_docs=False, cap_pct=None).files
+            assert lint in got, (changed, sorted(got)[:5])
+
     def test_a_scan_that_cannot_be_read_does_not_break_the_facts(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """An error while reading roots (a deep expression, any bug) leaves the scan repo-wide, never the facts unread."""
         def boom(tree: object, rel: str) -> dict[int, list[str]]:
@@ -185,7 +228,7 @@ class TestScanRoots:
 
     def test_the_index_cache_is_not_shared_with_the_repo_wide_reading(self, tree: pathlib.Path) -> None:
         sat.build_index(tree)
-        assert sat.CACHE_VERSION >= 17
+        assert sat.CACHE_VERSION >= 18
         assert "src/nexus/*.py" in sat.build_index(tree).files["tests/test_scans_src.py"]["tokens"]
 
     def test_the_real_tree_scopes_most_of_the_scans(self) -> None:
@@ -193,8 +236,9 @@ class TestScanRoots:
         idx = sat.build_index(REPO_ROOT, use_cache=False)
         scoped = {f for f, facts in idx.files.items() if facts.get("scan_globs")}
         bare = {f for f, facts in idx.files.items() if f.startswith("tests/") and any(t in ("*.py", "**/*.py") for t in facts["tokens"])}
-        assert len(scoped) >= 40, sorted(scoped)
-        assert len(bare) < len(scoped) + 60, (len(bare), len(scoped))
+        # 35 scoped and 104 repo-wide at the last count: a file with a walk it cannot scope stays repo-wide
+        assert len(scoped) >= 30, sorted(scoped)
+        assert len(bare) < len(scoped) + 80, (len(bare), len(scoped))
 
 
 # ── step 3: a file selected only by the meta-tests rule leaves the pytest list ───

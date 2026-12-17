@@ -183,6 +183,37 @@ class _Scope:
         return None
 
 
+def _below_root(roots: Roots | None) -> bool:
+    return bool(roots) and () not in (roots or set())
+
+
+def _has_unscoped_walk(tree: ast.AST, scope: _Scope) -> bool:
+    """True when the file walks a tree the source does not scope to a directory below the repo root, with a pattern that is not
+    a bare-extension glob of another type (``root.rglob("*")`` plus a suffix filter, ``os.walk(x)``, a pattern held in a variable).
+    Such a walk can read ``.py`` files anywhere, so no ``.py`` scan of the same file may narrow itself (the retired-command
+    callers lint scans ``src/nexus/commands`` with one walk and every caller scope with another)."""
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Attribute) and fn.attr == "walk":
+            roots = scope.path(node.args[0]) if node.args else scope.path(fn.value)
+        elif isinstance(fn, ast.Attribute) and (fn.attr in _RECURSIVE_ATTRS or (fn.attr in _GLOB_ATTRS and node.args)):
+            arg = node.args[0] if node.args else None
+            const = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+            if fn.attr in _GLOB_ATTRS and (const is None or "**" not in const):
+                continue  # a flat glob lists one directory
+            m = _BARE_EXT.fullmatch(const) if const is not None else None
+            if m:
+                continue  # a bare-extension scan: scoped or repo-wide on its own terms
+            roots = scope.path(fn.value)
+        else:
+            continue
+        if not _below_root(roots):
+            return True
+    return False
+
+
 def scan_globs(tree: ast.AST, rel: str) -> dict[int, list[str]]:
     """id of each bare-extension pattern constant -> the root-scoped patterns that replace it.
 
@@ -190,6 +221,8 @@ def scan_globs(tree: ast.AST, rel: str) -> dict[int, list[str]]:
     or that the source does not spell out, is not in the result (the caller keeps the repo-wide pattern).
     """
     scope = _Scope(tree, rel)
+    if _has_unscoped_walk(tree, scope):
+        return {}
     out: dict[int, list[str]] = {}
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args):
