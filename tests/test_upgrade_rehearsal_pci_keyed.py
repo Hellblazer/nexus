@@ -5,6 +5,8 @@ test_upgrade_rehearsal_pci.py, whose fakes this file reuses."""
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 from tests.test_upgrade_rehearsal_pci import (
     A,
@@ -222,3 +224,91 @@ def test_a_read_without_the_key_column_fails_a_key_aware_check_rather_than_passi
     rep, _ = _check(cluster, expected=1, log=FakeLog(ADOPT_A_LINE), key_aware=True)
     assert not rep.passed
     assert any("cannot tell the key" in w for w in rep.findings), rep.findings
+
+
+# --- the log format the check reads, pinned against the engine (nexus-zzbtl) ---------------------------------------
+
+REPO = Path(__file__).resolve().parent.parent
+RECONCILER = REPO / "service/src/main/java/dev/nexus/service/vectors/PciReconciler.java"
+JAVA_TEST = REPO / "service/src/test/java/dev/nexus/service/vectors/PciIdIndexIntegrationTest.java"
+
+
+def _java_literals(text: str, start: str) -> list[str]:
+    """The string literals, decoded, of the Java statement that begins at ``start`` (up to its semicolon)."""
+    body = text[text.index(start) :]
+    body = body[: body.index(";")]
+    return [
+        bytes(m, "utf-8").decode("unicode_escape")
+        for m in re.findall(r'"((?:[^"\\]|\\.)*)"', body)
+    ]
+
+
+def _java_const(text: str, name: str) -> str:
+    return "".join(_java_literals(text, f"static final String {name} ="))
+
+
+def test_the_engines_build_start_format_is_the_one_the_check_parses() -> None:
+    src = RECONCILER.read_text()
+    fmt = _java_literals(src, 'log.info("event=pci_build_start')[0]
+    index = "pci_" + "e" * 24
+    for by_id, gate2 in (("false", "false"), ("false", "true"), ("true", "true")):
+        values = iter(["l", index, "c", by_id, gate2])
+        line = "2026-12-17 01:25:10 INFO [x] d.n.s.v.PciReconciler - " + re.sub(
+            r"\{\}", lambda _m: next(values), fmt
+        )
+        parsed = ur.name_build_starts([line])
+        assert parsed == ({} if by_id == "true" else {index: [gate2 == "true"]}), line
+    skipped = _java_literals(src, 'log.info("event=pci_build_skipped reason=name_family_stopped')[0]
+    assert "index={}" in skipped
+    assert ur.EVENT_BUILD_START == "event=pci_build_start"
+
+
+def test_the_java_test_asserts_the_same_patterns_the_script_reads() -> None:
+    java = JAVA_TEST.read_text()
+    assert _java_const(java, "REHEARSAL_BUILD_START") == ur.EVENT_BUILD_START
+    assert _java_const(java, "REHEARSAL_INDEX_FIELD") == ur._INDEX_FIELD_RE.pattern
+    assert _java_const(java, "REHEARSAL_BY_ID_FIELD") == ur._BY_ID_RE.pattern
+    assert _java_const(java, "REHEARSAL_GATE2_FIELD") == ur._GATE2_RE.pattern
+
+
+def test_the_java_test_runs_the_scripts_validity_sql_against_real_pg() -> None:
+    assert _java_const(JAVA_TEST.read_text(), "REHEARSAL_VALIDITY_SQL") == ur.VALIDITY_SQL
+
+
+class _AppendingLog(ur.EngineLog):
+    """A real EngineLog that appends ``lines`` to the current file just after the mark, as the restarted engine does."""
+
+    def __init__(self, config_dir: Path, lines: list[str]) -> None:
+        super().__init__(config_dir)
+        self._after = lines
+
+    def mark(self):
+        marks = super().mark()
+        with (self._dir / "storage_service_native.log").open("a") as f:
+            f.write("".join(ln + "\n" for ln in self._after))
+        return marks
+
+
+def test_a_build_start_line_only_in_the_rotated_file_is_found_and_the_check_passes(tmp_path: Path) -> None:
+    d = tmp_path / "logs"
+    d.mkdir()
+    (d / "storage_service_native.log.1").write_text("\n".join(STARTS_OK) + "\n")
+    (d / "storage_service_native.log").write_text("boot line, no build start in this file\n")
+    log = _AppendingLog(tmp_path, ADOPT_A_LINE)
+    assert not any("pci_build_start" in ln for ln in (d / "storage_service_native.log").read_text().splitlines())
+    assert set(ur.name_build_starts(log.all_lines())) == {A}
+    rep, _ = _check(
+        KeyedCluster(TWO_ID, {A: 40.0, B: 70.0, C: 100.0}, {B, C}), key_aware=True, log=log, expected=2
+    )
+    assert rep.passed, rep.findings
+    assert rep.evidence["log"]["name_build_starts"] == {A: [False]}
+    # the same cluster with the rotated file gone: nothing says when A began, so it fails closed
+    (d / "storage_service_native.log.1").unlink()
+    rep2, _ = _check(
+        KeyedCluster(TWO_ID, {A: 40.0, B: 70.0, C: 100.0}, {B, C}),
+        key_aware=True,
+        log=_AppendingLog(tmp_path, ADOPT_A_LINE),
+        expected=2,
+    )
+    assert not rep2.passed
+    assert any(A in w and "no event=pci_build_start line" in w for w in rep2.findings), rep2.findings
