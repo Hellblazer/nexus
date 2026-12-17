@@ -3,6 +3,7 @@
 # Test modules that apply pytest.mark.lint or pytest.mark.census are found by the marker, not listed here.
 # Add a new gate, ratchet or floor here when it lands; docs/agents/check-classes.md says how to class it.
 scripts/_census_rows.py
+scripts/_push_check_plan.py
 scripts/_push_check_stress.py
 scripts/_push_proof_carry.py
 scripts/agent-worktree-preflight.sh

@@ -261,6 +261,7 @@ class Spec:
     merge_only_ok: bool = False     # a ledger check that may pass having examined nothing, with a loud PUSH_CHECK_NOTE line: its exit 10 with a
                                     # LEDGER-VACUOUS line on a range git says is merge commits only (a release back-merge), or its report-mode
                                     # summary naming a range of release-preparation and revert commits only (only changelog-coverage: tests pin it)
+    timeout_s: int = 0              # this check's own time limit; 0 is DEFAULT_CHECK_TIMEOUT_S (NX_PUSH_CHECK_TIMEOUT_S overrides both)
 
 
 SPECS: dict[str, Spec] = {s.name: s for s in (
@@ -311,7 +312,11 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
          f"map every route of {LEDGER_PATH} in tests/e2e/lib/cloud_leg.py (the failing test names the unmapped one)",
          # Collected 2026-11-22: 102 tests, 101 pass and 1 is the opt-in real run (NX_CLOUDLEG_REAL_RUN), the one skip allowed.
          min_passed=80, skip_ok="NX_CLOUDLEG_REAL_RUN", ledger="cloud-leg-routes",
-         default_mode="report"),
+         default_mode="report",
+         # A stopgap, cause not established (nexus-zzbtl): the file boots no engine (the gate pins NX_TEST_T2_SUBSTRATE=none) and runs in
+         # 22-25 s warm; two runs on a busy laptop passed 300 s (one took 342 s) and the next push took 27 s. A fresh tip worktree
+         # measured 44 s then 25 s at load average 300. The check's own time is noted above 70% of the limit (PUSH_CHECK_NOTE).
+         timeout_s=600),
     Spec("ruff", "PUSH_REFUSED_RUFF", "run", (RUFF_WORKFLOW,),
          "uvx ruff@<the pin in .github/workflows/ci.yml> check <the changed src .py files>   (CI runs it over all of src/)",
          "fix the finding, or give a deliberate lazy import or blind except a justified per-line `# noqa: <code> -- reason` "
@@ -335,6 +340,8 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
          "", "", min_passed=1500),
     Spec("write-seam", "PUSH_REFUSED_WRITE_SEAM", "proof", (), "", "", min_passed=8),
 )}
+#: The command every refusal and the stress report end by naming (``--plan``, scripts/_push_check_plan.py).
+PLAN_COMMAND = "scripts/git-push-develop.sh --plan"
 REPORT_TOKEN = "PUSH_CHECK_REPORT"
 GATE_ERROR_TOKEN = "PUSH_REFUSED_CHECK_GATE_ERROR"
 _GATE_ERROR_ESCAPE = "  override, on the record: --skip-check-gate '<reason>'"
@@ -731,10 +738,24 @@ def command_for(name: str, python: list[str], pytest_cmd: list[str], base: str =
 _CHILDREN: set[subprocess.Popen] = set()
 
 
-def check_timeout_s() -> int:
-    """How long one check may run: ``NX_PUSH_CHECK_TIMEOUT_S`` (a positive whole number), else 300."""
+def check_timeout_s(spec: Spec | None = None) -> int:
+    """How long one check may run: ``NX_PUSH_CHECK_TIMEOUT_S`` (a positive whole number, for every check), else the spec's own
+    ``timeout_s``, else 300."""
     text = os.environ.get("NX_PUSH_CHECK_TIMEOUT_S", "")
-    return int(text) if text.isdigit() and int(text) > 0 else DEFAULT_CHECK_TIMEOUT_S
+    return int(text) if text.isdigit() and int(text) > 0 else (spec.timeout_s if spec else 0) or DEFAULT_CHECK_TIMEOUT_S
+
+
+#: A passing check this close to its limit is noted: the next slower box stops it.
+LIMIT_NOTE_FRACTION = 0.7
+
+
+def limit_note(name: str, spec: Spec, seconds: float) -> str:
+    """The ``PUSH_CHECK_NOTE`` text for a check that passed above 70% of its time limit, or "" (an override limit counts too)."""
+    limit = check_timeout_s(spec)
+    if seconds <= LIMIT_NOTE_FRACTION * limit:
+        return ""
+    return (f"{name} took {seconds:.0f}s of its {limit}s limit ({seconds / limit:.0%}): a slower or busier box stops it; raise Spec.timeout_s "
+            "(or NX_PUSH_CHECK_TIMEOUT_S for one push) or find what is slow")
 
 
 def kill_children() -> None:
@@ -928,7 +949,7 @@ def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], 
         # exported by an earlier session demotes nothing.
         env[ledger_mode.ENV] = ledger_mode_for(spec, ledger_reason)[0]
     try:
-        returncode, out = _run_child(command_for(spec.name, python, pytest_cmd, base, tip), tree, env)
+        returncode, out = _run_child(command_for(spec.name, python, pytest_cmd, base, tip), tree, env, check_timeout_s(spec))
     except subprocess.TimeoutExpired as exc:
         return Outcome(spec.name, False, f"ran past {exc.timeout:.0f}s and was stopped (only this check was stopped)",
                        time.monotonic() - started)
@@ -1113,25 +1134,35 @@ def docs_reader_files(tree: Path, python: str) -> list[str]:
     return proc.stdout.split()
 
 
-def proof_commands(leg: str, files: list[str], tip: str) -> str:
-    """How to produce the proof of *leg*: the same three steps for both legs (AGENTS.md rule 13: only the engine build runs
-    unwrapped, as ``scripts/build-gate-jar.sh --lab-run <class>``; the Python run goes through lab-remote, under lab-run).
-    (a) warms lab-remote's copy of the clean worktree on chas, (b) builds the jar in that very copy over ssh, (c) runs pytest
-    through lab-remote against the same copy, which keeps the jar. Both legs need the jar: the write-seam boots it, the docs
-    readers use the engine substrate."""
+def proof_steps(leg: str, files: list[str], tip: str) -> list[tuple[str, str, str]]:
+    """How to produce the proof of *leg*, as ``(where, command, note)`` for each of three steps: (a) warms lab-remote's copy of the
+    clean worktree on chas, (b) builds the jar in that very copy over ssh, (c) runs pytest through lab-remote against the same copy,
+    which keeps the jar. Both legs need the jar: the write-seam boots it, the docs readers use the engine substrate. AGENTS.md rule 13:
+    only the engine build runs unwrapped, as ``scripts/build-gate-jar.sh --lab-run <class>``; the Python run goes through lab-remote,
+    under lab-run. The docs readers run in parallel (``-n auto``, which a lab-run grant caps; the proof accepts it); the write-seam
+    boots one engine and stays serial."""
     if leg == "docs-readers":
-        status, env, pytest = "docs.json", "", f"-o addopts= -m \"{DOCS_READERS_MARKERS}\" {' '.join(files)}"
+        status, env, pytest = "docs.json", "", f"-n auto -o addopts= -m \"{DOCS_READERS_MARKERS}\" {' '.join(files)}"
     else:
         status, env, pytest = "seam.json", "env NX_REQUIRE_SERVICE_JAR=1 ", f"-o addopts= -m integration {' '.join(WRITE_SEAM_TESTS)}"
-    return (f"three steps on chas (AGENTS.md rule 13: only the engine build runs unwrapped; the pytest run goes through lab-remote). "
-            f"(a) from a clean worktree at {tip[:12]}: lab-remote --host chas! -c lab-s -- true   (it warms the copy; it prints the "
-            "copy's path as `lab-remote: chas lab-s in <path>`, under nxtest's home)   "
-            "(b) ssh nxtest@chas, cd into that copy (the path (a) printed), then: scripts/build-gate-jar.sh --lab-run lab-m   "
-            f"(c) from the laptop, in the same worktree: lab-remote --host chas! -c lab-m --fetch {status} -- {env}python3 "
-            f"scripts/watched_pytest.py --status {status} -- uv run pytest {pytest}")
+    return [
+        (f"from a clean worktree at {tip[:12]}", "lab-remote --host chas! -c lab-s -- true",
+         "it warms the copy; it prints the copy's path as `lab-remote: chas lab-s in <path>`, under nxtest's home"),
+        ("ssh nxtest@chas, cd into that copy (the path the first step printed), then", "scripts/build-gate-jar.sh --lab-run lab-m", ""),
+        ("from the laptop, in the same worktree",
+         f"lab-remote --host chas! -c lab-m --fetch {status} -- {env}python3 scripts/watched_pytest.py --status {status} -- uv run pytest {pytest}", ""),
+    ]
 
 
-_PROOF_FILES = {"docs-readers": "docs.json", "write-seam": "seam.json"}
+def proof_commands(leg: str, files: list[str], tip: str) -> str:
+    """The three steps of :func:`proof_steps` as the one paragraph a refusal prints."""
+    steps = "   ".join(f"({letter}) {where}: {command}{f'   ({note})' if note else ''}"
+                      for letter, (where, command, note) in zip("abc", proof_steps(leg, files, tip)))
+    return ("three steps on chas (AGENTS.md rule 13: only the engine build runs unwrapped; the pytest run goes through lab-remote). "
+            + steps)
+
+
+_PROOF_FILES = {"docs-readers": "docs.json", "write-seam": "seam.json", "stress-new-tests": "stress.json"}
 
 
 def repush_line(prefix: str, suffix: str, legs: list[str]) -> str:
@@ -1230,7 +1261,17 @@ def _print_report(name: str, spec: Spec, outcome: Outcome, tip: str, selected_by
             print(f"{REPORT_TOKEN} {name}: {line}", file=err)
 
 
-def run_stress_leg(repo: Path, base: str, tip: str, tree_sha: str, proofs: list, out, err) -> bool:
+def select_checks(repo: Path, base: str, tip: str, tree: Path) -> tuple[set[str], dict[str, str]]:
+    """``(paths, selected)``: the outbound paths of ``base..tip`` and the checks they reach, each with the path that selected it.
+    The one selection ``run_gate`` runs and ``--plan`` prints."""
+    paths = outbound_paths(repo, base, tip)
+    by_content = cluster_content_paths(repo, tip, paths)
+    return paths, select(paths, _load_wire_predicates(tree, repo, tip), _load_context_predicate(tree),
+                         lambda p: cluster_path(p) or p in by_content)
+
+
+def run_stress_leg(repo: Path, base: str, tip: str, tree_sha: str, proofs: list, out, err, plan: bool = False,
+                   plan_command: str = PLAN_COMMAND) -> bool:
     """The report-mode ``stress-new-tests`` leg (``scripts/_push_check_stress.py``), imported here and not at the top so that a fault
     loading it (a syntax error, a missing module) is a note and never takes the gate down. True when it reported."""
     try:
@@ -1238,12 +1279,12 @@ def run_stress_leg(repo: Path, base: str, tip: str, tree_sha: str, proofs: list,
     except Exception as exc:  # noqa: BLE001
         print(f"PUSH_CHECK_NOTE stress-new-tests could not load: {type(exc).__name__}: {exc}", file=err)
         return False
-    return _push_check_stress.report(repo, base, tip, tree_sha, proofs, out, err)
+    return _push_check_stress.report(repo, base, tip, tree_sha, proofs, out, err, plan=plan, pointer=plan_command)
 
 
 def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[str, str], workdir: Path, python: str,
              out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", ""), ledger_report: str = "",
-             stage0_results: Path | None = None) -> int:
+             stage0_results: Path | None = None, plan_command: str = PLAN_COMMAND) -> int:
     if "check-gate" in skips:
         print(f"PUSH_CHECK_SKIPPED check-gate reason={skips['check-gate']}", file=out)
         return EXIT_OK
@@ -1262,10 +1303,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
     ran: list[str] = []
     missing_proofs: list[str] = []
     with Tree(repo, tip, workdir) as tree:
-        paths = outbound_paths(repo, base, tip)
-        by_content = cluster_content_paths(repo, tip, paths)
-        selected = select(paths, _load_wire_predicates(tree, repo, tip), _load_context_predicate(tree),
-                          lambda p: cluster_path(p) or p in by_content)
+        paths, selected = select_checks(repo, base, tip, tree)
         runnable = [n for n in selected if SPECS[n].kind == "run"]
         proof_legs = [n for n in selected if SPECS[n].kind == "proof"]
         pytest_cmd = [python]
@@ -1308,6 +1346,8 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
             spec = SPECS[name]
             if outcome.ok:
                 ran.append(f"{name}({outcome.seconds:.1f}s)")
+                if slow := limit_note(name, spec, outcome.seconds):
+                    print(f"PUSH_CHECK_NOTE {slow}", file=err)
                 if outcome.reported:
                     reported.append(name)
                 if outcome.note:
@@ -1322,7 +1362,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
                 print(f"  fix: {spec.fix}", file=out)
             print(f"  override, on the record: --skip-{name} '<reason>'", file=out)
         loaded_proofs = _load_proofs(proofs)
-        if run_stress_leg(repo, base, tip, tree_sha, loaded_proofs, out, err):      # report mode, never a refusal
+        if run_stress_leg(repo, base, tip, tree_sha, loaded_proofs, out, err, plan_command=plan_command):      # report mode, never a refusal
             reported.append("stress-new-tests")
         for name in proof_legs:
             if name in skips:
@@ -1367,6 +1407,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
     if missing_proofs and repush[0]:
         print(f"then re-push: {repush_line(repush[0], repush[1], missing_proofs)}", file=out)
     if refusals:
+        print(f"  everything this push needs, listed without running anything: {plan_command}", file=out)
         print(f"PUSH_CHECKS_REFUSED refused={','.join(refusals)} ran={','.join(ran) or 'none'} in {elapsed:.1f}s", file=err)
         return EXIT_REFUSED
     print(f"PUSH_CHECKS_PASSED tree={tree_sha[:12]} ran={','.join(ran) or 'none'} skipped={','.join(skipped) or 'none'} "
@@ -1391,6 +1432,11 @@ def parse_skip(text: str) -> tuple[str, str]:
     return name, " ".join(reason.split())
 
 
+def _plan_hint(args: argparse.Namespace) -> str:
+    """The line a gate error ends with (not a plan's own error, which would point at itself)."""
+    return "" if args.plan else f"  what this push needs, without running anything: {args.plan_command}\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--repo", type=Path, required=True, help="the checkout (any worktree of the repository)")
@@ -1405,6 +1451,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repush-suffix", default="", help="the shas of the push command, for the re-push line of a refusal")
     parser.add_argument("--stage0-results", type=Path, default=None, metavar="FILE",
                         help="the hand-over file scripts/stage0_checks.py wrote: a light leg green in it for this tree and base is not run again")
+    parser.add_argument("--plan-command", default=PLAN_COMMAND, help="the --plan command, with this push's --source, --remote and --branch, that a refusal names")
+    parser.add_argument("--plan", action="store_true",
+                        help="print every proof and check the range needs, with the command for each, and run nothing (exit 0)")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
     parser.add_argument("--python", default=sys.executable, help="the interpreter the checks run under")
     args = parser.parse_args(argv)
@@ -1422,17 +1471,24 @@ def main(argv: list[str] | None = None) -> int:
         if not workdir.is_dir():
             raise GateError(f"the work directory {workdir} does not exist")
         try:
+            if args.plan:
+                try:
+                    import _push_check_plan  # noqa: PLC0415 -- the guarded import is the point
+                except Exception as exc:  # noqa: BLE001
+                    raise GateError(f"scripts/_push_check_plan.py did not load ({type(exc).__name__}: {exc})") from exc
+                return _push_check_plan.run_plan(sys.modules[__name__], args.repo, args.base, args.tip, workdir, args.python, sys.stdout,
+                                                 sys.stderr, repush=(args.repush_prefix, args.repush_suffix))
             return run_gate(args.repo, args.base, args.tip, args.proof, dict(args.skip), workdir, args.python,
                             repush=(args.repush_prefix, args.repush_suffix), ledger_report=" ".join((args.ledger_report or "").split()),
-                            stage0_results=args.stage0_results)
+                            stage0_results=args.stage0_results, plan_command=args.plan_command)
         finally:
             if own_workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
     except GateError as exc:
-        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {exc}\n{_GATE_ERROR_ESCAPE}\n")
+        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {exc}\n{_GATE_ERROR_ESCAPE}\n{_plan_hint(args)}")
         return EXIT_GATE_ERROR
     except OSError as exc:
-        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {type(exc).__name__}: {exc}\n{_GATE_ERROR_ESCAPE}\n")
+        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {type(exc).__name__}: {exc}\n{_GATE_ERROR_ESCAPE}\n{_plan_hint(args)}")
         return EXIT_GATE_ERROR
 
 

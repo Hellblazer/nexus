@@ -22,6 +22,7 @@ LEG = "stress-new-tests"
 PROOF_NAME = "stress.json"
 MAX_NAMED_FILES = 5
 HOST = "chas!"
+PLAN_COMMAND = "scripts/git-push-develop.sh --plan"   # push_check_gate.PLAN_COMMAND, which imports this module lazily
 
 
 def produce_commands(base: str, tip: str) -> list[str]:
@@ -45,14 +46,15 @@ def _accepted_line(proof: dict, path: Path, tree_sha: str) -> str:
     return f"PUSH_PROOF_ACCEPTED {LEG} tree={tree_sha[:12]} started_at={when} elapsed_s={seconds} host={host} file={path.name}"
 
 
-def report(repo: Path, base: str, tip: str, tree_sha: str, proofs: list[tuple[Path, object]], out, err) -> bool:
+def report(repo: Path, base: str, tip: str, tree_sha: str, proofs: list[tuple[Path, object]], out, err, plan: bool = False, pointer: str = PLAN_COMMAND) -> bool:
     """Print the leg's report for the outbound range ``base..tip`` and return True when it reported (the push goes on either way).
 
     A range that adds or changes no test file prints nothing, except a note when test infrastructure (``tests/conftest.py``,
     ``tests/_*.py``) changed: it shapes every test and is not stressed. A proof among *proofs* (the gate's ``--proof`` files, already
     parsed) that ``stress_new_tests.proof_problem`` accepts for *tree_sha* is noted on *err*, recorded with ``PUSH_PROOF_ACCEPTED`` on *out*
     and silences the report; every other proof that reads as this leg's, or does not read at all, is named with its reason in the report.
-    Never raises."""
+    *plan* (``--plan``) prints it instead as an optional proof with its recipe, in the plan's words and without the report token; *pointer*
+    is the ``--plan`` command the report ends by naming. Never raises."""
     try:
         import stress_new_tests as stress  # noqa: PLC0415 -- inside the guard: an import fault here is a note, not a gate failure
 
@@ -80,6 +82,14 @@ def report(repo: Path, base: str, tip: str, tree_sha: str, proofs: list[tuple[Pa
             if isinstance(proof, str) or (isinstance(proof, dict) and proof.get("kind") == stress.PROOF_KIND):
                 rejected.append(f"{path.name}: {problem}")
         named = ", ".join(files[:MAX_NAMED_FILES]) + (f" and {len(files) - MAX_NAMED_FILES} more" if len(files) > MAX_NAMED_FILES else "")
+        if plan:        # `--plan` prints this as a proof it may make, in its own words: it is not a report and carries no report token
+            print(f"PUSH_PLAN proof {LEG} (optional: report mode, it never refuses a push; the run takes up to 30 minutes, 60 with integration tests): "
+                  f"{len(files)} added or changed test file(s) ({named}). A push without it goes on and reports. To make it, in this worktree, "
+                  "in this order (it must run on Linux, so the host is pinned; a fresh lab copy has no engine jar, so step 2 builds it):", file=out)
+            for number, command in enumerate(produce_commands(base, tip), 1):
+                print(f"  {number}. {command}", file=out)
+            print(f"  to have the push check it, add --proof {PROOF_NAME} to the push command; the tree must be clean and at the tip.", file=out)
+            return True
         print(f"PUSH_CHECK_REPORT {LEG}: {len(files)} added or changed test file(s) ({named}) and no proof of a 25-run stress under load for "
               f"tree {tree_sha[:12]}. Reported, not refused: four release-PR CI restarts on the 8.9.0 cut were tests of this kind (owner: release).",
               file=out)
@@ -92,7 +102,7 @@ def report(repo: Path, base: str, tip: str, tree_sha: str, proofs: list[tuple[Pa
         print(f"  then re-push with --proof {PROOF_NAME}. The run stops as partial at 30 minutes, or 60 when a file has integration tests (it boots the "
               "engine each run, about 80 s under load), and after its first run when that run says it cannot finish: pass --max-minutes N to step 3 to "
               "change it. The tree must be clean and at the tip. The proof must have the engine substrate: the leg refuses one made with "
-              "NX_TEST_T2_SUBSTRATE set to none.", file=out)
+              "NX_TEST_T2_SUBSTRATE set to none." + f" Everything this push needs, in one list, without running anything: {pointer}.", file=out)
         return True
     except Exception as exc:  # noqa: BLE001 -- a report-mode leg must never stop a push, whatever it could not read
         print(f"PUSH_CHECK_NOTE {LEG} could not examine the range: {type(exc).__name__}: {exc}", file=err)

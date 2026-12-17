@@ -85,6 +85,14 @@
 #                                 finding is listed (PUSH_CHECK_REPORT) and not refused, a run that examined nothing still is.
 #                                 On the record like a skip (the push record's skips carry "<check>-report"). A flag only:
 #                                 NX_LEDGER_MODE in the environment is ignored by the gate.
+#     --plan                      Print everything the range origin/develop..HEAD needs, with the command for each, and stop
+#                                 (nexus-zzbtl). Run it from inside your worktree, with no shas: it runs the gate's own selection and
+#                                 the stress leg's report, runs no check, takes no proof, pushes nothing and takes no lock (it runs
+#                                 git fetch and a temporary worktree of the tip, as a push does), and exits 0 once it prints a plan.
+#                                 It lists the checks the push will run, each required proof's three-step recipe (lab-remote, the jar
+#                                 build, watched_pytest), the stress proof as optional, and step 1 of the push command with the
+#                                 proofs added, then its limits (stage 0, the scope-audit step, the scrub gate, the hold, the lock and
+#                                 --skip-* are not predicted). The check gate's refusals and the exit-7 listing end by naming it.
 #   A bad flag exits 64 with PUSH_REFUSED_USAGE before anything is fetched.
 #
 #   A vouched MERGE commit also vouches for everything it merges in (the
@@ -452,7 +460,7 @@ trap _release_push_lock EXIT
 # assignment. Parsed before the first remote call: a typo costs nothing.
 _usage_refuse() {
   echo "PUSH_REFUSED_USAGE $*"
-  echo "Flags: --source --remote --branch --allowed-paths --allowed-paths-from --allowed-paths-from-range[=<digest>] --skip-scope-audit --skip-lock --batch-minutes --tenant-check --skip-scrub --red-fix --proof --skip-<check> --ledger-report --stage0 --skip-stage0 (see the header of $0)."
+  echo "Flags: --source --remote --branch --allowed-paths --allowed-paths-from --allowed-paths-from-range[=<digest>] --skip-scope-audit --skip-lock --batch-minutes --tenant-check --skip-scrub --red-fix --proof --skip-<check> --ledger-report --stage0 --skip-stage0 --plan (see the header of $0)."
   exit 64
 }
 _vouch_args=()
@@ -462,6 +470,7 @@ _range_digest=""
 _flag_allowed=""
 _flag_allowed_given=0
 _check_proofs=()        # --proof files, in order
+_plan=0                 # --plan: print what the range needs, push nothing
 # The check skips are set by their flags and by nothing else (no NX_PUSH_SKIP_<CHECK> twin: Sam's ruling asked for flags), so a
 # same-named variable inherited from the environment is dropped before the flags are read.
 for _skip_key in FILE_SIZE CHANGELOG CHANGELOG_COVERAGE CONTEXT_BUDGET RUFF WIRE_LEDGER CLOUD_LEG PLUGIN_LEDGER PG_CLUSTER DOCS_READERS WRITE_SEAM CHECK_GATE; do
@@ -490,6 +499,12 @@ while [[ $# -gt 0 ]]; do
       _has_val=1
     fi
     case "$_name" in
+    --plan)
+      (( ! _has_val )) || _usage_refuse "--plan takes no value, got '$_val'"
+      _plan=1
+      shift
+      continue
+      ;;
     --allowed-paths-from-range)
       if (( _has_val )); then
         [[ "$_val" =~ ^[0-9a-f]{12}$ ]] || _usage_refuse "$_name=<digest> takes the 12 hex digits the bare form printed, got '$_val'"
@@ -567,6 +582,9 @@ while [[ $# -gt 0 ]]; do
     ;;
   esac
 done
+if (( _plan )) && [[ ${#_vouch_args[@]} -gt 0 ]]; then
+  _usage_refuse "--plan takes no shas: it plans the remote branch..HEAD (or the --source you give)"
+fi
 if (( _range_allowlist && _flag_allowed_given )); then
   _usage_refuse "--allowed-paths-from-range cannot be combined with --allowed-paths or --allowed-paths-from"
 fi
@@ -584,7 +602,15 @@ fi
 
 remote="${NX_PUSH_REMOTE:-origin}"
 branch="${NX_PUSH_BRANCH:-develop}"
-source="${NX_PUSH_SOURCE:-refs/heads/$branch}"
+# --plan plans what is checked out (HEAD), the case it is for: a session's own worktree. A push reads the local branch unless told otherwise.
+if (( _plan )); then source="${NX_PUSH_SOURCE:-HEAD}"; else source="${NX_PUSH_SOURCE:-refs/heads/$branch}"; fi
+# The command a refusal names to see what THIS push needs: --plan with this push's own source, remote and branch (the plan's defaults are
+# HEAD, origin and develop, so only a value that differs is spelled out).
+_plan_command="scripts/git-push-develop.sh"
+[[ "$source" == "HEAD" ]] || _plan_command+=" --source $(printf '%q' "$source")"
+[[ "$remote" == "origin" ]] || _plan_command+=" --remote $(printf '%q' "$remote")"
+[[ "$branch" == "develop" ]] || _plan_command+=" --branch $(printf '%q' "$branch")"
+_plan_command+=" --plan"
 
 git rev-parse --show-toplevel >/dev/null
 
@@ -613,6 +639,8 @@ while IFS= read -r sha; do
 done < <(git rev-list "refs/remotes/$remote/$branch..$tip")
 
 vouched=()
+# --plan vouches for the whole range: it pushes nothing, so the foreign and stale refusals have nothing to guard.
+if (( _plan )); then vouched=("${range[@]+"${range[@]}"}"); fi
 for arg in "$@"; do
   if ! full="$(git rev-parse -q --verify "$arg^{commit}")"; then
     echo "PUSH_REFUSED_BAD_SHA $arg does not resolve to a commit"
@@ -692,6 +720,32 @@ _check_python_find() {
   done
   return 1
 }
+# ── --plan ────────────────────────────────────────────────────────────────
+# Print what the outbound range needs (scripts/_push_check_plan.py, through push_check_gate.py --plan) and stop: before stage 0, the scope
+# audit, the scrub gate, the hold and the lock, none of which a plan needs. Nothing is pushed, recorded or run; the exit is the gate's (0).
+if (( _plan )); then
+  if [[ "$branch" != "develop" ]]; then
+    echo "PUSH_PLAN $branch is not develop: the check gate runs on develop pushes only"
+    exit 0
+  fi
+  _plan_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  _check_py="$(_check_python_find || true)"
+  if [[ ! -f "$_script_dir/push_check_gate.py" || -z "$_plan_root" || -z "$_check_py" ]]; then
+    echo "PUSH_PLAN cannot plan: no scripts/push_check_gate.py beside this script, no checkout, or no Python 3.11 or newer (NX_PUSH_CHECK_PYTHON)"
+    exit 15
+  fi
+  _check_workdir="$(mktemp -d "${TMPDIR:-/tmp}/push-check-gate.XXXXXX" 2>/dev/null || true)"
+  [[ -n "$_check_workdir" && -d "$_check_workdir" ]] || { _check_workdir=""; echo "PUSH_PLAN cannot plan: no temp directory (TMPDIR=${TMPDIR:-/tmp})"; exit 15; }
+  _plan_prefix="scripts/git-push-develop.sh ${_echo_flag_text}"
+  [[ " ${_echo_flags[*]-} " == *" --source "* ]] || _plan_prefix+="--source $source "
+  _plan_prefix+="--allowed-paths-from-range"
+  _plan_code=0
+  "$_check_py" "$_script_dir/push_check_gate.py" --plan --repo "$_plan_root" --base "refs/remotes/$remote/$branch" --tip "$tip" \
+    --workdir "$_check_workdir" --python "$_check_py" --repush-prefix "$_plan_prefix" \
+    --repush-suffix "$(git rev-list --reverse "refs/remotes/$remote/$branch..$tip" | tr '\n' ' ' | sed 's/ $//')" || _plan_code=$?
+  exit "$_plan_code"
+fi
+
 _stage0_results=""   # the hand-over file stage 0 wrote for this tree; the check gate skips the light legs it holds green
 _s0_py=""; _s0_root=""   # the interpreter and checkout stage 0 ran with (the meta-tests job is launched with them after PUSH_OK)
 _s0_launch_tip=""; _s0_launch_tree=""; _s0_launch_base=""   # what stage 0 deferred: the commit, its tree and the base to judge it against
@@ -847,6 +901,10 @@ _range_show() {
     echo
     echo "The audit cannot catch a file that is in your commit by mistake (nexus-bbriq): the list"
     echo "is derived from your commits, so your read of it is the check."
+    echo
+    echo "Before the confirmed push: what the check gate will ask for (proofs, with their commands), without running it:"
+    echo
+    echo "    $_plan_command"
   }
   exit 7
 }
@@ -1089,6 +1147,7 @@ fi
 _check_gate_error() {
   echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate could not run: $*"
   echo "  override, on the record: --skip-check-gate '<reason>'"
+  echo "  what this push needs, without running anything: $_plan_command"
   exit 15
 }
 if [[ "$branch" == "develop" ]]; then
@@ -1117,7 +1176,7 @@ if [[ "$branch" == "develop" ]]; then
     elif [[ -n "${NX_PUSH_ALLOWED_PATHS:-}" ]]; then
       _repush_prefix+="--allowed-paths $(printf '%q' "$NX_PUSH_ALLOWED_PATHS") "
     fi
-    _check_args+=(--repush-prefix "${_repush_prefix% }" --repush-suffix "$_vouch_text")
+    _check_args+=(--repush-prefix "${_repush_prefix% }" --repush-suffix "$_vouch_text" --plan-command "$_plan_command")
     _check_out="$_check_workdir/gate.out"
     _check_code=0
     "$_check_py" "$_check_gate_script" "${_check_args[@]}" >"$_check_out" || _check_code=$?
@@ -1148,7 +1207,7 @@ if [[ "$branch" == "develop" ]]; then
     case "$_check_code" in
     0) ;;
     14 | 15) exit "$_check_code" ;;
-    *) echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate failed (exit $_check_code) before it could judge the tip" ; echo "  override, on the record: --skip-check-gate '<reason>'"; exit 15 ;;
+    *) echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate failed (exit $_check_code) before it could judge the tip" ; echo "  override, on the record: --skip-check-gate '<reason>'"; echo "  what this push needs, without running anything: $_plan_command"; exit 15 ;;
     esac
   fi
 fi
