@@ -239,9 +239,24 @@ def declared_scans(repo: Path, test: str) -> list[str]:
 # ── imports (the half of a surface the trace leaves out) ────────────────────
 
 
-def module_files(repo: Path, test: str) -> set[str]:
+ImportsMemo = dict[tuple[str, str], set[str]]
+
+
+def module_files(repo: Path, test: str, memo: ImportsMemo | None = None) -> set[str]:
     """Repo files the test file imports directly: src/nexus, tests and bare scripts/ or tests/
-    modules, with package __init__s."""
+    modules, with package __init__s. *memo* ((repo, file) -> result) is for a caller that reads one tree
+    state many times, as a selection does: a result in it is not recomputed, and must not be mutated.
+    The repo is in the key, so one memo can serve two checkouts that share a relative path."""
+    key = (str(repo), test)
+    if memo is not None and key in memo:
+        return memo[key]
+    found = _module_files(repo, test)
+    if memo is not None:
+        memo[key] = found
+    return found
+
+
+def _module_files(repo: Path, test: str) -> set[str]:
     try:
         tree = ast.parse((repo / test).read_text())
     except (SyntaxError, UnicodeDecodeError, FileNotFoundError):
@@ -290,7 +305,7 @@ def module_files(repo: Path, test: str) -> set[str]:
     return out
 
 
-def tests_closure(repo: Path, test: str) -> list[str]:
+def tests_closure(repo: Path, test: str, memo: ImportsMemo | None = None) -> list[str]:
     """The test file, every tests/ module it imports transitively, and the conftest.py files from
     tests/ down to its directory: what can change its scan while the file itself stays put."""
     seen: set[str] = set()
@@ -300,7 +315,7 @@ def tests_closure(repo: Path, test: str) -> list[str]:
         if cur in seen:
             continue
         seen.add(cur)
-        todo.extend(m for m in module_files(repo, cur) if m.startswith("tests/") and m not in seen)
+        todo.extend(m for m in module_files(repo, cur, memo) if m.startswith("tests/") and m not in seen)
     parts = test.split("/")[:-1]
     for i in range(1, len(parts) + 1):
         conf = "/".join([*parts[:i], "conftest.py"])
@@ -309,9 +324,9 @@ def tests_closure(repo: Path, test: str) -> list[str]:
     return sorted(seen)
 
 
-def surface_hash(repo: Path, test: str) -> str:
+def surface_hash(repo: Path, test: str, memo: ImportsMemo | None = None) -> str:
     h = hashlib.sha256()
-    for rel in tests_closure(repo, test):
+    for rel in tests_closure(repo, test, memo):
         h.update(rel.encode() + b"\0")
         h.update(sha256(repo / rel).encode() + b"\0")
     return h.hexdigest()
@@ -388,7 +403,10 @@ def _prefix_hit(path: str, prefixes: list[str]) -> bool:
 
 
 def select(repo: Path, changed: list[str], base: str, manifest: dict | None = None,
-           tree: BaseTree | None = None) -> Selection:
+           tree: BaseTree | None = None, imports_memo: ImportsMemo | None = None) -> Selection:
+    """*imports_memo* is ``module_files``' memo: one is made per call (every test file's imports are read once, not
+    once per test whose closure holds it); a caller that selects several times over one unchanged tree may pass one in."""
+    memo = {} if imports_memo is None else imports_memo
     if manifest is None:
         mpath = repo / MANIFEST
         manifest = load_manifest(mpath) if mpath.is_file() else {}
@@ -410,7 +428,7 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
             sel.always[test] = "not in the manifest (new since the build): surface unknown"
             sel.stale.add(test)
             continue
-        if not path.is_file() or entry.get("sha256") != surface_hash(repo, test):
+        if not path.is_file() or entry.get("sha256") != surface_hash(repo, test, memo):
             sel.always[test] = ("it, a tests/ module it imports or a conftest above it changed since the manifest"
                                 " was built: surface may have moved")
             sel.stale.add(test)
@@ -428,7 +446,7 @@ def select(repo: Path, changed: list[str], base: str, manifest: dict | None = No
             sel.always[test] = "the trace recorded no read (a cached or shared scan?): surface unknown"
             continue
         # Imports of the test file and of the tests/ helpers and conftests it pulls in.
-        imports = set().union(*(module_files(repo, m) for m in tests_closure(repo, test)))
+        imports = set().union(*(module_files(repo, m, memo) for m in tests_closure(repo, test, memo)))
         hit = _hit(test, entry, changed, existing, imports, repo)
         if hit:
             sel.selected[test] = hit

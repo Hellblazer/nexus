@@ -481,8 +481,44 @@ def test_every_repeat_offender_has_a_replay() -> None:
     assert all((REPO_ROOT / r["file"]).is_file() for r in REPLAYS)
 
 
+def test_a_shared_imports_memo_changes_no_selection_over_two_different_base_trees(repo: Path) -> None:
+    manifest = _manifest(repo, test_imports=READS, test_scan={**READS, "listed": ["docs"]})
+    base = mt.base_tree(repo, "base")
+    without_docs_a = mt.BaseTree(dirs=base.dirs, files=base.files - {"docs/a.md"})   # docs/a.md was added since the base
+    shared: mt.ImportsMemo = {}
+    picks = []
+    for tree in (base, without_docs_a):
+        changed = ["src/nexus/mod.py", "docs/a.md"]
+        with_memo = mt.select(repo, changed, "base", manifest, tree=tree, imports_memo=shared)
+        assert with_memo == mt.select(repo, changed, "base", manifest, tree=tree)
+        picks.append(dict(with_memo.selected))
+    assert picks[0] != picks[1], "the two trees must select differently, or the comparison says nothing"
+    assert shared, "the memo was never used"
+
+
+def test_one_imports_memo_over_two_repos_with_the_same_relative_path_keeps_each_repos_imports(tmp_path: Path) -> None:
+    first, second = tmp_path / "one", tmp_path / "two"
+    for root, module in ((first, "mod"), (second, "other")):
+        _write(root, {"tests/test_imports.py": f"from nexus.{module} import X\n", "src/nexus/__init__.py": "",
+                      f"src/nexus/{module}.py": "X = 1\n"})
+    shared: mt.ImportsMemo = {}
+    assert mt.module_files(first, "tests/test_imports.py", shared) == {"src/nexus/mod.py", "src/nexus/__init__.py"}
+    assert mt.module_files(second, "tests/test_imports.py", shared) == {"src/nexus/other.py", "src/nexus/__init__.py"}
+    assert mt.surface_hash(first, "tests/test_imports.py", shared) != mt.surface_hash(second, "tests/test_imports.py", shared)
+    assert len(shared) == 2 and {repo_key for repo_key, _ in shared} == {str(first), str(second)}
+
+
+@pytest.fixture(scope="module")
+def checkout_imports() -> mt.ImportsMemo:
+    """What each test file of THIS checkout imports, read once for every replay below: they select over the same unchanged
+    tree, and parsing its ~3000 test files is the whole cost of a selection (22 s each, serial, before it was shared)."""
+    return {}
+
+
 @pytest.mark.parametrize("replay", REPLAYS, ids=[r["offender"] for r in REPLAYS])
-def test_the_diff_of_a_push_that_reddened_develop_selects_the_meta_test_it_broke(replay: dict) -> None:
+def test_the_diff_of_a_push_that_reddened_develop_selects_the_meta_test_it_broke(
+    replay: dict, checkout_imports: mt.ImportsMemo
+) -> None:
     """Each replay is a develop push (its CI run is named) whose own change turned the offender
     red, checked to fail at the red commit and pass at its base. Selection runs today's script
     and committed manifest over that push's changed paths, with the push's added files absent
@@ -492,7 +528,7 @@ def test_the_diff_of_a_push_that_reddened_develop_selects_the_meta_test_it_broke
     files = (now - added) | deleted
     tree = mt.BaseTree(dirs={""} | {d for f in files for d in mt._ancestors(f)}, files=files,
                        now=(now | added) - deleted)
-    sel = mt.select(REPO_ROOT, replay["changed"], "HEAD", tree=tree)
+    sel = mt.select(REPO_ROOT, replay["changed"], "HEAD", tree=tree, imports_memo=checkout_imports)
     picked = {**sel.selected, **sel.always, **sel.java}
     assert replay["file"] in picked, f"{replay['offender']} (CI run {replay['ci_run']}) not selected"
 

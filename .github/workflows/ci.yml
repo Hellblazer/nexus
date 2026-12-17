@@ -1795,8 +1795,10 @@ jobs:
     # tests/catalog/test_rdr_dependency_edges.py and sat latent until a
     # hand-run suite found it. On a docs-only push this job runs only the
     # test files that anchor "docs" to the repo root
-    # (scripts/select_docs_reader_tests.py: 33 files, 1061 tests, ~3 min
-    # serial on 2026-10-05), with the engine substrate, because a dozen of
+    # (scripts/select_docs_reader_tests.py: 71 files, 2836 passed and 12 skipped on
+    # 2026-12-16; 871 s serial on chas lab-m before the two slow tests were sped up;
+    # 170-259 s at -n auto, 4 workers, lab-m, varying with host load), with
+    # the engine substrate, because a dozen of
     # those files need it (test_rdr_preamble among them). On a code push the
     # shard matrix and the lint leg already run every one of these, so it
     # skips. The substrate setup mirrors the `test` job minus
@@ -1902,12 +1904,14 @@ jobs:
           uv run pytest -q -o addopts="" -m "not integration and not slow and not class_a" $files | tee docs-output.txt
 
       - name: Executed-count floor (a docs lane that skipped its corpus must not report green)
-        # 1061 passed on 2026-10-05; 600 catches a mass-skip, not normal drift.
+        # 2836 passed on 2026-12-16 (1061 on 2026-10-05). The floor is 1500, the same as the push gate's floor for this
+        # leg (push_check_gate.py, min_passed): about half of what passes, so a mass-skip fails and normal drift does not.
+        # Raised from 600 (about 21%) by Sam, 2026-12-16.
         run: |
           set -euo pipefail
           summary="$(grep -aE ' in [0-9.]+s( \([0-9:]+\))?$' docs-output.txt | tail -1)" || summary=""
-          [[ "$summary" =~ ([0-9]+)\ passed ]] && [ "${BASH_REMATCH[1]}" -ge 600 ] \
-            || { echo "::error::docs-reader leg passed fewer than 600 tests (summary: ${summary:-none}) — a mass-skip that still exits 0"; exit 1; }
+          [[ "$summary" =~ ([0-9]+)\ passed ]] && [ "${BASH_REMATCH[1]}" -ge 1500 ] \
+            || { echo "::error::docs-reader leg passed fewer than 1500 tests (summary: ${summary:-none}) — a mass-skip that still exits 0"; exit 1; }
 
   test-class-a-report:
     # RDR-258 Phase 1 (nexus-2jomg.2, Sam 2026-11-27): THE ADVISORY JOB for class-A pass/fail pytest checks. A class-A check

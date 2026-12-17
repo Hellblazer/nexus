@@ -28,9 +28,13 @@ def _atoms(value: object) -> list[str]:
     return [value] if isinstance(value, str) else list(value)  # type: ignore[arg-type]
 
 
-def lookup(table_path: str, scenario: str, version: str, answer: str) -> tuple[str, str, str]:
+def load(table_path: str) -> dict:
     with open(table_path, "rb") as fh:
-        table = tomllib.load(fh)
+        return tomllib.load(fh)
+
+
+def lookup_in(table: dict, table_path: str, scenario: str, version: str, answer: str) -> tuple[str, str, str]:
+    """``lookup`` over a table already read by ``load`` (table_path only names it in the refusal)."""
     recorded = [v for v in table["dimensions"]["version"]["domain"] if v != UNRECORDED]
     key = version if version in recorded else UNRECORDED
     answer_dim = f"answer_{scenario}"
@@ -45,6 +49,10 @@ def lookup(table_path: str, scenario: str, version: str, answer: str) -> tuple[s
         raise SystemExit(f"{len(hits)} rows of {table_path} apply to scenario={scenario} version={key} answer={answer}")
     emit = hits[0]
     return emit["verdict"], emit.get("since", ""), emit.get("observed", "")
+
+
+def lookup(table_path: str, scenario: str, version: str, answer: str) -> tuple[str, str, str]:
+    return lookup_in(load(table_path), table_path, scenario, version, answer)
 
 
 def main(argv: list[str]) -> int:
