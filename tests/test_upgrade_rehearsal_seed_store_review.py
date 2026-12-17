@@ -99,6 +99,33 @@ def test_a_fetched_entry_baked_forty_days_ago_survives_a_sibling_starts_restore(
     assert (hosts.run_cache / old_key.name / "manifest.json").is_file(), "the fetched entry was not swept"
 
 
+def test_an_entry_already_in_the_host_cache_is_used_by_the_fetch_that_finds_it(hosts: Hosts, tmp_path: Path) -> None:
+    """A host that fetched an entry once and last used it 40 days ago still holds it: the fetch that reports it present is a
+    use, or the first restore beside it sweeps it and the run seeds in full."""
+    recent = sc.SeedCache(hosts.baker_cache, read_fn=read_fn, rewrite_fn=rewrite_fn, clean_check=lambda _c: None,
+                          pick_port=lambda: 55123, clock=lambda: time.time() - DAY)
+    old_key = key(platform=PLAT, from_version="8.0.0")
+    sibling = key(platform=PLAT, from_version="7.99.0")
+    assert recent.save(sibling, make_run(tmp_path, "seed-sib"), floor=FLOOR).saved
+    assert recent.save(old_key, make_run(tmp_path, "seed-old"), floor=FLOOR).saved
+    for k in (old_key, sibling):
+        assert st.publish(hosts.baker(), k.name, hosts.store()).status == "published"
+        assert st.fetch(hosts.store(), hosts.runner(), k.from_version, platform=PLAT).status == "fetched"
+    mp = hosts.run_cache / old_key.name / "manifest.json"
+    man = json.loads(mp.read_text())
+    man["last_used_at"] = sc._iso(time.time() - 40 * DAY)
+    mp.write_text(json.dumps(man))
+    res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
+    assert res.status == "present", res.reason
+    assert abs(sc._parse_iso(json.loads(mp.read_text())["last_used_at"]) - time.time()) < 120, "the fetch stamped its own time"
+    assert not list((hosts.run_cache / old_key.name).glob(".manifest.json.tmp")), "the temp file is gone"
+    host = sc.SeedCache(hosts.run_cache, read_fn=read_fn, rewrite_fn=rewrite_fn, clean_check=lambda _c: None,
+                        pick_port=lambda: 55124, clock=time.time)
+    got = host.restore(sibling, new_run(tmp_path), floor=FLOOR)
+    assert got.ok, got.reason
+    assert mp.is_file(), "the present entry was not swept"
+
+
 # --- 3. the fetch compares the key inputs with the tree's ----------------------------------------------------------------
 
 
@@ -295,6 +322,72 @@ def test_the_fetch_says_which_cache_it_filled(hosts: Hosts, tmp_path: Path) -> N
     again = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
     assert again.status == "present" and again.cache_root == str(hosts.run_cache) and f"-> {hosts.run_cache}" in again.line()
     assert k.name in res.line()
+
+
+def test_a_consumer_that_failed_is_named_not_the_producer_it_broke(tmp_path: Path) -> None:
+    """A full disk on the unpack side closes its stdin; the read side then dies of SIGPIPE, and used to be the one reported."""
+    ep = st.Endpoint(None)
+    with pytest.raises(st.StoreError) as e:
+        st._relay(ep, "head -c 50000000 /dev/zero", ep, "echo no space left >&2; exit 3", 60.0)
+    assert "no space left" in str(e.value) and "write side exited 3" in str(e.value), str(e.value)
+
+
+def test_a_producer_that_failed_on_its_own_is_still_named(tmp_path: Path) -> None:
+    ep = st.Endpoint(None)
+    with pytest.raises(st.StoreError) as e:
+        st._relay(ep, "echo cannot read the tar >&2; exit 4", ep, "cat > /dev/null", 60.0)
+    assert "read side exited 4" in str(e.value) and "cannot read the tar" in str(e.value), str(e.value)
+
+
+def test_a_sigterm_while_the_children_are_waited_for_still_kills_them(tmp_path: Path) -> None:
+    """The producer closes its stdout and lingers, so the launcher is in the final waits, not the copy loop."""
+    pidfile = tmp_path / "linger.pid"
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, signal, sys\n"
+        f"sys.path.insert(0, {str(STORE_PY.parent)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('seed_store', {str(STORE_PY)!r})\n"
+        "m = importlib.util.module_from_spec(spec); sys.modules['seed_store'] = m; spec.loader.exec_module(m)\n"
+        "signal.signal(signal.SIGTERM, lambda _s, _f: sys.exit(143))\n"
+        "ep = m.Endpoint(None)\n"
+        f"m._relay(ep, 'exec 1>&-; sleep 0.5; echo $$ > {pidfile}; exec sleep 60', ep, 'cat > /dev/null', 120.0)\n"
+    )
+    proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    child = 0
+    try:
+        settle(lambda: not (pidfile.is_file() and pidfile.read_text().strip()), 30.0, what="the lingering producer's pid file")
+        child = int(pidfile.read_text())
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=30)
+        settle(lambda: _alive(child), 10.0, what="the producer the relay started, which must not outlive it:")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if child:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_the_listing_drains_what_tar_leaves_after_its_end_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tar followed by padding the decompressor still has to write: tar stops at its end marker, the decompressor dies of a
+    broken pipe, and the read-back called a good tar bad. The drain is what keeps it good."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "f").write_text("x")
+    tar = tmp_path / "padded.tar"
+    subprocess.run(["tar", "-C", str(src), "-cf", str(tar), "."], check=True)
+    with tar.open("ab") as fh:
+        fh.write(b"\0" * (60 * 1024 * 1024))  # well past the pipe buffer and tar's read-ahead
+    gz = tmp_path / "padded.tar.gz"
+    subprocess.run(f"gzip -1 -c {tar} > {gz}", shell=True, check=True)
+    ep = st.Endpoint(None)
+    script = st._tar_listing(st.CODECS["gzip"][2], str(gz)) + "; exit 0"
+    ep.run(script)  # the real thing reads back
+    monkeypatch.setattr(st, "_TAR_DRAINED", "tar %s")  # the same listing without the drain
+    with pytest.raises(st.StoreError):
+        ep.run(st._tar_listing(st.CODECS["gzip"][2], str(gz)) + "; exit 0")
 
 
 def test_the_default_cache_root_is_resolved_on_the_host(hosts: Hosts, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

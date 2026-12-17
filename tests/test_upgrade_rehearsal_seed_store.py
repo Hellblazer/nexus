@@ -282,10 +282,11 @@ def test_a_present_entry_is_not_fetched_again(hosts: Hosts, tmp_path: Path, ssh:
     k, _ = baked(hosts, tmp_path)
     st.publish(hosts.baker(), k.name, hosts.store())
     assert st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT).status == "fetched"
-    mark = (hosts.run_cache / k.name / "manifest.json").stat().st_ino
+    mark = (hosts.run_cache / k.name).stat().st_ino  # the entry's dir; its manifest is rewritten (the use is recorded)
+    (hosts.run_cache / k.name / "kept").write_text("x")
     res = st.fetch(hosts.store(), hosts.runner(), "8.0.0", platform=PLAT)
     assert res.status == "present" and res.bytes == 0
-    assert (hosts.run_cache / k.name / "manifest.json").stat().st_ino == mark
+    assert (hosts.run_cache / k.name).stat().st_ino == mark and (hosts.run_cache / k.name / "kept").is_file()
 
 
 def test_a_start_the_store_does_not_hold_is_none_and_names_the_platform(hosts: Hosts, tmp_path: Path) -> None:

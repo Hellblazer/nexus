@@ -282,13 +282,17 @@ def _relay(producer: Endpoint, make: str, consumer: Endpoint, take: str, ceiling
             raise
         finally:
             timer.cancel()
-            for proc in (p, c):
-                with contextlib.suppress(OSError):
-                    if proc.stdout:
-                        proc.stdout.close()
-                    if proc.stdin and not proc.stdin.closed:
-                        proc.stdin.close()
-            prc, crc = p.wait(), c.wait()
+            try:
+                for proc in (p, c):
+                    with contextlib.suppress(OSError):
+                        if proc.stdout:
+                            proc.stdout.close()
+                        if proc.stdin and not proc.stdin.closed:
+                            proc.stdin.close()
+                prc, crc = p.wait(), c.wait()
+            except BaseException:
+                kill()  # the same signal landing while the children are waited for: they must not outlive the launcher either
+                raise
 
         def tail(f) -> str:
             f.seek(0)
@@ -296,10 +300,16 @@ def _relay(producer: Endpoint, make: str, consumer: Endpoint, take: str, ceiling
 
         if timed_out.is_set():
             raise StoreError(f"the relay ran past its ceiling of {ceiling_s:g} s")
+        cmsg = tail(cerr)
+        # A consumer that dies (a full disk, a failed unpack) closes its stdin, and the producer then dies of SIGPIPE (or ssh's 255)
+        # writing to it: the producer's exit is the symptom, so the consumer's failure and what it said come first.
+        gave_way = prc in (-signal.SIGPIPE, 128 + signal.SIGPIPE, 255)
+        if crc != 0 and (gave_way or cmsg):
+            raise StoreError(f"{consumer.label}: the write side exited {crc}: {cmsg}")
         if prc != 0:
             raise StoreError(f"{producer.label}: the read side exited {prc}: {tail(perr)}")
         if crc != 0:
-            raise StoreError(f"{consumer.label}: the write side exited {crc}: {tail(cerr)}")
+            raise StoreError(f"{consumer.label}: the write side exited {crc}: {cmsg}")
         return Relay(h.hexdigest(), n)
 
 
@@ -482,13 +492,15 @@ def _finalize_script(cache: str, tmp: str, name: str) -> str:
     )
 
 
-def _stamp_use(target: Endpoint, c: str, tmp: str) -> None:
-    """Make the fetch a use: set ``last_used_at`` to now in the unpacked manifest. The cache ages an entry from it (30 days),
-    and the baker's value can already be older than that, which got the entry swept by the first restore beside it."""
-    t = shlex.quote(tmp)
+def _stamp_use(target: Endpoint, c: str, entry: str) -> None:
+    """Make the fetch a use: set ``last_used_at`` to now in the manifest of ``entry`` (a dir of the cache: the one just
+    unpacked, or one already there). The cache ages an entry from it (30 days), and a value already older than that gets the
+    entry swept by the first restore beside it. Written through a temp file and a rename, as the cache's own ``_touch`` does,
+    so a restore reading the manifest meanwhile sees the old one or the new one."""
+    t = shlex.quote(entry)
     man = json.loads(target.run(f'R={c}; cat "$R"/{t}/manifest.json'))
     man["last_used_at"] = _now()
-    target.run(f'R={c}; T="$R"/{t}; cat > "$T"/manifest.json.new && mv "$T"/manifest.json.new "$T"/manifest.json',
+    target.run(f'R={c}; T="$R"/{t}; cat > "$T"/.manifest.json.tmp && mv "$T"/.manifest.json.tmp "$T"/manifest.json',
                input=(json.dumps(man, indent=1) + "\n").encode())
 
 
@@ -524,8 +536,12 @@ def fetch(
         c = target.cache()
         root = target.run(f"echo {c}").decode().strip()
         if target.test(f'R={c}; [ -f "$R"/{shlex.quote(name)}/manifest.json ]'):
-            return Fetched("present", version, name, "already in the host's cache", seconds=time.monotonic() - t0,
-                           platform=plat, cache_root=root)
+            why = "already in the host's cache"
+            try:
+                _stamp_use(target, c, name)  # finding it is a use too: a present entry can be as old as a fetched one
+            except (StoreError, ValueError, KeyError) as exc:
+                why += f"; its last use could not be recorded ({exc})"
+            return Fetched("present", version, name, why, seconds=time.monotonic() - t0, platform=plat, cache_root=root)
         codec = str(man.get("compression") or "zstd")  # an entry from before the field was zstd
         if codec not in CODECS:
             raise StoreError(f"the entry is compressed with {codec!r}, which this fetch does not know")
