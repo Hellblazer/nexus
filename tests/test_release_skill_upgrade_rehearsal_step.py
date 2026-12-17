@@ -167,7 +167,7 @@ def test_the_step_states_the_pre_pci_rung_line_as_sams_and_report_only() -> None
     # the measurements it rests on, both on the same fixture, are in the history file
     history = _history()
     assert "103 s inside a 128 s `nx upgrade`" in history and "513 s inside" in history
-    assert "the 7.76.0 start read 826 s on 2026-12-16" in history and "from nexus-zzbtl the reading takes it out" in history
+    assert "the 7.76.0 start read 826 s on 2026-12-16" in history and "the reading now takes it out" in history
     assert "nexus-mjmjl" in history and "halcyon" in step
     # every mention of the line is one of the three known ones: the two above and the earlier-values list
     assert step.count(line) == 3, [m for m in step.split("\n") if line in m]
