@@ -31,6 +31,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._module_seam import setattr_in
+
 MOD_PY = Path(__file__).resolve().parent.parent / "scripts" / "upgrade_rehearsal_install_cache.py"
 
 
@@ -274,7 +276,7 @@ def test_when_a_link_is_refused_the_file_is_copied_and_counted(tmp_path: Path, m
     def refuse(*_a, **_k):
         raise OSError(18, "Invalid cross-device link")
 
-    monkeypatch.setattr(ic.os, "link", refuse)
+    setattr_in(monkeypatch, ic, "os.link", refuse)
     dest = tmp_path / "other-fs"
     st = ic.seed_home_cache(src, dest)
     assert st.linked == 0 and st.copied_bytes == 2 * MB and (dest / "archive-v0/abc/torch.bin").stat().st_size == 2 * MB
@@ -332,7 +334,7 @@ def test_a_cache_that_grew_by_a_wheel_is_a_partial_hit_and_the_row_names_the_meg
 
 def test_a_copy_where_a_link_was_refused_is_said_in_the_row(root: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     entry_dir(root)
-    monkeypatch.setattr(ic.os, "link", lambda *_a, **_k: (_ for _ in ()).throw(OSError(18, "xdev")))
+    setattr_in(monkeypatch, ic, "os.link", lambda *_a, **_k: (_ for _ in ()).throw(OSError(18, "xdev")))
     out = go(FakeRun(cache=home / "uvcache"), root, home)
     assert out.ok and "copied 2 MB" in out.label and "not linked" in out.label, out.label
 
@@ -609,7 +611,7 @@ def test_a_rebake_replaces_the_entry_by_a_rename_so_a_reader_never_sees_it_half_
         seen.append(sorted(p.name for p in tmp_path.iterdir()))
         return real(a, b)
 
-    monkeypatch.setattr(ic.os, "rename", spy)
+    setattr_in(monkeypatch, ic, "os.rename", spy)
     res = bake(BakeRun(grow=4 * MB), tmp_path)
     assert res.ok and json.loads((old / "manifest.json").read_text())["uv_bytes"] == 4 * MB
     assert not (old / "uv" / "archive-v0" / "abc").exists(), "the old tree is gone, not merged"
