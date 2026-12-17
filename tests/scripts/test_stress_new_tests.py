@@ -187,12 +187,16 @@ class FakeRunner:
                  fail_runs: set[int] | None = None, unit_rc: int = 0, junit: str = "normal", junit_rc: int = 0, assert_rc: int = 0,
                  fence_runs: set[int] | None = None, clock: Clock | None = None, step: float = 0.0, case_seconds: dict[str, float] | None = None,
                  integ_junit: str = "normal", on_run=None, fail_output: str = "", auto_exempt: bool = True, integ_rc: int = 0, ci_rc: int = 0,
-                 skip_files: set[str] | None = None, timeout_runs: set[int] | None = None, ci_junit: str = "normal") -> None:
+                 skip_files: set[str] | None = None, timeout_runs: set[int] | None = None, ci_junit: str = "normal",
+                 integ_fail_runs: set[int] | None = None, integ_fence_runs: set[int] | None = None, integ_timeout: bool = False,
+                 integ_fence_unplaced: bool = False) -> None:
         self.files, self.integ, self.marks = files or {}, integ or {}, dict(marks or {})
         if auto_exempt:             # a selected file nothing claims is lint-marked, so a test about one file is not made vacuous by the others
             claimed = set(self.files) | set(self.integ) | {f for named in self.marks.values() for f in named}
             self.marks["lint"] = {**{f: 1 for f in ALL if f not in claimed}, **self.marks.get("lint", {})}
         self.integ_rc, self.ci_rc, self.skip_files, self.timeout_runs, self.ci_junit = integ_rc, ci_rc, skip_files or set(), timeout_runs or set(), ci_junit
+        self.integ_fail_runs, self.integ_fence_runs, self.integ_timeout = integ_fail_runs or set(), integ_fence_runs or set(), integ_timeout
+        self.integ_fence_unplaced = integ_fence_unplaced
         self.assert_saw_junit: list[bool] = []
         self.fail_runs, self.unit_rc, self.junit, self.junit_rc, self.assert_rc = fail_runs or set(), unit_rc, junit, junit_rc, assert_rc
         self.fence_runs, self.clock, self.step, self.case_seconds = fence_runs or set(), clock, step, case_seconds or {}
@@ -205,15 +209,20 @@ class FakeRunner:
     def junit_path(command: list[str]) -> Path:
         return Path(next(a for a in command if a.startswith("--junit-xml=")).split("=", 1)[1])
 
-    def _write(self, path: Path, counts: dict[str, int], *, failing: str | None = None, skipped: bool = False, empty: bool = False) -> None:
+    def _write(self, path: Path, counts: dict[str, int], *, failing: str | None = None, skipped: bool = False, empty: bool = False,
+               repeat: int = 0, failing_runs: set[int] = frozenset()) -> None:  # type: ignore[assignment]
+        """``repeat`` > 0 writes the junit of one session that ran every test that many times, each name carrying its run as the plugin does."""
         cases = []
-        for file, n in counts.items():
-            skipped_here = skipped or file in self.skip_files
-            module = file.removesuffix(".py").replace("/", ".")
-            seconds = self.case_seconds.get(file, 0)
-            for i in range(0 if empty else n):
-                inner = '<failure message="boom"/>' if failing == f"{file}::t{i}" else '<skipped type="pytest.skip" message="s"/>' if skipped_here else ""
-                cases.append(f'<testcase classname="{module}" name="t{i}" time="{seconds}">{inner}</testcase>')
+        for run in range(1, repeat + 1) if repeat else [0]:
+            for file, n in counts.items():
+                skipped_here = skipped or file in self.skip_files
+                module = file.removesuffix(".py").replace("/", ".")
+                seconds = self.case_seconds.get(file, 0)
+                for i in range(0 if empty else n):
+                    bad = failing == f"{file}::t{i}" or (run in failing_runs and i == 0)
+                    inner = '<failure message="boom"/>' if bad else '<skipped type="pytest.skip" message="s"/>' if skipped_here else ""
+                    name = f"t{i}[stressrun{run}]" if run else f"t{i}"
+                    cases.append(f'<testcase classname="{module}" name="{name}" time="{seconds}">{inner}</testcase>')
         path.write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
 
     def calls_with(self, prefix: str) -> list[tuple[list[str], dict[str, str]]]:
@@ -240,8 +249,22 @@ class FakeRunner:
                 return stress.Result(self.ci_rc, "the integration run said: boom\n" if self.ci_rc else "")
             if path.name.startswith("integ-"):
                 self.integ_runs += 1
-                self._write(path, self.integ, skipped=self.integ_junit == "skipped", empty=self.integ_junit == "empty")
-                return stress.Result(self.integ_rc, "integration run said: boom\n" if self.integ_rc else "")
+                repeat = int(next(a for a in command if a.startswith("--stress-repeat=")).split("=", 1)[1])
+                if self.integ_timeout:
+                    return stress.Result(124, "killed after 1s")
+                if self.integ_junit != "missing":
+                    self._write(path, self.integ, skipped=self.integ_junit == "skipped", empty=self.integ_junit == "empty", repeat=repeat,
+                                failing_runs=self.integ_fail_runs)
+                output = "integration run said: boom\n" if self.integ_rc else ""
+                foreign = bool(self.integ_fence_runs or self.integ_fence_unplaced)
+                output += f"\nsignal fence (fail mode, nexus-xzorj): signals=4 own=1 foreign={int(foreign)} unclassified=0 sanctioned=0 errors=0\n"
+                if foreign:
+                    output += "signal fence FAILED: 1 foreign signal(s): a signal reached a process this session did not start\n"
+                    for run in sorted(self.integ_fence_runs):
+                        output += f'  foreign: {{"call": "kill", "signal": "SIGTERM", "test": "{INTEG}::t0[stressrun{run}]"}}\n'
+                    if self.integ_fence_unplaced:
+                        output += '  foreign: {"call": "kill", "signal": "SIGTERM", "test": "session teardown or between tests"}\n'
+                return stress.Result(self.integ_rc or (1 if self.integ_fail_runs or foreign else 0), output)
             self.unit_runs += 1
             if self.unit_runs in self.timeout_runs:
                 return stress.Result(124, "killed after 1s")
@@ -333,17 +356,90 @@ def test_an_integration_only_range_is_stressed_under_load_with_the_integration_e
     runner, burners = FakeRunner({}, {INTEG: 3}), FakeBurners()
     proof = _run(repo, tmp_path, runner, burners)
     loaded = runner.calls_with("integ-")
-    assert len(loaded) == 25 and _unit(runner) == [] and burners.started == [16]
+    assert len(loaded) == 1 and _unit(runner) == [] and burners.started == [16], "one session, not one process a run"
     assert all(e["NX_TEST_SIGNAL_FENCE"] == "fail" and e["NX_T2_SUBSTRATE_EXPECTED"] == "1" for _, e in loaded)
     assert proof["state"] == "passed" and proof["runs_made"] == 25
     assert proof["per_file"][INTEG]["runs_made"] == 25 and proof["per_file"][INTEG]["mode"] == "stress"
     assert proof["per_file"][INTEG]["passed"] == 75
 
 
+def test_the_integration_files_run_25_times_in_one_session_that_boots_the_engine_once(repo: Path, tmp_path: Path) -> None:
+    runner = FakeRunner({}, {INTEG: 3, OLD: 1})
+    proof = _run(repo, tmp_path, runner)
+    (command, env), = runner.calls_with("integ-")
+    assert command[command.index("_stress_repeat") - 1] == "-p" and "--stress-repeat=25" in command
+    assert "-n" not in command, "xdist would boot an engine a worker"
+    assert Path(env["PYTHONPATH"].split(os.pathsep)[0], "_stress_repeat.py").is_file(), "the plugin comes from this script's tree, not the checkout under test"
+    assert proof["runs_made"] == 25 and proof["integration_session"]["repeat"] == 25 and proof["integration_session"]["exit"] == 0
+    for f, tests in ((INTEG, 3), (OLD, 1)):
+        entry = proof["per_file"][f]
+        assert entry["runs_made"] == 25 and entry["passed"] == 25 * tests and entry["executed"] == 25 * tests and entry["failed"] == 0
+    assert proof["state"] == "passed" and proof["failures"] == 0 and proof["failed_runs"] == []
+    assert stress.proof_problem(proof, proof["tree"], ALL) is None, "the gate takes it as it took 25 processes"
+
+
+def test_runs_made_counts_the_repetitions_the_session_made_and_not_the_ones_it_was_asked_for(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_junit="missing", integ_rc=2), runs=7)
+    assert proof["runs_made"] == 0 and proof["per_file"][INTEG]["runs_made"] == 0, "no JUnit file, no repetition to count"
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}), runs=7)
+    assert proof["runs_made"] == 7 and proof["per_file"][INTEG]["runs_made"] == 7
+
+
+def test_a_failing_repetition_is_one_red_run_named_without_the_repetition_id(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 3}, integ_fail_runs={4, 9}))
+    assert proof["state"] == "failed" and proof["failures"] == 2 and proof["failed_runs"] == [4, 9] and proof["runs_made"] == 25
+    assert proof["flaky"] == {f"{INTEG}::t0": 2}, "a repeated test is one node id, as in 25 processes"
+    assert proof["per_file"][INTEG]["failed"] == 2 and proof["per_file"][INTEG]["passed"] == 73 and proof["per_file"][INTEG]["runs_made"] == 25
+    assert [t["run"] for t in proof["failure_tails"]] == [4, 9]
+
+
+def test_a_signal_the_fence_places_in_one_repetition_is_red_in_that_run_only(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_fence_runs={3, 11}))
+    assert proof["state"] == "failed" and proof["fence_red_runs"] == [3, 11] and proof["failed_runs"] == [3, 11] and proof["signal_fence_red"]
+
+
+def test_a_signal_the_fence_cannot_place_in_a_run_is_red_in_every_run(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_fence_unplaced=True), runs=4)
+    assert proof["state"] == "failed" and proof["fence_red_runs"] == [1, 2, 3, 4] and proof["failures"] == 4
+
+
+def test_a_session_that_exits_non_zero_with_no_run_to_blame_is_red_in_every_run(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_rc=3), runs=5)
+    assert proof["failures"] == 5 and proof["state"] == "failed" and proof["runs_made"] == 5
+
+
+def test_a_session_killed_at_the_time_limit_is_partial_names_the_flag_and_counts_no_run(repo: Path, tmp_path: Path) -> None:
+    proof = _run(repo, tmp_path, FakeRunner({}, {INTEG: 2}, integ_timeout=True))
+    assert proof["state"] == "partial" and proof["runs_made"] == 0 and proof["per_file"][INTEG]["runs_made"] == 0
+    assert "--max-minutes" in proof["detail"] and "integration session" in proof["detail"]
+    assert stress.proof_problem(proof, proof["tree"], ALL) is not None
+
+
+def test_the_session_is_given_what_is_left_of_the_limit_after_the_unit_runs(repo: Path, tmp_path: Path) -> None:
+    clock, given = Clock(), []
+    runner = FakeRunner({NEW: 1}, {INTEG: 1}, clock=clock, step=10.0)
+    proof = _run(repo, tmp_path, runner, max_minutes=10.0, clock=clock, runs=3, timeout_runner=lambda s: given.append(s) or runner)
+    assert given == [600.0 - 3 * 10.0] and proof["state"] == "passed"
+
+
+def test_a_limit_spent_on_the_unit_runs_leaves_no_time_for_the_session_and_says_so(repo: Path, tmp_path: Path) -> None:
+    clock = Clock()
+    runner = FakeRunner({NEW: 1}, {INTEG: 1}, clock=clock, step=100.0)
+    proof = _run(repo, tmp_path, runner, max_minutes=4.0, clock=clock, runs=3)      # 3 x 100 s against 240 s: the third run spends it
+    assert proof["state"] == "partial" and not runner.calls_with("integ-")
+
+
+def test_a_file_with_unit_and_integration_tests_makes_one_run_a_run_in_both_groups(repo: Path, tmp_path: Path) -> None:
+    runner = FakeRunner({NEW: 2}, {NEW: 1})
+    proof = _run(repo, tmp_path, runner)
+    assert len(_unit(runner)) == 25 and len(runner.calls_with("integ-")) == 1
+    assert proof["per_file"][NEW]["runs_made"] == 25 and proof["per_file"][NEW]["passed"] == 75 and proof["runs_made"] == 25
+
+
 def test_a_mixed_range_stresses_each_file_by_its_marks_and_names_the_exempt_one(repo: Path, tmp_path: Path) -> None:
     runner = FakeRunner({NEW: 2}, {INTEG: 3}, marks={"lint": {OLD: 4}})
     proof = _run(repo, tmp_path, runner)
-    assert len(_unit(runner)) == 25 and len(runner.calls_with("integ-")) == 25
+    assert len(_unit(runner)) == 25 and len(runner.calls_with("integ-")) == 1
     assert proof["state"] == "passed" and proof["per_file"][OLD]["mode"] == "exempt" and proof["per_file"][OLD]["marks"] == ["lint"]
     assert proof["per_file"][OLD]["runs_made"] == 0 and proof["per_file"][NEW]["runs_made"] == 25 and proof["per_file"][INTEG]["runs_made"] == 25
     assert proof["exempt"] == [OLD]
@@ -872,6 +968,8 @@ def test_a_real_run_of_pytest_and_the_real_checker_calls_an_all_skipped_integrat
     assert code == 1 and proof["state"] == "vacuous", out.getvalue()
     assert "tests/test_integ_skip.py" in proof["detail"] and proof["per_file"]["tests/test_unit_ok.py"]["executed"] == 1
     assert proof["ci_shape"]["state"] == "failed"
+    assert proof["integration_session"]["exit"] == 0 and proof["per_file"]["tests/test_integ_skip.py"]["runs_made"] == 1, "the real plugin ran the session"
+    assert proof["per_file"]["tests/test_integ_skip.py"]["skipped"] == 1 and proof["per_file"]["tests/test_integ_skip.py"]["executed"] == 0
     assert any("tests/test_integ_skip.py: all 1 tests skipped" in p for p in proof["ci_shape"]["problems"]), proof["ci_shape"]["problems"]
 
 

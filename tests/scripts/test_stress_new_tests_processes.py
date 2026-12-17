@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import _stress_repeat as repeat_plugin
 import stress_new_tests as stress
 from tests._child_process import pid_alive, signal_group
 from tests._module_seam import setattr_in
@@ -109,3 +110,60 @@ def test_a_stray_process_holding_the_pipe_open_cannot_hang_the_runner_after_the_
     started = time.monotonic()
     done = stress.make_runner(1)([sys.executable, "-c", script], dict(os.environ), tmp_path)
     assert done.returncode == 124 and time.monotonic() - started < 6
+
+
+# ── the repeating plugin, in a real pytest session (nexus-zzbtl.26) ─────────
+
+SAMPLES = ["test_x", "test_x[stressrun3]", "test_x[a-stressrun12]", "test_x[stressrun3-b]", "test_x[a-stressrun3-b]", "test_x[stressrun-a]"]
+
+
+def test_the_script_and_the_plugin_read_a_repetition_id_the_same_way() -> None:
+    assert [repeat_plugin.run_of(n) for n in SAMPLES] == [None, 3, 12, 3, 3, None]
+    assert [(m := stress._RUN.search(n)) and int(m.group(1)) for n in SAMPLES] == [None, 3, 12, 3, 3, None]
+    assert [stress._without_run(n) for n in SAMPLES] == [repeat_plugin.without_run(n) for n in SAMPLES]
+    assert [stress._without_run(n) for n in SAMPLES] == ["test_x", "test_x", "test_x[a]", "test_x[b]", "test_x[a-b]", "test_x[stressrun-a]"]
+
+
+_CONFTEST = ("import os, pytest\n\n\n@pytest.fixture(scope='session')\ndef engine():\n"
+             "    with open(os.environ['BOOTS'], 'a') as f:\n        f.write('boot\\n')\n    yield 1\n")
+_ALPHA = ("import os, pytest\n\npytestmark = pytest.mark.integration\n\n\n"
+          "def test_one(engine):\n    open(os.environ['ORDER'], 'a').write('alpha.one\\n')\n\n\n"
+          "@pytest.mark.parametrize('a', ['x', 'y'])\ndef test_two(engine, a):\n    open(os.environ['ORDER'], 'a').write(f'alpha.two.{a}\\n')\n")
+#: test_three fails on its FAIL_AT-th call of the session (the run it is in, as it is called once a run).
+_BETA = ("import os, pytest\n\npytestmark = pytest.mark.integration\n\n\n"
+         "def test_three(engine):\n    order = os.environ['ORDER']\n    open(order, 'a').write('beta.three\\n')\n"
+         "    calls = open(order).read().splitlines().count('beta.three')\n    assert calls != int(os.environ.get('FAIL_AT', '0'))\n")
+
+
+def _real_session(tmp_path: Path, runs: int, env_extra: dict[str, str]) -> tuple[Path, Path, Path, list[str], subprocess.CompletedProcess]:
+    work = tmp_path / "session"
+    (work / "tests").mkdir(parents=True)
+    for name, body in {"conftest.py": _CONFTEST, "test_alpha.py": _ALPHA, "test_beta.py": _BETA}.items():
+        (work / "tests" / name).write_text(body)
+    files = ["tests/test_alpha.py", "tests/test_beta.py"]
+    junit, boots, order = work / "j.xml", work / "boots", work / "order"
+    command = stress.integration_command(files, junit, sys.executable, repeat=runs)
+    done = subprocess.run(command, cwd=work, capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL,
+                          env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "scripts"), "BOOTS": str(boots), "ORDER": str(order), "NX_TEST_SIGNAL_FENCE": "off",
+                               **env_extra})
+    return junit, boots, order, files, done
+
+
+def test_a_real_session_boots_once_runs_every_test_run_by_run_and_the_junit_reads_back_per_run(tmp_path: Path) -> None:
+    junit, boots, order, files, done = _real_session(tmp_path, 5, {})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert boots.read_text().splitlines() == ["boot"], "the session fixture, the engine's stand-in, was set up once for five runs"
+    assert order.read_text().splitlines() == ["alpha.one", "alpha.two.x", "alpha.two.y", "beta.three"] * 5, "run by run, not test by test"
+    reads = stress.read_junit_runs(junit, files, 5)
+    assert len(reads) == 5
+    for read in reads:
+        assert read.per_file["tests/test_alpha.py"]["passed"] == 3 and read.per_file["tests/test_beta.py"]["passed"] == 1 and read.failed == []
+    assert stress.read_junit(junit, files).cases == 20 and len({c.get("name") for c in stress._testcases(junit)}) == 20, "ids are unique, nothing is merged"
+
+
+def test_a_failure_in_one_repetition_of_a_real_session_lands_in_that_run_under_the_tests_own_name(tmp_path: Path) -> None:
+    junit, boots, order, files, done = _real_session(tmp_path, 4, {"FAIL_AT": "3"})
+    assert done.returncode == 1
+    reads = stress.read_junit_runs(junit, files, 4)
+    assert [r.failed for r in reads] == [[], [], ["tests/test_beta.py::test_three"], []]
+    assert [r.per_file["tests/test_beta.py"]["failed"] for r in reads] == [0, 0, 1, 0] and boots.read_text().splitlines() == ["boot"]
