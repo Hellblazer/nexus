@@ -440,7 +440,7 @@ _check_cleanup() {
   _check_workdir=""
 }
 _release_push_lock() {
-  [[ -n "$_record_tmp" ]] && rm -f "$_record_tmp"
+  [[ -n "$_record_tmp" ]] && rm -f "$_record_tmp" "$_record_tmp.superseded"
   _check_cleanup
   if [[ -n "$_lock_claim_id" ]]; then
     local out
@@ -1058,7 +1058,9 @@ fi
 # push records. A refusal is PUSH_REFUSED_DEVELOP_RED on stdout and exit 13, which this script passes on.
 # --red-fix '<reason>' (env NX_PUSH_RED_FIX) pushes past it, on the record: the command prints one
 # PUSH_RED_FIX_APPLIED line (PUSH_RED_FIX_UNNEEDED when nothing held the push), and this script passes the
-# reason to `nx ci record-push`, which writes it into the push record body. A check that cannot be made (no installed nx, a read that failed, an nx that has no such
+# reason to `nx ci record-push`, which writes it into the push record body. After a refusal, _red_superseded_check asks this
+# checkout's nexus.ci_red_superseded whether the red's failed jobs have since rerun green on a later push; if so the push goes on
+# (PUSH_RED_SUPERSEDED, no --red-fix) and the line to clear the board is printed. A check that cannot be made (no installed nx, a read that failed, an nx that has no such
 # command or crashes, or one past NX_PUSH_GATE_TIMEOUT_S, default 20 s) is one PUSH_GATE_UNCHECKED line on
 # stderr and the push goes on: the gate holds a push for a red it can name, not for its own fault.
 # Develop only.
@@ -1081,6 +1083,53 @@ _bounded() {
     ticks=$(( ticks + 1 ))
   done
   wait "$pid"
+}
+
+# _red_superseded_check: after a refusal, ask this checkout's own nexus.ci_red_superseded (the installed nx keeps the identity
+# checks and the override) whether the red's failed jobs have since rerun green on a later develop push (directive: T2
+# nexus/sam-directive-release-time-low-hanging-fruit-2026-12-16). Sets _superseded_line to its one PUSH_RED_SUPERSEDED line and
+# _superseded_tip to the red's tip; anything else (no Python or source, a crash, a timeout, no marker, a bad line) leaves them
+# empty and the refusal stands. Its reasons go to stderr.
+_superseded_line=""
+_superseded_tip=""
+_red_superseded_check() {
+  local src py out rc=0 line="" last
+  _superseded_line=""
+  _superseded_tip=""
+  [[ "${NX_PUSH_SUPERSEDED_CHECK:-1}" != "0" ]] || return 0   # NX_PUSH_SUPERSEDED_CHECK=0: not asked (a test never reads a live board)
+  src="$_script_dir/../src"
+  if [[ ! -f "$src/nexus/ci_red_superseded.py" ]]; then
+    echo "PUSH_GATE_UNCHECKED $src/nexus/ci_red_superseded.py is missing from this checkout; the superseded-red check was not made" >&2
+    return 0
+  fi
+  py="$(_check_python_find || true)"
+  if [[ -z "$py" ]]; then
+    echo "PUSH_GATE_UNCHECKED no Python 3.11 or newer for the superseded-red check; it was not made" >&2
+    return 0
+  fi
+  out="$_gate_file.superseded"   # beside the gate's temp file, which the EXIT trap removes with it
+  # PYTHONPATH puts this checkout's src ahead of any editable install, so the code that runs is the code beside this script.
+  _bounded "$_gate_limit" "$out" env "PYTHONPATH=$src${PYTHONPATH:+:$PYTHONPATH}" "$py" -m nexus.ci_red_superseded \
+    --base "nexus-$branch" --budget-s "$(( _gate_limit > 7 ? _gate_limit - 6 : 1 ))" || rc=$?
+  if (( rc == 124 )); then
+    echo "PUSH_GATE_UNCHECKED the superseded-red check ran past ${_gate_limit}s and was stopped; the refusal stands" >&2
+  else
+    if (( rc == 0 )); then
+      line="$(grep -m1 '^PUSH_RED_SUPERSEDED ' "$out" || true)"
+      if [[ "$line" =~ ^PUSH_RED_SUPERSEDED\ ([0-9a-f]{40})\ by\ [0-9a-f]{40}\ jobs= ]]; then
+        _superseded_line="$line"
+        _superseded_tip="${BASH_REMATCH[1]}"
+      else
+        line=""
+      fi
+    fi
+    while IFS= read -r last; do
+      [[ -n "${last//[[:space:]]/}" && "$last" != "$line" ]] || continue
+      echo "$last" >&2
+    done < "$out"
+  fi
+  rm -f "$out"
+  return 0
 }
 
 _red_fix_escape=""   # the --red-fix reason once the hold was actually overridden; the push record carries it (Sam, 2026-11-22)
@@ -1115,11 +1164,14 @@ if [[ "$branch" == "develop" ]]; then
         echo "PUSH_GATE_UNCHECKED release-pr-ci the installed client predates --release-pr-ci; the release-PR CI report was not made (the red hold is checked)" >&2
         NX_PUSH_GATE_BUDGET_S="$_gate_limit" _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
       fi
+      if (( _gate_code == 13 )); then _red_superseded_check; fi
       if (( _gate_code == 0 || _gate_code == 13 )); then
-        # The command's own lines: PUSH_GATE_UNCHECKED is a warning (stderr), everything else is the push summary.
+        # The command's own lines: PUSH_GATE_UNCHECKED is a warning (stderr), everything else is the push summary. When the
+        # red was found superseded, the refusal block it printed is the hold that was lifted: stderr too, so only the report
+        # lines and the supersession reach the summary.
         while IFS= read -r _gate_line; do
           [[ -n "${_gate_line//[[:space:]]/}" ]] || continue
-          if [[ "$_gate_line" == PUSH_GATE_UNCHECKED* ]]; then
+          if [[ "$_gate_line" == PUSH_GATE_UNCHECKED* ]] || { [[ -n "$_superseded_line" ]] && [[ "$_gate_line" != PUSH_HOLD_REPORT* ]]; }; then
             echo "$_gate_line" >&2
           else
             echo "$_gate_line"
@@ -1138,7 +1190,11 @@ if [[ "$branch" == "develop" ]]; then
       fi
       rm -f "$_gate_file"
       _record_tmp=""
-      if (( _gate_code == 13 )) && [[ -z "$_red_fix_escape" ]]; then exit 13; fi
+      if [[ -n "$_superseded_line" ]]; then
+        echo "$_superseded_line"
+        echo "  the hold is lifted: the red's failed jobs reran green on a later push. To clear it on the board: nx ci ack $_superseded_tip"
+      fi
+      if (( _gate_code == 13 )) && [[ -z "$_red_fix_escape" && -z "$_superseded_line" ]]; then exit 13; fi
     fi
   fi
 fi

@@ -1,0 +1,481 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The develop-red hold reads a red as superseded once its failed jobs reran green on a later push (``nexus.ci_red_superseded``).
+
+Directive: T2 ``nexus/sam-directive-release-time-low-hanging-fruit-2026-12-16``. The rule is job-level on purpose: a docs-only
+push skips shards while its workflow reads success, so a workflow that went green says nothing about the jobs that failed. Rows
+here have the shapes the tuple store returns for ``board/ci/nexus-develop--owner``, ``--push`` and ``--done`` (the engine's
+done row is ``{"runs": [[run id, attempt, workflow, conclusion]], "carried": [[workflow, run id, conclusion, sha]], "n": ...}``);
+GitHub is a stub that answers ``actions/runs/<id>/jobs`` from a table. ``test_the_8_10_1_red_*`` replays the real history of
+2026-12-16 from ``tests/fixtures/ci_red_superseded_8_10_1.json``, captured once.
+"""
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from nexus import ci_red_superseded as sup
+
+T, L1, L2, L3 = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
+CI, SVC = "CI", "Service CI"
+SHARD, GATE, LINT = "pytest (shard 1/2)", "pytest-gate", "ruff lint"
+
+
+# ── row and job builders ─────────────────────────────────────────────────────────────────────────
+
+def _row(sub: str, at: str, dims: dict[str, Any], body: dict[str, Any] | str) -> Any:
+    return SimpleNamespace(id=f"{sub}-{at}".ljust(64, "0"), created_at=at, dims=dims, sender_session=None,
+                           body=body if isinstance(body, str) else json.dumps(body))
+
+
+def owner(tip: str, at: str = "2026-12-16T10:00:00Z", *, kind: str = "owner") -> Any:
+    body: dict[str, Any] = {"owner": "i2", "episode_at": "2026-12-16T09:59:00Z", "suspects": [tip]} if kind == "owner" else {}
+    return _row("owner", at, {"kind": kind, "from": "engine", "sha": tip}, body)
+
+
+def push(sha: str, base: str, at: str) -> Any:
+    return _row("push", at, {"kind": "push", "from": "i3", "sha": sha}, {"base": base, "n": 1})
+
+
+def done(sha: str, runs: list[list[Any]], at: str, *, outcome: str = "success", **body: Any) -> Any:
+    fields = {"state": "concluded", "sha": sha, "runs": runs, "n": len(runs), **body}
+    return _row("done", at, {"kind": "sha", "from": "github", "sha": sha, "outcome": outcome}, fields)
+
+
+def jobs(run_id: int, sha: str, workflow: str, conclusions: Mapping[str, str | None], *, attempt: int = 1,
+         attempts: Mapping[str, int] | None = None) -> list[dict[str, Any]]:
+    """The jobs of a run's latest attempt: a conclusion of None is a job still running."""
+    return [{"name": name, "status": "completed" if c is not None else "in_progress", "conclusion": c, "head_sha": sha,
+             "workflow_name": workflow, "run_attempt": (attempts or {}).get(name, attempt), "completed_at": "2026-12-16T10:00:00Z"}
+            for name, c in conclusions.items()]
+
+
+class Github:
+    """``actions/runs/<id>/jobs`` as a table; a value that is an exception is raised. Counts its calls."""
+
+    def __init__(self, table: Mapping[int, Any]) -> None:
+        self.table, self.calls = dict(table), 0
+
+    def __call__(self, run_id: int) -> Any:
+        self.calls += 1
+        got = self.table[run_id]
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+
+RED_RUN, GREEN_RUN, NEWER_RUN = 101, 102, 103
+FAILED = {LINT: "success", SHARD: "failure", GATE: "failure"}
+GREEN = {LINT: "success", SHARD: "success", GATE: "success"}
+
+
+def _red(**extra: Any) -> dict[str, list[Any]]:
+    """An open red at T (CI failed its shard and the gate), L1 pushed on T, with the rows of both."""
+    return {"owner": [owner(T)], "push": [push(L1, T, "2026-12-16T10:05:00Z")],
+            "done": [done(T, [[RED_RUN, 1, CI, "failure"]], "2026-12-16T10:30:00Z", outcome="failure"),
+                     done(L1, [[GREEN_RUN, 1, CI, "success"]], "2026-12-16T11:00:00Z")], **extra}
+
+
+def _verdict(rows: Mapping[str, list[Any]], table: Mapping[int, Any]) -> sup.Verdict:
+    return sup.evaluate(rows["owner"], rows["push"], rows["done"], Github(table))
+
+
+def _table(more: Mapping[int, Any] | None = None) -> dict[int, Any]:
+    return {RED_RUN: jobs(RED_RUN, T, CI, FAILED), GREEN_RUN: jobs(GREEN_RUN, L1, CI, GREEN), **(more or {})}
+
+
+# ── the rule ─────────────────────────────────────────────────────────────────────────────────────
+
+def test_a_failed_job_that_reran_green_on_a_later_push_clears_the_red() -> None:
+    v = _verdict(_red(), _table())
+    assert v.superseded and (v.tip, v.by) == (T, L1)
+    assert v.jobs == (f"{CI}: {SHARD}", f"{CI}: {GATE}")
+    assert v.line() == f"PUSH_RED_SUPERSEDED {T} by {L1} jobs={CI}: {SHARD}; {CI}: {GATE}"
+
+
+def test_a_job_skipped_on_the_later_push_holds_though_its_workflow_is_green() -> None:
+    """The trap: a docs-only push skips the shards and the workflow still reads success."""
+    skipped = {LINT: "success", SHARD: "skipped", GATE: "success"}
+    v = _verdict(_red(), _table({GREEN_RUN: jobs(GREEN_RUN, L1, CI, skipped)}))
+    assert v.state == "holds" and SHARD in v.reason and "skipped" in v.reason, v
+
+
+def test_a_job_absent_from_the_later_runs_holds() -> None:
+    absent = {LINT: "success", GATE: "success"}
+    v = _verdict(_red(), _table({GREEN_RUN: jobs(GREEN_RUN, L1, CI, absent)}))
+    assert v.state == "holds" and "absent" in v.reason, v
+
+
+def test_green_on_a_push_then_failed_on_a_newer_push_holds() -> None:
+    rows = _red()
+    rows["push"].append(push(L2, L1, "2026-12-16T11:10:00Z"))
+    rows["done"].append(done(L2, [[NEWER_RUN, 1, CI, "failure"]], "2026-12-16T11:40:00Z", outcome="failure"))
+    v = _verdict(rows, _table({NEWER_RUN: jobs(NEWER_RUN, L2, CI, {LINT: "success", SHARD: "failure", GATE: "failure"})}))
+    assert v.state == "holds" and L2[:7] in v.reason and "failed" in v.reason, v
+
+
+def test_a_newer_push_still_running_the_job_holds() -> None:
+    rows = _red()
+    rows["push"].append(push(L2, L1, "2026-12-16T11:10:00Z"))
+    rows["done"].append(done(L2, [[NEWER_RUN, 1, CI, None]], "2026-12-16T11:15:00Z", state="failing"))
+    v = _verdict(rows, _table({NEWER_RUN: jobs(NEWER_RUN, L2, CI, {LINT: "success", SHARD: None, GATE: None})}))
+    assert v.state == "holds" and "running" in v.reason, v
+
+
+def test_a_newer_push_that_skips_the_job_does_not_revoke_the_green() -> None:
+    """A docs-only push after the rerun says nothing about the shard; the earlier green stands."""
+    rows = _red()
+    rows["push"].append(push(L2, L1, "2026-12-16T11:10:00Z"))
+    rows["done"].append(done(L2, [[NEWER_RUN, 1, CI, "success"]], "2026-12-16T11:40:00Z"))
+    v = _verdict(rows, _table({NEWER_RUN: jobs(NEWER_RUN, L2, CI, {LINT: "success", SHARD: "skipped", GATE: "success"})}))
+    assert v.superseded and v.by == L1, v
+
+
+def test_a_green_that_a_newer_failure_revoked_is_replaced_by_a_still_newer_green() -> None:
+    rows = _red()
+    rows["push"] += [push(L2, L1, "2026-12-16T11:10:00Z"), push(L3, L2, "2026-12-16T11:50:00Z")]
+    rows["done"] += [done(L2, [[NEWER_RUN, 1, CI, "failure"]], "2026-12-16T11:40:00Z", outcome="failure"),
+                     done(L3, [[104, 1, CI, "success"]], "2026-12-16T12:20:00Z")]
+    v = _verdict(rows, _table({NEWER_RUN: jobs(NEWER_RUN, L2, CI, FAILED), 104: jobs(104, L3, CI, GREEN)}))
+    assert v.superseded and v.by == L3, "L1's green is revoked by the failure on L2, a newer push; L3 is the green nothing newer revokes"
+
+
+def test_a_workflow_carried_from_another_push_is_not_the_later_pushs_own_run() -> None:
+    """L1's done row carries a green CI from elsewhere: it lists no own run of CI, so the failed jobs were not rerun."""
+    rows = _red()
+    rows["done"][1] = done(L1, [[GREEN_RUN, 1, SVC, "success"]], "2026-12-16T11:00:00Z",
+                           carried=[[CI, 999, "success", "e5" * 20]])
+    v = _verdict(rows, _table({GREEN_RUN: jobs(GREEN_RUN, L1, SVC, {"service build": "success"})}))
+    assert v.state == "holds" and "absent" in v.reason, v
+
+
+def test_a_gh_read_that_fails_holds_and_says_what_it_could_not_read() -> None:
+    v = _verdict(_red(), _table({GREEN_RUN: sup.Unreadable("gh api failed: HTTP 502")}))
+    assert v.state == "holds" and "could not read" in v.reason and "HTTP 502" in v.reason, v
+    assert NOT_PREFIX in v.line()
+
+
+NOT_PREFIX = "PUSH_RED_NOT_SUPERSEDED"
+
+
+def test_a_gh_read_of_the_reds_own_run_that_fails_holds() -> None:
+    v = _verdict(_red(), _table({RED_RUN: sup.Unreadable("gh api failed: HTTP 403")}))
+    assert v.state == "holds" and "HTTP 403" in v.reason, v
+
+
+def test_an_exception_that_is_not_ours_from_the_gh_seam_is_a_hold_too() -> None:
+    v = _verdict(_red(), _table({GREEN_RUN: RuntimeError("boom")}))
+    assert v.state == "holds" and "RuntimeError" in v.reason, v
+
+
+def test_a_run_for_another_commit_is_unreadable_not_green() -> None:
+    v = _verdict(_red(), _table({GREEN_RUN: jobs(GREEN_RUN, L2, CI, GREEN)}))
+    assert v.state == "holds" and "is for" in v.reason, v
+
+
+def test_a_rerun_that_went_green_on_the_red_tip_itself_clears_it() -> None:
+    """The done row says failure at attempt 1; the latest attempt of the same run has no failed job."""
+    rows = _red()
+    rows["push"], rows["done"] = [], rows["done"][:1]
+    attempt2 = jobs(RED_RUN, T, CI, GREEN, attempt=2)
+    v = _verdict(rows, {RED_RUN: attempt2})
+    assert v.superseded and v.by == T and v.tip == T and "attempt 2" in v.jobs[0], v
+
+
+def test_a_failed_run_whose_latest_attempt_shows_no_failed_job_is_unexplained_and_holds() -> None:
+    rows = _red()
+    v = _verdict(rows, _table({RED_RUN: jobs(RED_RUN, T, CI, GREEN)}))
+    assert v.state == "holds" and "no failed job" in v.reason, v
+
+
+def test_no_open_red_is_no_verdict() -> None:
+    assert _verdict({"owner": [], "push": [], "done": []}, {}).state == "no-red"
+    cleared = {"owner": [owner(T), owner(L1, "2026-12-16T12:00:00Z", kind="clear")], "push": [], "done": []}
+    v = _verdict(cleared, {})
+    assert v.state == "no-red" and v.line() == ""
+
+
+def test_two_failed_workflows_with_one_not_yet_rerun_holds() -> None:
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, CI, "failure"], [201, 1, SVC, "failure"]], "2026-12-16T10:30:00Z", outcome="failure")
+    table = _table({201: jobs(201, T, SVC, {"service it": "failure", "service build": "success"})})
+    v = _verdict(rows, table)  # L1 reran CI green and has no Service CI run
+    assert v.state == "holds" and SVC in v.reason and "absent" in v.reason, v
+    rows["done"][1] = done(L1, [[GREEN_RUN, 1, CI, "success"], [202, 1, SVC, "success"]], "2026-12-16T11:00:00Z")
+    table[202] = jobs(202, L1, SVC, {"service it": "success", "service build": "success"})
+    v = _verdict(rows, table)
+    assert v.superseded and v.jobs == (f"{CI}: {SHARD}", f"{CI}: {GATE}", f"{SVC}: service it"), v
+
+
+def test_a_run_of_the_red_tip_still_in_flight_adds_no_failed_job_and_does_not_hold() -> None:
+    """2026-12-16 15:31Z: the tip moved to 26692cd1 while its Service CI ran for another hour; its CI failures were the ones
+    02a3bbe17a had already rerun green, and a still-running run has failed nothing yet."""
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, CI, "failure"], [201, 1, SVC, None]], "2026-12-16T10:30:00Z", outcome="failure", state="failing")
+    running = jobs(201, T, SVC, {"service it": None, "service build": "success"})
+    v = _verdict(rows, _table({201: running}))
+    assert v.superseded and v.jobs == (f"{CI}: {SHARD}", f"{CI}: {GATE}"), v
+    # ...and a job of it that has failed already is one of the failed jobs the later push must have rerun
+    failed_so_far = jobs(201, T, SVC, {"service it": "failure", "service build": None})
+    v = _verdict(rows, _table({201: failed_so_far}))
+    assert v.state == "holds" and f"{SVC}: service it" in v.reason, v
+
+
+def test_a_red_tip_whose_only_failing_run_has_failed_nothing_yet_holds() -> None:
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, CI, None]], "2026-12-16T10:30:00Z", outcome="failure", state="failing")
+    v = _verdict(rows, _table({RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", SHARD: None, GATE: None})}))
+    assert v.state == "holds" and "no failed job is known" in v.reason, v
+
+
+def test_a_rerun_of_the_red_tip_that_is_still_running_holds() -> None:
+    rows = _red()
+    rows["push"], rows["done"] = [], rows["done"][:1]
+    v = _verdict(rows, {RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", SHARD: None, GATE: None}, attempt=2)})
+    assert v.state == "holds" and "rerun" in v.reason, v
+
+
+def test_a_failing_carried_workflow_of_the_red_tip_counts_as_a_failed_run() -> None:
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, CI, "success"]], "2026-12-16T10:30:00Z", outcome="failure",
+                           carried=[[SVC, 301, "failure", "f6" * 20]])
+    table = {RED_RUN: jobs(RED_RUN, T, CI, GREEN), 301: jobs(301, "f6" * 20, SVC, {"service it": "failure"}), GREEN_RUN: jobs(GREEN_RUN, L1, CI, GREEN)}
+    v = _verdict(rows, table)
+    assert v.state == "holds" and SVC in v.reason, "CI is green but L1 has no own Service CI run"
+
+
+@pytest.mark.parametrize("body", [
+    {"carried": None},                                   # the carry read failed: another workflow may be red
+    {"carried": [], "carried_n": 2},                     # entries were dropped
+    {"n": 3},                                            # runs were dropped
+])
+def test_a_red_tip_done_row_that_cannot_be_read_whole_holds(body: dict[str, Any]) -> None:
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, CI, "failure"]], "2026-12-16T10:30:00Z", outcome="failure", **body)
+    if "n" in body:
+        rows["done"][0] = _row("done", "2026-12-16T10:30:00Z", rows["done"][0].dims,
+                               {"state": "concluded", "sha": T, "runs": [[RED_RUN, 1, CI, "failure"]], "n": 3})
+    v = _verdict(rows, _table())
+    assert v.state == "holds", v
+
+
+def test_no_done_row_for_the_red_tip_holds() -> None:
+    rows = _red()
+    rows["done"] = rows["done"][1:]
+    assert "no done row" in _verdict(rows, _table()).reason
+
+
+def test_a_red_tip_done_row_with_no_failed_run_holds() -> None:
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, CI, "success"]], "2026-12-16T10:30:00Z", outcome="failure")
+    assert "names no failed run" in _verdict(rows, _table()).reason
+
+
+def test_a_push_nobody_recorded_after_the_red_holds() -> None:
+    rows = _red()
+    rows["push"] = []
+    assert "no push has been recorded" in _verdict(rows, _table()).reason
+
+
+def test_a_later_push_whose_own_done_row_is_not_a_success_cannot_clear_the_red() -> None:
+    rows = _red()
+    rows["done"][1] = done(L1, [[GREEN_RUN, 1, CI, "success"]], "2026-12-16T11:00:00Z", outcome="failure")
+    v = _verdict(rows, _table())
+    assert v.state == "holds" and "not a success" in v.reason, v
+
+
+def test_pushes_that_do_not_link_back_to_the_red_tip_are_not_its_descendants() -> None:
+    rows = _red()
+    rows["push"] = [push(L1, "9" * 40, "2026-12-16T10:05:00Z")]  # based on a commit the chain does not reach from T
+    assert "no push has been recorded" in _verdict(rows, _table()).reason
+
+
+def test_the_chain_orders_descendants_by_base_links_not_by_arrival() -> None:
+    rows = [push(L3, L2, "2026-12-16T10:01:00Z"), push(L2, L1, "2026-12-16T10:09:00Z"), push(L1, T, "2026-12-16T10:08:00Z")]
+    assert sup.descendants(T, rows) == [L1, L2, L3]
+
+
+def test_a_branching_chain_visits_children_in_time_order_depth_first() -> None:
+    a, b, c = "01" * 20, "02" * 20, "03" * 20
+    rows = [push(a, T, "2026-12-16T10:01:00Z"), push(b, T, "2026-12-16T10:02:00Z"), push(c, a, "2026-12-16T10:03:00Z")]
+    assert sup.descendants(T, rows) == [a, c, b]
+
+
+def test_more_pushes_than_the_check_reads_holds() -> None:
+    shas = [f"{i:02x}" * 20 for i in range(1, sup.MAX_DESCENDANTS + 2)]
+    rows = _red()
+    rows["push"] = [push(s, T if i == 0 else shas[i - 1], f"2026-12-16T10:{i:02d}:00Z") for i, s in enumerate(shas)]
+    assert "pushes landed" in _verdict(rows, _table()).reason
+
+
+def test_the_whole_read_is_one_call_per_run_not_per_job() -> None:
+    gh = Github(_table())
+    rows = _red()
+    assert sup.evaluate(rows["owner"], rows["push"], rows["done"], gh).superseded
+    assert gh.calls == 2, "the red tip's run and the later push's run, once each"
+
+
+# ── gh as the seam ───────────────────────────────────────────────────────────────────────────────
+
+def _page(listed: list[dict[str, Any]], total: int) -> str:
+    return json.dumps({"total_count": total, "jobs": listed})
+
+
+def test_gh_jobs_reads_every_page_of_the_latest_attempt() -> None:
+    first = jobs(7, T, CI, {f"job {i}": "success" for i in range(100)})
+    second = jobs(7, T, CI, {"tail": "failure"})
+    seen: list[list[str]] = []
+
+    def gh(args: list[str], timeout: float) -> str:
+        seen.append(args)
+        return _page(first, 101) if "&page=1" in args[1] else _page(second, 101)
+
+    got = sup.gh_jobs(gh)(7)
+    assert len(got) == 101 and got[-1]["name"] == "tail"
+    assert len(seen) == 2 and all("filter=latest" in a[1] and a[1].startswith("repos/{owner}/{repo}/actions/runs/7/jobs") for a in seen)
+
+
+@pytest.mark.parametrize("answer", ["not json", "[]", '{"jobs": "x", "total_count": 1}', '{"jobs": []}', '{"jobs": [1], "total_count": 1}'])
+def test_gh_jobs_that_answers_in_a_shape_it_cannot_read_is_unreadable(answer: str) -> None:
+    with pytest.raises(sup.Unreadable):
+        sup.gh_jobs(lambda args, timeout: answer)(7)
+
+
+def test_gh_jobs_past_its_bound_is_unreadable_and_asks_gh_only_for_the_time_left() -> None:
+    clock = iter([0.0, 1.0, 20.0])
+    timeouts: list[float] = []
+
+    def gh(args: list[str], timeout: float) -> str:
+        timeouts.append(timeout)
+        return _page(jobs(7, T, CI, {"a": "success"}), 99)   # more to come: a second page is asked for
+
+    with pytest.raises(sup.Unreadable, match="14s bound"):
+        sup.gh_jobs(gh, 14.0, clock=lambda: next(clock))(7)
+    assert timeouts == [13.0]
+
+
+def test_the_default_gh_maps_every_failure_to_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: Any, **k: Any) -> Any:
+        raise subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 502\n")
+
+    monkeypatch.setattr("nexus.bounded_subprocess.run_bounded", boom)
+    with pytest.raises(sup.Unreadable, match="HTTP 502"):
+        sup.default_gh(["api", "x"], 1.0)
+
+    def missing(*a: Any, **k: Any) -> Any:
+        raise FileNotFoundError("gh")
+
+    monkeypatch.setattr("nexus.bounded_subprocess.run_bounded", missing)
+    with pytest.raises(sup.Unreadable, match="FileNotFoundError"):
+        sup.default_gh(["api", "x"], 1.0)
+
+
+# ── the command ──────────────────────────────────────────────────────────────────────────────────
+
+class Store:
+    def __init__(self, rows: Mapping[str, list[Any]] | Exception) -> None:
+        self.rows = rows
+
+    def rd(self, subspace: str, keys: dict[str, str], *, n: int, order: str) -> list[Any]:
+        if isinstance(self.rows, Exception):
+            raise self.rows
+        kind = subspace.rsplit("--", 1)[1]
+        assert keys == {"topic": f"nexus-develop--{kind}"} and order == "desc" and n >= 100
+        return list(reversed(self.rows[kind]))
+
+
+def _gh_text(table: Mapping[int, Any]):
+    def gh(args: list[str], timeout: float) -> str:
+        run_id = int(args[1].split("/runs/")[1].split("/")[0])
+        return _page(table[run_id], len(table[run_id]))
+    return gh
+
+
+def test_main_prints_one_marker_line_and_exits_0_on_a_supersession() -> None:
+    out = io.StringIO()
+    code = sup.main(["--base", "nexus-develop"], store=Store(_red()), gh=_gh_text(_table()), out=out)
+    assert code == 0 and out.getvalue() == f"PUSH_RED_SUPERSEDED {T} by {L1} jobs={CI}: {SHARD}; {CI}: {GATE}\n"
+
+
+def test_main_prints_the_reason_and_exits_1_when_the_red_stands() -> None:
+    out = io.StringIO()
+    skipped = jobs(GREEN_RUN, L1, CI, {LINT: "success", SHARD: "skipped", GATE: "success"})
+    code = sup.main(["--base", "nexus-develop"], store=Store(_red()), gh=_gh_text(_table({GREEN_RUN: skipped})), out=out)
+    assert code == 1 and out.getvalue().startswith(f"PUSH_RED_NOT_SUPERSEDED {T[:12]} ") and out.getvalue().count("\n") == 1
+
+
+def test_main_with_no_open_red_prints_nothing() -> None:
+    out = io.StringIO()
+    code = sup.main(["--base", "nexus-develop"], store=Store({"owner": [], "push": [], "done": []}), gh=_gh_text({}), out=out)
+    assert code == 1 and out.getvalue() == ""
+
+
+def test_main_with_a_board_it_cannot_read_never_supersedes() -> None:
+    out = io.StringIO()
+    code = sup.main(["--base", "nexus-develop"], store=Store(ConnectionError("engine down")), gh=_gh_text({}), out=out)
+    assert code == 1 and "could not read board/ci/nexus-develop" in out.getvalue() and "engine down" in out.getvalue()
+    assert "PUSH_RED_SUPERSEDED " not in out.getvalue()
+
+
+def test_main_runs_as_a_module_with_help() -> None:
+    proc = subprocess.run([sys.executable, "-m", "nexus.ci_red_superseded", "--help"], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0 and "--base" in proc.stdout, proc.stderr
+
+
+# ── the replay of 2026-12-16 ─────────────────────────────────────────────────────────────────────
+
+FIXTURE = Path(__file__).parent / "fixtures" / "ci_red_superseded_8_10_1.json"
+RED_OPENED = "2026-12-16T13:47:05.517889Z"        # the owner row that opened the red, at e521985e
+ENGINE_CLEARED = "2026-12-16T16:45:26.111447Z"     # when the engine's clear row came, for aa718a18's green
+LAST_OWNER_ROW = "2026-12-16T15:31:13.618379Z"     # the last owner row of the red: the tip moved to 26692cd1
+
+
+def _replay_inputs() -> dict[str, Any]:
+    data = json.loads(FIXTURE.read_text())
+    rows = {k: [SimpleNamespace(id=r["id"], created_at=r["created_at"], dims=r["dims"], body=r["body"],
+                                sender_session=r.get("sender_session")) for r in data[k]] for k in ("owner", "push", "done")}
+    return {"rows": rows, "jobs": data["jobs"]}
+
+
+def _as_of(at: str, inputs: Mapping[str, Any]) -> sup.Verdict:
+    """The verdict the rule gives at instant *at*: only rows posted by then exist, and a job not yet completed then is running."""
+    rows = {k: [r for r in v if r.created_at <= at] for k, v in inputs["rows"].items()}
+
+    def jobs_at(run_id: int) -> list[dict[str, Any]]:
+        stamp = at[:19] + "Z"
+        return [{**job, "status": "in_progress", "conclusion": None} if job["completed_at"] and job["completed_at"] > stamp else job
+                for job in inputs["jobs"][str(run_id)]]
+
+    return sup.evaluate(rows["owner"], rows["push"], rows["done"], jobs_at)
+
+
+def test_the_8_10_1_red_would_have_cleared_when_the_later_push_reran_its_failed_jobs_green() -> None:
+    """The red opened at e521985e, and CI failed ``pytest (lint markers, group 1/2)`` and ``pytest-gate`` on it and on every
+    push after it. The first push that ran both green was 02a3bbe17a (its done row at 15:15:51Z); the board's red stayed open
+    until the engine's clear row for aa718a18 at 16:45:26Z, 89 minutes later, and its last owner row (15:31:13Z) came 15
+    minutes after this rule would have cleared it. Replayed instant by instant over every board row and job completion."""
+    inputs = _replay_inputs()
+    instants = sorted({r.created_at for k in inputs["rows"] for r in inputs["rows"][k]}
+                      | {j["completed_at"] for js in inputs["jobs"].values() for j in js if j["completed_at"]})
+    verdicts = [(at, _as_of(at, inputs)) for at in instants if RED_OPENED <= at < ENGINE_CLEARED]
+    assert len(verdicts) > 100, "the replay must walk the red's whole window"
+    first = next(((at, v) for at, v in verdicts if v.superseded), None)
+    assert first is not None, "the rule never cleared the red"
+    at, v = first
+    assert at == "2026-12-16T15:15:51.342535Z"
+    assert v.tip == "78754fad47dee7a8ec39f48476f01d9cb59030cc" and v.by == "02a3bbe17aab5102c3fbf61dee740f86d60beb9a"
+    assert v.jobs == ("CI: pytest (lint markers, group 1/2)", "CI: pytest-gate")
+    assert at < LAST_OWNER_ROW < ENGINE_CLEARED
+    assert all(not v.superseded for t, v in verdicts if t < at), "cleared before any push had rerun both jobs green"
+    held = [v.reason for t, v in verdicts if t < at]
+    assert len(set(held)) > 3, "the holds before it have reasons, not one blanket"
+    # It stays superseded to the engine's clear, through the tip's move to 26692cd1 at 15:31:13Z, whose Service CI was still running.
+    assert all(v.superseded and v.by == "02a3bbe17aab5102c3fbf61dee740f86d60beb9a" for t, v in verdicts if t >= at)
+    assert {v.tip[:8] for t, v in verdicts if t >= at} == {"78754fad", "26692cd1"}

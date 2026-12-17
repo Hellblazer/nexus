@@ -1,0 +1,441 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Whether the open develop red has been superseded: its failed jobs have since rerun green on a later develop push.
+
+``scripts/git-push-develop.sh`` runs this, from the checkout's own source, only after ``nx ci check-hold`` refused a push
+with ``PUSH_REFUSED_DEVELOP_RED``. The installed ``nx`` keeps the identity checks and the ``--red-fix`` override; this module
+reads ``board/ci/<base>--owner``, ``--push`` and ``--done`` (tuple reads, never a write) and GitHub's job lists, writes
+nothing to the engine, and answers one question. It exists because the engine can leave a red open after a green descendant
+has covered it (2026-12-16: the 8.10.1 red stayed open for 3 h after a later push had rerun every failed job green). Design
+record: T2 ``nexus/sam-directive-release-time-low-hanging-fruit-2026-12-16``.
+
+The rule, at the job level. Let *T* be the tip of the open red (the sha of its newest owner row) and *F* the failed jobs
+of *T*: for each run of *T*'s newest ``--done`` row whose conclusion is not success, neutral or skipped (a run still in flight
+counts, a failing carried entry counts), the jobs of that run's latest attempt that have failed. *T*'s descendants are
+ordered by the push chain (each ``--push`` row links its ``base`` to its ``sha``, as the engine's ``PushChain`` does). The
+red is superseded by a descendant *L* when, for every failed job *J* of workflow *W*, *L*'s own run of *W* (a run listed in
+*L*'s done row, never a carried entry) completed *J* with success, *L*'s own done row is a success, and no descendant newer than
+*L* has *J* failed, still running or unread. It holds, and says why, when:
+
+* *J* is skipped or absent in *L*'s run. A docs-only push skips shards while its workflow reads success, so a workflow-level
+  reading would clear a red nothing reran;
+* *J* is still running, or failed, on a newer descendant;
+* *T*'s done row is missing, truncated, carries an unknown carry, or names a failed run with no failed job in its latest attempt;
+* any ``gh`` or tuple read fails, runs past the bound, or answers in a shape this cannot read. Nothing is guessed: it never fails
+  open.
+
+A rerun that went green on *T* itself (a latest attempt newer than the done row's, with no failed job) supersedes the red
+with *T* as *L*. A newer descendant whose job is skipped or absent says nothing about *J* and does not revoke an earlier green.
+
+On a supersession the one marker line :data:`MARKER` is printed (``PUSH_RED_SUPERSEDED <T> by <L> jobs=<W: job; ...>``) and the
+exit code is 0. Anything else exits 1: with no open red nothing is printed, otherwise one :data:`NOT_MARKER` line gives the reason.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import time
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+
+import click
+
+from nexus import ci_reds
+
+#: The line printed on a supersession; ``scripts/git-push-develop.sh`` matches it as an exact line prefix.
+MARKER = "PUSH_RED_SUPERSEDED"
+#: The line printed when the red stands (or could not be judged), with the reason.
+NOT_MARKER = "PUSH_RED_NOT_SUPERSEDED"
+#: Rows of a subspace one check reads, newest first: far more than one red writes.
+READ_ROWS = 300
+#: Seconds the GitHub reads may take in all. The push script bounds the whole step at 20 s.
+DEADLINE_S = 14.0
+#: More pushes than this since the red and the check reads none of them: a red that old is not one a rerun covered.
+MAX_DESCENDANTS = 12
+MAX_WORKERS = 6
+MAX_JOB_PAGES = 10
+#: Run and job conclusions that are not a failure.
+NOT_A_FAILURE = frozenset({"success", "neutral", "skipped"})
+
+Gh = Callable[[list[str], float], str]
+JobsOf = Callable[[int], Sequence[Mapping[str, Any]]]
+
+
+class Holds(Exception):
+    """The red stands, for a reason that is the message."""
+
+
+class Unreadable(Holds):
+    """Something this reads could not be read (a failed or late ``gh`` call, an unexpected shape)."""
+
+
+@dataclass(frozen=True)
+class RunRef:
+    run_id: int
+    attempt: int
+    workflow: str
+    conclusion: str | None
+    sha: str   # the commit the run belongs to (a carried entry's own sha, not the row's)
+
+
+@dataclass(frozen=True)
+class Done:
+    sha: str
+    outcome: str | None
+    runs: tuple[RunRef, ...]
+    carried: tuple[RunRef, ...] | None   # None: the row's carry is unknown (explicit null, or an unreadable list)
+    carried_n: int
+    n: int | None
+
+
+@dataclass(frozen=True)
+class Verdict:
+    state: str            # "no-red", "superseded" or "holds"
+    tip: str = ""
+    by: str = ""
+    jobs: tuple[str, ...] = ()
+    reason: str = ""
+
+    @property
+    def superseded(self) -> bool:
+        return self.state == "superseded"
+
+    def line(self) -> str:
+        if self.state == "superseded":
+            return f"{MARKER} {self.tip} by {self.by} jobs={'; '.join(self.jobs)}"
+        if self.state == "holds":
+            return f"{NOT_MARKER} {self.tip[:12]} {self.reason}"
+        return ""
+
+
+# ── the rows ─────────────────────────────────────────────────────────────────────────────────────
+
+def _sha_of(row: Any) -> str:
+    return str((row.dims or {}).get("sha") or "").lower()
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def parse_done(row: Any) -> Done:
+    """The done row as :class:`Done`; raises :class:`Unreadable` for a body that is not a done body."""
+    sha = _sha_of(row)
+    body = ci_reds.json_body(row)
+    runs_raw = body.get("runs")
+    if not sha or not isinstance(runs_raw, list):
+        raise Unreadable(f"the done row of {sha[:7] or '?'} has no readable runs")
+    runs: list[RunRef] = []
+    for entry in runs_raw:
+        if not (isinstance(entry, list) and len(entry) >= 4 and _int(entry[0]) is not None and _int(entry[1]) is not None
+                and isinstance(entry[2], str) and (entry[3] is None or isinstance(entry[3], str))):
+            raise Unreadable(f"the done row of {sha[:7]} has a run entry this cannot read: {str(entry)[:80]}")
+        runs.append(RunRef(entry[0], entry[1], entry[2], entry[3], sha))
+    carried: tuple[RunRef, ...] | None = ()
+    if "carried" in body:
+        carried_raw = body["carried"]
+        carried = None
+        if isinstance(carried_raw, list):
+            refs: list[RunRef] = []
+            for entry in carried_raw:
+                if not (isinstance(entry, list) and len(entry) >= 4 and isinstance(entry[0], str) and _int(entry[1]) is not None
+                        and (entry[2] is None or isinstance(entry[2], str)) and isinstance(entry[3], str)):
+                    break
+                refs.append(RunRef(entry[1], 1, entry[0], entry[2], entry[3].lower()))
+            else:
+                carried = tuple(refs)
+    return Done(sha, (row.dims or {}).get("outcome"), tuple(runs), carried, _int(body.get("carried_n")) or 0, _int(body.get("n")))
+
+
+def newest_done(done_rows: Sequence[Any]) -> dict[str, Any]:
+    """The newest ``--done`` row of each sha."""
+    newest: dict[str, Any] = {}
+    for row in sorted(done_rows, key=lambda r: (r.created_at or "", r.id)):
+        sha = _sha_of(row)
+        if sha:
+            newest[sha] = row
+    return newest
+
+
+def descendants(tip: str, push_rows: Sequence[Any]) -> list[str]:
+    """The shas pushed after *tip*, in push-chain order: each push row links its ``base`` to its ``sha`` (the earliest row of a
+    sha wins), and children are visited in time order, depth first, as the engine's ``PushChain`` orders its nodes."""
+    earliest: dict[str, Any] = {}
+    for row in sorted(push_rows, key=lambda r: (r.created_at or "", r.id)):
+        sha = _sha_of(row)
+        if sha and sha not in earliest:
+            earliest[sha] = row
+    children: dict[str, list[str]] = {}
+    for sha, row in earliest.items():
+        base = str(ci_reds.json_body(row).get("base") or "").lower()
+        if base and base != sha:
+            children.setdefault(base, []).append(sha)
+    order: list[str] = []
+    seen = {tip}
+    stack = [tip]
+    while stack:
+        sha = stack.pop()
+        if sha != tip:
+            order.append(sha)
+        kids = [k for k in children.get(sha, []) if k not in seen]
+        seen.update(kids)
+        stack.extend(reversed(kids))
+    return order
+
+
+# ── the jobs ─────────────────────────────────────────────────────────────────────────────────────
+
+def _job_state(job: Mapping[str, Any]) -> str:
+    if job.get("status") != "completed":
+        return "running"
+    conclusion = job.get("conclusion")
+    if conclusion == "success":
+        return "success"
+    if conclusion in ("skipped", "neutral"):
+        return "skipped"
+    return "failed"
+
+
+class _Reads:
+    """The job lists of a set of runs, fetched together under one deadline. A run whose read failed keeps its error."""
+
+    def __init__(self, jobs_of: JobsOf) -> None:
+        self._jobs_of = jobs_of
+        self._got: dict[int, list[Mapping[str, Any]] | Unreadable] = {}
+
+    def fetch(self, run_ids: Sequence[int]) -> None:
+        todo = sorted({r for r in run_ids if r not in self._got})
+        if not todo:
+            return
+
+        def one(run_id: int) -> list[Mapping[str, Any]] | Unreadable:
+            try:
+                return list(self._jobs_of(run_id))
+            except Unreadable as exc:
+                return exc
+            except Exception as exc:  # noqa: BLE001 -- any failure of a read is unreadable, never a pass
+                return Unreadable(f"run {run_id}: {type(exc).__name__}: {exc}"[:240])
+
+        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(todo))) as pool:
+            for run_id, got in zip(todo, pool.map(one, todo), strict=True):
+                self._got[run_id] = got
+
+    def get(self, run: RunRef) -> list[Mapping[str, Any]]:
+        got = self._got[run.run_id]
+        if isinstance(got, Unreadable):
+            raise got
+        for job in got:
+            if not isinstance(job, Mapping) or not isinstance(job.get("name"), str):
+                raise Unreadable(f"run {run.run_id}: a job entry this cannot read")
+            head = job.get("head_sha")
+            if not isinstance(head, str) or head.lower() != run.sha:
+                raise Unreadable(f"run {run.run_id} is for {str(head)[:7]}, not {run.sha[:7]}")
+        return got
+
+
+def gh_jobs(gh: Gh, deadline_s: float = DEADLINE_S, clock: Callable[[], float] = time.monotonic,
+            repo: str = "{owner}/{repo}") -> JobsOf:
+    """A :data:`JobsOf` over ``gh api``: the jobs of a run's latest attempt, every page, all within *deadline_s*."""
+    end = clock() + deadline_s
+
+    def jobs_of(run_id: int) -> list[Mapping[str, Any]]:
+        jobs: list[Mapping[str, Any]] = []
+        for page in range(1, MAX_JOB_PAGES + 1):
+            left = end - clock()
+            if left <= 0:
+                raise Unreadable(f"reading the jobs of run {run_id} ran past the {deadline_s:g}s bound")
+            text = gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}"], left)
+            try:
+                got = json.loads(text)
+            except ValueError as exc:
+                raise Unreadable(f"the jobs of run {run_id} are not JSON") from exc
+            listed = got.get("jobs") if isinstance(got, dict) else None
+            total = _int(got.get("total_count")) if isinstance(got, dict) else None
+            if not isinstance(listed, list) or total is None or not all(isinstance(j, dict) for j in listed):
+                raise Unreadable(f"the jobs of run {run_id} are in a shape this cannot read")
+            jobs += listed
+            if not listed or len(jobs) >= total:
+                return jobs
+        raise Unreadable(f"run {run_id} has more than {MAX_JOB_PAGES} pages of jobs")
+
+    return jobs_of
+
+
+def default_gh(args: list[str], timeout: float) -> str:
+    """``gh`` bounded by *timeout* seconds; every failure is :class:`Unreadable`."""
+    from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 -- deferred: CLI startup cost
+
+    try:
+        return run_bounded(["gh", *args], timeout=timeout, check=True, stdin=subprocess.DEVNULL).stdout
+    except subprocess.CalledProcessError as exc:
+        seen = (str(exc.stderr or exc.stdout or "").strip().splitlines() or [f"exit {exc.returncode}"])[-1]
+        raise Unreadable(f"gh {args[0]} failed: {seen[:200]}") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Unreadable(f"gh {args[0]} failed: {type(exc).__name__}: {exc}"[:300]) from exc
+
+
+# ── the rule ─────────────────────────────────────────────────────────────────────────────────────
+
+def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[str, list[str]], list[str]]:
+    """``(F, self_green)``: the failed jobs of the tip's failed runs by workflow, and the workflows whose failed run reran green
+    on the tip itself. Raises :class:`Holds` for a run that cannot be explained."""
+    if done.carried is None:
+        raise Holds(f"the done row of {tip[:7]} has an unknown carry, so a failing carried workflow cannot be ruled out")
+    if done.carried_n > len(done.carried):
+        raise Holds(f"the done row of {tip[:7]} lists {len(done.carried)} of {done.carried_n} carried workflows")
+    if done.n is not None and done.n > len(done.runs):
+        raise Holds(f"the done row of {tip[:7]} lists {len(done.runs)} of {done.n} runs")
+    failing = [r for r in (*done.runs, *done.carried) if r.conclusion not in NOT_A_FAILURE]
+    if not failing:
+        raise Holds(f"the done row of {tip[:7]} names no failed run, so the open red is not explained by it")
+    reads.fetch([r.run_id for r in failing])
+    failed: dict[str, list[str]] = {}
+    self_green: list[str] = []
+    for run in failing:
+        jobs = reads.get(run)
+        if not jobs:
+            raise Holds(f"run {run.run_id} ({run.workflow}) of {tip[:7]} has no jobs: nothing says what failed")
+        states = [_job_state(j) for j in jobs]
+        bad = [str(j["name"]) for j, s in zip(jobs, states, strict=True) if s == "failed"]
+        if bad:
+            names = failed.setdefault(run.workflow, [])
+            names += [b for b in bad if b not in names]
+        elif run.conclusion is None:
+            continue   # in flight with nothing failed yet: it adds no failed job; a later failure holds the next push by itself
+        elif "running" in states:
+            raise Holds(f"a rerun of run {run.run_id} ({run.workflow}) of {tip[:7]} is still running")
+        elif max(_int(j.get("run_attempt")) or 0 for j in jobs) > run.attempt:
+            self_green.append(f"{run.workflow} (run {run.run_id} attempt {max(_int(j.get('run_attempt')) or 0 for j in jobs)})")
+        else:
+            raise Holds(f"run {run.run_id} ({run.workflow}) of {tip[:7]} failed but its latest attempt shows no failed job")
+    if not failed and not self_green:
+        raise Holds(f"no failed job is known on {tip[:7]} yet: its failing runs have not failed a job")
+    return failed, self_green
+
+
+def _own_run(done: Done, workflow: str) -> RunRef | None:
+    """The newest run of *workflow* in the row's own ``runs`` (a carried entry is another commit's run, never listed there)."""
+    own = [r for r in done.runs if r.workflow == workflow]
+    return max(own, key=lambda r: r.run_id) if own else None
+
+
+def _job_status(sha: str, done: Done | None, workflow: str, job: str, reads: _Reads, unread: list[str]) -> str:
+    """One failed job of *workflow* on descendant *sha*: ``success``, ``skipped``, ``failed``, ``running``, ``absent`` (no
+    own run of the workflow, or no such job) or ``unread``."""
+    if done is None:
+        return "absent"
+    run = _own_run(done, workflow)
+    if run is None:
+        return "absent"
+    try:
+        jobs = reads.get(run)
+    except Unreadable as exc:
+        if str(exc) not in unread:
+            unread.append(str(exc))
+        return "unread"
+    states = [_job_state(j) for j in jobs if j["name"] == job]
+    if not states:
+        return "absent"
+    for bad in ("running", "failed"):
+        if bad in states:
+            return bad
+    return "success" if all(s == "success" for s in states) else "skipped"
+
+
+def evaluate(owner_rows: Sequence[Any], push_rows: Sequence[Any], done_rows: Sequence[Any], jobs_of: JobsOf) -> Verdict:
+    """The verdict for the open red of *owner_rows*, from the rows of ``--owner``, ``--push`` and ``--done`` and the job lists
+    *jobs_of* gives (a run id to the jobs of its latest attempt; raises :class:`Unreadable`)."""
+    reds, _acks = ci_reds.split(list(owner_rows))
+    if not reds or reds[-1].cleared is not None:
+        return Verdict("no-red")
+    tip = _sha_of(reds[-1].rows[-1][1])
+    try:
+        return _supersession(tip, push_rows, done_rows, jobs_of)
+    except Holds as exc:
+        return Verdict("holds", tip, reason=str(exc))
+
+
+def _supersession(tip: str, push_rows: Sequence[Any], done_rows: Sequence[Any], jobs_of: JobsOf) -> Verdict:
+    if not tip:
+        raise Holds("the newest owner row names no tip")
+    newest = newest_done(done_rows)
+    if tip not in newest:
+        raise Holds(f"no done row for {tip[:7]}, so its failed jobs are not known")
+    reads = _Reads(jobs_of)
+    failed, self_green = _failed_jobs_of_tip(tip, parse_done(newest[tip]), reads)
+    if not failed:
+        return Verdict("superseded", tip, tip, tuple(self_green))
+    wanted = [(w, j) for w, js in failed.items() for j in js]
+    labels = tuple(f"{w}: {j}" for w, j in wanted)
+    later = descendants(tip, push_rows)
+    if not later:
+        raise Holds(f"no push has been recorded after {tip[:7]}")
+    if len(later) > MAX_DESCENDANTS:
+        raise Holds(f"{len(later)} pushes landed after {tip[:7]}, more than the {MAX_DESCENDANTS} this reads")
+    dones: dict[str, Done | None] = {}
+    unread: list[str] = []
+    for sha in later:
+        try:
+            dones[sha] = parse_done(newest[sha]) if sha in newest else None
+        except Unreadable as exc:
+            dones[sha] = None
+            unread.append(str(exc))
+    reads.fetch([r.run_id for d in dones.values() if d is not None for r in (_own_run(d, w) for w in failed) if r is not None])
+    status = {sha: {wj: _job_status(sha, dones[sha], wj[0], wj[1], reads, unread) for wj in wanted} for sha in later}
+    for i, sha in enumerate(later):
+        done = dones[sha]
+        if done is None or done.outcome != "success" or any(s != "success" for s in status[sha].values()):
+            continue
+        if any(s in ("failed", "running", "unread") for newer in later[i + 1:] for s in status[newer].values()):
+            continue
+        return Verdict("superseded", tip, sha, labels)
+    raise Holds(_why_not(tip, later, dones, status, unread))
+
+
+def _why_not(tip: str, later: list[str], dones: Mapping[str, Done | None], status: Mapping[str, Mapping[tuple[str, str], str]],
+             unread: list[str]) -> str:
+    if unread:
+        more = f" (+{len(unread) - 1} more)" if len(unread) > 1 else ""
+        return f"could not read: {unread[0]}{more}; the red stands"
+    newest_sha = later[-1]
+    if dones[newest_sha] is None:
+        return f"no push after {tip[:7]} has every failed job green: {newest_sha[:7]}, the newest, has no done row yet"
+    worst = next(((wj, s) for wj, s in status[newest_sha].items() if s != "success"), None)
+    if worst is not None:
+        (workflow, job), state = worst
+        return f"no push after {tip[:7]} has every failed job green: on {newest_sha[:7]}, {workflow}: {job} is {state}"
+    done = dones[newest_sha]
+    return (f"the failed jobs are green on {newest_sha[:7]} but its done row is not a success"
+            f" (outcome {done.outcome if done else 'unknown'})")
+
+
+# ── the command ──────────────────────────────────────────────────────────────────────────────────
+
+def main(argv: Sequence[str] | None = None, *, store: Any = None, gh: Gh | None = None, out: Any = None) -> int:
+    """``python -m nexus.ci_red_superseded --base nexus-develop``: 0 and the :data:`MARKER` line when the open red is
+    superseded; 1 otherwise (a :data:`NOT_MARKER` line gives the reason, and an absent red prints nothing)."""
+    parser = argparse.ArgumentParser(prog="python -m nexus.ci_red_superseded", description=__doc__.split("\n\n", 1)[0])
+    parser.add_argument("--base", required=True, help="The board topic base, <repo>-<branch> (nexus-develop).")
+    parser.add_argument("--budget-s", type=float, default=DEADLINE_S, help="Seconds the GitHub reads may take in all.")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        if store is None:
+            from nexus.db.t2.http_tuple_store import HttpTupleStore  # noqa: PLC0415 -- deferred: startup cost
+
+            store = HttpTupleStore()
+        rows = {kind: list(store.rd(f"board/ci/{args.base}--{kind}", {"topic": f"{args.base}--{kind}"}, n=READ_ROWS, order="desc"))
+                for kind in ("owner", "push", "done")}
+    except Exception as exc:  # noqa: BLE001 -- a board that cannot be read never supersedes a red
+        click.echo(f"{NOT_MARKER} - could not read board/ci/{args.base}: {type(exc).__name__}: {exc}"[:400], file=out)
+        return 1
+    verdict = evaluate(rows["owner"], rows["push"], rows["done"], gh_jobs(gh or default_gh, args.budget_s))
+    line = verdict.line()
+    if line:
+        click.echo(line, file=out)
+    return 0 if verdict.superseded else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
