@@ -823,3 +823,15 @@ class TestSingleSegmentDirs:
         got = sat.select(REPO_ROOT, changed, base=rng.split("..")[0], use_meta=False, use_docs=False, cap_pct=1.0)
         assert got.capped
         assert "tests/test_codex_residue.py" in got.files and "tests/test_codex_distribution.py" in got.files
+
+    def test_an_engine_booting_test_that_imports_a_changed_module_is_not_dropped(self, tree: pathlib.Path) -> None:
+        """The drop covers only a test that nothing else reaches: one that also imports a changed Python module, names a changed
+        file, or reads a changed table keeps its own reason in both tiers."""
+        _write(tree, "service/src/main/java/dev/nexus/service/http/WidgetHandler.java", "class WidgetHandler {}\n")
+        _write(tree, "tests/test_boots_and_imports.py", "import nexus.a\nimport pytest\npytestmark = pytest.mark.t2_tenant\n")
+        _write(tree, "tests/test_boots_only.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")
+        changed = ["service/src/main/java/dev/nexus/service/http/WidgetHandler.java", "src/nexus/a.py"]
+        for cap in (100, 1):
+            got = _sel(tree, changed, service_substrate=True, cap_pct=cap).files
+            assert "tests/test_boots_and_imports.py" in got, (cap, sorted(got))
+            assert "tests/test_boots_only.py" not in got, (cap, sorted(got))
