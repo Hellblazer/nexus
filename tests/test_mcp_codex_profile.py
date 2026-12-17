@@ -244,3 +244,29 @@ def test_only_the_setup_tools_get_annotations_of_their_own_and_every_other_tool_
     assert codex_profile.codex_annotations("search", own) is own and codex_profile.codex_annotations("search", None) is None
     assert codex_profile.codex_annotations("setup", own) is codex_profile.CODEX_ANNOTATIONS["setup"]
     assert codex_profile.codex_annotations("setup_status", None).read_only_hint is True
+
+
+def _needs_approval(tool: dict) -> bool:
+    """Codex's Auto rule for an MCP tool call (codex-rs/core mcp_tool_call.rs ``requires_mcp_tool_approval``): a read-only tool
+    never asks; any other asks unless it says it is neither destructive nor open-world (an absent hint counts as true)."""
+    hints = tool.get("annotations", {})
+    if hints.get("readOnlyHint", False):
+        return False
+    return hints.get("destructiveHint", True) or hints.get("openWorldHint", True)
+
+
+def test_every_tool_the_wake_marker_names_runs_without_an_approval_prompt(codex) -> None:
+    """nexus-c6t9v.3.5: a wake turn has nobody to answer an approval prompt, and a call that raises one stops the turn there
+    (real-model probe, Codex 0.178.0-alpha.5, approvalPolicy on-request: an unannotated tool raised
+    mcpServer/elicitation/request and the turn never completed; read-only and non-destructive tools ran)."""
+    import re  # noqa: PLC0415
+
+    from nexus import codex_wake  # noqa: PLC0415
+
+    named = set(re.findall(r"mcp__nexus__(\w+)", codex_wake.wake_marker(codex_wake.Owner("t", "i1", 1, 1, "2026-12-01T00:00:00Z", 1))))
+    served = _by_name(codex["nexus"])
+    assert {"tuple_subscriptions", "tuple_in", "tuple_ack", "tuple_release"} <= named, named
+    assert not named - served.keys(), f"the marker names tools the server does not serve: {sorted(named - served.keys())}"
+    prompting = sorted(n for n in named if _needs_approval(served[n]))
+    assert not prompting, f"these tools ask Codex for approval and would stop an unattended wake turn: {prompting}"
+    assert _needs_approval({"name": "unannotated"}) and _needs_approval(served["memory_delete"])  # the rule does bite
