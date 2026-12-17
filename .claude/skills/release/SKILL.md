@@ -477,6 +477,10 @@ lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh > /tmp/upgrade-rehearsal-X
 
 `--engine-jar PATH` is how to prove a fixed engine before its tag (`NEXUS_SERVICE_JAR` does the same); that run is not the release gate. `NEXUS_TARGET_RELEASE=X.Y.Z` uses the published wheel instead: a post-publish rerun, never the pre-tag gate. Iterating on a red start is in "Iterate, then gate".
 
+**Which form the release runs.** The parallel form below (nexus-w7df4, 2026-12-16). Each part is its own `lab-remote` grant and lab-run ends a grant at 7200 s; the serial run holds every start in one grant, and the 8.10.2 serial run on hellmini was ended at that cap in the middle of its third start, its three cache-miss seeds having used 6050 s of the 7200. The script makes one part per host, so a grant holds the starts of one host and no more: name every pool host in `--hosts` rather than the two defaults when the starts do not fit. The serial command above is for iterating on one start.
+
+**What a run takes.** A cache miss adds the seed to each start: about 13 minutes for an 86,000-row start and about 20 for 7.76.0 on chas and qwent, and 45 minutes for 7.76.0 on hellmini (2026-12-16). A hit replaces the seed with a copy, a PG start and a catalog rewrite, and the shared seed store (`scripts/upgrade_rehearsal_seed_store.py`) fetches each host's entries before the parts are dispatched, so a start then costs its installs, `nx upgrade`, doctor and search (the readings below: 13 to 1018 s for `nx upgrade`). The first two-host run, below, took 49 minutes wall. Check each part's prepare rows before reading the wall time: a part whose starts all missed can pass 7200 s on its own host, and a run that did is ended by lab-run, not by a ceiling of the gate.
+
 **The parallel form.** The gate may instead be per-start runs on different hosts whose verdicts a merge combines (Sam, 2026-12-14, T2 `nexus/sam-ruling-parallel-6e-2026-12-14`), under the same requirements and exit codes as the serial run. Either form is the gate; run one, not both. From the release worktree, in the background with the output in a file:
 
 ```bash

@@ -74,7 +74,8 @@
 #                                 a development run. --work, the target and --json-out, --keep-work do not count.
 # Only the "GATE:" line counts; the per-start lines never start with it. A run whose driver ends without
 # one (a crash, a bad flag) prints "UPGRADE REHEARSAL GATE: FAILED" and exits 1, whatever the driver's code
-# was. Run it in the background: it takes about an hour (see the release skill, Step 6e).
+# was. Run it in the background. A start costs its installs and nx upgrade (13 to 1018 s measured) plus, on a seed cache
+# miss, 13 to 45 minutes of seeding; lab-run ends a grant at 7200 s, so the release runs the parallel form (release skill, Step 6e).
 set -euo pipefail
 
 # shellcheck source=lib/python.sh disable=SC1091

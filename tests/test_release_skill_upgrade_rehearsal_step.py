@@ -388,3 +388,17 @@ def test_the_step_records_qwents_first_readings_of_the_ceiling() -> None:
 def test_a_hand_from_version_run_stays_a_trial() -> None:
     text = " ".join(SKILL.read_text(encoding="utf-8").split())
     assert "A hand `--from-version` run carries no run id and never merges, so it stays a trial" in text
+
+
+def test_the_release_runs_the_parallel_form_because_a_grant_ends_at_7200_s() -> None:
+    """The 8.10.2 serial run on hellmini was ended at lab-run's 7200 s cap, its three cache-miss seeds having used 6050 s (nexus-w7df4)."""
+    step = _step()
+    assert "**Which form the release runs.** The parallel form below" in step and "lab-run ends a grant at 7200 s" in step
+    assert "the 8.10.2 serial run on hellmini was ended at that cap" in step and "6050 s of the 7200" in step
+    assert "The script makes one part per host" in step and "name every pool host in `--hosts`" in step
+    assert "The serial command above is for iterating on one start" in step
+    # the time of a run is said for a miss and for a hit, and no total nobody measured is claimed
+    assert "**What a run takes.**" in step and "45 minutes for 7.76.0 on hellmini" in step
+    assert "A hit replaces the seed with a copy" in step and "fetches each host's entries before the parts are dispatched" in step
+    assert "about an hour" not in step
+    assert "about an hour" not in (SKILL.parent.parent.parent.parent / "tests" / "e2e" / "upgrade-rehearsal.sh").read_text(encoding="utf-8")
