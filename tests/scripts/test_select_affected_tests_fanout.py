@@ -10,6 +10,7 @@ so each rule is pinned apart from today's corpus; a few read this checkout where
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import pathlib
 import shlex
@@ -50,6 +51,42 @@ def _meta_tree(tmp_path: pathlib.Path) -> pathlib.Path:
         _write(tmp_path, f"tests/{name}.py", "def test_x():\n    pass\n")
     _write(tmp_path, "tests/test_direct.py", "import nexus.a\n")
     return tmp_path
+
+
+#: The committed manifest as it stands, with every entry made current or out of date (see ``_real_manifest``).
+MANIFEST_STATES = ["as-is", "fresh", "stale"]
+
+
+@functools.cache
+def _real_manifest(state: str) -> dict:
+    """This checkout's ``tests/meta_surfaces.json.gz`` in one of three states. The committed file goes stale between rebuilds
+    (any edit to a test, a conftest or a helper a meta-test imports moves its hash; the staleness alarm is report mode), so a
+    test that selects over it cannot assume either. ``fresh`` re-hashes every entry whose file exists on this tree and
+    restamps the recipe, so each recorded read is trusted; ``stale`` gives every entry a hash this tree cannot match."""
+    mt = sat._load_sibling(REPO_ROOT, "meta_tests")
+    man = mt.load_manifest(REPO_ROOT / mt.MANIFEST)
+    if state == "as-is":
+        return man
+    if state == "stale":
+        return {**man, "tests": {t: {**e, "sha256": "0" * 64} for t, e in man["tests"].items()}}
+    memo: dict = {}
+    return {**man, "trace_version": mt.trace_version(REPO_ROOT),
+            "tests": {t: {**e, "sha256": mt.surface_hash(REPO_ROOT, t, memo)} for t, e in man["tests"].items() if (REPO_ROOT / t).is_file()}}
+
+
+def _pin_manifest(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    """Make every ``meta_tests.select`` the selector (and ``meta_tests.py run``) makes read *state*'s manifest, not the file on disk."""
+    manifest = _real_manifest(state)
+    load = sat._load_sibling
+
+    def pinned(repo: pathlib.Path, name: str):  # noqa: ANN202
+        mod = load(repo, name)
+        if name == "meta_tests":
+            real = mod.select
+            mod.select = lambda r, changed, base, **kw: real(r, changed, base, manifest=manifest, **kw)
+        return mod
+
+    monkeypatch.setattr(sat, "_load_sibling", pinned)
 
 
 # ── step 2: a whole-tree extension scan belongs to the directory it scans ────────
@@ -310,13 +347,23 @@ class TestMetaOnlyFiles:
         assert got.capped, got.files
         assert "tests/test_lint_only.py" not in got.files
 
-    def test_meta_tests_run_runs_every_file_the_list_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("state", MANIFEST_STATES)
+    def test_meta_tests_run_runs_every_file_the_list_dropped(self, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
         """The pin: dropping a file from the hand run must not drop it everywhere. Drive ``meta_tests.py run`` itself
-        (its pytest runner stubbed) over the same diff and read the files it hands to pytest."""
+        (its pytest runner stubbed) over the same diff and read the files it hands to pytest. Over a fresh manifest the
+        list drops the files only the meta rule picked; over a stale one it drops nothing of that kind, because every stale
+        entry falls to run-all and is reported. Either way each file the list left out is in ``meta_tests.py run``'s argv."""
+        _pin_manifest(monkeypatch, state)
         mt = sat._load_sibling(REPO_ROOT, "meta_tests")
         changed = ["src/nexus/catalog/tumbler.py"]
         got = sat.select(REPO_ROOT, changed, base="HEAD", use_docs=False)
-        assert got.meta_run, "a src change drops no meta-only file: the rule is not exercised"
+        left_out = {**got.meta_run, **got.meta_always}
+        assert left_out, "the diff leaves no meta-test file to meta_tests.py run: the rule is not exercised"
+        if state == "fresh":
+            assert got.meta_run, "a fresh manifest picks no meta-only file for a src change: the rule is not exercised"
+        if state == "stale":
+            assert not got.meta_run
+            assert set(mt.python_meta_tests(REPO_ROOT)) <= set(got.meta_always), "a stale entry must fall to run-all"
         ran: list[list[str]] = []
         monkeypatch.setattr(mt, "changed_paths", lambda repo, base: changed)
         monkeypatch.setattr(mt, "_run_streaming", lambda argv, repo, env: (ran.append(argv), (0, set()))[1])
@@ -324,7 +371,7 @@ class TestMetaOnlyFiles:
         assert len(ran) == 1
         argv = ran[0]
         assert "(lint or census) and not class_a" in " ".join(argv), argv
-        assert set(got.meta_run) <= set(argv), sorted(set(got.meta_run) - set(argv))
+        assert set(left_out) <= set(argv), sorted(set(left_out) - set(argv))
 
     @staticmethod
     def _lint_job() -> tuple[dict, list[str]]:
@@ -408,12 +455,19 @@ class TestDocsOnlyDiff:
         got = sat.select(tree, ["docs/a.md", "src/nexus/a.py"], base="origin/develop", use_docs=False)
         assert "tests/test_lint_only.py" not in got.files and "tests/test_lint_only.py" in got.meta_run
 
-    def test_the_real_tree_keeps_what_a_docs_diff_would_have_lost(self) -> None:
-        """docs/rdr/AGENTS.md: the census test the critic named is in the list, and nothing meta-only is dropped."""
+    @pytest.mark.parametrize("state", MANIFEST_STATES)
+    def test_the_real_tree_keeps_what_a_docs_diff_would_have_lost(self, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+        """docs/rdr/AGENTS.md: nothing meta-only is dropped, whatever the manifest's age. Over a fresh manifest the census tests
+        that read the file are in the list; over a stale one they fall to run-all and are reported, and none is in the list."""
+        _pin_manifest(monkeypatch, state)
         got = sat.select(REPO_ROOT, ["docs/rdr/AGENTS.md"], base="HEAD", use_docs=False)
         assert not got.meta_run
         only = [f for f, why in got.files.items() if all(w.startswith("meta-test: ") for w in why)]
-        assert only, "the diff picks no meta-only file: the rule is not exercised"
+        if state == "fresh":
+            assert only, "a fresh manifest picks no meta-only file for the diff: the rule is not exercised"
+        if state == "stale":
+            assert not only
+        assert only or got.meta_always, "the meta rule neither listed a file nor reported one that runs whatever the diff"
 
 
 # ── step 4: the docs readers wake for docs/, not for a changelog fragment ────────
