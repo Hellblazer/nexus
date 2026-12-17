@@ -10,6 +10,7 @@ so each rule is pinned apart from today's corpus; a few read this checkout where
 from __future__ import annotations
 
 import pathlib
+import subprocess
 
 import pytest
 
@@ -274,3 +275,74 @@ class TestDocsTriggers:
                "from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\n"
                "def test_x():\n    assert list((ROOT / 'changelog' / 'unreleased').iterdir())\n")
         assert "tests/test_reads_fragments.py" in _sel(tmp_path, ["changelog/unreleased/x.md"]).files
+
+
+# ── step 5: a scan of src/nexus is in the capped tier too ────────────────────────
+
+
+class TestSrcScansInTheCappedTier:
+    """A src change blows the closure past the cap and prints the direct tier, which dropped every lint that globs a
+    directory. The scans rooted in ``src/`` are what such a change breaks (a new ``lock_fd`` the flock allowlist does not
+    know), so they stay in the direct tier."""
+
+    GATE = "tests/daemon/test_lifecycle_gate.py"
+
+    @pytest.fixture()
+    def repo(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        def git(*a: str) -> None:
+            subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+
+        _write(tmp_path, "src/nexus/__init__.py")
+        _write(tmp_path, "src/nexus/codex_wake.py", "def wake():\n    pass\n")
+        _write(tmp_path, "src/nexus/other.py", "X = 1\n")
+        _write(tmp_path, "scripts/tool.py", "T = 1\n")
+        _write(tmp_path, "tests/__init__.py")
+        _write(tmp_path, "tests/daemon/__init__.py")
+        _write(tmp_path, self.GATE,
+               "from pathlib import Path\nSRC_ROOT = Path(__file__).resolve().parents[2] / 'src' / 'nexus'\n"
+               "def test_flock_users_are_allowed():\n    assert all('lock_fd' not in p.read_text() for p in SRC_ROOT.rglob('*.py'))\n")
+        _write(tmp_path, "tests/test_scans_scripts.py",
+               "from pathlib import Path\nS = Path(__file__).resolve().parents[1] / 'scripts'\n"
+               "def test_x():\n    assert list(S.rglob('*.py'))\n")
+        _write(tmp_path, "tests/test_scans_anywhere.py", "def test_x(tmp_path):\n    assert list(tmp_path.rglob('*.py')) is not None\n")
+        _write(tmp_path, "tests/test_imports_wake.py", "import nexus.codex_wake\n")
+        for i in range(6):
+            _write(tmp_path, f"tests/test_filler_{i}.py", "def test_x():\n    pass\n")
+        git("init", "-q")
+        git("add", "-A")
+        git("commit", "-qm", "base")
+        _write(tmp_path, "src/nexus/codex_wake.py", "import fcntl\n\ndef wake(fd):\n    fcntl.flock(fd, 1)\n    lock_fd = fd\n")
+        git("commit", "-qam", "adds lock_fd")
+        return tmp_path
+
+    def test_the_flock_diff_selects_the_gate_in_the_capped_tier(self, repo: pathlib.Path) -> None:
+        changed = sat.changed_from_range(repo, "HEAD~1..HEAD")
+        assert changed == ["src/nexus/codex_wake.py"]
+        got = sat.select(repo, changed, base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert got.capped
+        assert self.GATE in got.files, sorted(got.files)
+        assert any('"src/nexus/*.py"' in w for w in got.files[self.GATE]), got.files[self.GATE]
+
+    def test_the_other_wide_readers_stay_out_of_the_capped_tier(self, repo: pathlib.Path) -> None:
+        got = sat.select(repo, ["src/nexus/codex_wake.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert got.capped
+        assert "tests/test_scans_anywhere.py" not in got.files  # repo-wide: no root to read
+        assert "tests/test_scans_scripts.py" not in got.files  # rooted outside src/
+        assert "tests/test_imports_wake.py" in got.files  # the direct importer, as before
+
+    def test_a_change_outside_src_does_not_bring_the_scan_into_the_direct_tier(self, repo: pathlib.Path) -> None:
+        got = sat.select(repo, ["src/nexus/codex_wake.py", "scripts/tool.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert self.GATE in got.files  # src/nexus/codex_wake.py is still in the diff
+        only = sat.select(repo, ["scripts/tool.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert self.GATE not in only.files
+
+    def test_the_uncapped_selection_is_unchanged(self, repo: pathlib.Path) -> None:
+        got = sat.select(repo, ["src/nexus/codex_wake.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=None)
+        assert {self.GATE, "tests/test_scans_anywhere.py", "tests/test_imports_wake.py"} <= set(got.files)
+        assert "tests/test_scans_scripts.py" not in got.files
+
+    def test_a_hand_written_src_glob_is_not_a_scan_of_the_tree(self, repo: pathlib.Path) -> None:
+        """Only a pattern read from an rglob root counts: a literal glob names its files, and is a wide read as before."""
+        _write(repo, "tests/test_names_glob.py", "from pathlib import Path\nL = list(Path('.').glob('src/nexus/*.py'))\n")
+        got = sat.select(repo, ["src/nexus/codex_wake.py"], base="HEAD~1", use_meta=False, use_docs=False, cap_pct=1.0)
+        assert "tests/test_names_glob.py" not in got.files

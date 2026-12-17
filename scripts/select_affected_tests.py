@@ -583,6 +583,8 @@ class Index:
     by_last: dict[str, set[str]] = field(default_factory=dict)
     globs: list[tuple[str, str]] = field(default_factory=list)
     nx_spawners: set[str] = field(default_factory=set)
+    #: (pattern, test file) of a whole-tree scan whose root the test's source spells out (``SRC.rglob("*.py")``)
+    scan_globs: set[tuple[str, str]] = field(default_factory=set)
     substrate: set[str] = field(default_factory=set)
     #: registrar file -> {command module -> words that name its commands}
     registrars: dict[str, dict[str, set[str]]] = field(default_factory=dict)
@@ -605,6 +607,7 @@ class Index:
             for n in names:
                 for p in _prefixes(n):
                     self.importers.setdefault(p, set()).add(rel)
+            self.scan_globs.update((tok, rel) for tok in f.get("scan_globs", ()))
             for tok in f["tokens"]:
                 if "*" in tok or "?" in tok:
                     # a bare extension glob (``*.py``) names no file, but a test that walks the whole tree for
@@ -1018,6 +1021,10 @@ def select(
     #: the tests that name a table a changed engine file reads or writes (nexus-8ps97), and the naming scans (rule 7):
     #: in both tiers, and not part of the size the cutoff judges, or a few of them tip a selection over it and drop the whole engine-booting set
     tbl = Selection()
+    #: the tests that scan ``src/`` whole (``SRC.rglob("*.py")``, the root read from their source) when a changed file lies
+    #: under it: the lints a src change breaks (a new ``lock_fd`` the flock allowlist does not know). In both tiers; they are
+    #: in ``wide`` too, so the size the cutoff judges is the same
+    src_scans = Selection()
     seeds: dict[str, str] = {}
     #: the seeds that are themselves changed (a changed module, a module beside changed package data). The rest
     #: of ``seeds`` are non-test modules that read a changed file or serve a changed route: changed for the full
@@ -1044,6 +1051,8 @@ def select(
             why = f'names "{tok}" ({c} changed)'
             if is_test_file(f):
                 (sel if _specific(tok) else wide).add(f, why)
+                if tok.startswith("src/") and (tok, f) in idx.scan_globs:
+                    src_scans.add(f, why)
             elif _specific(tok) and tok not in idx.files[f].get("mentions", ()) and ("/" in tok or c.startswith(f.rsplit("/", 1)[0] + "/")):
                 # A module that reads the exact file (by path, or by basename from its own directory tree) is
                 # itself changed. One that scans a directory, a glob or a bare "README.md" is not: that would
@@ -1072,6 +1081,9 @@ def select(
         out = Selection(files={f: list(w) for f, w in sel.files.items()}, everything=sel.everything or everything,
                         notes=list(sel.notes), changed=changed)
         for f, whys in tbl.files.items() if with_tables else ():
+            for why in whys:
+                out.add(f, why)
+        for f, whys in src_scans.files.items():
             for why in whys:
                 out.add(f, why)
         for f, whys in wide.files.items() if with_wide else ():
