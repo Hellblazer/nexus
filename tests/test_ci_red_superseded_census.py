@@ -30,12 +30,23 @@ WORKFLOWS = Path(os.environ.get("NX_CENSUS_WORKFLOWS", Path(__file__).resolve().
 ENVIRONMENT_REFS = frozenset({
     "steps.carry.outputs.carried",        # pull_request into main only; never true on a develop push
     "steps.sharedvenv.outputs.used",      # the pool's shared venv was found: a setup step is skipped
-    "steps.pidns.outputs.on_qwent",       # a qwent-only extra check
+    # Host-dependent: it arms an extra PID-namespace step on qwent shards only (a probe of the runner, not of the push). Accepted as
+    # narrow: it adds a check and gates none of the shard's test work.
+    "steps.pidns.outputs.on_qwent",
     "steps.verdict.outcome",              # a report step that follows the gate's own verdict
 })
 _NEEDS = re.compile(r"needs\.[\w.-]+")
 _STEP_OUT = re.compile(r"steps\.\w+\.(?:outputs\.\w+|outcome|conclusion)")
 _EVENT = re.compile(r"github\.event\.")
+#: Other things a step ``if`` can read that are not a plain environment probe: file contents (``hashFiles(``), repository variables
+#: (``vars.``) and the job's ``env.``. None may gate a listed job's step, save the one named report step below.
+_OTHER = re.compile(r"hashFiles\(|\bvars\.|\benv\.")
+_MATRIX = re.compile(r"\bmatrix\.[\w.-]+(?: *[=!]=+ *(?:'[^']*'|\d+))?")
+#: ``matrix.`` stays allowed only for the splits the listed jobs already have: the lint-marker group that owns the ratchet report
+#: steps, and the one Python version that uploads the DDL report. Any other matrix predicate is a violation.
+MATRIX_SPLITS = frozenset({"matrix.group == 1", "matrix.python-version == '3.12'"})
+#: ``(job id, step name)`` of a report step that may read ``hashFiles(``: it saves the ratchet history after the run and gates no work.
+REPORT_STEPS = frozenset({("test-lint", "Save the ratchet histories")})
 GATE_PREDICATE = "needs.changes.outputs.code"
 
 
@@ -61,8 +72,10 @@ def _step_if_violations(workflows: Mapping[str, Mapping[str, Any]]) -> list[str]
             for jid, job in _jobs(workflows[wf_name], prefix):
                 for i, step in enumerate(job.get("steps") or []):
                     cond = str(step.get("if", ""))
-                    refs = [*_NEEDS.findall(cond), *_EVENT.findall(cond),
-                            *(r for r in _STEP_OUT.findall(cond) if r not in ENVIRONMENT_REFS)]
+                    other = [] if (jid, step.get("name")) in REPORT_STEPS else _OTHER.findall(cond)
+                    refs = [*_NEEDS.findall(cond), *_EVENT.findall(cond), *other,
+                            *(r for r in _STEP_OUT.findall(cond) if r not in ENVIRONMENT_REFS),
+                            *(r for r in _MATRIX.findall(cond) if r not in MATRIX_SPLITS)]
                     if refs:
                         bad.append(f"{wf_name}/{jid} step {i} ({step.get('name') or step.get('uses') or 'run'}): if reads {sorted(set(refs))}")
     return bad
@@ -98,6 +111,12 @@ def test_the_census_goes_red_when_a_listed_job_gains_a_gated_step() -> None:
             _jid, job = _jobs(mutant[wf_name], prefix)[0]
             job["steps"][-1]["if"] = "needs.changes.outputs.code == 'true'"
             assert any("needs.changes.outputs.code" in v for v in _step_if_violations(mutant)), prefix
+            for cond, token in (("hashFiles('paths.txt') != ''", "hashFiles("), ("vars.NX_ONLY == 'on'", "vars."),
+                                ("env.CHANGED == 'true'", "env."), ("matrix.shard == 1", "matrix.shard == 1")):
+                mutant = copy.deepcopy(workflows)
+                _jid, job = _jobs(mutant[wf_name], prefix)[0]
+                job["steps"].append({"name": "work", "if": cond, "run": "true"})
+                assert any(token in v for v in _step_if_violations(mutant)), (prefix, cond)
 
 
 def test_the_aggregate_gate_is_gated_by_exactly_the_predicate_that_gates_its_companion_jobs() -> None:

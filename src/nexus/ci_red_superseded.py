@@ -72,7 +72,7 @@ MAX_JOB_PAGES = 10
 #: Run and job conclusions that are not a failure.
 NOT_A_FAILURE = frozenset({"success", "neutral", "skipped"})
 #: The jobs a later push's green may stand for, by workflow name: job-name prefixes whose work runs in full on any push that runs
-#: the job. Verified against ``.github/workflows/ci.yml`` by ``tests/test_ci_red_superseded.py::TestFullRunCensus``, which parses it:
+#: the job. Verified against ``.github/workflows/ci.yml`` by ``tests/test_ci_red_superseded_census.py``, which parses every workflow:
 #: ``ruff lint`` has no step-level ``if``; the pytest shards and the lint-marker groups gate only environment steps, never their
 #: test step (the shards' carry steps are inert on a develop push: the carry is for a pull request into main). Any other failed job
 #: holds (a job that gates its work by changed paths ends success with the work skipped, and a selection is the push's own), unless
