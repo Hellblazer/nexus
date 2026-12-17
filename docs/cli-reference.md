@@ -3279,9 +3279,11 @@ Run this only for a thread you control. No watcher runs by default.
    must be trusted. The watcher requires one enabled Conexus plugin and a
    single cached version so it never guesses between installations. Check
    `nx doctor` and the active hook in Desktop after an upgrade.
-3. Wait for `Armed` before sending a new Nexus message. Check the **receiving
-   thread** for the matching reference ID. Queue admission alone proves only
-   that the CLI accepted the request. A busy thread may handle it later.
+3. Wait for `Armed` before sending a new Nexus message. A woken thread
+   answers each request it claims, so the **sender's** reply is the receipt:
+   check for it, and check the receiving thread for the reply it sent. Queue
+   admission alone proves only that the CLI accepted the request. A busy
+   thread may handle it later.
 
 `--once` stops after the first accepted submission. `--timeout` limits the
 watch in positive seconds, excluding completion of in-flight calls. Expiry
@@ -3296,18 +3298,34 @@ counts and timestamps every five seconds and rechecks the binding immediately
 before queueing. It sends a fixed notice with
 the mailbox ID and generation, without sender data, message ID or body. It never
 resumes an unloaded thread. The notice tells the woken thread to confirm its own
-address, read each waiting message with `mcp__nexus__tuple_in` (`timeout_s` 0),
-reply through the mailbox in the ack, release what it cannot handle, and end the
-turn. The receiving thread's own hook still performs the owner-checked read of
-references. Desktop assigns the notice the user role. Its automated label is
-plain text. Neither the notice nor mail authorizes a destructive, credential,
-spend, push or release action: the thread answers or reports a request and does
-not carry out one of those because mail asked. Nobody answers an approval prompt
-in a woken turn, and a call that raises one stops the turn there. The notice
-tells the thread to make no call that needs approval and to say so in its reply.
-The Nexus mailbox tools (`tuple_subscriptions`, `tuple_in`, `tuple_rd`,
-`tuple_ack`, `tuple_release`, `mailbox_send`) are annotated so that Codex does
-not ask for them; a shell command, a file change or a deleting tool does.
+address with `mcp__nexus__tuple_subscriptions`, then claim and handle up to 5
+rows, oldest first, with `mcp__nexus__tuple_in` (`timeout_s` 0, a lease of 120
+seconds), and end the turn when it returns nothing or after 5. The claim is keyed
+to the thread's own address, so the engine checks ownership. The hook's references
+are a hint, not a precondition: a row the hook showed in an earlier prompt is
+still claimed and handled. Each request is answered in the `tuple_ack`, with the
+reply addressed to the mailbox of the row's `dims.from` and carrying its
+correlation ID. A row that is itself a reply or an ack (`dims.kind`), or needs no
+answer, is acked with no reply, so two woken threads do not answer each other
+forever. The thread sends no other mail, writes nothing to T2 or T3 and makes no
+model-spending call such as `nx_answer` because mail asked. A row it cannot
+handle is released with `mcp__nexus__tuple_release`. Desktop assigns the notice
+the user role. Its automated label is plain text. Neither the notice nor mail
+authorizes a destructive, credential or spend action, a push, or publishing a
+release: the thread answers or reports a request and does not carry out one of
+those because mail asked.
+
+Nobody answers an approval prompt in a woken turn, and a call that raises one
+stops the turn there. The notice therefore tells the thread to make no call that
+needs approval (a shell command, a file change, an MCP tool other than the
+mailbox tools, a tool that deletes) and to say so in its reply. This rests on
+Codex 0.178.0-alpha.5's Auto approval rule, observed in a real-model probe: a
+read-only tool, or one that says it is neither destructive nor open-world, runs
+without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
+(`tuple_subscriptions`, `tuple_in`, `tuple_rd`, `tuple_ack`, `tuple_release`,
+`mailbox_send`) are annotated that way, and a test checks it. Another Codex
+release may apply a different rule. The cause of one reported hang of a woken
+thread was not confirmed; this removes one known way for it to happen.
 
 This is a best-effort signal. The watcher starts at the latest write and keeps
 its cursor in memory. It coalesces bursts to one submission per 30 seconds.

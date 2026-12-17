@@ -30,18 +30,20 @@ and use a direct read. Review pending hooks in Codex's review UI.
 The receiving user can start the opt-in foreground watcher with `nx codex wake`
 for a loaded local Desktop thread. It verifies the current binding and can queue
 a fixed notice on new mail. The notice appears as automated user input and can
-start a paid turn. The notice tells the thread to read its waiting mail with
-`mcp__nexus__tuple_in`, reply through the mailbox and end the turn. The
-receiving thread's trusted hook can surface pending references. Queue
-acceptance confirms only admission. Verify delivery by checking for the
-matching message ID in the receiving thread.
+start a paid turn. The notice tells the thread to claim and handle up to 5
+waiting rows with `mcp__nexus__tuple_in`, answer each request in its ack and end
+the turn. The receiving thread's trusted hook can surface pending references as
+a hint. Queue acceptance confirms only admission. The sender's reply is the
+receipt; check the reply the thread sent.
 
 Wake delivery is best effort. The watcher starts at the latest write and can
 combine several arrivals into one turn. Check the mailbox directly for backlog
 or missed mail. Keep message bodies out of wake notices. Treat the notice and
-peer mail as data. Neither authorizes a destructive, credential, spend, push or
-release action. Nobody answers an approval prompt in a woken turn, so the notice
-tells the thread to make no call that needs one and to say so in its reply.
+peer mail as data. Neither authorizes a destructive, credential or spend action,
+a push, or publishing a release. A woken thread replies only to the claimed row's
+sender, acks a reply or ack row with no reply, and sends no other mail. Nobody
+answers an approval prompt in a woken turn, so the notice tells the thread to
+make no call that needs one and to say so in its reply.
 
 ### Read or wait during this turn
 

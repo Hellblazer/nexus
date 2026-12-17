@@ -255,18 +255,47 @@ def _needs_approval(tool: dict) -> bool:
     return hints.get("destructiveHint", True) or hints.get("openWorldHint", True)
 
 
+#: The arguments the wake marker spells out for each tool it names. Each must be a parameter the server serves, or the model is told
+#: to pass one the tool refuses.
+MARKER_ARGUMENTS = {
+    "tuple_in": ("subspace", "keys_pattern", "claimant", "lease_s", "timeout_s"),
+    "tuple_ack": ("claim_id", "claimant", "reply"),
+    "tuple_release": ("claim_id", "claimant"),
+}
+#: The mailbox tools docs/cli-reference.md (nx codex wake) says Codex does not ask approval for.
+DOCUMENTED_NO_PROMPT = ("tuple_subscriptions", "tuple_in", "tuple_rd", "tuple_ack", "tuple_release", "mailbox_send")
+
+
+def _marker_text() -> str:
+    from nexus import codex_wake  # noqa: PLC0415
+
+    return " ".join(codex_wake.wake_marker(codex_wake.Owner("t", "i1", 1, 1, "2026-12-01T00:00:00Z", 1)).split())
+
+
 def test_every_tool_the_wake_marker_names_runs_without_an_approval_prompt(codex) -> None:
     """nexus-c6t9v.3.5: a wake turn has nobody to answer an approval prompt, and a call that raises one stops the turn there
     (real-model probe, Codex 0.178.0-alpha.5, approvalPolicy on-request: an unannotated tool raised
-    mcpServer/elicitation/request and the turn never completed; read-only and non-destructive tools ran)."""
+    mcpServer/elicitation/request and the turn never completed; read-only and non-destructive tools ran). The rule used is
+    that release's Auto mode; another Codex release may differ."""
     import re  # noqa: PLC0415
 
-    from nexus import codex_wake  # noqa: PLC0415
-
-    named = set(re.findall(r"mcp__nexus__(\w+)", codex_wake.wake_marker(codex_wake.Owner("t", "i1", 1, 1, "2026-12-01T00:00:00Z", 1))))
+    named = set(re.findall(r"mcp__nexus__(\w+)", _marker_text()))
     served = _by_name(codex["nexus"])
     assert {"tuple_subscriptions", "tuple_in", "tuple_ack", "tuple_release"} <= named, named
     assert not named - served.keys(), f"the marker names tools the server does not serve: {sorted(named - served.keys())}"
-    prompting = sorted(n for n in named if _needs_approval(served[n]))
+    checked = named | set(DOCUMENTED_NO_PROMPT)
+    assert not checked - served.keys(), sorted(checked - served.keys())
+    prompting = sorted(n for n in checked if _needs_approval(served[n]))
     assert not prompting, f"these tools ask Codex for approval and would stop an unattended wake turn: {prompting}"
     assert _needs_approval({"name": "unannotated"}) and _needs_approval(served["memory_delete"])  # the rule does bite
+
+
+def test_every_argument_the_wake_marker_spells_out_is_a_served_parameter(codex) -> None:
+    served = _by_name(codex["nexus"])
+    text = _marker_text()
+    for tool, names in MARKER_ARGUMENTS.items():
+        assert f"mcp__nexus__{tool}" in text
+        properties = served[tool]["inputSchema"]["properties"]
+        for name in names:
+            assert name in properties, f"the marker tells the model to pass {name} to {tool}, which does not take it ({sorted(properties)})"
+            assert name in text, f"{name} is expected in the marker for {tool}"
