@@ -426,6 +426,13 @@ written) and runs the same `uv tool install`, leaving `UV_CACHE_DIR` unset: a fi
 pointed `UV_CACHE_DIR` at the entry, which left HOME's cache empty, so the judged
 `package-upgrade` step (a 120 s ceiling) would have downloaded torch cold.
 
+Measured on chas (lab-s, 2026-12-16, 7.76.0, uv 0.12.24, a scratch install root; PyPI was fast that
+night, a cold install took 44 s): digest check of the 8,090 MB entry 8.7 s, seeding HOME's cache 1.4 s
+(41,708 files hardlinked, none copied), `install-prev` 0.9 s with 0.0 MB from PyPI (11.5 s with both
+checks). A `package-upgrade`-shaped `uv tool install --force` of 7.99.0 in that HOME took 1.5 s and
+fetched 45.9 MB; the same command on an empty HOME cache fetched 793.6 MB (3.8 s that night). The slow
+download that broke the 900 s ceiling did not recur, so the slow case itself is not measured.
+
 Timings on record, each with its host. Seeding, a cache miss: 2721 s for 7.76.0 on hellmini,
 and 6050 s for the three cache-miss starts of the 8.10.2 serial run there (2026-12-16), which
 lab-run ended at its 7200 s cap; the 13 and 20 minute figures above are from the first measured
