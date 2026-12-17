@@ -1,3 +1,0 @@
-### Changed
-
-- When the subagent git guard denies a git command whose working directory is the main checkout and whose text has no `cd` and no `-C`, the deny text now says, as a hedge, that if you cd'd in an earlier Bash call it does not carry over in a subagent, so the command would run in the main checkout, and to use `git -C <worktree>` or `cd <worktree> && git` in one call. A command that has its own `cd`, `-C`, `sudo -D`, `-c core.worktree=`, `GIT_COMMON_DIR=` or `GIT_OBJECT_DIRECTORY=`, or runs `eval` or `source`, keeps the older text. The guard still denies in both cases (nexus-h0krx.22).
