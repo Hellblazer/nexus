@@ -83,11 +83,12 @@ def test_a_red_found_superseded_lets_the_push_land_and_prints_the_ack_line(repos
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert _origin_develop(origin) == a
     out = proc.stdout.splitlines()
-    assert MARKER_LINE in out and out[-1] == f"PUSH_OK n=1 tip={a}", proc.stdout
+    assert MARKER_LINE in out and f"PUSH_OK n=1 tip={a}" in out, proc.stdout
     lifted = [ln for ln in out if ln.startswith("  the hold is lifted")]
     assert len(lifted) == 1 and lifted[0].endswith(f"nx ci ack {TIP}"), proc.stdout
     assert "The board stays red until the engine posts its clear" in lifted[0] and "owner can acknowledge" in lifted[0]
     assert "To clear it on the board" not in proc.stdout, "an ack never clears a red, and only the owner can post one"
+    assert "push record" not in lifted[0], "whether the record carries the lift is said after the record is written, by its own line"
     assert RED not in proc.stdout, "the refusal block was the lifted hold: it is on stderr, not in the summary"
     assert RED in proc.stderr
     assert "PUSH_RED_FIX_APPLIED" not in proc.stdout, "no override was used, so none is on the record"
@@ -102,6 +103,37 @@ def test_a_lifted_hold_is_in_the_push_record_as_a_skip(repos, fake_nx, stub_pyth
     assert "--red-fix" not in record and _opt(record, "--to-sha") == [a]
 
 
+IN_RECORD = "  the lift of the develop-red hold is in the push record (skips: red-superseded)"
+NOT_IN_RECORD = "  the lift of the develop-red hold is NOT in the push record (no record was written with its skips)"
+
+
+def test_the_summary_says_the_record_carries_the_lift_when_it_does(repos, fake_nx, stub_python) -> None:
+    _a, proc, _sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_OUT=MARKER_LINE)
+    assert IN_RECORD in proc.stdout.splitlines() and NOT_IN_RECORD not in proc.stdout, proc.stdout
+
+
+def test_the_summary_does_not_claim_the_lift_when_the_installed_nx_cannot_take_skips(repos, fake_nx, stub_python) -> None:
+    """An nx older than `record-push --skip` answers "No such option": the script writes the record without skips and says so."""
+    nx_dir, log = fake_nx
+    (nx_dir / "nx").write_text(_hold._rec.FAKE_NX.replace(
+        'elif argv[:2] == ["ci", "record-push"]:',
+        'elif argv[:2] == ["ci", "record-push"] and "--skip" in argv:\n'
+        '    print("Error: No such option: --skip", file=sys.stderr)\n'
+        '    sys.exit(2)\n'
+        'elif argv[:2] == ["ci", "record-push"]:'))
+    a, proc, _sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_OUT=MARKER_LINE)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "PUSH_RECORD_NOTE the installed CLI lacks" in proc.stderr
+    assert NOT_IN_RECORD in proc.stdout.splitlines() and IN_RECORD not in proc.stdout, proc.stdout
+    assert [bool(_opt(r, "--skip")) for r in _records(log)] == [True, False], "asked with the skip, then again without it"
+
+
+def test_the_summary_does_not_claim_the_lift_when_the_record_write_fails(repos, fake_nx, stub_python) -> None:
+    _a, proc, _sup_log = _push(repos, fake_nx, stub_python, FAKE_NX_SUP_OUT=MARKER_LINE, FAKE_NX_RECORD_EXIT="1", FAKE_NX_RECORD_OUT="boom")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert NOT_IN_RECORD in proc.stdout.splitlines() and IN_RECORD not in proc.stdout, proc.stdout
+
+
 def test_a_push_the_hold_did_not_lift_writes_no_superseded_record(repos, fake_nx, stub_python) -> None:
     """Refused: nothing lands, no record. Not refused at all: no red-superseded skip either."""
     _origin, work = repos
@@ -112,6 +144,7 @@ def test_a_push_the_hold_did_not_lift_writes_no_superseded_record(repos, fake_nx
     assert proc.returncode == 0 and not sup_log.exists()
     (record,) = _records(log)
     assert not any(v.startswith("red-superseded") for v in _opt(record, "--skip"))
+    assert "develop-red hold" not in proc.stdout, "no lift, so the summary says nothing about the record and a lift"
 
 
 def test_the_skip_name_is_one_record_push_accepts() -> None:

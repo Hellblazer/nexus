@@ -25,7 +25,7 @@ from nexus import ci_red_superseded as sup
 
 T, L1, L2, L3 = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
 CI, SVC = "CI", "Service CI"
-SHARD, GATE, LINT = "pytest (shard 1/2)", "pytest-gate", "ruff lint"
+SHARD, GATE, LINT = "pytest (Python 3.12, shard 1/6)", "pytest-gate", "ruff lint"
 
 
 # ── row and job builders ─────────────────────────────────────────────────────────────────────────
@@ -218,16 +218,14 @@ def test_no_open_red_is_no_verdict() -> None:
     assert v.state == "no-red" and v.line() == ""
 
 
-def test_two_failed_workflows_with_one_not_yet_rerun_holds() -> None:
+def test_two_failed_workflows_hold_for_the_one_that_is_not_a_full_run_workflow_even_when_both_reran_green() -> None:
     rows = _red()
     rows["done"][0] = done(T, [[RED_RUN, 1, CI, "failure"], [201, 1, SVC, "failure"]], "2026-12-16T10:30:00Z", outcome="failure")
-    table = _table({201: jobs(201, T, SVC, {"service it": "failure", "service build": "success"})})
-    v = _verdict(rows, table)  # L1 reran CI green and has no Service CI run
-    assert v.state == "holds" and SVC in v.reason and "absent" in v.reason, v
     rows["done"][1] = done(L1, [[GREEN_RUN, 1, CI, "success"], [202, 1, SVC, "success"]], "2026-12-16T11:00:00Z")
-    table[202] = jobs(202, L1, SVC, {"service it": "success", "service build": "success"})
+    table = _table({201: jobs(201, T, SVC, {"service it": "failure", "service build": "success"}),
+                    202: jobs(202, L1, SVC, {"service it": "success", "service build": "success"})})
     v = _verdict(rows, table)
-    assert v.superseded and v.jobs == (f"{CI}: {SHARD}", f"{CI}: {GATE}", f"{SVC}: service it"), v
+    assert v.state == "holds" and f"{SVC}: service it is not a full-run job" in v.reason, v
 
 
 def test_a_run_of_the_red_tip_still_in_flight_adds_no_failed_job_and_does_not_hold() -> None:
@@ -259,37 +257,58 @@ def test_a_rerun_of_the_red_tip_that_is_still_running_holds() -> None:
 
 
 INTEGRATION = "pytest (integration, affected)"
+MCPB = "mcpb lock resolve gate (nexus-zzkko)"
 
 
-def _selection_red(job: str) -> dict[str, list[Any]]:
-    rows = _red()
-    rows["done"][0] = done(T, [[RED_RUN, 1, CI, "failure"]], "2026-12-16T10:30:00Z", outcome="failure")
-    return rows
-
-
-@pytest.mark.parametrize("job", ["pytest (integration, affected)", "pytest (integration, affected, shard 2/3)",
-                                 "pytest (docs readers)", "pytest (carry: changelog readers, Python 3.12)"])
-def test_a_failed_job_whose_selection_is_the_pushs_own_range_holds_and_says_so(job: str) -> None:
-    """The later push selects other tests: its green is not the failing test passing (critique r1, Sig 3)."""
-    rows = _selection_red(job)
+@pytest.mark.parametrize("job", [
+    MCPB, "install constraints resolve gate (nexus-imhgf)", "write-seam behavioural gate (nexus-h29w1)",
+    "CA-3 live (PG from source + pgvector, linux-amd64)", "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "pytest (integration, affected)", "pytest (integration, affected, shard 2/3)", "pytest (docs readers)",
+    "pytest (carry: changelog readers, Python 3.12)", "integration release floor (all shards)", "a job nobody has heard of"])
+def test_a_failed_job_outside_the_full_run_list_holds_whatever_a_later_push_shows(job: str) -> None:
+    """Always-run jobs gate their work by step-level ifs and end success with it skipped; a later push's green says nothing
+    (r2, the mcpb, constraints, write-seam and CA-3 jobs), and a selection is the push's own range (r1 Sig 2)."""
     table = _table({RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", job: "failure"}),
                     GREEN_RUN: jobs(GREEN_RUN, L1, CI, {LINT: "success", job: "success"})})
-    v = _verdict(rows, table)
-    assert v.state == "holds" and job in v.reason and "selection" in v.reason, v
+    v = _verdict(_red(), table)
+    assert v.state == "holds" and job in v.reason and "is not a full-run job" in v.reason, v
 
 
-def test_a_selection_dependent_job_that_reran_green_on_the_red_tip_itself_still_clears() -> None:
+def test_a_red_mcpb_gate_on_the_tip_and_a_green_one_on_the_later_push_holds() -> None:
+    """The gate is green on L because its steps were skipped (L touched nothing it checks): no rerun happened."""
+    table = _table({RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", MCPB: "failure"}),
+                    GREEN_RUN: jobs(GREEN_RUN, L1, CI, {LINT: "success", MCPB: "success"})})
+    v = _verdict(_red(), table)
+    assert v.state == "holds" and "mcpb" in v.reason and "is not a full-run job" in v.reason, v
+
+
+def test_a_job_outside_the_list_that_reran_green_on_the_red_tip_itself_still_clears() -> None:
     rows = _red()
     rows["push"], rows["done"] = [], rows["done"][:1]
-    v = _verdict(rows, {RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", INTEGRATION: "success"}, attempt=2)})
+    v = _verdict(rows, {RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", MCPB: "success", INTEGRATION: "success"}, attempt=2)})
     assert v.superseded and v.by == T, v
 
 
-def test_the_selection_dependent_names_are_pinned_and_each_is_a_job_name_of_the_workflow() -> None:
-    assert sup.SELECTION_DEPENDENT_JOBS == ("pytest (integration, affected", "pytest (docs readers)", "pytest (carry: changelog readers")
-    workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml").read_text()
-    for prefix in sup.SELECTION_DEPENDENT_JOBS:
-        assert prefix in workflow, f"{prefix!r} is no job name of ci.yml any more: the hold would never fire"
+def test_a_failed_job_of_another_workflow_holds_as_not_a_full_run_job() -> None:
+    rows = _red()
+    rows["done"][0] = done(T, [[RED_RUN, 1, SVC, "failure"]], "2026-12-16T10:30:00Z", outcome="failure")
+    table = {RED_RUN: jobs(RED_RUN, T, SVC, {"Java tests": "failure"}), GREEN_RUN: jobs(GREEN_RUN, L1, SVC, {"Java tests": "success"})}
+    assert "is not a full-run job" in _verdict(rows, table).reason
+
+
+def test_the_full_run_jobs_are_keyed_by_workflow_and_the_gate_names_its_companion() -> None:
+    assert sup.FULL_RUN_JOBS == {"CI": ("ruff lint", "pytest (Python", "pytest (lint markers")}
+    assert sup.GATE_NEEDS == {("CI", "pytest-gate"): "pytest (Python"}
+
+
+def test_the_gate_alone_failing_on_the_tip_lifts_only_on_a_push_whose_shards_ran() -> None:
+    """pytest-gate ends success on a docs-only push with its whole-run gate steps skipped: its green counts only beside green shards."""
+    rows = _red()
+    only_gate = {RED_RUN: jobs(RED_RUN, T, CI, {LINT: "success", SHARD: "success", GATE: "failure"})}
+    docs_only = {LINT: "success", SHARD: "skipped", GATE: "success"}
+    held = _verdict(rows, {**only_gate, GREEN_RUN: jobs(GREEN_RUN, L1, CI, docs_only)})
+    assert held.state == "holds" and GATE in held.reason and "unbacked" in held.reason, held
+    assert _verdict(rows, {**only_gate, GREEN_RUN: jobs(GREEN_RUN, L1, CI, GREEN)}).superseded
 
 
 def test_a_done_row_newer_than_the_reds_for_a_push_outside_the_chain_holds() -> None:

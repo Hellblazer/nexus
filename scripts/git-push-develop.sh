@@ -1195,7 +1195,7 @@ if [[ "$branch" == "develop" ]]; then
       _record_tmp=""
       if [[ -n "$_superseded_line" ]]; then
         echo "$_superseded_line"
-        echo "  the hold is lifted: the red's failed jobs reran green on a later push, and the push record says so. The board stays red until the engine posts its clear; the red's owner can acknowledge it with: nx ci ack $_superseded_tip"
+        echo "  the hold is lifted: the red's failed jobs reran green on a later push. The board stays red until the engine posts its clear; the red's owner can acknowledge it with: nx ci ack $_superseded_tip"
       fi
       if (( _gate_code == 13 )) && [[ -z "$_red_fix_escape" && -z "$_superseded_line" ]]; then exit 13; fi
     fi
@@ -1439,6 +1439,16 @@ _write_legacy_record() {
   fi
 }
 
+# One summary line, only when a develop-red hold was lifted: whether the push record carries the lift (skips: red-superseded).
+_superseded_record_note() {
+  [[ -n "$_superseded_line" ]] || return 0
+  if [[ "$1" == yes ]]; then
+    echo "  the lift of the develop-red hold is in the push record (skips: red-superseded)"
+  else
+    echo "  the lift of the develop-red hold is NOT in the push record (no record was written with its skips)"
+  fi
+}
+
 _write_push_record() {
   [[ "$branch" == "develop" ]] || return 0
   local nxbin="${_nx_bin:-}" limit="${NX_PUSH_RECORD_TIMEOUT_S:-20}" outfile code=0 last status legacy=0
@@ -1448,13 +1458,14 @@ _write_push_record() {
   [[ -n "$nxbin" ]] || nxbin="$(installed_nx_resolve || true)"
   if [[ -z "$nxbin" ]]; then
     _record_report "PUSH_RECORD_SKIPPED: nx is not installed on PATH (only a dev-checkout or venv copy, or none); the push stands"
+    _superseded_record_note no
     return 0
   fi
-  outfile="$(mktemp "${TMPDIR:-/tmp}/push-record.XXXXXX")" || { _record_report "PUSH_RECORD_FAILED no temp file (the push stands)"; return 0; }
+  outfile="$(mktemp "${TMPDIR:-/tmp}/push-record.XXXXXX")" || { _record_report "PUSH_RECORD_FAILED no temp file (the push stands)"; _superseded_record_note no; return 0; }
   _record_tmp="$outfile"
   local args=(ci record-push --base "nexus-$branch" --from-sha "$_record_base" --to-sha "$tip" --count "${#range[@]}")
   [[ -z "$_red_fix_escape" ]] || args+=(--red-fix "$_red_fix_escape")
-  local extra_args=() entry
+  local extra_args=() entry skips_dropped=0
   for entry in "${_check_skip_records[@]+"${_check_skip_records[@]}"}"; do extra_args+=(--skip "$entry"); done
   for entry in "${_check_proof_records[@]+"${_check_proof_records[@]}"}"; do extra_args+=(--proof-info "$entry"); done
   [[ -z "$_release_ci_report" ]] || extra_args+=(--release-ci "$_release_ci_report")
@@ -1463,6 +1474,7 @@ _write_push_record() {
   # rather than lose it, and say so, since the board then lacks them (the push summary above still names them).
   if (( code == 2 && ${#extra_args[@]} > 0 )) && grep -q "No such option" "$outfile"; then
     echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --skip', '--proof-info' or '--release-ci': the record was written without the check overrides, proofs and release-PR CI count (upgrade nx: scripts/reinstall-tool.sh)" >&2
+    skips_dropped=1
     code=0
     _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" || code=$?
   fi
@@ -1482,6 +1494,9 @@ _write_push_record() {
   elif [[ "$status" != PUSH_RECORD_OK* ]]; then
     _record_report "${status:0:600}"
   fi
+  # The lifted hold is claimed to be in the record only when this write carried the skips (not an nx that dropped them, not a
+  # failed or legacy write), so the summary never says the record names a lift it does not.
+  if (( legacy || skips_dropped || code != 0 )) || [[ -z "$status" ]]; then _superseded_record_note no; else _superseded_record_note yes; fi
   return 0
 }
 _write_push_record || true

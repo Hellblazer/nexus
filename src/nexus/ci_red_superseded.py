@@ -18,11 +18,14 @@ red is superseded by a descendant *L* when, for every failed job *J* of workflow
 
 * *J* is skipped or absent in *L*'s run. A docs-only push skips shards while its workflow reads success, so a workflow-level
   reading would clear a red nothing reran;
-* *J* failed, or was unreadable, on a newer descendant. "Still running" is observable only through a row that says so: a clean
-  in-flight run writes no ``--done`` row (only a failing state does), so a newest push with no done row, or a listed run with no
-  jobs yet, says nothing about *J* and does not revoke an earlier green;
-* *J* is one of :data:`SELECTION_DEPENDENT_JOBS`: a job whose test selection is the push's own range, so a later push's green does
-  not say the failing tests passed. It clears only when the job reran green on *T* itself;
+* *J* is failed, still running or unread on a newer descendant (it revokes the green). "Still running" is observable only
+  through a row that says so: a clean in-flight run writes no ``--done`` row (only a failing state does), so a newest push with no
+  done row, or a listed run with no jobs yet, says nothing about *J* and does not revoke an earlier green;
+* *J* is not a full-run job (:data:`FULL_RUN_JOBS`, the jobs whose work runs in full on any push that runs the job). Some always-run
+  jobs gate their work steps by step-level ``if`` and end success with the work skipped (the mcpb and constraints resolve gates, the
+  write-seam gate, CA-3 live) and the integration-affected job runs the push's own selection, so a later push's green for such a job
+  does not say the failing work passed. It clears only when the job reran green on *T* itself. ``pytest-gate`` is an aggregate whose
+  own steps run only when the shards do: it counts on *L* only when *L*'s shards completed success too (:data:`GATE_NEEDS`);
 * a done row newer than *T*'s is for a sha outside *T* and its descendants: a push with no base link is invisible to the chain
   and could not revoke the green, so the chain is not trusted past a gap;
 * *T*'s done row is missing, truncated, carries an unknown carry, or names a failed run with no failed job in its latest attempt;
@@ -68,10 +71,16 @@ MAX_WORKERS = 6
 MAX_JOB_PAGES = 10
 #: Run and job conclusions that are not a failure.
 NOT_A_FAILURE = frozenset({"success", "neutral", "skipped"})
-#: Name prefixes of the CI jobs whose test selection depends on the push's own range (``.github/workflows/ci.yml``: the affected
-#: integration files by the push's diff, the docs readers by a docs-only push, the changelog readers of a release-PR carry). A later
-#: push selects other tests, so its green for the same job name does not show the failing test passing.
-SELECTION_DEPENDENT_JOBS: tuple[str, ...] = ("pytest (integration, affected", "pytest (docs readers)", "pytest (carry: changelog readers")
+#: The jobs a later push's green may stand for, by workflow name: job-name prefixes whose work runs in full on any push that runs
+#: the job. Verified against ``.github/workflows/ci.yml`` by ``tests/test_ci_red_superseded.py::TestFullRunCensus``, which parses it:
+#: ``ruff lint`` has no step-level ``if``; the pytest shards and the lint-marker groups gate only environment steps, never their
+#: test step (the shards' carry steps are inert on a develop push: the carry is for a pull request into main). Any other failed job
+#: holds (a job that gates its work by changed paths ends success with the work skipped, and a selection is the push's own), unless
+#: it reran green on the red's own commit. A new job is not here until the census says it belongs.
+FULL_RUN_JOBS: dict[str, tuple[str, ...]] = {"CI": ("ruff lint", "pytest (Python", "pytest (lint markers")}
+#: An aggregate whose own steps are gated by ``needs.changes.outputs.code == 'true'``, the predicate that also gates the jobs named
+#: here: ``(workflow, job)`` counts on *L* only when the named jobs of the same run completed success (so the gate's work ran).
+GATE_NEEDS: dict[tuple[str, str], str] = {("CI", "pytest-gate"): "pytest (Python"}
 
 Gh = Callable[[list[str], float], str]
 JobsOf = Callable[[int], Sequence[Mapping[str, Any]]]
@@ -327,10 +336,11 @@ def _failed_jobs_of_tip(tip: str, done: Done, reads: _Reads) -> tuple[dict[str, 
     if not failed and not self_green:
         raise Holds(f"no failed job is known on {tip[:7]} yet: its failing runs have not failed a job")
     for workflow, names in failed.items():
+        allowed = (*FULL_RUN_JOBS.get(workflow, ()), *(j for w, j in GATE_NEEDS if w == workflow))
         for name in names:
-            if name.startswith(SELECTION_DEPENDENT_JOBS):
-                raise Holds(f"{workflow}: {name} has its test selection set by the push's own range, so a later push's green does not show it "
-                            f"passing here; rerun it on {tip[:7]}")
+            if not name.startswith(allowed):
+                raise Holds(f"{workflow}: {name} is not a full-run job (it may end success with its work skipped, or run only the "
+                            f"push's own selection), so a later push's green does not show it passing here; rerun it on {tip[:7]}")
     return failed, self_green
 
 
@@ -341,8 +351,8 @@ def _own_run(done: Done, workflow: str) -> RunRef | None:
 
 
 def _job_status(sha: str, done: Done | None, workflow: str, job: str, reads: _Reads, unread: list[str]) -> str:
-    """One failed job of *workflow* on descendant *sha*: ``success``, ``skipped``, ``failed``, ``running``, ``absent`` (no
-    own run of the workflow, or no such job) or ``unread``."""
+    """One failed job of *workflow* on descendant *sha*: ``success``, ``skipped``, ``failed``, ``running``, ``unbacked``
+    (an aggregate green whose companion jobs did not succeed there), ``absent`` (no own run of the workflow, or no such job) or ``unread``."""
     if done is None:
         return "absent"
     run = _own_run(done, workflow)
@@ -360,7 +370,14 @@ def _job_status(sha: str, done: Done | None, workflow: str, job: str, reads: _Re
     for bad in ("running", "failed"):
         if bad in states:
             return bad
-    return "success" if all(s == "success" for s in states) else "skipped"
+    if not all(s == "success" for s in states):
+        return "skipped"
+    needs = GATE_NEEDS.get((workflow, job))
+    if needs is not None:
+        backing = [_job_state(j) for j in jobs if str(j.get("name", "")).startswith(needs)]
+        if not backing or any(s != "success" for s in backing):
+            return "unbacked"   # the aggregate's work steps are gated on code having run: its shards did not, so its green is not one
+    return "success"
 
 
 def evaluate(owner_rows: Sequence[Any], push_rows: Sequence[Any], done_rows: Sequence[Any], jobs_of: JobsOf) -> Verdict:
