@@ -140,12 +140,13 @@ DURATIONS = ".test_durations.json"
 #: anything else: a test with no recorded time counts at the suite mean, and the engine substrate, a ``-m`` override or a lab host
 #: make a run longer (``LAB_RUN_MULTIPLE``).
 CI_WALL_FIT = (2.65, 0.277)
-#: What two measured lab-remote runs took against this estimate's wall time: pyrrho's runs of 2026-12-16 on chas lab-m (``-n 8``
-#: clamped to 4 workers, engine substrate on, ``-o addopts= -m "not class_a"``): estimates of 10.3 and 13.1 min, actual 42.8 and
-#: 28.1 min, so 4.2x and 2.1x. Two points, one host and one command: a range to be read as a lower bound, not a model. It is not
-#: the 124-push replay, which ran the selector and no tests.
-LAB_RUN_MULTIPLE = (2.1, 4.2)
-LAB_RUNS = 2
+#: What three measured lab-remote runs took against this estimate's wall time, all on chas lab-m with the engine substrate on
+#: and ``-n 8`` clamped to 4 workers (2026-12-16): pyrrho's two, with ``-o addopts= -m "not class_a"`` (estimates 10.3 and 13.1 min,
+#: actual 42.8 and 28.1 min: 4.15x and 2.14x), and baton's 520 files (base 5591670541, tip f02cd9639b; 23,238 tests; estimate
+#: 21.1 min, actual 2645 s = 44.1 min: 2.09x). Three points, one host: a range to be read as a lower bound, not a model. It is
+#: not the 124-push replay, which ran the selector and no tests.
+LAB_RUN_MULTIPLE = (2.09, 4.15)
+LAB_RUNS = 3
 #: Tests that scan the engine tree from a subprocess (RDR-229 censuses): the test names its script and its
 #: committed census, never the Java or SQL the script walks, so neither the import closure nor the file-read
 #: rule reaches them (nexus-bocft). test -> path patterns: a trailing "/" is a directory prefix, anything else
@@ -1488,8 +1489,8 @@ def main(argv: list[str] | None = None) -> int:
             f"select_affected_tests: {len(files)} file(s), ~{int(est['tests'])} recorded test(s) + {int(est['missing'])} with no "
             f"recorded time (counted at the suite mean {est['mean_s']:.2f}s each; a new parametrized test counts once); "
             f"{est['total_s']:.0f}s serial, at least {est['wall_min']:.0f} min on CI's runners (lower bound: CI's fit {CI_WALL_FIT[0]} + "
-            f"{CI_WALL_FIT[1]} x serial minutes at -n 4; {LAB_RUNS} measured lab runs took {LAB_RUN_MULTIPLE[0]:g}-{LAB_RUN_MULTIPLE[1]:g}x this "
-            "with the engine substrate on and a -m override, pyrrho 2026-12-16, not the replay)\n"
+            f"{CI_WALL_FIT[1]} x serial minutes at -n 4; {LAB_RUNS} measured lab runs (n={LAB_RUNS}) took "
+            f"{LAB_RUN_MULTIPLE[0]:.1f}-{LAB_RUN_MULTIPLE[1]:.1f}x this with the engine substrate on, pyrrho and baton 2026-12-16, not the replay)\n"
         )
     if files and not sel.everything:
         sys.stderr.write(

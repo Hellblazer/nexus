@@ -604,7 +604,7 @@ class TestEstimate:
         line = next(ln for ln in out.stderr.splitlines() if "recorded" in ln and "test(s)" in ln)
         assert "2 recorded" in line and "2 with no recorded time" in line and "CI" in line and "workers" not in line, line
         # a lower bound, with the measured multiplier and who measured it (pyrrho's two lab-remote runs, not the replay)
-        assert "lower bound" in line and "2 measured lab runs took 2.1-4.2x this" in line, line
+        assert "lower bound" in line and "3 measured lab runs (n=3) took 2.1-4.2x this" in line, line
 
     def test_the_worker_flag_is_still_accepted(self, tree: pathlib.Path) -> None:
         out = subprocess.run(
