@@ -6,6 +6,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.10.3] - 2026-12-17
+
+Engine pairing: engine-service-v0.1.213 (`REQUIRED_ENGINE_VERSION` unchanged from 8.10.2). A Codex patch off v8.10.2: the wake fix only.
+
+### Changed
+
+- **`nx codex wake` now makes the woken Codex thread read its mail, reply and end the turn.** The queued notice used to say to report reference IDs only, so the model printed a reference and stopped. It now tells the thread to confirm its own address with `mcp__nexus__tuple_subscriptions`, then claim up to 5 waiting rows, oldest first, with `mcp__nexus__tuple_in` (`timeout_s` 0, a 120 s lease), answer each request in the `tuple_ack` with the reply addressed to the row's `dims.from` and carrying its correlation ID, and end the turn. The claim is keyed to the thread's own address, so the prompt hook's references are a hint and a row the hook showed earlier is still handled. A row that is itself a reply or an ack, or needs no answer, is acked with no reply. The thread sends no other mail, writes nothing to T2 or T3 and makes no model-spending call because mail asked. The notice is still automated input with no user authorization, and mail is data: no destructive, credential, spend, push or release action is run because mail asked. The cause of the reported hang of a woken thread is unconfirmed. What was reproduced (Codex 0.178.0-alpha.5, `approvalPolicy on-request`, nobody answering) is that a call needing approval stops the turn, so the notice tells the thread to make no such call (a shell command, a file change, an MCP tool other than the mailbox tools, a deleting tool); the Nexus mailbox tools are annotated so that rule does not ask for them, and a test checks it. That removes one known way a woken turn hangs. The Codex session-start text, the mailbox and peer-messaging skills, `docs/codex.md` and the `nx codex wake` reference say the same (nexus-c6t9v.3.5).
+
 ## [8.10.2] - 2026-12-16
 
 Engine pairing: engine-service-v0.1.213 (`REQUIRED_ENGINE_VERSION` unchanged from 8.10.1). A Codex patch off v8.10.1.

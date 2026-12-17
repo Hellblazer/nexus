@@ -1,5 +1,9 @@
 # Changelog
 
+## [8.10.3] - 2026-12-17
+
+Plugin version aligned with conexus 8.10.3. Only the Codex packages changed (`codex/conexus`, `codex/sn`, `codex/conexus-prose-edit`), for the Codex wake reply fix; the Claude plugin content is unchanged.
+
 ## [8.10.2] - 2026-12-16
 
 Plugin version aligned with conexus 8.10.2. Only the Codex packages changed (`codex/conexus`, `codex/sn`, `codex/conexus-prose-edit`); the Claude plugin content is unchanged.
