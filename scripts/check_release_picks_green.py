@@ -11,7 +11,19 @@ This is a gate and it refuses (exit 1); it is not a report-mode accounting check
 
     check_release_picks_green.py [--release-ref HEAD] [--base origin/main] [--develop origin/develop] [--repo Hellblazer/nexus]
 
-For every non-merge commit R in ``<base>..<release-ref>``:
+A release branch is cut from develop (Step 7), so most of ``<base>..<release-ref>`` is develop history that CI tested together, as the
+cut tree, not commit by commit. The gate therefore judges two things:
+
+A. The cut point, once. ``fork = git merge-base <release-ref> <develop>``. The ``K`` non-merge commits of ``<base>..fork`` are
+   covered by one verdict on fork, listed as one line ("K commits covered by the cut point <fork12> (green)"). fork needs a develop
+   CI run of its own: the ``CI`` workflow's push run concluded ``success``, the ``pytest-gate`` check-run is ``success``, and, when any
+   of the K commits touches ``service/``, the Java job is ``success``. A fork with no run of its own, a run still going, or a cancelled
+   run refuses: "the cut point <fork12> has no CI run of its own; cut at a commit that has one". (The alternative, a later descendant
+   whose diff from fork touches no path the release takes from fork, was not built: it is subtle to state and to test, and the
+   remedy for the refusal is one command, cutting at a commit that has a run.) Nothing is judged when K is 0.
+
+B. Every other non-merge commit R in ``fork..<release-ref>`` (a pick, a commit merged in from develop after the cut, a release-only
+   fix), one by one:
 
 1. Its develop twin X. R itself when R is an ancestor of ``<develop>``; else the sha in R's ``(cherry picked from commit <sha>)``
    trailer when that sha is an ancestor of develop; else the develop commit with R's ``git patch-id --stable`` among the last
@@ -32,7 +44,7 @@ For every non-merge commit R in ``<base>..<release-ref>``:
    and, when X touches ``service/``, the ``Java tests + jOOQ codegen drift guard`` check-run on D is ``success``. Check-runs are
    read page by page (develop carries 31+; the first page alone has missed one).
 
-Exit 0: every examined commit passed or is release-only (zero commits examined is a legitimate 0 and says so). Exit 1: names every
+Exit 0: the cut point and every pick passed, or a commit is release-only (zero commits examined is a legitimate 0 and says so). Exit 1: names every
 refused release sha and its reason. Exit 2: ``gh`` or ``git`` could not be read; that is never a pass.
 
 Known limit of step 3: presence is a count of lines, not of places. A revert of a change made only of lines D still carries elsewhere
@@ -207,6 +219,18 @@ class Row:
         return f"{_short(self.release_sha)}  twin={_short(self.twin)}  covering={_short(self.covering)}  {verdict}"
 
 
+@dataclass(frozen=True)
+class Cut:
+    """The cut point: *covered* develop commits behind *fork* judged together; *refusal* None means green."""
+
+    fork: str
+    covered: int
+    refusal: str | None = None
+
+    def line(self) -> str:
+        return f"{self.covered} commits covered by the cut point {_short(self.fork)} ({'green' if not self.refusal else 'refused: ' + self.refusal})"
+
+
 @dataclass
 class Checker:
     gh_json: GhJson
@@ -362,6 +386,26 @@ class Checker:
         names = _git_text(["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", x], self.cwd).splitlines()
         return any(n.startswith("service/") for n in names)
 
+    def service_in_range(self, base: str, fork: str) -> bool:
+        names = _git_text(["log", "--no-merges", "--name-only", "--format=", f"{base}..{fork}"], self.cwd).splitlines()
+        return any(n.startswith("service/") for n in names)
+
+    def judge_cut(self, base: str, fork: str, covered: int) -> Cut:
+        """The one verdict on the cut point: fork's own develop CI run, its ``pytest-gate`` and, with ``service/`` behind it, the Java job."""
+        name = _short(fork)
+        state, run = self._ci_state(fork)
+        if state == "none":
+            return Cut(fork, covered, f"the cut point {name} has no CI run of its own; cut at a commit that has one")
+        if state == "active":
+            return Cut(fork, covered, f"the cut point {name} has a CI run in progress")
+        if state == "red":
+            return Cut(fork, covered, f"the cut point {name} is red (CI run concluded {run.conclusion if run else '?'})")
+        checks = self.check_runs(fork)
+        reason = _named_verdict(checks, PYTEST_GATE, PYTEST_GATE, f"{PYTEST_GATE} missing")
+        if reason is None and self.service_in_range(base, fork):
+            reason = _named_verdict(checks, JAVA_JOB, "Java", "Java job missing")
+        return Cut(fork, covered, f"the cut point {name}: {reason}" if reason else None)
+
     def examine(self, release_sha: str) -> Row:
         x = self.twin(release_sha)
         if x is None:
@@ -385,26 +429,33 @@ class Checker:
             self._tmp.cleanup()
 
 
-def examine_all(release_ref: str, base: str, develop: str, repo: str, gh_json: GhJson, cwd: Path | None) -> list[Row]:
+def examine_all(release_ref: str, base: str, develop: str, repo: str, gh_json: GhJson, cwd: Path | None) -> tuple[Cut | None, list[Row]]:
     release_sha, base_sha, develop_sha = (_resolve(r, cwd) for r in (release_ref, base, develop))
-    commits = _git_text(["rev-list", "--no-merges", "--reverse", f"{base_sha}..{release_sha}"], cwd).split()
+    fork = _git_text(["merge-base", release_sha, develop_sha], cwd).strip()
+    behind = _git_text(["rev-list", "--no-merges", f"{base_sha}..{fork}"], cwd).split()
+    picks = _git_text(["rev-list", "--no-merges", "--reverse", release_sha, f"^{base_sha}", f"^{fork}"], cwd).split()
     checker = Checker(gh_json, repo, cwd, develop_sha)
     try:
-        return [checker.examine(c) for c in commits]
+        cut = checker.judge_cut(base_sha, fork, len(behind)) if behind else None
+        return cut, [checker.examine(c) for c in picks]
     finally:
         checker.close()
 
 
-def report(rows: list[Row], release_ref: str, base: str) -> int:
+def report(cut: Cut | None, rows: list[Row], release_ref: str, base: str) -> int:
+    if cut:
+        _out(cut.line())
     for row in rows:
         _out(row.line())
+    covered = cut.covered if cut else 0
     mapped = sum(1 for r in rows if not r.release_only)
-    _out(f"{len(rows)} commits examined ({mapped} from develop, {len(rows) - mapped} release-only)")
-    if not rows:
+    _out(f"{covered + len(rows)} commits examined ({covered} at the cut point, {mapped} picks from develop, {len(rows) - mapped} release-only)")
+    if not covered and not rows:
         _out(f"nothing to check: {release_ref} adds no non-merge commit over {base}")
-    refused = [r for r in rows if r.refusal]
-    for r in refused:
-        _out(f"REFUSED {_short(r.release_sha)}: {r.refusal}")
+    refused = [(_short(cut.fork), cut.refusal)] if cut and cut.refusal else []
+    refused += [(_short(r.release_sha), r.refusal) for r in rows if r.refusal]
+    for sha, why in refused:
+        _out(f"REFUSED {sha}: {why}")
     return 1 if refused else 0
 
 
@@ -420,11 +471,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None, *, gh_json: GhJson | None = None, cwd: Path | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        rows = examine_all(args.release_ref, args.base, args.develop, args.repo, gh_json or _default_gh_json, cwd)
+        cut, rows = examine_all(args.release_ref, args.base, args.develop, args.repo, gh_json or _default_gh_json, cwd)
     except GhUnreadableError as exc:
         _err(f"UNREADABLE: {exc}")
         return 2
-    return report(rows, args.release_ref, args.base)
+    return report(cut, rows, args.release_ref, args.base)
 
 
 if __name__ == "__main__":

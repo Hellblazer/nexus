@@ -142,25 +142,28 @@ def test_a_pick_whose_develop_twin_has_a_green_covering_run_passes(repo, capsys)
     repo.pick(x)
     code, out, _ = _run(repo, gh, capsys)
     assert code == 0, out
-    assert "1 commits examined (1 from develop, 0 release-only)" in out
+    assert "1 commits examined (0 at the cut point, 1 picks from develop, 0 release-only)" in out
     assert _short(x) in out
 
 
-def test_a_release_commit_that_is_already_a_develop_ancestor_maps_to_itself(repo, capsys):
-    x = repo.develop("a.txt", "a\n")
+def test_a_cut_with_no_picks_and_a_green_cut_point_passes_and_is_judged_once(repo, capsys):
+    repo.develop("a.txt", "a\n")
+    tip = repo.develop("b.txt", "b\n")  # the first commit has no run of its own: the cut point speaks for both
     gh = _Gh()
-    gh.green(x)
+    gh.green(tip)
     repo.checkout("release", new_from="develop")
     code, out, _ = _run(repo, gh, capsys)
     assert code == 0, out
-    assert f"{_short(x)}  twin={_short(x)}  covering={_short(x)}" in out
+    assert f"2 commits covered by the cut point {_short(tip)} (green)" in out
+    assert "2 commits examined (2 at the cut point, 0 picks from develop, 0 release-only)" in out
+    assert "twin=" not in out, "the commits behind the cut point are not mapped one by one"
 
 
 def test_zero_commits_is_a_legitimate_pass_and_says_so(repo, capsys):
     repo.checkout("release", new_from="main")
     code, out, _ = _run(repo, _Gh(), capsys)
     assert code == 0
-    assert "0 commits examined (0 from develop, 0 release-only)" in out
+    assert "0 commits examined (0 at the cut point, 0 picks from develop, 0 release-only)" in out
     assert "nothing to check" in out
 
 
@@ -336,7 +339,7 @@ def test_every_refused_sha_is_named_in_the_closing_list(repo, capsys):
     pa, pb = repo.pick(a), repo.pick(b)
     code, out, _ = _run(repo, _Gh(), capsys)
     assert code == 1
-    assert "2 commits examined (2 from develop, 0 release-only)" in out
+    assert "2 commits examined (0 at the cut point, 2 picks from develop, 0 release-only)" in out
     assert out.count("REFUSED") == 2
     assert _short(pa) in out and _short(pb) in out
 
@@ -349,7 +352,7 @@ def test_a_release_only_commit_is_listed_and_not_refused(repo, capsys):
     code, out, _ = _run(repo, _Gh(), capsys)
     assert code == 0, out
     assert f"{_short(own)}  release-only, judged by release-PR CI" in out
-    assert "1 commits examined (0 from develop, 1 release-only)" in out
+    assert "1 commits examined (0 at the cut point, 0 picks from develop, 1 release-only)" in out
 
 
 def test_a_cherry_pick_trailer_maps_a_pick_whose_patch_changed(repo, capsys):
@@ -363,7 +366,7 @@ def test_a_cherry_pick_trailer_maps_a_pick_whose_patch_changed(repo, capsys):
     code, out, _ = _run(repo, gh, capsys)
     assert code == 0, out
     assert f"twin={_short(x)}" in out
-    assert "1 commits examined (1 from develop, 0 release-only)" in out
+    assert "1 commits examined (0 at the cut point, 1 picks from develop, 0 release-only)" in out
 
 
 def test_a_trailer_naming_a_commit_that_is_not_on_develop_does_not_map(repo, capsys):
@@ -601,3 +604,127 @@ def test_added_lines_reads_binary_and_deleted_sections_apart_from_text():
     assert added == {"t.txt": ["++ not a header", "plain"]}
     assert deleted == ["d.txt"]
     assert binary == ["b.bin"]
+
+
+# ---- the cut point: judged once; only what comes after it is judged per commit -------------------------------------------------
+
+def _cut_at_develop(repo: _Repo) -> None:
+    repo.checkout("release", new_from="develop")
+
+
+def test_a_cut_point_with_no_run_of_its_own_refuses_naming_it_even_when_a_later_commit_is_green(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    _cut_at_develop(repo)
+    later = repo.develop("b.txt", "b\n")  # develop moves on; the release stays cut at the older commit
+    gh = _Gh()
+    gh.green(later)
+    repo.checkout("release")
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1
+    assert f"REFUSED {_short(fork)}: the cut point {_short(fork)} has no CI run of its own; cut at a commit that has one" in out
+
+
+def test_a_cut_point_run_in_progress_refuses_naming_it(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    gh = _Gh()
+    gh.run(fork, conclusion=None, status="in_progress")
+    _cut_at_develop(repo)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1
+    assert f"REFUSED {_short(fork)}: the cut point {_short(fork)} has a CI run in progress" in out
+
+
+def test_a_red_cut_point_refuses_naming_it(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    gh = _Gh()
+    gh.run(fork, conclusion="failure")
+    _cut_at_develop(repo)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1
+    assert f"REFUSED {_short(fork)}: the cut point {_short(fork)} is red" in out
+
+
+def test_a_cut_point_without_pytest_gate_refuses(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    gh = _Gh()
+    gh.run(fork)
+    gh.checks[fork] = []
+    _cut_at_develop(repo)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1
+    assert f"REFUSED {_short(fork)}: the cut point {_short(fork)}: pytest-gate missing" in out
+
+
+def test_a_cut_that_carries_service_changes_needs_the_java_job_green_at_the_cut_point(repo, capsys):
+    repo.develop("service/a.java", "a\n")
+    fork = repo.develop("b.txt", "b\n")
+    gh = _Gh()
+    gh.green(fork, java="failure")  # service/ is somewhere behind the cut point, not in the tip commit
+    _cut_at_develop(repo)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1
+    assert f"REFUSED {_short(fork)}: the cut point {_short(fork)}: Java red" in out
+
+
+def test_a_cut_without_service_changes_ignores_a_red_java_job_at_the_cut_point(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    gh = _Gh()
+    gh.green(fork, java="failure")
+    _cut_at_develop(repo)
+    code, _, _ = _run(repo, gh, capsys)
+    assert code == 0
+
+
+def test_picks_after_the_cut_point_are_still_mapped_and_judged_one_by_one(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    later = repo.develop("b.txt", "b\n")  # develop moved on after the cut
+    gh = _Gh()
+    gh.green(fork)
+    gh.green(later)
+    repo.checkout("release", new_from=fork)
+    pick = repo.pick(later)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 0, out
+    assert f"1 commits covered by the cut point {_short(fork)} (green)" in out
+    assert f"{_short(pick)}  twin={_short(later)}  covering={_short(later)}  ok" in out
+    assert "2 commits examined (1 at the cut point, 1 picks from develop, 0 release-only)" in out
+
+
+def test_a_pick_after_the_cut_point_with_no_run_refuses_while_the_cut_point_stays_green(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    later = repo.develop("b.txt", "b\n")
+    gh = _Gh()
+    gh.green(fork)
+    repo.checkout("release", new_from=fork)
+    pick = repo.pick(later)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1
+    assert f"REFUSED {_short(pick)}: no covering run yet" in out
+    assert "REFUSED " + _short(fork) not in out
+
+
+def test_a_pick_after_the_cut_point_that_a_later_commit_reverted_still_refuses(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    x = repo.develop("b.txt", "b\n")
+    _vcs(repo.path, "revert", "--no-edit", x)
+    z = repo.develop("c.txt", "c\n")
+    gh = _Gh()
+    gh.green(fork)
+    gh.green(z)
+    repo.checkout("release", new_from=fork)
+    pick = repo.pick(x)
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 1
+    assert f"REFUSED {_short(pick)}: change not intact at covering commit {_short(z)}" in out
+
+
+def test_a_release_only_fix_on_a_cut_branch_is_listed_and_not_refused(repo, capsys):
+    fork = repo.develop("a.txt", "a\n")
+    gh = _Gh()
+    gh.green(fork)
+    _cut_at_develop(repo)
+    own = repo.commit("fix.txt", "release fix\n", "a fix written on the release branch")
+    code, out, _ = _run(repo, gh, capsys)
+    assert code == 0, out
+    assert f"{_short(own)}  {gate.RELEASE_ONLY}" in out
+    assert "2 commits examined (1 at the cut point, 0 picks from develop, 1 release-only)" in out
