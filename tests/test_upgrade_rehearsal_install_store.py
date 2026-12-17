@@ -273,3 +273,22 @@ def test_publish_with_kind_install_relays_the_install_entry(places: Places, host
     rc = st.main(["publish", "--from-version", VER, "--kind", "install", "--from", "local", "--to", "local",
                   "--install-root", str(places.baker_installs), "--shared-root", str(hosts.shared)])
     assert rc == 0 and f"INSTALL PUBLISH: published {name}" in capsys.readouterr().out
+
+
+def test_an_install_entry_is_relayed_under_a_longer_ceiling_than_a_seed(places: Places, hosts: Hosts, ssh: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Measured on chas: 7.76.0's wheel cache is 8.5 GB and 3.8 GB compressed, against the seeds' 2 GB."""
+    assert st.INSTALL_RELAY_CEILING_S > st.RELAY_CEILING_S
+    seen: list[float] = []
+    real = st._relay
+
+    def spy(producer, make, consumer, take, ceiling_s):
+        seen.append(ceiling_s)
+        return real(producer, make, consumer, take, ceiling_s)
+
+    monkeypatch.setattr(st, "_relay", spy)
+    name = bake_entry(places)
+    assert st.publish(places.baker("me@baker"), name, hosts.store("me@chas"), area="install").status == "published"
+    assert st.fetch(hosts.store("me@chas"), places.runner("me@run"), VER, kind="install", platform=PLAT, tree=st.InstallTree(PY)).status == "fetched"
+    k, _ = baked(hosts, Path(hosts.root), from_version="7.99.0", platform=PLAT)
+    assert st.publish(hosts.baker("me@baker"), k.name, hosts.store("me@chas")).status == "published"
+    assert seen == [st.INSTALL_RELAY_CEILING_S, st.INSTALL_RELAY_CEILING_S, st.RELAY_CEILING_S]

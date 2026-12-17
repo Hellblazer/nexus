@@ -86,6 +86,8 @@ CACHE_ENV = "NEXUS_UPGRADE_REHEARSAL_SEED_CACHE"
 STORE_SCHEMA = 1
 #: A relay of one entry (about 1 GB compressed, seconds on a LAN) that runs longer than this is killed and reported.
 RELAY_CEILING_S = 600.0
+#: An install cache is bigger: conexus 7.76.0's is 8.5 GB unpacked and 3.8 GB compressed (chas, 2026-12-16), against 2 GB a seed.
+INSTALL_RELAY_CEILING_S = 1800.0
 #: ServerAlive: a relay whose far end dies without a FIN is found in about two minutes, not at the 600 s ceiling.
 SSH_OPTIONS: tuple[str, ...] = (
     "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4",
@@ -420,11 +422,12 @@ def _group_glob(group: str) -> str:
 
 def publish(
     src: Endpoint, name: str, shared: Endpoint, *, replace: bool = False, codec: str | None = None,
-    log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S, area: str = "seed",
+    log: Log = lambda _m: None, ceiling_s: float | None = None, area: str = "seed",
 ) -> Published:
     """Put ``src``'s cache entry ``name`` in ``shared``'s store, compressed with ``codec`` (default: what ``src`` has).
     ``area`` ``install`` reads the entry from ``src``'s install root instead of its seed cache. Never raises."""
     t0 = time.monotonic()
+    ceiling_s = ceiling_s or (INSTALL_RELAY_CEILING_S if area == "install" else RELAY_CEILING_S)
     root = src.area(area)
     token = uuid.uuid4().hex[:8]
     plat = ""
@@ -556,7 +559,7 @@ def _stamp_use(target: Endpoint, c: str, entry: str) -> None:
 
 def fetch(
     shared: Endpoint, target: Endpoint, from_version: str, *, kind: str = "real", platform: str | None = None,
-    tree: TreeKey | InstallTree | None = None, log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S,
+    tree: TreeKey | InstallTree | None = None, log: Log = lambda _m: None, ceiling_s: float | None = None,
 ) -> Fetched:
     """Put the store's entry for this start in ``target``'s cache, unless it is there. Never raises.
 
@@ -566,6 +569,7 @@ def fetch(
     ``kind`` ``install`` fetches the install cache entry into the install root, checked against an ``InstallTree``."""
     t0 = time.monotonic()
     area = "install" if kind == install_cache.KIND else "seed"
+    ceiling_s = ceiling_s or (INSTALL_RELAY_CEILING_S if area == "install" else RELAY_CEILING_S)
     version = from_version.split("+")[0]
     name = ""
     tmp = ""
