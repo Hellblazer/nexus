@@ -83,10 +83,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:  # a replay loads this file by path: its siblings must import as when run as a script
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import select_scan_roots  # noqa: E402
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 15
+CACHE_VERSION = 16
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
@@ -433,7 +436,7 @@ def _scan_skip_dirs(tree: ast.AST) -> list[str]:
 
 def extract_facts(text: str, rel: str) -> dict:
     """Imports, dotted-module strings and path-ish tokens of one Python file."""
-    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False, "walks_engine_sources": False, "scan_skip_dirs": []}
+    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False, "walks_engine_sources": False, "scan_skip_dirs": [], "scan_globs": []}
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -459,6 +462,9 @@ def extract_facts(text: str, rel: str) -> dict:
     symmod: dict[str, str] = {}
     adds: list[tuple[str, str | None]] = []
     uses_subprocess = "subprocess" in text
+    #: a bare-extension scan whose root the source spells out: its pattern constant -> the root-scoped patterns
+    scoped = select_scan_roots.scan_globs(tree, rel) if is_test else {}
+    scan_tokens: set[str] = set()
     for node in ast.walk(tree):
         if is_test and isinstance(node, (ast.Name, ast.Attribute, ast.keyword)):
             ident = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else node.arg
@@ -489,7 +495,11 @@ def extract_facts(text: str, rel: str) -> dict:
             if _DOTTED_RE.match(s) and s.split(".", 1)[0] in ("nexus", "tests", "conexus"):
                 modrefs.add(s)
             literal = _is_path_literal(s)
-            for tok in () if id(node) in in_run else _tokens_of(s):
+            if id(node) in scoped:
+                tokens.update(scoped[id(node)])
+                literal_tokens.update(scoped[id(node)])
+                scan_tokens.update(scoped[id(node)])
+            for tok in () if id(node) in in_run or id(node) in scoped else _tokens_of(s):
                 ct = _clean_token(tok)
                 if ct:
                     tokens.add(ct)
@@ -537,6 +547,7 @@ def extract_facts(text: str, rel: str) -> dict:
     facts["substrate"] = is_test and bool(_SUBSTRATE_RE.search(text))
     facts["walks_engine_sources"] = is_test and _walks_engine_sources(tree)
     facts["scan_skip_dirs"] = _scan_skip_dirs(tree) if facts["walks_engine_sources"] else []
+    facts["scan_globs"] = sorted(scan_tokens)
     facts["imports"] = sorted(imports)
     facts["modrefs"] = sorted(modrefs)
     facts["tokens"] = sorted(tokens)[:600]
