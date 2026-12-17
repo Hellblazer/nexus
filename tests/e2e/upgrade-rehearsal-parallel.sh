@@ -412,6 +412,7 @@ kill_survivors() { # a part that ignored the TERM and outlasted the wait: the lo
         if kill -0 "$pid" 2>/dev/null; then
             echo "killing $pid (SIGKILL): it was still running after the TERM"
             kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true # reaped here, so bash's "Killed: 9" job notice is not printed after the verdict
         fi
     done
 }
@@ -459,7 +460,9 @@ if ! ln -s "$$" "$LOCK" 2>/dev/null; then
     if kill -0 "$holder" 2>/dev/null; then
         die "another upgrade-rehearsal-parallel.sh (pid $holder) holds $LOCK: its part worktrees are in use; wait for it"
     fi
+    GUARD_HELD=1 # before the ln, so a trap between the ln and here still drops it (drop_guard checks it names $$)
     if ! ln -s "$$" "$TAKEOVER" 2>/dev/null; then
+        GUARD_HELD=0
         taker="$(readlink "$TAKEOVER" 2>/dev/null || true)"
         case "$taker" in
             "") die "another driver is taking over the stale $LOCK (pid $holder is dead); run again" ;;
@@ -470,8 +473,8 @@ if ! ln -s "$$" "$LOCK" 2>/dev/null; then
         fi
         die "$TAKEOVER names pid $taker, which is dead: a driver was killed while taking over the stale $LOCK; remove $TAKEOVER once no upgrade-rehearsal-parallel.sh runs, then run again"
     fi
-    GUARD_HELD=1
     [ "$(readlink "$LOCK" 2>/dev/null || true)" = "$holder" ] || die "$LOCK no longer names the dead pid $holder (it changed hands, or was released): left as it is; run again"
+    ! kill -0 "$holder" 2>/dev/null || die "pid $holder, named by $LOCK, is alive again (a reused pid): left as it is; run again"
     rm -f "$LOCK"
     ln -s "$$" "$LOCK" 2>/dev/null || die "could not take $LOCK (another driver took it first)"
     LOCK_HELD=1

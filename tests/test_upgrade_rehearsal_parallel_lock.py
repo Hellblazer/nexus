@@ -129,6 +129,40 @@ def test_a_lock_that_changed_hands_before_the_guard_was_taken_is_left_as_it_is(l
         holder.wait()
 
 
+def test_an_interrupt_while_the_guard_is_held_drops_the_guard_and_leaves_the_stale_lock(lab: dict, tmp_path: Path) -> None:
+    """A TERM that lands while the driver holds the guard (a shim of ``ln`` makes the guard, then waits for the test's
+    release file): the trap runs once the shim ends, and the way out drops the guard and leaves the stale lock as it was,
+    for the next driver."""
+    lock, dead = _stale_lock(lab)
+    mark = tmp_path / "guard-made"
+    release = tmp_path / "shim-go"
+    shim = lab["bin"] / "ln"
+    shim.write_text(
+        '#!/bin/sh\ncase "$*" in *.lock.takeover*) /bin/ln "$@"; rc=$?; : > "$SHIM_MARK"; n=0\n'
+        '  while [ ! -e "$SHIM_RELEASE" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; exit $rc ;; esac\n'
+        'exec /bin/ln "$@"\n'
+    )
+    shim.chmod(0o755)
+    lab["env"] = {**lab["env"], "SHIM_MARK": str(mark), "SHIM_RELEASE": str(release)}
+    _all(lab)
+    proc = subprocess.Popen(["bash", str(lab["script"]), *PLAN_ARGS, "--out", lab["out"]], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, env=lab["env"])
+    try:
+        settle(lambda: not mark.is_file(), 30.0, what="the guard the shim made")
+        assert _guard(lab).is_symlink(), "the driver holds the guard"
+        proc.send_signal(signal.SIGTERM)  # held by bash until the shim, its foreground command, ends
+        release.write_text("")
+        text, _ = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode == 2, text
+    assert not _guard(lab).is_symlink(), "the guard is dropped on the interrupt path too"
+    assert os.readlink(lock) == str(dead), "the stale lock is left for the next driver to take over"
+    assert _calls(lab) == []
+
+
 def test_concurrent_takeovers_of_one_stale_lock_run_exactly_one_driver(lab: dict) -> None:
     """Several drivers start together against a lock of a dead pid; the parts sleep until the test ends them. One driver
     dispatches the parts, the others end NOT RUN, and the lock names the winner while it runs and is gone after."""
