@@ -700,6 +700,15 @@ class TestWideReadersUnderTheCap:
         assert "tests/test_globs.py" not in got.files
         assert any("left to develop CI" in n for n in got.notes), got.notes
 
+    def test_the_cutoff_still_counts_them_so_a_selection_never_grows_into_a_bigger_one(self, tree: pathlib.Path) -> None:
+        """xmqr2 (a service/ change) went from 102 to 711 files when the glob readers left the size the cutoff judges: the
+        closure fell under 30% and the whole engine-booting set printed. The cap decision is the old one; only the list shrinks."""
+        for i in range(12):
+            _write(tree, f"tests/test_many_globs_{i}.py", "import pathlib\nL = list(pathlib.Path('.').glob('conf/*.toml'))\n")
+        got = _sel(tree, ["conf/x.toml"], cap_pct=40)
+        assert got.capped, "the glob readers count toward the size, as before"
+        assert "tests/test_names.py" in got.files and "tests/test_many_globs_0.py" not in got.files
+
     def test_the_full_closure_still_prints_them(self, tree: pathlib.Path) -> None:
         assert "tests/test_globs.py" in _sel(tree, ["conf/x.toml"], cap_pct=None).files
 

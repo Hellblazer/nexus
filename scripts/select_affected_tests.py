@@ -1264,7 +1264,9 @@ def select(
             )
     total = sum(1 for f in idx.files if is_test_file(f))
     # the cutoff judges the selection without the table readers: they are chosen by name, not by reach
-    size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False, with_globs=keep_globs).files)
+    # the cutoff still counts the directory and glob readers (they are what makes a closure large), so dropping them from the
+    # printed list never moves a selection from the capped tier to a bigger one: the engine-booting set rides the full tier
+    size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False, with_globs=True).files)
     if cap_pct is None or not total or size * 100 <= cap_pct * total:
         return finish(full)
     d_files, _ = _closure_tier(idx, own, 1, direct=True)
