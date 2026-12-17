@@ -45,6 +45,15 @@ the entry is put in the cache. Commands, for linux-x86_64 on chas and darwin-arm
     scripts/upgrade_rehearsal_seed_store.py publish --from-version 7.76.0 --from hhildebrand@hellmini --to nxtest@chas
     scripts/upgrade_rehearsal_seed_store.py fetch --from-version 7.76.0,7.99.0,8.9.0 --to hhildebrand@hellmini
 
+The install cache (``upgrade_rehearsal_install_cache.py``) rides the same store. Its entry, ``<version>-install-<16 hex>``
+(the uv wheel cache of a cold install of that version, one per platform and Python), is published, fetched, hashed and
+relayed exactly like a seed entry, from its own root on a host (``~/.cache/lab-remote/upgrade-rehearsal-installs``,
+``$NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE``) into ``<shared root>/<platform>/`` beside the seeds, as group ``<version>-install``.
+``fetch`` puts the seed and the install of each start in the host's two roots (``--no-install`` skips the install,
+``--kind install`` fetches only it); ``bake`` makes both from one install (``--no-install-cache`` skips the install entry,
+``--install-only`` makes only it, in minutes). A start with no install entry is a line, ``INSTALL FETCH: none ...``: the run
+installs from PyPI as it always did.
+
 Standard library only, plus the cache and format modules beside it (loaded by path, as the driver does).
 """
 
@@ -109,6 +118,7 @@ def _sibling(name: str):
 
 seed_cache = _sibling("upgrade_rehearsal_seed_cache")
 seed_format = _sibling("upgrade_rehearsal_seed_format")
+install_cache = _sibling("upgrade_rehearsal_install_cache")
 
 
 class StoreError(Exception):
@@ -152,11 +162,30 @@ def tree_key(from_version: str, kind: str = "real", driver=None) -> TreeKey:
     return TreeKey(kind, ur.seed_format.SEED_FORMAT, python, template, ur.PCI_COLLECTIONS_DEFAULT, ur.seed_cache.SCHEMA)
 
 
-def key_differences(man: dict, tree: TreeKey) -> list[str]:
+@dataclass(frozen=True)
+class InstallTree:
+    """What a store entry of the install cache must match: the Python of the throwaway HOME's tool venv. (The version and the
+    platform are in the entry's name; the seeder's inputs are not part of it.)"""
+
+    python: str
+
+
+def install_tree(driver=None) -> InstallTree:
+    ur = driver or _load_driver()
+    return InstallTree(next(f.default for f in dataclasses.fields(ur.Config) if f.name == "python"))
+
+
+def key_differences(man: dict, tree: TreeKey | InstallTree) -> list[str]:
     """Why the store entry described by ``man`` cannot serve this tree; empty when it can. The cache schema is compared when
     the record names it (the first bakes did not; the restore checks the entry's own schema either way)."""
     ki = man.get("key_inputs") or {}
     out: list[str] = []
+    if isinstance(tree, InstallTree):
+        if ki.get("python") != tree.python:
+            out.append(f"store holds Python {ki.get('python')}, tree has {tree.python}")
+        if "cache_schema" in man and man["cache_schema"] != install_cache.SCHEMA:
+            out.append(f"store holds install cache schema {man['cache_schema']}, tree has {install_cache.SCHEMA}")
+        return out
     if ki.get("seed_format") != tree.seed_format:
         out.append(f"store holds SEED_FORMAT {ki.get('seed_format')}, tree has {tree.seed_format}")
     if ki.get("python") != tree.python:
@@ -181,6 +210,7 @@ class Endpoint:
     dest: str | None = None
     cache_root: str | None = None
     shared_root: str | None = None
+    install_root: str | None = None
 
     @property
     def label(self) -> str:
@@ -190,6 +220,15 @@ class Endpoint:
         if self.cache_root:
             return shlex.quote(self.cache_root)
         return f'"${{{CACHE_ENV}:-${{XDG_CACHE_HOME:-$HOME/.cache}}/lab-remote/upgrade-rehearsal-seeds}}"'
+
+    def installs(self) -> str:
+        if self.install_root:
+            return shlex.quote(self.install_root)
+        return f'"${{{install_cache.ROOT_ENV}:-${{XDG_CACHE_HOME:-$HOME/.cache}}/lab-remote/upgrade-rehearsal-installs}}"'
+
+    def area(self, area: str) -> str:
+        """The root of the seed cache or of the install cache on this host, as a shell word."""
+        return self.installs() if area == "install" else self.cache()
 
     def shared(self) -> str:
         if self.shared_root:
@@ -323,10 +362,11 @@ class Published:
     reason: str = ""
     bytes: int = 0
     seconds: float = 0.0
+    area: str = "seed"  # seed | install
 
     def line(self) -> str:
         extra = f" ({self.bytes / 1e6:.0f} MB compressed, {self.seconds:.0f} s)" if self.bytes else ""
-        return f"SEED PUBLISH: {self.status} {self.name}{extra}{': ' + self.reason if self.reason else ''}"
+        return f"{self.area.upper()} PUBLISH: {self.status} {self.name}{extra}{': ' + self.reason if self.reason else ''}"
 
 
 def have_command(tool: str) -> str:
@@ -380,11 +420,12 @@ def _group_glob(group: str) -> str:
 
 def publish(
     src: Endpoint, name: str, shared: Endpoint, *, replace: bool = False, codec: str | None = None,
-    log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S,
+    log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S, area: str = "seed",
 ) -> Published:
     """Put ``src``'s cache entry ``name`` in ``shared``'s store, compressed with ``codec`` (default: what ``src`` has).
-    Never raises."""
+    ``area`` ``install`` reads the entry from ``src``'s install root instead of its seed cache. Never raises."""
     t0 = time.monotonic()
+    root = src.area(area)
     token = uuid.uuid4().hex[:8]
     plat = ""
     tmp_tar = f".tmp-{name}.{token}.tar"
@@ -392,7 +433,7 @@ def publish(
         _safe(name, "entry name")
         codec = choose_codec(src, codec)
         ext = CODECS[codec][0]
-        man = json.loads(src.run(f'R={src.cache()}; cat "$R"/{shlex.quote(name)}/manifest.json'))
+        man = json.loads(src.run(f'R={root}; cat "$R"/{shlex.quote(name)}/manifest.json'))
         ki = man["key_inputs"]
         plat, version, kind = _safe(ki["platform"], "platform"), ki["from_version"], ki["kind"]
         group = f"{version}-{kind}"
@@ -400,9 +441,9 @@ def publish(
             raise StoreError(f"the entry's manifest names key {man.get('key')!r}, not {name!r}")
         d = f'S={shared.shared()}; d="$S"/{shlex.quote(plat)}'
         if not replace and shared.test(f'{d}; [ -f "$d"/{shlex.quote(name)}.manifest.json ]'):
-            return Published("exists", name, "the shared store already holds it", seconds=time.monotonic() - t0)
+            return Published("exists", name, "the shared store already holds it", seconds=time.monotonic() - t0, area=area)
         log(f"seed store: publishing {name} from {src.label} to {shared.label}")
-        rel = _relay(src, _tar_compressed(src.cache(), name, codec), shared,
+        rel = _relay(src, _tar_compressed(root, name, codec), shared,
                      f'{d}; mkdir -p "$d" && cat > "$d"/{shlex.quote(tmp_tar)}', ceiling_s)
         record = {
             "schema": STORE_SCHEMA, "name": name, "platform": plat, "from_version": version, "kind": kind,
@@ -421,18 +462,19 @@ def publish(
             'find "$d" -name ".tmp-*" -mtime +1 -exec rm -f {} + 2>/dev/null; exit 0',
             input=(json.dumps(record, indent=1) + "\n").encode(),
         )
-        return Published("published", name, bytes=rel.size, seconds=time.monotonic() - t0)
+        return Published("published", name, bytes=rel.size, seconds=time.monotonic() - t0, area=area)
     except (StoreError, KeyError, ValueError, TypeError, OSError) as exc:
         if plat:
             with contextlib.suppress(StoreError):
                 shared.run(f'S={shared.shared()}; rm -f "$S"/{shlex.quote(plat)}/{shlex.quote(tmp_tar)}')
-        return Published("failed", name, f"{type(exc).__name__}: {exc}", seconds=time.monotonic() - t0)
+        return Published("failed", name, f"{type(exc).__name__}: {exc}", seconds=time.monotonic() - t0, area=area)
 
 
 def cache_entry_of(src: Endpoint, from_version: str, kind: str) -> str:
     """The one entry of this start under ``src``'s cache (the newest, should an old build have left two)."""
     group = f"{_safe(from_version, 'version')}-{_safe(kind, 'kind')}"
-    out = src.run(f'R={src.cache()}; ls -1 "$R" 2>/dev/null; exit 0').decode().split()
+    root = src.area("install" if kind == install_cache.KIND else "seed")
+    out = src.run(f'R={root}; ls -1 "$R" 2>/dev/null; exit 0').decode().split()
     names = sorted(n for n in out if re.fullmatch(rf"{re.escape(group)}-[0-9a-f]{{16}}", n))
     if not names:
         raise StoreError(f"{src.label} holds no {group} entry in its seed cache")
@@ -441,7 +483,7 @@ def cache_entry_of(src: Endpoint, from_version: str, kind: str) -> str:
     saved = {}
     for n in names:
         with contextlib.suppress(StoreError, ValueError, KeyError):
-            saved[n] = json.loads(src.run(f'R={src.cache()}; cat "$R"/{n}/manifest.json'))["saved_at"]
+            saved[n] = json.loads(src.run(f'R={root}; cat "$R"/{n}/manifest.json'))["saved_at"]
     return max(names, key=lambda n: (saved.get(n, ""), n))
 
 
@@ -458,14 +500,16 @@ class Fetched:
     seconds: float = 0.0
     platform: str = ""
     cache_root: str = ""  # the cache the entry is in (or would have gone to), as the host resolves it
+    area: str = "seed"  # seed | install
 
     def line(self) -> str:
-        if self.status == "needs-bake":
+        # an install is never a gate input (a run without one installs from PyPI), so it has no NEEDS BAKE line
+        if self.status == "needs-bake" and self.area == "seed":
             return f"NEEDS BAKE: {self.from_version} {self.platform} ({self.reason})"
         extra = f" ({self.bytes / 1e6:.0f} MB compressed, {self.seconds:.0f} s)" if self.bytes else ""
         where = f" -> {self.cache_root}" if self.cache_root else ""
         what = self.name or self.from_version
-        return f"SEED FETCH: {self.status} {what}{extra}{where}{': ' + self.reason if self.reason else ''}"
+        return f"{self.area.upper()} FETCH: {self.status} {what}{extra}{where}{': ' + self.reason if self.reason else ''}"
 
 
 def list_group(shared: Endpoint, platform: str, group: str) -> list[dict]:
@@ -512,14 +556,16 @@ def _stamp_use(target: Endpoint, c: str, entry: str) -> None:
 
 def fetch(
     shared: Endpoint, target: Endpoint, from_version: str, *, kind: str = "real", platform: str | None = None,
-    tree: TreeKey | None = None, log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S,
+    tree: TreeKey | InstallTree | None = None, log: Log = lambda _m: None, ceiling_s: float = RELAY_CEILING_S,
 ) -> Fetched:
     """Put the store's entry for this start in ``target``'s cache, unless it is there. Never raises.
 
     With ``tree`` the entry is chosen by its key inputs (the newest that matches this tree), and a store that holds only
     entries of another SEED_FORMAT, Python, prepare command, collection count or cache schema is ``needs-bake``: nothing is
-    relayed, since the restore would miss on it and the start would seed in full. Without ``tree`` the newest is taken."""
+    relayed, since the restore would miss on it and the start would seed in full. Without ``tree`` the newest is taken.
+    ``kind`` ``install`` fetches the install cache entry into the install root, checked against an ``InstallTree``."""
     t0 = time.monotonic()
+    area = "install" if kind == install_cache.KIND else "seed"
     version = from_version.split("+")[0]
     name = ""
     tmp = ""
@@ -530,16 +576,16 @@ def fetch(
         found = list_group(shared, plat, group)
         if not found:
             return Fetched("none", version, reason=f"the shared store holds no {group} entry for {plat}",
-                           seconds=time.monotonic() - t0, platform=plat)
+                           seconds=time.monotonic() - t0, platform=plat, area=area)
         if tree is not None:
             matching = [m for m in found if not key_differences(m, tree)]
             if not matching:
                 return Fetched("needs-bake", version, str(found[0].get("name", "")), "; ".join(key_differences(found[0], tree)),
-                               seconds=time.monotonic() - t0, platform=plat)
+                               seconds=time.monotonic() - t0, platform=plat, area=area)
             found = matching
         man = found[0]
         name = _safe(str(man["name"]), "entry name")
-        c = target.cache()
+        c = target.area(area)
         root = target.run(f"echo {c}").decode().strip()
         if target.test(f'R={c}; [ -f "$R"/{shlex.quote(name)}/manifest.json ]'):
             why = "already in the host's cache"
@@ -547,7 +593,7 @@ def fetch(
                 _stamp_use(target, c, name)  # finding it is a use too: a present entry can be as old as a fetched one
             except (StoreError, ValueError, KeyError) as exc:
                 why += f"; its last use could not be recorded ({exc})"
-            return Fetched("present", version, name, why, seconds=time.monotonic() - t0, platform=plat, cache_root=root)
+            return Fetched("present", version, name, why, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
         codec = str(man.get("compression") or "zstd")  # an entry from before the field was zstd
         if codec not in CODECS:
             raise StoreError(f"the entry is compressed with {codec!r}, which this fetch does not know")
@@ -583,12 +629,12 @@ def fetch(
             size = rel.size
         _stamp_use(target, c, tmp)
         target.run(_finalize_script(c, tmp, name))
-        return Fetched("fetched", version, name, bytes=size, seconds=time.monotonic() - t0, platform=plat, cache_root=root)
+        return Fetched("fetched", version, name, bytes=size, seconds=time.monotonic() - t0, platform=plat, cache_root=root, area=area)
     except (StoreError, KeyError, ValueError, TypeError, OSError) as exc:
         if tmp:
             with contextlib.suppress(StoreError):
-                target.run(f'R={target.cache()}; rm -rf "$R"/{shlex.quote(tmp)}')
-        return Fetched("failed", version, name, f"{type(exc).__name__}: {exc}", seconds=time.monotonic() - t0, platform=plat)
+                target.run(f'R={target.area(area)}; rm -rf "$R"/{shlex.quote(tmp)}')
+        return Fetched("failed", version, name, f"{type(exc).__name__}: {exc}", seconds=time.monotonic() - t0, platform=plat, area=area)
 
 
 # --- after a full seed: publish from the run host, when it holds the store -----------------------------------------------
@@ -646,6 +692,17 @@ def publish_after_save(cache_root: Path, name: str, log: Log, *, shared_root: Pa
 
 
 @dataclass
+class InstallBaked:
+    """The install cache a bake made: ``ok`` only when the entry is in the host's install root; ``published`` says where it went."""
+
+    ok: bool
+    reason: str = ""
+    name: str = ""
+    uv_bytes: int = 0
+    published: Published | None = None
+
+
+@dataclass
 class Baked:
     ok: bool
     reason: str = ""
@@ -653,6 +710,7 @@ class Baked:
     rows: int | None = None
     published: Published | None = None
     steps: list[str] = field(default_factory=list)
+    install: InstallBaked | None = None
 
 
 def _load_driver():
@@ -663,8 +721,13 @@ def bake(
     from_version: str, *, kind: str = "real", platform: str | None = None, work: Path | None = None,
     keep_work: bool = False, cache_root: Path | None = None, shared: Endpoint | None = None,
     driver=None, prepare_cmd: str | None = None, codec: str | None = None, log: Log = lambda _m: None,
+    install_cache_on: bool = True, install_only: bool = False, install_root: Path | None = None,
 ) -> Baked:
-    """Seed one start in full, save it to this host's cache, read it back, publish it. Never raises (a signal apart)."""
+    """Seed one start in full, save it to this host's cache, read it back, publish it. Never raises (a signal apart).
+
+    The previous client is installed cold into a uv cache of its own (the install cache), and that cache is kept and published
+    beside the seed: one bake, both entries. ``install_cache_on=False`` installs as before and keeps no cache; ``install_only``
+    stops after the cache (no seed, no PG), which is minutes and rebakes a missing install without touching the seed."""
     ur = driver or _load_driver()
     sc, fmt = ur.seed_cache, ur.seed_format
     out = Baked(False)
@@ -695,10 +758,38 @@ def bake(
         for d in (home, config, logs, cwd):
             d.mkdir(parents=True, exist_ok=True)
         env = ur.build_env(home, config)
-        r = ur.run_step("install-prev", ["uv", "tool", "install", "--python", cfg.python, f"conexus=={version}"], env=env,
-                        cwd=cwd, silence_limit_s=None, ceiling_s=ur.INSTALL_PREV_CEILING_S, log_dir=logs)
-        if not r.ok or not (home / ".local" / "bin" / "nx").exists():
-            out.reason = f"install-prev {r.status}: {r.reason or 'left no nx'}"
+        if install_cache_on or install_only:
+            iroot = Path(install_root) if install_root else install_cache.default_root()
+            target = shared if shared is not None else _shared_here()
+
+            def runner(name, argv, env_extra, ceiling_s, _record):
+                return ur.run_step(name, argv, env={**env, **env_extra}, cwd=cwd, silence_limit_s=None, ceiling_s=ceiling_s, log_dir=logs)
+
+            ib = install_cache.bake_install(runner, version=version, python=cfg.python, root=iroot, platform=here,
+                                            uv_version=_uv_version(env), ceiling_s=ur.INSTALL_PREV_CEILING_S, log=log)
+            out.install = InstallBaked(ib.ok, ib.reason, ib.name, ib.uv_bytes)
+            if ib.ok:
+                if target is None:
+                    out.install.reason = "no shared store on this host"
+                else:
+                    out.install.published = publish(Endpoint(None, install_root=str(iroot)), ib.name, target, replace=True,
+                                                    codec=codec, log=log, area="install")
+            if install_only:
+                out.ok = ib.ok
+                out.name = ib.name
+                out.reason = ib.reason
+                return out
+            if not ib.installed:
+                out.reason = ib.reason
+                return out
+        else:
+            r = ur.run_step("install-prev", install_cache.install_argv(cfg.python, version), env=env, cwd=cwd,
+                            silence_limit_s=None, ceiling_s=ur.INSTALL_PREV_CEILING_S, log_dir=logs)
+            if not r.ok:
+                out.reason = f"install-prev {r.status}: {r.reason}"
+                return out
+        if not (home / ".local" / "bin" / "nx").exists():
+            out.reason = "install-prev left no nx"
             return out
         plan = ur.seed_plan(cfg, version, home, log)
         if isinstance(plan, str):
@@ -749,6 +840,15 @@ def bake(
             shutil.rmtree(base, ignore_errors=True)
 
 
+def _uv_version(env: dict[str, str]) -> str:
+    """``uv --version`` as the bake's own environment finds uv; ``unknown`` when it says nothing."""
+    try:
+        r = subprocess.run(["uv", "--version"], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "unknown"
+
+
 def _shared_here() -> Endpoint | None:
     root = local_shared_root()
     return Endpoint(None, shared_root=str(root)) if root else None
@@ -771,37 +871,42 @@ def _versions(csv: str) -> list[str]:
     return out
 
 
-def _endpoint_args(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("--kind", default="real", choices=("real", "standin"), help="the prepare family (default real)")
+def _endpoint_args(ap: argparse.ArgumentParser, kinds: tuple[str, ...] = ("real", "standin")) -> None:
+    ap.add_argument("--kind", default="real", choices=kinds, help="the prepare family (default real); install: the install cache")
     ap.add_argument("--shared-root", help="the shared store's root on its host (default: the host's own default)")
     ap.add_argument("--cache-root", help="the seed cache's root on the target host (default: the host's own default)")
+    ap.add_argument("--install-root", help="the install cache's root on the target host (default: the host's own default)")
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    f = sub.add_parser("fetch", help="put the store's entry for each start in a host's seed cache (never blocks, exit 0)")
+    f = sub.add_parser("fetch", help="put the store's entries for each start in a host's seed and install caches (never blocks, exit 0)")
     f.add_argument("--from-version", required=True, help="X.Y.Z[,X.Y.Z...]; a +variant is read as its X.Y.Z")
     f.add_argument("--to", default="local", help="the run host: user@host, or local (default)")
     f.add_argument("--from", dest="source", default="nxtest@chas", help="the host with the shared store (default nxtest@chas)")
     f.add_argument("--platform", help="the run host's platform (default: asked of the host with uname)")
     f.add_argument("--any-key", action="store_true",
                    help="take the store's newest entry without comparing its key inputs with this tree's")
-    _endpoint_args(f)
-    p = sub.add_parser("publish", help="put a host's seed-cache entry in the shared store")
+    f.add_argument("--no-install", action="store_true", help="fetch the seed only, not the install cache")
+    _endpoint_args(f, ("real", "standin", "install"))
+    p = sub.add_parser("publish", help="put a host's seed-cache entry (or, with --kind install, its install-cache entry) in the shared store")
     p.add_argument("--from-version", required=True, help="X.Y.Z")
     p.add_argument("--from", dest="source", default="local", help="the host whose cache holds the entry: user@host or local")
     p.add_argument("--to", default="local", help="the host with the shared store: user@host or local (default)")
     p.add_argument("--replace", action="store_true", help="replace an entry of the same key")
     p.add_argument("--codec", default="auto", choices=("auto", *CODECS), help="auto: zstd where the host has it, else gzip")
-    _endpoint_args(p)
-    b = sub.add_parser("bake", help="seed one start in full on this host, read it back, publish it")
+    _endpoint_args(p, ("real", "standin", "install"))
+    b = sub.add_parser("bake", help="seed one start in full on this host, read it back, publish it; its install cache too")
     b.add_argument("--from-version", required=True, help="X.Y.Z[,X.Y.Z...]: each is baked, one after another")
     b.add_argument("--platform", help="refuse to run on a host of another platform")
     b.add_argument("--work", type=Path, help="work dir (default a temp dir, removed after)")
     b.add_argument("--keep-work", action="store_true")
     b.add_argument("--to", help="publish to this ssh destination, or local, instead of this host's own store if it has one")
     b.add_argument("--codec", default="auto", choices=("auto", *CODECS), help="auto: zstd where the host has it, else gzip")
+    b.add_argument("--no-install-cache", action="store_true", help="bake the seed only: no install cache entry")
+    b.add_argument("--install-only", action="store_true",
+                   help="bake only the install cache (minutes: no seed, no PG), to add a missing one beside a good seed")
     _endpoint_args(b)
     return ap
 
@@ -810,24 +915,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.cmd == "fetch":
         src = Endpoint(parse_endpoint(args.source).dest, shared_root=args.shared_root)
-        dst = Endpoint(parse_endpoint(args.to).dest, cache_root=args.cache_root)
+        dst = Endpoint(parse_endpoint(args.to).dest, cache_root=args.cache_root, install_root=args.install_root)
+        platform = args.platform
         for v in _versions(args.from_version):
-            try:
-                tree = None if args.any_key else tree_key(v, args.kind)
-            except Exception as exc:  # noqa: BLE001 - a launcher that cannot read the tree's key fetches nothing and says so
-                _say(f"SEED FETCH: failed {v}: this tree's key cannot be read: {type(exc).__name__}: {exc}")
-                continue
-            _say(fetch(src, dst, v, kind=args.kind, platform=args.platform, tree=tree, log=_say).line())
+            if args.kind != "install":
+                try:
+                    tree = None if args.any_key else tree_key(v, args.kind)
+                except Exception as exc:  # noqa: BLE001 - a launcher that cannot read the tree's key fetches nothing and says so
+                    _say(f"SEED FETCH: failed {v}: this tree's key cannot be read: {type(exc).__name__}: {exc}")
+                    continue
+                res = fetch(src, dst, v, kind=args.kind, platform=platform, tree=tree, log=_say)
+                platform = platform or res.platform or None
+                _say(res.line())
+            if args.kind == "install" or not args.no_install:
+                try:
+                    itree = None if args.any_key else install_tree()
+                except Exception as exc:  # noqa: BLE001 - the same, for the install cache
+                    _say(f"INSTALL FETCH: failed {v}: this tree's Python cannot be read: {type(exc).__name__}: {exc}")
+                    continue
+                res = fetch(src, dst, v, kind="install", platform=platform, tree=itree, log=_say)
+                platform = platform or res.platform or None
+                _say(res.line())
         return 0
     if args.cmd == "publish":
-        s = Endpoint(parse_endpoint(args.source).dest, cache_root=args.cache_root)
+        s = Endpoint(parse_endpoint(args.source).dest, cache_root=args.cache_root, install_root=args.install_root)
         t = Endpoint(parse_endpoint(args.to).dest, shared_root=args.shared_root)
+        area = "install" if args.kind == "install" else "seed"
         try:
             name = cache_entry_of(s, args.from_version, args.kind)
         except StoreError as exc:
-            _say(f"SEED PUBLISH: failed {args.from_version}: {exc}")
+            _say(f"{area.upper()} PUBLISH: failed {args.from_version}: {exc}")
             return 1
-        res = publish(s, name, t, replace=args.replace, codec=args.codec, log=_say)
+        res = publish(s, name, t, replace=args.replace, codec=args.codec, log=_say, area=area)
         _say(res.line())
         return 0 if res.status in ("published", "exists") else 1
     versions = _versions(args.from_version)
@@ -837,24 +956,54 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 1 if 1 in codes else 3 if 3 in codes else 0
 
 
+def _relay_install_hint(version: str) -> str:
+    return (f"relay it from the launching laptop: scripts/upgrade_rehearsal_seed_store.py publish --from-version {version} "
+            "--kind install --from <this host's user@host> --to nxtest@chas")
+
+
+def _say_install(res: Baked, version: str) -> int:
+    """The install cache's lines of a bake, and its exit code (0 published, 3 saved and not published, 1 failed); 0 when none was made."""
+    ib = res.install
+    if ib is None:
+        return 0
+    if ib.published is not None:
+        _say(ib.published.line())
+    if ib.ok and ib.published is not None and ib.published.status in ("published", "exists"):
+        _say(f"INSTALL BAKE: PUBLISHED {ib.name} ({ib.uv_bytes / 1e6:.0f} MB of wheels)")
+        return 0
+    if ib.ok:
+        why = ib.published.reason if ib.published else ib.reason
+        _say(f"INSTALL BAKE: SAVED {ib.name}, NOT PUBLISHED: {why}. {_relay_install_hint(version)}")
+        return 3
+    _say(f"INSTALL BAKE: FAILED {version}: {ib.reason}")
+    return 1
+
+
 def _bake_one(args: argparse.Namespace, version: str, work: Path | None) -> int:
     res = bake(
         version, kind=args.kind, platform=args.platform, work=work, keep_work=args.keep_work,
         cache_root=Path(args.cache_root) if args.cache_root else None,
         shared=Endpoint(parse_endpoint(args.to).dest, shared_root=args.shared_root) if args.to else None,
-        codec=args.codec, log=_say,
+        codec=args.codec, log=_say, install_cache_on=not args.no_install_cache, install_only=args.install_only,
+        install_root=Path(args.install_root) if args.install_root else None,
     )
+    icode = _say_install(res, version)
+    if args.install_only:
+        if res.install is None:  # refused before any install (a wrong platform, a start the cache does not keep)
+            _say(f"INSTALL BAKE: FAILED {version}: {res.reason}")
+            return 1
+        return icode
     if res.published is not None:
         _say(res.published.line())
     if res.ok and res.published is not None and res.published.status in ("published", "exists"):
         _say(f"SEED BAKE: PUBLISHED {res.name} ({res.rows} rows)")
-        return 0
+        return icode
     if res.ok:
         why = res.published.reason if res.published else res.reason
         _say(f"SEED BAKE: SAVED {res.name} ({res.rows} rows), NOT PUBLISHED: {why}. "
              f"Relay it from the launching laptop: scripts/upgrade_rehearsal_seed_store.py publish --from-version {version} "
              "--from <this host's user@host> --to nxtest@chas")
-        return 3
+        return 1 if icode == 1 else 3
     _say(f"SEED BAKE: FAILED {version}: {res.reason}")
     return 1
 

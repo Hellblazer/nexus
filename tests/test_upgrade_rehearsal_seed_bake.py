@@ -37,6 +37,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
 
 def run_bake(w: World, **kw):
     kw.setdefault("cache_root", w.root / "cache")
+    kw.setdefault("install_root", w.root / "installs")
     kw.setdefault("shared", st.Endpoint(None, shared_root=str(w.root / "shared")))
     return st.bake(VERSION, driver=ur, prepare_cmd=w.prepare_cmd, **kw)
 
