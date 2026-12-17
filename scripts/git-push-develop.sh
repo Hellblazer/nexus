@@ -1495,7 +1495,7 @@ _write_push_record() {
   # The pusher joins the group that serves the base (push-train, nexus-develop) when it is a seat and not yet a member: the
   # owner of a red is the earliest suspect's pusher only if it is on that roster, and pushing joined no one, so a seat that
   # never ran `nx group join` had its own reds go to the leader. NX_PUSH_GROUP names another group; empty turns the join off.
-  # The command joins after it writes the record and prints PUSH_GROUP_JOINED / PUSH_GROUP_JOIN_FAILED (relayed below).
+  # The command joins after it writes the record and prints PUSH_GROUP_JOINED, _JOIN_FAILED, _JOIN_SKIPPED or _NOT_JOINED (relayed below).
   local join_args=() join_group="${NX_PUSH_GROUP-push-train}" group_lines="" gl
   [[ -z "$join_group" ]] || join_args=(--join-group "$join_group")
   _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" "${join_args[@]+"${join_args[@]}"}" || code=$?
@@ -1530,8 +1530,13 @@ _write_push_record() {
   elif [[ "$status" != PUSH_RECORD_OK* ]]; then
     _record_report "${status:0:600}"
   fi
-  # The join's own line: shown whenever the command printed one, on stdout and stderr like a record problem.
-  while IFS= read -r gl; do [[ -z "$gl" ]] || _record_report "${gl:0:400}"; done <<< "$group_lines"
+  # The join's own lines: a status line (joined, failed, skipped) is shown on stdout and stderr like a record problem; a
+  # PUSH_GROUP_NOT_JOINED note (the group is gone or serves something else) is a fault to see but not a push result, so stderr only.
+  while IFS= read -r gl; do
+    if [[ -z "$gl" ]]; then continue
+    elif [[ "$gl" == PUSH_GROUP_NOT_JOINED* ]]; then echo "${gl:0:400}" >&2
+    else _record_report "${gl:0:400}"; fi
+  done <<< "$group_lines"
   # The lifted hold is claimed to be in the record only when this write carried the skips (not an nx that dropped them, not a
   # failed or legacy write), so the summary never says the record names a lift it does not.
   if (( legacy || skips_dropped || code != 0 )) || [[ -z "$status" ]]; then _superseded_record_note no; else _superseded_record_note yes; fi

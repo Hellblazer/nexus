@@ -73,7 +73,8 @@ def test_a_seat_that_is_not_a_member_joins_and_the_line_says_so(monkeypatch: pyt
     assert client.joined == [("i5", GROUP, [])]
     lines = result.stdout.strip().splitlines()
     assert lines[-1].startswith(f"PUSH_GROUP_JOINED {GROUP} i5 "), lines
-    assert "next red on a suspect of yours is yours" in lines[-1] and "/mcp" in lines[-1]
+    assert "on the roster" in lines[-1] and "earliest suspect is yours" in lines[-1] and "/mcp" in lines[-1]
+    assert "next red on a suspect" not in lines[-1], "the line does not promise ownership: an unleased or lapsed seat is still passed over"
     assert lines[-2].startswith("PUSH_RECORD_OK "), lines     # the record's own line comes first and is unchanged
     assert len(store.calls) == 1 and client.closed
 
@@ -148,20 +149,20 @@ def test_a_caller_with_no_identity_is_not_joined_and_the_engine_is_not_asked(mon
     assert "PUSH_GROUP_" not in result.stdout and len(store.calls) == 1
 
 
-@pytest.mark.parametrize("record", [_record(("other-develop",)), _record(live=False), _record(())])
-def test_a_group_that_is_not_live_or_does_not_serve_the_base_is_not_joined_and_says_nothing(
-        monkeypatch: pytest.MonkeyPatch, record: GroupRecord) -> None:
+@pytest.mark.parametrize("record, why", [(_record(("other-develop",)), "serves other-develop, not nexus-develop"),
+                                          (_record(live=False), "disbanded"), (_record(()), "serves nothing, not nexus-develop"),
+                                          (None, "no such group")])
+def test_a_group_that_is_gone_or_does_not_serve_the_base_is_not_joined_and_says_so_on_stderr(
+        monkeypatch: pytest.MonkeyPatch, record: GroupRecord | None, why: str) -> None:
     client = _Client(record=record)
-    result = _run_join(monkeypatch, _Store(), client)
-    assert result.exit_code == 0 and client.joined == [], result.output
-    assert "PUSH_GROUP_" not in result.stdout
-
-
-def test_a_group_with_no_record_says_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _Client()
-    client.record = lambda name: None  # type: ignore[method-assign]
-    result = _run_join(monkeypatch, _Store(), client)
-    assert result.exit_code == 0 and client.joined == [] and "PUSH_GROUP_" not in result.stdout
+    client.group_record = record
+    store = _Store()
+    result = _run_join(monkeypatch, store, client)
+    assert result.exit_code == 0 and client.joined == [] and len(store.calls) == 1, result.output
+    assert "PUSH_GROUP_" not in result.stdout, "a note is not a status line: it is on standard error"
+    notes = [line for line in result.stderr.splitlines() if line.startswith("PUSH_GROUP_NOT_JOINED")]
+    assert len(notes) == 1 and notes[0].startswith(f"PUSH_GROUP_NOT_JOINED {GROUP}: ") and why in notes[0], result.stderr
+    assert notes[0].endswith("(no group joins this push)")
 
 
 def test_the_join_runs_as_the_caller_itself_and_only_for_the_group_named(monkeypatch: pytest.MonkeyPatch, _identity: list[str]) -> None:
@@ -179,15 +180,6 @@ def test_without_the_option_the_engine_is_never_asked(monkeypatch: pytest.Monkey
     assert result.exit_code == 0 and built == [] and "PUSH_GROUP_" not in result.stdout and len(store.calls) == 1
 
 
-def test_a_join_past_its_budget_stops_with_the_warning_and_the_record_stands(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ci_push_join, "JOIN_BUDGET_S", -1.0)
-    store, client = _Store(), _Client()
-    result = _run_join(monkeypatch, store, client)
-    assert result.exit_code == 0 and client.joined == [], result.output
-    assert any(line.startswith(f"PUSH_GROUP_JOIN_FAILED {GROUP}: ") and "budget" in line for line in result.stdout.splitlines()), result.stdout
-    assert len(store.calls) == 1
-
-
 def test_a_failed_record_still_gets_its_join_and_the_failure_line_first(monkeypatch: pytest.MonkeyPatch) -> None:
     store, client = _Store(fail_stamped=1, fail_unstamped=1), _Client()
     result = _run_join(monkeypatch, store, client)
@@ -197,9 +189,78 @@ def test_a_failed_record_still_gets_its_join_and_the_failure_line_first(monkeypa
     assert lines[-1].startswith("PUSH_GROUP_JOINED"), lines
 
 
-def test_a_bad_group_name_is_a_usage_error_before_anything_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("name", ["not a group", "-x", "", "a" * 70, "x/y"])
+def test_a_bad_group_name_never_costs_the_record_it_is_one_warning_after_it(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     store = _Store()
+    built: list[int] = []
+    monkeypatch.setattr(ci_cmd, "_groups_client", lambda: built.append(1))
     monkeypatch.setattr(ci_cmd, "_store", lambda: store)
     result = CliRunner().invoke(ci_cmd.ci_group, ["record-push", "--base", "nexus-develop", "--from-sha", "a" * 40, "--to-sha", "b" * 40,
-                                                  "--join-group", "not a group"])
-    assert result.exit_code == 2 and store.calls == []
+                                                  "--join-group", name])
+    assert result.exit_code == 0, result.output
+    assert len(store.calls) == 1 and built == [], "the record was written and the engine was never asked"
+    lines = result.stdout.strip().splitlines()
+    assert lines[-2].startswith("PUSH_RECORD_OK "), lines
+    assert lines[-1].startswith("PUSH_GROUP_JOIN_FAILED ") and "not a group name" in lines[-1] and lines[-1].endswith("(the push stands)")
+    assert len(lines[-1]) < 400
+
+
+class _Clock:
+    """A clock that moves *step* seconds each time it is read."""
+
+    def __init__(self, step: float) -> None:
+        self.now, self.step = 0.0, step
+
+    def __call__(self) -> float:
+        self.now += self.step
+        return self.now
+
+
+def test_a_command_that_has_already_run_long_skips_the_join_with_a_line_and_the_record_stands(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = iter([100.0, 100.0 + ci_push_join.START_LATEST_S + 3.0])   # the command's start, then the moment the join would begin
+    monkeypatch.setattr(ci_cmd, "_now", lambda: next(ticks))
+    store, client = _Store(), _Client()
+    result = _run_join(monkeypatch, store, client)
+    assert result.exit_code == 0 and client.joined == [] and len(store.calls) == 1, result.output
+    lines = result.stdout.strip().splitlines()
+    assert lines[-2].startswith("PUSH_RECORD_OK ") and lines[-1].startswith(f"PUSH_GROUP_JOIN_SKIPPED {GROUP}: "), lines
+    assert lines[-1].endswith("(the push stands)")
+
+
+def test_a_command_that_started_the_join_in_time_still_joins(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = iter([100.0, 100.0 + ci_push_join.START_LATEST_S - 1.0])
+    monkeypatch.setattr(ci_cmd, "_now", lambda: next(ticks))
+    client = _Client()
+    assert _run_join(monkeypatch, _Store(), client).exit_code == 0 and len(client.joined) == 1
+
+
+def test_the_join_budget_is_what_is_left_of_the_command_budget_and_is_checked_before_each_call() -> None:
+    """Elapsed 4 s leaves 10 s of the 14 s command budget but the join gets at most 6 s: a clock that moves 4 s a read lets the
+    first reads through and stops it before the join, which is never called."""
+    client = _Client()
+    result = ci_push_join.join_push_group(lambda: client, GROUP, "nexus-develop", "i5", elapsed=4.0, clock=_Clock(4.0))
+    assert client.joined == [] and result.line.startswith(f"PUSH_GROUP_JOIN_FAILED {GROUP}: TimeoutError") and "6s budget" in result.line, result
+
+
+def test_a_late_command_gets_the_rest_of_the_command_budget_not_the_full_join_budget() -> None:
+    client = _Client()
+    late = ci_push_join.START_LATEST_S - 0.5
+    left = ci_push_join.COMMAND_BUDGET_S - late
+    assert left > ci_push_join.JOIN_BUDGET_S, "the numbers leave the full join budget inside the command budget"
+    result = ci_push_join.join_push_group(lambda: client, GROUP, "nexus-develop", "i5", elapsed=late, clock=_Clock(1.0))
+    assert len(client.joined) == 1 and result.line.startswith("PUSH_GROUP_JOINED"), result   # four 1 s reads fit in 6 s
+    # and the whole command stays inside the script's 20 s default even when the last allowed call overruns by a 3 s timeout
+    assert late + ci_push_join.JOIN_BUDGET_S + ci_push_join.CLIENT_TIMEOUT_S < 20.0
+
+
+def test_the_client_is_built_with_the_short_per_call_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+    sentinel = object()
+
+    def from_config(*args: Any, **kwargs: Any) -> object:
+        seen.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr("nexus.groups.GroupsClient.from_config", from_config)
+    assert ci_cmd._groups_client() is sentinel
+    assert seen == {"timeout": ci_push_join.CLIENT_TIMEOUT_S} and ci_push_join.CLIENT_TIMEOUT_S <= 5.0

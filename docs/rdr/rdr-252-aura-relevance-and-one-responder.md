@@ -625,6 +625,8 @@ the end, down to one, and `suspects_total` keeps the full count.
   gap uses the CI posts' times, so rows past a gap are best effort. When
   several reasons hold, the first in this list is posted (`no_record` before
   `chain_gap`).
+
+  **Amendment (2026-12-17), join on push.** `scripts/git-push-develop.sh` now joins a seat that pushes to the group serving the base (`nx ci record-push --join-group`), so `owner_not_member` remains for the pushers it does not reach: a delegated `claude -p` child (its push maps to its parent seat, which is not joined), a push by hand outside the script, a seat whose installed nx predates the option, and a seat that ran `nx group leave` and has not pushed since.
 - **A stamper error** posts the leader as owner with `reason=stamper_error`
   and `next` null. The row runs the acknowledgement deadline like every owner
   row, so a red whose evaluation failed is escalated when the leader does not
