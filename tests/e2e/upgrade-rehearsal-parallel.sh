@@ -77,10 +77,9 @@
 #   --class lab-m          lab-remote class of every part, or per host: --class chas=lab-m,qwent=lab-4c8g
 #                          (default lab-m; qwent runs lab-4c8g or smaller while develop CI has shards queued,
 #                          AGENTS.md rule 12; that class has no reading for this gate yet; hellmini takes lab-m as lab-mac-m).
-#                          A part placed on chas can be moved by lab-remote to qwent and keeps its class there (lab-m by
-#                          default), which AGENTS.md rule 12 limits while develop CI has shards queued; a per-host class
-#                          mapping has been asked of labrun, and until it lands `--class qwent=lab-4c8g` covers only parts
-#                          planned on qwent, not a part moved there
+#                          lab-remote never moves a lab-m or larger part onto qwent (labrun #290); a part planned on qwent
+#                          with lab-m or larger is sent to chas (the only other Linux host), or refused with exit 75 and a
+#                          `--host qwent!` hint when chas's status cannot be read; `--class qwent=lab-4c8g` keeps it on qwent
 #   --wait MIN             lab-remote --wait: wait for a host's copy to be free (exit 98 otherwise)
 #   --out DIR              verdicts, outputs, evidence and the merged verdict (default
 #                          output/upgrade-rehearsal-parallel/<tree>-<time>, inside the worktree, git-ignored);
