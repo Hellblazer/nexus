@@ -249,7 +249,8 @@ def rev_list(head: str, n: int, cwd: Any = None) -> list[str]:
     """Up to *n* commits from *head* back along its first parents, newest first (``git rev-list --first-parent -n``).
     First parents only: a back-merge of main into develop would otherwise walk into main's side, whose older ``service/`` tree
     ends the walk before the develop commit that carries the green run (8.10.2's back-merge, 2026-12-17: every develop sha after
-    it read not-found). Any ancestor with an identical ``service/`` tree is evidence, so staying on develop's line loses none.
+    it read not-found). A green run on a side-branch commit (a dispatched run off develop's line) is no longer found; that fails safe, to
+    not-found and a dispatch, never to a false green.
     The workflow's own release-PR walk (``service-ci.yml``) still uses plain ``rev-list -n 50``; there a short walk only runs
     the suite. Raises :class:`GhUnreadableError` when git fails."""
     done = _git(["rev-list", "--first-parent", "-n", str(n), head], cwd)

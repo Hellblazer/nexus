@@ -548,7 +548,11 @@ def _go_freeze_leg(tag_sha: str, client_sha: str) -> Leg:
     def run(ctx: Ctx) -> LegResult:
         if not flags:
             return LegResult(True, "unchecked: name the go's shas with --go-tag-sha and/or --go-client-sha", reported=True, reproduce=reproduce)
-        code, out = _exec([ctx.python, "scripts/check_release_go.py", *flags], ctx.repo, CHEAP)
+        try:
+            code, out = _exec([ctx.python, "scripts/check_release_go.py", *flags], ctx.repo, CHEAP)
+        except subprocess.TimeoutExpired:
+            return LegResult(True, f"unchecked: check_release_go.py ran past {timeout_s(CHEAP)} s (report mode: never red)", reported=True,
+                             reproduce=reproduce)
         found = GO_FREEZE_MARKER.search(out)
         if code != 0 or not found:
             return LegResult(True, f"unchecked: check_release_go.py exited {code} with no RELEASE_GO_FREEZE_ line.\n{_clip(out)}", reported=True,

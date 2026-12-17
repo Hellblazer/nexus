@@ -457,6 +457,18 @@ def test_the_go_freeze_leg_with_no_marker_is_reported_unchecked_never_green_sile
     assert result.ok and result.reported and result.detail.startswith("unchecked:") and "RELEASE_GO_FREEZE_" in result.detail
 
 
+def test_the_go_freeze_leg_past_its_time_is_reported_unchecked_never_red(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = _ctx(tmp_path, release=True, go_tag_sha=TAG_SHA)
+
+    def slow(command: list[str], cwd: Path, cost: int, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
+        raise subprocess.TimeoutExpired(command, 300)
+
+    monkeypatch.setattr(s0, "_exec", slow)
+    leg = dataclasses.replace(next(leg for leg in s0.build_legs(ctx)[0] if leg.name == "release-go-freeze"), needs=())
+    result = s0.run_leg(leg, ctx)  # through run_leg, which turns an uncaught TimeoutExpired into a red
+    assert result.ok and result.reported and result.detail.startswith("unchecked:") and "ran past" in result.detail
+
+
 def test_the_go_freeze_leg_with_no_sha_reports_unchecked_and_runs_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     result, ran = _go_leg(tmp_path, monkeypatch, None)
     assert ran == [] and result.ok and result.reported and "--go-tag-sha" in result.detail
