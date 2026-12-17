@@ -18,7 +18,7 @@ from tests import _git_target_repos as R
 import _git_target as G  # noqa: E402 -- the repos module puts the routing directory on sys.path
 import _git_target_resolver as RS  # noqa: E402
 
-NOCD = "does not carry over"
+NOCD = "lost in a subagent"
 
 
 @pytest.fixture(scope="module")
@@ -44,10 +44,10 @@ def test_a_bare_git_command_in_the_primary_is_told_a_cd_from_an_earlier_call_is_
     m = v.message
     assert NOCD in m and "subagent" in m and "earlier" in m, m
     assert "git -C <worktree>" in m and "cd <worktree> && git" in m and "in one call" in m, m
-    assert "main checkout" in m and "not a linked worktree" in m
+    assert "main checkout" in m
     assert "stop and hand back" in m.lower() and "do not reword or reroute" in m.lower() and "violation, not a workaround" in m
     assert len(m.encode("utf-8")) <= 400, len(m.encode("utf-8"))
-    assert len(m.encode("utf-8")) <= 356, f"the forced-strict clause needs 44 bytes of room ({len(m.encode('utf-8'))}): {m}"
+    assert len(m.encode("utf-8")) <= 400 - G.FORCED_CLAUSE_RESERVE, f"the forced-strict clause needs {G.FORCED_CLAUSE_RESERVE} bytes of room ({len(m.encode('utf-8'))}): {m}"
     assert "if you cd'd" in m.lower(), "the cd is a hedge: the reason may be a flag"
 
 
@@ -79,7 +79,7 @@ def test_the_deny_text_names_what_denied_it(layout: R.Layout, command: str, name
     v = _deny(layout, command, layout.primary)
     assert v is not None and v.row == "A", (command, v)
     assert name in v.message, v.message
-    assert len(v.message.encode("utf-8")) <= 356, len(v.message.encode("utf-8"))
+    assert len(v.message.encode("utf-8")) <= 400 - G.FORCED_CLAUSE_RESERVE, len(v.message.encode("utf-8"))
     assert "((" not in v.message and "))" not in v.message
 
 
@@ -92,3 +92,24 @@ def test_the_nocd_text_is_cut_by_bytes_and_stays_under_the_cap() -> None:
 
 def test_a_command_aimed_at_a_worktree_from_the_primary_is_allowed_and_says_nothing(layout: R.Layout) -> None:
     assert _deny(layout, "git -C <nested> status", layout.primary) is None
+
+
+def test_the_reserve_is_the_longest_clause_the_gate_can_name() -> None:
+    """The labels the forced-strict clause can name are ``_audience``'s, and the reserve covers the longest."""
+    import _audience as AU  # noqa: PLC0415 -- the hooks scripts directory is on sys.path through the cases module
+
+    labels = {AU.PROJECT_LABEL, AU.HEAD_LABEL, AU.CWD_LABEL, AU.USER_LABEL}
+    assert labels == set(G.CLAUSE_LABELS), "a label the clause can name is not in _git_target.CLAUSE_LABELS"
+    assert G.FORCED_CLAUSE_MIN == len("the full guard applies because `") + max(map(len, labels)) + len("` could not be read")
+    assert G.FORCED_CLAUSE_RESERVE == G.FORCED_CLAUSE_MIN + 4
+
+
+@pytest.mark.parametrize("key", ["A", "A-nocd", "S", "FAIL"])
+@pytest.mark.parametrize("what", ["commit", "status (SSH_ASKPASS=)", "status (GIT_CONFIG_PARAMETERS=)", "x" * 300, "\u4e2d" * 120, "\U0001f600" * 80])
+def test_every_row_text_leaves_room_for_the_whole_forced_clause_head(key: str, what: str) -> None:
+    """Whatever the verb, reason and target, the text plus `` (the full guard applies because `<file>` could not be read)`` fits in
+    400 bytes for every file the clause can name, so the gate never cuts it before ``could not be read``."""
+    text = G._text(key, what=what, target="/very/long/path/to/the/primary/checkout/" * 4, why=what, step=what)
+    for label in G.CLAUSE_LABELS:
+        clause = "the full guard applies because `" + label + "` could not be read"
+        assert len((text + " (" + clause + ")").encode("utf-8")) <= 400, (key, label, len(text.encode("utf-8")))

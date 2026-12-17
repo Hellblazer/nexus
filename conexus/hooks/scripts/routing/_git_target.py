@@ -23,6 +23,15 @@ import _git_target_tables as T
 from _git_target_resolver import Budget, GitResolver, SpawnFailed, TOTAL_BUDGET_S, windows_budget
 
 _MAX_BYTES = 400
+#: The settings-file names the forced-strict clause can name (``_audience``: PROJECT_LABEL, HEAD_LABEL, CWD_LABEL, USER_LABEL; its
+#: ``environment`` label gives a shorter clause). ``tests/test_git_target_nocd_text.py`` holds this list to ``_audience``.
+CLAUSE_LABELS = (".nexus/project.json", ".nexus/project.json at HEAD", ".nexus/project.json (cwd checkout)", "conexus.json")
+#: The clause the gate (``_git_target_gate``) appends to a deny when a settings file that could not be read forced strict, cut to what
+#: room is left, so its first bytes are all that is sure to fit: ``the full guard applies because `<file>` could not be read``. A clause
+#: cut before ``could not be read`` says nothing, so every row text leaves this much room, whatever its target and ``what``.
+FORCED_CLAUSE_MIN = len("the full guard applies because `") + max(len(label) for label in CLAUSE_LABELS) + len("` could not be read")
+#: What the gate adds around it (" (" and ")") plus the gate's own 2 bytes of slack.
+FORCED_CLAUSE_RESERVE = FORCED_CLAUSE_MIN + 4
 
 
 def _clip(value: str, keep: int) -> str:
@@ -43,13 +52,13 @@ def _text(key: str, **kw: str) -> str:
         "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). In your worktree, use && after cd or git -C. Else stop and hand back; do not reword or reroute. ",
         # the payload cwd is the primary and the text moves nothing: in a subagent a cd from an earlier Bash call is not kept (nexus-h0krx.22).
         # The target is left out, as it is the payload cwd; the routing log carries it. Hedged: the reason may be a flag, not a cd.
-        "A-nocd": "git {what} denied: it runs in a main checkout, not a linked worktree. If you cd'd earlier, that does not carry over in a subagent. Use git -C <worktree> or cd <worktree> && git in one call. Stop and hand back; do not reword or reroute. ",
+        "A-nocd": "git {what} denied in a main checkout. If you cd'd earlier, it is lost in a subagent. Use git -C <worktree> or cd <worktree> && git in one call. Stop and hand back; do not reword or reroute. ",
         "S": "{what} changes state every checkout shares ({why}). Stop and hand back to the caller. ",
         "FAIL": "The guard could not read this command's state ({step}), so a git command in it is denied. Stop and hand back to the caller; do not reword or reroute the command. ",
     }
-    # the forced-strict clause (``_git_target_gate``) needs 44 bytes of the cap: take the longest cut that leaves them, else any that fits
-    for limit in (_MAX_BYTES - 44, _MAX_BYTES):
-        for keep in ((28, 24, 20, 16, 12, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
+    # the forced-strict clause (``_git_target_gate``) needs FORCED_CLAUSE_RESERVE bytes of the cap: take the longest cut that leaves them, else any that fits
+    for limit in (_MAX_BYTES - FORCED_CLAUSE_RESERVE, _MAX_BYTES):
+        for keep in ((28, 24, 20, 16, 12, 8, 0) if key.startswith("A") else (60, 40, 24, 12, 0)):
             out = texts[key].format(**{k: _clip(v, keep) for k, v in kw.items()}) + end
             if len(out.encode("utf-8")) <= limit:
                 return out

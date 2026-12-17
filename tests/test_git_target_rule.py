@@ -204,9 +204,9 @@ def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
         assert "stop and hand back" in low, f"{row}: {text}"
         assert not any(w in low for w in ("rephrase", "run it again", "spell it", "try again")), f"{row}: {text}"
     if row == "A":
-        assert "main checkout" in text and "not a linked worktree" in text, "row A says its target counts as a main checkout, not a linked worktree"
+        assert "main checkout" in text and ("not a linked worktree" in text or "lost in a subagent" in text), "row A says its target counts as a main checkout, not a linked worktree"
         assert "do not reword or reroute" in text.lower(), "row A says not to reword or reroute, as the failure path does"
-        assert "use && after cd or git -C" in text or "does not carry over in a subagent" in text, "row A names the fix for a cd that was not chained (nexus-h0krx.7), or says a cd from an earlier call is not kept (nexus-h0krx.22)"
+        assert "use && after cd or git -C" in text or "lost in a subagent" in text, "row A names the fix for a cd that was not chained (nexus-h0krx.7), or says a cd from an earlier call is not kept (nexus-h0krx.22)"
     if case.env == "hang":
         assert took < 5.0, f"the hook took {took:.1f} s: a hung git must end inside the 5-second registration timeout"
 
