@@ -9,12 +9,15 @@ so each rule is pinned apart from today's corpus; a few read this checkout where
 """
 from __future__ import annotations
 
+import argparse
 import json
 import pathlib
+import shlex
 import subprocess
 import sys
 
 import pytest
+import yaml
 
 import select_affected_tests as sat
 
@@ -33,6 +36,19 @@ def _sel(repo: pathlib.Path, changed: list[str], **kw: object) -> sat.Selection:
 
 def _scan_tokens(body: str, rel: str = "tests/test_x.py") -> list[str]:
     return [t for t in sat.extract_facts(body, rel)["tokens"] if "*" in t]
+
+
+def _meta_tree(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A repo whose ``meta_tests.py`` stub picks test_lint_only (only it), test_direct (also an importer) and test_always."""
+    _write(tmp_path, "src/nexus/__init__.py")
+    _write(tmp_path, "src/nexus/a.py", "A = 1\n")
+    _write(tmp_path, "scripts/meta_tests.py", TestMetaOnlyFiles.STUB)
+    _write(tmp_path, "tests/meta_surfaces.json.gz")
+    _write(tmp_path, "tests/__init__.py")
+    for name in ("test_lint_only", "test_always", "test_other_1", "test_other_2", "test_other_3"):
+        _write(tmp_path, f"tests/{name}.py", "def test_x():\n    pass\n")
+    _write(tmp_path, "tests/test_direct.py", "import nexus.a\n")
+    return tmp_path
 
 
 # ── step 2: a whole-tree extension scan belongs to the directory it scans ────────
@@ -169,15 +185,7 @@ class TestMetaOnlyFiles:
 
     @pytest.fixture()
     def tree(self, tmp_path: pathlib.Path) -> pathlib.Path:
-        _write(tmp_path, "src/nexus/__init__.py")
-        _write(tmp_path, "src/nexus/a.py", "A = 1\n")
-        _write(tmp_path, "scripts/meta_tests.py", self.STUB)
-        _write(tmp_path, "tests/meta_surfaces.json.gz")
-        _write(tmp_path, "tests/__init__.py")
-        for name in ("test_lint_only", "test_always", "test_other_1", "test_other_2", "test_other_3"):
-            _write(tmp_path, f"tests/{name}.py", "def test_x():\n    pass\n")
-        _write(tmp_path, "tests/test_direct.py", "import nexus.a\n")
-        return tmp_path
+        return _meta_tree(tmp_path)
 
     @staticmethod
     def _sel(repo: pathlib.Path, **kw: object) -> sat.Selection:
@@ -216,27 +224,110 @@ class TestMetaOnlyFiles:
         assert got.capped, got.files
         assert "tests/test_lint_only.py" not in got.files
 
-    def test_meta_tests_run_still_runs_exactly_what_the_list_dropped(self) -> None:
-        """The pin: dropping a file from the hand run must not drop it everywhere. On this checkout every dropped file is one
-        ``scripts/meta_tests.py run`` picks for the same diff, and that command runs lint and census tests both."""
+    def test_meta_tests_run_runs_every_file_the_list_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The pin: dropping a file from the hand run must not drop it everywhere. Drive ``meta_tests.py run`` itself
+        (its pytest runner stubbed) over the same diff and read the files it hands to pytest."""
         mt = sat._load_sibling(REPO_ROOT, "meta_tests")
         changed = ["src/nexus/catalog/tumbler.py"]
         got = sat.select(REPO_ROOT, changed, base="HEAD", use_docs=False)
-        picked = mt.select(REPO_ROOT, changed, "HEAD")
         assert got.meta_run, "a src change drops no meta-only file: the rule is not exercised"
-        assert set(got.meta_run) <= set(picked.selected)
-        assert "(lint or census)" in mt.META_RUN
+        ran: list[list[str]] = []
+        monkeypatch.setattr(mt, "changed_paths", lambda repo, base: changed)
+        monkeypatch.setattr(mt, "_run_streaming", lambda argv, repo, env: (ran.append(argv), (0, set()))[1])
+        assert mt.cmd_run(argparse.Namespace(repo=str(REPO_ROOT), base="HEAD", pytest_args=[])) == 0
+        assert len(ran) == 1
+        argv = ran[0]
+        assert "(lint or census) and not class_a" in " ".join(argv), argv
+        assert set(got.meta_run) <= set(argv), sorted(set(got.meta_run) - set(argv))
 
-    def test_develop_ci_runs_every_lint_test_and_the_shards_run_every_census_test(self) -> None:
-        """Where a dropped file still runs on develop: the lint job names no path, and addopts deselects lint, not census."""
-        ci = (REPO_ROOT / ".github/workflows/ci.yml").read_text()
-        marker = 'uv run pytest -m "lint and not class_a"'
-        assert marker in ci, "no CI step runs the lint-marked tests"
-        line = next(ln for ln in ci.splitlines() if marker in ln)
-        assert line.split(marker, 1)[1].lstrip().startswith("-q"), line  # options only: no test path narrows the lint run
-        assert "\n  test-lint:" in ci
+    @staticmethod
+    def _lint_job() -> tuple[dict, list[str]]:
+        doc = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+        job = doc["jobs"]["test-lint"]
+        step = next(st for st in job["steps"] if 'pytest -m "lint' in st.get("run", ""))
+        joined = step["run"].replace("\\\n", " ").replace("${{ matrix.group }}", "1")  # a backslash-continued command is one command
+        line = next(ln for ln in joined.splitlines() if "pytest" in ln and '-m "lint' in ln)
+        return job, shlex.split(line.split("|", 1)[0])
+
+    def test_the_lint_job_runs_every_lint_test_with_no_path_or_filter(self) -> None:
+        """Where a dropped lint file still runs on develop. The command is read whole (its continuation lines joined) and
+        every argument is an option the job is known to use: a path, ``-k``, ``--deselect`` or ``--ignore`` fails it."""
+        _, argv = self._lint_job()
+        value_options = {"-m", "-n", "--splits", "--group", "--splitting-algorithm"}
+        flags = {"-q", "--durations=20"}
+        i = argv.index("pytest") + 1
+        marks = None
+        while i < len(argv):
+            tok = argv[i]
+            if tok in value_options:
+                if tok == "-m":
+                    marks = argv[i + 1]
+                i += 2
+            elif tok in flags:
+                i += 1
+            else:
+                pytest.fail(f"the lint job's pytest takes an argument this pin does not know: {tok!r} in {argv}")
+        assert marks == "lint and not class_a", argv
+
+    def test_the_lint_job_and_the_shards_skip_a_code_false_push(self) -> None:
+        """Why a docs-only diff keeps its meta-only files in the list: both jobs wait on ``changes.outputs.code``."""
+        doc = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+        for name in ("test-lint", "test"):
+            assert "needs.changes.outputs.code == 'true'" in str(doc["jobs"][name].get("if", "")), name
+
+    def test_census_tests_ride_the_default_loop_and_lint_tests_do_not(self) -> None:
         addopts = next(ln for ln in (REPO_ROOT / "pyproject.toml").read_text().splitlines() if ln.startswith("addopts"))
         assert "not lint" in addopts and "census" not in addopts, addopts
+
+
+class TestDocsOnlyDiff:
+    """A diff develop CI reads as docs-only (``code=false``) runs neither the lint job nor the shards, so the meta-only files
+    stay in the list there (review blocker B2)."""
+
+    PATHS = [
+        ["docs/rdr/AGENTS.md"], ["docs/a.md", "README.md"], ["README.md"], ["CHANGELOG.md"], ["LICENSE"], ["LICENSING.md"],
+        ["web/index.html"], ["web/install.sh"], ["web/install.ps1"], ["conexus/CHANGELOG.md"], ["changelog/unreleased/x.md"],
+        ["changelog/unreleased/sub/x.md"], ["changelog/unreleased/x.txt"], ["CHANGELOG.d/evil.py"], ["LICENSE-vendor/x.py"],
+        ["src/nexus/a.py"], ["docs/a.md", "src/nexus/a.py"], ["foo.txt"], ["scripts/x.sh"], ["docs/x/y/z.md"],
+    ]
+
+    @staticmethod
+    def _shell_arms() -> str:
+        doc = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+        step = next(st for st in doc["jobs"]["changes"]["steps"] if st.get("name", "").startswith("Compute the doc-only predicate"))
+        run = step["run"]
+        return run[run.index("docs_only=true\n"):run.index('done <<< "$CHANGED_FILES"') + len('done <<< "$CHANGED_FILES"')]
+
+    @pytest.mark.parametrize("changed", PATHS, ids=["+".join(p) for p in PATHS])
+    def test_the_python_reading_agrees_with_the_ci_step(self, changed: list[str]) -> None:
+        out = subprocess.run(["bash", "-c", self._shell_arms() + '\necho "$docs_only"'], capture_output=True, text=True, check=True,
+                             env={"CHANGED_FILES": "\n".join(changed), "PATH": "/usr/bin:/bin"})
+        assert (out.stdout.strip() == "true") is sat.ci_docs_only(changed), changed
+
+    def test_an_empty_diff_is_not_docs_only(self) -> None:
+        assert sat.ci_docs_only([]) is False
+
+    @pytest.fixture()
+    def tree(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        return _meta_tree(tmp_path)
+
+    def test_a_docs_only_diff_keeps_the_meta_only_files_in_the_list(self, tree: pathlib.Path) -> None:
+        got = sat.select(tree, ["docs/a.md"], base="origin/develop", use_docs=False)
+        assert "tests/test_lint_only.py" in got.files
+        assert not got.meta_run
+        note = "\n".join(got.notes)
+        assert "docs-only diff" in note and "scripts/meta_tests.py run --base origin/develop" in note
+
+    def test_a_diff_with_code_in_it_still_drops_them(self, tree: pathlib.Path) -> None:
+        got = sat.select(tree, ["docs/a.md", "src/nexus/a.py"], base="origin/develop", use_docs=False)
+        assert "tests/test_lint_only.py" not in got.files and "tests/test_lint_only.py" in got.meta_run
+
+    def test_the_real_tree_keeps_what_a_docs_diff_would_have_lost(self) -> None:
+        """docs/rdr/AGENTS.md: the census test the critic named is in the list, and nothing meta-only is dropped."""
+        got = sat.select(REPO_ROOT, ["docs/rdr/AGENTS.md"], base="HEAD", use_docs=False)
+        assert not got.meta_run
+        only = [f for f, why in got.files.items() if all(w.startswith("meta-test: ") for w in why)]
+        assert only, "the diff picks no meta-only file: the rule is not exercised"
 
 
 # ── step 4: the docs readers wake for docs/, not for a changelog fragment ────────

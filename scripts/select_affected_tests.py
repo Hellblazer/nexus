@@ -31,7 +31,8 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    ``scripts/select_docs_reader_tests.py``'s (the tests that read ``docs/``) when a ``docs/`` path changed. A file only
    the meta-tests rule picked is not printed (``Selection.meta_run``): ``scripts/meta_tests.py run --base <ref>`` runs
    it, develop CI's lint job runs every lint-marked test and its shards every census test (pinned in
-   tests/scripts/test_select_affected_tests_fanout.py). ``--include-meta-always`` prints them.
+   tests/scripts/test_select_affected_tests_fanout.py). Not on a docs-only diff: develop CI runs neither then
+   (``ci_docs_only``, ci.yml's ``code=false``), so they stay in the list. ``--include-meta-always`` prints them.
 4. **Run-everything.** A change to ``tests/conftest.py``, ``pyproject.toml`` or ``uv.lock``, or to a helper that
    a conftest imports (so every test loads it), prints ``tests`` and says why on stderr. A nested conftest
    selects the tests below its directory. This narrows the blunt "any ``tests/_*.py`` selects everything" to the
@@ -107,6 +108,20 @@ DOCS_TRIGGERS = ("docs/",)
 #: ``changelog/`` docs trigger that step 4 took away.
 DIR_READER_SEEDS = ("changelog/unreleased/",)
 DOCS_FILES = ("README.md", "CHANGELOG.md", "LICENSE", "LICENSING.md")
+#: ci.yml's ``changes`` job sets ``code=false`` when EVERY changed path matches one of these arms, first match wins (the ``case``
+#: in its "Compute the doc-only predicate" step; tests/scripts/test_select_affected_tests_fanout.py runs that step's arms against
+#: this list). With ``code=false`` neither the lint job nor the pytest shards run, so a lint or census file only the meta rule picked
+#: would run in no develop job: the list keeps it then.
+CI_DOC_ARMS: tuple[tuple[str, bool], ...] = (
+    ("docs/*", True), ("web/install.*", False), ("web/*", True), ("conexus/CHANGELOG.md", True),
+    ("changelog/unreleased/*/*", False), ("changelog/unreleased/*.md", True), ("*/*", False),
+    ("README.md", True), ("CHANGELOG*", True), ("LICENSE*", True), ("*", False),
+)
+
+
+def ci_docs_only(changed: list[str]) -> bool:
+    """True when develop CI reads this diff as docs-only (``code=false``): every path matches a doc arm of ``CI_DOC_ARMS``."""
+    return bool(changed) and all(next(doc for pat, doc in CI_DOC_ARMS if fnmatch.fnmatchcase(c, pat)) for c in changed)
 #: The recorded per-test seconds, for the time estimate.
 DURATIONS = ".test_durations.json"
 #: CI's wall minutes for a selection of ``m`` recorded minutes: ``a + b * m`` (2.65 + 0.277 * m, so a run goes about 3.6 times
@@ -1118,10 +1133,18 @@ def select(
 
     def finish(out: Selection) -> Selection:
         """Rule 3: a file only the meta-tests rule picked is not printed (``include_always`` prints it); the cap has judged
-        the size with it in, so a selection does not move under the cap because they left the list."""
+        the size with it in, so a selection does not move under the cap because they left the list. A docs-only diff (develop CI's
+        ``code=false``: no lint job, no shards) keeps them: nothing else would run them."""
         if include_always:
             return out
         only = [f for f, whys in out.files.items() if all(w.startswith("meta-test: ") for w in whys)]
+        if only and ci_docs_only(changed):
+            out.notes.append(
+                f"docs-only diff (develop CI runs neither its lint job nor its shards): {len(only)} meta-test file(s) selected only by "
+                f"the lint/census rule stay in the list; pytest's default -m deselects their lint-marked tests, so "
+                f"`scripts/meta_tests.py run --base {base or 'origin/develop'}` is the run that covers them"
+            )
+            return out
         for f in only:
             out.meta_run[f] = out.files.pop(f)[0].removeprefix("meta-test: ")
         if only:
