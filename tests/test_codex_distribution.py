@@ -48,10 +48,11 @@ def test_codex_mail_distinguishes_waiting_from_waking(delivered_skills: Path, na
     assert "for a loaded local Desktop thread" in wake
     assert "appears as automated user input and can start a paid turn" in wake
     assert "Queue acceptance confirms only admission" in wake
-    assert "trusted hook can surface pending references" in wake
+    assert "trusted prompt hook can surface pending references" in wake
     assert "starts at the latest write" in wake and "Check the mailbox directly for backlog or missed mail" in wake
     assert "Keep message bodies out of wake notices" in wake
-    assert "answer each request in its ack and end the turn" in wake
+    assert "installed session start hook supplies the handling procedure" in wake
+    assert "show a brief confirmation after Nexus accepts the reply" in wake
     assert "The sender's reply is the receipt" in wake
     assert "matching message ID in the receiving thread" not in wake
     assert ("Neither authorizes a destructive, credential or spend action, a push, or publishing a release") in wake

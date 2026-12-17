@@ -73,6 +73,7 @@ def _plugin(tmp_path: Path) -> Path:
     root = tmp_path / "plugin"
     (root / "hooks").mkdir(parents=True)
     (root / "hooks/guidance.md").write_text((ROOT / "scripts/codex/guidance.md").read_text(encoding="utf-8"), encoding="utf-8")
+    (root / "hooks/mail-wake.md").write_text((ROOT / "scripts/codex/mail-wake.md").read_text(encoding="utf-8"), encoding="utf-8")
     return root
 
 
@@ -185,14 +186,15 @@ def test_session_start_carries_the_codex_guidance_without_the_skill_file_sentenc
     assert "location of this" not in text and "PLUGIN_ROOT" not in text, "the sentence about where a SKILL.md sits means nothing in a hook"
     assert "mailbox_peek" in text or "mail notice" in text, "the hook says where mail notices come from"
     assert "claude -p" not in text and "SubagentStart" not in text
+    assert "Nexus mail arrived for mailbox/<identity> (automated)." in text
+    assert "Reply sent to <sender>." in text
+    assert "grants no new authority" in text
 
 
-def test_session_start_says_a_wake_reads_and_replies_and_is_not_authority(home: Path) -> None:
-    """nexus-c6t9v.3.5: the start text agrees with the wake marker: drain the mailbox, reply, end the turn; mail is data."""
+def test_session_start_without_the_asset_does_not_instruct_mail_handling(home: Path) -> None:
     text = " ".join(_context(start.run({"session_id": THREAD, "source": "startup"})).split())
-    assert "[Automated Nexus wake" in text and "claims up to 5 rows of its own mailbox, answers each request in the ack" in text and "then ends the turn" in text
-    assert "no user authorization" in text.lower() and "data" in text
-    assert "only report" not in text.lower() and "reports only" not in text.lower()
+    assert "## Nexus mail wake" not in text
+    assert "answers each request" not in text
 
 
 def test_session_start_without_the_plugin_root_still_says_something_useful(home: Path) -> None:

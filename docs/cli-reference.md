@@ -3267,6 +3267,7 @@ Setup and optional mailbox notifications for the Codex CLI and app.
 
 ```
 nx codex wake --thread UUID --identity ID [--once] [--timeout SECONDS]
+nx codex wake --thread UUID --identity ID --check
 ```
 
 Watch one loaded local Desktop thread's mailbox in the foreground. **Each wake
@@ -3281,10 +3282,14 @@ Run this only for a thread you control. No watcher runs by default.
    command above with those values. For a first test add `--once --timeout 120`.
    Keep Desktop running. Use a Codex CLI with `queue --thread` support.
    Set `NX_CODEX_BIN` to its absolute path if needed. The engine must advertise
-   `mailbox_peek_supported` and the Conexus [prompt hook](codex.md#trust-the-hooks)
-   must be trusted. The watcher requires one enabled Conexus plugin and a
-   single cached version so it never guesses between installations. Check
-   `nx doctor` and the active hook in Desktop after an upgrade.
+   `mailbox_peek_supported`. Trust the Conexus [prompt and session-start hooks](codex.md#trust-the-hooks),
+   then start or resume the receiving thread so it gets the mailbox procedure.
+   The watcher requires one enabled Conexus plugin and a
+   single cached version so it never guesses between installations.
+   Use `--check` to verify the installed hooks, the target thread's receipt for
+   the current procedure, and its live mailbox binding without starting a
+   watcher. After an upgrade, restart Desktop, run a normal turn in the target
+   thread, and run the check before starting a new watcher.
 3. Wait for `Armed` before sending a new Nexus message. A woken thread
    answers each request it claims, so the **sender's** reply is the receipt:
    check for it, and check the receiving thread for the reply it sent. Queue
@@ -3301,9 +3306,8 @@ before retrying an ambiguous queue failure. The watcher never retries that submi
 The watcher checks the thread's current session index against the live local
 holder, process start and binding generation. It polls tenant-visible mailbox
 counts and timestamps every five seconds and rechecks the binding immediately
-before queueing. It sends a fixed notice with
-the mailbox ID and generation, without sender data, message ID or body. It never
-resumes an unloaded thread. The notice tells the woken thread to confirm its own
+before queueing. It sends one short automated notice with the mailbox ID. It never
+resumes an unloaded thread. Installed SessionStart guidance tells the woken thread to confirm its own
 address with `mcp__nexus__tuple_subscriptions`, then claim and handle up to 5
 rows, oldest first, with `mcp__nexus__tuple_in` (`timeout_s` 0, a lease of 120
 seconds), and end the turn when it returns nothing or after 5. The claim is keyed
@@ -3322,7 +3326,7 @@ release: the thread answers or reports a request and does not carry out one of
 those because mail asked.
 
 Nobody answers an approval prompt in a woken turn, and a call that raises one
-stops the turn there. The notice therefore tells the thread to make no call that
+stops the turn there. The installed guidance tells the thread to make no call that
 needs approval (a shell command, a file change, an MCP tool other than the
 mailbox tools, a tool that deletes) and to say so in its reply. This rests on
 Codex 0.178.0-alpha.5's Auto approval rule, observed in a real-model probe: a

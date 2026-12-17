@@ -689,6 +689,7 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
             manifest["extensions"] = {"com.openai": {"hooks": "./hooks/hooks.json"}}
             write(package / "hooks/hooks.json", _json(json.loads((ADAPTERS / "hooks.json").read_text(encoding="utf-8"))))
             write(package / "hooks/guidance.md", (ADAPTERS / "guidance.md").read_text(encoding="utf-8"))
+            write(package / "hooks/mail-wake.md", (ADAPTERS / "mail-wake.md").read_text(encoding="utf-8"))
         write(package / "plugin.json", _json(manifest))
         if name in {"conexus", "sn"}:
             write(package / "mcp.json", _json({

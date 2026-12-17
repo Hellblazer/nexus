@@ -341,14 +341,15 @@ def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_pat
         return None
     if dry_run:
         return "Codex would check installed Nexus plugins and upgrade the Git marketplace if behind."
-    codex = codex_path or which_off_cwd("codex", allow_batch=True)
+    from nexus.codex_doctor import bundled_codex  # noqa: PLC0415
+
+    bundle = bundled_codex() if not codex_path else None
+    codex = codex_path or (str(bundle) if bundle else which_off_cwd("codex", allow_batch=True))
     manual = f"codex plugin marketplace upgrade {MARKETPLACE_NAME}"
     if not codex:
-        from nexus.codex_doctor import bundled_codex  # noqa: PLC0415
-
-        if bundle := bundled_codex():
-            return f"Codex CLI absent from PATH. To update in Terminal, run `{bundle} plugin marketplace upgrade {MARKETPLACE_NAME}`."
         return f"Codex CLI unavailable. Check plugin updates with {manual}"
+    if bundle:
+        manual = f'\"{bundle}\" plugin marketplace upgrade {MARKETPLACE_NAME}'
     target = parse_version(wheel_version())
     if not target:
         return None
@@ -376,7 +377,7 @@ def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_pat
     missing = sorted(key for key in enabled if after.get(key, (0, 0, 0)) < target)
     if missing:
         return f"Codex plugins still behind or missing after refresh: {', '.join(missing)}. Check with {manual}"
-    return "Codex plugins updated. Start a new Codex session to load them."
+    return "Codex plugin files updated. Review the hooks and restart Codex Desktop before verifying a receiving thread."
 
 
 def converge_plugins(

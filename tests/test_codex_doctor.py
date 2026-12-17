@@ -240,7 +240,7 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
         return plugin_lockstep.converge_codex(home=codex_home, dry_run=False, run=run, codex_path="/bin/codex")
 
     first = upgrade()
-    assert first and "Codex plugins updated" in first
+    assert first and "Codex plugin files updated" in first
     assert (new / "hooks/hooks.json").read_bytes() == hooks
     answer = _first_run.codex_status_answer(setup_tools.NOTHING_MISSING)
     assert "stranded notice" in answer
