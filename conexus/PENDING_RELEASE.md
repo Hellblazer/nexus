@@ -47,4 +47,7 @@ it is until moved back deliberately.
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
+- `codex/conexus/skills/mailbox/SKILL.md`: a Codex wake reads, claims and replies to its mail, then ends the turn (nexus-c6t9v.3.5)
+- `codex/conexus/skills/peer-messaging/SKILL.md`: the same wake text in the peer-messaging render (nexus-c6t9v.3.5)
+
 ## Deferred to the next client release
