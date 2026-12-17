@@ -71,14 +71,17 @@
 #
 # Install cache (nexus-zzbtl): install-prev downloads the previous release's wheels (torch alone is 847 MB), and a slow
 # PyPI download ran the 7.76.0 start past its 900 s ceiling on chas twice. A bake therefore also keeps the uv wheel cache of
-# its cold install as a second store entry, <version>-install-<hash> beside the seed (key: version, platform, Python), and
-# the fetch above relays it into the host's install root (~/.cache/lab-remote/upgrade-rehearsal-installs,
-# $NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE). install-prev then runs the SAME `uv tool install --python 3.12 conexus==X.Y.Z`
-# with UV_CACHE_DIR set to the entry, so uv still resolves against PyPI and installs what it resolves; only wheels uv
-# already holds are not downloaded again. The "install (setup)" row of each table says which way it went and how many MB
-# uv still fetched; a host with no entry and a failed cached attempt install from PyPI as before, and neither changes what is
-# judged (--no-install-cache does the same on purpose and, like --no-seed-cache, is a non-default setting). A start with no entry in the store is listed as "INSTALL CACHES MISSING"; add it in
-# minutes, without a seed: scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version X.Y.Z.
+# its cold install as a second store entry, <version>-install-<hash> beside the seed (key: version, platform, Python), with a
+# digest of its files, and the fetch above relays it into the host's install root (~/.cache/lab-remote/upgrade-rehearsal-installs,
+# $NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE) and checks the digest after the unpack. install-prev then seeds the throwaway HOME's
+# own uv cache from the entry (hardlinks for the wheels, copies for the rest; the entry is never written, and UV_CACHE_DIR
+# stays unset so the judged package-upgrade step finds the same warm cache) and runs the SAME `uv tool install --python 3.12
+# conexus==X.Y.Z`: uv still resolves against PyPI and installs what it resolves, and only wheels it already holds are not
+# downloaded again. The "install (setup)" row of each table says which way it went, how many MB uv still fetched and how the
+# files were put in HOME. A host with no entry, an entry baked by another uv minor version, a failed digest check, or a cached
+# attempt that failed twice installs from PyPI as before, and none of that changes what is judged (--no-install-cache does the
+# same on purpose and, like --no-seed-cache, is a non-default setting). A start with no usable entry in the store is listed as
+# "INSTALL CACHES MISSING"; add it, with no seed: scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version X.Y.Z.
 #
 # Heavy: run it on a lab host, e.g.
 #   lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh

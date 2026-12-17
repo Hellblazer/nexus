@@ -51,8 +51,11 @@ relayed exactly like a seed entry, from its own root on a host (``~/.cache/lab-r
 ``$NEXUS_UPGRADE_REHEARSAL_INSTALL_CACHE``) into ``<shared root>/<platform>/`` beside the seeds, as group ``<version>-install``.
 ``fetch`` puts the seed and the install of each start in the host's two roots (``--no-install`` skips the install,
 ``--kind install`` fetches only it); ``bake`` makes both from one install (``--no-install-cache`` skips the install entry,
-``--install-only`` makes only it, in minutes). A start with no install entry is a line, ``INSTALL FETCH: none ...``: the run
-installs from PyPI as it always did.
+``--install-only`` makes only it). A start with no install entry is a line, ``INSTALL FETCH: none ...``, and a store entry this
+host will not take is ``needs-bake`` (baked by another uv minor version) or ``blamed`` (this host found that very copy
+defective and left a tombstone): the run installs from PyPI as it always did. A fetch checks the unpacked tree against the
+digest the bake recorded and stamps the store's ``tar_sha256`` into the entry, which is how a rebake under the same name
+reaches a host that already holds the old bake.
 
 Standard library only, plus the cache and format modules beside it (loaded by path, as the driver does).
 """

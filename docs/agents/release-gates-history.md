@@ -420,8 +420,11 @@ dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake` 
 The 7.76.0 start's `install-prev` ran past its 900 s ceiling twice on chas (2026-12-16, torch
 at 260 of 847 MB; a bake of the same version earlier that night got through), so a slow PyPI
 download failed the start as non-vacuity. A bake now also keeps the uv wheel cache of its cold
-install as a second store entry, `<version>-install-<hash>`, and the run points `UV_CACHE_DIR`
-at it for the same `uv tool install` (nexus-zzbtl).
+install as a second store entry, `<version>-install-<hash>`, with a digest of its files. A run
+seeds the throwaway HOME's own uv cache from it (hardlinks and copies; the entry is never
+written) and runs the same `uv tool install`, leaving `UV_CACHE_DIR` unset: a first version
+pointed `UV_CACHE_DIR` at the entry, which left HOME's cache empty, so the judged
+`package-upgrade` step (a 120 s ceiling) would have downloaded torch cold.
 
 Timings on record, each with its host. Seeding, a cache miss: 2721 s for 7.76.0 on hellmini,
 and 6050 s for the three cache-miss starts of the 8.10.2 serial run there (2026-12-16), which

@@ -15,9 +15,10 @@
 #      a fetch that cannot finish says why in part-N.fetch and in this output, and that start seeds in full; a store
 #      entry that cannot serve this tree (another SEED_FORMAT, Python or prepare command) is not relayed and is
 #      listed in one "SEEDS NEED A BAKE" block before dispatch, with the command that rebakes it;
-#      the same fetch puts each start's baked install cache (the uv wheel cache of its install-prev, so a slow PyPI download
-#      cannot pass that step's ceiling) in the host's install root; a start the store has none for is listed in one
-#      "INSTALL CACHES MISSING" block with the command that bakes it, and installs from PyPI as it always did (no gate input);
+#      the same fetch puts each start's baked install cache (the uv wheel cache of its install-prev, so that step does not wait
+#      on a PyPI download of torch) in the host's install root; a start the store has none for, or holds one this host
+#      refuses (a uv of another minor version, or a copy this host found defective), is listed in one "INSTALL CACHES
+#      MISSING" block with the command that bakes it, and installs from PyPI as it always did (no gate input);
 #   3. when every part has ended, `upgrade_rehearsal_merge.py merge` over the fetched verdicts, the exit
 #      codes and the last gate lines prints each start's step table and the usual "UPGRADE REHEARSAL GATE:
 #      <word> ..." last line, and this script exits with its code (0 PASSED, 1 FAILED, 2 NOT RUN or NOT THE
@@ -268,13 +269,14 @@ if [ "$SEED_FETCH" = 1 ]; then
         [ -f "$OUT/part-$n.fetch" ] || continue
         while IFS= read -r line; do
             MISSING+=("part $n (${HOST_LIST[$i]}): $line")
-        done < <(grep -E '^INSTALL FETCH: (none|needs-bake|failed) ' "$OUT/part-$n.fetch" || true)
+        done < <(grep -E '^INSTALL FETCH: (none|needs-bake|blamed|failed) ' "$OUT/part-$n.fetch" || true)
     done
     if [ "${#MISSING[@]}" -gt 0 ]; then
-        echo "INSTALL CACHES MISSING: these starts install their previous client from PyPI (a slow download can pass install-prev's 900 s ceiling; nothing else changes):"
+        echo "INSTALL CACHES MISSING: these starts install their previous client from PyPI (no gate input; a slow download can pass install-prev's 900 s ceiling):"
         printf '    %s\n' "${MISSING[@]}"
         INSTALL_STARTS="$(printf '%s\n' "${MISSING[@]}" | sed -nE 's/.*INSTALL FETCH: [a-z-]+ ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sort -u | paste -sd, -)"
-        echo "    bake them, on a host of each platform (minutes, no seed): scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version $INSTALL_STARTS"
+        echo "    bake them with no seed, on a host of the platform of each part named above (linux-x86_64: chas, which holds the store; darwin-arm64: hellmini): scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version $INSTALL_STARTS --platform <linux-x86_64|darwin-arm64>"
+        echo "    a bake on hellmini ends 'SAVED, NOT PUBLISHED' and is relayed from this laptop: scripts/upgrade_rehearsal_seed_store.py publish --kind install --from-version <start> --from hhildebrand@hellmini --to nxtest@chas"
     fi
 fi
 for i in "${!PLAN[@]}"; do
