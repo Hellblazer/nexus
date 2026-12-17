@@ -92,6 +92,8 @@ def test_a_host_with_no_store_saves_and_says_so(world: World, monkeypatch: pytes
     # the env var names a path, so this host does have a store location; unset it for the no-store case
     assert res.ok
     monkeypatch.delenv(st.SHARED_ENV)
+    # the default path is the store only on the store host; name another one so the case holds on chas too
+    monkeypatch.setenv(st.STORE_HOST_ENV, "no-such-store-host")
     shutil.rmtree(world.root / "cache")
     res = run_bake(world, shared=None)
     assert res.ok and res.published is None and res.reason == "no shared store on this host"

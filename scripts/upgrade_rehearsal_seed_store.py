@@ -329,13 +329,19 @@ class Published:
         return f"SEED PUBLISH: {self.status} {self.name}{extra}{': ' + self.reason if self.reason else ''}"
 
 
+def have_command(tool: str) -> str:
+    """A probe script that exits 0 when ``tool`` is on PATH and 1 when it is not. dash (``sh`` on chas and qwent) exits 127
+    from ``command -v`` for a missing tool, which ``Endpoint.test`` reads as a broken host, so the status is mapped here."""
+    return f"if command -v {shlex.quote(tool)} >/dev/null 2>&1; then exit 0; else exit 1; fi"
+
+
 def choose_codec(ep: Endpoint, forced: str | None = None) -> str:
     """zstd where the host has it, else gzip; ``forced`` (not None or ``auto``) is taken as given."""
     if forced and forced != "auto":
         if forced not in CODECS:
             raise StoreError(f"codec {forced!r} is not one of {sorted(CODECS)}")
         return forced
-    return "zstd" if ep.test("command -v zstd >/dev/null 2>&1") else "gzip"
+    return "zstd" if ep.test(have_command("zstd")) else "gzip"
 
 
 def _tar_compressed(cache: str, name: str, codec: str) -> str:
@@ -546,7 +552,7 @@ def fetch(
         if codec not in CODECS:
             raise StoreError(f"the entry is compressed with {codec!r}, which this fetch does not know")
         dec = CODECS[codec][2].split()[0]
-        if not target.test(f"command -v {dec} >/dev/null 2>&1"):
+        if not target.test(have_command(dec)):
             raise StoreError(f"{target.label} has no {dec} to unpack the entry; republish it with --codec gzip")
         token = uuid.uuid4().hex[:8]
         tmp = f".tmp-fetch-{name}.{token}"
