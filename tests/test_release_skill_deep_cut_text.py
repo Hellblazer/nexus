@@ -332,10 +332,13 @@ def test_each_rule_whose_script_is_not_on_develop_yet_names_a_procedure_that_wor
     for flag in ("--base", "--tip", "--proof"):
         assert f'"{flag}"' in script, flag
     assert "stress-new-tests" in (ROOT / "scripts" / "push_check_gate.py").read_text(encoding="utf-8")
-    # 11b: the comparison is by hand today
+    # 11b: neither proof carries to the back-merge, and gate_equivalence.py judges engine legs only
     step = _step("11b")
-    assert "Until the comparison command lands" in step
-    assert "git diff --name-only <green-sha> HEAD" in step
+    assert "Until the comparison command lands" not in step, "gate_equivalence.py refuses the docs-readers and write-seam legs"
+    assert "--leg <name>" not in step
+    assert "holds a merge" in step and "_push_proof_carry.py" in step, "the docs-readers carry refuses a range with a merge"
+    assert "write-seam proof never carries" in step
+    assert "engine legs only" in step
     assert "make the proof" in step and "cut bead" in step
     assert "An unverified equivalence is no proof" in step
 
@@ -361,13 +364,13 @@ def test_the_go_is_two_goes_and_the_prep_commit_is_defined() -> None:
     assert "before the pin commit is pushed" in _step("8")
 
 
-def test_11b_takes_proofs_by_gate_equivalence_and_carries_post_gate_notes() -> None:
+def test_11b_makes_both_proofs_on_the_merge_and_carries_post_gate_notes() -> None:
+    """Sam 2026-12-16 replaced input-keyed reuse of these two proofs with the docs-readers patch-id carry (which refuses a
+    merge) and the write-seam exact tree, so the back-merge has no reuse path: a hand input comparison is no proof."""
     step = _step("11b")
-    assert "gate equivalence" in step
-    assert "misses every input of that leg" in step
-    assert "--skip-docs-readers '<equivalence evidence>'" in step and "--skip-write-seam '<equivalence evidence>'" in step, (
-        "the path that exists today; --proof reuse needs the comparison command that has not landed"
-    )
+    assert "misses every input of that leg" not in step and "<equivalence evidence>" not in step
+    assert "make the proof of each leg on `M`" in step
+    assert "--skip-docs-readers '<reason>' --skip-write-seam '<reason>'" in step
     assert "post-gate note" in step and "release body" in step
 
 
