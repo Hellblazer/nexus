@@ -277,6 +277,29 @@ def test_a_forged_name_reaches_the_command_output_as_one_report_line(monkeypatch
     assert not any(ln.startswith("PUSH_RED_FIX_APPLIED") for ln in res.stdout.splitlines()), res.stdout
 
 
+def test_a_lone_surrogate_in_a_workflow_name_cannot_take_the_computed_refusal_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """click.echo raises UnicodeEncodeError on a lone surrogate; the report is report mode, so a red still exits 13 with its refusal shown."""
+    running = [ci_release_pr.Running(1, "release/v1", 11, "CI\ud800 name", "queued", "u\udfff")]
+    (line,) = ci_release_pr.report_lines(running)
+    line.encode("utf-8")   # the line itself is encodable: the surrogate is replaced where it is flattened
+    monkeypatch.setattr(ci_push_gate, "check", lambda *a, **k: ci_push_gate.Verdict(refuse=True, detail="open red", owner="i9", sha="a" * 40))
+    res = _invoke(monkeypatch, "--release-pr-ci", probe=lambda *a, **k: _probed(running))
+    assert res.exit_code == ci_cmd.CHECK_HOLD_REFUSED, (res.exit_code, res.output, repr(res.exception))
+    assert any(ln.startswith("PUSH_REFUSED_DEVELOP_RED") for ln in res.stdout.splitlines()), res.stdout
+
+
+def test_a_failure_while_printing_the_report_warns_and_the_refusal_still_exits_13(monkeypatch: pytest.MonkeyPatch) -> None:
+    running = [ci_release_pr.Running(1, "release/v1", 11, "CI", "queued", "u")]
+    monkeypatch.setattr(ci_push_gate, "check", lambda *a, **k: ci_push_gate.Verdict(refuse=True, detail="open red", owner="i9", sha="a" * 40))
+
+    def boom(_running: Any) -> list[str]:
+        raise UnicodeEncodeError("utf-8", "x", 0, 1, "surrogates not allowed")
+    monkeypatch.setattr(ci_release_pr, "report_lines", boom)
+    res = _invoke(monkeypatch, "--release-pr-ci", probe=lambda *a, **k: _probed(running))
+    assert res.exit_code == ci_cmd.CHECK_HOLD_REFUSED, (res.exit_code, repr(res.exception))
+    assert any(ln.startswith("PUSH_GATE_UNCHECKED release-pr-ci") for ln in res.stderr.splitlines()), res.stderr
+
+
 # ── the count line: a quiet pass says what it read ──────────────────────────────────────────────────────────────
 
 def test_the_probe_counts_the_release_prs_and_the_runs_it_examined() -> None:

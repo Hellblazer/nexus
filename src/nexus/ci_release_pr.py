@@ -108,7 +108,7 @@ _CONTROL_RUNS = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 def _one_line(text: str) -> str:
     """*text* on one line: a workflow name or URL is data from GitHub, and a newline in it must not start a line of its own
     (the push script reads the command's output line by line and acts on a ``PUSH_RED_FIX_APPLIED`` prefix)."""
-    return _CONTROL_RUNS.sub(" ", text).strip()
+    return _CONTROL_RUNS.sub(" ", text).encode("utf-8", "replace").decode("utf-8").strip()   # a lone surrogate would make click.echo raise
 
 
 def report_lines(running: Sequence[Running]) -> list[str]:

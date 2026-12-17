@@ -518,13 +518,12 @@ def _report_release_pr_ci() -> None:
         return
     try:
         probed = ci_release_pr.probe(deadline_s=deadline)
-    except Exception as exc:  # noqa: BLE001 -- report mode: a probe that fails never holds or breaks a push
+        for line in ci_release_pr.report_lines(probed.running):
+            click.echo(line)
+        click.echo(f"{ci_release_pr.REPORT} {ci_release_pr.COUNT_TOPIC} {probed.count_line()}")
+    except Exception as exc:  # noqa: BLE001 -- report mode: a probe or a print that fails never holds or breaks a push
         seen = (f"{type(exc).__name__}: {exc}".splitlines() or [""])[0][:300]
         click.echo(f"PUSH_GATE_UNCHECKED release-pr-ci could not be read ({seen}); the release-PR CI report was not made", err=True)
-        return
-    for line in ci_release_pr.report_lines(probed.running):
-        click.echo(line)
-    click.echo(f"{ci_release_pr.REPORT} {ci_release_pr.COUNT_TOPIC} {probed.count_line()}")
 
 
 @ci_group.command(name="check-hold")

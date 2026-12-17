@@ -909,3 +909,47 @@ def test_the_plugin_only_fast_lane_names_the_picks_gate_where_the_picks_happen()
     assert f"git fetch origin develop uv run python {_PICKS_GATE} --release-ref HEAD --base vX.Y.Z --develop origin/develop" in lane
     assert lane.index("git cherry-pick -x <sha>") < lane.index(_PICKS_GATE)
     assert "The picks gate refuses a pick whose develop twin has no green develop CI run yet" in lane
+
+
+def test_rule_6_decision_point_names_one_decision_on_both_counts_and_no_past_cut() -> None:
+    rule = _rule(6)
+    assert "after 5 `synchronize` records or at the next client release, whichever comes first" in rule
+    assert "0.1.213" not in _rules(), "the 0.1.213 cut has happened; a decision point cannot wait for it"
+    for rule_text in (_rule(5), rule):
+        assert "(colophon)" in rule_text and "halcyon" in rule_text
+        assert "one enforce-or-drop decision on both" in rule_text
+        assert "stay report-only" in rule_text
+
+
+def test_rule_5_gives_a_hold_counting_recipe_that_names_a_real_command() -> None:
+    rule = _rule(5)
+    assert "nx tuple rd board/ci/nexus-develop--push" in rule and "--all --json" in rule
+    assert 'select(.dims.kind == "push")' in rule
+    assert "K in flight above 0" in rule and "the denominator is the number of push records" in rule
+    assert "older client" in rule and "direct `git push` writes no record" in rule
+    # the command exists with the flags the recipe uses
+    cli = (ROOT / "src" / "nexus" / "commands" / "tuple_cmd.py").read_text(encoding="utf-8")
+    for flag in ('"--pattern"', '"--all"', '"--json"'):
+        assert flag in cli, f"the recipe uses {flag} but nx tuple rd has no such option"
+    # the jq expression parses the line the probe prints
+    assert "in flight" in (ROOT / "src" / "nexus" / "ci_release_pr.py").read_text(encoding="utf-8")
+
+
+def test_rule_6_carry_join_reads_the_attempt_jobs_and_counts_the_right_reds() -> None:
+    rule = _rule(6)
+    assert 'gh api --paginate "repos/Hellblazer/nexus/actions/runs/<run_id>/attempts/<run_attempt>/jobs?per_page=100"' in rule
+    assert "a check run has no `run_attempt`" in rule and "`filter=latest` hides a red that a rerun cleared" in rule
+    assert "a conclusion of `failure`" in rule and "named in the record's `carried`" in rule
+    assert "`pytest-gate` when the whole-run fan-in is the red step" in rule
+    assert "lint family or in the changelog readers" in rule and "is not a miss" in rule
+    assert "cancelled" in rule and "carries no information" in rule
+    assert "pytest-gate or any unit" not in rule, "the muddled wording is gone"
+    assert "commits/<N>/check-runs" not in rule, "the join does not read check runs"
+
+
+def test_rule_6_denominator_is_paginated_filtered_to_release_branches_and_skips_the_opening_run() -> None:
+    rule = _rule(6)
+    assert 'gh api --paginate "repos/Hellblazer/nexus/actions/workflows/ci.yml/runs?event=pull_request&per_page=100"' in rule
+    assert 'select(.head_branch | startswith("release/"))' in rule
+    assert "earliest run on each `head_branch`" in rule
+    assert "`carry-shadow-*` artifacts expire after 30 days" in rule
