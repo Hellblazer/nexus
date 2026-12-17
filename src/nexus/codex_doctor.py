@@ -192,6 +192,7 @@ class HookTrust:
     event: str
     status: str  # trusted, untrusted, modified, disabled, unverified or unknown (an event this check has no verified hash for)
     mailbox_peek: bool = False
+    mail_wake_context: str = ""
 
 
 def _installed_root(home: Path, plugin_id: str, *, require_unique: bool = False) -> Path | None:
@@ -251,7 +252,14 @@ def hook_trust(home: Path, deadline: float, *, require_unique: bool = False) -> 
                 peek = (event == "UserPromptSubmit" and not group.get("matcher")
                         and handler.get("type") == "mcp_tool" and handler.get("server") == "nexus"
                         and handler.get("tool") == "mailbox_peek" and handler.get("input", {}) == {})
-                out.append(HookTrust(event, status, mailbox_peek=peek))
+                wake_context = ""
+                if (status == "trusted" and event == "SessionStart" and not group.get("matcher")
+                        and handler.get("type") == "command"
+                        and handler.get("command") == "nx-hook codex-session-start --codex"):
+                    from nexus.codex_wake_context import read_policy  # noqa: PLC0415
+
+                    _, wake_context = read_policy(root)
+                out.append(HookTrust(event, status, mailbox_peek=peek, mail_wake_context=wake_context))
     return plugin_id, out
 
 

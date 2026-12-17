@@ -267,9 +267,8 @@ DOCUMENTED_NO_PROMPT = ("tuple_subscriptions", "tuple_in", "tuple_rd", "tuple_ac
 
 
 def _marker_text() -> str:
-    from nexus import codex_wake  # noqa: PLC0415
-
-    return " ".join(codex_wake.wake_marker(codex_wake.Owner("t", "i1", 1, 1, "2026-12-01T00:00:00Z", 1)).split())
+    path = Path(__file__).resolve().parents[1] / "codex/conexus/hooks/mail-wake.md"
+    return " ".join(path.read_text(encoding="utf-8").split())
 
 
 def test_every_tool_the_wake_marker_names_runs_without_an_approval_prompt(codex) -> None:
