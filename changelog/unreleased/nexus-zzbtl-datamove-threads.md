@@ -1,0 +1,3 @@
+### Changed
+
+- **A local install runs its data moves on three chunk workers.** The local supervisor starts the engine with `NX_DATA_MOVE_THREADS=3` (a value you export wins), and the engine passes it to dml_utils as `i_threads`, where it had been fixed at 1. The `rdr229-stamp-chunks` move is about 615 s of a 728 s upgrade on an 86,000-row store, 96% of it HNSW index inserts; four parallel sessions ran its batches 2.8 times faster. The engine clamps the value to 1-4, holds it to the free `max_worker_processes` slots, and reads it only on an engine started by the local supervisor (`NX_ENGINE_LOCAL=1`), so a managed engine still runs one worker. A run left by an earlier engine is brought to the new count when it resumes. (nexus-zzbtl)

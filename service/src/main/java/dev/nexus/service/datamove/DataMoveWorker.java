@@ -70,6 +70,19 @@ public final class DataMoveWorker implements AutoCloseable {
     /** The engine setting that overrides every move's {@code sleep_ms} for this environment. */
     public static final String SLEEP_ENV = "NX_DATA_MOVE_SLEEP_MS";
 
+    /**
+     * The engine setting for how many dml_utils workers (pg_background chunk workers) run a move's chunks at once. Read only
+     * by a local engine ({@link #LOCAL_ENV} is {@code 1}); a managed engine ignores it and runs one worker, as it always has.
+     */
+    public static final String THREADS_ENV = "NX_DATA_MOVE_THREADS";
+
+    /** The variable the local supervisor sets on the engine it spawns ({@code NexusService.ENGINE_LOCAL_ENV}); a managed engine never has it. */
+    public static final String LOCAL_ENV = "NX_ENGINE_LOCAL";
+
+    /** The worker counts {@link #THREADS_ENV} may name; a value outside is clamped, one that is not a number is ignored. */
+    public static final int MIN_THREADS = 1;
+    public static final int MAX_THREADS = 4;
+
     /** Every backend this worker opens is named with this prefix, then the engine's boot nonce. */
     static final String APPLICATION_NAME_PREFIX = "nexus-data-move-";
 
@@ -78,8 +91,11 @@ public final class DataMoveWorker implements AutoCloseable {
      * @param blockedRetry the least a blocked move waits before its next pass; the row's backoff ({@link MoveRetryPolicy}) is
      *                     applied as well, and is longer from the first retry
      * @param sleepOverrideMs {@code NX_DATA_MOVE_SLEEP_MS} clamped to the registry's bounds, or null when unset
+     * @param threadsOverride {@code NX_DATA_MOVE_THREADS} clamped to {@value #MIN_THREADS} through {@value #MAX_THREADS}, read on a
+     *                        local engine only; null on a managed engine, which runs one worker per CALL and leaves a run's
+     *                        stored worker count alone
      */
-    public record Settings(Duration pollInterval, Duration blockedRetry, Integer sleepOverrideMs) {
+    public record Settings(Duration pollInterval, Duration blockedRetry, Integer sleepOverrideMs, Integer threadsOverride) {
 
         public Settings {
             Objects.requireNonNull(pollInterval, "pollInterval");
@@ -89,15 +105,58 @@ public final class DataMoveWorker implements AutoCloseable {
             }
         }
 
-        public static Settings of(Integer sleepOverrideMs) {
-            return new Settings(Duration.ofSeconds(10), Duration.ofSeconds(30), sleepOverrideMs);
+        /** A worker with no thread override: one worker per CALL. */
+        public Settings(Duration pollInterval, Duration blockedRetry, Integer sleepOverrideMs) {
+            this(pollInterval, blockedRetry, sleepOverrideMs, null);
         }
 
-        /** The settings an engine boots with: the override from {@link #SLEEP_ENV}, clamped; a value that is not a number is ignored. */
+        public static Settings of(Integer sleepOverrideMs) {
+            return new Settings(Duration.ofSeconds(10), Duration.ofSeconds(30), sleepOverrideMs, null);
+        }
+
+        /** The settings an engine boots with: the overrides from {@link #SLEEP_ENV} and {@link #THREADS_ENV}, clamped; a value that is not a number is ignored. */
         public static Settings fromEnv(Function<String, String> env) {
+            return new Settings(Duration.ofSeconds(10), Duration.ofSeconds(30), sleepFromEnv(env), threadsFromEnv(env));
+        }
+
+        /**
+         * The worker count a local engine runs a move's chunks on: {@link #THREADS_ENV} clamped to {@value #MIN_THREADS} through
+         * {@value #MAX_THREADS}, and {@value #MIN_THREADS} for a value that is absent, blank or not a whole number (each logged as
+         * {@code event=data_move_threads}). Null on an engine that is not local ({@link #LOCAL_ENV} is not {@code 1}), whatever the
+         * variable says: a managed engine runs one worker and leaves a run's stored count alone, as before.
+         */
+        static Integer threadsFromEnv(Function<String, String> env) {
+            String local = env.apply(LOCAL_ENV);
+            String raw = env.apply(THREADS_ENV);
+            if (local == null || !local.strip().equals("1")) {
+                if (raw != null && !raw.isBlank()) {
+                    log.info("event=data_move_threads_ignored value=\"{}\" reason=\"not a local engine\"", raw);
+                }
+                return null;
+            }
+            if (raw == null || raw.isBlank()) {
+                log.info("event=data_move_threads applied={} reason=\"{} is not set\"", MIN_THREADS, THREADS_ENV);
+                return MIN_THREADS;
+            }
+            try {
+                long parsed = Long.parseLong(raw.strip());
+                int clamped = (int) Math.max(MIN_THREADS, Math.min(MAX_THREADS, parsed));
+                if (clamped != parsed) {
+                    log.warn("event=data_move_threads_clamped requested={} applied={}", parsed, clamped);
+                } else {
+                    log.info("event=data_move_threads applied={}", clamped);
+                }
+                return clamped;
+            } catch (NumberFormatException e) {
+                log.warn("event=data_move_threads_ignored value=\"{}\" reason=\"not an integer\" applied={}", raw, MIN_THREADS);
+                return MIN_THREADS;
+            }
+        }
+
+        private static Integer sleepFromEnv(Function<String, String> env) {
             String raw = env.apply(SLEEP_ENV);
             if (raw == null || raw.isBlank()) {
-                return of(null);
+                return null;
             }
             try {
                 long parsed = Long.parseLong(raw.strip());
@@ -105,16 +164,25 @@ public final class DataMoveWorker implements AutoCloseable {
                 if (clamped != parsed) {
                     log.warn("event=data_move_sleep_override_clamped requested={} applied={}", parsed, clamped);
                 }
-                return of(clamped);
+                return clamped;
             } catch (NumberFormatException e) {
                 log.warn("event=data_move_sleep_override_ignored value=\"{}\" reason=\"not an integer\"", raw);
-                return of(null);
+                return null;
             }
         }
 
         static int clampSleep(long ms) {
             return (int) Math.max(MIN_SLEEP_MS, Math.min(MAX_SLEEP_MS, ms));
         }
+    }
+
+    /**
+     * The worker count for one CALL: the setting, held to the {@code max_worker_processes} slots free now (a chunk worker is a
+     * background worker, and so is a parallel index build's), and never below 1 (the preflight has already refused a pass with
+     * no free slot).
+     */
+    static int effectiveThreads(int configured, int freeSlots) {
+        return Math.max(1, Math.min(configured, freeSlots));
     }
 
     private final AdminConnection admin;
@@ -911,6 +979,7 @@ public final class DataMoveWorker implements AutoCloseable {
         if (existing != null && existing.sleepMs() != sleepMs) {
             DataMoveRuns.setSleepMs(ctx, runLabel, sleepMs);
         }
+        int threads = threadsFor(ctx, move, runLabel, existing);
         long errorMark = DataMoveRuns.errorMark(ctx, runLabel);
 
         CallConnection conn;
@@ -932,9 +1001,9 @@ public final class DataMoveWorker implements AutoCloseable {
             if (tenant != null) {
                 conn.useTenant(tenant);
             }
-            log.info("event=data_move_call label={} run={} pid={}", move.label(), runLabel, conn.backendPid());
+            log.info("event=data_move_call label={} run={} pid={} threads={}", move.label(), runLabel, conn.backendPid(), threads);
             states.callStarted(move, runLabel, conn.backendPid());
-            conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs);
+            conn.call(move.template(), drivingSchema, drivingTable, runLabel, move.chunkSize(), sleepMs, threads);
         } catch (SQLException e) {
             if (stopped) {   // stop() cancelled the CALL at the server (57014): the engine's stop, not a failure to count
                 return stoppedPass(move, "run " + runLabel + " was cancelled by the worker's stop");
@@ -960,6 +1029,29 @@ public final class DataMoveWorker implements AutoCloseable {
         }
         MoveEvents.runComplete(move.label(), runLabel, tenant);
         return true;
+    }
+
+    /**
+     * How many dml_utils workers this CALL runs the run's chunks on. A managed engine has no override ({@link Settings#threadsOverride}
+     * is null): one worker, and a run's stored count is left alone. A local engine runs the setting, held to the background-worker
+     * slots free now ({@link #effectiveThreads}); a run created earlier, or resumed after a stop, keeps the count it stored (dml_utils
+     * ignores the CALL's), so the stored count is brought to the one this CALL names first.
+     */
+    private int threadsFor(DSLContext ctx, DataMove move, String runLabel, DataMoveRuns.ActiveRun existing) {
+        Integer configured = settings.threadsOverride();
+        if (configured == null) {
+            return 1;
+        }
+        int free = MovePreflight.freeWorkerSlots(ctx);
+        int threads = effectiveThreads(configured, free);
+        if (threads != configured) {
+            log.warn("event=data_move_threads_reduced label={} run={} configured={} free_slots={} applied={}",
+                move.label(), runLabel, configured, free, threads);
+        }
+        if (existing != null && existing.threads() != threads) {
+            DataMoveRuns.setThreads(ctx, runLabel, threads);
+        }
+        return threads;
     }
 
     /**

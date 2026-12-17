@@ -130,8 +130,19 @@ abstract class DataMoveIntegrationBase {
     /** A worker on {@code clock}: the one {@link DataMoveFailureHandler} writes its times with, and the one backoffs wait on. */
     DataMoveWorker worker(DmlUtilsInstaller installer, Integer sleepOverrideMs, FailureHandler failures,
                           MoveFinisher finisher, boolean singletonLockHeld, Clock clock) {
+        return worker(installer, sleepOverrideMs, null, failures, finisher, singletonLockHeld, clock);
+    }
+
+    /** A worker a local engine would run: {@code threadsOverride} is what {@code NX_DATA_MOVE_THREADS} gives (null: a managed engine's one worker). */
+    DataMoveWorker worker(DmlUtilsInstaller installer, Integer sleepOverrideMs, Integer threadsOverride,
+                          FailureHandler failures, MoveFinisher finisher) {
+        return worker(installer, sleepOverrideMs, threadsOverride, failures, finisher, true, Clock.systemUTC());
+    }
+
+    DataMoveWorker worker(DmlUtilsInstaller installer, Integer sleepOverrideMs, Integer threadsOverride,
+                          FailureHandler failures, MoveFinisher finisher, boolean singletonLockHeld, Clock clock) {
         var w = new DataMoveWorker(adminConnection, installer,
-            new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), sleepOverrideMs),
+            new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), sleepOverrideMs, threadsOverride),
             WORKER_NAME, clock, new MoveStates(clock), failures, finisher, singletonLockHeld);
         workers.add(w);
         return w;

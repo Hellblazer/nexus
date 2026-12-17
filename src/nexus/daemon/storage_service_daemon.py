@@ -163,6 +163,12 @@ CHUNK_KEY_CHECK_MODE_ENV = "NX_CHUNK_KEY_CHECK_MODE"
 #: chunks (``DataMoveWorker.SLEEP_ENV``; 0 to 60000, read at engine boot, unset or blank means each move keeps
 #: its own). The local launch sets 0 (nexus-880-upgrade-floor-wait, Sam 2026-12-14 "Fast moves on local").
 DATA_MOVE_SLEEP_ENV = "NX_DATA_MOVE_SLEEP_MS"
+#: The engine setting for how many dml_utils workers run one data move's chunks at once
+#: (``DataMoveWorker.THREADS_ENV``; the engine clamps it to 1-4 and reads it only when ``NX_ENGINE_LOCAL`` is ``1``,
+#: so a managed engine keeps one worker). The local launch sets 3 (nexus-zzbtl): the rdr229-stamp-chunks move is
+#: 96% HNSW inserts, and four parallel sessions measured 2.8x faster than one.
+DATA_MOVE_THREADS_ENV = "NX_DATA_MOVE_THREADS"
+DATA_MOVE_THREADS_DEFAULT = "3"
 
 
 class HealthProbe(Enum):
@@ -1681,6 +1687,13 @@ class StorageServiceSupervisor:
         # (a throttled run sets one); a blank value is "unset", as for the two settings above.
         if not env.get(DATA_MOVE_SLEEP_ENV, "").strip():
             env[DATA_MOVE_SLEEP_ENV] = "0"
+        # nexus-zzbtl: the chunk moves run on three dml_utils workers on a local store, not one (the stamp of
+        # nexus.chunks is about 615 s of a 728 s upgrade on 86k rows, 96% of it HNSW inserts that parallelise: 2.8x with
+        # four sessions). Three leaves max_worker_processes (8) room for the index builds' parallel workers. The engine
+        # clamps the value to 1-4 and reads it only beside the NX_ENGINE_LOCAL=1 set above, so a managed engine, which
+        # this supervisor never starts, keeps one worker. An operator's own value wins; a blank value is "unset".
+        if not env.get(DATA_MOVE_THREADS_ENV, "").strip():
+            env[DATA_MOVE_THREADS_ENV] = DATA_MOVE_THREADS_DEFAULT
 
         # nexus-ogccs: pass the provisioner's resolved onnx_models root
         # explicitly so supervisor and engine agree by construction. The

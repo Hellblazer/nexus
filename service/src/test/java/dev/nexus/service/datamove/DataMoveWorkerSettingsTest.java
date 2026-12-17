@@ -34,6 +34,62 @@ class DataMoveWorkerSettingsTest {
         assertThat(override("fast")).as("not a number: ignored").isNull();
     }
 
+    private static Integer threads(String value, boolean local) {
+        Map<String, String> env = new java.util.HashMap<>();
+        if (value != null) {
+            env.put(DataMoveWorker.THREADS_ENV, value);
+        }
+        if (local) {
+            env.put(DataMoveWorker.LOCAL_ENV, "1");
+        }
+        return DataMoveWorker.Settings.fromEnv(env::get).threadsOverride();
+    }
+
+    /** nexus-zzbtl: a local engine's worker count is 1 through 4, and anything it cannot read is 1. */
+    @Test
+    void threadsOverride_onALocalEngine_isClampedToOneThroughFour_andUnreadableIsOne() {
+        assertThat(threads(null, true)).as("absent").isEqualTo(1);
+        assertThat(threads("", true)).as("blank").isEqualTo(1);
+        assertThat(threads("   ", true)).as("whitespace").isEqualTo(1);
+        assertThat(threads("many", true)).as("not a number").isEqualTo(1);
+        assertThat(threads("2.5", true)).as("not an integer").isEqualTo(1);
+        assertThat(threads("0", true)).isEqualTo(1);
+        assertThat(threads("-3", true)).isEqualTo(1);
+        assertThat(threads("1", true)).isEqualTo(1);
+        assertThat(threads("3", true)).isEqualTo(3);
+        assertThat(threads(" 3 ", true)).as("surrounding whitespace is ignored").isEqualTo(3);
+        assertThat(threads("4", true)).isEqualTo(4);
+        assertThat(threads("9", true)).as("above the ceiling").isEqualTo(4);
+        assertThat(threads("99999999999999", true)).as("beyond an int").isEqualTo(4);
+    }
+
+    /** nexus-zzbtl: a managed engine never has NX_ENGINE_LOCAL; the variable is not read there, whatever it says. */
+    @Test
+    void threadsOverride_onAnEngineThatIsNotLocal_isNeverSet() {
+        assertThat(threads(null, false)).isNull();
+        assertThat(threads("3", false)).as("NX_DATA_MOVE_THREADS without NX_ENGINE_LOCAL").isNull();
+        assertThat(threads("4", false)).isNull();
+        var env = Map.of(DataMoveWorker.THREADS_ENV, "3", DataMoveWorker.LOCAL_ENV, "0");
+        assertThat(DataMoveWorker.Settings.fromEnv(env::get).threadsOverride()).as("NX_ENGINE_LOCAL is exactly 1").isNull();
+    }
+
+    @Test
+    void threadsEnvAndLocalEnv_areTheNamesTheSupervisorSets() {
+        assertThat(DataMoveWorker.THREADS_ENV).isEqualTo("NX_DATA_MOVE_THREADS");
+        assertThat(DataMoveWorker.LOCAL_ENV).isEqualTo("NX_ENGINE_LOCAL");
+    }
+
+    /** The worker count a CALL is given: the setting, held to the background-worker slots the cluster has free, never below 1. */
+    @Test
+    void effectiveThreads_isHeldToTheFreeWorkerSlots_andNeverBelowOne() {
+        assertThat(DataMoveWorker.effectiveThreads(3, 8)).isEqualTo(3);
+        assertThat(DataMoveWorker.effectiveThreads(3, 3)).isEqualTo(3);
+        assertThat(DataMoveWorker.effectiveThreads(3, 2)).isEqualTo(2);
+        assertThat(DataMoveWorker.effectiveThreads(4, 1)).isEqualTo(1);
+        assertThat(DataMoveWorker.effectiveThreads(3, 0)).as("the preflight blocks a pass with no slot; never ask for none").isEqualTo(1);
+        assertThat(DataMoveWorker.effectiveThreads(1, 8)).isEqualTo(1);
+    }
+
     private static DataMove move(String label) {
         return new DataMove(label, "t", "s", "t", 10, 0, 1000, "v", null, null, null, null, 0, null, null, DataMove.DEFAULT_VERIFY_STATEMENT_TIMEOUT_MS);
     }
