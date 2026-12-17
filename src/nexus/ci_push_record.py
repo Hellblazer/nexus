@@ -15,7 +15,8 @@ did land is not doubled) is tried so the chain keeps its link. Only the T1 sessi
 still rides the write, so a process that holds one gets the record stamped by it, and one that does not writes it unstamped;
 the status line says which was written, and which of the two it is. A push that
 overrode the develop-red hold carries the reason in the body as ``red_fix``, on either record, so the board shows every
-escape, and so does each push-time check it overrode (``skips``, a name to reason map: ``--skip CHECK=REASON``, nexus-igea9).
+escape, and so does each push-time check it overrode (``skips``, a name to reason map: ``--skip CHECK=REASON``, nexus-igea9). A ``docs-readers-carried`` entry in ``skips`` records a carried proof (the docs-readers proof of the pre-rebase
+commit stood for the tip), not an override.
 The whole body stays under the template's cap (:data:`BODY_MAX_BYTES`, ``max_body_bytes`` in ``board-ci.yaml``), so
 the reason is cut by serialized UTF-8 bytes, never by characters, and control characters and newlines in it become spaces.
 Nothing here raises: the caller's push has already landed.

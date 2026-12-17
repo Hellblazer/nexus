@@ -72,7 +72,8 @@
 #     --red-fix <reason>          NX_PUSH_RED_FIX (push to develop while a red it did not cause is open and you are
 #                                 neither its owner nor a suspect's pusher; see "Hold your pushes" below)
 #     --proof <file>              A scripts/watched_pytest.py --status file proving a heavy check leg green on this tip's
-#                                 tree (see "Check gate" below). Repeatable; each is checked, none is a skip.
+#                                 tree, or, for docs-readers, on the tree of a commit whose own patches are this tip's over an
+#                                 older base (a rebase; see "Check gate" below). Repeatable; each is checked, none is a skip.
 #     --skip-<check> <reason>     Override ONE check of the check gate, on the record. <check> is file-size, changelog,
 #                                 changelog-coverage, context-budget, ruff, wire-ledger, cloud-leg, plugin-ledger, pg-cluster, docs-readers, write-seam, or
 #                                 check-gate (the whole gate, for a gate that cannot start). Flags only, with no
@@ -196,14 +197,25 @@
 # (bar the one opt-in NX_CLOUDLEG_REAL_RUN skip of the cloud-leg file) are refusals, never passes or skips. Two heavy legs are not
 # run here but need a PROOF (--proof <file>, repeatable: the status file of scripts/watched_pytest.py): the docs-readers
 # selection when docs/ changes, the write-seam behavioural gate when ci.yml's write-seam path filter matches. A proof counts only
-# for the tip's own tree sha, from a checkout with no tracked change and no untracked file but a run's own *.json / *.log, passed,
+# for the tip's own tree sha (a docs-readers proof of another tree counts after a rebase: see CARRIED PROOF below), from a checkout
+# with no tracked change and no untracked file but a run's own *.json / *.log, passed,
 # with the leg's own command (every selected file, exactly one -m with CI's expression, -o addopts= and nothing else that changes
 # the configuration: no -c, --rootdir, -p or other -o, and no -k, --ignore, --deselect, --lf, -x, --co and the like). The refusal
 # prints how to make one: three steps on chas, (a) `lab-remote --host chas! -c lab-s -- true` from a clean worktree at the tip
 # (it warms the copy and prints its path), (b) `ssh nxtest@chas`, cd into that copy, `scripts/build-gate-jar.sh --lab-run lab-m`
 # (the engine build, unwrapped: AGENTS.md rule 13), (c) `lab-remote --host chas! -c lab-m --fetch <docs|seam>.json -- python3
 # scripts/watched_pytest.py --status <file> -- uv run pytest ...`; and the whole re-push line with --proof. An accepted proof is
-# printed (PUSH_PROOF_ACCEPTED: tree, start, duration, host) and its particulars go into the push record body. A red or a missing
+# printed (PUSH_PROOF_ACCEPTED: tree, start, duration, host) and its particulars go into the push record body.
+# CARRIED PROOF (Sam, 2026-12-16): a docs-readers proof whose tree is not the tip's counts when it carries `head` (the commit
+# watched_pytest.py ran on) and the tip's own commits are the proof's own commits over a base that moved forward (the proof's tree
+# is its head's tree; its base is an ancestor of the tip's base; the commits from each base to its end are non-empty, hold no merge
+# and have the same `git patch-id --verbatim` sequence). The gate prints PUSH_PROOF_CARRIED before PUSH_PROOF_ACCEPTED, and the push
+# record names it as a `docs-readers-carried` entry under skips (a record of the carry, not an override; --proof-info has no field for it). It
+# does NOT show that the docs readers pass over the new upstream commits, from any upstream commit (code included: the readers
+# read src, tests and service); a clash shows up as a develop CI red, in the shard matrix on a code push or in test-docs-readers on
+# a docs-only push. Still forcing a rerun: a changed own patch (whitespace included), an extra, missing or reordered own commit,
+# a merge among the own commits, an upstream edit within a hunk's context lines, a new docs-reader test file upstream, and a proof
+# made before the head stamp. (Rule: scripts/_push_proof_carry.py.) A red or a missing
 # proof refuses the push (PUSH_REFUSED_<CHECK>, exit 14) with the command to reproduce it; --skip-<check> '<reason>' (flags only)
 # overrides one, and the reason goes on stdout (PUSH_CHECK_SKIPPED) and into the push record body. THE RELEASE BACK-MERGE into
 # develop carries pyproject.toml, uv.lock, docs and plugin files, so it needs BOTH proofs (docs-readers and write-seam) or
@@ -661,7 +673,7 @@ fi
 # and the two record arrays below are shared with the check gate further down.
 # It also runs on the print-only first step of --allowed-paths-from-range (exit 7, nothing pushed), on purpose: the pusher gets the report
 # while reading the file list, and the second step (the push) reuses the greens from the hand-over file instead of running them again.
-_check_skip_records=()   # "check=reason" for each check overridden by name; the push record carries them
+_check_skip_records=()   # "check=reason" for each check overridden by name, and "<leg>-carried=<text>" for a carried proof; the push record carries them
 _check_proof_records=()  # "leg=tree12,started,seconds,host" for each proof accepted; the push record carries them
 _check_python_ok() {
   "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
@@ -1120,6 +1132,10 @@ if [[ "$branch" == "develop" ]]; then
         # override like a skip, and goes in the record as "<check>-report=<reason>".
         _check_rest="${_check_line#PUSH_CHECK_LEDGER_MODE }"
         _check_skip_records+=("${_check_rest%% *}-report=${_check_rest#* reason=}")
+      elif [[ "$_check_line" == "PUSH_PROOF_CARRIED "* ]]; then
+        # "PUSH_PROOF_CARRIED <leg> from tree X to tree Y, N upstream commits (...)": the record names the carry as "<leg>-carried=<text>".
+        _check_rest="${_check_line#PUSH_PROOF_CARRIED }"
+        _check_skip_records+=("${_check_rest%% *}-carried=${_check_rest#* }")
       elif [[ "$_check_line" == "PUSH_PROOF_ACCEPTED "* ]]; then
         # "PUSH_PROOF_ACCEPTED <leg> tree=<12> started_at=<iso> elapsed_s=<n> host=<h> file=<f>": no field holds a space.
         read -r _ _pp_leg _pp_tree _pp_start _pp_secs _pp_host _ <<<"$_check_line"

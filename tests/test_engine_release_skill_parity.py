@@ -645,7 +645,10 @@ def test_gate_equivalence_is_a_rule_that_carries_only_step_2_until_inputs_are_li
     assert "the proofs of a push" not in ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8")
     for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
         flat = " ".join(doc.read_text(encoding="utf-8").split())
-        assert "the docs proof is run again" in flat, f"{doc.name}: the step that works today, until the push gate accepts a carried proof"
+        # The push gate accepts a carried docs proof (nexus-zzbtl): the docs name the rule and the risk it takes.
+        assert "the docs proof is run again" not in flat, f"{doc.name} still says a rebase reruns the docs proof"
+        assert "PUSH_PROOF_CARRIED" in flat, f"{doc.name} must name the carried docs proof"
+        assert "does not show that the docs readers pass over the new upstream commits" in flat, f"{doc.name} must state what a carried proof does not show"
 
 
 def _flat(path: Path) -> str:

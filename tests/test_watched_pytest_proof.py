@@ -51,6 +51,12 @@ def test_a_clean_run_is_stamped_with_the_tree_it_ran_on_and_pytests_summary(repo
     assert "2 passed" in status["summary"] and " in " in status["summary"]
 
 
+def test_a_clean_run_names_the_commit_it_ran_on_so_a_rebase_can_carry_its_proof(repo: Path) -> None:
+    """``head`` is the commit whose tree the proof proves: the gate checks the two against each other before it carries the proof."""
+    _code, status = _watch(repo, repo / "status.json")
+    assert status["head"] == _vcs("rev-parse", "HEAD", cwd=repo) and status["tree"] == _vcs("rev-parse", f"{status['head']}^{{tree}}", cwd=repo)
+
+
 def test_an_uncommitted_change_to_a_tracked_file_marks_the_run_dirty(repo: Path) -> None:
     (repo / "test_case.py").write_text("def test_a():\n    pass\n\ndef test_b():\n    pass\n\ndef test_c():\n    pass\n")
     _code, status = _watch(repo, repo / "status.json")
@@ -118,4 +124,4 @@ def test_outside_a_repository_the_stamp_is_absent_not_invented(tmp_path: Path) -
         env={**os.environ, "NX_TEST_T2_SUBSTRATE": "none", "GIT_CEILING_DIRECTORIES": str(tmp_path)},
     )
     status = json.loads((env_dir / "status.json").read_text())
-    assert proc.returncode == 0 and status["tree"] is None and status["tree_dirty"] is None and "1 passed" in status["summary"]
+    assert proc.returncode == 0 and status["tree"] is None and status["tree_dirty"] is None and status["head"] is None and "1 passed" in status["summary"]

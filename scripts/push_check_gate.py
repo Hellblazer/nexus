@@ -58,10 +58,26 @@ imported inside ``run_stress_leg`` so a fault loading it is a ``PUSH_CHECK_NOTE`
 
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
-only when its tree is the tip's tree, the run was clean, its command is the leg's command (every selected file, the
+only when its tree is the tip's tree (a docs-readers proof of another tree: below), the run was clean, its command is the leg's command (every selected file, the
 markers CI uses, no option that narrows the run, exactly one ``-m``), the state is ``passed`` and the summary shows enough
 tests passing and none failed, erroring or (for the write-seam, whose prerequisite skip is how it goes vacuous) skipped. An
 accepted proof is printed (tree, start, duration, host) and its particulars go into the push record.
+
+A docs-readers proof of ANOTHER tree is carried across a rebase (Sam, 2026-12-16; the rule is ``scripts/_push_proof_carry.py``)
+when the proof carries ``head`` (the commit ``watched_pytest.py`` ran on) and: the proof's ``tree`` is that commit's tree; every
+other check of the proof holds for its own tree (clean, passed, whole command, counts, floor); the proof's base (merge-base of
+``head`` and ``--base``) is an ancestor of the tip's base (merge-base of ``--tip`` and ``--base``); and the commits from each base
+to its end are non-empty, hold no merge and have the same ``git patch-id --verbatim`` sequence (same patches, same order,
+whitespace counted). Then ``PUSH_PROOF_CARRIED docs-readers from tree X to tree Y, N upstream commits`` is printed before the
+``PUSH_PROOF_ACCEPTED`` line (and the push record names it), and a proof of the tip's own tree outranks a carried one whatever the
+``--proof`` order. A refusal appends ``not carried across the rebase: <the condition that failed>``. A proof without ``head`` and
+the write-seam proof keep the exact-tree rule.
+A carried proof does not show that the docs readers pass over the new upstream commits, from any upstream commit (code included,
+since the readers read src, tests and service); a clash then shows up as a develop CI red, in the shard matrix on a code push or in
+test-docs-readers on a docs-only push. That is the risk Sam took on. What still forces a rerun: a changed own patch (whitespace
+included), an extra, missing or reordered own commit, a merge among the own commits, an upstream edit within a hunk's context
+lines (the patch id hashes context), a new docs-reader test file upstream (the proof must name every file the tip's selector
+picks), and a proof made before the head stamp.
 
 wire-ledger REPORTS and does not refuse (RDR-258 Phase 2, nexus-2jomg.3): its exit 1 (an undeclared both-halves commit, or a stale
 ledger entry) prints ``PUSH_CHECK_REPORT wire-ledger ...`` with the script's output and the push goes on, ``PUSH_CHECKS_PASSED`` carrying
@@ -1059,6 +1075,36 @@ def proof_problem(proof: dict, leg: str, tree_sha: str, expected_files: list[str
     return None
 
 
+#: Legs whose proof may be carried across a rebase (Sam, 2026-12-16). The write-seam stays on the exact-tree rule.
+CARRIED_LEGS = ("docs-readers",)
+
+
+def judge_proof(proof: object, leg: str, repo: Path, base: str, tip: str, tree_sha: str, files: list[str]) -> tuple[str | None, str]:
+    """``(problem, carried)``: why *proof* does not prove *leg* at the tip, or None and, when it is a proof of another tree that
+    the carry rule (``scripts/_push_proof_carry.py``) accepts, the ``PUSH_PROOF_CARRIED`` line to print ("" for a proof of the tip's
+    own tree). The module is imported here, so a fault loading it leaves the exact-tree rule and says so."""
+    if not isinstance(proof, dict):
+        return str(proof), ""
+    problem = proof_problem(proof, leg, tree_sha, files)
+    ran_on = proof.get("tree")
+    if problem is None or not ran_on or ran_on == tree_sha or not proof.get("head"):
+        return problem, ""                                             # no head: an older proof, the exact-tree rule as ever
+    if leg not in CARRIED_LEGS:                                        # the write-seam never carries: no import, no carry text
+        return problem, ""
+    try:
+        import _push_proof_carry as carry  # noqa: PLC0415 -- the guarded import is the point
+    except Exception as exc:  # noqa: BLE001
+        return f"{problem}; not carried: scripts/_push_proof_carry.py did not load ({type(exc).__name__}: {exc})", ""
+    if (other := proof_problem(proof, leg, str(ran_on), files)) is not None:   # wrong in more than its tree: say what
+        return other, ""
+    why, upstream, own = carry.carry_problem(proof, repo, base, tip)
+    if why is not None:
+        return f"{problem}; not carried across the rebase: {why}", ""
+    return None, (f"PUSH_PROOF_CARRIED {leg} from tree {str(ran_on)[:12]} to tree {tree_sha[:12]}, {upstream} upstream "
+                  f"commit{'' if upstream == 1 else 's'} (proof head {str(proof['head'])[:12]}; {own} own patch(es) identical, in order; "
+                  "not shown over upstream)")
+
+
 def docs_reader_files(tree: Path, python: str) -> list[str]:
     proc = subprocess.run([python, "scripts/select_docs_reader_tests.py", "--repo", "."], cwd=tree, capture_output=True,
                           text=True, env=_env(), check=False)
@@ -1293,13 +1339,19 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
             files = docs_reader_files(tree, python) if name == "docs-readers" else list(WRITE_SEAM_TESTS)
             problems: list[str] = []
             accepted: tuple[Path, dict] | None = None
+            carried = ""
             for path, proof in loaded_proofs:
-                problem = proof_problem(proof, name, tree_sha, files) if isinstance(proof, dict) else str(proof)
-                if problem is None:
-                    accepted = (path, proof)
+                problem, line = judge_proof(proof, name, repo, base, tip, tree_sha, files)
+                if problem is not None:
+                    problems.append(f"{path.name}: {problem}")
+                    continue
+                if accepted is None or carried:                         # a proof of the tip's own tree outranks a carried one
+                    accepted, carried = (path, proof), line
+                if not carried:
                     break
-                problems.append(f"{path.name}: {problem}")
             if accepted is not None:
+                if carried:
+                    print(carried, file=out)
                 print(proof_line(name, accepted[1], accepted[0]), file=out)
                 ran.append(f"{name}(proof)")
                 continue
