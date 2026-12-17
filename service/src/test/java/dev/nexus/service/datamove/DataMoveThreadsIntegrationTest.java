@@ -44,9 +44,11 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     /** 0.5 s a chunk: a run of {@value #SLOW_CHUNK} rows a chunk takes seconds, so a test can stop it part way. */
     private static final String SLOW = "slow-stamp-template.sql";
     private static final int SLOW_CHUNK = 5_000;
-    /** 3 s a chunk, five chunks of {@value #HOLD_CHUNK} rows: a dead CALL's workers outlast the next engine's start. */
+    /** 8 s a chunk, five chunks of {@value #HOLD_CHUNK} rows: a dead CALL's workers outlast the next engine's start by seconds. */
     private static final String HOLD = "hold-stamp-template.sql";
     private static final int HOLD_CHUNK = 20_000;
+    /** How long the new CALL's lock wait is sampled for: half the hold, so a slow host still samples inside it. */
+    private static final Duration SAMPLE_WINDOW = Duration.ofSeconds(4);
 
     private DataMoveWorker threaded(Integer sleepOverrideMs, Integer threadsOverride) {
         var w = worker(installed(), sleepOverrideMs, threadsOverride, FailureHandler.BLOCK_ALWAYS, MoveFinisher.RUNS_ONLY);
@@ -99,11 +101,31 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
             .fetchOne(0, Integer.class);
     }
 
-    /** Chunk workers blocked on a row lock right now: a chunk's claim of a boundary another transaction holds. */
-    private int chunkWorkersWaitingOnALock() {
-        return ctx().fetchCount(table("pg_catalog", "pg_stat_activity"), DSL.field(DSL.name("query"), String.class).like("%process_migration_chunk%")
-            .and(DSL.field(DSL.name("backend_type"), String.class).ne("client backend"))
-            .and(DSL.field(DSL.name("wait_event_type"), String.class).eq("Lock")));
+    private static final Field<Integer> ACTIVITY_PID = DSL.field(DSL.name("pid"), Integer.class);
+
+    /** The chunk workers running now: background backends whose statement is a {@code process_migration_chunk} call. */
+    private java.util.Set<Integer> chunkWorkerPids() {
+        return java.util.Set.copyOf(ctx().select(ACTIVITY_PID).from(table("pg_catalog", "pg_stat_activity"))
+            .where(DSL.field(DSL.name("query"), String.class).like("%process_migration_chunk%"))
+            .and(DSL.field(DSL.name("backend_type"), String.class).ne("client backend")).fetch(ACTIVITY_PID));
+    }
+
+    /**
+     * Chunk workers other than {@code blockers} that a backend in {@code blockers} is blocking right now: a chunk's claim of a
+     * boundary row that a named worker holds ({@code pg_blocking_pids}), so a lock wait on anything else does not count.
+     */
+    private int chunkWorkersBlockedBy(java.util.Set<Integer> blockers) {
+        Field<Integer[]> blocking = DSL.function("pg_blocking_pids", SQLDataType.INTEGER.getArrayDataType(), ACTIVITY_PID);
+        int n = 0;
+        for (var row : ctx().select(ACTIVITY_PID, blocking).from(table("pg_catalog", "pg_stat_activity"))
+            .where(DSL.field(DSL.name("query"), String.class).like("%process_migration_chunk%"))
+            .and(DSL.field(DSL.name("backend_type"), String.class).ne("client backend")).fetch()) {
+            Integer[] by = row.value2();
+            if (!blockers.contains(row.value1()) && by != null && java.util.Arrays.stream(by).anyMatch(blockers::contains)) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** How many pairs of the run's chunks were claimed and finished while another was: two chunks ran at once. */
@@ -309,7 +331,7 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
     }
 
     /**
-     * The new engine starts while the dead one's chunk workers are still inside their chunk. Each of those chunks takes 3 s, the
+     * The new engine starts while the dead one's chunk workers are still inside their chunk. Each of those chunks takes 8 s, the
      * second worker is built before the kill (its schema migration is behind it), and the kill waits until two chunk workers
      * are in flight, so the new CALL starts well inside them. Its coordinator picks the lowest chunks not yet completed, which are
      * the ones the dead CALL's workers hold; each of its own workers blocks on the boundary's row lock, and sees the boundary
@@ -331,19 +353,22 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
         assertThat(MovePreflight.freeWorkerSlots(ctx())).as("chunk workers of the dead CALL are still in their chunk")
             .isLessThanOrEqualTo(baselineFree - 2);
 
+        var orphans = chunkWorkerPids();   // the dead CALL's workers: no other chunk worker exists yet
+        assertThat(orphans).as("chunk workers of the dead CALL").hasSizeGreaterThanOrEqualTo(2);
+
         var resumed = async(second::runCycle);
-        long waiting = 0;
-        long until = System.nanoTime() + Duration.ofSeconds(2).toNanos();
-        while (waiting == 0 && System.nanoTime() < until) {
-            waiting = chunkWorkersWaitingOnALock();
+        long blocked = 0;
+        long until = System.nanoTime() + SAMPLE_WINDOW.toNanos();   // well inside the hold: the orphans are still in their chunk
+        while (blocked == 0 && System.nanoTime() < until) {
+            blocked = chunkWorkersBlockedBy(orphans);
             Thread.sleep(10);
         }
         assertThat(resumed.get(2, TimeUnit.MINUTES)).isEqualTo(1);
 
         assertThat(callStart.get()).as("the new CALL started").isNotNull();
+        assertThat(blocked).as("a chunk worker of the new CALL was blocked by a worker of the dead CALL").isPositive();
         assertThat(chunksRunningAt("m-nodrain", callStart.get())).as("chunks of the dead CALL still running when the new CALL started")
             .isGreaterThanOrEqualTo(2);
-        assertThat(waiting).as("a chunk worker of the new CALL waited on the boundary a dead worker held").isPositive();
         var end = progress("m-nodrain");
         assertThat(end.done()).isEqualTo(end.total()).isEqualTo(midway.total());
         assertEveryRowMovedOnce("plain_rows", ROWS);
@@ -462,6 +487,33 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
         assertThat(warned.stream().filter(l -> l.contains("event=data_move_threads_reduced")).count())
             .as("one warning for a reduction that held across two passes").isEqualTo(1);
         assertEveryRowMovedOnce("plain_rows", ROWS);
+    }
+
+    /**
+     * A move that completes is forgotten, and with it the worker count its runs last applied: the run labelled with the move's
+     * own label and the runs of its tenants and leaves ({@code <label>/...}). A move whose label merely starts the same way
+     * ({@code -rerun-10} against {@code -rerun-1}, {@code -1x}) and a run that ends in the label are not its runs.
+     */
+    @Test
+    void aMoveThatCompletes_dropsItsOwnRunsFromTheLastAppliedMemory_andNoNearMiss() throws Exception {
+        register("m-prune-rerun-1", "plain_rows", 2_000, 0);
+        var worker = worker(installed(), 0, 3, FailureHandler.BLOCK_ALWAYS, new MoveFinisher() {
+            @Override
+            public Result finish(Context context) {
+                return Result.completed();
+            }
+        });
+        worker.threadedMoves = label -> true;
+        worker.lastApplied.put("m-prune-rerun-1/t1/leaf_a", 2);
+        worker.lastApplied.put("m-prune-rerun-10", 2);
+        worker.lastApplied.put("m-prune-rerun-10/t1/leaf_a", 2);
+        worker.lastApplied.put("m-prune-rerun-1x", 2);
+        worker.lastApplied.put("other/m-prune-rerun-1", 2);
+
+        assertThat(worker.runCycle()).isEqualTo(1);
+
+        assertThat(worker.lastApplied).as("the move's own run (recorded by this pass) and its tenant run are gone, the rest stay")
+            .containsOnlyKeys("m-prune-rerun-10", "m-prune-rerun-10/t1/leaf_a", "m-prune-rerun-1x", "other/m-prune-rerun-1");
     }
 
     /**

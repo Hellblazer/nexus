@@ -821,7 +821,7 @@ public final class DataMoveWorker implements AutoCloseable {
      */
     private final Set<String> libraryBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** The worker count the last pass applied to each run (by run label): a reduction is warned about when this changes. */
-    private final java.util.Map<String, Integer> lastApplied = new java.util.concurrent.ConcurrentHashMap<>();
+    final java.util.Map<String, Integer> lastApplied = new java.util.concurrent.ConcurrentHashMap<>();   // package-private: a test reads what forgetMove prunes
 
     /** The floor's name for a missing worker library ({@link BootFloor#PG_BACKGROUND}, or {@link BootFloor#DATA_MOVE_LIBRARIES}). */
     static String causeOf(String installReason) {
