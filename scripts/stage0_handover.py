@@ -120,7 +120,8 @@ def _make_private_dir(path: Path) -> bool:
 #: The names stage 0 makes in its private directory, and nothing else is pruned (the directory is a temp directory that other tools may
 #: also use, and ``--handover FILE`` can name any directory): the hand-over file ``<tree>.json`` (a full 40-hex tree id), the meta-tests job's
 #: ``<tree>.<base12>.meta.{log,lock,verdict.json,start.json}``, and a writer's own ``.<name>.<16 hex>.tmp`` leftover.
-_OWN_NAME = r"[0-9a-f]{40}(?:\.json|\.[0-9a-f]{12}\.meta\.(?:log|lock|verdict\.json|start\.json))"
+_OWN_NAME = (r"(?:[0-9a-f]{40}(?:\.json|\.[0-9a-f]{12}\.(?:meta|class-a)\.(?:log|lock|verdict\.json|start\.json))"
+             r"|[0-9a-f]{8}\.class-a\.(?:flight\.lock|owed\.lock|owed\.json|latest\.json|seen-i[0-9]+\.json))")
 _OWN_FILE = re.compile(_OWN_NAME)
 _OWN_TMP = re.compile(rf"\.{_OWN_NAME}\.[0-9a-f]{{16}}\.tmp")
 

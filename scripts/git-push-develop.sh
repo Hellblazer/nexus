@@ -176,6 +176,13 @@
 # Armed by the remote branch (it carries scripts/stage0_checks.py), as the check gate is. The runner writes a hand-over file for the tip's
 # tree (<TMPDIR>/nx-stage0-<uid>/<tree>.json); the check gate skips a light leg green in it, and a second run on the same tree (the second
 # step of --allowed-paths-from-range) reuses a green leg. Develop only.
+# Class-A report (nexus-zzbtl): after PUSH_OK, after the push lock is released and after the push record is written, this script also starts scripts/class_a_bg.py launch, a detached job
+# with the meta-tests job's lifetime handling (own session, log, kernel-released flock, own worktree of the tip, nice; a 600 s bound and a watchdog over
+# every phase; lab-remote on a laptop; one at a time per checkout). It runs the class_a test files the pushed range reaches through
+# scripts/class_a_report.py and mails the pusher's identity (nx tuple out mailbox/<identity>, read before the lock) the CLASS_A_ITEM lines it found,
+# marked [in a file you changed] or [in a file you did not change], or a note after a timeout or a crash. The launch is bounded (20 s) and its failure is
+# one note; PUSH_CLASS_A_DEFERRED prints only when a job really starts; a refused or print-only push starts none; the job refuses nothing and writes no
+# push-record entry. Armed when the remote branch carries scripts/class_a_report.py.
 #
 # Hold your pushes (RDR-252, nexus-igea9). A push to develop while a red is open on
 # board/ci/nexus-develop--owner is refused (PUSH_REFUSED_DEVELOP_RED, exit 13) unless
@@ -1276,6 +1283,22 @@ if [[ "$branch" == "develop" ]]; then
   fi
 fi
 
+# The class-A report (nexus-zzbtl) takes minutes, so it is not a check of this gate: after PUSH_OK, and after the push lock is released, it runs as a
+# detached job (scripts/class_a_bg.py, started below next to the stage-0 meta-tests job and kept alive the same way), judges the pushed tip's tree, and
+# mails the pusher what it found. Armed when the remote branch carries scripts/class_a_report.py and this checkout the job; develop only. The pusher's
+# identity is read HERE, before the lock (it does not change, and `nx identity show` must not run under the lock), at most 5 s.
+_ca_py=""; _ca_root=""; _ca_nx=""; _ca_to=""
+if [[ "$branch" == "develop" && -f "$_script_dir/class_a_bg.py" ]] && git cat-file -e "refs/remotes/$remote/$branch:scripts/class_a_report.py" 2>/dev/null; then
+  _ca_py="$(_check_python_find || true)"
+  _ca_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [[ -n "$_ca_py" && -n "$_ca_root" ]]; then
+    _ca_nx="$(installed_nx_resolve || true)"
+    _ca_to="$("$_ca_py" "$_script_dir/class_a_bg.py" identity --nx "$_ca_nx" 2>/dev/null | head -n 1 || true)"
+  else
+    _ca_py=""; _ca_root=""
+  fi
+fi
+
 # ── Push lock (nexus-agctp) ──────────────────────────────────────────────
 # Runs after every other gate, right before the push itself: a refusal
 # above this point is about the commits, not about who else is pushing,
@@ -1500,6 +1523,41 @@ _write_push_record() {
   return 0
 }
 _write_push_record || true
+
+# The class-A report job (nexus-zzbtl): started only for a push that landed, after the lock is released and AFTER the push record is written (a slow or
+# hung launch cannot delay it), detached like the meta-tests job above (scripts/class_a_bg.py: its own session, a log, a flock the kernel releases, a
+# 600 s bound with a watchdog over every phase, its own worktree of the tip). It mails the pusher's identity, resolved before the lock. The launch itself
+# is bounded (NX_PUSH_CLASS_A_LAUNCH_TIMEOUT_S, default 20 s); nothing here waits for the job or can fail the push, and a launch that fails or hangs is
+# ONE note on stderr, which says "not started" only when the job's start note is not there.
+_start_class_a_job() {
+  [[ -n "$_ca_py" && -n "$_ca_root" && -n "${_record_base:-}" ]] || return 0
+  local tree out limit code=0 dirargs=() statedir start last
+  tree="$(git rev-parse "$tip^{tree}" 2>/dev/null || true)"
+  statedir="${TMPDIR:-/tmp}/nx-stage0-$(id -u 2>/dev/null || echo 0)"
+  if [[ -n "$_stage0_results" ]]; then dirargs=(--dir "$(dirname "$_stage0_results")"); statedir="$(dirname "$_stage0_results")"; fi
+  limit="${NX_PUSH_CLASS_A_LAUNCH_TIMEOUT_S:-20}"
+  [[ "$limit" =~ ^[0-9]+$ ]] && limit=$(( 10#$limit )) || limit=20
+  (( limit > 0 )) || limit=20
+  out="$(mktemp "${TMPDIR:-/tmp}/class-a-launch.XXXXXX" 2>/dev/null || true)"
+  [[ -n "$tree" && -n "$out" ]] || { [[ -z "$out" ]] || rm -f "$out"; return 0; }
+  _bounded "$limit" "$out" "$_ca_py" "$_script_dir/class_a_bg.py" launch --repo "$_ca_root" --python "$_ca_py" --tip "$tip" --tree "$tree" \
+    --base "$_record_base" --nx "$_ca_nx" --to "$_ca_to" ${dirargs[@]+"${dirargs[@]}"} || code=$?
+  start="$statedir/${tree}.${_record_base:0:12}.class-a.start.json"
+  if (( code == 0 )); then
+    cat "$out" >&2
+  elif [[ "$start" -nt "$out" ]]; then      # the launcher got as far as starting the job (its start note is newer than this launch): it is running
+    echo "PUSH_CLASS_A_BACKGROUND_NOTE class-a launch did not return cleanly (exit $code) but the job was started (start note $start); the push landed" >&2
+  elif (( code == 124 )); then
+    echo "PUSH_CLASS_A_BACKGROUND_FAILED class-a job was not started: the launch ran past ${limit}s and was stopped; the push landed" >&2
+  else
+    last="$(grep -v '^[[:space:]]*$' "$out" | tail -n 1 | cut -c1-200)"
+    echo "PUSH_CLASS_A_BACKGROUND_FAILED class-a job was not started (exit $code: $last); the push landed" >&2
+  fi
+  rm -f "$out"
+  return 0
+}
+
+_start_class_a_job
 
 # nexus-1d6pz.11.4: the two ways to be woken when this push's CI completes, on
 # stderr (stdout keeps its PUSH_OK contract). A session with the channel subscribes

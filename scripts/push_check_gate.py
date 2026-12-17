@@ -56,6 +56,9 @@ adds or changes ``test_*.py`` files with no ``--proof`` from ``scripts/stress_ne
 ``PUSH_CHECK_REPORT stress-new-tests ...`` with the lab-remote commands that make one, and ``reported=stress-new-tests`` (``scripts/_push_check_stress.py``,
 imported inside ``run_stress_leg`` so a fault loading it is a ``PUSH_CHECK_NOTE``, never a gate failure). An accepted proof prints ``PUSH_PROOF_ACCEPTED``.
 
+class-a (nexus-zzbtl) is NOT a leg of this gate: it takes minutes, so ``scripts/git-push-develop.sh`` starts it as a detached job after PUSH_OK
+(``scripts/class_a_bg.py``) and it mails the pusher; ``--plan`` names it (``scripts/_push_check_plan.py``).
+
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
 only when its tree is the tip's tree (a docs-readers proof of another tree: below), the run was clean, its command is the leg's command (every selected file, the
@@ -146,12 +149,13 @@ import tempfile
 import time
 import tomllib
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 import ledger_mode
 import stage0_handover
+from _push_proof_recipe import (  # noqa: F401 -- re-exported: the gate's refusals, --plan and the tests read them here
+    DOCS_READERS_MARKERS, FAST_MARKERS, PROOF_FILES as _PROOF_FILES, WRITE_SEAM_TESTS, proof_commands, proof_line, proof_steps, repush_line)
 
 EXIT_OK = 0
 EXIT_REFUSED = 14
@@ -189,15 +193,10 @@ WRITE_SEAM_PREFIXES = (
     "service/src/main/resources/db/changelog/",
     ".github/actions/maven-cache/",
 )
-WRITE_SEAM_TESTS = (
-    "tests/db/test_write_seam_gate_integration.py",
-    "tests/db/test_http_combined_query_integration.py",
-)
 
-PYTEST_BASE = ("-m", "pytest", "-p", "no:cacheprovider", "-q", "-rs", "-o", "addopts=")
-FAST_MARKERS = "not integration and not slow"
-#: The docs-readers marker CI runs: a selected file's class-A tests (RDR-258 report mode) run in test-class-a-report instead.
-DOCS_READERS_MARKERS = f"{FAST_MARKERS} and not class_a"
+#: ``faulthandler_timeout`` makes a pytest check that stalls dump the stack of where it waits (a stuck ``ps`` in conftest was one), and it is
+#: an option the proof check already accepts (``-o faulthandler_timeout=N``).
+PYTEST_BASE = ("-m", "pytest", "-p", "no:cacheprovider", "-q", "-rs", "-o", "addopts=", "-o", "faulthandler_timeout=120")
 DEFAULT_CHECK_TIMEOUT_S = 300
 #: pg-cluster (halcyon, after the develop red on 2776c549e3): tests/test_integration_pg_cluster.py pins the exact lines of the
 #: throwaway clusters' postgresql.conf and the census of every file that makes one. 96 of its 99 tests run in the default loop
@@ -312,11 +311,7 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
          f"map every route of {LEDGER_PATH} in tests/e2e/lib/cloud_leg.py (the failing test names the unmapped one)",
          # Collected 2026-11-22: 102 tests, 101 pass and 1 is the opt-in real run (NX_CLOUDLEG_REAL_RUN), the one skip allowed.
          min_passed=80, skip_ok="NX_CLOUDLEG_REAL_RUN", ledger="cloud-leg-routes",
-         default_mode="report",
-         # A stopgap, cause not established (nexus-zzbtl): the file boots no engine (the gate pins NX_TEST_T2_SUBSTRATE=none) and runs in
-         # 22-25 s warm; two runs on a busy laptop passed 300 s (one took 342 s) and the next push took 27 s. A fresh tip worktree
-         # measured 44 s then 25 s at load average 300. The check's own time is noted above 70% of the limit (PUSH_CHECK_NOTE).
-         timeout_s=600),
+         default_mode="report"),
     Spec("ruff", "PUSH_REFUSED_RUFF", "run", (RUFF_WORKFLOW,),
          "uvx ruff@<the pin in .github/workflows/ci.yml> check <the changed src .py files>   (CI runs it over all of src/)",
          "fix the finding, or give a deliberate lazy import or blind except a justified per-line `# noqa: <code> -- reason` "
@@ -527,6 +522,12 @@ class Outcome:
 
 _NOISE = re.compile(r"^(nexus test tmp:|tenant pool:|-+ posix_spawn census|\d+ spawns:|NOTE: nexus-)")
 _WARNINGS = re.compile(r"=+ warnings summary =+.*?(?==+ short test summary info =+|\Z)", re.S)
+
+
+def output_tail(text: object, lines: int = 20) -> str:
+    """The last *lines* non-blank lines of what a stopped child printed (str or bytes, or nothing), for a timeout's refusal or note."""
+    text = text.decode("utf-8", "replace") if isinstance(text, bytes) else (text or "")
+    return "\n".join([ln.rstrip() for ln in text.splitlines() if ln.strip()][-lines:])[-MAX_REPORT_CHARS:]
 
 
 def _excerpt(text: str) -> str:
@@ -797,10 +798,10 @@ def _run_child(command: list[str], cwd: Path, env: dict[str, str], timeout: int 
         _kill_group(child)
     try:
         out, _ = child.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         _kill_group(child)
-        child.communicate()
-        raise
+        rest, _ = child.communicate()                    # everything the child printed: the refusal shows its tail, never just "ran past"
+        raise subprocess.TimeoutExpired(exc.cmd, exc.timeout, output=rest) from None
     finally:
         _CHILDREN.discard(child)
     return child.returncode, out or ""
@@ -942,6 +943,7 @@ def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], 
     env = _env()
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(tree / "src"), env.get("PYTHONPATH", "")) if p)
     env["NX_TEST_T2_SUBSTRATE"] = "none"
+    env["PYTHONUNBUFFERED"] = "1"                 # a stall's last lines reach the refusal: nothing waits in a pipe buffer
     env.update(dict(spec.env))
     if spec.ledger:
         # The class-A ledgers' mode is pinned into the child and comes from the spec or the --ledger-report flag, never from
@@ -951,8 +953,9 @@ def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], 
     try:
         returncode, out = _run_child(command_for(spec.name, python, pytest_cmd, base, tip), tree, env, check_timeout_s(spec))
     except subprocess.TimeoutExpired as exc:
-        return Outcome(spec.name, False, f"ran past {exc.timeout:.0f}s and was stopped (only this check was stopped)",
-                       time.monotonic() - started)
+        tail = output_tail(exc.output)
+        return Outcome(spec.name, False, f"ran past {exc.timeout:.0f}s and was stopped (only this check was stopped). "
+                       + (f"Its last output:\n{tail}" if tail else "It had printed nothing (the child runs unbuffered)."), time.monotonic() - started)
     except OSError as exc:
         return Outcome(spec.name, False, f"could not start: {exc}", time.monotonic() - started)
     seconds = time.monotonic() - started
@@ -1132,55 +1135,6 @@ def docs_reader_files(tree: Path, python: str) -> list[str]:
     if proc.returncode != 0:
         raise GateError(f"scripts/select_docs_reader_tests.py failed at the tip: {(proc.stderr or proc.stdout).strip()[-300:]}")
     return proc.stdout.split()
-
-
-def proof_steps(leg: str, files: list[str], tip: str) -> list[tuple[str, str, str]]:
-    """How to produce the proof of *leg*, as ``(where, command, note)`` for each of three steps: (a) warms lab-remote's copy of the
-    clean worktree on chas, (b) builds the jar in that very copy over ssh, (c) runs pytest through lab-remote against the same copy,
-    which keeps the jar. Both legs need the jar: the write-seam boots it, the docs readers use the engine substrate. AGENTS.md rule 13:
-    only the engine build runs unwrapped, as ``scripts/build-gate-jar.sh --lab-run <class>``; the Python run goes through lab-remote,
-    under lab-run. The docs readers run in parallel (``-n auto``, which a lab-run grant caps; the proof accepts it); the write-seam
-    boots one engine and stays serial."""
-    if leg == "docs-readers":
-        status, env, pytest = "docs.json", "", f"-n auto -o addopts= -m \"{DOCS_READERS_MARKERS}\" {' '.join(files)}"
-    else:
-        status, env, pytest = "seam.json", "env NX_REQUIRE_SERVICE_JAR=1 ", f"-o addopts= -m integration {' '.join(WRITE_SEAM_TESTS)}"
-    return [
-        (f"from a clean worktree at {tip[:12]}", "lab-remote --host chas! -c lab-s -- true",
-         "it warms the copy; it prints the copy's path as `lab-remote: chas lab-s in <path>`, under nxtest's home"),
-        ("ssh nxtest@chas, cd into that copy (the path the first step printed), then", "scripts/build-gate-jar.sh --lab-run lab-m", ""),
-        ("from the laptop, in the same worktree",
-         f"lab-remote --host chas! -c lab-m --fetch {status} -- {env}python3 scripts/watched_pytest.py --status {status} -- uv run pytest {pytest}", ""),
-    ]
-
-
-def proof_commands(leg: str, files: list[str], tip: str) -> str:
-    """The three steps of :func:`proof_steps` as the one paragraph a refusal prints."""
-    steps = "   ".join(f"({letter}) {where}: {command}{f'   ({note})' if note else ''}"
-                      for letter, (where, command, note) in zip("abc", proof_steps(leg, files, tip)))
-    return ("three steps on chas (AGENTS.md rule 13: only the engine build runs unwrapped; the pytest run goes through lab-remote). "
-            + steps)
-
-
-_PROOF_FILES = {"docs-readers": "docs.json", "write-seam": "seam.json", "stress-new-tests": "stress.json"}
-
-
-def repush_line(prefix: str, suffix: str, legs: list[str]) -> str:
-    """The push command again with a ``--proof`` for each leg in *legs*, between the flags (*prefix*) and the shas (*suffix*)."""
-    proofs = " ".join(f"--proof {_PROOF_FILES[leg]}" for leg in legs)
-    return " ".join(part for part in (prefix, proofs, suffix) if part)
-
-
-def proof_line(leg: str, proof: dict, path: Path) -> str:
-    """The summary line of an accepted proof: its tree, when it started, how long it ran and where, which the push record
-    carries too. A field the status file does not have is ``unknown``, never invented."""
-    started, elapsed = proof.get("started_at"), proof.get("elapsed_s")
-    when = (datetime.fromtimestamp(float(started), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            if isinstance(started, (int, float)) else "unknown")
-    seconds = str(round(float(elapsed))) if isinstance(elapsed, (int, float)) else "unknown"
-    host = re.sub(r"\s+", "_", str(proof.get("host") or "unknown").strip()) or "unknown"
-    return (f"PUSH_PROOF_ACCEPTED {leg} tree={str(proof.get('tree', ''))[:12]} started_at={when} elapsed_s={seconds} "
-            f"host={host} file={path.name}")
 
 
 # ── the gate ────────────────────────────────────────────────────────────────

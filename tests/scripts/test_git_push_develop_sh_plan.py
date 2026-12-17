@@ -58,7 +58,7 @@ def test_a_docs_diff_plans_the_docs_proof_with_a_parallel_command_and_runs_nothi
     assert "tests/test_reader_00.py" in out and "--proof docs.json" in out
     assert "write-seam" not in out, "a docs diff does not reach the write-seam path filter"
     # Nothing ran, nothing was pushed, nothing was recorded, nothing was left behind.
-    assert "PUSH_CHECKS_PASSED" not in proc.stderr and "PUSH_CHECKS_REFUSED" not in proc.stderr and "PUSH_OK" not in proc.stdout
+    assert "PUSH_CHECKS_PASSED" not in proc.stderr and "PUSH_CHECKS_REFUSED" not in proc.stderr and "PUSH_OK n=" not in proc.stdout
     assert _git("rev-parse", "refs/heads/develop", cwd=origin) == before
     assert _records(fake_nx[1]) == [] and _calls(fake_nx[1]) == []
     assert _tmp_left(work) == [] and len([w for w in _worktrees(work)]) == 1
@@ -266,11 +266,11 @@ def test_a_passing_check_above_seventy_percent_of_its_limit_is_noted_by_the_gate
     _origin, work = armed
     sha = _commit_paths(work, "a doc", {"docs/notes.md": "words\n"})
     monkeypatch.delenv("NX_PUSH_CHECK_TIMEOUT_S", raising=False)
-    seconds = {"cloud-leg": 450.0, "changelog": 2.0}
+    seconds = {"cloud-leg": 240.0, "changelog": 2.0}
     monkeypatch.setattr(gate, "run_check", lambda spec, *a, **k: gate.Outcome(spec.name, True, "", seconds.get(spec.name, 1.0)))
     out, err = io.StringIO(), io.StringIO()
     with tempfile.TemporaryDirectory() as wd:
         gate.run_gate(work, "refs/remotes/origin/develop", sha, [], {}, Path(wd), sys.executable, out, err)
     notes = [ln for ln in err.getvalue().splitlines() if ln.startswith("PUSH_CHECK_NOTE") and "of its" in ln]
-    assert len(notes) == 1 and notes[0].startswith("PUSH_CHECK_NOTE cloud-leg took 450s of its 600s limit (75%)"), err.getvalue()
-    assert "cloud-leg(450.0s)" in err.getvalue(), "the elapsed time is printed as before"
+    assert len(notes) == 1 and notes[0].startswith("PUSH_CHECK_NOTE cloud-leg took 240s of its 300s limit (80%)"), err.getvalue()
+    assert "cloud-leg(240.0s)" in err.getvalue(), "the elapsed time is printed as before"

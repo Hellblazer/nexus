@@ -571,7 +571,8 @@ def build_legs(ctx: Ctx) -> tuple[list[Leg], dict[str, str]]:
         selected = gate.select(ctx.paths, gate._load_wire_predicates(ctx.tree, ctx.repo, ctx.tip), gate._load_context_predicate(ctx.tree))
     except gate.GateError as exc:
         selected = {}
-        legs.append(Leg("push-gate-selection", CHEAP, lambda _c: _red(f"the push gate's selection could not be read from the tip: {exc}")))
+        why = f"the push gate's selection could not be read from the tip: {exc}"     # read now: `exc` is gone when the leg runs
+        legs.append(Leg("push-gate-selection", CHEAP, lambda _c, _why=why: _red(_why)))
     ruff_files = gate.ruff_targets(ctx.repo, ctx.tip, ctx.paths)
     for name in handover.HANDOVER_LEGS:
         if name in selected:
@@ -765,7 +766,18 @@ def last_background_line(ctx: Ctx) -> str | None:
     return meta_bg.last_background_line(ctx.artifact_dir or meta_bg.default_dir())
 
 
-ADVISORIES: tuple[Callable[[Ctx], str | None], ...] = (staleness_line, livelock_line, last_background_line)
+def class_a_unmailed_line(ctx: Ctx) -> str | None:
+    """The newest class-A report job whose result was not mailed (``PUSH_CLASS_A_UNMAILED``): its mail never left (no identity, a failed send), so
+    this line, on the next stage 0, is where the pusher learns there is a report in the job's log."""
+    return meta_bg.last_class_a_unmailed_line(ctx.artifact_dir or meta_bg.default_dir())
+
+
+def class_a_at_base_line(ctx: Ctx) -> str | None:
+    """``N class-A items at base, last mailed <age> ago``: the items the class-A job last mailed in files the pushes did not change, still there."""
+    return meta_bg.class_a_at_base_line(ctx.artifact_dir or meta_bg.default_dir(), ctx.repo)
+
+
+ADVISORIES: tuple[Callable[[Ctx], str | None], ...] = (staleness_line, livelock_line, last_background_line, class_a_unmailed_line, class_a_at_base_line)
 
 
 # ── the report ──────────────────────────────────────────────────────────────

@@ -107,16 +107,17 @@ def test_a_stress_proof_with_the_defaults_the_recipe_leaves_is_accepted() -> Non
 
 # ── a check's own time limit ─────────────────────────────────────────────────
 
-def test_the_cloud_leg_check_carries_a_stopgap_limit_and_the_default_stays_300() -> None:
-    """tests/scripts/test_cloud_leg.py boots no engine and runs in 22 to 25 s warm, yet two runs on a busy laptop passed 300 s (one took
-    342 s). The cause is not established, so the limit is a stopgap: 600 for this check, 300 for every other."""
-    assert gate.DEFAULT_CHECK_TIMEOUT_S == 300 and gate.SPECS["cloud-leg"].timeout_s == 600
+def test_every_check_keeps_the_default_limit_of_300() -> None:
+    """tests/scripts/test_cloud_leg.py boots no engine and runs in 22 to 25 s warm. Its 600 s stopgap is gone: the long runs came from an
+    unbounded ``ps`` wait in tests/conftest.py, which another commit bounds. The class-A report is no check of the gate (it is a detached job)."""
+    assert gate.DEFAULT_CHECK_TIMEOUT_S == 300
+    assert {n: s.timeout_s for n, s in gate.SPECS.items() if s.timeout_s} == {}
 
 
 def test_a_check_with_its_own_limit_gets_it_and_the_others_keep_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NX_PUSH_CHECK_TIMEOUT_S", raising=False)
     assert gate.check_timeout_s() == 300
-    assert gate.check_timeout_s(gate.SPECS["cloud-leg"]) == 600
+    assert gate.check_timeout_s(gate.SPECS["cloud-leg"]) == 300
     assert gate.check_timeout_s(gate.SPECS["plugin-ledger"]) == 300 and gate.check_timeout_s(gate.SPECS["file-size"]) == 300
 
 
@@ -142,8 +143,8 @@ def test_run_check_hands_the_spec_s_limit_to_the_child(monkeypatch: pytest.Monke
             (tmp_path / needed).write_text("")
     cloud = gate.run_check(gate.SPECS["cloud-leg"], tmp_path, ["python"], ["python", "-m"])
     other = gate.run_check(gate.SPECS["plugin-ledger"], tmp_path, ["python"], ["python", "-m"])
-    assert seen == {"tests/scripts/test_cloud_leg.py": 600, "tests/test_plugin_release_drift_ledger.py": 300}, seen
-    assert "ran past 600s" in cloud.detail and "ran past 300s" in other.detail
+    assert seen == {"tests/scripts/test_cloud_leg.py": 300, "tests/test_plugin_release_drift_ledger.py": 300}, seen
+    assert "ran past 300s" in cloud.detail and "ran past 300s" in other.detail
 
 
 def test_the_gate_and_the_stress_report_name_the_same_plan_command() -> None:
@@ -155,9 +156,9 @@ def test_the_gate_and_the_stress_report_name_the_same_plan_command() -> None:
 def test_a_check_above_seventy_percent_of_its_limit_is_noted_with_its_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NX_PUSH_CHECK_TIMEOUT_S", raising=False)
     cloud, other = gate.SPECS["cloud-leg"], gate.SPECS["file-size"]
-    assert gate.limit_note("cloud-leg", cloud, 420.0) == ""                         # exactly 70% of 600: not above it
-    note = gate.limit_note("cloud-leg", cloud, 421.0)
-    assert note.startswith("cloud-leg took 421s of its 600s limit (70%)") and "slower or busier box" in note
+    assert gate.limit_note("cloud-leg", cloud, 210.0) == ""                         # exactly 70% of 300: not above it
+    note = gate.limit_note("cloud-leg", cloud, 211.0)
+    assert note.startswith("cloud-leg took 211s of its 300s limit (70%)") and "slower or busier box" in note
     assert gate.limit_note("file-size", other, 210.0) == "" and "file-size took 211s of its 300s limit" in gate.limit_note("file-size", other, 211.0)
     assert gate.limit_note("file-size", other, 2.0) == ""
 

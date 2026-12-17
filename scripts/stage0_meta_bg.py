@@ -50,7 +50,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -137,8 +136,10 @@ def default_dir() -> Path:
     return Path(tempfile.gettempdir()) / f"nx-stage0-{uid}"
 
 
-def files_for(directory: Path, tree_sha: str, base_sha: str) -> Files:
-    stem = directory / f"{tree_sha}.{base_sha[:12]}.meta"
+def files_for(directory: Path, tree_sha: str, base_sha: str, kind: str = "meta") -> Files:
+    """The job's files, named by the tree, the base and the job's *kind* (``meta``; ``class-a`` for ``scripts/class_a_bg.py``, which
+    reuses :func:`launch` and the job skeleton below): two kinds never touch each other's files, and ``last_background_line`` reads ``meta`` only."""
+    stem = directory / f"{tree_sha}.{base_sha[:12]}.{kind}"
     return Files(Path(f"{stem}.log"), Path(f"{stem}.verdict.json"), Path(f"{stem}.start.json"), Path(f"{stem}.lock"))
 
 
@@ -189,22 +190,25 @@ class Started:
     pid: int | None      # the job this call started; None when a job for this tree and base is running or already ended green
 
 
-def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, directory: Path) -> Started:
+def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, directory: Path, *, kind: str = "meta", script: Path | None = None,
+           line: str = LINE, extra: tuple[str, ...] = (), ended: tuple[str, ...] = ("green",)) -> Started:
     """Start the job detached, and return at once. It holds the job's lock across the start, so two launches cannot both start one: the second
     finds the lock taken and says "already running". A job for the same tip, tree and base that ended green is not started again; a red,
-    aborted or errored one is. Raises ``OSError`` when the private directory, the lock, the log or the process cannot be made."""
+    aborted or errored one is. Raises ``OSError`` when the private directory, the lock, the log or the process cannot be made. *kind*, *script*
+    (the module whose ``job`` command runs; this one by default), *line* (the printed prefix), *extra* (more arguments for ``job``) and *ended*
+    (the results that stop a relaunch for the same tip, tree and base) let another detached job use this mechanism unchanged."""
     if not handover.private_dir(directory):
         raise OSError(f"{directory} is not a private directory this user owns")
-    files = files_for(directory, tree_sha, base_sha)
-    line = f"{LINE} log={files.log} verdict={files.verdict}"
+    files = files_for(directory, tree_sha, base_sha, kind)
+    line = f"{line} log={files.log} verdict={files.verdict}"
     lock_fd = _open_lock(files.lock)
     try:
         if not _try_lock(lock_fd):
             return Started(f"{line} (already running{_note_pid(handover.read_json(files.start))})", files, None)
         os.utime(lock_fd)   # a lock file older than the prune age is pruned; a held one must look fresh, or a later launch makes a second inode
         prior = handover.read_json(files.verdict)
-        if _same_job(prior, tip, tree_sha, base_sha) and prior.get("result") == "green":
-            return Started(f"{line} (this tree's job already ended green)", files, None)
+        if _same_job(prior, tip, tree_sha, base_sha) and prior.get("result") in ended:
+            return Started(f"{line} (this tree's job already ended {prior.get('result')})", files, None)
         for stale in (files.verdict, files.log):     # unlink, never open: a link planted at the name is removed, not followed
             try:
                 stale.unlink()
@@ -213,8 +217,8 @@ def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, dire
         log_fd = os.open(files.log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             proc = subprocess.Popen(
-                [python, str(Path(__file__).resolve()), "job", "--repo", str(repo), "--base", base_sha, "--tip", tip, "--tree", tree_sha,
-                 "--verdict", str(files.verdict), "--log", str(files.log), "--lock", str(files.lock), "--lock-fd", str(lock_fd)],
+                [python, str(Path(script or __file__).resolve()), "job", "--repo", str(repo), "--base", base_sha, "--tip", tip, "--tree", tree_sha,
+                 "--verdict", str(files.verdict), "--log", str(files.log), "--lock", str(files.lock), "--lock-fd", str(lock_fd), *extra],
                 cwd=repo, env=gate._env(), stdin=subprocess.DEVNULL, stdout=log_fd, stderr=log_fd, start_new_session=True, close_fds=True,
                 pass_fds=(lock_fd,))
         finally:
@@ -254,6 +258,52 @@ def last_background_line(directory: Path) -> str:
         result, when = "aborted", started
     age = max(0, int((time.time() - when) // 60))
     return f"{LAST_TOKEN} result={result} tree={note['tree'][:12]} age={age} verdict={files.verdict}"
+
+
+UNMAILED_TOKEN = "PUSH_CLASS_A_UNMAILED"
+
+
+def last_class_a_unmailed_line(directory: Path) -> str | None:
+    """The advisory for a class-A report job (``scripts/class_a_bg.py``) whose outcome did not reach the pusher: the NEWEST class-a verdict in
+    *directory* (a newer clean or mailed one supersedes an older one) when its ``mail`` field says it was not mailed (no identity, the send failed,
+    nothing was run, killed). ``None`` when there is none or the newest was mailed or had nothing to mail. Never raises."""
+    try:
+        found = [(p.stat().st_mtime, p, handover.read_json(p)) for p in Path(directory).glob("*.class-a.verdict.json")]
+        found = [(t, p, v) for t, p, v in found if isinstance(v, dict) and isinstance(v.get("mail"), str)]
+        if not found:
+            return None
+        when, path, body = max(found, key=lambda item: item[0])
+        if not body["mail"].startswith("not mailed"):
+            return None
+        age = max(0, int((time.time() - when) // 60))
+        return (f"{UNMAILED_TOKEN} result={body.get('result', '?')} tree={str(body.get('tree', ''))[:12]} age={age} {body['mail']}; "
+                f"its report is in {body.get('log', path)}")
+    except (OSError, ValueError):
+        return None
+
+
+def _age_text(seconds: float) -> str:
+    minutes = max(0, int(seconds // 60))
+    return f"{minutes // 60}h" if minutes >= 120 else f"{minutes}m"
+
+
+def class_a_at_base_line(directory: Path, repo: Path) -> str | None:
+    """``N class-A items at base, last mailed <age> ago`` when the class-A job (``scripts/class_a_bg.py``) last mailed a non-empty set of items in files
+    the pushes did not change, for this checkout (the newest of the identities' seen-files); ``None`` when there is none (a clean result clears it).
+    Never raises."""
+    try:
+        found = []
+        for path in Path(directory).glob(f"{repo_key(repo)}.class-a.seen-*.json"):
+            body = handover.read_json(path)
+            others = body.get("others") if isinstance(body, dict) else None
+            if isinstance(others, list) and others and isinstance(body.get("at"), (int, float)):
+                found.append((float(body["at"]), len(others)))
+        if not found:
+            return None
+        at, count = max(found)
+        return f"{count} class-A items at base, last mailed {_age_text(time.time() - at)} ago"
+    except (OSError, ValueError):
+        return None
 
 
 # ── the job ─────────────────────────────────────────────────────────────────
@@ -382,12 +432,18 @@ def remote_reproduce(base_sha: str) -> str:
     return f"lab-remote -c {REMOTE_CLASS} -- uv run python scripts/meta_tests.py run --base {base_sha} {' '.join(REMOTE_ARGS)}"
 
 
-def remote_slot(directory: Path, repo: Path) -> tuple[Path, Path]:
+def repo_key(repo: Path) -> str:
+    """Eight hex digits naming a checkout in the private directory's files (the remote slot's, the class-A job's flight lock and state)."""
+    return hashlib.sha1(str(repo.resolve()).encode()).hexdigest()[:8]
+
+
+def remote_slot(directory: Path, repo: Path, kind: str = "meta") -> tuple[Path, Path]:
     """(lock file, worktree path) for the remote route: lab-remote names the host copy by the worktree's path, so the same path every run is one copy
-    (rsync sends what changed and the host's ``.venv`` stays), and one path per repository keeps two repositories apart."""
-    key = hashlib.sha1(str(repo.resolve()).encode()).hexdigest()[:8]
-    root = directory / "meta-remote"
-    return root / f"{key}.lock", root / key / SLOT_NAME
+    (rsync sends what changed and the host's ``.venv`` stays), and one path per repository keeps two repositories apart. Another *kind* of job
+    (the class-A report) has its own slot, so it neither waits for the meta-tests job's lock nor replaces its worktree."""
+    key = repo_key(repo)
+    root = directory / ("meta-remote" if kind == "meta" else f"{kind}-remote")
+    return root / f"{key}.lock", root / key / (SLOT_NAME if kind == "meta" else f"nexus-{kind}")
 
 
 class _SlotTree(gate.Tree):
@@ -403,10 +459,10 @@ class _SlotTree(gate.Tree):
         return super().__enter__()
 
 
-def _make_tree(repo: Path, tip: str, workdir: Path, directory: Path, route: str) -> tuple[gate.Tree, int | None]:
+def _make_tree(repo: Path, tip: str, workdir: Path, directory: Path, route: str, kind: str = "meta") -> tuple[gate.Tree, int | None]:
     """The tip's worktree, and the open slot lock when it is the fixed-path one: a job whose slot another job holds gets a path of its own."""
     if route == "remote":
-        lock_path, tree_path = remote_slot(directory, repo)
+        lock_path, tree_path = remote_slot(directory, repo, kind)
         try:
             lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd = _open_lock(lock_path)
@@ -432,33 +488,40 @@ def _stop_child(child: subprocess.Popen, graceful: bool) -> None:
     child.wait()
 
 
-def _run_meta(tree: Path, base_sha: str, keep: tuple[int, ...], lab_remote: str = "") -> int | None:
-    """meta_tests in *tree*, to the log: its exit code, or None past the time bound. Raises Aborted for a signal that arrives meanwhile.
-    The child starts with the signals unblocked (the mask is inherited), in its own session so the kill reaches what it started. With *lab_remote*
-    the command is lab-remote's line (:func:`remote_command`) and the exit code is lab-remote's."""
-    if lab_remote:
-        command, env = remote_command(lab_remote, base_sha), gate._env()
-    else:
-        command = [sys.executable, "scripts/meta_tests.py", "run", "--base", base_sha, "--repo", str(tree), *META_ARGS]
-        env = _tree_env(tree)
+def run_bounded(command: list[str], env: dict[str, str], cwd: Path, keep: tuple[int, ...], graceful: bool, bound_s: int) -> int | None:
+    """*command* in *cwd*, its output to the job's log: its exit code, or None past *bound_s* (its whole process group is killed). Raises
+    Aborted for a signal that arrives meanwhile. The child starts with the signals unblocked (the mask is inherited), in its own session so the
+    kill reaches what it started; *graceful* asks it to stop with TERM first (lab-remote closes its ssh). The meta-tests job and the class-A
+    job (``scripts/class_a_bg.py``) both run their child through this."""
     _say("$ " + " ".join(command))
-    child = subprocess.Popen(command, cwd=tree, env=env, start_new_session=True, pass_fds=keep,
+    child = subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, pass_fds=keep,
                              preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS))  # noqa: PLW1509 -- single-threaded job
     _CHILD.append(child)
-    deadline = time.monotonic() + _timeout_s()
+    deadline = time.monotonic() + bound_s
     try:
         while True:
             if (arrived := _pending()) is not None:
-                _stop_child(child, bool(lab_remote))
+                _stop_child(child, graceful)
                 raise Aborted(arrived)
             try:
                 return child.wait(timeout=POLL_S)
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= deadline:
-                    _stop_child(child, bool(lab_remote))
+                    _stop_child(child, graceful)
                     return None
     finally:
         _CHILD.clear()
+
+
+def _run_meta(tree: Path, base_sha: str, keep: tuple[int, ...], lab_remote: str = "") -> int | None:
+    """meta_tests in *tree*, to the log: its exit code, or None past the time bound. Raises Aborted for a signal that arrives meanwhile. With
+    *lab_remote* the command is lab-remote's line (:func:`remote_command`) and the exit code is lab-remote's."""
+    if lab_remote:
+        command, env = remote_command(lab_remote, base_sha), gate._env()
+    else:
+        command = [sys.executable, "scripts/meta_tests.py", "run", "--base", base_sha, "--repo", str(tree), *META_ARGS]
+        env = _tree_env(tree)
+    return run_bounded(command, env, tree, keep, bool(lab_remote), _timeout_s())
 
 
 #: The line lab-remote prints just before it runs the command (``lab-remote: <host> <class> in <dir>: <command>``). Without it lab-remote never

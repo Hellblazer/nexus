@@ -74,6 +74,9 @@ def run_plan(gate, repo: Path, base: str, tip: str, workdir: Path, python: str, 
             proofs.append(name)
             _print_recipe(gate, name, selected[name], files, tip, out)
         gate.run_stress_leg(repo, base, tip, tree_sha, [], out, err, plan=True)      # optional, so never in `proofs`
+        if gate.has_in_tree(repo, base, "scripts/class_a_report.py") and (Path(__file__).resolve().parent / "class_a_bg.py").is_file():   # the push's own arming
+            print(f"{PLAN} class-a: detached after PUSH_OK, report only, results to your mailbox (scripts/class_a_bg.py: it judges the pushed tip's tree, "
+                  "never refuses and is bounded at 600 s; nothing is selected or run here).", file=out)
     if not proofs:
         print(f"{PLAN} no proof is required.", file=out)
     given = _given_proofs(repush[0])
