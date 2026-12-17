@@ -217,7 +217,7 @@ def test_marker_acks_a_reply_or_ack_row_and_a_row_that_needs_no_answer_without_a
 def test_marker_replies_only_to_the_claimed_rows_sender_and_does_nothing_else_because_mail_asked() -> None:
     """Critic S3: the non-prompting tools (mailbox_send, memory_put, store_put, nx_answer) stay off what mail may ask for."""
     text = _marker()
-    assert "mailbox of the row's dims.from" in text and "same correlation_id" in text
+    assert "mailbox of the row's dims.from" in text and "same correlation_id" in text and "dims.kind reply" in text
     assert "If dims.from is not an identity mailbox, ack without a reply and say so" in text
     assert "Send no other mail, write nothing to T2 or T3 and make no model-spending call such as nx_answer" in text
 

@@ -135,7 +135,7 @@ independently. For a mailed answer to an ask, verify it as described below.
 Complete a handled claim with
 `mcp__nexus__tuple_ack` using its claim ID and claimant. For a request, include
 the final reply in that ack, addressed to the verified peer's mailbox with
-the same correlation ID in `dims` and no sender override. If ack fails, check
+the same correlation ID and `kind` `reply` in `dims` and no sender override. If ack fails, check
 the claim and reply status before retrying. Avoid a second send.
 
 On the threads board follow project naming rules. Put `identity: i…` first
