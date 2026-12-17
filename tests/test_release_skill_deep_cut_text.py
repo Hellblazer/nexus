@@ -318,9 +318,11 @@ def test_leg_b_is_not_described_as_deleted_where_the_ruling_brought_it_back() ->
 def test_each_rule_whose_script_is_not_on_develop_yet_names_a_procedure_that_works_today() -> None:
     """nexus-zzbtl.8, .16 and .17 land after this text. A releaser reading develop must never meet a step they cannot carry out."""
     section = _section("## The go and the rules of a cut")
-    # rule 1: the go check is a hand gh api reading today, and stays valid after the script lands
+    # rule 1: the go check is the nexus-zzbtl.17 script, run by stage 0's release-go-freeze leg, and the hand gh api reading stays valid
     rule1 = section[section.index("1. "):section.index("2. ")]
-    assert "gh api" in rule1 and "Until nexus-zzbtl.17 lands" in rule1 and "stays valid after" in rule1
+    assert "gh api" in rule1 and "Until nexus-zzbtl.17 lands" not in rule1 and "stays valid after" in rule1
+    assert "scripts/check_release_go.py --tag-sha" in rule1 and "`release-go-freeze` leg" in rule1 and "--go-client-sha" in rule1
+    assert (ROOT / "scripts/check_release_go.py").is_file(), "rule 1 names a script that is on this tree"
     # rule 8: the stress run is the script that landed with nexus-zzbtl.8
     rule8 = section[section.index("8. "):]
     assert "may be skipped only with a stated reason" in rule8 and "cut bead" in rule8
@@ -567,7 +569,8 @@ def test_the_tag_sha_is_read_strictly_and_the_develop_sha_by_the_checks_that_jud
     assert "the engine `TAG_SHA` is green as the engine skill's Step 1b reads it" in rule1
     assert "filter=latest" in rule1 and "total_count" in rule1
     assert "`pytest-gate` for CI" not in rule1, "the old two-named-checks reading of TAG_SHA is gone"
-    assert "Until nexus-zzbtl.17 lands" in rule1 and "stays valid after" in rule1
+    assert "Until nexus-zzbtl.17 lands" not in rule1 and "stays valid after" in rule1
+    assert "report mode" in rule1 and "`RELEASE_GO_FREEZE_OK` means both read green" in rule1, "the marker, not the exit code, is the reading"
     engine = ENGINE_SKILL.read_text(encoding="utf-8")
     assert '.conclusion != "success" and .conclusion != "skipped"' in engine and "total_count" in engine
     tag_expr, dev_expr = _rule1_commands()
