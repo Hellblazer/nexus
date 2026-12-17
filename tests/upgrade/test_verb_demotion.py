@@ -145,7 +145,7 @@ def test_restart_stale_stays_user_facing(runner: CliRunner) -> None:
 #
 # (RDR-155 P4b: `nx storage migrate vectors --rollback` died with the
 # storage group — Chroma-era rollback now goes through the
-# LAST_MIGRATION_CAPABLE pinned release, per the stranded-install redirect.)
+# last migration-capable release, conexus==6.18.1.)
 
 
 def test_storage_group_is_gone(runner: CliRunner) -> None:

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: ci
 # guards: scripts/select_affected_tests.py
-"""The explicit file-to-test rules of ``scripts/select_affected_tests.py``: censuses, the codex render tests, manifest readers
-and the console-script test. A change to a named path selects named tests, whatever the import closure says. Split from the
+"""The explicit file-to-test rules of ``scripts/select_affected_tests.py``: censuses, the codex render tests, manifest readers.
+A change to a named path selects named tests, whatever the import closure says. Split from the
 selector (the 1,500-line source cap); the selector re-exports every name here. ``sel`` is the selector's ``Selection`` (anything
 with ``.add(file, why)``), ``idx`` its ``Index``."""
 from __future__ import annotations
 
 import re
-import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -107,33 +106,6 @@ _MANIFEST_PATH_RE = re.compile(r"(?<![\w/.])(hooks/[\w./\-]+\.(?:py|sh|json)|nex
 def census_covers(patterns: tuple[str, ...], path: str) -> bool:
     """True when ``path`` is one of ``patterns`` (an exact file) or sits under one (a pattern ending in "/")."""
     return any(path.startswith(p) if p.endswith("/") else path == p for p in patterns)
-
-
-#: Tests that start each console script's real entry in a child process (``importlib.import_module(mod)``, so no import edge) and
-#: read ``[project.scripts]`` from ``pyproject.toml``: a change to the file or to a console script's module selects them. Found
-#: by the replay: test_stranded_install was kept only because it spells the word ``scripts``.
-CONSOLE_SCRIPT_TESTS = ("tests/test_stranded_install.py",)
-
-
-def _console_script_files(repo: Path) -> set[str]:
-    """The repo files of the modules ``[project.scripts]`` names (``nexus.codex_mcp:main`` is ``src/nexus/codex_mcp.py``)."""
-    try:
-        scripts = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8")).get("project", {}).get("scripts", {})
-    except (OSError, tomllib.TOMLDecodeError):
-        return set()
-    out: set[str] = set()
-    for target in scripts.values():
-        mod = str(target).split(":", 1)[0].replace(".", "/")
-        out.update((f"src/{mod}.py", f"src/{mod}/__init__.py"))
-    return out
-
-
-def _console_scripts(repo: Path, changed: list[str], sel: Any) -> None:
-    named = {"pyproject.toml"} | _console_script_files(repo)
-    hit = next((c for c in changed if c in named), None)
-    if hit:
-        for test in CONSOLE_SCRIPT_TESTS:
-            sel.add(test, f"console scripts: {hit} changed and this test starts each [project.scripts] entry in a child process")
 
 
 def _census(changed: list[str], sel: Any) -> None:

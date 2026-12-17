@@ -392,8 +392,7 @@ def session_start(claude_session_id: str | None = None, source: str | None = Non
     # (its NX_SESSION_ID) than the one written above. Claiming initialization
     # masked exactly that divergence during the 5.10.x T1-scratch failure.
     # RDR-155 P4b: the substrate-migration bridge notice (nexus-0rwwv) died
-    # with the migration machinery; stranded pre-PG installs are redirected
-    # to the LAST_MIGRATION_CAPABLE release by the stranded-install detector.
+    # with the migration machinery.
     #
     # nexus-cnzei.2 item 8: the writes above are this function's whole job;
     # everything text-shaped is delegated to the side-effect-free

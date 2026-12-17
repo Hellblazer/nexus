@@ -14,7 +14,6 @@ import nexus.commands.init as init_mod
 @pytest.fixture()
 def ran(monkeypatch) -> list[str]:
     calls: list[str] = []
-    monkeypatch.setattr(init_mod._config, "detect_stranded_install_default", lambda: None)
     monkeypatch.setattr(init_mod._config, "is_local_mode", lambda: True)
     monkeypatch.setattr(init_mod, "_install_beads_prime_best_effort", lambda **_k: None)
     monkeypatch.setattr(init_mod, "_resolve_init_mode", lambda: "local")

@@ -181,8 +181,8 @@ class T2Database:
         # is where the retired =sqlite opt-out fails LOUD. The per-site
         # selectors are collapsed (service is the only backend), which
         # would leave a stranded shell's NX_STORAGE_BACKEND[_<STORE>]=sqlite
-        # silently ignored — the resolver raises the stranded-install
-        # redirect instead. Validates the facade's own stores only; the
+        # silently ignored — the resolver raises the pre-Postgres
+        # runbook pointer instead. Validates the facade's own stores only; the
         # ``catalog`` / ``t1`` vars are validated where those tiers route
         # (see storage_mode.T2_FACADE_STORES).
         from nexus.db.storage_mode import T2_FACADE_STORES, storage_backend_for  # noqa: PLC0415 — deferred import — circular-dep avoidance between T2 facade and stores

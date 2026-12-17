@@ -103,13 +103,10 @@ import select_scan_roots  # noqa: E402
 from select_estimate import CI_WALL_FIT, DURATIONS, LAB_RUN_MULTIPLE, LAB_RUNS, describe, estimate  # noqa: E402,F401  (re-exported)
 from select_explicit_rules import (  # noqa: E402,F401  (re-exported)
     CENSUS_TESTS,
-    CONSOLE_SCRIPT_TESTS,
     MANIFEST_READERS,
     RENDER_TESTS,
     _CODEX_PLUGIN_SOURCES,
     _census,
-    _console_script_files,
-    _console_scripts,
     _manifest_paths,
     _manifest_readers,
     census_covers,
@@ -1026,7 +1023,6 @@ def select(
 
     _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)
     _census(changed, sel)
-    _console_scripts(repo, changed, sel)
     _naming_scans(idx, changed, tbl)
     _manifest_readers(repo, idx, changed, tbl, is_test_file)
 

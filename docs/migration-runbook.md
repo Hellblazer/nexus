@@ -46,12 +46,12 @@ reflexively — each one names its own remedy.
 
 ## Installs that predate Postgres
 
-An install from before the move to Postgres is detected and refused with a redirect, because the machinery that migrated that data no longer ships. The data moves in two hops through the last release that can do it, `conexus==6.18.1`. Two conditions come first:
+A current release does not migrate an install from before the move to Postgres, because the machinery that migrated that data no longer ships, and nothing on a current release looks for one: a box with the old files and no Postgres data reads as empty. The data moves in two hops through the last release that can do it, `conexus==6.18.1`. Two conditions come first:
 
 - The pinned release must talk to a local engine only. Write down your `service_url` and `service_token` if you have them, because the cloud hop needs them again. Then run `nx config unset service_url` and `nx config unset service_token` with the current client (the pinned release has no `nx config unset`), unset `NX_SERVICE_URL`, `NX_SERVICE_TOKEN`, `NX_SERVICE_HOST` and `NX_SERVICE_PORT`, export `NX_LOCAL=1`, and stop any current local service.
 - If an engine of release 7.x or later has already run on this box, do not point the pinned release at that PostgreSQL data directory. Read the data-directory condition in the [runbook](runbooks/installs-that-predate-postgres.md) before step 2.
 
-1. Install that release. The refusal banner names the right command for your layout: `nx self install --version 6.18.1` on a generation install, `uv tool install conexus==6.18.1` on a legacy uv install. The version must be in the command, because a bare `nx self install` installs the newest release.
+1. Install that release. Use `nx self install --version 6.18.1` on a generation install, `uv tool install conexus==6.18.1` on a legacy uv install. The version must be in the command, because a bare `nx self install` installs the newest release.
 2. Run `nx upgrade` there. It copies the data into a local PostgreSQL service and leaves the old directory untouched.
 3. Run `nx self install`, then `nx upgrade`, to reach the current release.
 

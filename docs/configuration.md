@@ -18,7 +18,6 @@ Nexus auto-detects local mode when cloud credentials are absent. The recommended
 | Env var | Default | Description |
 |---|---|---|
 | `NX_LOCAL` | (auto) | `1` = force local, `0` = force cloud, unset = auto-detect |
-| `NX_LOCAL_CHROMA_PATH` | `~/.local/share/nexus/chroma` | Where `nx` looks for a store left by a pre-Postgres install, so it can send that install down the upgrade path in [Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres). Nothing else reads that directory, and nothing creates it. |
 | `NEXUS_CATALOG_PATH` | `~/.config/nexus/catalog` | Where the retired local catalog directory (a repository plus JSONL files) used to live. The live catalog is in the service's Postgres; the path is still read by the subagent-start hook, which looks for a leftover directory there. |
 | `NEXUS_CATALOG_ALLOW_CROSS_PROJECT` | unset | Set to `1` on the **client** to bypass the register-time cross-project source_uri guard, enforced engine-side (`CatalogRepository.deriveSourceUri`, nexus-e7cys). `HttpCatalogClient.register`/`.register_many` read this and forward it on the wire as `allow_cross_project` — the engine has no access to the client's environment. Emergency-only escape hatch for known-good recovery scripts that legitimately need to register rows across project boundaries; never the right answer for normal indexing. The engine logs `event=cross_project_source_uri_override_used` whenever the override is actually exercised |
 

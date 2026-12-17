@@ -888,7 +888,7 @@ class TestWideReadersUnderTheCap:
         assert "tests/test_boots_engine.py" in got.files and "tests/test_widget_wire.py" in got.files
 
 
-# ── step 1: "scripts" and "conexus" are not directory reads; the console-script test has its own rule ──────
+# ── step 1: "scripts" and "conexus" are not directory reads ──────
 
 
 class TestSingleSegmentDirs:
@@ -902,7 +902,6 @@ class TestSingleSegmentDirs:
         _write(tmp_path, "scripts/tool.py", "X = 1\n")
         _write(tmp_path, "conexus/resources/a.md", "a\n")
         _write(tmp_path, "pyproject.toml", '[project]\nname = "x"\n[project.scripts]\nnx-mcp-codex = "nexus.codex_mcp:main"\n')
-        _write(tmp_path, "tests/test_stranded_install.py", "import tomllib\nS = tomllib.loads('')['project']['scripts']\n")
         _write(tmp_path, "tests/test_names_the_word.py", "S = {'scripts': 1, 'conexus': 2}\n")
         _write(tmp_path, "tests/test_other.py", "def test_x():\n    pass\n")
         return tmp_path
@@ -916,18 +915,6 @@ class TestSingleSegmentDirs:
         _write(tree, "service/x.yaml", "a: 1\n")
         _write(tree, "tests/test_names_service.py", "S = 'service'\n")
         assert "tests/test_names_service.py" in _sel(tree, ["service/x.yaml"], cap_pct=None).files
-
-    @pytest.mark.parametrize("changed", ["pyproject.toml", "src/nexus/codex_mcp.py"])
-    @pytest.mark.parametrize("cap", [None, 1.0], ids=["full", "capped"])
-    def test_a_console_script_change_selects_the_test_that_starts_each_entry(self, tree: pathlib.Path, changed: str, cap: float | None) -> None:
-        got = _sel(tree, [changed], cap_pct=cap).files
-        assert "tests/test_stranded_install.py" in got and any("console scripts" in w for w in got["tests/test_stranded_install.py"])
-
-    def test_a_change_to_a_file_that_is_no_console_script_does_not(self, tree: pathlib.Path) -> None:
-        assert "tests/test_stranded_install.py" not in _sel(tree, ["scripts/tool.py"], cap_pct=None).files
-
-    def test_the_real_tree_reads_its_console_script_modules(self) -> None:
-        assert "src/nexus/codex_mcp.py" in sat._console_script_files(REPO_ROOT)
 
     @pytest.mark.parametrize("rng", ["0a747feb26..9e6ebf8c2e"])
     def test_the_codex_render_diff_selects_the_render_tests_in_the_capped_tier(self, rng: str) -> None:

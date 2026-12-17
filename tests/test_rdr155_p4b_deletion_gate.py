@@ -27,7 +27,7 @@ Assertion strategy (19svb 2026-07-23 correction):
 Exemption classes (persisted-data / heritage, locked in [21094]/[21096]):
 chroma:// URI literals (aspect_readers.py — persisted catalog data,
 forever; ChromaSchemeHandler.java was removed with the resolve route,
-nexus-3t0jv), stranded_install.py filename strings,
+nexus-3t0jv), pre-PG filename strings,
 Liquibase changelog comments (checksum-locked), OnnxEmbedder's
 ~/.cache/chroma artifact path, db/t3.py + chroma_quotas.py (die at P3
 with the chromadb dependency, not at P2).
@@ -335,7 +335,7 @@ def test_no_chromadb_import_anywhere_in_src() -> None:
     The gate's PRIMARY claim — "zero live chromadb imports in src/" — was
     verified by hand at every gate pass and asserted by NOTHING. The only
     chromadb-import bans in the suite were single-file scoped (health.py just
-    below; stranded_install.py via its own AST test), and
+    below), and
     ``test_no_imports_of_deleted_modules`` bans ~30 named dead ``nexus.*``
     modules, never ``chromadb`` itself.
 

@@ -554,8 +554,7 @@ def resolve_service_config(
 
     if port is None or not token:
         # RDR-155 P4b: the nexus-0rwwv migration-hint bridge died with the
-        # migration module; stranded pre-PG installs are redirected by the
-        # stranded-install detector at CLI/MCP startup.
+        # migration module.
         if _supervisor_registered_for_login():
             # nexus-iedjp: a unit registered to start at login that has not
             # published its lease yet is a login race, not a service nobody

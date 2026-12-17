@@ -504,7 +504,7 @@ class TestGetT1DatabaseFactory:
         self, monkeypatch
     ):
         """RDR-158 P3 (nexus-7bomn): the =sqlite opt-out is retired. The
-        factory must fail LOUD with the stranded-install redirect — never
+        factory must fail LOUD with the pre-Postgres runbook pointer — never
         silently hand back the service store to a shell that explicitly
         asked for the old baseline."""
         monkeypatch.delenv("NX_STORAGE_BACKEND_T1", raising=False)

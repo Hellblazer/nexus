@@ -4,7 +4,7 @@
 The Chroma→pgvector ETL machinery (chroma_read, driver, sequencer,
 vector_etl, orchestrator, verify_fill, wire re-id, ...) was deleted at
 RDR-155 P4b together with the chroma substrate; installs needing the
-migration install the LAST_MIGRATION_CAPABLE pinned release.
+migration install the last migration-capable release, conexus==6.18.1.
 
 What remains:
 

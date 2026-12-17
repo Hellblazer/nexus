@@ -225,8 +225,7 @@ serves a smaller Codex profile (no Claude-only hook tools, no deprecated
 aliases, shorter descriptions). Codex counts each spec inside its own namespace,
 which repeats the server's `instructions` for every tool, so the profile also
 leaves the setup and embedder notices out of the instructions (the `setup` and
-`setup_status` descriptions say the same thing). The stranded-install notice
-also stays out; it is returned by `setup_status`, whose description points to it. Counted that way the servers
+`setup_status` descriptions say the same thing). Counted that way the servers
 come to about 44 KB for Nexus, 9 KB for the catalog and 2 KB for Sequential
 Thinking, 56 KB for the conexus plugin against the 64,000 shared limit. Serena
 has 23 tools in its Codex context (26 KB) and does not fit beside them, so

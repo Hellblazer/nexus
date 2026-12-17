@@ -210,17 +210,3 @@ class TestCommandHelpers:
         from nexus.logging_setup import _config_dir
 
         assert _config_dir() == sandbox_dir
-
-
-class TestLocalChromaPathUnaffected:
-    """The local chroma path lives under ``~/.local/share`` by design; the
-    NEXUS_CONFIG_DIR override only controls the ``.config/nexus`` surface."""
-
-    def test_local_chroma_path_uses_xdg_data_home(self, sandbox_dir: Path, monkeypatch):
-        from nexus.stranded_install import legacy_chroma_dir as _default_local_path
-
-        # Not redirected by NEXUS_CONFIG_DIR.
-        monkeypatch.delenv("NX_LOCAL_CHROMA_PATH", raising=False)
-        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-        p = _default_local_path()
-        assert p == Path.home() / ".local" / "share" / "nexus" / "chroma"

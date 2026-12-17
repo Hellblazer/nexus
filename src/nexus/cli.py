@@ -71,7 +71,6 @@ from nexus.commands.search_cmd import search_cmd
 from nexus.commands.service_cmd import service
 from nexus.commands.settings_cmd import settings_group
 from nexus.commands.store import store
-from nexus.commands.stranded_cmd import stranded_group
 from nexus.commands.t3 import t3 as t3_group
 from nexus.commands.taxonomy_cmd import taxonomy
 from nexus.commands.tenant_cmd import tenant
@@ -89,7 +88,7 @@ class _StorageBackendGuardGroup(click.Group):
     """Render the retired-=sqlite hard error as a clean CLI message.
 
     RDR-158 P3 (nexus-7bomn): ``storage_backend_for`` raises
-    ``StorageModeFlagError`` — with the stranded-install redirect — from
+    ``StorageModeFlagError`` — with the pre-Postgres runbook pointer — from
     deep inside whatever verb first touches storage. Without this catch the
     redirect reaches the user as a raw Python traceback, defeating the
     message's whole purpose. Caught here (once, at the group boundary)
@@ -246,8 +245,8 @@ def main(ctx: click.Context, verbose: bool) -> None:
 
         ctx.with_resource(unattended_run())
 
-    # The single-instance lock of an unattended `nx upgrade`, taken before the tripwire, the stranded-install
-    # detector and the finish pass below, and so before any rung is asked anything. The hook starts one detached
+    # The single-instance lock of an unattended `nx upgrade`, taken before the tripwire
+    # and the finish pass below, and so before any rung is asked anything. The hook starts one detached
     # child per session start; on 2026-10-31 nineteen walked the cloud catalog at once because the only lock in
     # the path was a rung's, taken after detect(). A second `--auto` exits 0 here, silently. A PLAIN unattended
     # `nx upgrade` (the lockstep child) does work `--auto` skips, so it WAITS for a holder (PLAIN_WAIT_S) and
@@ -288,40 +287,6 @@ def main(ctx: click.Context, verbose: bool) -> None:
         spawn_tripwire()
     except Exception as exc:  # noqa: BLE001 — the tripwire must never break CLI startup
         _reraise_config_error(exc)
-
-    # nexus-gynt2: stranded-install detector. Disarmed (a pure constant
-    # check, no filesystem access) on every migration-capable release; at
-    # N+1 it trips a LOUD stderr banner on EVERY invocation while pre-PG
-    # data sits unmigrated — correctness class, no stamp-once suppression.
-    # ORDER MATTERS (critique 21029 Critical 1): this block must run BEFORE
-    # the upgrade-finish trigger below — check_version_transition rewrites
-    # the last_seen_version stamp to the running version, and the detector
-    # reads that stamp as the pre-PG era. Detector first = the first
-    # invocation after a direct hop onto N+1 still reports the true era.
-    try:
-        from nexus.config import detect_stranded_install_default  # noqa: PLC0415 — deferred import
-
-        _stranded = detect_stranded_install_default()
-        if _stranded is not None:
-            # The leaf cannot ask which layout this box has (its import
-            # contract forbids it), and the CLI can — so the banner names the
-            # same first hop nx doctor names, rather than the two surfaces
-            # printing different commands for one procedure (nexus-utpuw.13).
-            from nexus import install_advice  # noqa: PLC0415 — deferred import
-
-            _hop = install_advice.pinned_install_command(
-                _stranded.pinned_release,
-                legacy=f"uv tool install conexus=={_stranded.pinned_release}",
-            )
-            click.echo(
-                f"[stranded-install] {_stranded.message_for(_hop)}", err=True
-            )
-    except Exception as exc:  # noqa: BLE001 — the detector must never break CLI startup
-        _reraise_config_error(exc)
-        import structlog  # noqa: PLC0415 — deferred import
-        structlog.get_logger(__name__).warning(
-            "stranded_install_check_failed", exc_info=True,
-        )
 
     # nexus-4xgfy: finish-the-upgrade auto-trigger. uv offers no
     # post-install hook, so the first invocation after a version change
@@ -403,7 +368,6 @@ main.add_command(self_group, name="self")
 main.add_command(settings_group, name="settings")
 main.add_command(service, name="service")
 main.add_command(store)
-main.add_command(stranded_group, name="stranded")
 main.add_command(t3_group, name="t3")
 main.add_command(taxonomy)
 main.add_command(tenant, name="tenant")

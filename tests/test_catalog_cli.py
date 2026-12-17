@@ -3909,9 +3909,8 @@ class TestLinkDanglingEndpointRefusal:
     def test_link_valueerror_is_a_clean_refusal(self, monkeypatch, tmp_path):
         from nexus.commands import catalog as _cat_cmd
 
-        # Isolate every detector root: without this, the stranded-install
-        # banner can fire from MIXED roots (config under tmp, legacy chroma
-        # under the real ~/.local/share — nexus-rjod2) and pollute output.
+        # Isolate every probed root: config under tmp, legacy chroma
+        # under the real ~/.local/share — nexus-rjod2.
         monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "config"))
 

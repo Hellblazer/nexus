@@ -133,7 +133,7 @@ deleted (RDR-158 P4) and its `NX_STORAGE_BACKEND=sqlite` opt-out hard-errors (P3
 `nexus-service`: T3 vectors on Postgres + pgvector, and the T2 domain stores
 **hard-default to the service backend** as of [RDR-152](rdr/rdr-152-postgres-java-storage-service.md) (`nexus-gmiaf`).
 `NX_STORAGE_BACKEND[_<store>]=sqlite` is retired (RDR-158 P3 — a hard error
-with the stranded-install redirect); the SQLite stores and their single-writer
+with a pointer to the pre-Postgres runbook); the SQLite stores and their single-writer
 daemon are deleted. One service backs both tiers.
 
 For container deployments (Claude Co-Work and similar): containers reach the

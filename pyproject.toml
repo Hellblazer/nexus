@@ -50,9 +50,6 @@ dependencies = [
     # contracts that were written against chroma as the oracle first.
     # Frozen Chroma directories on disk are orphaned BY DESIGN (Hal's two-hop
     # contract): they stay as rollback sources and there is no cleanup verb.
-    # A pre-migration box that upgrades straight into this release gets the
-    # loud two-hop redirect from nexus.stranded_install, never a silent empty
-    # install.
     "click>=8.1,<9",
     # RDR-155 P4b P0b (Hal decision 3): first-class, no longer transitive
     # via chromadb — consumed by nexus.cross_encoder (salience) and

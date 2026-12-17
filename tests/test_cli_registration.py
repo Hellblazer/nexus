@@ -72,7 +72,6 @@ def test_all_command_modules_registered():
         "service_cmd": "service",
         "settings_cmd": "settings",
         "storage_cmd": "storage",
-        "stranded_cmd": "stranded",
         "taxonomy_cmd": "taxonomy",
         "telemetry_cmd": "telemetry",
         "tenant_cmd": "tenant",

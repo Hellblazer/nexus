@@ -90,7 +90,7 @@ def test_banner_text_while_migrated_failed_points_at_pinned_release() -> None:
     assert banner is not None
     assert "FAILED" in banner
     assert "4/7" in banner
-    assert "LAST_MIGRATION_CAPABLE" in banner  # pinned-release pointer
+    assert "conexus==6.18.1" in banner  # pinned-release pointer
     assert "nx migrate-to-service" not in banner  # the verb is gone
     assert "report" in banner.lower()
 

@@ -2013,7 +2013,7 @@ async def _t1_lifespan_body(_app: Any):
     # RDR-158 P3 (nexus-7bomn): validation only — the non-service tail of
     # this lifespan died with the =sqlite opt-out; a stale
     # NX_STORAGE_BACKEND[_T1]=sqlite export hard-errors here with the
-    # stranded-install redirect instead of being silently ignored.
+    # pre-Postgres runbook pointer instead of being silently ignored.
     from nexus.db.storage_mode import storage_backend_for  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
     storage_backend_for("t1")
     import structlog as _structlog  # noqa: PLC0415 — branch-local logging in fallback/best-effort path
@@ -17145,7 +17145,6 @@ def main():
     from nexus.mcp._first_run import (  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
         apply_embedder_notice,
         apply_setup_notice,
-        apply_stranded_notice,
     )
     from nexus.mcp_infra import check_version_compatibility  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
 
@@ -17180,14 +17179,6 @@ def main():
     # .mcpb and a CLI simulation with the same credentials. See
     # _resolve_mode_diagnostics' docstring for the field evidence.
     log.info("mcp_server_mode_resolved", **_resolve_mode_diagnostics())
-    # nexus-gynt2: stranded-install detector. Disarmed (constant-check
-    # no-op) on every migration-capable release; at N+1 an MCP host booting
-    # over unmigrated pre-PG data logs the two-hop redirect at ERROR and
-    # surfaces it through the server `instructions` channel (the LOUD
-    # surface for MCP-only users — see apply_stranded_notice). Detection-
-    # only: the server still serves (the doctor check and `nx init`
-    # refusal carry the blocking surface).
-    apply_stranded_notice(mcp)
     # NO first-run daemon install here: RDR-126 P2's ensure_installed_and_running
     # installed the T2 daemon's autostart unit and started it, and both retired
     # with the daemon (nexus-i711w Stage 2 sub-stage B). It had already stopped

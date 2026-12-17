@@ -266,7 +266,7 @@ def test_chromadb_arms_retired_from_banlist():
     ⚠ That claim was FALSE when written and true only since 2026-07-28. The
     named test did not exist: the gate banned ~30 dead ``nexus.*`` modules and
     never ``chromadb`` itself, and the only chromadb-import bans were
-    single-file scoped (health.py, stranded_install.py). So this docstring
+    single-file scoped (health.py). So this docstring
     traded a real BANLIST guarantee for a test that was not there. Found by the
     p4b-test-validator at the RDR-155 P4b gate; the missing test was written
     rather than this claim softened, and it is mutation-verified against both a

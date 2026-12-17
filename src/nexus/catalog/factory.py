@@ -317,7 +317,7 @@ def make_catalog_reader(*, config_dir: Optional[Path] = None) -> Optional[Any]:
     any more, so a stranded ``NX_STORAGE_BACKEND_CATALOG=sqlite`` export was
     silently ignored — the exact silent-ignore the fail-loud directive bans.
     The factory is where every catalog consumer routes, so it fails here
-    with the stranded-install redirect.
+    with the pre-Postgres runbook pointer.
     """
     from nexus.db.storage_mode import storage_backend_for  # noqa: PLC0415 — deferred to avoid import cycle
 

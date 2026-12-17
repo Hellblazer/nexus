@@ -357,8 +357,7 @@ def _resolve_endpoint() -> tuple[str, str]:
             token = picked[0]
     if url is None or token is None:
         # RDR-155 P4b: the nexus-0rwwv migration-hint bridge died with the
-        # migration module; stranded pre-PG installs are redirected by the
-        # stranded-install detector at CLI/MCP startup.
+        # migration module.
         # nexus-sis0m.1: the named not-resolvable type (a RuntimeError
         # subclass, so existing catchers still match) lets the CLI render
         # it as one line instead of a traceback.

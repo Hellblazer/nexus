@@ -15,8 +15,8 @@ plumbing).
 CONSUMPTION STATUS (updated 2026-07-24, post-nexus-4yf4u): the
 precondition's establish leg died WITH the legacy-footprint census at P2 —
 ``converge_preconditions`` is report-only (the upgrade path never
-provisions; ``nx init`` owns acquisition, and a stranded pre-PG install
-gets the stranded-install redirect). This family still has TEST consumers
+provisions; ``nx init`` owns acquisition, and a pre-PG install is
+sent to the runbook, not provisioned). This family still has TEST consumers
 only.
 
 The prior note held it as "the intended material for nexus-4yf4u

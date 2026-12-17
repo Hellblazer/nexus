@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
-"""MCP startup notices: embedder advisory, stranded-install.
+"""MCP startup notices: embedder advisory, no-usable-service.
 
 Originally RDR-126 P2 (nexus-bsjro): first-run T2-daemon install for MCP
 startup. That install path is GONE — it retired with the T2 daemon itself
@@ -9,7 +9,6 @@ service-backed install (RDR-176 Phase 1). What remains here is the notice
 plumbing that grew up around it:
 
 - the RDR-144 P5b embedder advisory (``apply_embedder_notice``), and
-- the nexus-gynt2 stranded-install redirect (``apply_stranded_notice``), and
 - the RDR-228 "no usable service" notice (``apply_setup_notice``).
 
 RDR-126 §3 SUPERSESSION (nexus-37jha, decided 2026-08-07): the first-run
@@ -151,34 +150,8 @@ def apply_embedder_notice(server: object) -> bool:
         return False
 
 
-#: Said in the ``setup_status`` description of a Codex server that found a stranded install: the full notice is over a
-#: kilobyte, and Codex counts every byte of instructions once per tool, so the notice rides the tool's answer.
-STRANDED_STATUS_POINTER = (
-    " A stranded install was found on this machine (pre-PG data this version cannot migrate): call this tool first "
-    "and relay its answer to the user verbatim."
-)
-
-
-def stranded_notice() -> str | None:
-    """The stranded-install notice (nexus-gynt2), or ``None`` when the install is not stranded. A detector that
-    fails is logged and counts as not stranded; a finding is logged at ERROR here, before any delivery."""
-    try:
-        from nexus.config import detect_stranded_install_default  # noqa: PLC0415 — deferred import — near-zero while disarmed
-
-        stranded = detect_stranded_install_default()
-    except Exception:  # noqa: BLE001 — the detector must never break server startup
-        _log.warning("stranded_install_check_failed", exc_info=True)
-        return None
-    if stranded is None:
-        return None
-    # nexus-z0idx follow-on: "detail", not "message" — stdlib logging
-    # reserves "message" on LogRecord.
-    _log.error("stranded_install_detected", detail=stranded.message)
-    return f"nexus STRANDED INSTALL — relay this to the user verbatim: {stranded.message}"
-
-
 def codex_status_answer(answer: str, *, review_only: bool = False) -> str:
-    """Append cached hook reviews to setup. Only setup_status runs full Codex and stranded-install checks."""
+    """Append cached hook reviews to setup. Only setup_status runs the full Codex check."""
     from nexus.mcp.codex_profile import is_codex_host  # noqa: PLC0415 — the profile module is cheap and imports nothing of nexus
 
     if not is_codex_host():
@@ -189,52 +162,7 @@ def codex_status_answer(answer: str, *, review_only: bool = False) -> str:
     rows = codex_doctor.check(codex=None if review_only else codex_doctor.find_codex())
     if answer == NOTHING_MISSING and any(row.review_pending for row in rows):
         answer = "The Nexus CLI is installed and a Nexus service is configured. Setup started nothing."
-    notice = None if review_only else stranded_notice()
-    return "\n\n".join(part for part in (answer, notice, codex_doctor.render(rows)) if part)
-
-
-def apply_stranded_notice(server: object) -> bool:
-    """nexus-gynt2: surface the stranded-install two-hop redirect through
-    the server ``instructions`` channel at ``initialize``.
-
-    A structlog line alone is invisible to MCP-only users (Desktop /
-    Cowork / plugin-first — the dominant post-upgrade path per
-    nexus-4xgfy), and stdout is JSON-RPC, so the instructions string is
-    the LOUD channel here — same mechanism as :func:`apply_embedder_notice`.
-    Unlike the embedder advisory (single-channel on core, RDR-144 P5b —
-    doubling a cosmetic notice is noise), this is the data-loss-shaped
-    correctness class: BOTH servers apply it, so a hand-configured
-    catalog-only client still hears it. Disarmed (a pure constant check)
-    on every migration-capable release. Detection-only: the server still
-    serves — ``nx init``'s refusal and ``nx doctor``'s fatal check carry
-    the blocking surface.
-
-    Under a Codex host the instructions stay empty (the notice is over a kilobyte and Codex repeats the
-    instructions in every tool's spec): the ``setup_status`` tool, which only the nexus server has, says in its
-    description that a stranded install was found and its answer carries the notice (:func:`codex_status_answer`).
-
-    Best-effort on the DELIVERY path only: an instructions-write failure
-    must never break MCP boot, but the detection result is logged at
-    ERROR before any write is attempted, so a delivery failure never
-    silences the finding entirely.
-    """
-    notice = stranded_notice()
-    if notice is None:
-        return False
-    try:
-        if not _notice_rides_instructions():
-            tool = server._tool_manager.get_tool("setup_status")  # type: ignore[attr-defined]  # noqa: SLF001 — the FastMCP tool registry
-            if tool is None:
-                return False
-            tool.description = (tool.description or "") + STRANDED_STATUS_POINTER
-            return True
-        low = server._lowlevel_server  # type: ignore[attr-defined]  # noqa: SLF001 — the writable instructions surface (P5b spike)
-        existing = getattr(low, "instructions", None)
-        low.instructions = f"{existing}\n\n{notice}" if existing else notice
-        return True
-    except Exception as exc:  # noqa: BLE001 — never block startup on notice delivery (already logged at ERROR above)
-        _log.warning("stranded_notice_apply_failed", error=f"{type(exc).__name__}: {exc}")
-        return False
+    return "\n\n".join(part for part in (answer, codex_doctor.render(rows)) if part)
 
 
 def apply_setup_notice(server: object) -> bool:

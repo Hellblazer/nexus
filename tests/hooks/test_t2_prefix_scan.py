@@ -706,10 +706,9 @@ def test_data_access_is_bounded_by_what_is_rendered(tmp_path: Path, mock_engine)
 # concretely defeated by a probe doing ``from sqlite3 import connect;
 # connect("t2_local_cache.db")`` — a different import FORM and a
 # differently-spelled ``*.db`` filename both sailed through clean. This is
-# a mechanized guard for health.py's stranded-install "frozen rollback
-# artifact, not live data" advisory (``_check_stranded_install`` /
-# ``LAST_MIGRATION_CAPABLE``): the advisory's ``ok=True`` claim is a lie if
-# a shipped hook actually opens SQLite. Scoped to the shipped-hook surface,
+# a mechanized guard for the "frozen rollback artifact, not live data"
+# claim about the leftover pre-PG ``.db`` files: that claim is a lie if a
+# shipped hook actually opens SQLite. Scoped to the shipped-hook surface,
 # which is WHERE THE HOOKS LIVE, not one directory (nexus-44812): it scanned
 # only ``conexus/hooks/scripts/`` while RDR-215 and nexus-t9klx moved every
 # hook but a handful into ``src/nexus/hooks/``, so its coverage shrank to

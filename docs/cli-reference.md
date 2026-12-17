@@ -4280,8 +4280,6 @@ Then: Voyage AI key, git binary, git hooks status for registered repos, the Mine
 
 Migration-report checks retired (RDR-155 P4b): the RDR-178 migration-report / write-divergence doctor rows died with the migration machinery; `<config>/migration-reports/*.json` files on disk remain as inert audit artifacts.
 
-Stranded-install check (nexus-gynt2): a doctor row (`Stranded pre-PG install`) guards the post-Chroma-deletion era. On a release that no longer ships the migration tool (RDR-155 P4b — this one), a box still carrying unmigrated pre-PG data (`chroma.sqlite3`, `t2.db`, `memory.db`, or `catalog/.catalog.db` present with no verified migration report) fails doctor fatally with the two-hop instruction: install the pinned last migration-capable release, run `nx upgrade` there against a local engine (stop any running local service, clear `NX_SERVICE_URL` and the `service_url` key in `config.yml`, `export NX_LOCAL=1` (needed in addition; it does not by itself override `service_url`), never a managed endpoint; the ladder converges the data migration), then upgrade back. Reaching the managed cloud is a later hop with the current client: see [Migration Runbook § Getting that data into the managed cloud](migration-runbook.md#getting-that-data-into-the-managed-cloud). The same detection also refuses `nx init`, banners every CLI invocation on such a box, and surfaces through both MCP servers' `instructions` channel at startup.
-
 ```
 nx doctor --clean-checkpoints   # Delete orphaned PDF checkpoint files
 nx doctor --clean-pipelines     # Delete orphaned pipeline buffer entries
@@ -5841,7 +5839,7 @@ upgrade.
 RDR-155 P4b **deleted** the migration verbs outright (`nx guided-upgrade`,
 `nx migrate-to-service`, `nx migration-audit`, the `nx storage` migrate
 group, `nx daemon t3`): installs still carrying pre-PG data use the pinned
-last migration-capable release (the stranded-install banner names it), run
+last migration-capable release, `conexus==6.18.1` (see [Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres)), run
 against a local engine (`service_url` cleared and `NX_LOCAL=1` exported, both
 needed): never `nx guided-upgrade --service-url`, and never a
 managed endpoint: that path is unsupported (the engine retired the `/v1/staging`
@@ -5872,32 +5870,6 @@ job keep their surface — `nx collection reindex` (refresh changed content),
 `nx daemon restart-stale` (covers the aspect-worker/MinerU population the process
 precondition does not touch), `nx init` (fresh install), `nx hooks install`
 (new-repo setup).
-
----
-
-## nx stranded
-
-The cloud-mode consented de-strand escape (nexus-cmtpa). The stranded-install
-detector's primary migrated signal is the engine-side upgrade-ladder
-completion record, which is sound in local mode (one bundled PG per install)
-but tenant-scoped rather than machine-scoped in managed/cloud mode — a shared
-tenant across two machines could otherwise let one machine's migration falsely
-clear the refusal for another machine's own, distinct, unmigrated pre-PG data.
-`nx stranded ack` is the explicit, local, machine-scoped alternative for that
-case only; it has no effect in local mode, where the engine-verified ladder
-signal already governs.
-
-```
-nx stranded ack             # Attest this machine's pre-PG data is migrated (prompts for confirmation)
-nx stranded ack --yes       # Same, unattended
-```
-
-`nx stranded ack` fingerprints the pre-PG artifact files found on this
-machine (path, size, mtime — never content) and records a local marker
-attesting the two-hop migration was completed for exactly that set. If those
-files later change, the fingerprint no longer matches and the stranded-install
-refusal returns. It never deletes anything — deletion of pre-PG artifacts
-remains a separate, independently consented act.
 
 ---
 
