@@ -222,13 +222,22 @@ RENDER_TESTS: dict[str, tuple[str, ...]] = {
     )
     for test in ("tests/test_codex_residue.py", "tests/test_codex_distribution.py")
 }
-#: A manifest a checker reads, and the checker: ``tests/plugin-audience.yaml`` names every hook module, constant and registration
-#: it classifies, and ``tests/_audience_manifest.py`` opens those files by the names the yaml holds, so no import and no path
-#: literal in ``test_plugin_audience_lint.py`` reaches them (a hook text edit went red at 3ce55ad157 with nothing selecting it).
-#: A changed path the manifest names selects the test files that import the checker, in both tiers. ``paths`` are the manifest
-#: spellings read as repo paths: ``hooks/...`` is ``conexus/hooks/...``, ``nexus.x.y`` is ``src/nexus/x/y.py``.
+#: A manifest a checker reads, the checker, and the paths the checker scans whole. ``tests/plugin-audience.yaml`` classifies every
+#: hook module, constant and registration, and ``tests/_audience_manifest.py`` opens those files by the names the yaml holds and
+#: walks ``HOOK_DIRS`` (``conexus/hooks/scripts``, ``src/nexus/hooks``) with ``rglob``, ``conexus/hooks`` for yaml and json, and
+#: ``EXTRA_MODULES``: no import and no path literal in ``test_plugin_audience_lint.py`` reaches them (a hook text edit went red at
+#: 3ce55ad157, and a NEW constant or file the manifest does not list yet at a378f091fa). A changed path the manifest names, or
+#: anything under what the checker scans (a trailing ``/`` is a directory), selects the test files that import the checker, in both
+#: tiers. The manifest spellings read as repo paths: ``hooks/...`` is ``conexus/hooks/...``, ``nexus.x.y`` is ``src/nexus/x/y.py``.
 MANIFEST_READERS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("tests/plugin-audience.yaml", "tests._audience_manifest", ("conexus/hooks/hooks.json",)),
+    (
+        "tests/plugin-audience.yaml",
+        "tests._audience_manifest",
+        (
+            "conexus/hooks/", "src/nexus/hooks/",  # tests/_audience_manifest.py HOOK_DIRS; _audience_rules.py walks conexus/hooks
+            "src/nexus/session_start_guidance.py", "src/nexus/codex_doctor.py", "src/nexus/_hook_runtime/codex_adapter.py",  # EXTRA_MODULES
+        ),
+    ),
 )
 _MANIFEST_PATH_RE = re.compile(r"(?<![\w/.])(hooks/[\w./\-]+\.(?:py|sh|json)|nexus(?:\.\w+)+)")
 #: An engine source file as a scan's allowed set names it, and how many of them make a set an allowed set (a dict of
@@ -942,19 +951,20 @@ def _manifest_paths(text: str) -> set[str]:
 
 
 def _manifest_readers(repo: Path, idx: Index, changed: list[str], tbl: Selection) -> None:
-    """Rule 8: a changed path a manifest names (or the manifest itself) selects the test files that import its checker."""
-    for manifest, checker, extra in MANIFEST_READERS:
+    """Rule 8: a changed path a manifest names, the manifest itself, or a path its checker scans selects the test files that
+    import the checker."""
+    for manifest, checker, scanned in MANIFEST_READERS:
         try:
             text = (repo / manifest).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        named = _manifest_paths(text) | {manifest, *extra}
-        hit = next((c for c in changed if c in named), None)
+        named = _manifest_paths(text) | {manifest}
+        hit = next((c for c in changed if c in named or census_covers(scanned, c)), None)
         if hit is None:
             continue
         for f in sorted(idx.importers.get(checker, ())):
             if is_test_file(f):
-                tbl.add(f, f"reads {manifest}, which names {hit}; {hit} changed and may no longer match it")
+                tbl.add(f, f"reads {manifest} and scans its hook files; {hit} changed and may not be classified there")
 
 
 def _naming_scans(idx: Index, changed: list[str], tbl: Selection) -> None:

@@ -661,14 +661,36 @@ class TestManifestReaders:
         assert "tests/test_audit.py" in got.files, sorted(got.files)
         assert "tests/test_unrelated.py" not in got.files
 
-    def test_a_hook_file_the_manifest_does_not_name_selects_nothing_through_it(self, tree: pathlib.Path) -> None:
-        assert "tests/test_audit.py" not in _sel(tree, ["conexus/hooks/scripts/z.py"]).files
+    @pytest.mark.parametrize("changed", [
+        "conexus/hooks/scripts/z.py", "conexus/hooks/scripts/routing/_new_module.py", "src/nexus/hooks/new_hook.py",
+        "conexus/hooks/scripts/routing/rows.yaml", "src/nexus/session_start_guidance.py", "src/nexus/codex_doctor.py",
+    ])
+    @pytest.mark.parametrize("cap", [None, 1.0], ids=["full", "capped"])
+    def test_a_new_file_or_constant_under_what_the_checker_scans_selects_it_before_the_manifest_lists_it(
+        self, tree: pathlib.Path, changed: str, cap: float | None
+    ) -> None:
+        """a378f091fa: a constant added to a hook module the manifest did not classify yet went red on develop."""
+        _write(tree, changed, "NEW_CONSTANT = 'text'\n")
+        assert "tests/test_audit.py" in _sel(tree, [changed], cap_pct=cap).files
+
+    @pytest.mark.parametrize("changed", ["scripts/x.py", "src/nexus/other.py", "conexus/skills/s.md", "tests/test_unrelated.py"])
+    def test_a_path_the_checker_does_not_scan_selects_nothing_through_it(self, tree: pathlib.Path, changed: str) -> None:
+        _write(tree, changed, "X = 1\n")
+        assert "tests/test_audit.py" not in _sel(tree, [changed]).files
 
     def test_the_real_tree_selects_the_audience_lint_for_the_3ce55ad157_diff(self) -> None:
         changed = ["conexus/hooks/scripts/routing/_git_target.py", "conexus/hooks/scripts/routing/_git_target_tables.py"]
         for cap in (None, 1.0):
             got = sat.select(REPO_ROOT, changed, base="HEAD", use_meta=False, use_docs=False, cap_pct=cap)
             assert "tests/test_plugin_audience_lint.py" in got.files, (cap, sorted(got.files)[:10])
+
+    def test_the_real_tree_selects_the_audience_lint_for_an_unclassified_constant_in_a_hook_module(self) -> None:
+        """a378f091fa^..a378f091fa went red on test_plugin_audience_lint: the hook module gained a constant the manifest did not
+        list, and the manifest was not among the changed paths. A path under the scanned hook directory must select it alone."""
+        for cap in (None, 1.0):
+            got = sat.select(REPO_ROOT, ["conexus/hooks/scripts/routing/_git_target_tables.py"], base="HEAD", use_meta=False,
+                             use_docs=False, cap_pct=cap)
+            assert "tests/test_plugin_audience_lint.py" in got.files, cap
 
 
 # ── step 7: the wide readers are left to develop CI under the cap too ────────────
