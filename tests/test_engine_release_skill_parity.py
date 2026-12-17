@@ -571,7 +571,9 @@ def test_step_1b_freezes_at_the_go_on_a_green_commit() -> None:
     assert 'check-runs?filter=latest&per_page=1" -q .total_count' in step, "the queued-yet read is latest too"
     assert "every latest check-run `success` or `skipped` and a `total_count` above 0" in flat, "1b says what green is"
     assert "with whether the cut is paired" in flat, "the go records the pairing on the cut bead"
-    assert "the one exception is Step 2's Java verdict" in flat, "1b's 'every gate starts again' has its one exception"
+    assert "the exception is a leg whose gated inputs the move left unchanged" in flat and "gate_equivalence.py" in flat, \
+        "1b's 'every gate starts again' has its exception, read by the nexus-zzbtl.16 script (Step 2b)"
+    assert "the one exception is Step 2's Java verdict" not in flat, "every listed engine leg carries now, not only Step 2"
     step_2 = " ".join(_section(skill, "### 2.", "### 2b.").split())
     assert "ci_service_verdict" in step_2, "Step 2 keeps the nexus-zzbtl.4 Service CI commands"
     assert "Pending and not found are the exception path" in step_2
@@ -635,12 +637,19 @@ def test_engine_pushes_batch_through_one_integration_branch() -> None:
     assert "a change that is not ready stays off it" not in authority, "unapproved sentence"
 
 
-def test_gate_equivalence_is_a_rule_that_carries_only_step_2_until_inputs_are_listed() -> None:
-    for doc in (SKILL, ENGINE_RELEASE_AUTHORITY):
+def test_gate_equivalence_is_a_rule_read_by_the_script_that_lists_each_engine_legs_inputs() -> None:
+    legs = sorted(_gate_equivalence_legs())
+    assert legs == ["engine", "engine-3h", "engine-3j", "engine-java", "engine-native"], legs
+    for doc in (SKILL, ENGINE_RELEASE_AUTHORITY, RULES_DOC):
         text = " ".join(doc.read_text(encoding="utf-8").split())
         assert "is not run again" in text and "gated inputs" in text, f"{doc.name} must state the gate-equivalence rule"
-        assert "until each gate's inputs are listed" in text or "Until each gate's inputs are listed" in text, f"{doc.name} must say why only Step 2 carries over for now"
+        assert "until each gate's inputs are listed" not in text.lower(), f"{doc.name}: nexus-zzbtl.16 landed, the inputs are listed"
+        assert "scripts/gate_equivalence.py" in text and "EQUIVALENT" in text, f"{doc.name} must name the script and its verdict"
+        assert "same external inputs" in text, f"{doc.name} must say what the script does not check"
         assert "Every other" in text and "reruns on a new `TAG_SHA`" in text, doc.name
+    skill = " ".join(SKILL.read_text(encoding="utf-8").split())
+    for leg in legs:
+        assert f"`{leg}`" in skill, f"the skill names the {leg} leg the script reads"
     assert "docs proof after a rebase" in " ".join(ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8").split())
     assert "the proofs of a push" not in ENGINE_RELEASE_AUTHORITY.read_text(encoding="utf-8")
     for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
@@ -649,6 +658,18 @@ def test_gate_equivalence_is_a_rule_that_carries_only_step_2_until_inputs_are_li
         assert "the docs proof is run again" not in flat, f"{doc.name} still says a rebase reruns the docs proof"
         assert "PUSH_PROOF_CARRIED" in flat, f"{doc.name} must name the carried docs proof"
         assert "does not show that the docs readers pass over the new upstream commits" in flat, f"{doc.name} must state what a carried proof does not show"
+
+
+def _gate_equivalence_legs() -> set[str]:
+    """The --leg choices of scripts/gate_equivalence.py, read from the script's own table, so the skill cannot name a leg it lacks."""
+    import ast
+    tree = ast.parse((REPO_ROOT / "scripts" / "gate_equivalence.py").read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Dict):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(x, ast.Name) and x.id == "_INPUTS" for x in targets):
+                return {k.value for k in node.value.keys if isinstance(k, ast.Constant)}
+    raise AssertionError("scripts/gate_equivalence.py has no _INPUTS table")
 
 
 def _flat(path: Path) -> str:
