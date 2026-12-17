@@ -356,11 +356,14 @@ def test_the_pre_pci_rung_is_read_from_nx_upgrades_summary_and_recorded(
         "step": ur.PRE_PCI_RUNG_STEP,
         "seconds": 100.0,
         "step_seconds": 100.0,
-        "data_move_wait_s": 0.0,
+        "data_move_wait_s": None,
+        "reason": None,
         "ceiling_s": ur.PRE_PCI_RUNG_CEILING_S,
         "state": "within",
     }
     assert v["data_move_phases"] == {}, "no wait printed, so no phase lines"
+    assert v["data_move_wait_s"] is None and v["data_move_phases_mismatch"] is None
+    assert v["upgrade_step_seconds"] == {ur.PRE_PCI_RUNG_STEP: 100.0}, "every row of the step summary, on any start"
 
 
 def test_a_data_move_wait_inside_the_rung_step_is_taken_out_and_its_phases_are_recorded(
@@ -370,6 +373,7 @@ def test_a_data_move_wait_inside_the_rung_step_is_taken_out_and_its_phases_are_r
     waited = UPGRADE_BUILD.replace(
         'echo "upgrade complete"',
         'echo "upgrade complete"\n'
+        f'echo "  {ur.DATA_MOVE_WAIT_OPENING}; waiting for it"\n'
         'echo "data-move phase rdr229-stamp-chunks: 60.0s"\n'
         'echo "data-move phase unsplit: 10.0s"\n'
         'echo "data-move wait total: 70.0s"',
@@ -381,6 +385,7 @@ def test_a_data_move_wait_inside_the_rung_step_is_taken_out_and_its_phases_are_r
     assert v["pre_pci_rung"]["seconds"] == 30.0 and v["pre_pci_rung"]["state"] == "within"
     assert v["pre_pci_rung"]["step_seconds"] == 100.0 and v["pre_pci_rung"]["data_move_wait_s"] == 70.0
     assert v["data_move_phases"] == {"rdr229-stamp-chunks": 60.0, "unsplit": 10.0}
+    assert v["data_move_wait_s"] == 70.0 and v["data_move_phases_sum_s"] == 70.0 and v["data_move_phases_mismatch"] is False
 
 
 def test_a_rung_over_the_line_is_recorded_and_fails_nothing(world: World) -> None:

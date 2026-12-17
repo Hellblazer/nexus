@@ -198,10 +198,13 @@ UPGRADE_CEILINGS_S: dict[str, float | None] = {
 #: 420 s is twice the 209-211 s the whole upgrade took with the fix, a whole-upgrade figure. The rung itself,
 #: same fixture (140,042 rows in five collections), chas lab-m, one run each, 2026-12-10: 103 s with the fix
 #: (conexus 8.7.1, engine 0.1.209) and 513 s before it (conexus 8.1.0, engine 0.1.186; the whole upgrade 528 s).
-#: Alarm value: none beyond that pair; the line sits between 103 s and 513 s. An engine data-move wait
-#: inside the ladder step lands on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s,
-#: by estimate), so a rung over the line is a reading to look at before it is called the regression.
+#: Alarm value: none beyond that pair; the line sits between 103 s and 513 s. An engine data-move wait runs
+#: inside the ladder step (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s, by estimate), so the
+#: reading is the step less the wait's own ``data-move wait total`` line (nexus-zzbtl): the rung scan alone. A
+#: wait that printed no total, or a total the step cannot hold, makes the reading ``unreadable`` and names why.
 PRE_PCI_RUNG_STEP: str = "Run the upgrade ladder's data steps"
+#: The line ``nx upgrade``'s data-move wait prints when it opens (``nexus.upgrade_data_move_wait.ENGAGED_OPENING``; a test pins them equal).
+DATA_MOVE_WAIT_OPENING: str = "the engine is still moving collections to ids (RDR-229)"
 PRE_PCI_RUNG_CEILING_S: float = 420.0
 UPGRADE_CEILING_PENDING_NOTE: str = (
     "upgrade ceiling PENDING (the start's UPGRADE_CEILINGS_S entry is None: set it from a measurement "
@@ -1174,56 +1177,139 @@ def upgrade_ceiling_for(
 _SUMMARY_DURATION_RE = re.compile(r"^\s*(?:(\d+) h (\d+) m|(\d+) m (\d+) s|(\d+(?:\.\d+)?) s)\s*(?:\(failed\))?\s*$")
 
 
-def rung_seconds(upgrade_text: str) -> float | None:
-    """The seconds ``nx upgrade`` spent in the rung step, read from its summary row (``  3. <what>  3 m 15 s``;
-    ``step_report.format_duration``: ``12.0 s``, ``1 m 05 s``, ``1 h 02 m``). ``None`` when no row names it."""
+#: What the step summary's duration rounds to (``step_report.format_duration``): a tenth of a second under a minute, the second to
+#: the hour, the minute from an hour up. A figure read back is within this of the true time.
+_ROUNDING_S = {"plain": 0.05, "minutes": 0.5, "hours": 30.0}
+_SUMMARY_ROW_RE = re.compile(
+    r"^\s*\d+\.\s+(?P<what>.+?)\s{2,}(?P<dur>\d+ h \d+ m|\d+ m \d+ s|\d+(?:\.\d+)? s)\s*(?:\(failed\))?\s*$"
+)
+
+
+def _duration_reading(text: str) -> tuple[float, float] | None:
+    """A summary duration (``12.0 s``, ``1 m 05 s``, ``1 h 02 m``) as (seconds, the rounding it carries), or ``None``."""
+    d = _SUMMARY_DURATION_RE.match(text)
+    if d is None:
+        return None
+    hours, minutes, m2, s2, plain = d.groups()
+    if hours is not None:
+        return int(hours) * 3600.0 + int(minutes) * 60.0, _ROUNDING_S["hours"]
+    if m2 is not None:
+        return int(m2) * 60.0 + int(s2), _ROUNDING_S["minutes"]
+    return float(plain), _ROUNDING_S["plain"]
+
+
+def rung_reading(upgrade_text: str) -> tuple[float, float] | None:
+    """The rung step's time from ``nx upgrade``'s summary row (``  3. <what>  3 m 15 s``), as (seconds, the rounding the form carries);
+    ``None`` when no row names it."""
     for line in strip_ansi(upgrade_text).splitlines():
         m = re.match(r"^\s*\d+\.\s+" + re.escape(PRE_PCI_RUNG_STEP) + r"(?=\s)(.*)$", line)
         if m is None:
             continue
-        d = _SUMMARY_DURATION_RE.match(m.group(1))
-        if d is None:
-            continue
-        hours, minutes, m2, s2, plain = d.groups()
-        if hours is not None:
-            return int(hours) * 3600.0 + int(minutes) * 60.0
-        if m2 is not None:
-            return int(m2) * 60.0 + int(s2)
-        return float(plain)
+        if (read := _duration_reading(m.group(1))) is not None:
+            return read
     return None
 
 
-_DATA_MOVE_PHASE_RE = re.compile(r"^\s*data-move phase (\S+): (\d+(?:\.\d+)?)s\s*$", re.MULTILINE)
-_DATA_MOVE_TOTAL_RE = re.compile(r"^\s*data-move wait total: (\d+(?:\.\d+)?)s\s*$", re.MULTILINE)
+def rung_seconds(upgrade_text: str) -> float | None:
+    """The seconds ``nx upgrade`` spent in the rung step, read from its summary row (``step_report.format_duration``: ``12.0 s``,
+    ``1 m 05 s``, ``1 h 02 m``). ``None`` when no row names it."""
+    read = rung_reading(upgrade_text)
+    return None if read is None else read[0]
+
+
+def step_rows(upgrade_text: str) -> dict[str, float]:
+    """Every row of ``nx upgrade``'s step summary, step title to seconds (a title seen twice adds up). Empty when there is no summary."""
+    rows: dict[str, float] = {}
+    for line in strip_ansi(upgrade_text).splitlines():
+        m = _SUMMARY_ROW_RE.match(line)
+        read = None if m is None else _duration_reading(m.group("dur"))
+        if m is not None and read is not None:
+            rows[m.group("what")] = rows.get(m.group("what"), 0.0) + read[0]
+    return rows
+
+
+_DATA_MOVE_PHASE_RE = re.compile(r"^data-move phase (?P<name>.+): (?P<secs>\d+\.\d)s$")
+_DATA_MOVE_TOTAL_RE = re.compile(r"^data-move wait total: (\d+\.\d)s$")
+#: The split's own rounding: each of its lines is to a tenth, so the sum of N lines is within N tenths of the total, and a gap of more
+#: than a second is a split that does not add up (the wait's lines are not all there, or are from another wait).
+DATA_MOVE_SPLIT_TOLERANCE_S: float = 1.0
+
+
+def _wait_lines(upgrade_text: str) -> list[str]:
+    return [ln.strip() for ln in strip_ansi(upgrade_text).splitlines() if ln.strip().startswith("data-move ")]
+
+
+def data_move_wait_opened(upgrade_text: str) -> bool:
+    """Whether the data-move wait opened (printed its opening line): it then owes a ``data-move wait total`` line."""
+    return DATA_MOVE_WAIT_OPENING in strip_ansi(upgrade_text)
 
 
 def data_move_wait_seconds(upgrade_text: str) -> float | None:
     """The seconds ``nx upgrade``'s data-move wait took, from its ``data-move wait total: N.Ns`` line (nexus-zzbtl). The wait runs inside
-    the ladder step, so this is the part of that step the rung scan did not spend. ``None`` when the wait printed nothing (it had
-    nothing to wait for)."""
-    found = _DATA_MOVE_TOTAL_RE.findall(strip_ansi(upgrade_text))
+    the ladder step, so this is the part of that step the rung scan did not spend. ``None`` when no total line was printed: the wait
+    had nothing to wait for, or it opened and its total is missing (:func:`data_move_wait_opened` tells which)."""
+    found = [m.group(1) for ln in _wait_lines(upgrade_text) if (m := _DATA_MOVE_TOTAL_RE.match(ln))]
     return float(found[-1]) if found else None
 
 
 def data_move_phases(upgrade_text: str) -> dict[str, float]:
-    """The wait's ``data-move phase <name>: N.Ns`` lines, by phase name, in print order; empty when it printed none."""
-    return {name: float(secs) for name, secs in _DATA_MOVE_PHASE_RE.findall(strip_ansi(upgrade_text))}
+    """The wait's ``data-move phase <name>: N.Ns`` lines, by phase name, in print order (a name printed twice adds up); empty when it
+    printed none. The name is everything between ``phase `` and the last ``: N.Ns``, so a name with spaces or colons is kept."""
+    out: dict[str, float] = {}
+    for ln in _wait_lines(upgrade_text):
+        if (m := _DATA_MOVE_PHASE_RE.match(ln)) is not None:
+            out[m.group("name")] = round(out.get(m.group("name"), 0.0) + float(m.group("secs")), 1)
+    return out
+
+
+def data_move_split_check(upgrade_text: str) -> dict | None:
+    """The split read back against its own total: ``{phases_sum_s, total_s, mismatch, unparsed}``, or ``None`` when the wait printed
+    neither phases nor a total. ``mismatch`` is true when the phases do not add up to the total within
+    :data:`DATA_MOVE_SPLIT_TOLERANCE_S`, when a ``data-move phase`` line has the wrong shape (listed in ``unparsed``, never dropped), or
+    when one of the two halves is missing. Record only: it fails nothing."""
+    phases = data_move_phases(upgrade_text)
+    total = data_move_wait_seconds(upgrade_text)
+    unparsed = [
+        ln for ln in _wait_lines(upgrade_text)
+        if ln.startswith("data-move phase") and _DATA_MOVE_PHASE_RE.match(ln) is None
+    ]
+    if not phases and total is None and not unparsed:
+        return None
+    total_sum = round(sum(phases.values()), 1)
+    mismatch = bool(unparsed) or total is None or not phases or abs(total_sum - total) > DATA_MOVE_SPLIT_TOLERANCE_S
+    return {"phases_sum_s": total_sum, "total_s": total, "mismatch": mismatch, "unparsed": unparsed}
 
 
 def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: bool) -> dict | None:
-    """The pre-PCI rung's reading for the verdict, in report mode: ``{step, seconds, ceiling_s, state}`` with
-    ``state`` ``within`` or ``over`` the ceiling, or ``unreadable`` (``seconds`` is then ``None``).
+    """The pre-PCI rung's reading for the verdict, in report mode: ``{step, seconds, step_seconds, data_move_wait_s, reason, ceiling_s,
+    state}`` with ``state`` ``within`` or ``over`` the ceiling, or ``unreadable`` (``seconds`` is then ``None`` and ``reason`` says why).
     ``None`` for any other start and for a failed ``nx upgrade`` (a failure already). Never a finding.
 
     ``nx upgrade`` runs its data-move wait inside the ladder step (nexus-zzbtl), so the step's printed time is the wait plus the rung
     scan. ``seconds`` is the step less the wait's own ``data-move wait total`` line, which is the rung scan alone, the thing the
-    nexus-mjmjl regression slowed; ``step_seconds`` and ``data_move_wait_s`` keep both figures. A step rounded to the second can read
-    under the wait by a fraction: that clamps to zero."""
+    nexus-mjmjl regression slowed; ``step_seconds`` and ``data_move_wait_s`` keep both figures (``data_move_wait_s`` is ``None`` when the
+    wait printed no total). The step is printed rounded (a tenth of a second, the second, or the minute from an hour up), so a wait
+    longer than the step by no more than that rounding clamps to zero. Anything beyond it is not a rung scan of zero: the wait ran
+    outside the step, or the lines are not this step's, so the reading is ``unreadable``. So is a wait that opened and printed no
+    total (a wait cut short): its length is unknown, and treating it as zero would read the whole step as the scan."""
     if start_kind(from_version) != "pre-pci" or not upgrade_ok:
         return None
-    step_seconds = rung_seconds(upgrade_text)
-    wait_s = data_move_wait_seconds(upgrade_text) or 0.0
-    seconds = None if step_seconds is None else max(0.0, step_seconds - wait_s)
+    read = rung_reading(upgrade_text)
+    step_seconds = None if read is None else read[0]
+    wait_s = data_move_wait_seconds(upgrade_text)
+    seconds: float | None = None
+    reason: str | None = None
+    if read is None:
+        reason = "no summary row names the step"
+    elif wait_s is None and data_move_wait_opened(upgrade_text):
+        reason = "the data-move wait opened and printed no `data-move wait total` line, so how much of the step it took is unknown"
+    elif wait_s is not None and wait_s - read[0] > read[1] + 0.05:
+        reason = (
+            f"the data-move wait total ({wait_s:g} s) is longer than the ladder step ({read[0]:g} s, rounded to {read[1]:g} s), "
+            "so it did not run inside this step"
+        )
+    else:
+        seconds = max(0.0, read[0] - (wait_s or 0.0))
     state = (
         "unreadable"
         if seconds is None
@@ -1234,6 +1320,7 @@ def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: boo
         "seconds": seconds,
         "step_seconds": step_seconds,
         "data_move_wait_s": wait_s,
+        "reason": reason,
         "ceiling_s": PRE_PCI_RUNG_CEILING_S,
         "state": state,
     }
@@ -1243,6 +1330,9 @@ def format_pre_pci_rung(rung: dict) -> str:
     """The table line for the rung reading (report only: it judges nothing)."""
     c = f"{rung['ceiling_s']:g} s"
     if rung["state"] == "unreadable":
+        why = rung.get("reason")
+        if why and why != "no summary row names the step":
+            return f"pre-PCI rung (report only): not readable ({why}), so its time is unproven"
         return "pre-PCI rung (report only): not readable from nx upgrade's summary, so its time is unproven"
     word = "OVER" if rung["state"] == "over" else "within"
     line = f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the {c} ceiling"
@@ -1899,6 +1989,9 @@ def build_verdict(
     setup: dict | None = None,
     pre_pci_rung: dict | None = None,
     data_move_phases: dict | None = None,
+    data_move_wait_s: float | None = None,
+    upgrade_step_seconds: dict | None = None,
+    data_move_split_check: dict | None = None,
 ) -> dict:
     """One start's verdict. ``state`` is FAILED (a breach, a failed step, any finding, or no steps),
     else PENDING (a step whose ceiling is not set yet: never a pass), else PASSED; ``passed`` is true
@@ -1930,8 +2023,18 @@ def build_verdict(
         "write_rate": write_rate,
         "pci_check": pci_check,
         "pre_pci_rung": pre_pci_rung,
-        # ``nx upgrade``'s data-move wait split by phase (nexus-zzbtl): record only, judged by nothing.
+        # ``nx upgrade``'s data-move wait on this start (nexus-zzbtl), record only, judged by nothing. ``data_move_wait_s`` is its total
+        # (``None``: the wait did not engage); ``upgrade_step_seconds`` is every row of ``nx upgrade``'s step summary; ``data_move_phases``
+        # is the wait split by phase, with ``data_move_phases_sum_s`` beside the total and ``data_move_phases_mismatch`` true when they
+        # differ by more than a second or a phase line was malformed. The named-move time is a LOWER BOUND on the engine's move work:
+        # a move that runs after the floor opens is outside the wait, and the engine-first leg drains its moves in the driver's own idle
+        # wait outside ``nx upgrade``. The rehearsal's injected PCI restart is inside the wait too and is not subtracted: its
+        # ``restart_s`` and ``restarted_s`` are in ``pci_check``, on the same clock as ``nx upgrade``'s start, for a reader to place.
+        "data_move_wait_s": data_move_wait_s,
+        "upgrade_step_seconds": dict(upgrade_step_seconds or {}),
         "data_move_phases": dict(data_move_phases or {}),
+        "data_move_phases_sum_s": None if data_move_split_check is None else data_move_split_check["phases_sum_s"],
+        "data_move_phases_mismatch": None if data_move_split_check is None else data_move_split_check["mismatch"],
     }
     if setup is not None:
         # How the store came to be (restored or seeded): never a judged step, never in ``steps``.
@@ -2034,6 +2137,11 @@ def format_table(verdict: dict) -> str:
     rung = verdict.get("pre_pci_rung")
     if rung:
         lines.append(format_pre_pci_rung(rung))
+    if verdict.get("data_move_phases_mismatch"):
+        lines.append(
+            f"data-move split (record only): the phases add up to {verdict.get('data_move_phases_sum_s'):g} s "
+            f"and the wait's total is {verdict.get('data_move_wait_s')} s, or a phase line was malformed"
+        )
     sr = verdict.get("store_rows")
     if sr:
         lines.append(
@@ -3146,6 +3254,9 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         setup={"prepare": setup_prepare} if setup_prepare is not None else None,
         pre_pci_rung=pre_pci_rung_report(from_version, texts.get("upgrade", ""), upgrade_ok=upgrade_ok),
         data_move_phases=data_move_phases(texts.get("upgrade", "")),
+        data_move_wait_s=data_move_wait_seconds(texts.get("upgrade", "")),
+        upgrade_step_seconds=step_rows(texts.get("upgrade", "")),
+        data_move_split_check=data_move_split_check(texts.get("upgrade", "")),
     )
     write_verdict(verdict, run_dir / "verdict.json")
     say(format_table(verdict))
