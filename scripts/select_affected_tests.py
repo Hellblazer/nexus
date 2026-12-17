@@ -58,10 +58,10 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    modules) is reached by no import or path literal: a changed path the manifest names selects the tests that import the checker
    (``MANIFEST_READERS``), in both tiers, left out of the size the cutoff judges.
 
-9. **The wide set is left to develop CI under the cap too.** Tests that name a changed path only through a directory or a
-   glob, and the engine-booting set, are printed only by ``--full-closure``; the cap no longer decides whether they are in (it
-   did: a selection jumped from 292 to 898 files as the closure crossed it, 5264eb0f1e). The src scans (rule 5), the table
-   readers, the wire-route readers and every explicit rule are as before.
+9. **Directory and glob readers are left to develop CI under the cap too.** Tests that name a changed path only through a
+   directory or a glob are printed only by ``--full-closure``; the cap no longer decides whether they are in (it did: a small
+   non-src diff selected more than a larger one, 5264eb0f1e). The src scans (rule 5), the table readers, the engine-booting set
+   and every explicit rule are as before.
 
 **Cutoff (Sam 2026-11-23).** When that selection is more than ``DEFAULT_CAP_PCT`` (30%) of the suite's test files,
 the direct tier is printed instead and stderr says so: the changed test files, the tests that import a changed
@@ -1098,21 +1098,22 @@ def select(
             )
         return out
 
-    #: Rule 9: the wide set (a test that names a changed path only through a directory or a glob, and the engine-booting set)
-    #: is printed only by ``--full-closure`` (no cap). Under the cap it was kept and over it dropped, so a selection jumped when
-    #: the closure crossed 30% (5264eb0f1e: 292 files over the line, 898 just under it). Develop CI runs them either way.
-    keep_wide = cap_pct is None
-    full = assemble(cl_files, cl_everything, keep_wide, with_globs=keep_wide)
-    if not keep_wide:
-        n = sum(1 for tier in (wide, globs) for f in tier.files if f not in full.files and (repo / f).is_file())
+    #: Rule 9: the tests that name a changed path only through a directory or a glob are printed only by ``--full-closure``
+    #: (no cap): under the cap they were kept and over it dropped, so a small non-src diff selected more than a larger one
+    #: (5264eb0f1e: 898 files against 292). Develop CI runs them either way. The engine-booting set (``wide``) still goes by size.
+    keep_globs = cap_pct is None
+    full = assemble(cl_files, cl_everything, True, with_globs=keep_globs)
+    if not keep_globs:
+        n = sum(1 for f in globs.files if f not in full.files and (repo / f).is_file())
         if n:
             full.notes.append(
-                f"{n} file(s) that name a changed path only through a directory or a glob, or boot the engine substrate, are left "
-                "to develop CI (--full-closure prints them)"
+                f"{n} file(s) that name a changed path only through a directory or a glob are left to develop CI "
+                "(--full-closure prints them)"
             )
     total = sum(1 for f in idx.files if is_test_file(f))
-    # the cutoff judges the selection without the table readers (chosen by name, not by reach) and with the wide set, which is
-    # what makes a closure large: the capped tier is still entered by the same size
+    # the cutoff judges the selection without the table readers: they are chosen by name, not by reach
+    # the cutoff still counts the directory and glob readers (they are what makes a closure large), so dropping them from the
+    # printed list never moves a selection from the capped tier to a bigger one: the engine-booting set rides the full tier
     size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False, with_globs=True).files)
     if cap_pct is None or not total or size * 100 <= cap_pct * total:
         return finish(full)

@@ -812,20 +812,16 @@ class TestWideReadersUnderTheCap:
         assert "tests/test_scan_src.py" in _sel(tree, ["src/nexus/a.py"], cap_pct=100).files
         assert "tests/test_audit.py" in _sel(tree, ["conexus/hooks/scripts/a.py"], cap_pct=100).files
 
-    def test_the_engine_booting_set_is_left_to_ci_under_the_cap_and_the_route_readers_stay(self, tree: pathlib.Path) -> None:
-        """5264eb0f1e went 292 to 898 files as its closure crossed the cutoff: the engine-booting set printed just under it. It is
-        printed by ``--full-closure`` alone now, so no side of the line differs by hundreds of files."""
+    def test_the_engine_booting_set_and_the_route_readers_are_as_before_under_the_cap(self, tree: pathlib.Path) -> None:
+        """Step 7 touches the directory and glob readers only: the engine-booting set still rides a small selection."""
         _write(tree, "service/src/main/java/dev/nexus/service/http/WidgetHandler.java",
                'class WidgetHandler { static final String R = "/v1/widgets/{id}"; }\n')
         _write(tree, "tests/test_boots_engine.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")
         _write(tree, "tests/test_widget_wire.py", "def test_x():\n    assert '/v1/widgets/abc'\n")
         changed = ["service/src/main/java/dev/nexus/service/http/WidgetHandler.java"]
-        assert "tests/test_boots_engine.py" in _sel(tree, changed, service_substrate=True, cap_pct=None).files
-        under = _sel(tree, changed, service_substrate=True, cap_pct=100)
-        over = _sel(tree, changed, service_substrate=True, cap_pct=1)
-        assert under.capped is None and over.capped
-        assert "tests/test_boots_engine.py" not in under.files and "tests/test_boots_engine.py" not in over.files
-        assert "tests/test_widget_wire.py" in under.files and "tests/test_widget_wire.py" in over.files
+        got = _sel(tree, changed, service_substrate=True, cap_pct=100)
+        assert got.capped is None
+        assert "tests/test_boots_engine.py" in got.files and "tests/test_widget_wire.py" in got.files
 
 
 # ── step 1: "scripts" and "conexus" are not directory reads; the console-script test has its own rule ──────
@@ -880,14 +876,12 @@ class TestSingleSegmentDirs:
         assert got.capped
         assert "tests/test_codex_residue.py" in got.files and "tests/test_codex_distribution.py" in got.files
 
-    def test_an_engine_booting_test_that_imports_a_changed_module_is_not_dropped(self, tree: pathlib.Path) -> None:
-        """The drop covers only a test that nothing else reaches: one that also imports a changed Python module, names a changed
-        file, or reads a changed table keeps its own reason in both tiers."""
+    def test_an_engine_booting_test_that_imports_a_changed_module_is_kept_in_the_capped_tier(self, tree: pathlib.Path) -> None:
+        """The capped tier drops the engine-booting set, not a test that also imports a changed module."""
         _write(tree, "service/src/main/java/dev/nexus/service/http/WidgetHandler.java", "class WidgetHandler {}\n")
         _write(tree, "tests/test_boots_and_imports.py", "import nexus.a\nimport pytest\npytestmark = pytest.mark.t2_tenant\n")
         _write(tree, "tests/test_boots_only.py", "import pytest\npytestmark = pytest.mark.t2_tenant\n")
         changed = ["service/src/main/java/dev/nexus/service/http/WidgetHandler.java", "src/nexus/a.py"]
-        for cap in (100, 1):
-            got = _sel(tree, changed, service_substrate=True, cap_pct=cap).files
-            assert "tests/test_boots_and_imports.py" in got, (cap, sorted(got))
-            assert "tests/test_boots_only.py" not in got, (cap, sorted(got))
+        got = _sel(tree, changed, service_substrate=True, cap_pct=1).files
+        assert "tests/test_boots_and_imports.py" in got, sorted(got)
+        assert "tests/test_boots_only.py" not in got, sorted(got)
