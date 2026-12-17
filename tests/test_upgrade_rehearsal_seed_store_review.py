@@ -370,6 +370,146 @@ def test_a_sigterm_while_the_children_are_waited_for_still_kills_them(tmp_path: 
                 pass
 
 
+def test_a_sigterm_while_the_relay_starts_its_children_still_kills_them(tmp_path: Path) -> None:
+    """The TERM lands after the producer started and before the consumer did (the consumer's argv, which _relay builds
+    between the two Popens, sends it once the producer has written its pid): the producer is still killed (CI run
+    50032292656 caught the ssh outliving the fetch)."""
+    pidfile = tmp_path / "early.pid"
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, os, pathlib, signal, sys, threading, time\n"
+        f"sys.path.insert(0, {str(STORE_PY.parent)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('seed_store', {str(STORE_PY)!r})\n"
+        "m = importlib.util.module_from_spec(spec); sys.modules['seed_store'] = m; spec.loader.exec_module(m)\n"
+        "signal.signal(signal.SIGTERM, m._on_term)\n"
+        f"pid = pathlib.Path({str(pidfile)!r})\n"
+        "class Late(m.Endpoint):\n"
+        "    def argv(self, script):\n"
+        "        end = time.monotonic() + 20\n"
+        "        while not (pid.is_file() and pid.read_text().strip()) and time.monotonic() < end:\n"
+        "            threading.Event().wait(0.01)\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        return super().argv(script)\n"
+        f"m._relay(m.Endpoint(None), 'echo $$ > {pidfile}; exec sleep 60', Late(None), 'cat > /dev/null', 120.0)\n"
+    )
+    proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    child = 0
+    try:
+        text, _ = proc.communicate(timeout=30)
+        assert proc.returncode == 143, text
+        child = int(pidfile.read_text())
+        settle(lambda: _alive(child), 10.0, what="the producer the relay started, which must not outlive it:")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if child:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_a_sigterm_inside_the_producers_popen_is_held_so_the_producer_is_still_killed(tmp_path: Path) -> None:
+    """The TERM lands inside Popen(), after the fork and before Popen returns, so no name holds the child yet: only the
+    hold keeps the SystemExit from leaving Popen with the producer unreachable. This fails if the hold is removed."""
+    pidfile = tmp_path / "inside.pid"
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, os, pathlib, signal, subprocess, sys, threading, types\n"
+        f"sys.path.insert(0, {str(STORE_PY.parent)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('seed_store', {str(STORE_PY)!r})\n"
+        "m = importlib.util.module_from_spec(spec); sys.modules['seed_store'] = m; spec.loader.exec_module(m)\n"
+        "signal.signal(signal.SIGTERM, m._on_term)\n"
+        f"pid = pathlib.Path({str(pidfile)!r})\n"
+        "fired = []\n"
+        "class SignallingPopen(subprocess.Popen):\n"
+        "    def __init__(self, *a, **k):\n"
+        "        super().__init__(*a, **k)\n"
+        "        if not fired:\n"
+        "            fired.append(1)\n"
+        "            done = threading.Event()\n"
+        "            for _ in range(2000):\n"
+        "                if pid.is_file() and pid.read_text().strip():\n"
+        "                    break\n"
+        "                done.wait(0.01)\n"
+        "            os.kill(os.getpid(), signal.SIGTERM)\n"
+        "            done.wait(0.05)  # the handler runs here, still inside Popen()\n"
+        "ns = types.ModuleType('subprocess'); ns.__dict__.update(vars(subprocess)); ns.Popen = SignallingPopen\n"
+        "m.subprocess = ns\n"
+        "ep = m.Endpoint(None)\n"
+        f"m._relay(ep, 'echo $$ > {pidfile}; exec sleep 60', ep, 'cat > /dev/null', 120.0)\n"
+    )
+    proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    child = 0
+    try:
+        text, _ = proc.communicate(timeout=30)
+        assert proc.returncode == 143, text
+        child = int(pidfile.read_text())
+        settle(lambda: _alive(child), 10.0, what="the producer whose Popen the TERM interrupted, which must not outlive it:")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if child:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_a_term_is_held_only_while_the_children_start() -> None:
+    assert not st._TermHold.depth and not st._TermHold.pending
+    st._term_hold()
+    st._term_hold()
+    st._on_term(signal.SIGTERM, None)  # held: no SystemExit here
+    st._term_release()  # the inner hold ends; the outer one still holds it
+    with pytest.raises(SystemExit) as e:
+        st._term_release()
+    assert e.value.code == 143 and not st._TermHold.pending and not st._TermHold.depth
+    with pytest.raises(SystemExit):
+        st._on_term(signal.SIGTERM, None)  # outside a hold it exits at once, as before
+
+
+def test_a_sigterm_after_the_children_started_but_before_the_copy_still_kills_them(tmp_path: Path) -> None:
+    """The TERM lands in the timer's start, after both Popens and before the copy loop: both children are still killed."""
+    pidfile = tmp_path / "late.pid"
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        "import importlib.util, os, pathlib, signal, sys, threading, types\n"
+        f"sys.path.insert(0, {str(STORE_PY.parent)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('seed_store', {str(STORE_PY)!r})\n"
+        "m = importlib.util.module_from_spec(spec); sys.modules['seed_store'] = m; spec.loader.exec_module(m)\n"
+        "signal.signal(signal.SIGTERM, m._on_term)\n"
+        f"pid = pathlib.Path({str(pidfile)!r})\n"
+        "class SignallingTimer(threading.Timer):\n"
+        "    def start(self):\n"
+        "        done = threading.Event()\n"
+        "        for _ in range(2000):\n"
+        "            if pid.is_file() and pid.read_text().strip():\n"
+        "                break\n"
+        "            done.wait(0.01)\n"
+        "        os.kill(os.getpid(), signal.SIGTERM)\n"
+        "        super().start()\n"
+        "m.threading = types.SimpleNamespace(Event=threading.Event, Timer=SignallingTimer)\n"
+        "ep = m.Endpoint(None)\n"
+        f"m._relay(ep, 'echo $$ > {pidfile}; exec sleep 60', ep, 'cat > /dev/null', 120.0)\n"
+    )
+    proc = subprocess.Popen([sys.executable, str(driver)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    child = 0
+    try:
+        text, _ = proc.communicate(timeout=30)
+        assert proc.returncode == 143, text
+        child = int(pidfile.read_text())
+        settle(lambda: _alive(child), 10.0, what="the producer the relay started, which must not outlive it:")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        if child:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def test_the_listing_drains_what_tar_leaves_after_its_end_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A tar followed by padding the decompressor still has to write: tar stops at its end marker, the decompressor dies of a
     broken pipe, and the read-back called a good tar bad. The drain is what keeps it good."""

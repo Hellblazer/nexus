@@ -299,25 +299,71 @@ class Relay:
     size: int
 
 
+class _TermHold:
+    """The SIGTERM handler of ``__main__`` defers while a relay starts its ssh children and its timer: a TERM that landed
+    before the try that kills on SystemExit would leave those ssh running past the launcher (nexus-zzbtl)."""
+
+    depth = 0
+    pending = False
+
+
+def _on_term(_sig: int, _frame: object) -> None:
+    if _TermHold.depth:
+        _TermHold.pending = True
+        return
+    sys.exit(143)
+
+
+def _term_hold() -> None:
+    _TermHold.depth += 1
+
+
+def _term_release() -> None:
+    """End a hold; the last one raises a TERM that arrived during it, as SystemExit(143) where the caller can kill."""
+    _TermHold.depth -= 1
+    if not _TermHold.depth and _TermHold.pending:
+        _TermHold.pending = False
+        sys.exit(143)
+
+
 def _relay(producer: Endpoint, make: str, consumer: Endpoint, take: str, ceiling_s: float) -> Relay:
     """Run ``make`` on the producer and ``take`` on the consumer, and pass the producer's stdout to the consumer's stdin
     through this process, hashing it. Either side failing, or the ceiling, is a StoreError."""
     with tempfile.TemporaryFile() as perr, tempfile.TemporaryFile() as cerr:
-        p = subprocess.Popen(producer.argv(make), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=perr)
-        c = subprocess.Popen(consumer.argv(take), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=cerr)
+        p: subprocess.Popen[bytes] | None = None
+        c: subprocess.Popen[bytes] | None = None
         timed_out = threading.Event()
 
         def kill() -> None:
             timed_out.set()
             for proc in (p, c):
-                with contextlib.suppress(OSError):
-                    proc.kill()
+                if proc is not None:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
 
-        timer = threading.Timer(ceiling_s, kill)
-        timer.daemon = True
-        timer.start()
+        # Held from before the first Popen until inside the try below, whose except kills both children.
+        _term_hold()
+        try:
+            p = subprocess.Popen(producer.argv(make), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=perr)
+            c = subprocess.Popen(consumer.argv(take), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=cerr)
+            timer = threading.Timer(ceiling_s, kill)
+            timer.daemon = True
+            timer.start()
+        except BaseException:
+            kill()
+            for proc in (p, c):
+                if proc is not None:
+                    for f in (proc.stdout, proc.stdin):
+                        if f is not None:
+                            with contextlib.suppress(OSError):
+                                f.close()
+                    proc.wait()
+            _term_release()  # a TERM held meanwhile is raised in place of the setup's own error
+            raise
+        assert p is not None and c is not None
         h, n = hashlib.sha256(), 0
         try:
+            _term_release()  # a TERM held while the children started lands here, where the handler below kills them
             assert p.stdout is not None and c.stdin is not None
             while block := p.stdout.read(1 << 20):
                 h.update(block)
@@ -1124,5 +1170,6 @@ def _bake_one(args: argparse.Namespace, version: str, work: Path | None) -> int:
 
 if __name__ == "__main__":
     # The parallel script TERMs a fetch it started when it is interrupted; SystemExit unwinds _relay, which kills its ssh children.
-    signal.signal(signal.SIGTERM, lambda _sig, _frame: sys.exit(143))
+    # A TERM that lands while a relay starts its children is held until they can be killed (_term_hold).
+    signal.signal(signal.SIGTERM, _on_term)
     sys.exit(main())
