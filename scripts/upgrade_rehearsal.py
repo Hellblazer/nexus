@@ -607,6 +607,7 @@ def run_step(
             )
             + "\n"
         )
+        chunkf.flush()  # as the log: a kill from outside must not lose the timeline's tail
 
     exited_at: float | None = None
     with open(log_path, "wb") as logf, open(chunks_path, "w") as chunkf:
