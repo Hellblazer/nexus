@@ -94,9 +94,9 @@ def test_the_timeout_kill_reaches_a_grandchild_in_the_runs_group(tmp_path: Path,
         settle(lambda: not (pid_file.exists() and pid_file.read_text()), 30.0, what="the child's grandchild pidfile")
         return child
 
-    monkeypatch.setattr(subprocess, "Popen", popen_then_wait)
+    setattr_in(monkeypatch, stress, "subprocess.Popen", popen_then_wait)
     done = stress.make_runner(1)([sys.executable, "-c", script], dict(os.environ), tmp_path)
-    monkeypatch.setattr(subprocess, "Popen", real_popen)
+    setattr_in(monkeypatch, stress, "subprocess.Popen", real_popen)
     assert done.returncode == 124
     grandchild = int(pid_file.read_text())
     settle(lambda: pid_alive(grandchild), 10.0, what="the grandchild (killing the child alone leaves it running)")
