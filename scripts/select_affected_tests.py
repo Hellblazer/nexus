@@ -90,6 +90,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 import warnings
 from collections import deque
 from dataclasses import dataclass, field
@@ -107,7 +108,10 @@ CACHE_VERSION = 17
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
 #: name or a tmp_path subdirectory in too many tests; docs have their own selector).
-SINGLE_DIRS = {"scripts", "conexus", "service", "changelog", ".github", "mcpb", "infra", "third_party"}
+#: Single-segment directory names a bare string literal may name (``"service"``). ``scripts`` and ``conexus`` are not in it:
+#: ``pyproject["project"]["scripts"]`` or a ``"conexus"`` plugin name is not a read of the directory, and with them in, any change
+#: under ``scripts/`` or ``conexus/`` selected every test that spelled the word (a codex render edit selected 723 files).
+SINGLE_DIRS = {"service", "changelog", ".github", "mcpb", "infra", "third_party"}
 #: A change under one of these wakes the docs readers (``select_docs_reader_tests.py``). ``changelog/`` is not one: its
 #: readers name it by path, so the file-read rule finds them (a fragment alone woke 49 to 71 docs readers on a src push).
 DOCS_TRIGGERS = ("docs/",)
@@ -889,6 +893,33 @@ def census_covers(patterns: tuple[str, ...], path: str) -> bool:
     return any(path.startswith(p) if p.endswith("/") else path == p for p in patterns)
 
 
+#: Tests that start each console script's real entry in a child process (``importlib.import_module(mod)``, so no import edge) and
+#: read ``[project.scripts]`` from ``pyproject.toml``: a change to the file or to a console script's module selects them. Found
+#: by the replay: test_stranded_install was kept only because it spells the word ``scripts``.
+CONSOLE_SCRIPT_TESTS = ("tests/test_stranded_install.py",)
+
+
+def _console_script_files(repo: Path) -> set[str]:
+    """The repo files of the modules ``[project.scripts]`` names (``nexus.codex_mcp:main`` is ``src/nexus/codex_mcp.py``)."""
+    try:
+        scripts = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8")).get("project", {}).get("scripts", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return set()
+    out: set[str] = set()
+    for target in scripts.values():
+        mod = str(target).split(":", 1)[0].replace(".", "/")
+        out.update((f"src/{mod}.py", f"src/{mod}/__init__.py"))
+    return out
+
+
+def _console_scripts(repo: Path, changed: list[str], sel: Selection) -> None:
+    named = {"pyproject.toml"} | _console_script_files(repo)
+    hit = next((c for c in changed if c in named), None)
+    if hit:
+        for test in CONSOLE_SCRIPT_TESTS:
+            sel.add(test, f"console scripts: {hit} changed and this test starts each [project.scripts] entry in a child process")
+
+
 def _census(changed: list[str], sel: Selection) -> None:
     for test, patterns in CENSUS_TESTS.items():
         for c in changed:
@@ -1146,6 +1177,7 @@ def select(
 
     _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)
     _census(changed, sel)
+    _console_scripts(repo, changed, sel)
     _naming_scans(idx, changed, tbl)
     _manifest_readers(repo, idx, changed, tbl)
 

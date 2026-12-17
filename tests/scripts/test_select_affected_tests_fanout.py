@@ -735,3 +735,56 @@ class TestWideReadersUnderTheCap:
         got = _sel(tree, changed, service_substrate=True, cap_pct=100)
         assert got.capped is None
         assert "tests/test_boots_engine.py" in got.files and "tests/test_widget_wire.py" in got.files
+
+
+# ── step 1: "scripts" and "conexus" are not directory reads; the console-script test has its own rule ──────
+
+
+class TestSingleSegmentDirs:
+    """``pyproject["project"]["scripts"]`` and a ``"conexus"`` plugin name are words, not reads of ``scripts/`` or ``conexus/``."""
+
+    @pytest.fixture()
+    def tree(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        _write(tmp_path, "tests/__init__.py")
+        _write(tmp_path, "src/nexus/__init__.py")
+        _write(tmp_path, "src/nexus/codex_mcp.py", "def main():\n    pass\n")
+        _write(tmp_path, "scripts/tool.py", "X = 1\n")
+        _write(tmp_path, "conexus/resources/a.md", "a\n")
+        _write(tmp_path, "pyproject.toml", '[project]\nname = "x"\n[project.scripts]\nnx-mcp-codex = "nexus.codex_mcp:main"\n')
+        _write(tmp_path, "tests/test_stranded_install.py", "import tomllib\nS = tomllib.loads('')['project']['scripts']\n")
+        _write(tmp_path, "tests/test_names_the_word.py", "S = {'scripts': 1, 'conexus': 2}\n")
+        _write(tmp_path, "tests/test_other.py", "def test_x():\n    pass\n")
+        return tmp_path
+
+    @pytest.mark.parametrize("changed", ["scripts/tool.py", "conexus/resources/a.md"])
+    def test_a_test_that_spells_the_word_is_not_selected_by_a_change_under_the_directory(self, tree: pathlib.Path, changed: str) -> None:
+        got = _sel(tree, [changed], cap_pct=None).files
+        assert "tests/test_names_the_word.py" not in got, got
+
+    def test_service_is_still_a_directory_name(self, tree: pathlib.Path) -> None:
+        _write(tree, "service/x.yaml", "a: 1\n")
+        _write(tree, "tests/test_names_service.py", "S = 'service'\n")
+        assert "tests/test_names_service.py" in _sel(tree, ["service/x.yaml"], cap_pct=None).files
+
+    @pytest.mark.parametrize("changed", ["pyproject.toml", "src/nexus/codex_mcp.py"])
+    @pytest.mark.parametrize("cap", [None, 1.0], ids=["full", "capped"])
+    def test_a_console_script_change_selects_the_test_that_starts_each_entry(self, tree: pathlib.Path, changed: str, cap: float | None) -> None:
+        got = _sel(tree, [changed], cap_pct=cap).files
+        assert "tests/test_stranded_install.py" in got and any("console scripts" in w for w in got["tests/test_stranded_install.py"])
+
+    def test_a_change_to_a_file_that_is_no_console_script_does_not(self, tree: pathlib.Path) -> None:
+        assert "tests/test_stranded_install.py" not in _sel(tree, ["scripts/tool.py"], cap_pct=None).files
+
+    def test_the_real_tree_reads_its_console_script_modules(self) -> None:
+        assert "src/nexus/codex_mcp.py" in sat._console_script_files(REPO_ROOT)
+
+    @pytest.mark.parametrize("rng", ["0a747feb26..9e6ebf8c2e"])
+    def test_the_codex_render_diff_selects_the_render_tests_in_the_capped_tier(self, rng: str) -> None:
+        """9e6ebf8c2e (a ``conexus/resources/agent-shared/`` edit that left ``codex/`` stale) must still select both codex tests
+        once ``conexus`` no longer carries a directory token; the capped tier is where it went missing."""
+        if subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "-e", rng.split("..")[1]], capture_output=True).returncode:
+            pytest.skip("the commit is not in this clone")
+        changed = sat.changed_from_range(REPO_ROOT, rng)
+        got = sat.select(REPO_ROOT, changed, base=rng.split("..")[0], use_meta=False, use_docs=False, cap_pct=1.0)
+        assert got.capped
+        assert "tests/test_codex_residue.py" in got.files and "tests/test_codex_distribution.py" in got.files
