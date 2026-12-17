@@ -86,6 +86,8 @@ coordination models: who an alert is for, who responds", 2026-11-16; called
 - ART has two install paths: `nx upgrade` once ART is registered in the catalog and a group Sam belongs to serves its base, and `nx hooks install --pre-push` run in the ART checkout. The first run on ART tests whichever path is taken, so "tests the hook install" in item 5 names both.
 - recording-rig's hooks directory is its tracked `.beads/hooks` (`core.hooksPath`), whose `pre-push` is a committed beads hook. The stanza goes right after that file's shebang, ahead of the beads body, so installing it shows as a change to a committed file; the install and the upgrade both say so.
 
+**Amendment (2026-12-17, the `owner_not_member` red on e8d27bcc93), join on push.** `scripts/git-push-develop.sh` now joins a seat that pushes to the group serving the base (`nx ci record-push --join-group`), so `owner_not_member` remains for the pushers it does not reach: a delegated `claude -p` child (its push maps to its parent seat, which is not joined), a push by hand outside the script, a seat whose installed nx predates the option, and a seat that ran `nx group leave` and has not pushed since. The decision text above is unchanged.
+
 ## Problem Statement
 
 ### Enumerated gaps to close
@@ -625,8 +627,6 @@ the end, down to one, and `suspects_total` keeps the full count.
   gap uses the CI posts' times, so rows past a gap are best effort. When
   several reasons hold, the first in this list is posted (`no_record` before
   `chain_gap`).
-
-  **Amendment (2026-12-17), join on push.** `scripts/git-push-develop.sh` now joins a seat that pushes to the group serving the base (`nx ci record-push --join-group`), so `owner_not_member` remains for the pushers it does not reach: a delegated `claude -p` child (its push maps to its parent seat, which is not joined), a push by hand outside the script, a seat whose installed nx predates the option, and a seat that ran `nx group leave` and has not pushed since.
 - **A stamper error** posts the leader as owner with `reason=stamper_error`
   and `next` null. The row runs the acknowledgement deadline like every owner
   row, so a red whose evaluation failed is escalated when the leader does not

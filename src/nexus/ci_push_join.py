@@ -17,10 +17,10 @@ Rules, each a test in ``tests/test_ci_record_push_join.py``:
   the push: the push has landed and its record is already written.
 * Bounded, against the push script's own stop of the whole command (``NX_PUSH_RECORD_TIMEOUT_S``, 20 s by default, after which
   it reports a record that was written as failed): the join starts only when the command has run at most
-  :data:`START_LATEST_S` (5 s), is cut to what is left of :data:`COMMAND_BUDGET_S` (14 s, so the command ends well inside the
-  script's 20 s) and to :data:`JOIN_BUDGET_S` (6 s) at most, checked before each of its calls, and each call has a
-  :data:`CLIENT_TIMEOUT_S` (3 s) timeout on the client (httpx applies it to each phase of a call and the fenced join may resend
-  once on a 401, so the budget is not a hard wall: the worst case past it is one call in flight).
+  :data:`START_LATEST_S` (5 s), gets :data:`JOIN_BUDGET_S` (6 s) at most, checked before each of its calls, and each call has a
+  :data:`CLIENT_TIMEOUT_S` (3 s) timeout on the client. httpx applies that timeout to each phase of a call and the fenced join
+  may resend once on a 401, so the budget is not a hard wall: one call can be in flight when it ends. The worst case is about
+  14 s for the whole command (5 s, then 6 s, then one call of 3 s), 17 s when that call is a 401 resend, under the script's 20 s.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from typing import Any, NamedTuple
 
 from nexus import ci_push_record
 
-__all__ = ["CLIENT_TIMEOUT_S", "COMMAND_BUDGET_S", "JOIN_BUDGET_S", "START_LATEST_S", "JoinResult", "join_push_group"]
+__all__ = ["CLIENT_TIMEOUT_S", "JOIN_BUDGET_S", "START_LATEST_S", "JoinResult", "join_push_group"]
 
 #: The seconds one engine call of the join may take.
 CLIENT_TIMEOUT_S = 3.0
@@ -39,8 +39,6 @@ CLIENT_TIMEOUT_S = 3.0
 JOIN_BUDGET_S = 6.0
 #: The join is not started when the command has already run longer than this, in seconds.
 START_LATEST_S = 5.0
-#: The seconds the whole command (record and join) should stay inside; the script stops it at 20 by default.
-COMMAND_BUDGET_S = 14.0
 #: The longest failure reason a warning line carries.
 _REASON_MAX = 200
 
@@ -81,7 +79,7 @@ def join_push_group(make_client: Callable[[], Any], group: str, base: str, ident
                           f"{START_LATEST_S:g}s so the push script's own limit is not reached (the push stands)")
     client: Any = None
     try:
-        budget = max(0.0, min(JOIN_BUDGET_S, COMMAND_BUDGET_S - elapsed))
+        budget = JOIN_BUDGET_S
         deadline = clock() + budget
 
         def step() -> None:
@@ -110,8 +108,8 @@ def join_push_group(make_client: Callable[[], Any], group: str, base: str, ident
             return JoinResult(note=f"PUSH_GROUP_NOT_JOINED {group}: {why} (no group joins this push)")
         step()
         client.join(identity, group)
-        return JoinResult(f"PUSH_GROUP_JOINED {group} {identity} (on the roster: a red whose earliest suspect is yours comes to you; "
-                          "reconnect /mcp to load the group's aura)")
+        return JoinResult(f"PUSH_GROUP_JOINED {group} {identity} (on the roster of the group that answers this branch's reds; "
+                          "reconnect /mcp to load its aura)")
     except Exception as exc:  # noqa: BLE001 -- the push has landed: whatever went wrong is one warning line
         return _failed(group, f"{type(exc).__name__}: {exc}")
     finally:

@@ -29,7 +29,7 @@ _rec = sys.modules[_NAME]
 repos, fake_nx = _rec.repos, _rec.fake_nx
 _commit, _run, _records, _opt = _rec._commit, _rec._run, _rec._records, _rec._opt
 
-JOINED = "PUSH_GROUP_JOINED push-train i69 (on the roster: a red whose earliest suspect is yours comes to you; reconnect /mcp to load the group's aura)"
+JOINED = "PUSH_GROUP_JOINED push-train i69 (on the roster of the group that answers this branch's reds; reconnect /mcp to load its aura)"
 FAILED = "PUSH_GROUP_JOIN_FAILED push-train: GroupsError: 503: the engine is not answering (the push stands)"
 
 

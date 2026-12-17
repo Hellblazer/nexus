@@ -37,12 +37,15 @@ class _Client:
         self.order: list[str] = []
 
     def memberships(self, identity: str) -> list[dict[str, Any]]:
+        self.order.append("memberships")
         return [{"identity": identity, "group": g, "role": "member"} for g in self.member_of]
 
     def identity(self, identity: str) -> dict[str, Any]:
+        self.order.append("identity")
         return {"kind": self.kind}
 
     def record(self, name: str) -> GroupRecord | None:
+        self.order.append("record")
         return self.group_record
 
     def join(self, identity: str, group: str, role: str = "member") -> dict[str, Any]:
@@ -70,11 +73,12 @@ def test_a_seat_that_is_not_a_member_joins_and_the_line_says_so(monkeypatch: pyt
     store, client = _Store(), _Client()
     result = _run_join(monkeypatch, store, client)
     assert result.exit_code == 0, result.output
-    assert client.joined == [("i5", GROUP, [])]
+    assert client.joined == [("i5", GROUP, ["memberships", "identity", "record"])], "the calls, in order, before the join"
     lines = result.stdout.strip().splitlines()
     assert lines[-1].startswith(f"PUSH_GROUP_JOINED {GROUP} i5 "), lines
-    assert "on the roster" in lines[-1] and "earliest suspect is yours" in lines[-1] and "/mcp" in lines[-1]
-    assert "next red on a suspect" not in lines[-1], "the line does not promise ownership: an unleased or lapsed seat is still passed over"
+    assert lines[-1] == (f"PUSH_GROUP_JOINED {GROUP} i5 (on the roster of the group that answers this branch's reds; "
+                         "reconnect /mcp to load its aura)"), lines
+    assert "comes to you" not in lines[-1] and "is yours" not in lines[-1], "the line promises no ownership: an unleased or lapsed seat is passed over"
     assert lines[-2].startswith("PUSH_RECORD_OK "), lines     # the record's own line comes first and is unchanged
     assert len(store.calls) == 1 and client.closed
 
@@ -234,23 +238,42 @@ def test_a_command_that_started_the_join_in_time_still_joins(monkeypatch: pytest
     assert _run_join(monkeypatch, _Store(), client).exit_code == 0 and len(client.joined) == 1
 
 
-def test_the_join_budget_is_what_is_left_of_the_command_budget_and_is_checked_before_each_call() -> None:
-    """Elapsed 4 s leaves 10 s of the 14 s command budget but the join gets at most 6 s: a clock that moves 4 s a read lets the
-    first reads through and stops it before the join, which is never called."""
-    client = _Client()
-    result = ci_push_join.join_push_group(lambda: client, GROUP, "nexus-develop", "i5", elapsed=4.0, clock=_Clock(4.0))
-    assert client.joined == [] and result.line.startswith(f"PUSH_GROUP_JOIN_FAILED {GROUP}: TimeoutError") and "6s budget" in result.line, result
+def _late_clock(first: float, after: float) -> Any:
+    """A clock that reads *first* once (the join taking its start) and *after* on every read after that."""
+    reads = iter([first])
+    return lambda: next(reads, after)
 
 
-def test_a_late_command_gets_the_rest_of_the_command_budget_not_the_full_join_budget() -> None:
+def test_the_join_budget_is_six_seconds_from_its_start_and_no_more() -> None:
+    """The 6 s cap (``JOIN_BUDGET_S``) at the latest allowed start: a clock 5.9 s past the start lets the join through, 6.1 s stops
+    it at its first check with the budget in the line. A cap raised or removed lets the second case through."""
+    inside = _Client()
+    result = ci_push_join.join_push_group(lambda: inside, GROUP, "nexus-develop", "i5", elapsed=ci_push_join.START_LATEST_S,
+                                          clock=_late_clock(0.0, ci_push_join.JOIN_BUDGET_S - 0.1))
+    assert len(inside.joined) == 1 and result.line.startswith("PUSH_GROUP_JOINED"), result
+    outside = _Client()
+    result = ci_push_join.join_push_group(lambda: outside, GROUP, "nexus-develop", "i5", elapsed=ci_push_join.START_LATEST_S,
+                                          clock=_late_clock(0.0, ci_push_join.JOIN_BUDGET_S + 0.1))
+    assert outside.joined == [] and outside.order == [], "it stopped before its first call"
+    assert result.line.startswith(f"PUSH_GROUP_JOIN_FAILED {GROUP}: TimeoutError") and "6s budget" in result.line, result
+
+
+def test_the_budget_is_checked_before_each_call_not_only_at_the_start() -> None:
+    """A clock that moves 2 s a read: the first checks pass (4, 6 and 8 s against a deadline of 8 s), the one before the join
+    reads 10 s, so the roster, the kind and the group were read and the join was not made. A check only at the start, or none,
+    lets the join through."""
     client = _Client()
-    late = ci_push_join.START_LATEST_S - 0.5
-    left = ci_push_join.COMMAND_BUDGET_S - late
-    assert left > ci_push_join.JOIN_BUDGET_S, "the numbers leave the full join budget inside the command budget"
-    result = ci_push_join.join_push_group(lambda: client, GROUP, "nexus-develop", "i5", elapsed=late, clock=_Clock(1.0))
-    assert len(client.joined) == 1 and result.line.startswith("PUSH_GROUP_JOINED"), result   # four 1 s reads fit in 6 s
-    # and the whole command stays inside the script's 20 s default even when the last allowed call overruns by a 3 s timeout
-    assert late + ci_push_join.JOIN_BUDGET_S + ci_push_join.CLIENT_TIMEOUT_S < 20.0
+    result = ci_push_join.join_push_group(lambda: client, GROUP, "nexus-develop", "i5", elapsed=0.0, clock=_Clock(2.0))
+    assert client.order == ["memberships", "identity", "record"] and client.joined == [], client.order
+    assert result.line.startswith(f"PUSH_GROUP_JOIN_FAILED {GROUP}: TimeoutError"), result
+
+
+def test_the_worst_case_is_inside_the_scripts_limit() -> None:
+    """The start limit, the budget and one call overrunning by a client timeout, with a 401 resend (a second call), stay under the
+    script's 20 s default (``NX_PUSH_RECORD_TIMEOUT_S``)."""
+    start, budget, call = ci_push_join.START_LATEST_S, ci_push_join.JOIN_BUDGET_S, ci_push_join.CLIENT_TIMEOUT_S
+    assert (start + budget + call, start + budget + 2 * call) == (14.0, 17.0)
+    assert start + budget + 2 * call < 20.0
 
 
 def test_the_client_is_built_with_the_short_per_call_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
