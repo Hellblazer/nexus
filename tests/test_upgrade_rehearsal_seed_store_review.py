@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._settle import settle
 from tests.test_upgrade_rehearsal_seed_cache import (
     FLOOR,
     Clock,
@@ -51,6 +52,14 @@ from tests.test_upgrade_rehearsal_seed_store import (  # noqa: F401  (hosts, ssh
 )
 
 DAY = 86400.0
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def tree_of(k, **over):
@@ -320,21 +329,11 @@ def test_a_sigterm_stops_a_fetch_and_the_ssh_it_started(hosts: Hosts, tmp_path: 
     )
     child = 0
     try:
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and not (pidfile.is_file() and pidfile.read_text().strip()):
-            time.sleep(0.1)
+        settle(lambda: not (pidfile.is_file() and pidfile.read_text().strip()), 30.0, what="the fake ssh's pid file")
         child = int(pidfile.read_text())
         os.kill(proc.pid, signal.SIGTERM)
         proc.communicate(timeout=30)
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                os.kill(child, 0)
-            except OSError:
-                break
-            time.sleep(0.1)
-        else:
-            pytest.fail("the ssh the fetch started outlived it")
+        settle(lambda: _alive(child), 10.0, what="the ssh the fetch started, which must not outlive it:")
     finally:
         if proc.poll() is None:
             proc.kill()

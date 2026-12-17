@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._settle import settle
 from tests.test_upgrade_rehearsal_parallel_script import (  # noqa: F401  (lab is a fixture)
     PLAN_ARGS,
     SCRIPT,
@@ -38,6 +39,16 @@ from tests.test_upgrade_rehearsal_seed_store import (  # noqa: F401  (hosts is a
     sc,
     st,
 )
+
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
 
 START = _hosts_parts()["chas"][0].split("+")[0]  # a start the chas part runs
 
@@ -182,21 +193,11 @@ def test_an_interrupt_while_a_fetch_runs_stops_the_fetch_and_its_ssh(pool: dict,
                             stderr=subprocess.STDOUT, text=True, env=env)
     child = 0
     try:
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and not (pidfile.is_file() and pidfile.read_text().strip()):
-            time.sleep(0.2)
+        settle(lambda: not (pidfile.is_file() and pidfile.read_text().strip()), 60.0, what="the fake ssh's pid file")
         child = int(pidfile.read_text())
         proc.send_signal(signal.SIGTERM)  # the script traps TERM as it does INT, and a backgrounded pytest has SIGINT ignored
         text, _ = proc.communicate(timeout=60)
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            try:
-                os.kill(child, 0)
-            except OSError:
-                break
-            time.sleep(0.2)
-        else:
-            pytest.fail("the ssh of the interrupted fetch outlived the script")
+        settle(lambda: _alive(child), 15.0, what="the ssh of the interrupted fetch, which must not outlive the script:")
     finally:
         if proc.poll() is None:
             proc.kill()

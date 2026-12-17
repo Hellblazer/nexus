@@ -9,11 +9,12 @@ sees after a kill: without the flush it is empty.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
-import time
 from pathlib import Path
 
+from tests._settle import settle
 from tests.test_upgrade_rehearsal_rehearse import ur
 
 
@@ -22,12 +23,10 @@ def test_the_chunk_file_holds_the_lines_printed_before_the_step_ends(tmp_path: P
 
     def watch() -> None:
         chunks = tmp_path / "step.chunks.jsonl"
-        deadline = time.monotonic() + 4.0
-        while time.monotonic() < deadline:
-            if chunks.exists() and chunks.read_text().strip():
-                seen.append([json.loads(ln) for ln in chunks.read_text().splitlines()])
-                return
-            time.sleep(0.05)
+        # settle fails the thread (not the test) when the file stays empty; `seen` stays empty and the assertion below says why
+        with contextlib.suppress(BaseException):
+            settle(lambda: not (chunks.exists() and chunks.read_text().strip()), 4.0, what="the chunk file")
+            seen.append([json.loads(ln) for ln in chunks.read_text().splitlines()])
 
     t = threading.Thread(target=watch)
     t.start()
