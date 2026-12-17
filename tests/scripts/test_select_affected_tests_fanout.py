@@ -234,3 +234,43 @@ class TestMetaOnlyFiles:
         assert "\n  test-lint:" in ci
         addopts = next(ln for ln in (REPO_ROOT / "pyproject.toml").read_text().splitlines() if ln.startswith("addopts"))
         assert "not lint" in addopts and "census" not in addopts, addopts
+
+
+# ── step 4: the docs readers wake for docs/, not for a changelog fragment ────────
+
+
+class TestDocsTriggers:
+    """The docs-reader selector lists the tests that read ``docs/``. A changelog fragment is not under ``docs/``: the tests
+    that read ``changelog/`` are found by the file-read rule, like any other reader of a changed path."""
+
+    FRAGMENT = "changelog/unreleased/select-fanout.md"
+
+    def test_the_docs_trigger_is_the_docs_tree_only(self) -> None:
+        assert sat.DOCS_TRIGGERS == ("docs/",)
+        assert "README.md" in sat.DOCS_FILES and "CHANGELOG.md" in sat.DOCS_FILES
+
+    def test_a_fragment_alone_selects_no_docs_reader(self) -> None:
+        got = sat.select(REPO_ROOT, [self.FRAGMENT], base="HEAD", use_meta=False)
+        assert not [f for f, why in got.files.items() if any("docs reader" in w for w in why)], sorted(got.files)
+
+    def test_a_docs_path_still_selects_them(self) -> None:
+        got = sat.select(REPO_ROOT, ["docs/rdr/AGENTS.md"], base="HEAD", use_meta=False)
+        assert len([f for f, why in got.files.items() if any("docs reader" in w for w in why)]) >= 20
+
+    def test_the_root_changelog_still_selects_them(self) -> None:
+        got = sat.select(REPO_ROOT, ["CHANGELOG.md"], base="HEAD", use_meta=False)
+        assert any("docs reader" in w for why in got.files.values() for w in why)
+
+    def test_a_real_changelog_reader_is_still_selected_through_the_file_read_rule(self) -> None:
+        """tests/scripts/test_changelog_fold.py checks the fragments under changelog/unreleased/ by path."""
+        got = sat.select(REPO_ROOT, [self.FRAGMENT], base="HEAD", use_meta=False, cap_pct=None)
+        reader = "tests/scripts/test_changelog_fold.py"
+        assert reader in got.files, sorted(got.files)
+        assert any(w.startswith('names "changelog/unreleased/"') for w in got.files[reader]), got.files[reader]
+
+    def test_a_fixture_reader_of_the_fragment_directory_is_selected_the_same_way(self, tmp_path: pathlib.Path) -> None:
+        _write(tmp_path, "changelog/unreleased/x.md", "### Fixed\n")
+        _write(tmp_path, "tests/test_reads_fragments.py",
+               "from pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\n"
+               "def test_x():\n    assert list((ROOT / 'changelog' / 'unreleased').iterdir())\n")
+        assert "tests/test_reads_fragments.py" in _sel(tmp_path, ["changelog/unreleased/x.md"]).files

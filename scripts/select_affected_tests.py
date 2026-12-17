@@ -98,7 +98,9 @@ RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini"
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
 #: name or a tmp_path subdirectory in too many tests; docs have their own selector).
 SINGLE_DIRS = {"scripts", "conexus", "service", "changelog", ".github", "mcpb", "infra", "third_party"}
-DOCS_TRIGGERS = ("docs/", "changelog/")
+#: A change under one of these wakes the docs readers (``select_docs_reader_tests.py``). ``changelog/`` is not one: its
+#: readers name it by path, so the file-read rule finds them (a fragment alone woke 49 to 71 docs readers on a src push).
+DOCS_TRIGGERS = ("docs/",)
 DOCS_FILES = ("README.md", "CHANGELOG.md", "LICENSE", "LICENSING.md")
 #: The recorded per-test seconds, for the time estimate.
 DURATIONS = ".test_durations.json"
