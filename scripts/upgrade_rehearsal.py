@@ -89,7 +89,8 @@ engine before its tag).
 Seed cache (``upgrade_rehearsal_seed_cache.py``, preparation only). Each start's prepared store is kept on
 the run host (``~/.cache/lab-remote/upgrade-rehearsal-seeds/``, ``$NEXUS_UPGRADE_REHEARSAL_SEED_CACHE``) and
 restored in place of the seeder when the key matches (previous release, its engine pin, platform, prepare
-template and the sha256 of the seeder files). A restore is checked (an empty destination, a manifest inventory
+template and SEED_FORMAT, which a person bumps when the seeder's output changes; a seeder edit shows as "seeder
+changed since bake" on the prepare row, not as a miss). A restore is checked (an empty destination, a manifest inventory
 that hashes every file, clean shutdown, a PG-alone row count at or above the floor and equal to the manifest's)
 and any doubt seeds in full. A hit gives the store a fresh PG port and moves the old run dir to the new one in
 text files and the catalog's path columns. The cache is never a judged step: the prepare row of the table is a
@@ -151,6 +152,7 @@ def _load_sibling(name: str):
 
 
 seed_cache = _load_sibling("upgrade_rehearsal_seed_cache")
+seed_format = _load_sibling("upgrade_rehearsal_seed_format")
 
 # --- named limits, from the 2026-11-10 real-store runs (slowest measured in brackets) ---------
 DEFAULT_SILENCE_LIMIT_S: float = (
@@ -2451,7 +2453,7 @@ def seed_plan(cfg: Config, from_version: str, home: Path, log: Callable[[str], N
     if not cfg.seed_inputs:
         return "no seeder files to key on"
     try:
-        seeder = seed_cache.hash_inputs(cfg.seed_inputs)
+        seeder = seed_cache.hash_inputs(cfg.seed_inputs)  # recorded in the entry, not part of its key
     except OSError as exc:
         return f"the seeder's files cannot be read: {exc}"
     inputs = seed_cache.KeyInputs(
@@ -2463,8 +2465,9 @@ def seed_plan(cfg: Config, from_version: str, home: Path, log: Callable[[str], N
             from_version, cfg.prepare_cmd, standin=cfg.standin
         ),
         collections=cfg.pci_collections,
-        seeder=seeder,
+        seed_format=seed_format.SEED_FORMAT,
         platform=seed_cache.platform_tag(),
+        seeder=seeder,
     )
     cache = seed_cache.SeedCache(
         cfg.seed_cache_dir,
@@ -2639,6 +2642,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                         "label": (
                             f"store restored from cache {key_.name}"
                             + (f" (saved {res.saved_at[:10]})" if res.saved_at else "")
+                            + (f"; {res.seeder_drift}" if res.seeder_drift else "")
                         ),
                         "saved_at": res.saved_at,
                         "pg_port": res.port,
@@ -3335,14 +3339,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         query = args.sentinel_query or SENTINEL_QUERY
         expect = args.sentinel_expect or SENTINEL_EXPECT
 
-    scripts_dir = Path(__file__).resolve().parent
-    if args.standin:
-        seed_inputs = (scripts_dir / "upgrade_rehearsal_standin_prepare.py",)
-    else:
-        seed_inputs = (
-            scripts_dir / "upgrade_boot_writes.py",
-            scripts_dir / "upgrade_boot_seed.py",
-        )
+    seed_inputs = seed_format.seeder_files(Path(__file__).resolve().parent, standin=args.standin)
     seed_off: str | None = None
     if args.no_seed_cache:
         seed_off = "--no-seed-cache"

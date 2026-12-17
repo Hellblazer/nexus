@@ -140,7 +140,7 @@ def test_saving_a_new_key_evicts_the_old_one_of_the_same_start_and_no_other(
 ) -> None:
     logged: list[str] = []
     c = cache(tmp_path, log=logged.append)
-    k_old, k_new = key(), key(seeder=(("upgrade_boot_writes.py", "new"),))
+    k_old, k_new = key(), key(seed_format=2)
     k_other = key(from_version="7.99.0")
     for i, k in enumerate((k_old, k_other, k_new)):
         assert c.save(k, make_run(tmp_path, f"seed-{i}"), floor=FLOOR).saved
@@ -155,11 +155,11 @@ def test_a_standin_entry_never_evicts_the_real_one_and_the_reverse(
     tmp_path: Path,
 ) -> None:
     c = cache(tmp_path)
-    real, standin = key(), key(kind="standin", seeder=(("standin.py", "s"),))
+    real, standin = key(), key(kind="standin")
     assert c.save(real, make_run(tmp_path, "a"), floor=FLOOR).saved
     assert c.save(standin, make_run(tmp_path, "b"), floor=FLOOR).saved
     assert _live(tmp_path) == sorted([real.name, standin.name])
-    real2 = key(seeder=(("upgrade_boot_writes.py", "edited"),))
+    real2 = key(seed_format=2)
     assert c.save(real2, make_run(tmp_path, "c"), floor=FLOOR).saved
     assert _live(tmp_path) == sorted([real2.name, standin.name])
 
