@@ -306,11 +306,10 @@ def test_total_rows_accepts_the_real_seeder_shape() -> None:
 PUBLISHED = ["7.76.0", "7.98.0", "7.99.0", "8.0.0", "8.1.0rc1", "8.0.0.post1"]
 
 
-def test_both_is_newest_below_candidate_last_7x_and_the_pre_pci_release() -> None:
+def test_both_is_newest_below_candidate_and_the_last_7x() -> None:
     assert ur.resolve_from_versions("both", PUBLISHED, candidate="8.1.0") == [
         "8.0.0.post1",
         "7.99.0",
-        "7.76.0",
     ]
 
 
@@ -319,7 +318,6 @@ def test_both_dedupes_when_the_previous_is_the_last_7x() -> None:
         "both", ["7.76.0", "7.99.0"], candidate="8.0.0"
     ) == [
         "7.99.0",
-        "7.76.0",
     ]
 
 

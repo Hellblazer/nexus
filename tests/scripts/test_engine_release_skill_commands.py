@@ -228,7 +228,7 @@ _BOUND = "67108864"  # 64 MiB, Sam 2026-11-10 (halcyon)
 
 
 def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
-    """Leg B runs on an UNPAIRED cut only (Sam 2026-12-16): a paired cut's graceful case is the release skill's 6e 7.76.0 keep check."""
+    """Leg B runs on every cut (Sam 2026-12-17): the release skill's 6e has no 7.76.0 PCI keep check any more."""
     legs = _legs()
     assert sorted(legs) == ["A", "B", "C"], f"Step 3h legs: {sorted(legs)}"
     old = {
@@ -266,15 +266,15 @@ def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
         assert opts == expected[name], f"Leg {name} harness options differ:\n{opts}\n!=\n{expected[name]}"
 
 
-def test_step_3h_marks_leg_b_unpaired_only_and_makes_its_worktree_only_then() -> None:
+def test_step_3h_runs_leg_b_on_every_cut_and_makes_its_worktree_for_it() -> None:
     raw = _step_3h_raw()
     leg_b_line = next(ln for ln in raw.splitlines() if re.match(r"\s*# Leg B\b", ln))
-    assert "UNPAIRED cut only" in leg_b_line, leg_b_line
-    assert 'LEGS="A C"' in raw and 'LEGS="A B C"' in raw and "for L in $LEGS" in raw, (
-        "the host worktrees are made for A and C, and for B too on an unpaired cut"
+    assert "every cut" in leg_b_line and "UNPAIRED" not in leg_b_line, leg_b_line
+    assert 'LEGS="A B C"' in raw and 'LEGS="A C"' not in raw and "for L in $LEGS" in raw, (
+        "the host worktrees are made for A, B and C on every cut"
     )
     s = " ".join(raw.split())
-    assert "leg B on an UNPAIRED cut only" in s and "A paired cut skips leg B" in s
+    assert "B and C, on every cut, paired or unpaired" in s and "skips leg B" not in s and "UNPAIRED cut only" not in s
 
 
 def test_step_3h_scopes_the_bounds_and_names_what_it_does_not_cover() -> None:

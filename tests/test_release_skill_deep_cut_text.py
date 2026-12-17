@@ -513,11 +513,11 @@ def test_paired_means_a_client_release_will_pin_this_tag_and_the_owner_decides_a
     rule2 = _rule(2)
     assert "paired" in rule2 and "will pin this tag" in rule2
     assert "The owner decides which at the go and records it on the cut bead" in rule2 and "no longer pins this tag" in rule2
-    assert "unpaired" in rule2 and "Step 5b.1" in rule2 and "Step 3h" in rule2, "a slip makes the cut unpaired and the unpaired-only items run"
+    assert "unpaired" in rule2 and "Step 5b.1" in rule2 and "Step 3h" in rule2, "a slip makes the cut unpaired and the unpaired-only item (5b.1) runs"
     # the client skill states nothing about leg B beyond the table row (test_leg_b_is_not_described_as_deleted...): say it without the label
     assert not re.search(r"leg B", _text())
     engine = ENGINE_SKILL.read_text(encoding="utf-8")
-    assert "5b.1" in engine and "UNPAIRED" in engine
+    assert "5b.1" in engine and "unpaired" in engine
 
 
 def test_the_relay_hold_trigger_is_engine_step_5b_and_the_figures_are_the_union() -> None:

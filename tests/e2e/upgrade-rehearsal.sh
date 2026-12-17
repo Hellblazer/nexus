@@ -10,11 +10,13 @@
 # non-zero. The mechanics live in scripts/upgrade_rehearsal.py (offline self-test:
 # tests/test_upgrade_rehearsal_watchdog.py).
 #
-# Three starting points, each in its own work dir with its own step table and its own
+# Starting points, each in its own work dir with its own step table and its own
 # "UPGRADE REHEARSAL START (from X)" line:
 #   the newest published version below the candidate (8.0.0 while 8.1.0 is the candidate), the
-#   last published 7.x release, and 7.76.0 (before per-collection indexes: its upgrade boot builds
-#   every pci_ index, and the PCI keep check restarts the engine mid-build, during nx upgrade, and judges by pid).
+#   last published 7.x release and, for a candidate above 8.2.0, the two old-bundle starts (8.2.0 and 8.2.0+engine-first).
+#   7.76.0 (before per-collection indexes: its upgrade boot builds every pci_ index, and the PCI keep check restarts the
+#   engine mid-build, during nx upgrade, and judges by pid) is not a default start since 2026-12-17 (Sam, nexus-uy54u);
+#   `--from-version 7.76.0` still runs it by hand, and engine-release Step 3h Leg B covers the restart on every engine cut.
 #   `--from-version X.Y.Z[,X.Y.Z...]` runs some of them alone (and is then not the release gate; with --json-out it
 #   is one part of the parallel form, tests/e2e/upgrade-rehearsal-parallel.sh, whose merge is the gate). Around
 #   `nx upgrade` the driver also records the WAL bytes and MB/s PG wrote (see the driver's docstring
@@ -63,14 +65,14 @@
 # lists the starts whose store entry cannot serve this tree (another SEED_FORMAT, Python or prepare command) as
 # "NEEDS BAKE: <start> <platform> (store holds SEED_FORMAT n, tree has m)" instead of relaying a useless entry.
 # For this single form, fetch by hand from the laptop first (only the laptop reaches every host; hellmini cannot ssh to chas):
-#   uv run python scripts/upgrade_rehearsal_seed_store.py fetch --from-version 7.76.0,7.99.0,8.9.0 --to hhildebrand@hellmini
+#   uv run python scripts/upgrade_rehearsal_seed_store.py fetch --from-version 7.99.0,8.2.0,8.9.0 --to hhildebrand@hellmini
 # First use, and after a SEED_FORMAT bump or for a new release line: bake each platform's entries, one command per host
 # (bake takes several starts, X.Y.Z[,X.Y.Z...], and each is published when it is done):
-#   lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0,7.99.0 --platform linux-x86_64
-#   lab-remote --host hellmini! -c lab-mac-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.76.0,7.99.0 --platform darwin-arm64
+#   lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.99.0,8.2.0 --platform linux-x86_64
+#   lab-remote --host hellmini! -c lab-mac-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.99.0,8.2.0 --platform darwin-arm64
 # hellmini cannot reach chas, so its bake ends with exit 3 ("SAVED ..., NOT PUBLISHED") and the entry is relayed from the
 # laptop, once per start:
-#   uv run python scripts/upgrade_rehearsal_seed_store.py publish --from-version 7.76.0 --from hhildebrand@hellmini --to nxtest@chas
+#   uv run python scripts/upgrade_rehearsal_seed_store.py publish --from-version 7.99.0 --from hhildebrand@hellmini --to nxtest@chas
 # A full seed on chas publishes its save only into an empty slot or over the same key, and says why on its prepare row
 # when it does not (another host: "no shared store on this host"; another key: "bake to replace it"). A fetch that cannot
 # finish says why and the start seeds in full. The store changes no criterion: the restore checks a fetched entry as it

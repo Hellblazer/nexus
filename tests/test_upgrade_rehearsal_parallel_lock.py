@@ -14,7 +14,7 @@ import signal
 import subprocess
 from pathlib import Path
 
-from tests._rehearsal_parts import STARTS
+from tests._rehearsal_parts import DEFAULT_STARTS
 from tests._settle import settle
 from tests.test_upgrade_rehearsal_parallel_script import (  # noqa: F401  (lab is a fixture)
     GATE,
@@ -166,7 +166,7 @@ def test_an_interrupt_while_the_guard_is_held_drops_the_guard_and_leaves_the_sta
 def test_concurrent_takeovers_of_one_stale_lock_run_exactly_one_driver(lab: dict) -> None:
     """Several drivers start together against a lock of a dead pid; the parts sleep until the test ends them. One driver
     dispatches the parts, the others end NOT RUN, and the lock names the winner while it runs and is gone after."""
-    for start in STARTS:
+    for start in DEFAULT_STARTS:
         (lab["dir"] / f"{start}.sleep").write_text("")
     go = lab["dir"] / "go"
     procs: list[subprocess.Popen[str]] = []
@@ -188,11 +188,11 @@ def test_concurrent_takeovers_of_one_stale_lock_run_exactly_one_driver(lab: dict
             def pending() -> object:
                 running = [p.pid for p in procs if p.poll() is None]
                 dispatched = len(_calls(lab))
-                return "" if len(running) == 1 and dispatched == len(STARTS) else {"running": running, "dispatched": dispatched}
+                return "" if len(running) == 1 and dispatched == len(DEFAULT_STARTS) else {"running": running, "dispatched": dispatched}
 
             settle(pending, 90, interval=0.05, what=f"round {rnd}: one driver running its parts and the rest ended")
             winners = [p for p in procs if p.poll() is None]
-            assert len(winners) == 1 and len(_calls(lab)) == len(STARTS), "exactly one driver dispatched the parts"
+            assert len(winners) == 1 and len(_calls(lab)) == len(DEFAULT_STARTS), "exactly one driver dispatched the parts"
             assert os.readlink(lock) == str(winners[0].pid), "the lock names the winner while it runs"
             assert not _guard(lab).is_symlink(), "no guard is left behind"
             for p in procs:

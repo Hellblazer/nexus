@@ -81,7 +81,8 @@ _GATE_LINE = re.compile(
     r"^UPGRADE REHEARSAL GATE: (PASSED|FAILED|NOT RUN|NOT THE RELEASE GATE)\b.*$", re.M
 )
 #: Relative cost of a start, for splitting them over hosts: the 7.76.0 start prepares five large
-#: collections and waits for every pci_ build, about twice the others (release skill, Step 6e).
+#: collections and waits for every pci_ build, about twice the others (release skill, Step 6e). It is no longer a
+#: default start (nexus-uy54u) and only weighs a part someone names with ``--from-version 7.76.0``.
 PRE_PCI_WEIGHT, DEFAULT_WEIGHT = 2, 1
 
 
@@ -180,7 +181,7 @@ def start_weight(start: str) -> int:
     return PRE_PCI_WEIGHT if _driver().start_kind(start) == "pre-pci" else DEFAULT_WEIGHT
 
 
-#: Approximate seconds of one start on a lab-m host, for placing one part per start: the totals of the five starts of
+#: Approximate seconds of one start on a lab-m host, for placing one part per start (``pre-pci`` only for a named 7.76.0): the totals of the five starts of
 #: run 144dd14eb722-20261216-170726 with the seed restored from cache (T2 ``nexus/upgrade-rehearsal-time-breakdown-
 #: 2026-12-16``): 7.76.0 927 s, the last 7.x (7.99.0) 823 s, 8.2.0 541 s, 8.2.0+engine-first 484 s, and the newest-below
 #: start (8.10.1, with ``nx upgrade`` at 6 s) about 100 s once its seed is a hit. Only the order and rough ratios matter.

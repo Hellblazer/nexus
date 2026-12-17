@@ -25,7 +25,9 @@ import pytest
 
 from tests._rehearsal_parts import (  # noqa: E402
     CLEAN_LINE,
+    DEFAULT_STARTS,
     GATE,
+    PLAN_PUBLISHED,
     REPO,
     SCRIPTS,
     SHA,
@@ -253,12 +255,12 @@ def test_a_part_run_is_not_the_gate_and_records_its_provenance(driver, tmp_path:
     rc, out = _part_run(driver, tmp_path, "p1", "8.0.0,7.76.0")
     data = json.loads(out.read_text())
     assert rc == 2 and data["result"] == "NOT THE RELEASE GATE"
-    assert [r["from_version"] for r in data["runs"]] == ["8.0.0", "7.76.0"]
+    assert [r["from_version"] for r in data["runs"]] == ["8.0.0", "7.76.0"], "a hand part may still name 7.76.0"
     part = data["part"]
     assert part["candidate"] == "9.9.9" and part["target_kind"] == "release" and part["run_id"] == "RUN1"
     assert part["wheel_content_sha256"] is None
     assert part["starts"] == ["8.0.0", "7.76.0"]
-    assert part["expected_starts"] == ["8.0.0", "7.99.0", "7.76.0"]
+    assert part["expected_starts"] == ["8.0.0", "7.99.0"], "7.76.0 is not in the default set (nexus-uy54u)"
     head = subprocess.run(
         ["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
     )
@@ -267,15 +269,15 @@ def test_a_part_run_is_not_the_gate_and_records_its_provenance(driver, tmp_path:
 
 
 def test_two_parts_of_a_real_driver_merge_to_the_release_gate(driver, tmp_path: Path) -> None:
-    _, a = _part_run(driver, tmp_path, "p1", "8.0.0,7.76.0")
+    _, a = _part_run(driver, tmp_path, "p1", "8.0.0")
     _, b = _part_run(driver, tmp_path, "p2", "7.99.0")
     res = mg.merge([a, b])
     assert res.code == 0, res.text
-    assert _last(res.text) == f"{GATE} PASSED: from 8.0.0, 7.99.0, 7.76.0 to conexus 9.9.9"
+    assert _last(res.text) == f"{GATE} PASSED: from 8.0.0, 7.99.0 to conexus 9.9.9"
 
 
 def test_a_part_that_used_another_option_stays_non_default_in_the_merge(driver, tmp_path: Path) -> None:
-    _, a = _part_run(driver, tmp_path, "p1", "8.0.0,7.76.0", "--silence-limit", "99")
+    _, a = _part_run(driver, tmp_path, "p1", "8.0.0", "--silence-limit", "99")
     _, b = _part_run(driver, tmp_path, "p2", "7.99.0")
     res = mg.merge([a, b])
     assert res.code == 2 and "--silence-limit" in _last(res.text)
@@ -312,13 +314,13 @@ def test_two_hosts_get_two_and_three_starts_with_the_longest_start_alone_with_on
 def test_plan_prints_one_from_version_list_per_part() -> None:
     cp = subprocess.run(
         [sys.executable, str(SCRIPTS / "upgrade_rehearsal_merge.py"), "plan", "--parts", "2",
-         "--candidate", "8.8.0", "--published-versions", "7.76.0,7.99.0,8.2.0,8.7.1"],
+         "--candidate", "8.8.0", "--published-versions", ",".join(PLAN_PUBLISHED)],
         capture_output=True, text=True, check=False,
     )
     assert cp.returncode == 0, cp.stderr
     lines = cp.stdout.strip().splitlines()
     assert len(lines) == 2
-    assert sorted(",".join(lines).split(",")) == sorted(STARTS)
+    assert sorted(",".join(lines).split(",")) == sorted(DEFAULT_STARTS), "the plan's starts are the default set, which has no 7.76.0"
 
 
 def test_assign_fills_the_preferred_hosts_slots_longest_start_first() -> None:
@@ -357,7 +359,7 @@ def test_assign_refuses_a_host_with_no_slot() -> None:
 def _plan_per_start(*extra: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(SCRIPTS / "upgrade_rehearsal_merge.py"), "plan", "--per-start", *extra,
-         "--candidate", "8.8.0", "--published-versions", "7.76.0,7.99.0,8.2.0,8.7.1"],
+         "--candidate", "8.8.0", "--published-versions", ",".join(PLAN_PUBLISHED)],
         capture_output=True, text=True, check=False,
     )
 
@@ -366,22 +368,22 @@ def test_plan_per_start_prints_a_host_index_a_start_and_its_weight_per_line_in_s
     cp = _plan_per_start("--hosts", "3", "--slots", "3,1,1")
     assert cp.returncode == 0, cp.stderr
     rows = [ln.split(" ") for ln in cp.stdout.strip().splitlines()]
-    assert [r[1] for r in rows] == STARTS and not any(ln.startswith("#") for ln in cp.stdout.splitlines())
-    assert [int(r[0]) for r in rows] == mg.assign(STARTS, [3, 1, 1])
-    assert [int(r[2]) for r in rows] == [mg.plan_weight(s) for s in STARTS]
+    assert [r[1] for r in rows] == DEFAULT_STARTS and not any(ln.startswith("#") for ln in cp.stdout.splitlines())
+    assert [int(r[0]) for r in rows] == mg.assign(DEFAULT_STARTS, [3, 1, 1])
+    assert [int(r[2]) for r in rows] == [mg.plan_weight(s) for s in DEFAULT_STARTS]
 
 
 def test_plan_per_start_says_so_on_one_comment_line_when_it_needs_a_second_round() -> None:
     cp = _plan_per_start("--hosts", "2", "--slots", "1,1")
     notes = [ln for ln in cp.stdout.splitlines() if ln.startswith("#")]
-    assert cp.returncode == 0 and len(notes) == 1 and "5 starts over 2 slots" in notes[0] and "second round" in notes[0]
+    assert cp.returncode == 0 and len(notes) == 1 and "4 starts over 2 slots" in notes[0] and "second round" in notes[0]
     assert "one after another" not in notes[0] and "wait" not in notes[0], "slots are placement only"
-    assert [int(ln.split(" ")[0]) for ln in cp.stdout.splitlines() if not ln.startswith("#")] == mg.assign(STARTS, [1, 1])
+    assert [int(ln.split(" ")[0]) for ln in cp.stdout.splitlines() if not ln.startswith("#")] == mg.assign(DEFAULT_STARTS, [1, 1])
 
 
 def test_plan_per_start_gives_each_host_one_slot_without_slots() -> None:
     cp = _plan_per_start("--hosts", "3")
-    assert [int(ln.split(" ")[0]) for ln in cp.stdout.splitlines() if not ln.startswith("#")] == mg.assign(STARTS, [1, 1, 1])
+    assert [int(ln.split(" ")[0]) for ln in cp.stdout.splitlines() if not ln.startswith("#")] == mg.assign(DEFAULT_STARTS, [1, 1, 1])
 
 
 @pytest.mark.parametrize("extra", [[], ["--hosts", "3", "--slots", "2,2"], ["--hosts", "3", "--slots", "2,x,1"], ["--hosts", "3", "--slots", "2,0,1"]])

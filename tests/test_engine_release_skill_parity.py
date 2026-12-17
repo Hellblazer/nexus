@@ -491,16 +491,16 @@ def test_the_skill_has_no_pre_tag_cloud_leg_command() -> None:
     assert "--expect-red" not in "\n".join(_FENCE_RE.findall(skill))
 
 
-def test_step_3h_leg_b_returns_for_an_unpaired_cut_only() -> None:
-    """Sam 2026-12-16: leg B (graceful restart mid-queue) is a deploy gate for an UNPAIRED cut only."""
+def test_step_3h_leg_b_runs_on_every_cut() -> None:
+    """Sam 2026-12-17 (after 2026-12-16's unpaired-only ruling): leg B (graceful restart mid-queue) is a deploy gate on every cut."""
     skill = _skill()
     block = _section(skill, "### 3h.", "### 3j.")
     assert "# Leg A" in block and "# Leg B" in block and "# Leg C" in block
     leg_b = next(ln for ln in block.splitlines() if ln.lstrip().startswith("# Leg B"))
-    assert "UNPAIRED cut only" in leg_b, leg_b
+    assert "every cut" in leg_b and "UNPAIRED" not in leg_b, leg_b
     flat = " ".join(block.split())
-    assert "A paired cut skips leg B" in flat and "Step 6e" in flat
-    assert 'LEGS="A C"' in block and 'LEGS="A B C"' in block, "the worktrees follow the paired/unpaired choice"
+    assert "skips leg B" not in flat and "no longer has a 7.76.0 start" in flat and "Step 6e" in flat
+    assert 'LEGS="A B C"' in block and 'LEGS="A C"' not in block, "every cut makes all three worktrees"
 
 
 def _sentence(text: str, start: str) -> str:
@@ -598,7 +598,7 @@ def test_a_paired_cut_is_defined_and_its_rehearsal_and_relay_follow_it() -> None
     assert "The owner decides which at the go and records it on the cut bead" in item_1
     assert "branch sets `REQUIRED_ENGINE_VERSION`" not in item_1 and "whose branch sets" not in item_1, "a client branch that already sets the pin cannot hold at the go"
     assert "If the client release slips after this item was skipped" in item_1
-    assert "this item and Step 3h's leg B both run before the relay" in item_1, "a slip runs leg B as well as the rehearsal (review I1)"
+    assert "this item runs before the relay" in item_1 and "leg B already ran at the go" in item_1, "a slip adds only the rehearsal: leg B ran at the go on every cut"
     assert "the paired client release's branch" not in item_1, "the paired-branch option is gone"
     assert "engine-time run is iteration" not in item_1
     flat_6 = " ".join(_section(skill, "### 6. Relay", "### 6.1.").split())
@@ -724,12 +724,12 @@ def test_the_relay_trigger_and_figures_are_one_phrase_in_the_skill_and_the_autho
 
 
 def test_the_slip_rule_is_at_step_3h_as_well_as_5b1_and_the_paired_definition_is_the_go() -> None:
-    """Review I1: a paired cut whose client release slips skipped leg B and is then unpaired. 3h says leg B runs."""
-    step_3h = _sentence(_section(_skill(), "### 3h.", "### 3j."), "If the paired client release slips")
-    assert "unpaired" in step_3h and "leg B then runs before the relay" in step_3h, step_3h
+    """Leg B runs on every cut (2026-12-17), so a slip adds only 5b.1's rehearsal; 3h says so, and so do the two docs."""
+    step_3h = _sentence(_section(_skill(), "### 3h.", "### 3j."), "A slip changes nothing here")
+    assert "leg B already ran at the go" in step_3h, step_3h
     for doc in (ENGINE_RELEASE_AUTHORITY, RULES_DOC):
         flat = _flat(doc)
-        assert "Step 3h's leg B both run before the relay" in flat and "unpaired" in flat, doc.name
+        assert "Step 3h's leg B ran at the go, on every cut" in flat and "unpaired" in flat, doc.name
         assert "the owner decides at the go" in flat.lower() or "The owner decides at the go" in flat, doc.name
 
 

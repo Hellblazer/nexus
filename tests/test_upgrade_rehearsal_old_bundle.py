@@ -42,8 +42,8 @@ def test_split_start_reads_a_variant_off_the_version():
 
 def test_both_adds_the_two_old_bundle_starts_for_a_candidate_above_8_2_0():
     got = ur.resolve_from_versions("both", PUBLISHED, candidate="8.3.0")
-    assert got[:3] == ["8.2.2", "7.99.0", "7.76.0"]
-    assert got[3:] == ["8.2.0", "8.2.0+engine-first"]
+    assert got[:2] == ["8.2.2", "7.99.0"], "no 7.76.0: it is not a default start (nexus-uy54u)"
+    assert got[2:] == ["8.2.0", "8.2.0+engine-first"]
 
 
 def test_an_old_bundle_start_is_not_listed_twice_when_it_is_the_newest_below():
@@ -57,7 +57,7 @@ def test_a_candidate_at_or_below_8_2_0_adds_no_old_bundle_start():
 
 
 def test_a_published_list_without_8_2_0_has_no_old_bundle_start():
-    assert ur.resolve_from_versions("both", ["7.76.0", "7.99.0", "8.2.1"], candidate="8.3.0") == ["8.2.1", "7.99.0", "7.76.0"]
+    assert ur.resolve_from_versions("both", ["7.76.0", "7.99.0", "8.2.1"], candidate="8.3.0") == ["8.2.1", "7.99.0"]
 
 
 def test_a_single_engine_first_start_is_accepted_only_for_a_bundle_without_pg_background():

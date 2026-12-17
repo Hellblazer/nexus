@@ -21,7 +21,7 @@ import pytest
 
 from tests._settle import settle
 
-from tests._rehearsal_parts import GIT_QUIET, STARTS, make_sandbox, mg
+from tests._rehearsal_parts import DEFAULT_STARTS, GIT_QUIET, make_sandbox, mg
 from tests.test_upgrade_rehearsal_parallel_script import (  # noqa: F401  (lab is a fixture)
     GATE,
     PLAN_ARGS,
@@ -55,14 +55,14 @@ def test_every_start_is_a_part_run_from_its_own_worktree_at_the_release_head(lab
     assert cp.returncode == 0, cp.stdout + cp.stderr
     parts: Path = lab["parts"]
     ran = {c[2]: Path(c[3]) for c in _calls(lab)}
-    assert ran == {s: parts / f"part-{i + 1}" for i, s in enumerate(STARTS)}, "part N is start N of the serial order"
+    assert ran == {s: parts / f"part-{i + 1}" for i, s in enumerate(DEFAULT_STARTS)}, "part N is start N of the serial order"
     head = _head(lab)
-    for i in range(len(STARTS)):
+    for i in range(len(DEFAULT_STARTS)):
         assert _git(parts / f"part-{i + 1}", "rev-parse", "HEAD").strip() == head
     detached = [ln for ln in _git(lab["repo"], "worktree", "list", "--porcelain").splitlines() if ln == "detached"]
-    assert len(detached) == len(STARTS)
+    assert len(detached) == len(DEFAULT_STARTS)
     assert sorted(w for w in _worktrees(lab) if w != str(lab["repo"].resolve())) == sorted(
-        str(parts / f"part-{i + 1}") for i in range(len(STARTS))
+        str(parts / f"part-{i + 1}") for i in range(len(DEFAULT_STARTS))
     )
 
 
@@ -72,7 +72,7 @@ def test_the_driver_prints_the_release_sha_and_every_parts_head_before_any_dispa
     head = _head(lab)
     lines = cp.stdout.splitlines()
     assert f"RELEASE_SHA {head}" in lines
-    for n in range(1, len(STARTS) + 1):
+    for n in range(1, len(DEFAULT_STARTS) + 1):
         assert f"part {n} HEAD {head}" in lines
     last_head = max(i for i, ln in enumerate(lines) if " HEAD " in ln)
     first_dispatch = next(i for i, ln in enumerate(lines) if ln.startswith("part 1 on "))
@@ -112,13 +112,13 @@ def test_an_untracked_file_in_the_release_worktree_does_not_stop_the_run(lab: di
     _all(lab)
     cp = _script(lab)
     assert cp.returncode == 0, cp.stdout
-    assert not any((lab["parts"] / f"part-{i + 1}" / "default.profraw").exists() for i in range(len(STARTS)))
+    assert not any((lab["parts"] / f"part-{i + 1}" / "default.profraw").exists() for i in range(len(DEFAULT_STARTS)))
 
 
 def test_the_part_worktrees_are_reused_and_put_back_at_head(lab: dict, tmp_path: Path) -> None:
     _all(lab)
     first = _script(lab)
-    assert first.returncode == 0 and first.stdout.count("(created)") == len(STARTS) and "(reused)" not in first.stdout
+    assert first.returncode == 0 and first.stdout.count("(created)") == len(DEFAULT_STARTS) and "(reused)" not in first.stdout
     before = sorted(_worktrees(lab))
     part1: Path = lab["parts"] / "part-1"
     (part1 / "pyproject.toml").write_text("tampered\n")  # a tracked edit
@@ -133,7 +133,7 @@ def test_the_part_worktrees_are_reused_and_put_back_at_head(lab: dict, tmp_path:
     _all(lab)  # the verdicts name the tree of the new commit
     second = _script(lab)
     assert second.returncode == 0, second.stdout
-    assert second.stdout.count("(reused)") == len(STARTS) and "(created)" not in second.stdout
+    assert second.stdout.count("(reused)") == len(DEFAULT_STARTS) and "(created)" not in second.stdout
     assert sorted(_worktrees(lab)) == before, "no worktree was added"
     assert not (part1 / "stale-verdict.json").exists() and not (part1 / "output").exists()
     assert (part1 / "pyproject.toml").read_text() != "tampered\n"
@@ -177,7 +177,7 @@ def test_a_lock_of_a_dead_pid_is_taken_over_and_released_at_the_end(lab: dict) -
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_an_interrupt_releases_the_lock(lab: dict, sig: signal.Signals) -> None:
-    for start in STARTS:
+    for start in DEFAULT_STARTS:
         (lab["dir"] / f"{start}.sleep").write_text("")
     proc = subprocess.Popen(
         ["bash", str(lab["script"]), *PLAN_ARGS, "--out", lab["out"]],
@@ -185,7 +185,7 @@ def test_an_interrupt_releases_the_lock(lab: dict, sig: signal.Signals) -> None:
     )
     pids: list[int] = []
     try:
-        pid_files = [lab["dir"] / f"{s}.pid" for s in STARTS]
+        pid_files = [lab["dir"] / f"{s}.pid" for s in DEFAULT_STARTS]
         settle(lambda: [f.name for f in pid_files if not (f.is_file() and f.read_text().strip())], 60, interval=0.2,
                what="every part's pid file")
         pids = [int(f.read_text()) for f in pid_files]
@@ -206,13 +206,13 @@ def test_each_parts_verdict_and_evidence_are_copied_out_of_its_worktree(lab: dic
     cp = _script(lab)
     assert cp.returncode == 0, cp.stdout
     out = lab["repo"] / lab["out"]
-    for i, start in enumerate(STARTS, start=1):
+    for i, start in enumerate(DEFAULT_STARTS, start=1):
         assert (out / f"part-{i}.json").is_file(), "the file the merge reads"
         ev = out / f"part-{i}" / "evidence" / f"from-{start}" / "logs" / "upgrade.chunks.jsonl"
         assert ev.read_text() == f"evidence of {start}\n"
     commands = (out / "commands.txt").read_text()
-    assert "--evidence-dir .6e-run/" in commands and commands.count("--fetch .6e-run/") == 2 * len(STARTS)
-    assert commands.count("collect ") == len(STARTS) and "(cd " + str(lab["parts"] / "part-1") in commands
+    assert "--evidence-dir .6e-run/" in commands and commands.count("--fetch .6e-run/") == 2 * len(DEFAULT_STARTS)
+    assert commands.count("collect ") == len(DEFAULT_STARTS) and "(cd " + str(lab["parts"] / "part-1") in commands
 
 
 def test_evidence_of_a_failed_part_is_copied_too(lab: dict) -> None:
@@ -220,7 +220,7 @@ def test_evidence_of_a_failed_part_is_copied_too(lab: dict) -> None:
     _start(lab, "8.2.0", rc=1, verdict=False, line=f"{GATE} FAILED: wheel build failed (see x)")
     cp = _script(lab)
     assert cp.returncode == 1
-    n = STARTS.index("8.2.0") + 1
+    n = DEFAULT_STARTS.index("8.2.0") + 1
     out = lab["repo"] / lab["out"]
     assert (out / f"part-{n}" / "evidence" / "from-8.2.0" / "logs" / "upgrade.chunks.jsonl").is_file()
     assert not (out / f"part-{n}.json").exists()
@@ -228,7 +228,7 @@ def test_evidence_of_a_failed_part_is_copied_too(lab: dict) -> None:
 
 def test_the_dispatch_passes_the_evidence_dir_and_the_driver_flags_follow(lab: dict) -> None:
     runs = _runs(_script(lab, "--dry-run", "--", "--rows-floor", "5"))
-    assert len(runs) == len(STARTS)
+    assert len(runs) == len(DEFAULT_STARTS)
     for ln in runs:
         assert "--evidence-dir .6e-run/" in ln and ln.endswith("--rows-floor 5")
         assert ln.index("--evidence-dir") < ln.index("--rows-floor")
@@ -265,10 +265,10 @@ def test_the_dry_run_fetches_each_start_to_its_host_and_to_the_other_linux_hosts
     lab["env"] = {**lab["env"], "NEXUS_UPGRADE_REHEARSAL_SEED_FETCH": "1"}
     cp = _script(lab, "--dry-run")
     fetches = [ln for ln in cp.stdout.splitlines() if "upgrade_rehearsal_seed_store.py fetch" in ln]
-    assert len(fetches) == 3, "one fetch per host, not per part"
+    assert len(fetches) == 2, "one fetch per host that has a start planned on it, not per part; hellmini has none"
     got = {ln.split("--to ")[1].split()[0]: ln.split("--from-version ")[1].split()[0].split(",") for ln in fetches}
-    linux = ["7.99.0", "7.76.0", "8.2.0"]  # 8.2.0+engine-first folds into its base
-    assert got == {"nxtest@chas": linux, "nxtest@qwent-test": linux, "hhildebrand@hellmini": ["8.7.1"]}
+    linux = ["8.7.1", "7.99.0", "8.2.0"]  # 8.2.0+engine-first folds into its base; every Linux host gets every start planned on one
+    assert got == {"nxtest@chas": linux, "nxtest@qwent-test": linux}
     assert cp.stdout.index("seed_store.py fetch") < cp.stdout.index("DRY RUN: lab-remote")
 
 
@@ -284,23 +284,23 @@ def test_the_parts_are_dispatched_longest_first_and_keep_their_serial_numbers(la
     cp = _script(lab)
     assert cp.returncode == 0, cp.stdout
     dispatched = [int(ln.split()[1]) for ln in cp.stdout.splitlines() if " on " in ln and ln.startswith("part ")]
-    by_seconds = sorted(range(len(STARTS)), key=lambda i: (-mg.plan_weight(STARTS[i]), i))
-    assert dispatched == [i + 1 for i in by_seconds] == [3, 2, 4, 5, 1]
+    by_seconds = sorted(range(len(DEFAULT_STARTS)), key=lambda i: (-mg.plan_weight(DEFAULT_STARTS[i]), i))
+    assert dispatched == [i + 1 for i in by_seconds] == [2, 3, 4, 1]
     ran = {c[2]: Path(c[3]) for c in _calls(lab)}
-    assert ran == {s: lab["parts"] / f"part-{i}" for i, s in enumerate(STARTS, start=1)}, "part N ran start N whatever its place in the dispatch"
+    assert ran == {s: lab["parts"] / f"part-{i}" for i, s in enumerate(DEFAULT_STARTS, start=1)}, "part N ran start N whatever its place in the dispatch"
     out = lab["repo"] / lab["out"]
     commands = (out / "commands.txt").read_text().splitlines()
-    assert [ln.split(":")[0] for ln in commands if ln.startswith("part ")] == [f"part {i}" for i in range(1, 6)]
+    assert [ln.split(":")[0] for ln in commands if ln.startswith("part ")] == [f"part {i}" for i in range(1, 5)]
 
 
 def test_hosts_name_the_hosts_in_order_of_preference(lab: dict) -> None:
     cp = _script(lab, "--hosts", "hellmini,chas", "--dry-run")
     got = {ln.split("--from-version ")[1].split()[0]: ln.split("--host ")[1].split()[0] for ln in _runs(cp)}
     names = ["hellmini", "chas"]
-    want = mg.assign(STARTS, [1, 3])  # hellmini has one slot, chas three; five starts over four slots is two rounds
-    assert got == {s: names[i] for s, i in zip(STARTS, want, strict=True)}
-    assert got["7.76.0"] == "hellmini", "the longest start goes to the first host named"
-    assert PLANNED["7.76.0"] == "chas"
+    want = mg.assign(DEFAULT_STARTS, [1, 3])  # hellmini has one slot, chas three; four starts over four slots is one round
+    assert got == {s: names[i] for s, i in zip(DEFAULT_STARTS, want, strict=True)}
+    assert got["7.99.0"] == "hellmini", "the longest start goes to the first host named"
+    assert PLANNED["7.99.0"] == "chas"
 
 
 def test_another_registered_worktree_whose_directory_is_away_is_still_registered_after_the_parts_are_made(lab: dict, tmp_path: Path) -> None:
@@ -349,7 +349,7 @@ def test_a_part_worktree_of_another_repository_is_refused(lab: dict, tmp_path: P
 
 
 def test_an_interrupt_waits_for_the_parts_to_end_before_it_releases_the_lock(lab: dict) -> None:
-    for start in STARTS:
+    for start in DEFAULT_STARTS:
         (lab["dir"] / f"{start}.slowterm").write_text("")
     proc = subprocess.Popen(
         ["bash", str(lab["script"]), *PLAN_ARGS, "--out", lab["out"]],
@@ -357,8 +357,8 @@ def test_an_interrupt_waits_for_the_parts_to_end_before_it_releases_the_lock(lab
     )
     pids: list[int] = []
     try:
-        pid_files = [lab["dir"] / f"{s}.pid" for s in STARTS]
-        settle(lambda: [s for s in STARTS if not (lab["dir"] / f"{s}.trapped").is_file()
+        pid_files = [lab["dir"] / f"{s}.pid" for s in DEFAULT_STARTS]
+        settle(lambda: [s for s in DEFAULT_STARTS if not (lab["dir"] / f"{s}.trapped").is_file()
                         or not lab["dir"].joinpath(f"{s}.pid").read_text().strip()], 60, interval=0.2,
                what="every part's TERM trap")
         pids = [int(f.read_text()) for f in pid_files]
@@ -407,7 +407,7 @@ def test_a_release_worktree_reached_through_a_link_into_the_parts_root_is_refuse
 
 
 def test_a_part_that_ignores_the_term_is_killed_after_the_wait_and_the_lock_is_released(lab: dict) -> None:
-    for start in STARTS:
+    for start in DEFAULT_STARTS:
         (lab["dir"] / f"{start}.ignoreterm").write_text("")
     lab["env"] = {**lab["env"], "NEXUS_6E_INTERRUPT_WAIT": "2"}
     proc = subprocess.Popen(
@@ -416,8 +416,8 @@ def test_a_part_that_ignores_the_term_is_killed_after_the_wait_and_the_lock_is_r
     )
     pids: list[int] = []
     try:
-        pid_files = [lab["dir"] / f"{s}.pid" for s in STARTS]
-        settle(lambda: [s for s in STARTS if not (lab["dir"] / f"{s}.trapped").is_file()
+        pid_files = [lab["dir"] / f"{s}.pid" for s in DEFAULT_STARTS]
+        settle(lambda: [s for s in DEFAULT_STARTS if not (lab["dir"] / f"{s}.trapped").is_file()
                         or not lab["dir"].joinpath(f"{s}.pid").read_text().strip()], 60, interval=0.2,
                what="every part's ignored TERM")
         pids = [int(f.read_text()) for f in pid_files]
@@ -431,7 +431,7 @@ def test_a_part_that_ignores_the_term_is_killed_after_the_wait_and_the_lock_is_r
         for pid in pids:
             if _alive(pid):
                 os.kill(pid, signal.SIGKILL)
-    assert "still running after 2 s" in text and text.count("(SIGKILL)") == len(STARTS), text
+    assert "still running after 2 s" in text and text.count("(SIGKILL)") == len(DEFAULT_STARTS), text
     assert proc.returncode == 2 and text.strip().splitlines()[-1] == f"{GATE} NOT RUN: interrupted"
 
 
@@ -445,7 +445,7 @@ def test_a_copy_that_fails_is_said_and_the_run_still_ends_with_the_merge(lab: di
         for d in (lab["parts"]).glob("part-*/.6e-run/*/evidence"):
             d.chmod(0o755)
     assert cp.returncode == 0 and _last(cp).startswith(f"{GATE} PASSED"), cp.stdout
-    assert "part 4: could not copy all of its evidence" in cp.stdout
+    assert f"part {DEFAULT_STARTS.index('8.2.0') + 1}: could not copy all of its evidence" in cp.stdout
 
 
 def test_the_collect_line_of_commands_txt_can_be_run_twice_without_nesting_the_evidence(lab: dict) -> None:

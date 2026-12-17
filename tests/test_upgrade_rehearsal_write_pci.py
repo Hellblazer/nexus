@@ -288,12 +288,10 @@ def test_take_counters_retries_until_pg_answers_and_fails_loud_at_the_bound() ->
 PUBLISHED = ["7.76.0", "7.77.0", "7.98.0", "7.99.0", "8.0.0", "8.1.0rc1", "8.0.0.post1"]
 
 
-def test_both_is_three_starts_newest_below_last_7x_and_the_pre_pci_release() -> None:
-    assert ur.resolve_from_versions("both", PUBLISHED, candidate="8.1.0") == [
-        "8.0.0.post1",
-        "7.99.0",
-        "7.76.0",
-    ]
+def test_both_has_no_pre_pci_start_but_an_explicit_one_still_resolves() -> None:
+    """Sam 2026-12-17 (nexus-uy54u): 7.76.0 is not a default start; ``--from-version 7.76.0`` still runs it by hand."""
+    assert ur.resolve_from_versions("both", PUBLISHED, candidate="8.1.0") == ["8.0.0.post1", "7.99.0"]
+    assert ur.resolve_from_versions("7.76.0", PUBLISHED, candidate="8.1.0") == ["7.76.0"]
 
 
 def test_both_dedupes_the_pre_pci_start_when_it_is_already_selected() -> None:
@@ -303,9 +301,10 @@ def test_both_dedupes_the_pre_pci_start_when_it_is_already_selected() -> None:
     ) == ["8.0.0", "7.76.0"]
 
 
-def test_both_fails_loud_when_the_pre_pci_release_is_not_published() -> None:
+def test_an_explicit_pre_pci_start_fails_loud_when_it_is_not_published() -> None:
     with pytest.raises(ur.RehearsalError, match="7.76.0"):
-        ur.resolve_from_versions("both", ["7.98.0", "8.0.0"], candidate="8.1.0")
+        ur.resolve_from_versions("7.76.0", ["7.98.0", "8.0.0"], candidate="8.1.0")
+    assert ur.resolve_from_versions("both", ["7.98.0", "8.0.0"], candidate="8.1.0") == ["8.0.0", "7.98.0"]
 
 
 def test_the_pre_pci_prepare_asks_for_n_large_collections_and_no_pci_wait() -> None:

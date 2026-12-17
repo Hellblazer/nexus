@@ -32,7 +32,9 @@ measured MB/s a store of S GB spends about S*1024*r/MBps seconds on that work, r
 WAL bytes over store bytes (also recorded; r = 1 gives S*1024/MBps). The 2.4 GB fixture bounds only
 itself, and a step of a couple of seconds gives a noisy rate.
 
-PCI keep check (user's-seat proof of the restart fix). A start from a release that predates the
+PCI keep check (user's-seat proof of the restart fix). It runs only on an explicit ``--from-version 7.76.0``: the
+``both`` set no longer includes that start (Sam 2026-12-17, nexus-uy54u), so engine-release Step 3h Leg B is the
+graceful-restart-with-a-build-in-flight check on every engine cut. A start from a release that predates the
 per-collection indexes (``PRE_PCI_VERSION``, pins engine 0.1.156) has its upgrade boot build every
 ``pci_`` index, and ``nx upgrade`` waits for every build before it returns, so a restart AFTER it
 proves nothing. Sam's case is a restart while the long upgrade is still running. A watcher polls
@@ -852,8 +854,9 @@ def _vkey(version: str) -> tuple[tuple[int, ...], int] | None:
 def resolve_from_versions(
     spec: str, published: Sequence[str], *, candidate: str
 ) -> list[str]:
-    """``both`` is [newest published below the candidate, last published 7.x, PRE_PCI_VERSION],
-    deduplicated: the third is the start whose upgrade boot builds every pci_ index (the PCI check)."""
+    """``both`` is [newest published below the candidate, last published 7.x], deduplicated, then the two
+    old-bundle starts. PRE_PCI_VERSION is no longer in it (Sam 2026-12-17, nexus-uy54u); it is still a valid
+    explicit ``--from-version`` for a hand run."""
     finals = {v: _vkey(v) for v in published}
     finals = {v: k for v, k in finals.items() if k is not None}
     if spec != "both":
@@ -885,13 +888,6 @@ def resolve_from_versions(
     sevens = [v for v in below if finals[v][0][0] == 7]
     if sevens and sevens[-1] not in out:
         out.append(sevens[-1])
-    pre = _vkey(PRE_PCI_VERSION)
-    if pre is not None and pre < ckey and PRE_PCI_VERSION not in out:
-        if PRE_PCI_VERSION not in published:
-            raise RehearsalError(
-                f"{PRE_PCI_VERSION}, the pre-PCI start of the keep check, is not a published conexus version"
-            )
-        out.append(PRE_PCI_VERSION)
     old = _vkey(OLD_BUNDLE_VERSION)
     if old is not None and old < ckey and OLD_BUNDLE_VERSION in published:
         # nexus-f3yqd.2.23: an install first set up before pg_background shipped in the bundle (see
@@ -3778,10 +3774,11 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="X.Y.Z[+engine-first]|both",
         help="previous release to start from, or a comma list of them (a part of the parallel gate: "
         "upgrade_rehearsal_merge.py combines the parts). 'both' (the release-gate default) runs the newest published "
-        f"version below the candidate, the last published 7.x, {PRE_PCI_VERSION} (the PCI keep check) and, for "
+        f"version below the candidate, the last published 7.x and, for "
         f"a candidate above {OLD_BUNDLE_VERSION}, the two old-bundle starts ({OLD_BUNDLE_VERSION}, then "
         f"{OLD_BUNDLE_VERSION}+{ENGINE_FIRST}: install-binary of the candidate's pinned engine without its "
-        "bundle, then nx upgrade), each in its own work dir with its own table and verdict",
+        "bundle, then nx upgrade), each in its own work dir with its own table and verdict. "
+        f"{PRE_PCI_VERSION} (the PCI keep check) is not in 'both' (Sam 2026-12-17); name it to run it by hand",
     )
     ap.add_argument(
         "--expect-engine",

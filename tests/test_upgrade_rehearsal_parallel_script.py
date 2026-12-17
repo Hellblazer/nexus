@@ -26,10 +26,10 @@ from pathlib import Path
 
 import pytest
 
-from tests._rehearsal_parts import GATE, REPO, STARTS, _part, make_sandbox, mg
+from tests._rehearsal_parts import DEFAULT_STARTS, GATE, PLAN_PUBLISHED, REPO, _part, make_sandbox, mg
 
 SCRIPT = REPO / "tests" / "e2e" / "upgrade-rehearsal-parallel.sh"
-PLAN_ARGS = ["--candidate", "8.8.0", "--published-versions", "7.76.0,7.99.0,8.2.0,8.7.1"]
+PLAN_ARGS = ["--candidate", "8.8.0", "--published-versions", ",".join(PLAN_PUBLISHED)]
 CLEAN = f"{GATE} NOT THE RELEASE GATE (--from-version): starts x passed under non-default settings to y"
 FAKE = r"""#!/usr/bin/env bash
 host=""; out=""; rid=""; cls=""; start=""; evd=""
@@ -93,9 +93,9 @@ def lab(tmp_path: Path) -> Iterator[dict]:
 
 HOSTS = ["chas", "qwent", "hellmini"]
 SLOTS = [3, 1, 1]  # the default slots of chas, qwent and hellmini
-#: the host each start is planned on with the default three hosts: chas 7.76.0, 7.99.0 and 8.2.0, qwent 8.2.0+engine-first,
-#: hellmini the lightest start
-PLANNED = {s: HOSTS[i] for s, i in zip(STARTS, mg.assign(STARTS, SLOTS), strict=True)}
+#: the host each start is planned on with the default three hosts: chas 7.99.0, 8.2.0 and 8.2.0+engine-first, qwent the
+#: lightest start (newest-below), hellmini none
+PLANNED = {s: HOSTS[i] for s, i in zip(DEFAULT_STARTS, mg.assign(DEFAULT_STARTS, SLOTS), strict=True)}
 
 
 def _script(lab: dict, *args: str) -> subprocess.CompletedProcess[str]:
@@ -113,7 +113,7 @@ def _start(lab: dict, start: str, *, rc: int, verdict: bool = True, line: str | 
     if verdict:
         sha, diff = mg.git_identity(lab["repo"])  # the tree the script runs from: the merge ties the parts to it
         part = {"tree": sha, "diff": diff, **part}
-        data = _part([start], host=PLANNED[start], run_id="__RUN_ID__", **part)
+        data = _part([start], host=PLANNED[start], run_id="__RUN_ID__", **{"expected": DEFAULT_STARTS, **part})
         (d / f"{start}.json").write_text(json.dumps(data))
     if line:
         (d / f"{start}.line").write_text(line + "\n")
@@ -121,7 +121,7 @@ def _start(lab: dict, start: str, *, rc: int, verdict: bool = True, line: str | 
 
 
 def _all(lab: dict, *, rc: int = 2, **kw) -> None:
-    for start in STARTS:
+    for start in DEFAULT_STARTS:
         _start(lab, start, rc=rc, **kw)
 
 
@@ -141,7 +141,7 @@ def test_clean_parts_merge_to_the_gate_passed(lab: dict) -> None:
     assert _last(cp).startswith(f"{GATE} PASSED: from ")
     out = lab["repo"] / lab["out"]
     assert (out / "part-1.rc").read_text().strip() == "2" and (out / "merged.json").is_file()
-    assert sorted((c[0], c[1], c[2]) for c in _calls(lab)) == sorted((PLANNED[s], "lab-m", s) for s in STARTS)
+    assert sorted((c[0], c[1], c[2]) for c in _calls(lab)) == sorted((PLANNED[s], "lab-m", s) for s in DEFAULT_STARTS)
     assert "part-1.json" in (out / "commands.txt").read_text()
 
 
@@ -235,17 +235,17 @@ def test_bad_arguments_are_a_not_run_gate_line_before_anything_starts(lab: dict,
 def test_one_host_runs_every_part(lab: dict) -> None:
     cp = _script(lab, "--hosts", "chas", "--dry-run")
     runs = [ln for ln in cp.stdout.splitlines() if ln.startswith("DRY RUN: lab-remote")]
-    assert cp.returncode == 0 and len(runs) == len(STARTS)
+    assert cp.returncode == 0 and len(runs) == len(DEFAULT_STARTS)
     assert all("--host chas " in ln for ln in runs)
-    assert sorted(ln.split("--from-version ")[1].split()[0] for ln in runs) == sorted(STARTS)
+    assert sorted(ln.split("--from-version ")[1].split()[0] for ln in runs) == sorted(DEFAULT_STARTS)
 
 
 def test_the_default_plan_fills_chas_three_deep_and_qwent_and_hellmini_one(lab: dict) -> None:
     cp = _script(lab, "--dry-run")
     got = {ln.split("--from-version ")[1].split()[0]: ln.split("--host ")[1].split()[0] for ln in _runs(cp)}
-    assert got == {"7.76.0": "chas", "7.99.0": "chas", "8.2.0": "chas", "8.2.0+engine-first": "qwent", "8.7.1": "hellmini"}
+    assert got == {"7.99.0": "chas", "8.2.0": "chas", "8.2.0+engine-first": "chas", "8.7.1": "qwent"}, "the default set has no 7.76.0"
     assert "DRY RUN: slots chas=3,qwent=1,hellmini=1" in cp.stdout
-    assert "second round" not in cp.stdout, "five starts fit the five slots"
+    assert "second round" not in cp.stdout, "four starts fit the five slots"
 
 
 def test_slots_override_the_defaults_per_host_and_a_second_round_is_said_once(lab: dict) -> None:
@@ -253,11 +253,11 @@ def test_slots_override_the_defaults_per_host_and_a_second_round_is_said_once(la
     assert cp.returncode == 0, cp.stdout + cp.stderr
     assert "DRY RUN: slots chas=1,qwent=1,hellmini=1" in cp.stdout
     got = {ln.split("--from-version ")[1].split()[0]: ln.split("--host ")[1].split()[0] for ln in _runs(cp)}
-    want = mg.assign(STARTS, [1, 1, 1])
-    assert got == {s: HOSTS[i] for s, i in zip(STARTS, want, strict=True)}
-    assert mg.rounds(len(STARTS), [1, 1, 1]) == 2
+    want = mg.assign(DEFAULT_STARTS, [1, 1, 1])
+    assert got == {s: HOSTS[i] for s, i in zip(DEFAULT_STARTS, want, strict=True)}
+    assert mg.rounds(len(DEFAULT_STARTS), [1, 1, 1]) == 2
     notes = [ln for ln in cp.stdout.splitlines() if "second round" in ln]
-    assert len(notes) == 1 and "5 starts over 3 slots" in notes[0]
+    assert len(notes) == 1 and "4 starts over 3 slots" in notes[0]
     assert not any(w in cp.stdout for w in ("one after another", "would wait", "longer than")), "slots are placement only"
 
 
@@ -279,9 +279,9 @@ def test_the_class_is_per_host_when_asked(lab: dict) -> None:
         start = ln.split("--from-version ")[1].split()[0]
         assert f"--host {PLANNED[start]} -c {'lab-4c8g' if PLANNED[start] == 'qwent' else 'lab-m'} " in ln, ln
     cp = _script(lab, "--class", "lab-4c8g", "--dry-run")
-    assert cp.stdout.count("-c lab-4c8g ") == len(STARTS)
+    assert cp.stdout.count("-c lab-4c8g ") == len(DEFAULT_STARTS)
     cp = _script(lab, "--class", "qwent=lab-4c8g", "--dry-run")
-    assert "--host chas -c lab-m " in cp.stdout and "--host hellmini -c lab-m " in cp.stdout
+    assert "--host chas -c lab-m " in cp.stdout and "--host qwent -c lab-4c8g " in cp.stdout
 
 
 def test_every_part_gets_the_run_id_and_the_merge_is_given_the_plan(lab: dict) -> None:
@@ -289,11 +289,11 @@ def test_every_part_gets_the_run_id_and_the_merge_is_given_the_plan(lab: dict) -
     assert cp.returncode == 0, cp.stdout + cp.stderr
     runs = _runs(cp)
     ids = {ln.split("--run-id ")[1].split()[0] for ln in runs}
-    assert len(runs) == len(STARTS) and len(ids) == 1
+    assert len(runs) == len(DEFAULT_STARTS) and len(ids) == 1
     merge = next(ln for ln in cp.stdout.splitlines() if "upgrade_rehearsal_merge.py merge" in ln)
     assert f"--run-id {ids.pop()}" in merge
     planned = merge.split("--expect-starts ")[1].split()[0].split(",")
-    assert sorted(planned) == sorted(STARTS)
+    assert sorted(planned) == sorted(DEFAULT_STARTS)
 
 
 def test_the_dispatch_names_the_host_plainly_and_pins_nothing(lab: dict) -> None:
@@ -301,12 +301,12 @@ def test_the_dispatch_names_the_host_plainly_and_pins_nothing(lab: dict) -> None
     cp = _script(lab, "--dry-run")
     runs = _runs(cp)
     assert "!" not in "".join(runs), "no ! pin: lab-remote may move a part when the host is full"
-    assert [ln.split("--host ")[1].split()[0] for ln in runs] == [PLANNED[s] for s in STARTS]
+    assert [ln.split("--host ")[1].split()[0] for ln in runs] == [PLANNED[s] for s in DEFAULT_STARTS]
     assert all("-c lab-m" in ln and "tests/e2e/upgrade-rehearsal.sh" in ln for ln in runs)
     outs = [ln.split("--json-out ")[1].split()[0] for ln in runs]
     assert all(o.startswith(".6e-run/") and o.endswith("/part.json") for o in outs), "inside the part's own worktree"
     assert [ln.split("--fetch ")[1].split()[0] for ln in runs] == outs
-    assert [ln.split("--from-version ")[1].split()[0] for ln in runs] == STARTS, "one start per part, in the serial order"
+    assert [ln.split("--from-version ")[1].split()[0] for ln in runs] == DEFAULT_STARTS, "one start per part, in the serial order"
 
 
 def _alive(pid: int) -> bool:
@@ -319,7 +319,7 @@ def _alive(pid: int) -> bool:
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_an_interrupt_prints_not_run_interrupted_and_stops_the_parts(lab: dict, sig: signal.Signals) -> None:
-    for start in STARTS:
+    for start in DEFAULT_STARTS:
         (lab["dir"] / f"{start}.sleep").write_text("")
     proc = subprocess.Popen(
         ["bash", str(lab["script"]), *PLAN_ARGS, "--out", lab["out"]],
@@ -327,7 +327,7 @@ def test_an_interrupt_prints_not_run_interrupted_and_stops_the_parts(lab: dict, 
     )
     pids: list[int] = []
     try:
-        pid_files = [lab["dir"] / f"{start}.pid" for start in STARTS]
+        pid_files = [lab["dir"] / f"{start}.pid" for start in DEFAULT_STARTS]
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline and not all(f.is_file() and f.read_text().strip() for f in pid_files):
             time.sleep(0.2)
@@ -370,5 +370,5 @@ def test_the_merge_prints_the_tree_on_its_summary_and_part_lines(lab: dict) -> N
     cp = _script(lab)
     sha, _ = mg.git_identity(lab["repo"])
     assert cp.returncode == 0, cp.stdout
-    assert sum(1 for ln in cp.stdout.splitlines() if ln.startswith("part part-") and f"tree {sha[:12]}" in ln) == len(STARTS)
+    assert sum(1 for ln in cp.stdout.splitlines() if ln.startswith("part part-") and f"tree {sha[:12]}" in ln) == len(DEFAULT_STARTS)
     assert any(ln.startswith(f"tree {sha[:12]} (") for ln in cp.stdout.splitlines())

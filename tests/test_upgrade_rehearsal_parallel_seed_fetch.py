@@ -101,10 +101,11 @@ def test_each_host_is_fetched_only_the_starts_it_can_run(pool: dict) -> None:
     assert cp.returncode == 0, cp.stdout
     log = pool["ssh_log"].read_text()
     out_dir = pool["repo"] / pool["out"]
-    assert all((out_dir / f"fetch-{h}.log").is_file() for h in ("chas", "qwent", "hellmini"))
+    assert all((out_dir / f"fetch-{h}.log").is_file() for h in ("chas", "qwent"))
+    assert not (out_dir / "fetch-hellmini.log").exists(), "no start is planned on hellmini"
     commands = (out_dir / "commands.txt").read_text().splitlines()
     got = {ln.split()[2].rstrip(":"): ln.split("--from-version ")[1].split()[0] for ln in commands if ln.startswith("seed fetch ")}
-    assert got == {"chas": "7.99.0,7.76.0,8.2.0", "qwent": "7.99.0,7.76.0,8.2.0", "hellmini": "8.7.1"}, log
+    assert got == {"chas": "8.7.1,7.99.0,8.2.0", "qwent": "8.7.1,7.99.0,8.2.0"}, log
 
 
 def test_a_start_with_no_store_entry_for_its_planned_host_is_a_bake_line_and_a_relay_is_quiet(pool: dict) -> None:
@@ -113,9 +114,9 @@ def test_a_start_with_no_store_entry_for_its_planned_host_is_a_bake_line_and_a_r
     cp = _script(pool)
     plat = sc.platform_tag()
     block = cp.stdout[cp.stdout.index("SEEDS NEED A BAKE"):cp.stdout.index("part 1 on ")]
-    for host, start in (("chas", "7.76.0"), ("chas", "8.2.0"), ("qwent", "8.2.0"), ("hellmini", "8.7.1")):
+    for host, start in (("chas", "8.2.0"), ("qwent", "8.7.1")):
         assert f"host {host}: NEEDS BAKE: {start} {plat} (the shared store holds no entry for it)" in block, block
-    assert "host qwent: NEEDS BAKE: 7.76.0" not in block and "host qwent SEED FETCH: none 7.76.0" not in cp.stdout, "7.76.0 is not planned on qwent"
+    assert "host qwent: NEEDS BAKE: 8.2.0" not in block and "host qwent SEED FETCH: none 8.2.0" not in cp.stdout, "8.2.0 is not planned on qwent"
     assert "bake --from-version " in block and "8.7.1" in block
 
 
@@ -124,7 +125,7 @@ def test_a_host_with_no_known_ssh_destination_is_told_so_and_the_run_goes_on(poo
     cp = _script(pool, "--seed-dest", "chas=nxtest@chas")
     assert cp.returncode == 0, cp.stdout
     assert "host qwent: no ssh destination for the seed fetch (--seed-dest qwent=user@host)" in cp.stdout
-    assert "host hellmini: no ssh destination" in cp.stdout
+    assert "host hellmini" not in cp.stdout, "no start is planned on hellmini, so it needs no destination"
     assert "host chas SEED FETCH" in cp.stdout
 
 
@@ -135,7 +136,7 @@ def test_qwent_has_a_default_seed_destination_which_is_lab_remotes_own_ssh_for_i
     assert cp.returncode == 0, cp.stdout
     assert "no ssh destination" not in cp.stdout and "host qwent SEED FETCH" in cp.stdout
     log = pool["ssh_log"].read_text()
-    assert "nxtest@qwent-test" in log and "hhildebrand@hellmini" in log
+    assert "nxtest@qwent-test" in log and "hhildebrand@hellmini" not in log, "hellmini has no start planned on it"
     lab_remote = subprocess.run(["sh", "-c", "command -v lab-remote"], capture_output=True, text=True,
                                 env={**os.environ, "PATH": os.environ["PATH"].replace(str(pool["bin"]) + os.pathsep, "")}).stdout.strip()
     if lab_remote:  # where lab-remote is installed, its own table must still say the same

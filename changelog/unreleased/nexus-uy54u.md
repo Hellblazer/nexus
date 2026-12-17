@@ -1,0 +1,3 @@
+### Changed
+
+- **The release upgrade rehearsal (Step 6e) no longer starts from 7.76.0 by default, and the engine upgrade-boot gate's Leg B runs on every engine cut** (nexus-uy54u; Sam, 2026-12-17). `--from-version both` now runs the newest release below the candidate, the last 7.x, and the two 8.2.0 old-bundle starts. `--from-version 7.76.0` still runs the pre-PCI start and its PCI keep check by hand. A tested direct upgrade from a release before 7.76.0 is gone, and so is the default gate's PCI keep check, so engine-release Step 3h Leg B (a graceful restart with an index build in flight) now runs on a paired cut as well as an unpaired one. The parallel script's default placement is chas 7.99.0, 8.2.0 and 8.2.0+engine-first, qwent the newest-below start.

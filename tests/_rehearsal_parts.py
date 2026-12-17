@@ -28,7 +28,14 @@ def _load(name: str, file: str):
 ur = _load("_ur_for_merge_tests", "upgrade_rehearsal.py")
 mg = _load("_urm_for_merge_tests", "upgrade_rehearsal_merge.py")
 
+#: A five-start fixture for the merge machinery (partition, weights, verdict merging). It is NOT the default set: a
+#: start named explicitly still resolves, and 7.76.0 is here so the pre-pci weight and the merge's per-start rules stay
+#: tested. The default set is ``DEFAULT_STARTS``.
 STARTS = ["8.7.1", "7.99.0", "7.76.0", "8.2.0", "8.2.0+engine-first"]
+#: What ``--from-version both`` resolves to for candidate 8.8.0 over the published list the parallel-script tests plan
+#: from (``PLAN_PUBLISHED``), in serial order: the starts the parallel script makes one part each for.
+PLAN_PUBLISHED = ["7.76.0", "7.99.0", "8.2.0", "8.7.1"]
+DEFAULT_STARTS = ur.resolve_from_versions("both", PLAN_PUBLISHED, candidate="8.8.0")
 SHA = "a" * 40
 GATE = "UPGRADE REHEARSAL GATE:"
 

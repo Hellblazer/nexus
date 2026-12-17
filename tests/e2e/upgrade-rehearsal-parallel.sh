@@ -9,10 +9,10 @@
 #      run would run for this candidate and gives each a host. Slots are placement only: --slots says how many parts
 #      the plan puts on a host before it uses the next one in --hosts, and every part is dispatched at once (the host's
 #      lab-run admits each when room frees). Hosts are tried in --hosts order, the longest start first (weights are
-#      measured seconds, 7.76.0 the longest), each start to the first host with a free slot: five starts on the three
-#      defaults (chas 3, qwent 1, hellmini 1) are chas 7.76.0, 7.99.0 and 8.2.0, qwent 8.2.0+engine-first, hellmini the
-#      newest-below start. When the starts outnumber the slots the rest are placed in a second round by the same rule and
-#      the script says so in one line;
+#      measured seconds, the last 7.x the longest), each start to the first host with a free slot: four starts on the three
+#      defaults (chas 3, qwent 1, hellmini 1) are chas 7.99.0, 8.2.0 and 8.2.0+engine-first, qwent the newest-below
+#      start, hellmini nothing (7.76.0 is not a default start since 2026-12-17, nexus-uy54u). When the starts outnumber
+#      the slots the rest are placed in a second round by the same rule and the script says so in one line;
 #   2. each part runs from its own stable detached worktree, <main checkout>/../nexus-wt/.6e-parts/part-N (the root is
 #      NEXUS_6E_PARTS_ROOT when set), made on first use and reset to this worktree's HEAD and cleaned on every run:
 #      lab-remote keeps one copy of a worktree per host, keyed by its path, and takes one run at a time per copy (exit
