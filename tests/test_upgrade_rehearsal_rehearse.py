@@ -355,9 +355,32 @@ def test_the_pre_pci_rung_is_read_from_nx_upgrades_summary_and_recorded(
     assert v["pre_pci_rung"] == {
         "step": ur.PRE_PCI_RUNG_STEP,
         "seconds": 100.0,
+        "step_seconds": 100.0,
+        "data_move_wait_s": 0.0,
         "ceiling_s": ur.PRE_PCI_RUNG_CEILING_S,
         "state": "within",
     }
+    assert v["data_move_phases"] == {}, "no wait printed, so no phase lines"
+
+
+def test_a_data_move_wait_inside_the_rung_step_is_taken_out_and_its_phases_are_recorded(
+    world: World,
+) -> None:
+    # nexus-zzbtl: the step took 1 m 40 s, 70 s of it the wait: the rung scan is 30 s, and the phases reach the verdict
+    waited = UPGRADE_BUILD.replace(
+        'echo "upgrade complete"',
+        'echo "upgrade complete"\n'
+        'echo "data-move phase rdr229-stamp-chunks: 60.0s"\n'
+        'echo "data-move phase unsplit: 10.0s"\n'
+        'echo "data-move wait total: 70.0s"',
+    )
+    world.upgrade_does(waited, N="8")
+    world.restart_start_does("0")
+    v = ur.rehearse("7.76.0", world.cfg())
+    assert v["findings"] == [], v["findings"]
+    assert v["pre_pci_rung"]["seconds"] == 30.0 and v["pre_pci_rung"]["state"] == "within"
+    assert v["pre_pci_rung"]["step_seconds"] == 100.0 and v["pre_pci_rung"]["data_move_wait_s"] == 70.0
+    assert v["data_move_phases"] == {"rdr229-stamp-chunks": 60.0, "unsplit": 10.0}
 
 
 def test_a_rung_over_the_line_is_recorded_and_fails_nothing(world: World) -> None:

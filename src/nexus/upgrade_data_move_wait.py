@@ -34,6 +34,15 @@ finishes and the next that starts count, and so does a ``validating for N`` text
 stalled (the engine continues it by itself), so it never trips the stall rule; the ceiling bounds it. A move retrying after a lock wait
 is exempt for its own progress only; another open move that stands still still trips the rule, unless an index pass is running (that resets the clock for every move, as it always did). Clock, wall clock, sleep, the status read
 and the restart are injected for tests.
+
+Phase split (nexus-zzbtl, 6e A2): when the wait had something to wait for it prints, before its closing line (and on a failure, before
+the error), one line per phase, ``data-move phase <name>: <seconds>s``, then ``data-move wait total: <seconds>s``. The release
+rehearsal reads them: the total is subtracted from the ladder step's time so the pre-PCI rung reading is the rung scan alone. A phase
+is what the wait saw at a poll of ``/v1/status``, held until the next poll (so exact to one poll): the move that was working (its
+label), an index pass of the engine (``leaf-index-pass``, ``id-unique-index-pass``, ``pci-reconcile``), ``engine-unanswered`` (the
+status read got no answer), ``engine-restart`` (the restart the wait ran, timed around it). Time the wait cannot attribute (the
+floor closed with no move working and no pass present, or time before it first saw the floor closed) is ``unsplit``; no move is
+named for it.
 """
 from __future__ import annotations
 
@@ -115,6 +124,49 @@ RETRY_SLACK_S = 60.0
 #: The engine's unique-id index pass over the chunk leaves. It registers the swap moves only after its builds, and a restart that applies a
 #: schema change ends a build in flight so it restarts from zero (``LeafIndexPass.ON_STOP``); it needs no restart to make progress.
 _LEAF_PASS_ID = "leaf-index-pass"
+
+
+UNSPLIT = "unsplit"
+PHASE_UNANSWERED = "engine-unanswered"
+PHASE_RESTART = "engine-restart"
+
+
+class PhaseSplit:
+    """Seconds of the wait by phase. :meth:`mark` closes the phase in force at *now* and opens the next, so a phase is what the
+    wait last saw; the clock is the wait's own."""
+
+    def __init__(self, start: float) -> None:
+        self._start = start
+        self._at = start
+        self._phase = UNSPLIT
+        self.seconds: dict[str, float] = {UNSPLIT: 0.0}
+        self.engaged = False   # the floor was seen closed for a cause a wait lifts: the wait has something to report
+        self._emitted = False
+
+    def mark(self, now: float, phase: str) -> None:
+        self.seconds[self._phase] = self.seconds.get(self._phase, 0.0) + max(0.0, now - self._at)
+        self._at, self._phase = max(now, self._at), phase
+
+    def emit(self, now: float, echo: Callable[[str], None]) -> None:
+        """Print the split once, and only for a wait that engaged."""
+        if self._emitted or not self.engaged:
+            return
+        self._emitted = True
+        self.mark(now, self._phase)
+        for name, secs in self.seconds.items():
+            echo(f"data-move phase {name}: {secs:.1f}s")
+        total = max(0.0, now - self._start)
+        echo(f"data-move wait total: {total:.1f}s")
+        _log.info("upgrade_data_move_wait_phases", total_s=round(total, 1), phases={k: round(v, 1) for k, v in self.seconds.items()})
+
+
+def _phase_of(status: dict[str, Any]) -> str:
+    """What the engine was doing at this read: the working move, else an index pass of the engine, else nothing nameable."""
+    working = next((m for m in _moves(status) if _state(m) == "working"), None)
+    if working is not None:
+        return _label(working)
+    present = {e["id"] for e in _entries(status)}
+    return next((i for i in sorted(_BUILD_PASS_IDS) if i in present), UNSPLIT)
 
 
 class DataMoveWaitError(RuntimeError):
@@ -360,8 +412,38 @@ def wait_for_engine_data_moves(
     asks for its one restart, and keeps printing while it runs. With no *restart* (the lockstep hook's unattended run never restarts
     the service, nexus-f3yqd P0) the wait still waits for the moves; when the engine then asks for its restart it says so and returns,
     and the ladder defers as it always did. After a restart the outage allowance is at least *restart_boot_s*, counted from the first
-    failed read after the restart's start returned."""
-    start = clock()
+    failed read after the restart's start returned.
+
+    When it had something to wait for it prints its phase split (see the module docstring) before its closing line or, on a failure,
+    before the error is raised."""
+    phases = PhaseSplit(clock())
+    try:
+        _wait(
+            phases, fetch_status=fetch_status, restart=restart, sleep=sleep, clock=clock, wall_clock=wall_clock, echo=echo,
+            stall_s=stall_s, ceiling_s=ceiling_s, poll_s=poll_s, print_s=print_s, first_read_grace_s=first_read_grace_s,
+            restart_boot_s=restart_boot_s,
+        )
+    finally:
+        phases.emit(clock(), echo)
+
+
+def _wait(
+    phases: PhaseSplit,
+    *,
+    fetch_status: Callable[[], dict | None],
+    restart: Callable[[], str | None] | None,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    wall_clock: Callable[[], float],
+    echo: Callable[[str], None],
+    stall_s: float,
+    ceiling_s: float,
+    poll_s: float,
+    print_s: float,
+    first_read_grace_s: float,
+    restart_boot_s: float,
+) -> None:
+    start = phases._start
     last_change = start
     last_print = float("-inf")
     last_sig: tuple | None = None
@@ -385,6 +467,7 @@ def wait_for_engine_data_moves(
         if status is None:
             if down_since is None:
                 down_since = now
+            phases.mark(now, PHASE_UNANSWERED)
             outage = now - down_since
             if not engaged and outage >= first_read_grace_s:
                 _log.info("upgrade_data_move_wait_no_engine", outage_s=round(outage, 1))
@@ -402,6 +485,7 @@ def wait_for_engine_data_moves(
             held = floor.get("held") if isinstance(floor, dict) else None
             if held is not False:   # true, or no floor reported: collection routes serve
                 if engaged:
+                    phases.emit(now, echo)
                     echo(f"  the engine's data moves are done ({now - start:.0f} s); collection routes are open")
                     _log.info("upgrade_data_move_wait_done", waited_s=round(now - start, 1), restarts=restarts)
                 return
@@ -423,19 +507,25 @@ def wait_for_engine_data_moves(
                     "for example an autovacuum worker) and run `nx upgrade` again once they are gone."
                 )
             if not engaged:
-                engaged = True
+                engaged = phases.engaged = True
                 echo("  the engine is still moving collections to ids (RDR-229); waiting for it, then restarting it once. How long depends on the size of your store; the lines below show its progress.")
             last_desc = _describe(status, missing, wall_clock())
+            phases.mark(now, _phase_of(status))
             if restarts == 0 and restart is None and _restart_asked(status, missing):
                 # The unattended run never restarts the service (P0): say what does, and leave the ladder to defer.
                 from nexus.corpus import _SERVICE_RESTART_COMMAND  # noqa: PLC0415 — deferred: keeps the CLI cold start light
 
+                phases.emit(now, echo)
                 echo("  the engine needs one restart to open collection routes; the next interactive `nx upgrade` or "
                      f"`{_SERVICE_RESTART_COMMAND}` does it.")
                 _log.info("upgrade_data_move_wait_restart_left_to_the_user", waited_s=round(now - start, 1))
                 return
             if restarts == 0 and restart is not None and _restart_asked(status, missing) and not _restart_held(status):
-                _run_restart(restart, echo=echo, sleep=sleep, clock=clock, poll_s=poll_s, print_s=print_s)
+                phases.mark(clock(), PHASE_RESTART)
+                try:
+                    _run_restart(restart, echo=echo, sleep=sleep, clock=clock, poll_s=poll_s, print_s=print_s)
+                finally:
+                    phases.mark(clock(), UNSPLIT)
                 restarts += 1
                 last_sig, last_change, last_print = None, clock(), float("-inf")
                 continue

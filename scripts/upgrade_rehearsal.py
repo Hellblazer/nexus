@@ -1193,13 +1193,37 @@ def rung_seconds(upgrade_text: str) -> float | None:
     return None
 
 
+_DATA_MOVE_PHASE_RE = re.compile(r"^\s*data-move phase (\S+): (\d+(?:\.\d+)?)s\s*$", re.MULTILINE)
+_DATA_MOVE_TOTAL_RE = re.compile(r"^\s*data-move wait total: (\d+(?:\.\d+)?)s\s*$", re.MULTILINE)
+
+
+def data_move_wait_seconds(upgrade_text: str) -> float | None:
+    """The seconds ``nx upgrade``'s data-move wait took, from its ``data-move wait total: N.Ns`` line (nexus-zzbtl). The wait runs inside
+    the ladder step, so this is the part of that step the rung scan did not spend. ``None`` when the wait printed nothing (it had
+    nothing to wait for)."""
+    found = _DATA_MOVE_TOTAL_RE.findall(strip_ansi(upgrade_text))
+    return float(found[-1]) if found else None
+
+
+def data_move_phases(upgrade_text: str) -> dict[str, float]:
+    """The wait's ``data-move phase <name>: N.Ns`` lines, by phase name, in print order; empty when it printed none."""
+    return {name: float(secs) for name, secs in _DATA_MOVE_PHASE_RE.findall(strip_ansi(upgrade_text))}
+
+
 def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: bool) -> dict | None:
     """The pre-PCI rung's reading for the verdict, in report mode: ``{step, seconds, ceiling_s, state}`` with
     ``state`` ``within`` or ``over`` the ceiling, or ``unreadable`` (``seconds`` is then ``None``).
-    ``None`` for any other start and for a failed ``nx upgrade`` (a failure already). Never a finding."""
+    ``None`` for any other start and for a failed ``nx upgrade`` (a failure already). Never a finding.
+
+    ``nx upgrade`` runs its data-move wait inside the ladder step (nexus-zzbtl), so the step's printed time is the wait plus the rung
+    scan. ``seconds`` is the step less the wait's own ``data-move wait total`` line, which is the rung scan alone, the thing the
+    nexus-mjmjl regression slowed; ``step_seconds`` and ``data_move_wait_s`` keep both figures. A step rounded to the second can read
+    under the wait by a fraction: that clamps to zero."""
     if start_kind(from_version) != "pre-pci" or not upgrade_ok:
         return None
-    seconds = rung_seconds(upgrade_text)
+    step_seconds = rung_seconds(upgrade_text)
+    wait_s = data_move_wait_seconds(upgrade_text) or 0.0
+    seconds = None if step_seconds is None else max(0.0, step_seconds - wait_s)
     state = (
         "unreadable"
         if seconds is None
@@ -1208,6 +1232,8 @@ def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: boo
     return {
         "step": PRE_PCI_RUNG_STEP,
         "seconds": seconds,
+        "step_seconds": step_seconds,
+        "data_move_wait_s": wait_s,
         "ceiling_s": PRE_PCI_RUNG_CEILING_S,
         "state": state,
     }
@@ -1219,7 +1245,10 @@ def format_pre_pci_rung(rung: dict) -> str:
     if rung["state"] == "unreadable":
         return "pre-PCI rung (report only): not readable from nx upgrade's summary, so its time is unproven"
     word = "OVER" if rung["state"] == "over" else "within"
-    return f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the {c} ceiling"
+    line = f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the {c} ceiling"
+    if rung.get("data_move_wait_s"):
+        line += f" (the ladder step took {rung['step_seconds']:g} s, less the {rung['data_move_wait_s']:g} s data-move wait inside it)"
+    return line
 
 
 def pci_check_enabled(flag: bool | None, version: str, *, standin: bool) -> bool:
@@ -1869,6 +1898,7 @@ def build_verdict(
     engine: str | None = None,
     setup: dict | None = None,
     pre_pci_rung: dict | None = None,
+    data_move_phases: dict | None = None,
 ) -> dict:
     """One start's verdict. ``state`` is FAILED (a breach, a failed step, any finding, or no steps),
     else PENDING (a step whose ceiling is not set yet: never a pass), else PASSED; ``passed`` is true
@@ -1900,6 +1930,8 @@ def build_verdict(
         "write_rate": write_rate,
         "pci_check": pci_check,
         "pre_pci_rung": pre_pci_rung,
+        # ``nx upgrade``'s data-move wait split by phase (nexus-zzbtl): record only, judged by nothing.
+        "data_move_phases": dict(data_move_phases or {}),
     }
     if setup is not None:
         # How the store came to be (restored or seeded): never a judged step, never in ``steps``.
@@ -3113,6 +3145,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         engine=serving_engine_from_doctor(texts.get("doctor", "")),
         setup={"prepare": setup_prepare} if setup_prepare is not None else None,
         pre_pci_rung=pre_pci_rung_report(from_version, texts.get("upgrade", ""), upgrade_ok=upgrade_ok),
+        data_move_phases=data_move_phases(texts.get("upgrade", "")),
     )
     write_verdict(verdict, run_dir / "verdict.json")
     say(format_table(verdict))

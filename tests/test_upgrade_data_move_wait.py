@@ -19,6 +19,7 @@ The clock, the sleep, the status read and the restart are injected, so a ten-min
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from datetime import UTC, datetime
@@ -865,3 +866,111 @@ def test_the_ceiling_still_bounds_a_move_blocked_by_autovacuum() -> None:
     with pytest.raises(DataMoveWaitError, match="did not finish within"):
         w.run(ceiling_s=1000.0)
     assert 1000.0 <= w.t < 1100.0
+
+
+# --- the wait's own phase split (nexus-zzbtl, 6e A2) -----------------------------------------------------------------------------
+#
+# The wait derives phases from what it sees on each poll of /v1/status: the move that is working, an index pass of the engine,
+# the engine not answering, the restart it ran itself. A poll's state holds until the next poll, so a phase is exact to one
+# poll_s. Time it cannot attribute is "unsplit".
+
+_PHASE_LINE = re.compile(r"^data-move phase (\S+): (\d+\.\d)s$")
+_TOTAL_LINE = re.compile(r"^data-move wait total: (\d+\.\d)s$")
+
+
+def _phases(w: World) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for _, line in w.lines:
+        if (m := _PHASE_LINE.match(line)) is not None:
+            assert m.group(1) not in out, "one line per phase"
+            out[m.group(1)] = float(m.group(2))
+    return out
+
+
+def _total(w: World) -> float:
+    totals = [float(m.group(1)) for _, line in w.lines if (m := _TOTAL_LINE.match(line)) is not None]
+    assert len(totals) == 1, "exactly one total line"
+    return totals[0]
+
+
+def _split_ladder(w: World, t: float) -> dict | None:
+    """100 s of the stamp move, 40 s of the swap move, the restart (10 s, we run it), 6 s of silence while the engine boots, a 20 s
+    leaf index pass, 30 s of PCI builds with the swap-less floor still closed, then open."""
+    if w.restarted_at is None:
+        if t < 100.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "working", int(t), 100)]}
+        if t < 140.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "runs complete"),
+                                                         _move("rdr229-swap-chunks", "working", int(t), 140)]}
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "rdr229-restart", "what": "restart the engine once"}]}
+    since = t - w.restarted_at
+    if since < 6.0:
+        return None
+    if since < 26.0:
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "leaf-index-pass", "what": "building"}]}
+    if since < 56.0:
+        return {"boot_floor": CLOSED, "boot_work": [{"id": "pci-reconcile", "what": "building"}]}
+    return {"boot_floor": OPEN, "boot_work": []}
+
+
+def test_the_split_names_each_move_the_restart_the_silence_and_each_index_pass() -> None:
+    w = World(_split_ladder, restart_s=10.0)
+    w.run(poll_s=1.0)
+    p = _phases(w)
+    assert p["rdr229-stamp-chunks"] == pytest.approx(100.0, abs=1.0)
+    assert p["rdr229-swap-chunks"] == pytest.approx(40.0, abs=1.0)
+    assert p["engine-restart"] == pytest.approx(10.0, abs=1.0)
+    assert p["engine-unanswered"] == pytest.approx(6.0, abs=1.0)
+    assert p["leaf-index-pass"] == pytest.approx(20.0, abs=1.0)
+    assert p["pci-reconcile"] == pytest.approx(30.0, abs=1.0)
+
+
+def test_the_phases_add_up_to_the_wait_total_and_the_total_is_the_wait() -> None:
+    w = World(_split_ladder, restart_s=10.0)
+    w.run(poll_s=1.0)
+    p = _phases(w)
+    assert sum(p.values()) == pytest.approx(_total(w), abs=0.2), "every second of the wait is in one phase, unsplit included"
+    assert _total(w) == pytest.approx(w.t, abs=0.2), "the total runs from the wait's start to its return"
+    assert "unsplit" in p, "the time it cannot attribute has a line, even at zero"
+
+
+def test_the_phase_lines_come_before_the_done_line_and_are_one_line_each() -> None:
+    w = World(_split_ladder, restart_s=10.0)
+    w.run(poll_s=1.0)
+    texts = [line for _, line in w.lines]
+    assert "open" in texts[-1], "the done line stays last"
+    first, last = min(i for i, x in enumerate(texts) if x.startswith("data-move ")), max(i for i, x in enumerate(texts) if x.startswith("data-move "))
+    assert last < len(texts) - 1 and all(x.startswith("data-move ") for x in texts[first:last + 1])
+
+
+def test_time_the_wait_cannot_attribute_is_unsplit_and_not_a_guessed_move() -> None:
+    # the floor is closed, a move is queued and nothing works: no move is named for that time
+    def at(w: World, t: float) -> dict | None:
+        if t < 30.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "queued")]}
+        return {"boot_floor": OPEN, "boot_work": []}
+
+    w = World(at)
+    w.run(poll_s=1.0)
+    p = _phases(w)
+    assert p == {"unsplit": pytest.approx(30.0, abs=1.0)}
+    assert _total(w) == pytest.approx(30.0, abs=1.0)
+
+
+def test_a_wait_that_had_nothing_to_wait_for_prints_no_phase_lines() -> None:
+    w = World(lambda w, t: {"boot_floor": OPEN, "boot_work": []})
+    w.run()
+    assert w.lines == []
+
+
+def test_a_failed_wait_still_prints_the_split_it_had() -> None:
+    def at(w: World, t: float) -> dict | None:
+        if t < 20.0:
+            return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "working", int(t), 100)]}
+        return {"boot_floor": CLOSED, "boot_work": [_move("rdr229-stamp-chunks", "failed")]}
+
+    w = World(at)
+    with pytest.raises(DataMoveWaitError):
+        w.run(poll_s=1.0)
+    assert _phases(w)["rdr229-stamp-chunks"] == pytest.approx(20.0, abs=1.0)
+    assert _total(w) == pytest.approx(20.0, abs=1.0)
