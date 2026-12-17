@@ -4,11 +4,15 @@ package dev.nexus.service.datamove;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.jooq.Field;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -35,18 +39,20 @@ class DataMoveThreadsIntegrationTest extends DataMoveIntegrationBase {
 
     /** How many pairs of the run's chunks were claimed and finished while another was: two chunks ran at once. */
     private int overlappingChunkPairs(String runLabel) {
-        return ctx().fetchOne(
-            "SELECT count(*) FROM dml_utils_data.migration_boundary b1 "
-                + "JOIN dml_utils_data.migration_boundary b2 ON b1.run_id = b2.run_id AND b1.boundary_no < b2.boundary_no "
-                + "JOIN dml_utils_data.migration_run r ON r.run_id = b1.run_id "
-                + "WHERE r.label = ? AND r.archived_at IS NULL "
-                + "AND b1.started_at < b2.completed_at AND b2.started_at < b1.completed_at", runLabel).get(0, Integer.class);
+        return overlappingChunkPairs(RUN_LABEL.eq(runLabel));
     }
 
     /** One hash of every row's key and counters: two runs that left the same table leave the same hash. */
-    private String tableHash() {
-        return ctx().fetchOne("SELECT md5(string_agg(a || '/' || b || '/' || encode(c, 'hex') || '/' || n || '/' "
-            + "|| coalesce(touched_by, '-'), ',' ORDER BY a, b, c)) FROM dm_test.plain_rows").get(0, String.class);
+    private String tableHash() throws Exception {
+        Field<String> a = DSL.field(DSL.name("a"), String.class);
+        Field<String> b = DSL.field(DSL.name("b"), String.class);
+        Field<byte[]> c = DSL.field(DSL.name("c"), byte[].class);
+        var md = MessageDigest.getInstance("MD5");
+        for (var row : ctx().select(a, b, c, N, TOUCHED_BY).from(table("dm_test", "plain_rows")).orderBy(a, b, c).fetch()) {
+            md.update((row.value1() + "/" + row.value2() + "/" + HexFormat.of().formatHex(row.value3()) + "/" + row.value4() + "/"
+                + (row.value5() == null ? "-" : row.value5()) + ",").getBytes(StandardCharsets.UTF_8));
+        }
+        return HexFormat.of().formatHex(md.digest());
     }
 
     private void assertRunAddsUp(String runLabel) {

@@ -195,6 +195,34 @@ abstract class DataMoveIntegrationBase {
     }
 
     static final Field<String> LABEL = DSL.field(DSL.name("label"), String.class);
+
+    /** {@code label} of a run, qualified by the alias {@link #overlappingChunkPairs} gives the run table. */
+    static final Field<String> RUN_LABEL = DSL.field(DSL.name("r", "label"), String.class);
+
+    /**
+     * How many pairs of chunks of the runs {@code runs} selects (a condition on {@link #RUN_LABEL}) were claimed and finished
+     * while another of the same run was: two chunks of a run ran at once.
+     */
+    int overlappingChunkPairs(Condition runs) {
+        Table<?> b1 = table("dml_utils_data", "migration_boundary").as("b1");
+        Table<?> b2 = table("dml_utils_data", "migration_boundary").as("b2");
+        Table<?> r = table("dml_utils_data", "migration_run").as("r");
+        Field<Long> run1 = DSL.field(DSL.name("b1", "run_id"), Long.class);
+        Field<Long> run2 = DSL.field(DSL.name("b2", "run_id"), Long.class);
+        Field<Integer> no1 = DSL.field(DSL.name("b1", "boundary_no"), Integer.class);
+        Field<Integer> no2 = DSL.field(DSL.name("b2", "boundary_no"), Integer.class);
+        Field<java.time.OffsetDateTime> start1 = DSL.field(DSL.name("b1", "started_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        Field<java.time.OffsetDateTime> done1 = DSL.field(DSL.name("b1", "completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        Field<java.time.OffsetDateTime> start2 = DSL.field(DSL.name("b2", "started_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        Field<java.time.OffsetDateTime> done2 = DSL.field(DSL.name("b2", "completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        return ctx().selectCount().from(b1)
+            .join(b2).on(run1.eq(run2).and(no1.lt(no2)))
+            .join(r).on(DSL.field(DSL.name("r", "run_id"), Long.class).eq(run1))
+            .where(DSL.field(DSL.name("r", "archived_at")).isNull()).and(runs)
+            .and(start1.lt(done2)).and(start2.lt(done1))
+            .fetchOne(0, Integer.class);
+    }
+
     static final Field<java.time.OffsetDateTime> COMPLETED_AT =
         DSL.field(DSL.name("completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
 

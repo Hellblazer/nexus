@@ -4,14 +4,17 @@ package dev.nexus.service.datamove;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.jooq.Condition;
 import org.jooq.Field;
 import org.jooq.Record;
+import org.jooq.Table;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -97,23 +100,28 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
             .isEqualTo(before.get(seeded.stamped()));
     }
 
+    private static final Table<?> RUN = DSL.table(DSL.name("dml_utils_data", "migration_run"));
+    private static final Field<Long> ROWS_AFFECTED = DSL.field(DSL.name("total_rows_affected"), Long.class);
+    private static final Field<Long> CHUNKS_DONE = DSL.field(DSL.name("total_chunks_completed"), Long.class);
+    private static final Field<Long> CHUNKS_TOTAL = DSL.field(DSL.name("total_chunks"), Long.class);
+    private static final Field<Integer> THREADS = DSL.field(DSL.name("threads"), Integer.class);
+    private static final Field<?> ARCHIVED_AT = DSL.field(DSL.name("archived_at"));
+
+    private static Condition tenantRuns(String tenant) {
+        return LABEL.like(LABEL_CHUNKS + "/" + tenant + "/%");
+    }
+
     /** The rows the tenant's runs of the move report affected, and how many chunks they ran. */
     private long[] runTotals(String tenant) {
-        var r = ctx().fetchOne("SELECT coalesce(sum(total_rows_affected), 0), coalesce(sum(total_chunks_completed), 0), "
-            + "coalesce(sum(total_chunks), 0) FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ?",
-            LABEL_CHUNKS + "/" + tenant + "/%");
-        assertThat(r.get(2, Long.class)).as("every chunk of the runs is counted done").isEqualTo(r.get(1, Long.class));
-        return new long[] {r.get(0, Long.class), r.get(1, Long.class)};
+        var r = ctx().select(DSL.coalesce(DSL.sum(ROWS_AFFECTED), BigDecimal.ZERO), DSL.coalesce(DSL.sum(CHUNKS_DONE), BigDecimal.ZERO),
+                DSL.coalesce(DSL.sum(CHUNKS_TOTAL), BigDecimal.ZERO))
+            .from(RUN).where(ARCHIVED_AT.isNull()).and(tenantRuns(tenant)).fetchOne();
+        assertThat(r.value3().longValue()).as("every chunk of the runs is counted done").isEqualTo(r.value2().longValue());
+        return new long[] {r.value1().longValue(), r.value2().longValue()};
     }
 
     private int overlappingChunkPairs(String tenant) {
-        return ctx().fetchOne(
-            "SELECT count(*) FROM dml_utils_data.migration_boundary b1 "
-                + "JOIN dml_utils_data.migration_boundary b2 ON b1.run_id = b2.run_id AND b1.boundary_no < b2.boundary_no "
-                + "JOIN dml_utils_data.migration_run r ON r.run_id = b1.run_id "
-                + "WHERE r.archived_at IS NULL AND r.label LIKE ? "
-                + "AND b1.started_at < b2.completed_at AND b2.started_at < b1.completed_at", LABEL_CHUNKS + "/" + tenant + "/%")
-            .get(0, Integer.class);
+        return overlappingChunkPairs(RUN_LABEL.like(LABEL_CHUNKS + "/" + tenant + "/%"));
     }
 
     private void waitForSlots(int baselineFree) throws InterruptedException {
@@ -138,8 +146,8 @@ class CollectionIdStampChunksThreadsIntegrationTest extends DataMoveIntegrationB
         assertThat(totals[0]).as("the chunks' affected rows are the old rows, each written once").isEqualTo(600);
         assertThat(totals[1]).as("a chunk of 25 rows").isGreaterThanOrEqualTo(24);
         assertThat(overlappingChunkPairs(tenant)).as("chunks ran at once").isPositive();
-        assertThat(ctx().fetch("SELECT DISTINCT threads FROM dml_utils_data.migration_run WHERE archived_at IS NULL AND label LIKE ?",
-            LABEL_CHUNKS + "/" + tenant + "/%").getValues(0, Integer.class)).as("a run for each model's leaf, each created with the setting")
+        assertThat(ctx().selectDistinct(THREADS).from(RUN).where(ARCHIVED_AT.isNull()).and(tenantRuns(tenant)).fetch(THREADS))
+            .as("a run for each model's leaf, each created with the setting")
             .containsExactly(3);
     }
 
