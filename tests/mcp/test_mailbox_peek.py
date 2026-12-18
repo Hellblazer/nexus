@@ -443,3 +443,60 @@ class _ClockAdvancingToken:
     def __call__(self) -> object:
         self.world.now = self.deadline
         return object()
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_late_probe_neither_caches_a_verdict_nor_spends_the_old_engine_notice(supported: bool) -> None:
+    world = World()
+    deps = world.deps()
+
+    def late_probe(timeout: float) -> bool:
+        world.now += timeout + 0.01
+        return supported
+
+    deps.capability = late_probe
+    assert context(mp.peek(deps)) == mp.NOTICE_UNCHECKED
+    assert not world.reads
+    world.supported = False
+    assert context(mp.peek(world.deps())) == mp.NOTICE_ENGINE_OLD
+    assert world.probes == 1 and not world.reads
+
+
+@pytest.mark.parametrize("messages", [[], [ref(REF_B)]], ids=["empty", "with-mail"])
+def test_late_read_preserves_cursor_and_counts_as_failure(messages: list[dict[str, Any]]) -> None:
+    world = World(answers=[{"messages": [ref()]}])
+    assert REF_A in context(mp.peek(world.deps()))
+    deps = world.deps()
+
+    def late_read(payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+        world.reads.append(payload)
+        world.now += timeout + 0.01
+        return {"messages": messages}
+
+    deps.read = late_read
+    for _ in range(mp.BREAKER_FAILURES):
+        assert context(mp.peek(deps)) == mp.NOTICE_UNCHECKED
+    assert context(mp.peek(world.deps())) == mp.NOTICE_UNCHECKED
+    assert len(world.reads) == 1 + mp.BREAKER_FAILURES
+    world.now += mp.BREAKER_SKIP_S + 1
+    world.answers.append({"messages": [ref(REF_B)]})
+    assert REF_B in context(mp.peek(world.deps()))
+    assert all(payload["since"]["id"] == REF_A for payload in world.reads[1:])
+
+
+def test_read_does_not_get_a_fresh_minimum_budget_after_probe() -> None:
+    world = World()
+    deps = world.deps()
+    budgets: list[float] = []
+
+    def probe(timeout: float) -> bool:
+        world.now += timeout - 0.015
+        return True
+
+    def read(payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+        budgets.append(timeout)
+        return {"messages": []}
+
+    deps.capability, deps.read = probe, read
+    assert mp.peek(deps) == ""
+    assert budgets == [pytest.approx(0.015)]

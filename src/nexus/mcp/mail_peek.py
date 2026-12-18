@@ -142,22 +142,25 @@ def response(text: str) -> str:
     return json.dumps({"hookSpecificOutput": {"hookEventName": HOOK_EVENT, "additionalContext": text}})
 
 
-def _bounded(fn: Callable[[], Any], seconds: float) -> Any:
-    """Run *fn* in a thread that carries this call's context; raise ``TimeoutError`` when it is not done in *seconds*.
-    The thread is a daemon and ends by its own transport timeouts."""
+def _bounded(fn: Callable[[float], Any], deadline: float, clock: Callable[[], float]) -> Any:
+    """Charge worker startup to the shared budget. The caller checks the deadline again before committing a result:
+    a worker can finish after the deadline and still be gone by the time the caller wakes up."""
     box: dict[str, Any] = {}
 
     def run() -> None:
         try:
-            box["value"] = fn()
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise TimeoutError("mailbox deadline expired before the request")
+            box["value"] = fn(remaining)
         except BaseException as exc:  # noqa: BLE001 -- carried to the caller
             box["error"] = exc
 
     worker = threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True)
     worker.start()
-    worker.join(max(0.0, seconds))
+    worker.join(max(0.0, deadline - clock()))
     if worker.is_alive():
-        raise TimeoutError(f"no answer within {seconds:.1f}s")
+        raise TimeoutError("mailbox deadline expired while waiting for the engine")
     if "error" in box:
         raise box["error"]
     return box.get("value")
@@ -336,12 +339,13 @@ def _peek(deps: Deps) -> str:
     supported = _STATE.capability
     if supported is None:
         try:
-            left = deadline - deps.clock()
-            if left <= 0:
+            if deps.clock() >= deadline:
                 return response(NOTICE_UNCHECKED)
-            supported = bool(_bounded(lambda: deps.capability(left), left))
+            supported = bool(_bounded(deps.capability, deadline, deps.clock))
         except Exception as exc:  # noqa: BLE001 -- not asked, not cached: the next prompt asks again
             return _failed(deps, f"capability:{type(exc).__name__}")
+        if deps.clock() >= deadline:
+            return response(NOTICE_UNCHECKED)  # no read budget left, no cached verdict
         _STATE.capability = supported
     if not supported:
         with _STATE.lock:
@@ -353,11 +357,16 @@ def _peek(deps: Deps) -> str:
         cursor = _STATE.cursors.get(scope)
     if cursor is not None:
         payload["since"] = {"created_at": cursor[0], "id": cursor[1]}
-    left = deadline - deps.clock()
-    if left <= 0:
+    if deps.clock() >= deadline:
         return response(NOTICE_UNCHECKED)
+
+    def read(remaining: float) -> Any:
+        return _read_noting_refusal(deps.read, payload, remaining, held, deps.clock)
+
     try:
-        refs = _valid(_bounded(lambda: _read_noting_refusal(deps.read, payload, max(left, 0.05), held, deps.clock), left))
+        refs = _valid(_bounded(read, deadline, deps.clock))
+        if deps.clock() >= deadline:
+            raise TimeoutError("mailbox read finished after the deadline")
     except Exception as exc:  # noqa: BLE001
         return _failed(deps, f"read:{type(exc).__name__}")
     with _STATE.lock:
