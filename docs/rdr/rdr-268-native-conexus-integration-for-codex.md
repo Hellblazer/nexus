@@ -143,8 +143,13 @@ Terms used below:
   renewal (rdr-253-session-identity.md, "Renewal, refresh, lapse and sleep").
   Separately, the identity token expires. A lease whose own clock passed its
   token's expiry lapsed (268-research-22). A refresh the engine refuses with
-  403 `identity_token_required` stops refreshing (src/nexus/mcp/identity_lease.py,
-  `_lapse`).
+  403 `identity_token_required` lapses the token (src/nexus/mcp/identity_lease.py,
+  `_lapse`). What follows depends on who owns the lease. A Claude-owned lease
+  stops refreshing, because the SessionStart hook writes the next token
+  (tests/identity/test_bind_refresh_token.py). A Codex process-owned lease starts
+  the same identity again in the same `tick()`
+  (tests/identity/test_codex_lease_edges.py,
+  `test_a_refresh_answered_identity_token_required_starts_a_codex_identity_again_in_the_same_tick`).
 - Fork: a new thread that starts with an earlier thread's history. The fork
   observed in research had its own mailbox, could not read the parent's, and
   its model input kept a canary from the parent's prompt (268-research-3, -5).
@@ -1534,3 +1539,4 @@ New Dependencies.
 | 2026-12-15 | Amended after the merge review (status stays accepted): the shipped route and its probe-and-notice behaviour are described, Open Questions 4 and 9 are closed with Sam's 2026-12-14 decisions (nexus-c6t9v.1.1, nexus-c6t9v.1.3), Open Question 5 is decided with 8, engine-service v0.1.213 is named as the floor, and the text says that conexus 8.9.0 carries the package and the release after it adds the hooks, `mailbox_peek` and the profiles; the lapsed-identity claim is marked inferred, not run, with the Step 17 run owed. Owed live runs stay marked owed. Source: nexus-c6t9v.1.8, .1.9. |
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick. Source: nexus-c6t9v.2.21 and its tests. |
