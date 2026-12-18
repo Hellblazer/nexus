@@ -536,7 +536,7 @@ def check_resume(ctx: Ctx) -> None:
                     token = [i.token for i in engine.issued if i.identity == who][-1]
                     visible = [m["id"] for m in engine.handle("POST", "/v1/tuples/mailbox_peek", token, {})[1].get("messages", [])]
                     raise AssertionError(f"{exc}; engine requests since the interrupt: "
-                                         f"{[(round(r.at_s - since, 2), r.method, r.path) for r in engine.requests if r.at_s >= since]}; "
+                                         f"{[(round(r.at_s - since, 2), r.method, r.path, r.body) for r in engine.requests if r.at_s >= since]}; "
                                          f"an unsince'd read by the identity shows the mail: {during_read in visible}; "
                                          f"hook run {str(healthy.hook)[:500]}") from None
                 notes.append("during the read: turn interrupted, the mail pending, and the next prompt delivered it")
