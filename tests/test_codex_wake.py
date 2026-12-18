@@ -16,6 +16,8 @@ import pytest
 from click.testing import CliRunner
 
 from nexus import codex_wake as wake
+from nexus import install_layout, upgrade_finish
+from nexus.db.t2.tuple_errors import CensusTimeoutError
 from nexus.commands.codex_cmd import codex_group
 from nexus.db.t2.records import SubspaceCensus
 from nexus.hooks import codex_session_start
@@ -787,3 +789,103 @@ def test_check_with_an_unreachable_binding_lookup_is_a_wake_error(tmp_path: Path
     monkeypatch.setattr(wake, "current_owner", down)
     with pytest.raises(wake.WakeError, match="engine"):
         wake.check(THREAD, IDENTITY)
+
+
+def test_rearm_catches_pending_once_even_across_restarts(tmp_path: Path) -> None:
+    journal = tmp_path / "wake"
+    for turn, expected in [(1, 1), (1, 0), (2, 0)]:
+        h = Harness(*([census(2)] * 12))
+        assert h.run(idle_turn=lambda: turn, reservation=journal, catch_up=True) == expected
+    h = Harness(*([census(3)] * 12))
+    assert h.run(idle_turn=lambda: 3, reservation=journal, catch_up=True) == 1
+
+
+def test_rearm_never_replays_an_ambiguous_queue_submission(tmp_path: Path) -> None:
+    journal = tmp_path / "wake"
+    h = Harness(census(0), census(1), census(1))
+
+    def uncertain(owner: wake.Owner) -> None:
+        raise subprocess.TimeoutExpired("codex", 10)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        h.run(idle_turn=lambda: 1, reservation=journal, enqueue=uncertain)
+    restarted = Harness(*([census(1)] * 12))
+    assert restarted.run(idle_turn=lambda: 2, reservation=journal, catch_up=True) == 0
+    assert THREAD not in journal.read_text() and IDENTITY not in journal.read_text()
+
+
+def test_rearm_recovers_a_batch_mid_drain_but_never_on_same_boundary(tmp_path: Path) -> None:
+    journal = tmp_path / "wake"
+    burst = replace(census(6), available=6, total=6, oldest_claimable_created_at=census(1).newest_created_at)
+    assert Harness(census(0), burst, burst).run(idle_turn=lambda: 8, once=True, reservation=journal) == 1
+    rest = replace(census(6), consumed=5)
+    assert Harness(*([rest] * 14)).run(idle_turn=lambda: 8, reservation=journal, catch_up=True) == 0
+    assert Harness(*([rest] * 14)).run(idle_turn=lambda: 9, reservation=journal, catch_up=True) == 1
+
+
+def test_rearm_deferred_lease_and_consumed_during_busy_turn(tmp_path: Path) -> None:
+    claimed = replace(census(1), available=0, claimed=1, oldest_claimable_created_at=None)
+    h = Harness(claimed, claimed, *([census(1)] * 10))
+    assert h.run(idle_turn=lambda: 1, reservation=tmp_path / "wake", catch_up=True) == 1
+    h = Harness(census(2), census(2), *([census(2, False)] * 10))
+    assert h.run(idle_turn=lambda: None if h.now < 10 else 2, reservation=tmp_path / "empty", catch_up=True) == 0
+
+
+def test_rearm_fails_closed_on_bad_reservation(tmp_path: Path) -> None:
+    journal = tmp_path / "wake"
+    journal.write_text("{")
+    h = Harness(*([census(1)] * 10))
+    with pytest.raises(wake.WakeError, match="reservation"):
+        h.run(idle_turn=lambda: 1, reservation=journal, catch_up=True)
+    assert not h.queued
+
+
+def test_catch_up_requires_idle_only_and_an_actual_watch(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+    monkeypatch.setattr(wake, "run", lambda *args, **opts: seen.append(opts) or 1)
+    args = ["wake", "--thread", THREAD, "--identity", IDENTITY, "--catch-up"]
+    for extra in ([], ["--once"], ["--check", "--idle-only"]):
+        assert CliRunner().invoke(codex_group, args + extra).exit_code == 2
+    assert not seen
+    assert CliRunner().invoke(codex_group, args + ["--idle-only"]).exit_code == 0
+    assert seen[0]["catch_up"]
+
+
+def test_check_shows_real_holder_without_altering_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(wake, "check", lambda thread, identity: OWNER)
+    args = ["wake", "--check", "--thread", THREAD, "--identity", IDENTITY]
+    with wake.exclusive(tmp_path / "locks", THREAD):
+        for _ in range(2):
+            result = CliRunner().invoke(codex_group, args)
+            assert f"pid {os.getpid()}," in result.output
+    assert "No watcher" in CliRunner().invoke(codex_group, args).output
+
+
+def test_install_change_during_preflight_stops_old_watcher(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    monkeypatch.setattr(upgrade_finish, "running_generation", lambda: Path("gen-old"))
+    changed = False
+    monkeypatch.setattr(install_layout, "is_stale", lambda generation: changed)
+    h = Harness(census(0), census(1), census(1))
+
+    def ready() -> None:
+        nonlocal changed
+        changed = bool(h.now)
+
+    with pytest.raises(wake.WakeError, match="install"):
+        h.run(idle_turn=lambda: 1, ready=ready)
+    assert not h.queued
+
+
+def test_transient_census_timeout_rechecks_owner_before_recovery() -> None:
+
+    h = Harness(census(0), census(2), census(2))
+
+    def read() -> SubspaceCensus:
+        if h.now == 5:
+            raise CensusTimeoutError("slow")
+        return next(h.counts)
+
+    assert h.run(once=True, idle_turn=lambda: 1, census=read) == 1
+    assert h.now == 10

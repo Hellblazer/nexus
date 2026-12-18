@@ -8,6 +8,7 @@ A successful queue submission is not a receipt. Never retry ambiguous submission
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import stat
@@ -18,8 +19,11 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 from uuid import UUID
+
+import httpx
 
 from nexus import codex_doctor
 from nexus import codex_wake_context
@@ -28,7 +32,8 @@ from nexus._winsec import make_user_dir, open_private
 from nexus.bounded_subprocess import run_bounded
 from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.db.t2.records import SubspaceCensus
-from nexus.identity.bind_client import IdentityClient
+from nexus.db.t2.tuple_errors import CensusTimeoutError
+from nexus.identity.bind_client import IdentityClient, IdentityUnavailableError
 from nexus.identity.holder import os_start_time, this_host
 from nexus.identity.thread_session import thread_session_id
 from nexus.util.nx_argv import which_off_cwd
@@ -144,11 +149,41 @@ def exclusive(directory: Path, thread: str) -> Iterator[None]:
         os.close(fd)
 
 
+def watcher_status(thread: str) -> str:
+    """Report the real lock, never infer liveness from a stale PID record."""
+    from nexus import config  # noqa: PLC0415
+
+    path = config.nexus_config_dir() / "locks" / f"codex-wake-{thread}.lock"
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return "No watcher holds the thread lock."
+    try:
+        try:
+            lock_fd(fd, blocking=False)  # lifecycle-gate-allow: nonblocking probe of the existing foreground watcher
+        except BlockingIOError:
+            return _refusal(path)
+        unlock_fd(fd)
+        return "No watcher holds the thread lock."
+    finally:
+        os.close(fd)
+
+
+def _check_install() -> None:
+    from nexus import install_layout, upgrade_finish  # noqa: PLC0415
+
+    generation = upgrade_finish.running_generation()
+    if generation is not None and install_layout.is_stale(generation):
+        raise WakeError("The nx install changed. Verify hooks, reload Desktop and run --idle-only --check before rearming.")
+
+
 def _check_ready(home: Path) -> str:
     from nexus.db.http_vector_client import _get  # noqa: PLC0415
 
     try:
         advertised = _get("/version", timeout=REQUEST_SECONDS).get("mailbox_peek_supported")
+    except httpx.TransportError:
+        raise
     except Exception as exc:  # noqa: BLE001 -- any transport failure is one fact: the engine did not answer
         raise WakeError(f"The Nexus engine did not answer ({type(exc).__name__}). Check that it is running, then try again.") from exc
     if advertised is not True:
@@ -181,7 +216,11 @@ def _check_thread_ready(home: Path, thread: str) -> None:
 
 def check(thread: str, identity: str) -> Owner:
     """Verify the installed hooks and the live target without arming or queueing."""
-    _check_thread_ready(codex_doctor.codex_home().resolve(), thread)
+    _check_install()
+    try:
+        _check_thread_ready(codex_doctor.codex_home().resolve(), thread)
+    except httpx.TransportError as exc:
+        raise WakeError("The Nexus engine did not answer. Verify the installation and try again.") from exc
     _executable()
     try:
         with closing(IdentityClient.from_config(timeout=REQUEST_SECONDS)) as client:
@@ -306,70 +345,128 @@ def _backlog_progress(previous: SubspaceCensus, current: SubspaceCensus) -> bool
     return current.claimed + current.delayed < previous.claimed + previous.delayed
 
 
+def _reserve(path: Path, counts: SubspaceCensus, turn: int | None) -> None:
+    """Record before submission under the thread lock. A crash is an ambiguous submission."""
+    fields = [counts.newest_created_at, counts.oldest_claimable_created_at, counts.total,
+              counts.claimed, counts.delayed, counts.consumed, turn, time.time()]
+    stream = NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(json.dumps(fields).encode("ascii"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _restore(path: Path, target: Owner) -> tuple[SubspaceCensus | None, int | None, float]:
+    try:
+        with path.open("rb") as stream:
+            stamp, head, total, claimed, delayed, consumed, turn, when = json.loads(stream.read(1024))
+        if (any(type(n) is not int or n < 0 for n in (total, claimed, delayed, consumed))
+                or (turn is not None and (type(turn) is not int or turn < 0))
+                or type(when) is not float or not 0 < when < float("inf")
+                or not isinstance(head, str) or datetime.fromisoformat(head).tzinfo is None
+                or not isinstance(stamp, str) or datetime.fromisoformat(stamp).tzinfo is None):
+            raise ValueError
+        previous = SubspaceCensus(f"mailbox/{target.identity}", total, total - claimed, claimed, 0, consumed, 0,
+                                  None, stamp, delayed=delayed, oldest_claimable_created_at=head, claimable_known=True)
+        return previous, turn, max(0.0, COOLDOWN_SECONDS - max(0.0, time.time() - when))
+    except FileNotFoundError:
+        return None, None, 0.0
+    except (TypeError, ValueError, OSError, OverflowError) as exc:
+        raise WakeError("Cannot verify the previous wake reservation. Check the thread and mailbox before retrying.") from exc
+
+
 def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census: Callable[[], SubspaceCensus],
           ready: Callable[[], None], enqueue: Callable[[Owner], None], emit: Callable[[str], None],
           idle_turn: Callable[[], int | None] | None = None,
+          reservation: Path | None = None, catch_up: bool = False,
           clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> int:
     """Tail new writes, coalesce a burst and revalidate the target immediately before submission."""
+    if catch_up and (idle_turn is None or reservation is None):
+        raise WakeError("Catching up requires --idle-only and a local wake reservation.")
+    _check_install()
     deadline = clock() + timeout if timeout is not None else float("inf")
     ready()
     target = owner()
-    last = _stamp(census(), target)
+    initial = census()
+    last = _stamp(initial, target)
+    previous, boundary, cooldown = _restore(reservation, target) if reservation else (None, None, 0.0)
+    admitted = None
+    if catch_up and initial.total:
+        admitted = previous
+        last = _stamp(previous, target) if previous else None
 
     def check_binding() -> None:
+        _check_install()
         if owner() != target:
-            raise WakeError("The mailbox binding changed. Verify the recipient before arming again.")
+            raise WakeError("The mailbox binding changed. Wait for a live binding, verify tuple_subscriptions and rearm with --idle-only --catch-up.")
 
     check_binding()
     mode = "idle-only" if idle_turn else "mailbox only"
+    if catch_up:
+        mode += ", including pending mail"
     emit(f"Armed for new mail to {target.identity}, generation {target.generation}, thread {target.thread} ({mode}).")
-    sent, next_send = 0, clock()
-    last_turn: int | None = None
-    admitted: SubspaceCensus | None = None
+    sent, next_send = 0, clock() + cooldown
+    last_turn = boundary
+    interrupted = False
     deferred = False
     while (remaining := deadline - clock()) > 0:
         sleep(min(POLL_SECONDS, remaining))
         if clock() >= deadline:
             break
-        check_binding()
-        counts = census()
-        stamp = _stamp(counts, target)
-        if stamp is None or (last is not None and stamp < last):
-            continue
-        if not counts.oldest_claimable_created_at:
-            # A lease or delay can make an unannounced arrival disappear for one
-            # poll. It can return without a new creation timestamp.
-            if idle_turn and (counts.claimed or counts.delayed):
-                continue
-            last = stamp
-            admitted = None
-            continue
-        # Only a new timestamp or observable progress can trigger another wake.
-        if stamp == last and not (idle_turn and admitted and _backlog_progress(admitted, counts)):
-            continue
-        if clock() < next_send:
-            continue
-        turn = idle_turn() if idle_turn else None
-        if idle_turn and (turn is None or turn == last_turn):
-            if not deferred:
-                emit("Wake deferred pending a new idle turn. If Desktop is already idle, check mail and the local rollout.")
-                deferred = True
-            continue
-        ready()
-        check_binding()
-        if idle_turn:
-            fresh = census()
-            fresh_stamp = _stamp(fresh, target)
+        try:
             check_binding()
-            if fresh_stamp is None or fresh_stamp < stamp or fresh.oldest_claimable_created_at != counts.oldest_claimable_created_at:
+            counts = census()
+            stamp = _stamp(counts, target)
+            if stamp is None or (last is not None and stamp < last):
                 continue
-            if fresh_stamp == last and admitted and not _backlog_progress(admitted, fresh):
+            if not counts.oldest_claimable_created_at:
+                # A lease or delay can make an unannounced arrival disappear for one
+                # poll. It can return without a new creation timestamp.
+                if idle_turn and (counts.claimed or counts.delayed):
+                    continue
+                last = stamp
+                admitted = None
                 continue
-            if idle_turn() != turn:
+            # Only a new timestamp or observable progress can trigger another wake.
+            if stamp == last and not (idle_turn and admitted and _backlog_progress(admitted, counts)):
                 continue
-            counts, stamp = fresh, fresh_stamp
+            if clock() < next_send:
+                continue
+            turn = idle_turn() if idle_turn else None
+            if idle_turn and (turn is None or turn == last_turn):
+                if not deferred:
+                    emit("Wake deferred pending a new idle turn. If Desktop is already idle, check mail and the local rollout.")
+                    deferred = True
+                continue
+            ready()
+            check_binding()
+            if idle_turn:
+                fresh = census()
+                fresh_stamp = _stamp(fresh, target)
+                check_binding()
+                if fresh_stamp is None or fresh_stamp < stamp or fresh.oldest_claimable_created_at != counts.oldest_claimable_created_at:
+                    continue
+                if fresh_stamp == last and admitted and not _backlog_progress(admitted, fresh):
+                    continue
+                if idle_turn() != turn:
+                    continue
+                counts, stamp = fresh, fresh_stamp
+        except (CensusTimeoutError, httpx.TransportError, IdentityUnavailableError):
+            # Only reads may be retried. Never replay a possibly accepted queue command.
+            if not interrupted:
+                emit("Nexus read unavailable. Deferring delivery until the original binding can be verified.")
+                interrupted = True
+            continue
+        interrupted = False
         if clock() >= deadline:
             break
+        if reservation:
+            _reserve(reservation, counts, turn)
         enqueue(target)
         deferred = False
         admitted, last_turn = counts, turn
@@ -382,7 +479,7 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
 
 
 def run(thread: str, identity: str, *, once: bool, timeout: int | None, emit: Callable[[str], None],
-        idle_only: bool = False) -> int:
+        idle_only: bool = False, catch_up: bool = False) -> int:
     """Run until the first accepted wake with --once, the deadline, interruption or a failure."""
     from nexus import config  # noqa: PLC0415
 
@@ -394,7 +491,9 @@ def run(thread: str, identity: str, *, once: bool, timeout: int | None, emit: Ca
         closing(IdentityClient.from_config(timeout=REQUEST_SECONDS)) as client,
         closing(HttpTupleStore(base_url=client.base_url, tenant=client.tenant, timeout=REQUEST_SECONDS)) as store,
     ):
-        return watch(once=once, timeout=timeout, emit=emit,
+        scope = json.dumps([client.base_url, client.tenant, str(home), thread, identity]).encode()
+        reservation = config.nexus_config_dir() / "locks" / f"codex-wake-{hashlib.sha256(scope).hexdigest()}.json"
+        return watch(once=once, timeout=timeout, emit=emit, reservation=reservation, catch_up=catch_up,
                      idle_turn=idle_probe(home, thread) if idle_only else None,
                      ready=lambda: _check_thread_ready(home, thread),
                      owner=lambda: current_owner(client, thread, identity),
