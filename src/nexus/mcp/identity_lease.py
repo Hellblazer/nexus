@@ -365,11 +365,12 @@ class IdentityLease:
         The refresh it owes (:meth:`_maintain`) is then made on this tick, whatever the token's age, so the next sleep
         starts from a full life. A wall clock that stepped backwards makes the renewal due on this tick: the schedule is set
         from the wall clock, and would otherwise stall by the size of the step (a renewal gap over 300 seconds lapses the seat).
-        It owes the refresh too: a lease whose clock went back believes its token has longer to live than the engine's clock does."""
+        A process-owned lease owes the refresh too: a lease whose clock went back believes its token has longer to live than the engine's clock does."""
         previous, self._last_wall = self._last_wall, now
         if previous is not None and now < previous:
             self._next_renew = 0.0
-            self._wake_pending, self._wake_failures = True, 0   # the token's life ran on by the step: refresh on this tick
+            if self._process_session is not None:   # a Claude-owned lease keeps its own schedule
+                self._wake_pending, self._wake_failures = True, 0   # the token's life ran on by the step: refresh on this tick
             _log.info("identity_lease_clock_stepped_back", step_s=round(previous - now))
         if self._mono is None:
             return

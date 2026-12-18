@@ -424,6 +424,22 @@ def noted(monkeypatch):
     return done
 
 
+@pytest.fixture
+def rebound(monkeypatch):
+    """Set once the read's worker has finished the lease's start again (``thread_identity.rebind_current`` returned)."""
+    done = threading.Event()
+    real = thread_identity.rebind_current
+
+    def wrapped(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(thread_identity, "rebind_current", wrapped)
+    return done
+
+
 @pytest.mark.parametrize("failure, marks", [
     ({"status": 401}, True),
     ({"status": 403, "error": "identity_token_required"}, True),
@@ -443,7 +459,7 @@ def test_only_the_engines_refusal_of_a_token_marks_the_lease(machine: Machine, p
 
 
 def test_a_refusal_that_arrives_after_the_read_deadline_still_marks_the_lease(
-        machine: Machine, peek_state, noted: threading.Event, monkeypatch) -> None:
+        machine: Machine, peek_state, noted: threading.Event, rebound: threading.Event, monkeypatch) -> None:
     """In production a 401 runs the store's re-mint ladder inside the read's bounded wait; a ladder that overruns leaves the
     caller with a ``TimeoutError`` and the real refusal in the worker. The worker tells the lease, not the caller."""
     monkeypatch.setattr(peek_state, "READ_DEADLINE_S", 0.3)
@@ -453,7 +469,9 @@ def test_a_refusal_that_arrives_after_the_read_deadline_still_marks_the_lease(
     assert not _lease_of(THREAD_A)._suspect  # noqa: SLF001
     machine.gate.set()
     assert noted.wait(5), "the late refusal was never put to the lease"
-    after = _who(server, THREAD_A)          # the worker starts the identity again too (nexus-c6t9v.3.10); this waits on its lock
+    assert rebound.wait(5), "and the worker started the identity again (nexus-c6t9v.3.10), with no call of the thread's to do it"
+    assert not _lease_of(THREAD_A)._suspect and _lease_of(THREAD_A).token != before["token"]  # noqa: SLF001 — before any later call
+    after = _who(server, THREAD_A)
     assert after["identity"] == before["identity"] and after["token"] != before["token"], "the late refusal reached the lease"
 
 

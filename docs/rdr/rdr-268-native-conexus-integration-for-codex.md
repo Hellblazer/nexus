@@ -1306,30 +1306,55 @@ wrong-target check, and it is advisory, not enforced.
   against a real engine in nexus-c6t9v.2.21
   (`tests/identity/test_codex_rebind_engine.py`): a stepped lease clock, an
   engine-only expiry under the data credential and a failed rebind each recover
-  at the next prompt, the last at most once per 5 seconds. A lapsed identity's read
-  is refused (the engine answers 401: `IdentityMailboxPeekTest`). That
+  at the next prompt, the last at most once per 5 seconds. An engine-only expiry
+  now recovers at the refused prompt itself when that prompt's read deadline
+  holds, and otherwise at the next one (nexus-c6t9v.3.10). A lapsed identity's
+  read is refused (the engine answers 401: `IdentityMailboxPeekTest`). That
   refusal, or a 403 `identity_token_required`, marks the process-owned lease
   whose token was refused; the mark is noted where the read ran, so it
   survives the read deadline (`mail_peek.py`, `_note_refusal`;
   `tests/identity/test_codex_lease_edges.py`). The prompt that met the refusal
-  then starts the same identity again and, when that gave a new token, reads
-  once more with it, all inside its read deadline (`_read_noting_refusal`,
-  `thread_identity.rebind_current`; `tests/identity/test_codex_peek_rebind.py`,
-  and the real-engine row in `test_codex_rebind_engine.py`): the refused prompt
-  delivers the waiting mail and shows no notice. There is no second retry, and
-  none when the token did not change (the lease's 5-second window, or a start
-  the engine refused), where the fixed "mail could not be checked" line shows as
-  before. A rebind that does not fit the deadline still shows the line, completes
-  in the read's worker, and its read is dropped with the cursor unmoved, so no
-  mail is lost and the next prompt delivers it. A 401 on any other fenced
-  request of the thread (a claim, an acknowledgement; a send is resent once
-  without its token as before) marks the lease too, with no retry of its own
-  (`token_header.retry_headers_after_401`), and a wall clock stepped back owes
-  the token a refresh at the next tick (`identity_lease.py`, `_observe_wake`). A
-  lapse that leaves no usable token
-  makes the tool return that same line without a network call. Still owed: the
-  Step 17 lapsed-lease run (nexus-c6t9v.3.10), which checks recovery where it used
-  to check silence.
+  then starts the same identity again and, when that gave a new token for the
+  same identity, reads once more with it, in the worker the read deadline
+  bounds (`_read_noting_refusal`, `thread_identity.rebind_current`). If that
+  fits, the refused prompt delivers the waiting mail and shows no notice. There
+  is no second retry. A 401 on another fenced request of the thread (a claim, a
+  write) marks the lease only when it outlives the store's own data-credential
+  re-mint and retry, and starts nothing by itself
+  (`token_header.note_refusal_survived`, called from
+  `_refreshable_client._request`); a send is resent once without its token as
+  before. A wall clock stepped back owes a process-owned lease a refresh at the
+  next tick (`identity_lease.py`, `_observe_wake`). A lapse that leaves no usable
+  token makes the tool return the fixed line without a network call.
+  Evidence for the fit, stated exactly: the fake engine runs the flow at the real
+  1.5 s deadline (`tests/identity/test_codex_peek_rebind.py`), and the real local
+  engine runs it at a 10 s deadline (`test_codex_rebind_engine.py`, the row that
+  delivers). One more real-engine row runs the refused prompt at the shipped 1.5 s
+  deadline and records its elapsed time: 0.01 s and 0.06 s in two runs, both delivered without the notice. That is a loopback
+  engine. On a cloud engine the refused read has already spent a data-token
+  re-mint and retry in `_refreshable_client` before the rebind starts, and the
+  rebind adds the start bind and the second read, so a miss is expected to be
+  common there, and a prompt that misses behaves as it did before this change.
+  The Step 17 run (nexus-c6t9v.3.10) records those numbers.
+  Residuals, each leaving the fixed "mail could not be checked" line with the
+  mail still at its address:
+  - a deadline miss: the worker goes on, and when the rebind used up the
+    deadline it usually makes no second read; the cursor does not move, so no
+    mail is lost, and the next prompt delivers it once the worker has finished.
+    A worker still running past its deadline holds the lease's `_ensure_lock`
+    and `_tick_lock`, so the next call can wait on them, time out and count
+    toward the breaker;
+  - the 5-second `ENSURE_RETRY_S` back-off: a refusal inside the window finds
+    the token unchanged and makes no second read;
+  - a 401 that is not about the identity token (any 401 counts, as the 401 body
+    is a bare `unauthorized`): one needless start of the same identity, at most
+    once per window;
+  - the 404 or 409 fallback of `_recover_lapse`, which binds a new identity:
+    the mail stays at the old address. That is how it was before this change;
+    the refused prompt does not read the new, empty mailbox with the old cursor
+    (`rebind_current` gives no token when the identity changed).
+  Still owed: the Step 17 lapsed-lease run (nexus-c6t9v.3.10), which checks
+  recovery where it used to check silence.
 - Closed: can users discover and trust the generated hook in the normal desktop
   UI, and what is the supported version floor? Sam decided on 2026-12-15 (comments
   on nexus-c6t9v.2.1 and nexus-c6t9v.1.4), ahead of the measurements. The identity
@@ -1710,4 +1735,4 @@ New Dependencies.
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the advisory reviewer rule names the routes where a stray write is attributable (a `memory_put` row and a `mailbox_send` or `tuple_out` sender carry the child thread's identity; a `store_put` row, a default-scope `scratch` write and an `nx` command do not; the Codex-layer test checks the token a child's `memory_put` sends, and the row and sender stamps rest on the engine's own code), the parent stores each reviewer's gate record as itself, and builds one from the verdict when a reviewer returns none, the parent-facing skills no longer credit the reviewer with a write, and the `mcp__nexus_catalog__` name form is marked inferred (nexus-c6t9v.2.18). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): eviction releases the thread's identity (Sam chose option 2 on board ask `rdr268-held-thread`) from a background worker that retries a transient failure while the lease keeps renewing; a returning thread cancels it. The engine accepts `release` of an ephemeral identity from the data or tenant credential only when the request names the holder's own process, the data credential also with the identity's live token; this widens the data credential's scope in RDR-253 (closed), and the forgery and resume exposure is stated. Seat release and the RDR-253 verdict rules are unchanged. The bound narrows to a holder whose renewals stopped while its pid lives: a release refused for good (an older engine, a promoted seat) or a stalled process. |
-| 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery. The prompt that meets an engine-only token refusal now rebinds the thread's identity and reads once more with the new token inside its read deadline, so it delivers the waiting mail where it used to show the fixed notice and rebind at the next call; a rebind past the deadline still shows the notice and loses no mail. A 401 on a claim or other fenced request marks the lease (mark only), and a backward wall-clock step owes a refresh (nexus-c6t9v.3.10). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery (nexus-c6t9v.3.10). The prompt that meets an engine-only token refusal marks the lease, starts the thread's identity again and, for the same identity with a new token, reads once more in the read's worker, so it delivers the waiting mail when its deadline holds and otherwise shows the notice as before. The fit is evidenced by the fake engine at 1.5 s, the real local engine at 10 s and one real-engine row at 1.5 s (0.01 s and 0.06 s in two runs, both delivered without the notice); a cloud engine is expected to miss often, and the Step 17 run records it. A 401 that survives the data-credential re-mint marks the lease (mark only), and a backward wall-clock step owes a process-owned lease a refresh. Residuals named: a deadline miss (and its worker holding the ensure and tick locks), the 5 s back-off, a 401 not about the identity token, and the 404/409 fallback that binds a new identity. |

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -159,14 +160,17 @@ class _Codex:
 
 
 @contextmanager
-def _codex(world: World) -> Iterator[_Codex]:
+def _codex(world: World, deadline: float | None = 10.0) -> Iterator[_Codex]:
+    """*deadline* is the prompt's read deadline for the row: 10 s, so a slow box does not turn a rebind inside the budget into
+    the notice, or None for the product's own (``mail_peek.READ_DEADLINE_S``), which only the row that measures it uses."""
     world.now = time.time()
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(thread_identity, "POLL_S", 3600.0)       # no heartbeat thread: the row drives the lease
-        monkeypatch.setattr(mp, "READ_DEADLINE_S", 10.0)             # a slow box must not turn a rebind inside the budget into the notice
+        if deadline is not None:
+            monkeypatch.setattr(mp, "READ_DEADLINE_S", deadline)
         # install and shutdown set these to None or False, not to what they were: the context puts the earlier values back
         for owner, name in ((thread_identity, "_IDENTITIES"), (token_header, "_LEASE_OWNER"), (token_header, "_PROCESS_RECORD"),
-                            (subscriptions, "_CALL_IDENTITY"), (mcp_infra, "_t1_call_provider")):
+                            (token_header, "_ON_REFUSED"), (subscriptions, "_CALL_IDENTITY"), (mcp_infra, "_t1_call_provider")):
             monkeypatch.setattr(owner, name, getattr(owner, name))
         mp.reset_for_tests()
         token_header.reset_for_tests()
@@ -282,7 +286,8 @@ def row_an_engine_only_token_expiry_is_rebound_and_read_again_by_the_prompt_that
         world: World) -> None:
     """nexus-c6t9v.2.21 (2) and nexus-c6t9v.3.10: the engine expires the token and the lease does not know. The prompt that
     meets the refusal marks the lease, starts the identity again at the same address and reads once more with the new token,
-    so the very prompt that was refused delivers the mail that waited, with no notice."""
+    so the very prompt that was refused delivers the mail that waited, with no notice. The read deadline here is 10 s: the
+    next row measures the product's own."""
     with _codex(world) as codex:
         server = codex.process(4601)
         before = codex.who(server)
@@ -300,6 +305,35 @@ def row_an_engine_only_token_expiry_is_rebound_and_read_again_by_the_prompt_that
         assert codex.peek(server) == "", "shown once: the cursor moved past it"
         taken = codex.claim(server, before["identity"])
         assert taken["id"] == sent and CANARY in taken["body"], "the new token consumes the message, not only lists it"
+
+
+def row_the_refused_prompt_at_the_products_own_read_deadline_delivers_or_shows_the_notice_and_the_next_one_delivers(
+        world: World) -> None:
+    """nexus-c6t9v.3.10: the same refusal as the row above at ``mail_peek.READ_DEADLINE_S`` as shipped (1.5 s), so the fit is
+    measured and not assumed. Either outcome passes, and the elapsed time of the refused prompt is written to the journey output
+    (``REBIND_ROW_ELAPSED``). A prompt that misses shows the fixed notice, its worker finishes the rebind, and the prompt after
+    it delivers."""
+    with _codex(world, deadline=None) as codex:
+        assert mp.READ_DEADLINE_S == 1.5, "the product's own deadline, not a row's"
+        server = codex.process(4701)
+        before = codex.who(server)
+        lease = codex.leases[0]
+        _expire_in_engine(world, before["identity"])
+        sent = codex.send(before["identity"], "during-the-lapse")
+        started = time.monotonic()
+        first = codex.peek(server)
+        elapsed = time.monotonic() - started
+        delivered = first.count(mp.REFERENCE_PREFIX) == 1 and sent in first
+        assert delivered or first == mp.NOTICE_UNCHECKED, f"a refused prompt shows the mail or the one notice, nothing else: {first}"
+        sys.stdout.write(f"REBIND_ROW_ELAPSED seconds={elapsed:.3f} deadline={mp.READ_DEADLINE_S} "
+                         f"outcome={'delivered' if delivered else 'notice'}\n")
+        if not delivered:
+            codex.who(server)                      # waits on the lease's lock until the worker's rebind has finished
+            second = codex.peek(server)
+            assert second.count(mp.REFERENCE_PREFIX) == 1 and sent in second, f"the next prompt delivers: {second}"
+        after = codex.who(server)
+        assert after["identity"] == before["identity"] and after["token"] != before["token"] and codex.leases == [lease]
+        assert world.events(before["identity"]).count("start") == 2, "the refusal was real: one bind, one start again"
 
 
 def row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prompt_without_a_tight_loop(world: World) -> None:
@@ -332,5 +366,6 @@ ROWS = (
     row_a_lease_clock_past_the_token_expiry_rebinds_at_the_next_prompt_and_delivers_the_mail_sent_during_the_lapse,
     row_a_scheduled_refresh_the_engine_answers_403_under_the_data_credential_is_recovered_in_the_tick_that_finds_it,
     row_an_engine_only_token_expiry_is_rebound_and_read_again_by_the_prompt_that_meets_it_and_delivers,
+    row_the_refused_prompt_at_the_products_own_read_deadline_delivers_or_shows_the_notice_and_the_next_one_delivers,
     row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prompt_without_a_tight_loop,
 )

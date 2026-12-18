@@ -241,7 +241,7 @@ class _Live:
     before a call on its server, so two servers run side by side."""
 
     _STATE = ((thread_identity, "_IDENTITIES"), (token_header, "_LEASE_OWNER"), (token_header, "_PROCESS_RECORD"),
-              (subscriptions, "_CALL_IDENTITY"), (mcp_infra, "_t1_call_provider"))
+              (token_header, "_ON_REFUSED"), (subscriptions, "_CALL_IDENTITY"), (mcp_infra, "_t1_call_provider"))
 
     def __init__(self, server: MCPServer) -> None:
         self.server = server
