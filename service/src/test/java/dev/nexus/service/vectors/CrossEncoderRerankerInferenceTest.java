@@ -274,4 +274,46 @@ class CrossEncoderRerankerInferenceTest {
             r.close();
         }
     }
+
+    /**
+     * GH #1716, the lexical path: {@code corpus=all} with {@code lexical=true} sends every lexical-only row
+     * through {@code RerankStage.applyUnion} in calls of up to 1000 rows with no {@code maxCandidates}. Built
+     * as production builds it ({@code BootPlan.buildReranker}, the wrapper, a real admission gate), 1000
+     * short extras must cost ceil(1000/32) session runs of at most 32 pairs, score every row, and leave
+     * every permit back. Short documents keep it to seconds: the point is the run count, not the token cap.
+     */
+    @Test
+    void aThousandLexicalOnlyExtrasThroughTheProductionWiringRunInSubBatchesOf32() {
+        var plan = BootPlan.decide(new LocalModelProbe.Presence(false, false, false, "bge", List.of("/m/bge.onnx"),
+                true, "ce", List.of()), EmbeddingProfile.BGE);
+        var admission = new LocalOnnxAdmission(2, 600_000);
+        var ce = new CrossEncoderReranker(modelPath, tokPath);
+        try {
+            Reranker built = plan.buildReranker(() -> { throw new AssertionError("no Voyage here"); },
+                    () -> ce, admission);
+            List<java.util.Map<String, Object>> extras = new java.util.ArrayList<>();
+            for (int i = 0; i < VoyageReranker.MAX_DOCS_PER_REQUEST; i++) {
+                var row = new java.util.LinkedHashMap<String, Object>();
+                row.put("id", "x" + i);
+                row.put("content", "lexical hit number " + i + " about the batch");
+                extras.add(row);
+            }
+
+            var envelope = new dev.nexus.service.http.RerankStage(built).applyUnion(
+                    "where is the batch padded", List.of(), extras, null, null,
+                    VoyageReranker.MAX_DOCS_PER_REQUEST);
+
+            @SuppressWarnings("unchecked")
+            var results = (List<java.util.Map<String, Object>>) envelope.get("results");
+            assertThat(envelope.get("rerank_degraded")).as("%s", envelope.get("rerank_error")).isEqualTo(false);
+            assertThat(results).hasSize(1000);
+            assertThat(results).allSatisfy(row -> assertThat(row.get("rerank_score")).isInstanceOf(Number.class));
+            assertThat(ce.sessionRunCount()).as("ceil(1000/32) runs, none wider than 32 pairs")
+                    .isEqualTo((1000 + CrossEncoderReranker.SUB_BATCH_SIZE - 1) / CrossEncoderReranker.SUB_BATCH_SIZE);
+            assertThat(admission.inFlightCount()).as("every sub-batch permit given back").isZero();
+            assertThat(admission.queueLength()).isZero();
+        } finally {
+            ce.close();
+        }
+    }
 }
