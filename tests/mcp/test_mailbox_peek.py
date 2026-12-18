@@ -112,6 +112,20 @@ def test_the_result_carries_each_reference_and_a_fixed_header() -> None:
     assert "tuple_in" in text, "the header says where a message is read"
 
 
+def test_mailbox_peek_tool_returns_the_queued_reference_and_never_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-c6t9v.1.7: check both the positive reference and the leak guard at the tool boundary."""
+    canary = "RDR268_PRIVATE_" + uuid.uuid4().hex
+    row = {**ref(), "body": canary}
+    w = World(answers=[{"messages": [{k: v for k, v in row.items() if k != "body"}]}, {"messages": [row]}])
+    monkeypatch.setattr(mp, "default_deps", w.deps)
+    result = core.mailbox_peek()
+    assert f"Nexus mailbox reference {row['id']}" in context(result)
+    refused = core.mailbox_peek()
+    assert canary not in refused
+    assert context(refused) == mp.NOTICE_UNCHECKED
+    assert len(w.reads) == 2
+
+
 def test_a_canary_in_any_field_the_engine_returns_never_reaches_the_text() -> None:
     canary = "RDR268_CANARY_" + uuid.uuid4().hex
     for hostile in (
