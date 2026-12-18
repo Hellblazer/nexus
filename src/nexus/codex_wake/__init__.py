@@ -291,6 +291,21 @@ def idle_probe(home: Path, thread: str) -> Callable[[], int | None]:
     return probe
 
 
+def _backlog_progress(previous: SubspaceCensus, current: SubspaceCensus) -> bool:
+    """Recognize progress within one burst without repeatedly waking a released head."""
+    if current.consumed - previous.consumed >= _DRAIN_LIMIT:
+        return True
+    if current.oldest_claimable_created_at == previous.oldest_claimable_created_at:
+        return False
+    # Consumed counts retained rows, so expiry can mask acknowledgments.
+    # A full batch gone from the live set and a new head also show progress.
+    if previous.total - current.total >= _DRAIN_LIMIT:
+        return True
+    # A different row can become eligible after the admitted batch left it
+    # behind on lease or delay. The creation watermark will not change.
+    return current.claimed + current.delayed < previous.claimed + previous.delayed
+
+
 def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census: Callable[[], SubspaceCensus],
           ready: Callable[[], None], enqueue: Callable[[Owner], None], emit: Callable[[str], None],
           idle_turn: Callable[[], int | None] | None = None,
@@ -306,7 +321,8 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
             raise WakeError("The mailbox binding changed. Verify the recipient before arming again.")
 
     check_binding()
-    emit(f"Armed for new mail to {target.identity}, generation {target.generation}, thread {target.thread}.")
+    mode = "idle-only" if idle_turn else "mailbox only"
+    emit(f"Armed for new mail to {target.identity}, generation {target.generation}, thread {target.thread} ({mode}).")
     sent, next_send = 0, clock()
     last_turn: int | None = None
     admitted: SubspaceCensus | None = None
@@ -321,13 +337,15 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
         if stamp is None or (last is not None and stamp < last):
             continue
         if not counts.oldest_claimable_created_at:
+            # A lease or delay can make an unannounced arrival disappear for one
+            # poll. It can return without a new creation timestamp.
+            if idle_turn and (counts.claimed or counts.delayed):
+                continue
             last = stamp
             admitted = None
             continue
-        # A cooldown alone can stack several notices behind a single busy turn.
-        # Only continue without a newer write when
-        # another idle boundary and a full batch of acknowledgments show progress.
-        if stamp == last and not (idle_turn and admitted and counts.consumed - admitted.consumed >= _DRAIN_LIMIT):
+        # Only a new timestamp or observable progress can trigger another wake.
+        if stamp == last and not (idle_turn and admitted and _backlog_progress(admitted, counts)):
             continue
         if clock() < next_send:
             continue
@@ -344,6 +362,8 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
             fresh_stamp = _stamp(fresh, target)
             check_binding()
             if fresh_stamp is None or fresh_stamp < stamp or fresh.oldest_claimable_created_at != counts.oldest_claimable_created_at:
+                continue
+            if fresh_stamp == last and admitted and not _backlog_progress(admitted, fresh):
                 continue
             if idle_turn() != turn:
                 continue
@@ -366,6 +386,8 @@ def run(thread: str, identity: str, *, once: bool, timeout: int | None, emit: Ca
     """Run until the first accepted wake with --once, the deadline, interruption or a failure."""
     from nexus import config  # noqa: PLC0415
 
+    if not once and not idle_only:
+        raise WakeError("Continuous watching requires --idle-only to check the target thread's local session log.")
     home, executable = codex_doctor.codex_home().resolve(), _executable()
     with (
         exclusive(config.nexus_config_dir() / "locks", thread),

@@ -161,7 +161,7 @@ missing from your `PATH`, use the bundled Codex executable from the Desktop app.
    and check their saved status with `nx doctor`.
 3. Open the actual receiving thread and run one ordinary turn (the SessionStart
    hook runs on that turn). For Desktop
-   mailbox wake, run `nx codex wake --check --thread <uuid> --identity <id>`.
+   mailbox wake, run `nx codex wake --idle-only --check --thread <uuid> --identity <id>`.
    It checks for a SessionStart receipt for that thread from the current
    plugin cache and `nx` installation, plus a matching live mailbox binding. The
    receipt shows that the hook ran for that thread; it does not show that the
@@ -278,7 +278,8 @@ session that has ended.
 
 To opt into a turn on new mail without typing another prompt, run
 [`nx codex wake --idle-only`](cli-reference.md#nx-codex-wake) in a separate terminal.
-This mode checks local turn events in the target session log so mail handled
+Continuous watching requires `--idle-only`. It checks local turn events in
+the target session log so mail handled
 during a busy turn can be skipped before a notice reaches the queue.
 Keep Desktop open. The foreground watcher queues a fixed notice as user input,
 which can incur turn costs. Desktop shows a short automated notice. The installed

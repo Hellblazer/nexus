@@ -28,7 +28,11 @@ mailbox. If checks fail, report the gap, check the binding and `nx doctor`,
 and use a direct read. Review pending hooks in Codex's review UI.
 
 The receiving user can start the opt-in foreground watcher with `nx codex wake`
-for a loaded local Desktop thread. It verifies the current binding and can queue
+for a loaded local Desktop thread. Continuous watching requires `--idle-only`.
+This reads turn events from the target thread's local session log. It defers
+while busy and rechecks for waiting mail when the turn ends. Use `--once`
+alone for a single signal without reading the log, even if Desktop is busy.
+The watcher verifies the current binding and can queue
 a short notice on new mail. The notice appears as automated user input and can
 start a paid turn. The installed SessionStart hook supplies the handling procedure.
 The thread can claim up to five waiting rows with `mcp__nexus__tuple_in`,

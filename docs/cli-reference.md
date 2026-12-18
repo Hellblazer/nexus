@@ -3266,7 +3266,8 @@ Setup and optional mailbox notifications for the Codex CLI and app.
 ### nx codex wake
 
 ```
-nx codex wake --thread UUID --identity ID [--idle-only] [--once] [--timeout SECONDS]
+nx codex wake --thread UUID --identity ID --idle-only [--timeout SECONDS]
+nx codex wake --thread UUID --identity ID --once [--idle-only] [--timeout SECONDS]
 nx codex wake --thread UUID --identity ID [--idle-only] --check
 ```
 
@@ -3350,20 +3351,23 @@ without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 release may apply a different rule. The cause of one reported hang of a woken
 thread was not confirmed; this removes one known way for it to happen.
 
-For regular Desktop mail, use **--idle-only**. The watcher waits for the
+Continuous watching requires `--idle-only`, including when using `--timeout`.
+Add it to existing startup commands when you upgrade. The watcher waits for the
 thread to finish its current turn and checks the mailbox again. If you already
 handled the mail, it queues nothing. It submits at most one notice per observed
-idle boundary. After five acknowledgements it can signal remaining mail once
-the next idle boundary appears. Without this flag the watcher uses only the
-mailbox census and can queue multiple notices behind a busy turn.
+idle boundary. At the next idle boundary it can signal remaining mail after a batch of
+five or when a previously unavailable row becomes the new claimable head. A one-shot watch with `--once` alone uses only
+the mailbox census and can signal a busy thread. Include `--idle-only` when
+testing the regular delivery path.
 
-This option reads up to 1 MiB of the target thread's local session log under
+Each idle check reads roughly the last 1 MiB of the target thread’s local session log under
 CODEX_HOME/sessions to check turn events. That data can include conversation
 text. The watcher neither logs it nor sends it to the queue. This depends on
 the local Desktop JSONL format and a UUIDv7 thread. A missing or ambiguous
-file fails startup. A busy, incomplete or unknown state defers delivery.
+file fails startup. A time zone change can move the expected date directory.
+A busy, incomplete or unknown state defers delivery.
 If the watcher keeps deferring after the turn finishes, check mail manually.
-Use --idle-only --check to inspect the current state without arming.
+Use `--idle-only --check` to inspect the current state without arming.
 
 This is a best-effort signal. The watcher starts at the latest write and keeps
 its cursor in memory. It coalesces bursts to one submission per 30 seconds.
