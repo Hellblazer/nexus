@@ -8,7 +8,9 @@ A successful queue submission is not a receipt. Never retry ambiguous submission
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Iterator
@@ -17,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from nexus import codex_doctor
 from nexus import codex_wake_context
@@ -33,6 +36,8 @@ from nexus.util.nx_argv import which_off_cwd
 POLL_SECONDS: int = 5
 COOLDOWN_SECONDS: int = 30
 REQUEST_SECONDS: float = 3.0
+_DRAIN_LIMIT: int = 5
+_TAIL_BYTES: int = 1024 * 1024
 
 
 class WakeError(RuntimeError):
@@ -227,8 +232,68 @@ def _stamp(counts: SubspaceCensus, target: Owner) -> datetime | None:
     return stamp
 
 
+def idle_probe(home: Path, thread: str) -> Callable[[], int | None]:
+    """Return the byte offset of the latest idle boundary, or None while busy/unknown.
+
+    Desktop's writer need not be the CLI daemon. Only opt-in watchers inspect the local
+    rollout. Inspect the event envelope, never match lifecycle strings in a message.
+    The thread UUIDv7 creation date limits discovery to one day's directory.
+    """
+    uid = UUID(thread)
+    if uid.version != 7 or str(uid) != thread:
+        raise WakeError("Idle detection needs a local UUIDv7 thread.")
+    day = datetime.fromtimestamp((uid.int >> 80) / 1000)
+    directory = home / "sessions" / day.strftime("%Y/%m/%d")
+    matches = list(directory.glob(f"rollout-*-{thread}.jsonl"))
+    if len(matches) != 1 or matches[0].is_symlink() or not matches[0].is_file():
+        raise WakeError("Idle detection needs one local rollout for this thread.")
+    path = matches[0]
+    original = path.stat()
+
+    def probe() -> int | None:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or not os.path.samestat(original, info):
+                raise WakeError("The local thread rollout changed. Check the thread before rearming.")
+            start = max(0, info.st_size - _TAIL_BYTES - 1)
+            stream.seek(start)
+            tail = stream.read(_TAIL_BYTES + 1)
+            if not tail.endswith(b"\n") or stream.tell() != os.fstat(stream.fileno()).st_size:
+                return None
+        # Settings and late command completions can follow task_complete. Any
+        # other newer record (including a partial/malformed start) defers.
+        end = len(tail) - 1
+        while end > 0:
+            begin = tail.rfind(b"\n", 0, end) + 1
+            if not begin and start:
+                return None
+            try:
+                event = json.loads(tail[begin:end])
+            except (ValueError, RecursionError):
+                return None
+            if not isinstance(event, dict) or event.get("type") != "event_msg":
+                return None
+            payload = event.get("payload")
+            if not isinstance(payload, dict):
+                return None
+            kind = payload.get("type")
+            if kind in ("task_complete", "turn_aborted"):
+                return start + begin
+            item = payload.get("item")
+            if kind != "thread_settings_applied" and not (
+                kind == "item_completed" and isinstance(item, dict) and item.get("type") == "CommandExecution"
+            ):
+                return None
+            end = begin - 1
+        return None
+
+    return probe
+
+
 def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census: Callable[[], SubspaceCensus],
           ready: Callable[[], None], enqueue: Callable[[Owner], None], emit: Callable[[str], None],
+          idle_turn: Callable[[], int | None] | None = None,
           clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> int:
     """Tail new writes, coalesce a burst and revalidate the target immediately before submission."""
     deadline = clock() + timeout if timeout is not None else float("inf")
@@ -243,6 +308,9 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
     check_binding()
     emit(f"Armed for new mail to {target.identity}, generation {target.generation}, thread {target.thread}.")
     sent, next_send = 0, clock()
+    last_turn: int | None = None
+    admitted: SubspaceCensus | None = None
+    deferred = False
     while (remaining := deadline - clock()) > 0:
         sleep(min(POLL_SECONDS, remaining))
         if clock() >= deadline:
@@ -250,18 +318,41 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
         check_binding()
         counts = census()
         stamp = _stamp(counts, target)
-        if stamp is None or (last is not None and stamp <= last):
+        if stamp is None or (last is not None and stamp < last):
             continue
         if not counts.oldest_claimable_created_at:
             last = stamp
+            admitted = None
+            continue
+        # A cooldown alone can stack several notices behind a single busy turn.
+        # Only continue without a newer write when
+        # another idle boundary and a full batch of acknowledgments show progress.
+        if stamp == last and not (idle_turn and admitted and counts.consumed - admitted.consumed >= _DRAIN_LIMIT):
             continue
         if clock() < next_send:
             continue
+        turn = idle_turn() if idle_turn else None
+        if idle_turn and (turn is None or turn == last_turn):
+            if not deferred:
+                emit("Wake deferred pending a new idle turn. If Desktop is already idle, check mail and the local rollout.")
+                deferred = True
+            continue
         ready()
         check_binding()
+        if idle_turn:
+            fresh = census()
+            fresh_stamp = _stamp(fresh, target)
+            check_binding()
+            if fresh_stamp is None or fresh_stamp < stamp or fresh.oldest_claimable_created_at != counts.oldest_claimable_created_at:
+                continue
+            if idle_turn() != turn:
+                continue
+            counts, stamp = fresh, fresh_stamp
         if clock() >= deadline:
             break
         enqueue(target)
+        deferred = False
+        admitted, last_turn = counts, turn
         last, next_send = stamp, clock() + COOLDOWN_SECONDS
         sent += 1
         emit("Codex queue admission confirmed. Receipt requires an independent check in the target thread.")
@@ -270,7 +361,8 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
     return sent
 
 
-def run(thread: str, identity: str, *, once: bool, timeout: int | None, emit: Callable[[str], None]) -> int:
+def run(thread: str, identity: str, *, once: bool, timeout: int | None, emit: Callable[[str], None],
+        idle_only: bool = False) -> int:
     """Run until the first accepted wake with --once, the deadline, interruption or a failure."""
     from nexus import config  # noqa: PLC0415
 
@@ -281,6 +373,7 @@ def run(thread: str, identity: str, *, once: bool, timeout: int | None, emit: Ca
         closing(HttpTupleStore(base_url=client.base_url, tenant=client.tenant, timeout=REQUEST_SECONDS)) as store,
     ):
         return watch(once=once, timeout=timeout, emit=emit,
+                     idle_turn=idle_probe(home, thread) if idle_only else None,
                      ready=lambda: _check_thread_ready(home, thread),
                      owner=lambda: current_owner(client, thread, identity),
                      census=lambda: store.subspace_stats(f"mailbox/{identity}", timeout=REQUEST_SECONDS, single_shot=True),

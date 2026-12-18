@@ -71,6 +71,133 @@ def test_once_ignores_nonclaimable_and_regressing_snapshots_and_wakes_for_new_ma
     assert h.run(once=True) == 1 and h.now == 20 and h.queued == [OWNER]
 
 
+def test_a_burst_behind_the_same_unhandled_head_cannot_stack_wakes() -> None:
+    first = census(1)
+    more = replace(census(2), available=2, total=2, oldest_claimable_created_at=first.newest_created_at)
+    h = Harness(census(0), first, first, *([more] * 7))
+    assert h.run(idle_turn=lambda: 1) == 1
+    assert h.queued == [OWNER]
+
+
+def test_new_write_after_a_release_can_wake_the_next_idle_turn_only_once() -> None:
+    first = census(1)
+    more = replace(census(2), available=2, total=2, oldest_claimable_created_at=first.newest_created_at)
+    h = Harness(census(0), first, first, *([first] * 6), *([more] * 12))
+    times = []
+    assert h.run(seconds=81, idle_turn=lambda: int(h.now // 15),
+                 enqueue=lambda _: times.append(h.now)) == 2
+    assert times == [5, 40]
+
+
+def test_new_writes_during_preflight_do_not_starve_the_same_waiting_head() -> None:
+    first = census(1)
+    h = Harness(census(0), *(replace(census(i), available=i, total=i,
+                                     oldest_claimable_created_at=first.newest_created_at) for i in range(1, 18)))
+    assert h.run(once=True, idle_turn=lambda: 1) == 1
+    assert h.now == 5
+
+
+def test_busy_turn_can_consume_the_entire_burst_before_desktop_is_idle() -> None:
+    h = Harness(census(0), census(1), *([census(2)] * 6), census(2, False))
+    assert h.run(idle_turn=lambda: None if h.now < 40 else 7) == 0
+    assert not h.queued
+
+
+def test_idle_watcher_rechecks_counts_after_readiness_and_defers_to_a_later_turn() -> None:
+    h = Harness(census(0), census(1), census(1, False), census(2), census(2))
+    assert h.run(once=True, idle_turn=lambda: 9) == 1
+    assert h.now == 10
+
+
+def test_new_turn_during_preflight_prevents_admission() -> None:
+    h = Harness(census(0), census(1), census(1))
+    events = iter([8, None])
+    assert h.run(seconds=6, idle_turn=lambda: next(events)) == 0
+    assert not h.queued
+
+
+def test_one_wake_per_idle_boundary_even_if_the_head_moves() -> None:
+    h = Harness(census(0), census(1), census(1), *([census(2)] * 10))
+    times = []
+    assert h.run(seconds=46, idle_turn=lambda: 11 if h.now < 45 else 12,
+                 enqueue=lambda _: times.append(h.now)) == 2
+    assert times == [5, 45]
+
+
+def test_idle_after_five_acks_can_continue_a_backlog_without_a_new_write() -> None:
+    burst = replace(census(6), available=6, total=6, oldest_claimable_created_at=census(1).newest_created_at)
+    rest = replace(census(6), consumed=5)
+    h = Harness(census(0), burst, burst, *([rest] * 10))
+    assert h.run(idle_turn=lambda: 1 if h.now < 10 else 2) == 2
+
+
+def _rollout(tmp_path: Path) -> Path:
+    from datetime import datetime  # noqa: PLC0415
+    from uuid import UUID  # noqa: PLC0415
+
+    day = datetime.fromtimestamp((UUID(THREAD).int >> 80) / 1000)
+    directory = tmp_path / "sessions" / day.strftime("%Y/%m/%d")
+    directory.mkdir(parents=True)
+    return directory / f"rollout-{day:%Y-%m-%dT%H-%M-%S}-{THREAD}.jsonl"
+
+
+def test_idle_marker_is_thread_specific_and_ignores_message_text(tmp_path: Path) -> None:
+    path = _rollout(tmp_path)
+
+    def event(kind: str, **extra: str) -> str:
+        return json.dumps(dict(timestamp="2026-12-18T01:30:29.569Z", ordinal=4, type="event_msg",
+                               payload=dict(type=kind, **extra)), separators=(",", ":")) + "\n"
+
+    with pytest.raises(wake.WakeError):
+        wake.idle_probe(tmp_path, THREAD)
+    path.write_text(event("task_complete"))
+    probe = wake.idle_probe(tmp_path, THREAD)
+    previous = probe()
+    assert previous is not None
+    path.write_text(event("task_complete") + json.dumps({"payload": {"type": "task_started"}, "type": "event_msg"}) + "\n")
+    assert probe() is None
+    path.write_text(event("task_complete", last_agent_message="x" * (256 * 1024)))
+    assert probe() is not None
+    path.write_text(event("task_complete") + event("thread_settings_applied"))
+    assert probe() == previous
+    path.write_text(event("task_complete") + '{"type":"event_msg","payload":{"type":"item_completed",'
+                    '"item":{"type":"CommandExecution"}}}\n')
+    assert probe() == previous
+    busy = event("task_started") + event("user_message", message=event("task_complete"))
+    path.write_text(busy)
+    assert probe() is None
+    path.write_text(busy + event("task_complete")[:-1])
+    assert probe() is None
+    path.write_text(busy + event("task_complete"))
+    assert probe() not in (None, previous)
+    path.write_text(event("task_started") + event("turn_aborted"))
+    assert probe() is not None
+    path.write_text(event("user_message", message="no lifecycle metadata"))
+    assert probe() is None
+
+
+def test_cli_idle_only_uses_the_requested_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(wake, "run", lambda thread, identity, **kw: calls.append((thread, identity, kw)) or 1)
+    result = CliRunner().invoke(codex_group, ["wake", "--thread", THREAD, "--identity", IDENTITY, "--idle-only"])
+    assert result.exit_code == 0
+    assert len(calls) == 1 and calls[0][:2] == (THREAD, IDENTITY) and calls[0][2]["idle_only"]
+
+
+def test_cli_idle_only_defers_a_moving_head_and_admits_the_next_idle_arrival(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = Harness(census(0), census(1), *([census(2)] * 6), census(2, False), census(3), census(3))
+    times = []
+
+    def run(thread: str, identity: str, **kw) -> int:
+        probe = (lambda: None if h.now < 40 else 1) if kw.get("idle_only") else None
+        return h.run(seconds=46, idle_turn=probe, enqueue=lambda _: times.append(h.now))
+
+    monkeypatch.setattr(wake, "run", run)
+    result = CliRunner().invoke(codex_group, ["wake", "--thread", THREAD, "--identity", IDENTITY, "--idle-only"])
+    assert result.exit_code == 0
+    assert times == [45]
+
+
 def test_timeout_never_checks_or_queues_past_the_deadline() -> None:
     h = Harness(census(0), census(1))
     checks = []
@@ -414,9 +541,10 @@ def test_trusted_update_requires_the_receiving_thread_to_run_session_start(
     wake._check_thread_ready(tmp_path, THREAD)
 
 
+@pytest.mark.parametrize("idle_only", [False, True])
 @pytest.mark.parametrize("move_session", [False, True])
 def test_bound_thread_real_engine_wakes_only_current_recipient_without_consuming_mail(
-    t2_service_env: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, move_session: bool,
+    t2_service_env: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, move_session: bool, idle_only: bool,
 ) -> None:
     home = tmp_path / "codex"
     installed = _install(home)
@@ -440,11 +568,20 @@ def test_bound_thread_real_engine_wakes_only_current_recipient_without_consuming
             wake.HttpTupleStore(base_url=client.base_url, tenant=client.tenant)
         ) as store:
             ids = []
+            rollout = _rollout(home)
+            rollout.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n')
+            deferred = []
 
             def on_armed(line: str) -> None:
                 if line.startswith("Armed"):
                     ids.append(store.out(space, {"to": identity}, {"from": "i1", "kind": "test"},
                                          "private canary", nonce="wake-test"))
+                if line.startswith("Wake deferred"):
+                    assert not calls and not deferred
+                    deferred.append(line)
+                    with rollout.open("a") as stream:
+                        stream.write('{"type":"event_msg","payload":{"type":"task_complete",'
+                                     '"last_agent_message":"private history"}}\n')
 
             if move_session:
                 # Simulate a second lease after the watcher observes the new write,
@@ -465,15 +602,18 @@ def test_bound_thread_real_engine_wakes_only_current_recipient_without_consuming
 
                 monkeypatch.setattr(wake, "_check_ready", move_after_census)
                 with pytest.raises(wake.WakeError, match="session"):
-                    wake.run(THREAD, identity, once=True, timeout=10, emit=on_armed)
+                    wake.run(THREAD, identity, once=True, timeout=10, emit=on_armed, idle_only=idle_only)
+                assert bool(deferred) == idle_only
                 assert not calls and store.subspace_stats(space).available == 1
                 return
 
-            assert wake.run(THREAD, identity, once=True, timeout=10, emit=on_armed) == 1
+            assert wake.run(THREAD, identity, once=True, timeout=10, emit=on_armed, idle_only=idle_only) == 1
+            assert bool(deferred) == idle_only
             assert store.subspace_stats(space).available == 1
             argv, = calls
             assert argv[1:-1] == ["queue", "--thread", THREAD, "--message"]
             assert "private canary" not in argv[-1] and ids[0] not in argv[-1]
+            assert "private history" not in repr((argv, deferred))
     finally:
         lease.shutdown()
 

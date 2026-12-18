@@ -3260,8 +3260,8 @@ Setup and optional mailbox notifications for the Codex CLI and app.
 ### nx codex wake
 
 ```
-nx codex wake --thread UUID --identity ID [--once] [--timeout SECONDS]
-nx codex wake --thread UUID --identity ID --check
+nx codex wake --thread UUID --identity ID [--idle-only] [--once] [--timeout SECONDS]
+nx codex wake --thread UUID --identity ID [--idle-only] --check
 ```
 
 Watch one loaded local Desktop thread's mailbox in the foreground. **Each wake
@@ -3343,6 +3343,21 @@ without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 `mailbox_send`) are annotated that way, and a test checks it. Another Codex
 release may apply a different rule. The cause of one reported hang of a woken
 thread was not confirmed; this removes one known way for it to happen.
+
+For regular Desktop mail, use **--idle-only**. The watcher waits for the
+thread to finish its current turn and checks the mailbox again. If you already
+handled the mail, it queues nothing. It submits at most one notice per observed
+idle boundary. After five acknowledgements it can signal remaining mail once
+the next idle boundary appears. Without this flag the watcher uses only the
+mailbox census and can queue multiple notices behind a busy turn.
+
+This option reads up to 1 MiB of the target thread's local session log under
+CODEX_HOME/sessions to check turn events. That data can include conversation
+text. The watcher neither logs it nor sends it to the queue. This depends on
+the local Desktop JSONL format and a UUIDv7 thread. A missing or ambiguous
+file fails startup. A busy, incomplete or unknown state defers delivery.
+If the watcher keeps deferring after the turn finishes, check mail manually.
+Use --idle-only --check to inspect the current state without arming.
 
 This is a best-effort signal. The watcher starts at the latest write and keeps
 its cursor in memory. It coalesces bursts to one submission per 30 seconds.

@@ -277,7 +277,9 @@ session that has ended.
 ### Wake a loaded idle Desktop thread
 
 To opt into a turn on new mail without typing another prompt, run
-[`nx codex wake`](cli-reference.md#nx-codex-wake) in a separate terminal.
+[`nx codex wake --idle-only`](cli-reference.md#nx-codex-wake) in a separate terminal.
+This mode checks local turn events in the target session log so mail handled
+during a busy turn can be skipped before a notice reaches the queue.
 Keep Desktop open. The foreground watcher queues a fixed notice as user input,
 which can incur turn costs. Desktop shows a short automated notice. The installed
 SessionStart hook supplies the procedure for claiming up to five rows, acknowledging

@@ -23,9 +23,10 @@ def codex_group() -> None:
 @click.option("--thread", required=True, type=click.UUID, help="Exact local Desktop thread UUID.")
 @click.option("--identity", required=True, help="Bound mailbox identity from tuple_subscriptions, e.g. i123.")
 @click.option("--once", is_flag=True, help="Stop after one accepted queue submission.")
+@click.option("--idle-only", is_flag=True, help="Check local Desktop rollout turn markers and defer while busy or unknown.")
 @click.option("--timeout", type=click.IntRange(min=1), help="Stop watching after this many seconds.")
 @click.option("--check", is_flag=True, help="Check the installed hooks and the live thread without watching or queueing.")
-def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check: bool) -> None:
+def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check: bool, idle_only: bool) -> None:
     """Watch new mail in the foreground. A wake can start a paid turn and appears as user input."""
     from nexus import codex_wake  # noqa: PLC0415
     from nexus.identity.board import is_identity_id  # noqa: PLC0415
@@ -37,11 +38,16 @@ def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check
     try:
         if check:
             target = codex_wake.check(str(thread), identity)
+            if idle_only:
+                from nexus.codex_doctor import codex_home  # noqa: PLC0415
+
+                state = codex_wake.idle_probe(codex_home().resolve(), str(thread))()
+                click.echo("Desktop turn state: idle." if state is not None else "Desktop turn state: busy or unknown.")
             click.echo(f"Mailbox {target.identity}, generation {target.generation}, thread {target.thread}: the SessionStart hook "
                        "ran for this thread from the installed plugin and nx, and the live binding matches. This does not show "
                        "the model follows the procedure: confirm with a one-shot watcher test.")
             return
-        sent = codex_wake.run(str(thread), identity, once=once, timeout=timeout, emit=click.echo)
+        sent = codex_wake.run(str(thread), identity, once=once, timeout=timeout, emit=click.echo, idle_only=idle_only)
     except codex_wake.WakeError as exc:
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 -- never echo credentials or a subprocess command
