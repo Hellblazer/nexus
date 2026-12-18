@@ -121,6 +121,18 @@ def call_identity() -> Any:
     return lease.identity if lease is not None and lease.bound else None
 
 
+def suspect_current() -> None:
+    """The engine refused the token of the call being served: tell that call's own process-owned lease, the thread's or, for a
+    call that names no thread, the launcher's. A no-op outside a call and for any other lease."""
+    from nexus.mcp import identity_lease  # noqa: PLC0415 — deferred, as in :func:`call_identity`
+
+    thread_id, identities = _THREAD.get(), _IDENTITIES
+    lease = (identity_lease.current() if _NO_THREAD_CALL.get()
+             else identities.lease(thread_id) if thread_id is not None and identities is not None else None)
+    if lease is not None:
+        lease.suspect()
+
+
 class ThreadIdentities:
     """One resumable lease per client thread, and one T1 store per thread tree. *build* makes the lease of a thread id
     (None when this process cannot hold one; ``build=None`` holds no leases at all, for a server whose identity binding

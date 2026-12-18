@@ -169,6 +169,15 @@ def bind_timed_out() -> None:
     _count_failure(time.monotonic(), "bind:timeout")
 
 
+def _note_refusal(exc: Exception) -> None:
+    """A 401 or 403 on the engine read: the token this lease held live was refused (the engine's clock ran ahead of the
+    lease's). Tell the call's own lease, so its next call starts the identity again (Open Question 1)."""
+    if getattr(getattr(exc, "response", None), "status_code", None) in (401, 403):
+        from nexus.mcp import thread_identity  # noqa: PLC0415 — deferred, as in :func:`_scope`
+
+        thread_identity.suspect_current()
+
+
 def _valid(raw: Any) -> list[dict[str, Any]]:
     """The references of an engine answer, or ValueError. Only ``messages``, at most eight, each with exactly the four
     fields, a 64-hex id and a plain timestamp: nothing else, so nothing a sender wrote besides ``from`` can pass."""
@@ -268,6 +277,7 @@ def _peek(deps: Deps) -> str:
     try:
         refs = _valid(_bounded(lambda: deps.read(payload, max(left, 0.05)), left))
     except Exception as exc:  # noqa: BLE001
+        _note_refusal(exc)
         return _failed(deps, f"read:{type(exc).__name__}")
     with _STATE.lock:
         _STATE.failures = 0

@@ -83,6 +83,21 @@ class Machine:
             return json.dumps({"session": thread_identity.call_session_id(), "tree": thread_identity.call_tree_session_id(),
                                "scratch": store.session_id, "store": id(store)})
 
+        @server.tool()
+        def peek_refused() -> str:
+            """The mailbox read, with an engine that answers 401: what the lease is told is the production seam's."""
+            import httpx  # noqa: PLC0415
+
+            from nexus.mcp import mail_peek  # noqa: PLC0415
+
+            def refuse(payload, timeout):
+                request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
+                raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+
+            return mail_peek.peek(mail_peek.Deps(scope=lambda: "thread:t", token=token_header.verified_current,
+                                                 capability=lambda timeout: True, read=refuse,
+                                                 identity_of=lambda: (lambda session: "")))
+
         thread_identity.install(server, host="codex", build=build, build_scratch=self.scratch, drain=self.drain)
         return server
 
