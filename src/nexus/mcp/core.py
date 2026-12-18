@@ -9766,7 +9766,7 @@ def mailbox_send(
     structured_output=False,
 )
 def mailbox_peek() -> str:
-    """Look at this session's pending mail: message references and sender labels, never a body. Takes no arguments.
+    """Look at this session's pending mail: message references and sender labels, never a body. Takes no arguments; a call that passes one is refused.
 
     Returns one `Nexus mailbox reference <id> <sender label>` line per new message (inside the UserPromptSubmit hook
     response), or empty text when there is nothing new. Read and acknowledge a message with `tuple_in` and `tuple_ack`;
@@ -9775,6 +9775,11 @@ def mailbox_peek() -> str:
     from nexus.mcp import mail_peek as _mail_peek  # noqa: PLC0415 -- the module reads identity and the engine only when called
 
     return _mail_peek.peek()
+
+
+from nexus.mcp.mail_peek import refuse_arguments as _refuse_peek_arguments  # noqa: E402 -- the tool is registered just above
+
+_refuse_peek_arguments(mcp)
 
 
 def _current_subscription_session_id() -> str:
