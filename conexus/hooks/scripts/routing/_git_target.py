@@ -52,7 +52,7 @@ def _text(key: str, **kw: str) -> str:
     texts = {
         "A": "git {what} is denied: its target counts as a main checkout, not a linked worktree ({target}). In your worktree, use && after cd or git -C. Else stop and hand back; do not reword or reroute. ",
         # a word the shell fills in (`"$@"`, `$(...)`, `"$X"`) may be an `--output=<path>` flag that writes a file in the main checkout (nexus-h0krx.14)
-        "A-flag": "git {what} denied: a word the shell fills in may be an --output flag writing into a main checkout ({target}). Write the flag out, or put -- before it. Else stop and hand back; do not reword or reroute. ",
+        "A-flag": "git {what} denied: a word the shell fills in may be an --output flag writing into a main checkout ({target}). Change the command only by writing the flag out or by putting -- before the word; for anything else stop and hand back, and do not reroute it. ",
         # the payload cwd is the primary and the text moves nothing: in a subagent a cd from an earlier Bash call is not kept (nexus-h0krx.22).
         # The target is left out, as it is the payload cwd; the routing log carries it. Hedged: the reason may be a flag, not a cd.
         "A-nocd": "git {what} denied in a main checkout. If you cd'd earlier, it is lost in a subagent. Use git -C <worktree> or cd <worktree> && git in one call. Stop and hand back; do not reword or reroute. ",
@@ -364,62 +364,45 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None,
     return None if ok else (why or verb)
 
 
-_FOR_LOOP = re.compile(r"\bfor[ \t]+([A-Za-z_]\w*)[ \t]+in[ \t]+([^;\n|&()<>$`\\'\"*?\[{]*?)[ \t]*(?:;|\n)[ \t]*do\b")
-_LOOP_ITEM = re.compile(r"[A-Za-z0-9_./@:+%~,^][A-Za-z0-9_./@:+%~,^=-]*")
+_UNREADABLE_NAMES = re.compile(
+    r"(?:^|[\s;&|(){}])(?:eval|source|let)\b|(?:^|[\s;&|(){}])\.[ \t]"  # text, a file or arithmetic that assigns whatever it names
+    r"|\b(?:declare|typeset|local|readonly|export|unset|read|mapfile|readarray|getopts)\b[^\n;|&]*?(?:^|[ \t])[\"']?[^\s=;|&\"']*[$`]"  # the name is filled in
+    r"|\bprintf\b[ \t]+-v\S*[ \t]*[\"']?[^\s=;|&\"']*[$`]"
+    r"|\b(?:declare|typeset|local)\b[^\n;|&]*[ \t]-[A-Za-z]*n"  # a name reference
+)
 
 
-def _set_elsewhere(ctx: Ctx, name: str, assigned: bool = True) -> bool:
-    """True when the text can give *name* a value the assignments do not show: ``NAME+=``, ``read``, ``mapfile``, ``getopts``, ``declare``,
-    ``printf -v`` and the like naming it; with *assigned*, a plain ``NAME=`` counts too."""
-    n = re.escape(name)
-    return re.search(r"\b" + n + (r"\+?=" if assigned else r"\+=") + r"|\b(?:read|mapfile|readarray|getopts|declare|typeset|unset|printf|select" + ("|local|export" if assigned else "") + r")\b[^\n;|&]*\b" + n + r"\b", ctx.command) is not None
-
-
-def _literal_loops(ctx: Ctx) -> dict[str, str]:
-    """``for NAME in a b c; do``: NAME -> ``a`` when every item is a plain word that does not start with a dash and nothing else in the text can
-    set NAME (an assignment, ``read``, ``declare``, ``printf -v``): the loop never makes NAME a flag, so ``git show "$NAME:path"`` is no flag supply."""
-    cached = getattr(ctx, "_loops", None)
-    if cached is None:
-        cached = {}
-        for m in _FOR_LOOP.finditer(ctx.command):
-            name, items = m.group(1), m.group(2).split()
-            if not items or not all(_LOOP_ITEM.fullmatch(i) for i in items) or name in ctx.assigned:
-                continue
-            if len([x for x in _FOR_LOOP.finditer(ctx.command) if x.group(1) == name]) > 1 or _set_elsewhere(ctx, name):
-                continue
-            cached[name] = items[0]
-        ctx._loops = cached
-    return cached
-
-
-def _dashless_names(ctx: Ctx) -> dict[str, str]:
-    """Names the text assigns anywhere, every time to a value that does not start with a dash (a plain word, or one that starts with the value of
-    such a name or of a loop variable, ``p="${t}:path"``): whatever point of the text reads one, a `$( )` body read apart from the assignment
-    included, its value starts with that text and is no flag."""
-    base = _literal_loops(ctx)
-    found: dict[str, str] = {}
-    for _ in range(3):  # a value that starts with a name found on an earlier pass
-        grew = False
-        for name, values in ctx.assigned.items():
-            if name in found or _set_elsewhere(ctx, name, False) or any(not v or v.startswith("-") or P.SUBST in v or any(c in v for c in "`\\\"'") for v in values):
-                continue
-            if all("$" not in v or not W.unknown_lead(v, {**base, **found}) for v in values):
-                found[name] = values[-1] if "$" not in values[-1] else (P.expand(values[-1], {**base, **found}) or "x")
-                grew = True
-        if not grew:
-            break
-    return found
+def _names_for_flags(ctx: Ctx, cmd: P.Cmd) -> dict[str, str]:
+    """The values the flag test may read a name by: ``cmd.known`` and ``cmd.maybe``, minus every name the text can change in a way the reader does
+    not follow. None at all when the text runs text, a file or arithmetic (``eval``, ``source``, ``.``, ``let``), fills in the name of a
+    ``declare``, ``read``, ``printf -v`` and the like, or makes a name reference (``local -n``). A name assigned more than once, in a loop head,
+    by ``read`` and the like, as an array or by ``+=`` or ``${NAME:=`` is left out too (Sam, 2026-12-16: fail closed, deny rather than model)."""
+    unreadable = getattr(ctx, "_unreadable", None)
+    if unreadable is None:
+        unreadable = ctx._unreadable = _UNREADABLE_NAMES.search(ctx.command) is not None
+    if unreadable:
+        return {}
+    out: dict[str, str] = {}
+    for name, value in {**cmd.maybe, **cmd.known}.items():
+        n = re.escape(name)
+        if len(ctx.assigned.get(name, ())) > 1 or re.search(
+            r"\b(?:for|select)[ \t]+" + n + r"\b|\b(?:read|mapfile|readarray|getopts|declare|typeset|local|unset|printf)\b[^\n;|&]*\b" + n + r"\b"
+            r"|\b" + n + r"(?:\+=|\[|=\()|\$\{" + n + r":?=", ctx.command,
+        ):
+            continue
+        out[name] = value
+    return out
 
 
 def _flag_supply(ctx: Ctx, cmd: P.Cmd, call: P.GitCall) -> bool:
     """True when a word of the call's arguments is filled in by the shell and can be a flag the reader does not see (``_git_target_words.supplies_flag``)."""
-    seen = {**_literal_loops(ctx), **_dashless_names(ctx), **cmd.maybe, **cmd.known}
+    seen = _names_for_flags(ctx, cmd)
     bodies = cmd.subst_bodies
     if bodies is not None and sum(w.count(P.SUBST) for w in cmd.words) != len(bodies):
         bodies = None  # a body that cannot be tied to its word (a substitution in a redirect) reads as live
     skipped = sum(w.count(P.SUBST) for w in cmd.words[:len(cmd.words) - len(call.args)])
     shadowed = "git" in ctx.parsed.fn_names or "git" in ctx.parsed.aliases  # a function or alias named git: what `git ...` prints is its own
-    return W.supplies_flag(call.verb, call.args, bodies, skipped, lambda w: "$" in w and P.expand(w, seen) is None and W.unknown_lead(w, seen), shadowed)
+    return W.supplies_flag(call.verb, call.args, bodies, skipped, lambda w: "$" in w and P.expand(w, seen) is None and W.unknown_lead(w, seen), shadowed, W.has_unquoted_brace(P._without_heredocs(ctx.command)))
 
 
 def _place(ctx: Ctx, base: "str | None", path: str, known: dict[str, str]) -> str:

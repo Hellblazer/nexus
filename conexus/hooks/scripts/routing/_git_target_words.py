@@ -184,12 +184,14 @@ def takes_output_flag(verb: "str | None", args: list[str]) -> bool:
 #: Options whose next word is their operand, not a flag: a quoted substitution there is that operand (``--contains "$(...)"``).
 _VALUED_OPERAND = frozenset({
     "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--grep", "--author", "--committer", "--since", "--until",
-    "--after", "--before", "--max-count", "--skip", "-n", "-S", "-G",
+    "--after", "--before", "--max-count", "--skip", "-S", "-G",
 })
+#: ``-n`` is the count of a log-like walk; of ``format-patch`` it is ``--numbered`` and the next word is a revision or a flag.
+_COUNTED = frozenset({"log", "rev-list", "show", "whatchanged"})
 _BRACE = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 
 
-def _live_substitution(word: str, bodies: "tuple[str, ...] | None", before: str, shadowed: bool) -> bool:
+def _live_substitution(word: str, bodies: "tuple[str, ...] | None", before: str, shadowed: bool, verb: "str | None" = None) -> bool:
     """True when a substitution in *word* can supply a flag. *bodies* are the bodies of the word's own substitutions, in order (None when they are
     not known: read as live); *before* is the word before this one."""
     parts = re.split("(" + SUBST + "Q?)", word)
@@ -204,7 +206,7 @@ def _live_substitution(word: str, bodies: "tuple[str, ...] | None", before: str,
             continue
         if not quoted:
             return True  # an unquoted substitution splits into words: any of them can be a flag
-        if word == parts[idx] and before in _VALUED_OPERAND:
+        if word == parts[idx] and (before in _VALUED_OPERAND or before == "-n" and verb in _COUNTED):
             continue  # `--contains "$(...)"`: the operand of a valued option, whatever it prints
         if literal.strip("-") == "" or (literal.startswith("-") and "=" not in literal):
             return True  # the substitution can be the start of the word, or the name of the flag
@@ -247,14 +249,38 @@ def unknown_lead(word: str, values: "dict[str, str]") -> bool:
     return True
 
 
+def has_unquoted_brace(text: str) -> bool:
+    """True when *text* has a brace expansion outside quotes: ``{a,b}`` or ``{1..3}`` not preceded by ``$`` (``${x}`` is a parameter) or a backslash.
+    Inside single or double quotes the braces are text (``--grep='{a,b}'``)."""
+    sq = dq = False
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 1
+        elif dq:
+            dq = c != '"'
+        elif c == "'":
+            sq = True
+        elif c == '"':
+            dq = True
+        elif c == "{" and text[i - 1:i] != "$" and _BRACE.match(text, i):
+            return True
+        i += 1
+    return False
+
+
 def supplies_flag(
     verb: "str | None", args: list[str], bodies: "tuple[str, ...] | None", skipped: int, unknown: Callable[[str], bool], shadowed: bool = False,
+    braces: bool = True,
 ) -> bool:
     """True when a word of *args* (up to ``--``) can be a flag the reader does not see.
 
     An array or positional expansion is many words (``"$@"``). For a verb that can take an output flag, a substitution (unquoted anywhere in a word;
     quoted at its start or before the ``=`` of a word that starts with a dash), a brace expansion and an expansion with no known value (*unknown*) can
-    be one too. *bodies* are the bodies of the substitutions of the whole command, *skipped* how many of them sit before *args* (None when they could
+    be one too (*braces*: the text has a brace expansion outside quotes; a brace word is read as one only then). *bodies* are the bodies of the substitutions of the whole command, *skipped* how many of them sit before *args* (None when they could
     not be paired with the command). *shadowed*: the text defines a function or an alias named ``git``, so no body is read as data."""
     full = takes_output_flag(verb, args)
     n = skipped
@@ -270,10 +296,10 @@ def supplies_flag(
             return True
         if not full:
             continue
-        if count and _live_substitution(a, mine, previous, shadowed):
+        if count and _live_substitution(a, mine, previous, shadowed, verb):
             return True
         bare = _PLACEHOLDER.sub("", a) if count else a
-        if _BRACE.search(a) or (_expansion_leads(bare) and unknown(bare)):
+        if (braces and _BRACE.search(a)) or (_expansion_leads(bare) and unknown(bare)):
             return True
     return False
 

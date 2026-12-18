@@ -197,6 +197,42 @@ def test_an_expansion_leads_a_word_unless_text_written_out_comes_first(word: str
     assert W._expansion_leads(word) is leads
 
 
+@pytest.mark.parametrize(("text", "kept"), [
+    ('echo "<<X"\n$G -C /p add f\nX', True), ("echo '<<X'\n$G -C /p add f\nX", True), ("echo $((1<<X))\n$G -C /p add f", True),
+    ("x=1 # <<X\n$G -C /p add f\nX", True), ("# <<X\n$G -C /p add f\nX", True), ("echo a <<<X\n$G -C /p add f", True), ("echo \\<<X\n$G -C /p add f\nX", True),
+    ("cat <<X\n$G -C /p add f\nX", False), ("cat <<'X'\n$G -C /p add f\nX", False), ("cat <<-X\n\t$G -C /p add f\n\tX", False), ("cat <<X; echo\n$G add\nX", False),
+])
+def test_only_a_real_heredoc_opener_hides_its_body(text: str, kept: bool) -> None:
+    assert ("$G -C /p add f" in P._without_heredocs(text) or "$G add" in P._without_heredocs(text)) is kept
+
+
+def test_a_heredoc_body_runs_to_its_delimiter_and_the_text_after_it_is_kept() -> None:
+    assert P._without_heredocs("cat <<A <<B\none\nA\ntwo\nB\nls") == "cat <<A <<B\nA\nB\nls"
+    assert P._without_heredocs("cat <<A\nnever ends") == "cat <<A\n"
+
+
+@pytest.mark.parametrize(("text", "brace"), [
+    ("git diff {a,b}", True), ("git diff {1..3}", True), ("git diff x{a,b}y", True), ("git log --grep='{a,b}'", False), ('git log --format="%h {x,y}"', False),
+    ("git diff ${a:-b,c}", False), ("git diff a\\{b,c\\}", False), ("git diff {a}", False), ("echo {a,b}; git log --grep='{a,b}'", True),
+])
+def test_a_brace_expands_only_outside_quotes(text: str, brace: bool) -> None:
+    assert W.has_unquoted_brace(text) is brace
+
+
+def test_a_brace_word_is_flag_supply_only_when_the_text_expands_braces() -> None:
+    assert W.supplies_flag("log", ["--grep={a,b}"], None, 0, lambda w: False, False, braces=False) is False
+    assert W.supplies_flag("log", ["--grep={a,b}"], None, 0, lambda w: False, False, braces=True) is True
+
+
+def test_n_is_a_count_for_a_log_like_walk_and_the_numbered_flag_of_format_patch() -> None:
+    body = ("echo --output=x",)
+    quoted = W.SUBST_Q
+    assert W.supplies_flag("log", ["-n", quoted], body, 0, lambda w: False) is False
+    assert W.supplies_flag("rev-list", ["-n", quoted], body, 0, lambda w: False) is False
+    assert W.supplies_flag("format-patch", ["-n", quoted], body, 0, lambda w: False) is True
+    assert W.supplies_flag("diff", ["-n", quoted], body, 0, lambda w: False) is True
+
+
 def test_the_command_word_test_costs_the_length_of_the_text() -> None:
     for text in ("?" * 200000, "$G " + "-C x " * 40000, "gi" + "*" * 100000 + " add", "{" * 100000, ("$X " * 50000) + "add"):
         started = time.perf_counter()

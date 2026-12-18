@@ -284,25 +284,81 @@ def _heredoc_bodies(text: str) -> list[str]:
 
 def _without_heredocs(text: str) -> str:
     """*text* without the lines of its heredoc bodies (the line that opens one and the line that ends it stay): a body is data a command reads,
-    and its lines are not commands (a markdown bullet is not a glob command word)."""
+    and its lines are not commands (a markdown bullet is not a glob command word). An opener counts only outside quotes, comments and arithmetic
+    (``$(( ))``, ``$[ ]``, ``(( ))``): when in doubt it is not one, so its lines are read as commands."""
     out: list[str] = []
     pending: list[tuple[str, bool]] = []
-    cur: "tuple[str, bool] | None" = None
-    for line in text.split("\n"):
-        if cur is not None:
-            delim, strip = cur
-            if (line.lstrip("\t") if strip else line).rstrip("\r") == delim:
-                cur = pending.pop(0) if pending else None
-                out.append(line)
+    i, n = 0, len(text)
+    sq = dq = comment = False
+    arith = 0  # open parentheses of an arithmetic expansion, brackets of `$[`
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            out.append(c)
+            i += 1
+            comment = False
+            if pending and not sq and not dq and not arith:
+                for delim, strip in pending:  # the bodies, in order: skip their lines, keep the line that ends each
+                    while i < n:
+                        end = text.find("\n", i)
+                        line = text[i:n if end < 0 else end]
+                        i = n if end < 0 else end + 1
+                        if (line.lstrip("\t") if strip else line).rstrip("\r") == delim:
+                            out.append(line + ("\n" if end >= 0 else ""))
+                            break
+                pending = []
             continue
-        out.append(line)
-        for m in _HD.finditer(line):
-            if line[max(0, m.start() - 1):m.start()] == "<":
+        if comment:
+            out.append(c)
+            i += 1
+            continue
+        if sq:
+            sq = c != "'"
+        elif dq:
+            if c == "\\":
+                out.append(text[i:i + 2])
+                i += 2
                 continue
-            pending.append((m.group(2) or m.group(3) or m.group(4) or m.group(5), m.group(1) == "-"))
-        if pending:
-            cur = pending.pop(0)
-    return "\n".join(out)
+            dq = c != '"'
+        elif c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c == "'":
+            sq = True
+        elif c == '"':
+            dq = True
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            comment = True
+        elif text.startswith("$((", i) or text.startswith("((", i) and not arith:
+            skip = 3 if text.startswith("$((", i) else 2
+            arith += 2
+            out.append(text[i:i + skip])
+            i += skip
+            continue
+        elif text.startswith("$[", i):
+            arith += 1
+            out.append("$[")
+            i += 2
+            continue
+        elif arith and c in "([":
+            arith += 1
+        elif arith and c in ")]":
+            arith -= 1
+        elif not arith and text.startswith("<<", i):
+            if text.startswith("<<<", i):
+                out.append("<<<")
+                i += 3
+                continue
+            m = _HD.match(text, i)
+            if m is not None:
+                pending.append((m.group(2) or m.group(3) or m.group(4) or m.group(5), m.group(1) == "-"))
+                out.append(m.group(0))
+                i = m.end()
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _events(tokens: list[str]) -> list[tuple[str, object]]:
@@ -631,6 +687,8 @@ def parse(command: str, cwd: str) -> Parsed:
     """The simple commands of *command* with the directories each can run in. Raises :class:`ParseFailure`."""
     out = Parsed([], False, [])
     out.git_text = has_git_text(command)
+    if W.PROCSUB in command:  # the byte that marks a process substitution is in the text itself: nothing after it can be told from the marker
+        unresolve(out, "marker byte")
     out.ifs = _IFS.search(command) is not None
     out.unquoted = unquoted_names(command)
     bodies = _heredoc_bodies(command)

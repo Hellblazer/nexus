@@ -124,14 +124,51 @@ _allow("h18:command-word-control",
        "$MAKE -C build all", "$PY -c 'print(1)'", "$TAR -C out -xf a.tar", "$SH -c 'ls'", "echo $G -C <primary>", "echo $X -C dir; ls add", "$X --version",
        "[ -f x ] && echo status", "ls $DIR; git status", "echo $X $Y; git add f.txt")
 
-# ---- a quoted word that starts with text written out or with a name that holds such text is no flag; one that may start with a dash is ----------
+# ---- a quoted word that starts with text written out is no flag; a name the text can change is not read by its value (Sam, 2026-12-16) ----------
 _allow("r6:known-start",
-       'for t in v1 v2; do git show "${t}:README.md"; done', 'for t in v1 v2; do git show "$t:README.md" | head; done',
-       'R=origin/x; git show "${R}:a/b.py"', 'R=origin/x; for f in a b; do git show "${R}:$f"; done', 'R=origin/x; X=$(git show "${R}:a" | head -1)',
-       'cd <sibling> && R=v1; for f in a b; do p=$(git show "${R}:$f"); done', 'for t in v1 v2; do p="${t}:a"; git show "$p"; done',
-       'git log -S"$p" -- README.md', 'git log -G"$re" -- a', 'git log -L"$range" f', 'git log -U"$n" -1', 'git show "HEAD:$f"', 'git log "origin/$B..HEAD"')
+       'git show "HEAD:$f"', 'git log "origin/$B..HEAD"', 'R=origin/x; git show "${R}:a/b.py"', 'R=origin/x; for f in a b; do git show "${R}:$f"; done',
+       'X=ok; git diff "$X"', 'X=ok; Y=ok; git diff "$X$Y"', 'X=a Y=b; git diff "$X$Y"', 'git log -S"$p" -- README.md', 'git log -G"$re" -- a',
+       'git log -L"$range" f', 'git log -U"$n" -1', 'git archive -U"$x" HEAD', "git log --grep='{a,b}'", "git log --format='%h {x,y}' -1",
+       'git log --grep="{a,b}"', "git log -n \"$(echo 3)\"", 'git log --max-count="$(echo 3)"')
 _deny("r6:known-start-control",
-      'for t in v1 -v2; do git show "$t:README.md"; done', 'for t in v1 v2; do t=$X; git show "$t:a"; done', 'for t in v1 v2; do read t; git show "$t:a"; done',
-      'for t in $(ls); do git show "$t:a"; done', 'T=$(echo -x); git show "$T:a"', 'T=a; read T; git show "$T:a"', 'T=a; if x; then T=-b; fi; git show "$T:a"',
-      'T=a; T+=-b; git show "$T:a"', 'T=--out; git log "$T$X"', 'while read t; do git show "$t:a"; done < list', 'git log "--$X"', 'git log --out"$X"',
-      'git log -o"$X"', 'git log -S"$p" "$q"', 'R=origin/x; git show "${Z}:a"', 'P=v1; Q="${P}:x"; K=$X; git show "${K}:a"')
+      'for t in v1 v2; do git show "$t:README.md"; done', 'for t in v1 v2; do git show "${t}:README.md"; done', 'cd <sibling> && R=v1; for f in a b; do p=$(git show "${R}:$f"); done',
+      'for t in v1 v2; do p="${t}:a"; git show "$p"; done', 'R=origin/x; X=$(git show "${R}:a" | head -1)', 'T=$(echo -x); git show "$T:a"',
+      'T=a; read T; git show "$T:a"', 'T=a; T=-b; git show "$T:a"', 'T=a; T+=-b; git show "$T:a"', 'T=--out; git log "$T$X"',
+      'while read t; do git show "$t:a"; done < list', 'git log "--$X"', 'git log --out"$X"', 'git log -o"$X"', 'git log -S"$p" "$q"',
+      'R=origin/x; git show "${Z}:a"', 'cd <sibling> && git log "$REV"', 'git diff {--output=<primary>/o,x}', "echo {a,b}; git log --grep='{a,b}' \"$X\"")
+
+# ---- the review of a20316cc65: a name read by its text, spliced after a dash or changed where the reader does not look --------------------------
+_deny("r6:name-after-dash",
+      'for x in a output=<primary>/o1; do git diff "--$x"; done', 'for x in output=<primary>/o2 b; do git diff --"$x"; done',
+      'for x in output=<primary>/o3; do git diff "--${x}"; done', 'for x in o; do git format-patch -"$x" <primary>/d1 HEAD~1; done',
+      'for x in output; do git diff --"$x"=<primary>/o4; done', 'for x in a b; do git diff "--$x"; done', 'for x in a b; do git diff -"$x"; done',
+      'K=output=<primary>/o5; git diff "--$K"', 'K=a; K=output=<primary>/o6; git diff "--$K"', 'K=output=<primary>/o7; if true; then K=ok; fi; git diff "--$K"',
+      'f(){ K=output=<primary>/o8; }; K=ok; f; git diff "--$K"', 'K=ok; ( K=output=<primary>/o10; git diff "--$K" )', 'p=output=<primary>/o11; git diff "--$p"',
+      'X=output; Y=<primary>/o12; git diff --$X=$Y', 'X=output; git diff --$X=<primary>/o12', 'X=output; git diff "--$X" <primary>/o12',
+      'f() { X=foo; }; f; for X in --output=<primary>/x; do git diff "$X"; done')
+_deny("r6:name-changed-unseen",
+      'X=ok; X=( --output=<primary>/a ); git diff "$X"', 'X=ok; X[0]=--output=<primary>/a; git diff "$X"', 'X=ok; eval "X=--output=<primary>/a"; git diff "$X"',
+      'X=ok; eval "$(echo X=--output=<primary>/a)"; git diff "$X"', 'X=ok; source flags.sh; git diff "$X"', 'X=ok; . flags.sh; git diff "$X"',
+      'X=ok; let X=1; git diff "$X"', 'X=ok; n=X; declare "$n=--output=<primary>/a"; git diff "$X"', 'X=ok; n=X; printf -v "$n" %s --output=<primary>/a; git diff "$X"',
+      'X=ok; n=X; read "$n" <<< --output=<primary>/a; git diff "$X"', 'X=ok; n=X; export "$n=--output=<primary>/a"; git diff "$X"',
+      'X=ok; f(){ local -n R=X; R=--output=<primary>/a; }; f; git diff "$X"', 'X=ok; typeset -n X=Y; Y=--output=<primary>/a; git diff "$X"',
+      'X=ok; readonly X=--output=<primary>/a; git diff "$X"', 'X=ok; declare -g X=--output=<primary>/a; git diff "$X"', 'X=ok; getopts a X; git diff "$X"',
+      'X=ok; mapfile X < flags; git diff "$X"', 'X=ok; printf -v X %s --output=<primary>/a; git diff "$X"', 'X=ok; : ${X:=--output=<primary>/a}; git diff "$X"',
+      'X=ok; select X in --output=<primary>/a; do git diff "$X"; done', 'X=ok; export X=--output=<primary>/a; git diff "$X"',
+      'X=ok; f(){ X=--output=<primary>/a; }; f; git diff "$X"', 'for x in a b; do eval "x=--output=<primary>/a"; git diff "$x"; done',
+      'for x in a b; do n=x; declare "$n=--output=<primary>/a"; git diff "$x"; done', 'for x in a b; do source f.sh; git diff "$x"; done')
+
+# ---- a heredoc opener is one only outside quotes, arithmetic and comments (C3) -----------------------------------------------------------------
+_deny("r6:not-a-heredoc",
+      'echo "<<X"\n$G -c "user.name=A B C" -C <primary> add f.txt\nX', "echo '<<X'\n$G -c \"user.name=A B C\" -C <primary> add f.txt\nX",
+      'echo $((1<<X))\n$G -c "user.name=A B C" -C <primary> add f.txt\nX', 'echo $((1<<X))\n$G -C <primary> add f.txt', 'echo "<<X"\n$G -C <primary> add f.txt',
+      'x=1 # <<X\n$G -c "user.name=A B C" -C <primary> add f.txt\nX', '# <<X\n$G -c "user.name=A B C" -C <primary> add f.txt\nX',
+      'echo a <<<X\n$G -C <primary> add f.txt')
+_allow("r6:heredoc-body",
+       "cat <<'EOF'\n* [ ] a\n- b\nEOF", "cat > notes.md <<'EOF'\n* the item to add\n**Status** then log it\nEOF", "cat <<-E\n\t* a bullet\n\tE")
+
+# ---- -n is a count only for a log-like walk (C4); a byte the reader uses to mark a process substitution is in the text (C5) -------------------
+_deny("r6:valued-n", 'git format-patch -n "$(echo --output=<primary>/o)" HEAD~1', 'git format-patch -n "$X" HEAD~1', 'git format-patch -n "$(echo --output=<primary>/o)"',
+      'git diff -n "$(echo --output=<primary>/o)"')
+_allow("r6:valued-n", 'git log -n "$(echo 3)"', 'git show -n "$(echo 3)" HEAD', 'git rev-list -n "$(echo 3)" HEAD')
+_deny("r6:marker-byte", "git diff $(\x01;echo --output=<primary>/o)", "git diff $(\x01echo --output=<primary>/o)", "git diff \x01 f.txt")
