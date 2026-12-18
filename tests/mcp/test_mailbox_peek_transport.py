@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from nexus.db.data_token import mint_deadline
@@ -43,10 +44,12 @@ T0 = "2026-11-17T08:00:00Z"
 MARGIN_S = 0.25
 #: The deadline the hang tests run under: short, so a failing test costs seconds. The assertions read the module's constant.
 TEST_DEADLINE_S = 0.6
-#: How long after a peek returned its abandoned worker thread may still run: the transport clamps each attempt to the
-#: deadline and the client does not re-send a read that timed out past it, so the worker ends with the peek (the worker
-#: builds its T2 handle first, which is the margin).
-WORKER_SLACK_S = MARGIN_S
+#: What the transport alone (no peek join) may spend past the deadline, and how long after a peek returned its abandoned
+#: worker may still run: the transport clamps each attempt to the deadline and the client does not re-send a read that
+#: timed out past it, so the worker ends with the peek. Loose enough for a loaded xdist worker, below a second 0.6 s attempt
+#: (0.6 + 0.45 = 1.05 s against a doubled read's 1.2 s), so a re-send still fails.
+TRANSPORT_MARGIN_S = 0.45
+WORKER_SLACK_S = TRANSPORT_MARGIN_S
 #: The transport timeout the thread-join tests hand the read and the probe: far past the deadline, so only the join holds it.
 LONG_TRANSPORT_S = 8.0
 #: A hang the fake lets go of at teardown; this cap only keeps a forgotten release from outliving the run.
@@ -341,18 +344,20 @@ def test_the_transport_deadline_ends_an_abandoned_worker_by_itself(
         mp._read({}, mp.READ_DEADLINE_S)
     read_s = time.monotonic() - started
     assert engine.peeks() >= 1, "the read never reached the engine"
-    assert read_s < mp.READ_DEADLINE_S + MARGIN_S, f"the read took {read_s:.2f}s"
+    assert read_s < mp.READ_DEADLINE_S + TRANSPORT_MARGIN_S, f"the read took {read_s:.2f}s"
     engine.version_mode = "hang"
     started = time.monotonic()
     with pytest.raises(Exception):  # noqa: B017, PT011
         mp._capability(mp.READ_DEADLINE_S)
     probe_s = time.monotonic() - started
-    assert probe_s < mp.READ_DEADLINE_S + MARGIN_S, f"the probe took {probe_s:.2f}s"
+    assert probe_s < mp.READ_DEADLINE_S + TRANSPORT_MARGIN_S, f"the probe took {probe_s:.2f}s"
 
 
 @pytest.mark.parametrize(("timed_out", "left", "attempt", "skipped"), [
     (True, None, 0.3, False),       # no deadline minted: the re-send is as it always was
     (True, 30.0, 0.3, False),       # the deadline holds another attempt
+    (True, 0.3, 0.3, True),         # it holds exactly the attempt it has already spent once: still skipped (<=, not <)
+    (True, 0.31, 0.3, False),       # a hair more than one attempt
     (True, 0.2, 0.3, True),         # it cannot hold one
     (True, 0.0, None, True),        # spent, whatever the attempt's timeout
     (True, 5.0, None, False),       # no timeout known and time left
@@ -381,6 +386,60 @@ def test_a_timed_out_read_is_re_sent_when_no_deadline_is_minted_and_when_the_dea
         engine.release.clear()
 
 
+class StallingConnect:
+    """Wraps a store's ``_request_once`` so the first attempts wait out the attempt's own timeout (an event nobody sets, so no
+    sleep call) and fail with a ``ConnectTimeout``, as a connect to a dead or restarting endpoint does; later attempts go to
+    the real engine. ``attempts`` counts every try."""
+
+    def __init__(self, store: Any, stalls: int, timeout_s: float) -> None:
+        self.attempts, self._stalls, self._timeout_s, self._real = 0, stalls, timeout_s, store._request_once
+        store._request_once = self
+
+    def __call__(self, method: str, path: str, **kwargs: Any) -> Any:
+        self.attempts += 1
+        if self.attempts <= self._stalls:
+            threading.Event().wait(self._timeout_s)
+            raise httpx.ConnectTimeout("timed out")
+        return self._real(method, path, **kwargs)
+
+
+@pytest.mark.parametrize("mode", ["hang", "headers_then_stall"])
+def test_a_timeout_that_leaves_less_than_an_attempt_of_deadline_is_not_re_sent_through_the_client(
+        engine: FakeEngine, mode: str) -> None:
+    """The rule's middle range, through the real ``_send``: 0.5 s of deadline, a 0.3 s attempt that times out. 0.2 s is left,
+    short of another 0.3 s attempt, so the second request is never made (a re-send would outlive the deadline by 0.1 s or
+    more, and with the real timeouts by a whole attempt)."""
+    engine.peek_modes = [mode, "ok"]
+    store = HttpTupleStore()
+    try:
+        with mint_deadline(0.5), pytest.raises(Exception):  # noqa: B017, PT011 -- the timeout, whatever the client wraps it in
+            store._post("/mailbox_peek", {}, mutates=False, timeout=0.3)
+    finally:
+        engine.release.set()
+        store.close()
+    assert engine.peeks() == 1, f"the timed-out read was sent again ({engine.peeks()} requests)"
+
+
+@pytest.mark.parametrize(("deadline", "attempts"), [(0.5, 1), (30.0, 2), (None, 2)],
+                         ids=["no_room_no_resend", "room_resends", "no_deadline_resends"])
+def test_a_connect_timeout_follows_the_same_rule_as_a_read_timeout(
+        engine: FakeEngine, deadline: float | None, attempts: int) -> None:
+    """Every ``httpx.TimeoutException`` is covered, not only ``ReadTimeout``: narrowing the rule's ``isinstance`` fails the
+    first row; the other two keep the re-send for a ConnectTimeout that the deadline can hold or that has no deadline."""
+    store = HttpTupleStore()
+    stalling = StallingConnect(store, stalls=1, timeout_s=0.3)
+    try:
+        with mint_deadline(deadline):
+            if attempts == 1:
+                with pytest.raises(httpx.ConnectTimeout):
+                    store._post("/mailbox_peek", {}, mutates=False, timeout=0.3)
+            else:
+                assert store._post("/mailbox_peek", {}, mutates=False, timeout=0.3) == {"messages": [reference()]}
+    finally:
+        store.close()
+    assert stalling.attempts == attempts, f"{stalling.attempts} attempts under deadline={deadline}"
+
+
 @pytest.mark.parametrize("mode", ["hang", "headers_then_stall", "502", "502_then_hang"])
 def test_the_store_under_a_mint_deadline_returns_within_it(
         engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
@@ -400,7 +459,7 @@ def test_the_store_under_a_mint_deadline_returns_within_it(
         elapsed = time.monotonic() - started
         engine.release.set()
         store.close()
-    assert elapsed < deadline + MARGIN_S, f"the store call took {elapsed:.2f}s under a {deadline}s deadline"
+    assert elapsed < deadline + TRANSPORT_MARGIN_S, f"the store call took {elapsed:.2f}s under a {deadline}s deadline"
     if mode == "502":
         assert elapsed < deadline / 2 and engine.peeks() == 1, "the past-deadline retry was not refused"
 
@@ -412,7 +471,11 @@ class Tripwire:
     """Every connection the code under test opens, recorded and refused, host and port as the client asked for them (a name
     is recorded before any lookup of it). ``create_connection`` is the one door under urllib and ``http.client`` (the
     capability probe) and under httpcore, which httpx (the engine read, the identity client's sender lookup) runs on. The
-    fake is installed in those two modules only (``tests/_module_seam.py``); no other thread or module sees it."""
+    fake is installed in those two modules only (``tests/_module_seam.py``); no other thread or module sees it.
+
+    It covers ``create_connection`` in ``http.client`` and ``httpcore`` and nothing else: not a raw ``socket.socket`` connect
+    and not ``getaddrinfo``. The module-seam lint forbids patching a stdlib module process-wide, and a process-wide trap would
+    also catch other threads' sockets. A code path that opened a socket by hand would pass this tripwire; the peek has none."""
 
     def __init__(self) -> None:
         self.connects: list[Any] = []

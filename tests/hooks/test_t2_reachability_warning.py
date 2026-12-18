@@ -7,10 +7,14 @@ returns ``""`` when T2 is healthy, which is the common case, so it costs a start
 """
 from __future__ import annotations
 
+import json
+import threading
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
+from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.hooks import t2_prefix_scan
 
 
@@ -97,3 +101,55 @@ def test_logging_is_configured_before_the_store_is_touched(monkeypatch) -> None:
     monkeypatch.setattr(t2_prefix_scan, "HttpMemoryStore", lambda **k: order.append("store") or _Store([]))
     t2_prefix_scan.reachability_warning("nexus")
     assert order == ["log", "store"]
+
+
+def test_a_connect_that_times_out_once_during_an_endpoint_restart_is_re_sent_and_the_line_stays_silent(
+        monkeypatch) -> None:
+    """The probe's deadline (twice the request timeout) has to hold the client's self-heal re-send of an attempt that timed
+    out, now that the client does not send a timed-out read past the deadline: a restarting engine whose first connect times
+    out and whose second answers is a healthy T2, not 'unreachable' (nexus-c6t9v.1.12). Real store, real engine on port 0,
+    one stalled attempt as a dead endpoint gives it."""
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            pass
+
+        def do_GET(self) -> None:  # noqa: N802
+            raw = json.dumps([{"project": "nexus", "last_updated": _stamp(1)}]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    monkeypatch.setenv("NX_SERVICE_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    monkeypatch.setenv("NX_SERVICE_TOKEN", "test-service-token")
+    monkeypatch.setenv("NX_T2_SCAN_TIMEOUT_S", "0.4")
+    monkeypatch.setattr(t2_prefix_scan, "configure_hook_logging", lambda: None)
+    attempts: list[int] = []
+
+    def make(**kw):
+        store = HttpMemoryStore(**kw)
+        real = store._request_once
+
+        def once(method, path, **kwargs):
+            attempts.append(1)
+            if len(attempts) == 1:
+                threading.Event().wait(0.4)                 # the attempt spends its whole timeout, then fails to connect
+                raise httpx.ConnectTimeout("timed out")
+            return real(method, path, **kwargs)
+
+        store._request_once = once
+        return store
+
+    monkeypatch.setattr(t2_prefix_scan, "HttpMemoryStore", make)
+    try:
+        out = t2_prefix_scan.reachability_warning("nexus")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5.0)
+    assert out == "", f"the re-send was skipped: {out!r}"
+    assert len(attempts) == 2
