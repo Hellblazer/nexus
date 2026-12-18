@@ -43,17 +43,22 @@ CANARY = "RDR268_REBIND_BODY_CANARY_do_not_surface"
 class _Flaky:
     """The row's data client, with a switch that makes the engine unreachable for a lapsed identity's start: it counts the
     attempts, so a row can say how many a run of prompts made. ``release_error`` makes a ``release`` answer with that error,
-    as an engine before the route does (RDR-268 Step 8): the lease then keeps the identity open."""
+    as an engine before the route does (RDR-268 Step 8): the lease then keeps the identity open. ``release_outages`` makes the
+    next that many ``release`` attempts fail as an unreachable engine does: the release is tried again until it lands."""
 
     def __init__(self, client) -> None:
         self._client = client
         self.down = False
         self.starts = 0
         self.release_error: Exception | None = None
+        self.release_outages = 0     # release attempts the engine cannot be reached for before it answers again
 
     def bind(self, identity, event, *args, **kwargs):
         if event == "release" and self.release_error is not None:
             raise self.release_error
+        if event == "release" and self.release_outages > 0:
+            self.release_outages -= 1
+            raise IdentityUnavailableError("the engine cannot be reached")
         if event == "start":
             self.starts += 1
             if self.down:

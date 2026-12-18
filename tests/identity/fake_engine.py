@@ -39,6 +39,7 @@ class FakeEngine:
         self._n = 0
         self._minted = 0
         self.refuse: dict[str, IdentityApiError] = {}     # route name -> the refusal it answers with (a staged failure)
+        self.refuse_times: dict[str, int] = {}            # route name -> answers left before the route recovers (absent: for ever)
         self.work: dict[tuple[str, str, str], tuple[str, float]] = {}     # (identity, kind, ref) -> (state, updated_at)
         self.member_of: dict[str, dict[str, str]] = {}                  # identity -> {group: role}, in join order
         self.bind_tokens: list[tuple[str, Any]] = []   # (event, token) of every bind that carried one
@@ -90,8 +91,14 @@ class FakeEngine:
         self.calls.append(("close", ()))
 
     def _maybe_refuse(self, route: str) -> None:
-        if route in self.refuse:
-            raise self.refuse[route]
+        if route not in self.refuse:
+            return
+        if (left := self.refuse_times.get(route)) is not None:
+            if left <= 0:
+                del self.refuse[route], self.refuse_times[route]    # the outage is over
+                return
+            self.refuse_times[route] = left - 1
+        raise self.refuse[route]
 
     # ── views ───────────────────────────────────────────────────────────────
 
@@ -241,7 +248,7 @@ class FakeEngine:
         return self._view(rec)
 
     def bind(self, identity: str, event: str, expected_generation: int, evidence: Mapping[str, Any] | None = None, *,
-             token: Any = None) -> dict[str, Any]:
+             token: Any = None, timeout: float | None = None) -> dict[str, Any]:
         ev = dict(evidence or {})
         self.calls.append(("bind", (identity, event, expected_generation, ev)))
         if token is not None:
