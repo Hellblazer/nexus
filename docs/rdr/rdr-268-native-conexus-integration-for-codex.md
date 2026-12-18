@@ -737,23 +737,23 @@ only lists references and moves a per-thread cursor past the ones already shown
   in 268-research-23), and a claim reaches exactly one of two live processes that
   drain the same mailbox (same file, lines 166-167).
 - An acknowledged message leaves the read window, because the read skips consumed
-  rows (RDR-208, lines 110-113, quoted in 268-research-23), so a ninth message
+  rows (RDR-208, line 108), so a ninth message
   does not wait behind eight others as it did in the spike (268-research-16).
 
 **Cons**:
 
 - A message acknowledged at the hook is gone even if the model ignores the hook
-  output. Sam's reason, recorded on the closed decision: it "loses references the
-  model ignored" (nexus-c6t9v.1.1).
+  output. Sam's reason, recorded on the closed decision: it "loses ignored
+  references" (nexus-c6t9v.1.1).
 - The research hook only peeks, so an interrupted prompt leaves its mail in place
   and the retry shows it again (268-research-14). A claim at the hook would give
   that up (inferred).
 
 **Reason for rejection**: Sam decided on 2026-12-14 (nexus-c6t9v.1.1) for a
 per-thread cursor with acknowledgment on read, as the Technical Design now says.
-Two other options were rejected on the same bead. A peek with no cursor, which the
-spike did, returns the oldest eight references every time. An age-out after N
-prompts "still blocks" for N prompts, and N is a guess.
+The same bead also rejects an age-out after N prompts, which "still blocks" for N
+prompts. A peek with no cursor, which the spike did, returns the oldest eight
+references every time (268-research-16); the cursor answers that.
 
 ### Alternative 6: A named seat per thread instead of resuming an ephemeral identity
 
@@ -964,9 +964,9 @@ dd31f48a18 (the tool) and 88524654ea (the declared timeout).
 
 When the tool finds no usable token, return the fixed notice that mail could
 not be checked, without a network call. Sam's ruling on Open Question 9 (2026-12-14,
-nexus-c6t9v.1.3) set the rule for the other paths: the same line covers a failed read,
-a read past the deadline and an open breaker, and the paths that fail before the tool
-runs get no tool notice.
+nexus-c6t9v.1.3) set the rule for the other paths: the same line covers a read that
+fails. The Technical Design applies it to a read past the deadline and an open breaker
+as failed reads, and the paths that fail before the tool runs get no tool notice.
 
 ### Phase 2: Session hooks, generated profiles and enforcement
 
@@ -1188,8 +1188,8 @@ decisions.
   process resumes the identity keyed by a session id derived from the thread id,
   through the engine's bind route, in place of starting a new ephemeral one, so the
   address stays, nothing is stranded and peers' replies keep working. He set two
-  preconditions: that the desktop app supplies the thread id (met by
-  `_meta.threadId`, see Open Question 2), and that a rebind works with the managed
+  preconditions: that the desktop app supplies the thread id (the bead names
+  CODEX_THREAD_ID; met by `_meta.threadId`, inferred, see Open Question 2), and that a rebind works with the managed
   data credential, because only the tenant credential was tested
   (268-research-17). If the data-credential rebind fails, the fallback is to
   forward pending mail to the successor. Rejected: a named seat per thread
@@ -1298,8 +1298,8 @@ decisions.
   The thread's session id is a public `uuid5` of its thread id, so neither it nor a
   claimed sender can prove ownership. A red on such a tip goes to the board leader
   with reason `no_record` (`OwnerDecision.java:32, 385`). The bead records a
-  fallback for now, documented in `docs/contributing.md` and pinned by a test in a
-  commit that was not pushed when the bead was written: after an unstamped push, mail the board leader the tip, its base and your identity
+  fallback for now, a `docs/contributing.md` note and a test, neither pushed when
+  the bead was written: after an unstamped push, mail the board leader the tip, its base and your identity
   (nexus-o5x5r, 2026-12-18). One design was found and not built: the Codex MCP
   server mints a delegated child of the thread identity, with the parent proven by
   its in-memory token, writes the child's token to a file with mode 0600 under
@@ -1415,7 +1415,8 @@ and a lapse under a data credential with no recovery observed (268-research-22).
 The draft does not say what a data-credential lapse does. See Open Question 1,
 which now records Sam's 2026-12-14 ruling (rebind in process at the next prompt,
 the fixed notice until it succeeds; nexus-c6t9v.3.1). Whether the rebind holds
-under a data credential against a real engine is not yet run (nexus-c6t9v.2.21).
+under a data credential against a real engine is not yet run (the rebind in
+nexus-c6t9v.2.20, the lapse recovery in nexus-c6t9v.2.21).
 
 ### Assumption Verification
 
