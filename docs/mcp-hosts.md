@@ -200,7 +200,7 @@ shares the path as a prefix does not pass. The reviewer starts its final message
 final message, addressed by its `task_name` (the child id the parent holds), with
 `nx codex review-collect --revision <the brief's revision>`, which says WAIT until both are in, HOLD on a
 `TARGET_MISMATCH` line or a message without the exact `TARGET_OK worktree=... head=<revision> pins=...`
-line (dispatch a new reviewer for that child only and resend the sibling's verdict), and FAILED for a child that ended with no verdict or whose
+line (dispatch a new reviewer for that child only, resend the sibling's verdict, and name the new reviewer in `--child` in place of the ended one), and FAILED for a child that ended with no verdict or whose
 message has no `## Verdict` block. The parent passes every message in one call on
 standard input and the command writes no file, so a read-only parent can run it
 (`--state FILE` keeps the collector in a file instead). The parent names each

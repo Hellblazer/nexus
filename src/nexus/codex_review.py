@@ -213,7 +213,7 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
 #: sentence ("it printed TARGET_MISMATCH earlier") is not.
 _MARK = re.compile(r"(?m)^[ \t`>*_-]*" + MISMATCH + r"\b")
 #: A full revision as ``git rev-parse HEAD`` prints it (SHA-1 or SHA-256).
-_REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+REVISION_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: The verdict block every brief asks for. A final message with neither this nor a mismatch line is not a verdict (an empty
 #: message, "nx: command not found", a refusal): the child failed.
 _VERDICT = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*Verdict\b")
@@ -263,7 +263,7 @@ class Collector:
     def __init__(self, children: Sequence[str], revision: str) -> None:
         if not children or len(set(children)) != len(children):
             raise ReviewError("a collector needs one or more distinct child ids")
-        if not _REVISION.fullmatch(revision):
+        if not REVISION_RE.fullmatch(revision):
             raise ReviewError(f"revision must be the full 40- or 64-digit lowercase hex revision the brief names, not {revision!r}")
         self._children = list(children)
         self._revision = revision

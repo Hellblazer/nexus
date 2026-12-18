@@ -347,7 +347,7 @@ For an independent review, dispatch both `nexus-code-review-expert` and
 3. You pass both final messages to `nx codex review-collect --revision <the brief's revision>`.
    It says WAIT until both are in, HOLD when a reviewer saw a different tree or its
    message lacks the exact check line for that revision (dispatch a new reviewer for
-   that child only and resend the sibling's verdict), and FAILED for a child
+   that child only, resend the sibling's verdict, and name the new reviewer in `--child` in place of the ended one), and FAILED for a child
    that ended without a `## Verdict` block.
 
 Codex has no per-role tool limits, so the reviewers' read-only rule is advice in

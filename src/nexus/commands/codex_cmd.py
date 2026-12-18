@@ -232,6 +232,8 @@ def review_collect_cmd(state: Path | None, revision: str, children: tuple[str, .
     the check line without running the check, so --revision closes a stale or wrong-target
     check and is advisory beyond that.
     """
+    if not codex_review.REVISION_RE.fullmatch(revision):
+        raise click.UsageError(f"--revision must be the full 40- or 64-digit lowercase hex revision the brief names, not {revision!r}")
     try:
         if state is not None and sent:
             raise click.UsageError("--sent is for the stateless form; with --state, name the child with --record or --failed")
@@ -271,7 +273,10 @@ def review_collect_cmd(state: Path | None, revision: str, children: tuple[str, .
                    f"`{codex_review.OK} worktree=<path> head={revision} pins=<n>`, exactly as `nx codex review-check` prints it for this "
                    f"revision, so its check never finished or ran against another target, and the review is not a clean pass. "
                    f"That child has ended and a second verdict from it is refused: dispatch a new reviewer (a new task name) for "
-                   f"this child only ({' '.join(unchecked)}), with the brief unchanged, and resend the sibling's verdict as it stands.")
+                   f"this child only ({' '.join(unchecked)}), with the brief unchanged, and resend the sibling's verdict as it stands. Then call "
+                   f"review-collect again naming the new reviewer in --child (and --sent) in place of the ended one: keeping the ended "
+                   f"child in the roster holds on it for good. With --state, start a new state file, because the old one tracks the old "
+                   f"roster and refuses another.")
     raise SystemExit(1)
 
 

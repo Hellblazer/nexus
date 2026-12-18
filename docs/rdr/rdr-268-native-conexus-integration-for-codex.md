@@ -603,7 +603,11 @@ contains a `TARGET_MISMATCH` line, or that lacks that line (a bare `TARGET_OK`, 
 in a sentence, quote or code span, a truncated one, one for another revision), and
 it names the unchecked children apart from the mismatched ones. The remedy for an
 unchecked child is a new reviewer, with a new task name, for that child only, and
-the sibling's verdict resent, because the ended child's second verdict is refused.
+the sibling's verdict resent, because the ended child's second verdict is refused. The
+next call names the new reviewer in `--child` (and `--sent`) in place of the ended one,
+since an ended child left in the roster holds the collector for good; with `--state` the
+parent starts a new state file, because the old one tracks the old roster and refuses
+another.
 `FAILED` is a child that ended with no verdict or whose final message has no
 `## Verdict` block, `WAIT` while one is missing and `DONE` when both are in
 (nexus-c6t9v.2.7). The dispatch text
@@ -1367,8 +1371,8 @@ wrong-target check, and it is advisory, not enforced.
   (Step 9; `tests/test_codex_profiles.py`).
 - **Scenario**: Two independent reviewers on one revision. **Verify**: Both are
   dispatched by `agent_type`, each child gets only its own profile, effort and
-  brief, both verdicts are recorded, a `TARGET_MISMATCH` from either holds the
-  parent, and no manual inbox poll is used. The loopback test covers this
+  brief, both verdicts are recorded, a `TARGET_MISMATCH` from either, or a verdict with no exact check line for the
+  revision, holds the parent, and no manual inbox poll is used. The loopback test covers this
   against the bundled binary; the live run is behind `RDR268_LIVE=1` (Steps 10
   and 13).
 - **Scenario**: Sender labels from a Claude and a Codex sender, received on a

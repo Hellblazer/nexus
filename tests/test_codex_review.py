@@ -377,7 +377,7 @@ def test_a_mismatch_is_a_checked_verdict_and_both_kinds_of_hold_are_reported_tog
 def test_review_collect_needs_the_revision_and_refuses_a_malformed_one() -> None:
     for rev, fragment in ((None, "--revision"), ("abc", "revision")):
         code, out = _stateless(*AB, revision=rev)
-        assert code != 0 and fragment in out and "Traceback" not in out and "WAIT" not in out, out
+        assert code == 2 and fragment in out and "Traceback" not in out and "WAIT" not in out, out
 
 
 def test_review_collect_holds_each_forgery_and_a_check_for_another_revision_and_accepts_the_exact_line() -> None:
@@ -399,6 +399,35 @@ def test_the_remedy_names_the_unchecked_child_and_says_to_dispatch_a_new_reviewe
     assert rest.startswith("a_r1: ") and "b_r1" not in rest, "only the unchecked child is named; the mismatch id stays apart"
     assert f"head={REV}" in rest and "new reviewer" in rest and "this child only" in rest and "resend" in rest
     assert "return its verdict with that line first" not in rest, "the ended child cannot be told to resend"
+
+
+def test_following_the_printed_remedy_literally_reaches_done_stateless() -> None:
+    """HOLD on an unchecked a_r1; the parent dispatches a_r2, then names it in --child and --sent in place of a_r1."""
+    code, out = _stateless(*AB, "--sent", "a_r1", "--sent", "b_r1", stdin="=== verdict a_r1 ===\n" + _NO_CHECK + "=== verdict b_r1 ===\n" + VERDICT)
+    assert code == 1 and out.splitlines()[0] == "HOLD a_r1"
+    assert "--child" in out and "in place of the ended one" in out, "the remedy must say to swap the new reviewer into the roster"
+    code, out = _stateless("--child", "a_r2", "--child", "b_r1", "--sent", "a_r2", "--sent", "b_r1",
+                           stdin="=== verdict a_r2 ===\n" + VERDICT + "=== verdict b_r1 ===\n" + VERDICT)
+    assert code == 0 and out.startswith("DONE"), out
+    # Keeping the ended child in the roster is what the old remedy left the parent doing: it never reaches DONE.
+    code, out = _stateless("--child", "a_r1", "--child", "b_r1", "--child", "a_r2", "--sent", "a_r1", "--sent", "a_r2", "--sent", "b_r1",
+                           stdin="=== verdict a_r1 ===\n" + _NO_CHECK + "=== verdict a_r2 ===\n" + VERDICT + "=== verdict b_r1 ===\n" + VERDICT)
+    assert code == 1 and out.splitlines()[0] == "HOLD a_r1", out
+
+
+def test_following_the_printed_remedy_with_a_state_file_needs_a_new_state_file(tmp_path: Path) -> None:
+    old, new = tmp_path / "round1.json", tmp_path / "round2.json"
+    assert _collect(old, *AB) == (1, "WAIT a_r1 b_r1\n")
+    code, out = _collect(old, "--record", "b_r1", stdin=VERDICT)
+    assert code == 1 and out == "WAIT a_r1\n"
+    code, out = _collect(old, "--record", "a_r1", stdin=_NO_CHECK)
+    assert code == 1 and out.splitlines()[0] == "HOLD a_r1" and "new state file" in out
+    code, out = _collect(old, "--child", "a_r2", "--child", "b_r1")
+    assert code != 0 and "already tracks a_r1, b_r1" in out, "the old state file refuses the new roster"
+    assert _collect(new, "--child", "a_r2", "--child", "b_r1") == (1, "WAIT a_r2 b_r1\n")
+    assert _collect(new, "--record", "b_r1", stdin=VERDICT) == (1, "WAIT a_r2\n")
+    code, out = _collect(new, "--record", "a_r2", stdin=VERDICT)
+    assert code == 0 and out.startswith("DONE"), out
 
 
 def test_the_done_summary_shows_the_check_line_only_when_it_is_the_exact_line() -> None:

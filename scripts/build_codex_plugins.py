@@ -120,7 +120,7 @@ def _spawn(role: str | None, roles: dict[str, tuple[str, ...]]) -> str:
              f"`'\\''`; use no here document, because a read-only parent's shell cannot create the temporary file it needs). It "
              f"writes no file, so it runs in a read-only parent; call "
              f"it again with all the messages known each time. Act on the first word it prints: HOLD (a target mismatch, or a verdict without the exact `TARGET_OK` line review-check prints for that revision: dispatch "
-             f"a new reviewer for that child only and resend the sibling's verdict), "
+             f"a new reviewer for that child only, resend the sibling's verdict, and call again with the new reviewer named in `--child` and `--sent` in place of the ended one), "
              f"FAILED (no verdict, or no `## Verdict` block), WAIT (call `wait_agent` again) or DONE. Hold on every verdict "
              f"until it prints DONE. " if role in READ_ONLY_ROLES else "")
     return (base + f", a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, "
