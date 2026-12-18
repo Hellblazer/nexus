@@ -58,7 +58,11 @@ def retry_past_deadline(timed_out: bool, hook_left: float | None, attempt_s: flo
     """Whether the self-heal re-send of an attempt that timed out is skipped: the caller minted a hook deadline
     (``data_token.mint_deadline``, *hook_left* seconds still left) and it cannot hold another attempt of *attempt_s*
     seconds. With no deadline minted it is never skipped. An attempt that timed out has spent its whole timeout, so a
-    re-send under a deadline of that same size would outlive it by a full timeout (RDR-268 Step 5)."""
+    re-send under a deadline of that same size would outlive it by a full timeout (RDR-268 Step 5).
+
+    A skipped timeout also skips the re-resolve of the endpoint and the invalidation of the token that come with the re-send:
+    the error is raised as it is. *attempt_s* is the read timeout, which bounds the whole attempt only where the connect,
+    write and pool timeouts equal it, as they do for every store in the tree (a bare number or ``httpx.Timeout(n)``)."""
     return timed_out and hook_left is not None and hook_left <= (attempt_s or 0.0)
 
 
