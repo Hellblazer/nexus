@@ -63,6 +63,9 @@ UNVERIFIED = "unverified"
 UNATTESTED = "unattested"
 AGENT_MAIL = "agent mail"
 
+#: Seconds one drain or batch may spend on sender lookups in :func:`sender_resolver`; ``mail_peek`` budgets for it under the hook's timeout.
+SENDER_LOOKUP_S: float = 0.5
+
 #: Why a row is unverified, for renderers that word each case differently.
 CASE_MISMATCH = "mismatch"  # the claim differs from a session the engine wrote down
 CASE_UNRESOLVED = "unresolved"  # no current binding available for an identity claim
@@ -124,10 +127,10 @@ def sender_resolver(
 
     A standalone sender has no file on the receiver's host. Consult the session
     index on a local miss only. Cache hits and misses for this drain or batch
-    and share half a second of lookup time, reserving the drain's ack budget.
+    and share :data:`SENDER_LOOKUP_S` of lookup time, reserving the drain's ack budget.
     """
     seen: dict[str, str] = {}
-    remaining = 0.5
+    remaining = SENDER_LOOKUP_S
 
     def resolve(session: str) -> str:
         nonlocal remaining

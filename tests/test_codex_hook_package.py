@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from nexus import tuple_sender
 from nexus._hook_runtime.entry import VERB_TABLE
 from nexus.hooks.codex_session_start import SESSION_CONTEXT_MAX_BYTES
 from nexus.mcp import mail_peek
@@ -89,8 +90,8 @@ def test_the_prompt_hook_is_the_argument_free_mailbox_peek_tool_with_a_whole_sec
     assert (prompt["type"], prompt["server"], prompt["tool"], prompt["input"]) == ("mcp_tool", "nexus", "mailbox_peek", {})
     # The decision was 2.5 s; Codex counts whole seconds, so the hook declares 3 s. The tool bounds its own engine read at 1.5 s.
     assert prompt["timeout"] == 3
-    # The 0.5 s is the sender-lookup allowance after the engine read (mail_peek docstring, "Time"): the read and the lookups fit the hook's budget.
-    assert mail_peek.READ_DEADLINE_S + 0.5 < prompt["timeout"]
+    # The sender-lookup allowance comes after the engine read (mail_peek docstring, "Time"): the read and the lookups fit the hook's budget.
+    assert mail_peek.READ_DEADLINE_S + tuple_sender.SENDER_LOOKUP_S < prompt["timeout"]
 
 
 def test_session_end_fits_the_cap_and_session_start_may_carry_what_the_hook_prints() -> None:
