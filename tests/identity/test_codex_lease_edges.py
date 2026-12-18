@@ -250,6 +250,43 @@ def test_a_listener_added_while_a_lease_is_bound_hears_of_its_identity_at_once(m
     assert heard == [lease.identity], "with no lease there is nothing to hear"
 
 
+def test_a_refresh_answered_identity_token_required_starts_a_codex_identity_again_in_the_same_tick(
+        machine: Machine, tmp_path: Path) -> None:
+    """RDR-268 Open Question 1 (nexus-c6t9v.2.21). A Claude-owned lease stops refreshing at this 403 and waits for the next
+    SessionStart bind (``test_bind_refresh_token.py``); a process-owned one has no hook, so the lapse leads to a start of the
+    same identity from the same process, with no token, and a fresh token at the same address."""
+    from structlog.testing import capture_logs  # noqa: PLC0415
+
+    lease = _lease(machine, tmp_path)
+    heard: list[str | None] = []
+    identity_lease.add_identity_listener(heard.append)
+    try:
+        assert lease.tick().pending_bound
+        first, token = lease.identity, lease.token
+        real, refreshes = machine.engine.bind, []
+
+        def refuse_refresh(identity, event, generation, evidence=None, **kwargs):
+            if event == "refresh":
+                refreshes.append(identity)
+                raise IdentityApiError(403, "identity_token_required", "the token has expired", {})
+            return real(identity, event, generation, evidence, **kwargs)
+
+        machine.engine.bind = refuse_refresh  # type: ignore[method-assign]
+        machine.now[0] += 700  # under 3000 s of the hour left: a refresh is due
+        with capture_logs() as logs:
+            report = lease.tick()
+        assert len([e for e in logs if e.get("consequence") == identity_lease.TOKEN_LAPSED_NOTICE]) == 1
+        assert report.pending_bound and lease.bound and lease.identity == first and lease.token != token
+        assert len(refreshes) == 1 and [c[1] for c in machine.engine.ids_called("bind")] == ["start"], (
+            "one refused refresh, then one start of the same identity")
+        assert len(machine.engine.ids_called("create_ephemeral")) == 1
+        assert heard == [first, None, first], "the mailbox listeners heard of the lapse and of the recovery"
+        machine.now[0] += identity_lease.HEARTBEAT_S
+        assert lease.tick().renewed and lease.bound
+    finally:
+        identity_lease.remove_identity_listener(heard.append)
+
+
 def test_a_process_whose_os_start_time_is_unreadable_has_no_session(monkeypatch) -> None:
     class _Procs:
         host = HOST
