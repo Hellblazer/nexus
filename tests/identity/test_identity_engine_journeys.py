@@ -32,6 +32,7 @@ from nexus.identity import token_header
 #: pointer through the real opener, against this tenant's engine.
 REAL_RESUME_POINTER_STORE = True
 from tests.identity import (
+    test_codex_rebind_engine,
     test_group_journeys,
     test_identity_step4,
     test_hook_leg,
@@ -80,6 +81,9 @@ JOURNEYS = (
     # RDR-268 Step 4 (nexus-c6t9v.1.9): the mailbox_peek tool against the engine's owner-only route. The rows send identity
     # tokens and reset the same caches; they assert the engine issued one, so an engine without Step 2 fails them.
     _journey(test_mailbox_peek_engine, "mpk", cleanup=token_header.reset_for_tests),
+    # RDR-268 Open Questions 1 and 3 (nexus-c6t9v.2.20, .2.21): a Codex thread's mail across a restart and a lease lapse, with
+    # the data credential. The rows send identity tokens and reset the same caches.
+    _journey(test_codex_rebind_engine, "crb", cleanup=token_header.reset_for_tests),
 )
 
 
