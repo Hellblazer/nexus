@@ -580,22 +580,33 @@ write that breaks the rule is stamped with the child thread's own identity
 
 The parent builds each reviewer's brief with `nx codex review-brief` (the task,
 the physical worktree, the full revision, the SHA-256 of every pinned
-uncommitted file, the acceptance condition, the handback shape). The child runs
-`nx codex review-check` before it reads code; it prints `TARGET_OK` only when
+uncommitted file, the acceptance condition, the handback shape: the check line
+first, then the verdict and gate-record blocks). The child runs
+`nx codex review-check` before it reads code; it prints the line
+`TARGET_OK worktree=<path> head=<revision> pins=<n>` only when
 the worktree, the HEAD, each pinned digest and `git status --porcelain` agree
 with the brief, so an unpinned change gives `TARGET_MISMATCH` unless the brief
 was built with `--committed-only`. A tracked file deleted in the work tree is
 pinned as `DELETED`. The reviewers write nothing into a worktree they may share,
 because a new file would show to the other's check as an uncommitted change. The
 parent passes every message it holds, in one call on standard input, to
-`nx codex review-collect` (it writes no file, so a read-only parent can run it;
-`--state FILE` keeps a collector between calls instead). The parent names each
+`nx codex review-collect --revision <the brief's revision>` (it writes no file, so
+a read-only parent can run it; `--state FILE` keeps a collector between calls
+instead). The parent names each
 child whose message it pipes in with `--sent`, and the headers in the input must
 be exactly those children, since a reviewer's own text may imitate a sibling's
-header line. It prints `HOLD` for a
-verdict that contains a `TARGET_MISMATCH` line, `FAILED` for a child that ended
-with no verdict or whose final message has no `## Verdict` block, `WAIT` while
-one is missing and `DONE` when both are in (nexus-c6t9v.2.7). The dispatch text
+header line. It fails closed (nexus-c6t9v.2.10; the exact-line requirement is the
+review round after it): a verdict counts as checked only when its
+final message holds the exact line `review-check` prints for that revision, at
+the start of a line with no markdown prefix. It prints `HOLD` for a verdict that
+contains a `TARGET_MISMATCH` line, or that lacks that line (a bare `TARGET_OK`, one
+in a sentence, quote or code span, a truncated one, one for another revision), and
+it names the unchecked children apart from the mismatched ones. The remedy for an
+unchecked child is a new reviewer, with a new task name, for that child only, and
+the sibling's verdict resent, because the ended child's second verdict is refused.
+`FAILED` is a child that ended with no verdict or whose final message has no
+`## Verdict` block, `WAIT` while one is missing and `DONE` when both are in
+(nexus-c6t9v.2.7). The dispatch text
 passes `reasoning_effort` when `spawn_agent` lists that property, and omits it
 where it does not. The reviewer rule names `nx_answer` and `nx_answer_report`
 as writes (they save a grown plan and a telemetry row), so a reviewer retrieves
@@ -1025,7 +1036,10 @@ for any missing handback (built: `nx codex review-brief`, `review-check` and
 the profile is listed and fall back to the role skill when it is not (Agents and
 enforcement). A loopback test drives the bundled binary through a parent that
 dispatches both reviewers, checks that each child gets only its own profile,
-effort and brief, and that the parent holds across both verdicts. This step
+effort and brief, and that the parent holds across both verdicts. The
+fail-closed case is tested too: a verdict with a bare `TARGET_OK`, a marker in a
+sentence, quote or code span, or the line for another revision is held as
+unchecked, and the exact line for the brief's revision is let through. This step
 depends on Step 9.
 
 #### Step 11: Codex hook-response adapter
@@ -1067,8 +1081,8 @@ dispatches the code review expert and the substantive critic on the same
 revision and records both verdicts. Parent mode: read-only, which
 268-research-12 showed stops the reviewers' filesystem writes. It does not stop
 their Nexus writes (268-research-19); the advisory rule covers those. The parent
-collects with `nx codex review-collect` in its stateless form, which writes no
-file; a read-only parent's zsh cannot create a here document's temporary file, so
+collects with `nx codex review-collect --revision <the brief's revision>` in its
+stateless form, which writes no file; a read-only parent's zsh cannot create a here document's temporary file, so
 the messages are piped in with `printf` (268-research-24).
 
 #### Step 14: MCP reload with unchanged configuration (must pass)
@@ -1130,6 +1144,12 @@ workflow usable, and that the Claude distribution continues to load its
 existing hooks. Record which guardrails are enforced and which are advisory on
 each tested surface. Broader role coverage and idle wake are separate
 decisions.
+
+One row for that record is already known (nexus-c6t9v.3.13 holds the table; it is
+not written yet): the reviewer check line. `nx codex review-collect` trusts its
+children's output, so a child that knows the revision can still print the check
+line without running the check. Requiring the revision closes a stale or
+wrong-target check, and it is advisory, not enforced.
 
 ## Open Questions
 
@@ -1259,7 +1279,7 @@ decisions.
   bundled 0.177.4 binary and the signed-in account's model (`gpt-6-luna`): a
   parent at `low` effort dispatched `nexus-code-review-expert` by `agent_type`;
   the child's instructions held the whole generated profile and the parent's did
-  not, the child ran at `high`, ran `nx codex review-check`, saw `TARGET_OK`, and
+  not, the child ran at `high`, ran `nx codex review-check`, saw the `TARGET_OK` line, and
   ended with the verdict and gate-record blocks (268-research-24;
   `tests/test_codex_reviewers_live.py`, run with `RDR268_LIVE=1`). The child had
   no Nexus tools there, so live attribution of a child's Nexus write is owed.
@@ -1545,3 +1565,4 @@ New Dependencies.
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): `nx codex review-collect` fails closed (the collector hold, nexus-c6t9v.2.10: a verdict whose check never finished is held) and now requires `--revision` and the exact `TARGET_OK worktree=<path> head=<revision> pins=<n>` line (the review round after it; a bare marker, a marked-up one and one for another revision hold); the remedy is a new reviewer for the unchecked child only; the child starts its final message with the check line; the limit that the collector trusts its children's output (advisory beyond a stale or wrong-target check) is recorded under Step 18. |
