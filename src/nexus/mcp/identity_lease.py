@@ -676,13 +676,17 @@ class IdentityLease:
     def _ready(self) -> bool:
         return not (self.identity is None or self._token_lapsed or self._live_token() is None or self._suspect)
 
-    def suspect(self) -> None:
-        """The engine refused this lease's token on a read (401 or 403) while the lease holds it live: its clock and the
-        engine's differ (RDR-268 Open Question 1). The next :meth:`ensure_live` or :meth:`tick` takes it as a lapse and starts
-        the identity again, without waiting for a scheduled refresh. Process-owned leases only: a Claude-owned lease binds
-        again through its SessionStart hook."""
-        if self._process_session is not None:
-            self._suspect = True
+    def suspect(self, held: str | None = None) -> None:
+        """The engine refused a token of this lease on a read (RDR-268 Open Question 1) while the lease holds it live: its
+        clock and the engine's differ. The next :meth:`ensure_live` or :meth:`tick` takes it as a lapse and starts the
+        identity again, without waiting for a scheduled refresh. *held* is the token the refused request carried: a lease that
+        holds another one by now was rebound since, and the refusal is about the old one. Process-owned leases only: a
+        Claude-owned lease binds again through its SessionStart hook."""
+        if self._process_session is None:
+            return
+        with self._lock:
+            if held is None or self.token == held:
+                self._suspect = True
 
     def _take_suspect(self) -> None:
         """Turn a suspicion into the lapse :meth:`_recover_lapse` recovers, when the lease still holds a live token."""

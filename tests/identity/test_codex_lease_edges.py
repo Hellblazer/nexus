@@ -7,6 +7,7 @@ table, no network."""
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 
 from nexus.identity import token_contract, token_header
 from nexus.identity.bind_client import IdentityApiError
-from nexus.mcp import identity_lease
+from nexus.mcp import identity_lease, thread_identity
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
 from tests._mcp_inproc import call_tool
 from tests.identity.codex_machine import THREAD_A, Machine, T0, release
@@ -287,6 +288,149 @@ def test_a_refresh_answered_identity_token_required_starts_a_codex_identity_agai
         identity_lease.remove_identity_listener(heard.append)
 
 
+def _peek_fails(server: MCPServer, **failure) -> str:
+    """One prompt's mailbox read against an engine that fails as *failure* says (``codex_machine.Machine.process``)."""
+    result = call_tool(server, "peek_fails", failure, meta={"threadId": THREAD_A, "sessionId": THREAD_A})
+    assert not result.is_error, result.content
+    text = result.content[0].text if result.content else ""
+    return json.loads(text)["hookSpecificOutput"]["additionalContext"] if text else ""
+
+
+def _lease_of(thread: str) -> IdentityLease:
+    return thread_identity._IDENTITIES.lease(thread)  # noqa: SLF001 — the registry the install made
+
+
+@pytest.fixture
+def peek_state():
+    from nexus.mcp import mail_peek  # noqa: PLC0415
+
+    mail_peek.reset_for_tests()
+    yield mail_peek
+    mail_peek.reset_for_tests()
+
+
+@pytest.fixture
+def noted(monkeypatch):
+    """Set once the read's failure has been put to the lease, whichever thread did it and whatever it decided."""
+    done = threading.Event()
+    real = thread_identity.suspect_current
+
+    def wrapped(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(thread_identity, "suspect_current", wrapped)
+    return done
+
+
+@pytest.mark.parametrize("failure, marks", [
+    ({"status": 401}, True),
+    ({"status": 403, "error": "identity_token_required"}, True),
+    ({"status": 403, "error": "not_owner"}, False),
+    ({"status": 403}, False),
+    ({"status": 500}, False),
+    ({"kind": "timeout"}, False),
+    ({"kind": "value"}, False),
+], ids=["401", "403-token-required", "403-other-code", "403-no-code", "500", "timeout", "value-error"])
+def test_only_the_engines_refusal_of_a_token_marks_the_lease(machine: Machine, peek_state, failure: dict, marks: bool) -> None:
+    """A 401 (its body is a bare ``unauthorized``, so any 401 counts) and a 403 ``identity_token_required`` mean the engine
+    refused this lease's token; a scope refusal or edge 403, a server error, a timeout and a bad answer do not."""
+    server = machine.process()
+    _who(server, THREAD_A)
+    assert _peek_fails(server, **failure) == peek_state.NOTICE_UNCHECKED
+    assert _lease_of(THREAD_A)._suspect is marks  # noqa: SLF001
+
+
+def test_a_refusal_that_arrives_after_the_read_deadline_still_marks_the_lease(
+        machine: Machine, peek_state, noted: threading.Event, monkeypatch) -> None:
+    """In production a 401 runs the store's re-mint ladder inside the read's bounded wait; a ladder that overruns leaves the
+    caller with a ``TimeoutError`` and the real refusal in the worker. The worker tells the lease, not the caller."""
+    monkeypatch.setattr(peek_state, "READ_DEADLINE_S", 0.3)
+    server = machine.process()
+    _who(server, THREAD_A)
+    assert _peek_fails(server, status=401, late=True) == peek_state.NOTICE_UNCHECKED, "the prompt did not wait for it"
+    assert not _lease_of(THREAD_A)._suspect  # noqa: SLF001
+    machine.gate.set()
+    assert noted.wait(5), "the late refusal was never put to the lease"
+    assert _lease_of(THREAD_A)._suspect  # noqa: SLF001
+
+
+def test_a_refusal_of_an_older_token_does_not_mark_a_lease_that_was_rebound_since(
+        machine: Machine, peek_state, noted: threading.Event, monkeypatch) -> None:
+    monkeypatch.setattr(peek_state, "READ_DEADLINE_S", 0.3)
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    assert _peek_fails(server, status=401, late=True) == peek_state.NOTICE_UNCHECKED   # the read went out with before's token
+    machine.now[0] += 4000
+    after = _who(server, THREAD_A)                                                     # a sleep lapsed it and it was rebound
+    assert after["token"] != before["token"]
+    machine.gate.set()
+    assert noted.wait(5)
+    assert not _lease_of(THREAD_A)._suspect, "the refusal was for a token this lease no longer holds"  # noqa: SLF001
+    lease = _lease_of(THREAD_A)
+    lease.suspect(after["token"])
+    assert lease._suspect, "a refusal of the token it holds does mark it"  # noqa: SLF001
+
+
+def test_a_start_refused_after_a_mark_leaves_the_lease_lapsed_and_retries_by_the_back_off(
+        machine: Machine, peek_state) -> None:
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    real, starts = machine.engine.bind, []
+
+    def refuse_start(identity, event, generation, evidence=None, **kwargs):
+        if event == "start":
+            starts.append(identity)
+            raise IdentityApiError(503, "unavailable", "the engine cannot start it now", {})
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = refuse_start  # type: ignore[method-assign]
+    _peek_fails(server, status=401)
+    assert _who(server, THREAD_A) == {"identity": None} and len(starts) == 1, "lapsed, and tried once"
+    for _ in range(3):
+        _who(server, THREAD_A)
+    assert len(starts) == 1, "calls inside the window do not ask again"
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    _who(server, THREAD_A)
+    assert len(starts) == 2, "a later call tries again"
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1, "no second identity beside the lapsed one"
+    machine.engine.bind = real  # type: ignore[method-assign]
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    after = _who(server, THREAD_A)
+    assert after["identity"] == before["identity"] and after["token"] != before["token"]
+
+
+@pytest.mark.parametrize("status, code", [(404, "unknown_identity"), (409, "not_held")])
+def test_a_start_the_engine_answers_404_or_409_after_a_mark_goes_down_the_existing_lapse_path(
+        machine: Machine, peek_state, status: int, code: str) -> None:
+    """The mark adds no recovery of its own: a start the engine will not take (the identity ended or was reaped meanwhile)
+    is the lapse path of ``_recover_lapse``, which binds again through ``_bind_process`` and lets the listeners know."""
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    real = machine.engine.bind
+
+    def refuse_start(identity, event, generation, evidence=None, **kwargs):
+        if event == "start":
+            raise IdentityApiError(status, code, "the engine will not start it", {})
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = refuse_start  # type: ignore[method-assign]
+    heard: list[str | None] = []
+    identity_lease.add_identity_listener(heard.append)
+    try:
+        _peek_fails(server, status=401)
+        after = _who(server, THREAD_A)
+    finally:
+        identity_lease.remove_identity_listener(heard.append)
+    assert after["identity"] == before["identity"] and after["token"] != before["token"], (
+        "the process still holds the identity, so the bind that follows resumes it: no second identity, a new token")
+    assert [c[1] for c in machine.engine.ids_called("bind")] == ["resume"]
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+    assert heard == [None, before["identity"]], "the listeners heard of the lapse and then of the identity"
+
+
 def test_repeated_refusals_of_a_live_token_make_one_start_per_back_off_window(machine: Machine) -> None:
     """RDR-268 Open Question 1 (nexus-c6t9v.2.21): a 401 on the mailbox read marks the thread's lease suspect and the next
     call starts the identity again, once per ``ENSURE_RETRY_S``, so an engine that keeps refusing is not asked at every prompt."""
@@ -299,9 +443,7 @@ def test_repeated_refusals_of_a_live_token_make_one_start_per_back_off_window(ma
         return len([c for c in machine.engine.ids_called("bind") if c[1] == "start"])
 
     def refused() -> str:
-        result = call_tool(server, "peek_refused", meta={"threadId": THREAD_A, "sessionId": THREAD_A})
-        assert not result.is_error, result.content
-        return json.loads(result.content[0].text)["hookSpecificOutput"]["additionalContext"]
+        return _peek_fails(server)
 
     from nexus.mcp import mail_peek  # noqa: PLC0415
 

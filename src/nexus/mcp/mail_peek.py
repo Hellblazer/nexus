@@ -169,13 +169,38 @@ def bind_timed_out() -> None:
     _count_failure(time.monotonic(), "bind:timeout")
 
 
-def _note_refusal(exc: Exception) -> None:
-    """A 401 or 403 on the engine read: the token this lease held live was refused (the engine's clock ran ahead of the
-    lease's). Tell the call's own lease, so its next call starts the identity again (Open Question 1)."""
-    if getattr(getattr(exc, "response", None), "status_code", None) in (401, 403):
-        from nexus.mcp import thread_identity  # noqa: PLC0415 — deferred, as in :func:`_scope`
+def _note_refusal(exc: Exception, held: str | None) -> None:
+    """A refusal of the token on the engine read: tell the call's own lease, so its next call starts the identity again
+    (Open Question 1). That is a 401, whose body is a bare ``unauthorized`` and cannot be told from any other (so any 401
+    counts), or a 403 whose error is ``identity_token_required``; a scope refusal, an edge 403, a server error or a timeout
+    are not. *held* is the token the read carried: the lease ignores a refusal of one it no longer holds. Never raises."""
+    try:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        if status == 403:
+            from nexus.identity import token_contract  # noqa: PLC0415 — deferred, as in :func:`_scope`
 
-        thread_identity.suspect_current()
+            body = response.json()
+            if not isinstance(body, dict) or body.get("error") != token_contract.TOKEN_REQUIRED_CODE:
+                return
+        elif status != 401:
+            return
+        from nexus.mcp import thread_identity  # noqa: PLC0415
+
+        thread_identity.suspect_current(held)
+    except Exception as noted:  # noqa: BLE001 -- the prompt's answer never depends on the lease being told
+        _log.debug("mailbox_peek_refusal_not_noted", error=type(noted).__name__)
+
+
+def _read_noting_refusal(read: Callable[[dict[str, Any], float], Any], payload: dict[str, Any], timeout: float,
+                         held: str | None) -> Any:
+    """*read*, with a refusal noted on the thread that raised it: a store that re-mints and retries a 401 can outlive the
+    caller's deadline, and the refusal must not be lost with it."""
+    try:
+        return read(payload, timeout)
+    except Exception as exc:  # noqa: BLE001 -- re-raised
+        _note_refusal(exc, held)
+        raise
 
 
 def _valid(raw: Any) -> list[dict[str, Any]]:
@@ -250,6 +275,7 @@ def _peek(deps: Deps) -> str:
         record = None
     if record is None:
         return response(NOTICE_UNCHECKED)       # no token: no network call, and nothing for the breaker to count
+    held = getattr(record, "token", None)
     scope = deps.scope()
     supported = _STATE.capability
     if supported is None:
@@ -275,9 +301,8 @@ def _peek(deps: Deps) -> str:
     if left <= 0:
         return response(NOTICE_UNCHECKED)
     try:
-        refs = _valid(_bounded(lambda: deps.read(payload, max(left, 0.05)), left))
+        refs = _valid(_bounded(lambda: _read_noting_refusal(deps.read, payload, max(left, 0.05), held), left))
     except Exception as exc:  # noqa: BLE001
-        _note_refusal(exc)
         return _failed(deps, f"read:{type(exc).__name__}")
     with _STATE.lock:
         _STATE.failures = 0

@@ -6,6 +6,7 @@ process table, a probe server that ``thread_identity.install`` wires, and a fake
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -52,6 +53,8 @@ class Machine:
         self.scratch_built: list[FakeScratch] = []
         self.drained: list[tuple[str, list[str]]] = []
         self.no_lease: set[str] = set()
+        #: released by a test to let a *late* failing read of ``peek_fails`` answer
+        self.gate = threading.Event()
 
     def process(self) -> MCPServer:
         self._pid += 1
@@ -84,18 +87,28 @@ class Machine:
                                "scratch": store.session_id, "store": id(store)})
 
         @server.tool()
-        def peek_refused() -> str:
-            """The mailbox read, with an engine that answers 401: what the lease is told is the production seam's."""
+        def peek_fails(kind: str = "http", status: int = 401, error: str = "", late: bool = False) -> str:
+            """The mailbox read, with an engine that fails: an ``HTTPStatusError`` of *status* (its body names *error* when
+            given), a ``TimeoutError`` or a ``ValueError``. A *late* failure waits for ``machine.gate`` first, so it arrives
+            after the read deadline. What the lease is told is the production seam's."""
             import httpx  # noqa: PLC0415
 
             from nexus.mcp import mail_peek  # noqa: PLC0415
 
-            def refuse(payload, timeout):
+            def fail(payload, timeout):
+                if late:
+                    self.gate.wait(5)
+                if kind == "timeout":
+                    raise TimeoutError("the engine did not answer")
+                if kind == "value":
+                    raise ValueError("unreadable")
                 request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
-                raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+                body = {"error": error} if error else None
+                raise httpx.HTTPStatusError(str(status), request=request,
+                                            response=httpx.Response(status, json=body, request=request))
 
             return mail_peek.peek(mail_peek.Deps(scope=lambda: "thread:t", token=token_header.verified_current,
-                                                 capability=lambda timeout: True, read=refuse,
+                                                 capability=lambda timeout: True, read=fail,
                                                  identity_of=lambda: (lambda session: "")))
 
         thread_identity.install(server, host="codex", build=build, build_scratch=self.scratch, drain=self.drain)
