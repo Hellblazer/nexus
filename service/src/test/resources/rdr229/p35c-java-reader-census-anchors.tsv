@@ -186,15 +186,15 @@ service/src/main/java/dev/nexus/service/db/PdfStubMetadataReads.java	177	catalog
 service/src/main/java/dev/nexus/service/db/PdfStubMetadataReads.java	186	catalog_collections	name	select	return ctx.select(cols.NAME, cols.EMBEDDING_MODEL, cols.COLLECTION_ID).from(cols)
 service/src/main/java/dev/nexus/service/db/PdfStubMetadataReads.java	188	catalog_collections	name	order_by	.orderBy(cols.NAME, cols.COLLECTION_ID);
 service/src/main/java/dev/nexus/service/db/PendingSweep.java	101	chunk_orphaned_at	collection	where	.and(CHUNK_ORPHANED_AT.COLLECTION.eq(collection)) // the primary key's prefix (tenant_id, collection, chash)
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	81	chunks	metadata.origin_collection	accessor_def	private static final Field<String> ORIGIN_TAG = DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection");
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	95	chunks	metadata.origin_collection	expr	: ORIGIN_TAG.eq(origin);
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	100	chunks	metadata.origin_collection	expr	return ORIGIN_ID.isNull().and(ORIGIN_TAG.eq(origin));
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	261	catalog_collections	name	expr	.and(exceptName == null ? DSL.noCondition() : twin.NAME.ne(exceptName))
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	279	chunks	metadata.origin_collection	expr	Condition untaggedHere = ORIGIN_TAG.isNull()
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	300	catalog_collections	name	where	.and(CATALOG_COLLECTIONS.NAME.eq(name))
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	360	catalog_collections	name	select	Field<String> label = DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	442	catalog_collections	name	where	.where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(to))
-service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	465	chunks	metadata.origin_collection	where	.and(ORIGIN_TAG.isDistinctFrom(to)))
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	170	chunks	metadata.origin_collection	accessor_def	private static final Field<String> ORIGIN_TAG = DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection");
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	184	chunks	metadata.origin_collection	expr	: ORIGIN_TAG.eq(origin);
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	189	chunks	metadata.origin_collection	expr	return ORIGIN_ID.isNull().and(ORIGIN_TAG.eq(origin));
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	350	catalog_collections	name	expr	.and(exceptName == null ? DSL.noCondition() : twin.NAME.ne(exceptName))
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	368	chunks	metadata.origin_collection	expr	Condition untaggedHere = ORIGIN_TAG.isNull()
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	389	catalog_collections	name	where	.and(CATALOG_COLLECTIONS.NAME.eq(name))
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	449	catalog_collections	name	select	Field<String> label = DSL.coalesce(DSL.field(DSL.select(c.NAME).from(c)
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	531	catalog_collections	name	where	.where(CATALOG_COLLECTIONS.TENANT_ID.eq(tenant)).and(CATALOG_COLLECTIONS.NAME.eq(to))
+service/src/main/java/dev/nexus/service/db/QuarantineOrigin.java	554	chunks	metadata.origin_collection	where	.and(ORIGIN_TAG.isDistinctFrom(to)))
 service/src/main/java/dev/nexus/service/db/ReembedJobHold.java	46	?	source_collection	expr	Field<String> sourceName = DSL.field(DSL.name("nexus", "reembed_jobs", "source_collection"), String.class);
 service/src/main/java/dev/nexus/service/db/ReembedJobHold.java	47	reembed_jobs	target_collection	expr	Field<String> targetName = DSL.field(DSL.name("nexus", "reembed_jobs", "target_collection"), String.class);
 service/src/main/java/dev/nexus/service/db/RegistryLive.java	326	catalog_collections	superseded_by	expr	: c.SUPERSEDED_BY.eq(DSL.inline("")).and(c.SUPERSEDED_BY_ID.isNull()));
@@ -258,33 +258,33 @@ service/src/main/java/dev/nexus/service/vectors/PciBuilderSession.java	129	?	col
 service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	223	catalog_collections	name	select	ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
 service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	231	catalog_collections	name	select	ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.COLLECTION_ID, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
 service/src/main/java/dev/nexus/service/vectors/PciGate3Coverage.java	232	catalog_collections	superseded_by	select	CATALOG_COLLECTIONS.SUPERSEDED_BY)
-service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	169	chunks	collection	where	.and(CHUNKS.COLLECTION.eq(collection))
-service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	195	catalog_collections	name	select	return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID,
-service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	202	catalog_collections	name	select	return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
-service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	203	catalog_collections	superseded_by	select	CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.COLLECTION_ID)
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	190	chunks	collection	where	.and(CHUNKS.COLLECTION.eq(collection))
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	216	catalog_collections	name	select	return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE, CATALOG_COLLECTIONS.SUPERSEDED_BY_ID,
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	223	catalog_collections	name	select	return tx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.LIFECYCLE_STATE,
+service/src/main/java/dev/nexus/service/vectors/PciIdBuilds.java	224	catalog_collections	superseded_by	select	CATALOG_COLLECTIONS.SUPERSEDED_BY, CATALOG_COLLECTIONS.COLLECTION_ID)
 service/src/main/java/dev/nexus/service/vectors/PciLeafCounting.java	97	chunks	collection	where	.and(ch.collection().eq(collection))
 service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	177	?	collection	expr	private static final org.jooq.Field<String> CHUNK_NAME_KEY_COLUMN = DSL.field(DSL.name("collection"), String.class);
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5109	catalog_collections	name	select	return ctx.selectDistinct(CATALOG_COLLECTIONS.NAME)
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5116	catalog_collections	name	order_by	.orderBy(CATALOG_COLLECTIONS.NAME);
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5878	collection_vector_stats	collection	select	return ctx.select(COLLECTION_VECTOR_STATS.COLLECTION, COLLECTION_VECTOR_STATS.DIM,
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5890	catalog_collections	name	join_on	: CATALOG_COLLECTIONS.NAME.eq(COLLECTION_VECTOR_STATS.COLLECTION)))
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5890	collection_vector_stats	collection	join_on	: CATALOG_COLLECTIONS.NAME.eq(COLLECTION_VECTOR_STATS.COLLECTION)))
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5892	collection_vector_stats	collection	order_by	.orderBy(COLLECTION_VECTOR_STATS.COLLECTION.asc(), COLLECTION_VECTOR_STATS.DIM.asc())
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5993	catalog_collections	name	select	ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6003	catalog_collections	name	order_by	.orderBy(CATALOG_COLLECTIONS.NAME.asc())
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6302	catalog_documents	physical_collection	where	AND d2.physical_collection = ?
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6320	catalog_document_chunks	collection	where	AND own_manifest.collection = c.collection
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6320	chunks	collection	where	AND own_manifest.collection = c.collection
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6367	catalog_document_chunks	collection	where	count(*) FILTER (WHERE m.collection = c.collection) AS own_count
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6367	chunks	collection	where	count(*) FILTER (WHERE m.collection = c.collection) AS own_count
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6373	chunks	collection	where	AND c.collection = ?
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7458	gc_audit	collection	select	.select(GC_AUDIT.OPERATION, GC_AUDIT.COLLECTION, GC_AUDIT.CHASH_COUNT, GC_AUDIT.CHASHES, GC_AUDIT.DETAILS,
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7488	catalog_collections	name	where	.and(CATALOG_COLLECTIONS.NAME.eq(storedLabel)).and(CollectionSelector.live())
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7618	chunks	metadata.origin_collection	accessor_def	Field<String> originStamp = DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection");
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7619	chunks	metadata.origin_collection	expr	org.jooq.Condition fromThisOrigin = RestoreOriginMarker.windowOrigin(gate3, tenant, originCollection, originStamp);
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7788	catalog_collections	name	select	ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7791	catalog_collections	name	where	.and(CATALOG_COLLECTIONS.NAME.eq(reaperName).or(DSL.exists(
-service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7797	catalog_collections	name	result	.fetch(CATALOG_COLLECTIONS.NAME);
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5127	catalog_collections	name	select	return ctx.selectDistinct(CATALOG_COLLECTIONS.NAME)
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5134	catalog_collections	name	order_by	.orderBy(CATALOG_COLLECTIONS.NAME);
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5896	collection_vector_stats	collection	select	return ctx.select(COLLECTION_VECTOR_STATS.COLLECTION, COLLECTION_VECTOR_STATS.DIM,
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5908	catalog_collections	name	join_on	: CATALOG_COLLECTIONS.NAME.eq(COLLECTION_VECTOR_STATS.COLLECTION)))
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5908	collection_vector_stats	collection	join_on	: CATALOG_COLLECTIONS.NAME.eq(COLLECTION_VECTOR_STATS.COLLECTION)))
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	5910	collection_vector_stats	collection	order_by	.orderBy(COLLECTION_VECTOR_STATS.COLLECTION.asc(), COLLECTION_VECTOR_STATS.DIM.asc())
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6011	catalog_collections	name	select	ctx.select(CATALOG_COLLECTIONS.NAME, CATALOG_COLLECTIONS.CONTENT_TYPE, CATALOG_COLLECTIONS.OWNER_ID,
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6021	catalog_collections	name	order_by	.orderBy(CATALOG_COLLECTIONS.NAME.asc())
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6320	catalog_documents	physical_collection	where	AND d2.physical_collection = ?
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6338	catalog_document_chunks	collection	where	AND own_manifest.collection = c.collection
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6338	chunks	collection	where	AND own_manifest.collection = c.collection
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6385	catalog_document_chunks	collection	where	count(*) FILTER (WHERE m.collection = c.collection) AS own_count
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6385	chunks	collection	where	count(*) FILTER (WHERE m.collection = c.collection) AS own_count
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	6391	chunks	collection	where	AND c.collection = ?
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7476	gc_audit	collection	select	.select(GC_AUDIT.OPERATION, GC_AUDIT.COLLECTION, GC_AUDIT.CHASH_COUNT, GC_AUDIT.CHASHES, GC_AUDIT.DETAILS,
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7506	catalog_collections	name	where	.and(CATALOG_COLLECTIONS.NAME.eq(storedLabel)).and(CollectionSelector.live())
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7636	chunks	metadata.origin_collection	accessor_def	Field<String> originStamp = DSL.jsonbGetAttributeAsText(CHUNKS.METADATA, "origin_collection");
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7637	chunks	metadata.origin_collection	expr	org.jooq.Condition fromThisOrigin = RestoreOriginMarker.windowOrigin(gate3, tenant, originCollection, originStamp);
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7806	catalog_collections	name	select	ctx.select(CATALOG_COLLECTIONS.NAME).from(CATALOG_COLLECTIONS)
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7809	catalog_collections	name	where	.and(CATALOG_COLLECTIONS.NAME.eq(reaperName).or(DSL.exists(
+service/src/main/java/dev/nexus/service/vectors/PgVectorRepository.java	7815	catalog_collections	name	result	.fetch(CATALOG_COLLECTIONS.NAME);
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	82	catalog_collections	name	where	+ "nexus.catalog_collections s WHERE s.tenant_id = t.tenant_id AND s.name = pg_catalog.to_jsonb(t) ->> 'superseded_by'), t.collection_id) WHERE "
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	82	catalog_collections	superseded_by	where	+ "nexus.catalog_collections s WHERE s.tenant_id = t.tenant_id AND s.name = pg_catalog.to_jsonb(t) ->> 'superseded_by'), t.collection_id) WHERE "
 service/src/main/java/dev/nexus/service/vectors/Rdr229ChunksFk.java	83	catalog_collections	superseded_by	where	+ "COALESCE(pg_catalog.to_jsonb(t) ->> 'superseded_by', '') <> '' AND t.superseded_by_id IS NULL AND <chunking_clause>";
