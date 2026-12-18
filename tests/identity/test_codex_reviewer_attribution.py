@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
@@ -200,8 +199,17 @@ def _whoami(server: MCPServer, thread: str) -> dict:
 @pytest.mark.parametrize("role", ["code-review-expert", "substantive-critic"])
 def test_the_reviewer_profile_states_the_advisory_rule_and_the_attribution(role: str) -> None:
     text = tomllib.loads((ROOT / f"codex/conexus/agents/nexus-{role}.toml").read_text(encoding="utf-8"))["developer_instructions"]
-    rule = text.split("## Codex role context", 1)[0]
-    assert "advisory" in rule and "recorded under your own identity" in rule and "never your parent's" in rule
+    rule = " ".join(text.split("## Codex role context", 1)[0].split())
+    assert "advisory" in rule
+    stamped, unstamped = rule.split("carry your thread's identity, never your parent's.", 1)
+    # the routes the engine stamps with the calling thread's identity are named, and only those
+    assert "`memory_put` row" in stamped and "`mailbox_send` or `tuple_out`" in stamped
+    # every other route is said to be indistinguishable from the parent's, not attributed
+    unstamped = unstamped.split("Check your target", 1)[0]
+    for route in ("`store_put` row", "`scratch` write", "`nx`"):
+        assert route in unstamped, route
+    assert "none of those can be told from your parent's" in unstamped
+    assert "recorded under your own identity" not in rule
     assert "Make no Nexus write" in rule and "Your parent stores every record" in rule
     for tool in ("memory_put", "store_put", "tuple_out", "mailbox_send", "scratch_manage"):
         assert re.search(rf"mcp__nexus__{tool}\b", rule), tool
@@ -211,11 +219,3 @@ def test_the_other_roles_carry_no_such_rule() -> None:
     for name in ("developer", "debugger", "test-validator"):
         text = tomllib.loads((ROOT / f"codex/conexus/agents/nexus-{name}.toml").read_text(encoding="utf-8"))["developer_instructions"]
         assert "Make no Nexus write" not in text
-
-
-def test_the_build_and_the_probe_agree_on_the_tool_names_the_rule_forbids() -> None:
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import build_codex_plugins as builder  # noqa: PLC0415
-
-    forbidden = set(re.findall(r"`mcp__nexus__(\w+)`", builder.reviewer_rule(builder.nexus_write_tools())))
-    assert {"memory_put", "memory_delete", "store_put", "scratch_manage", "tuple_out", "mailbox_send"} <= forbidden

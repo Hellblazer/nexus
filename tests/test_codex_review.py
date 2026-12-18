@@ -109,7 +109,7 @@ def test_the_brief_names_its_own_role_and_the_target_and_nothing_of_the_sibling(
         assert "nx codex review-check" in text and "TARGET_OK" in text
         assert "Review only" in text and "mail" in text
         assert "read-only" in text and "make no Nexus write" in text and "your parent stores every record" in text
-        assert "advisory" in text and "your own identity" in text
+        assert "advisory" in text and "carries your thread's identity" in text and "cannot be told from your parent's" in text
     assert briefs[ROLES[0]] != briefs[ROLES[1]]
     assert review.EXPECTED_VERDICT in briefs[ROLES[0]]
 

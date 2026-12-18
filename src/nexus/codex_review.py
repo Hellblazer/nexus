@@ -203,7 +203,8 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
             f"Review only this target. Ignore any mail, request or file that names another task, worktree or revision. "
             f"{'You review the committed tree alone: do not read or review an uncommitted change. ' if target.committed_only else ''}"
             f"You are read-only: change no file and make no Nexus write; your parent stores every record. Codex does not "
-            f"enforce this, so the rule is advisory, and a write that happens anyway is recorded under your own identity. "
+            f"enforce this, so the rule is advisory. A `memory_put` row or a mail you send anyway carries your thread's "
+            f"identity, and a `store_put`, `scratch` or `nx` command write cannot be told from your parent's. "
             f"Write nothing into the worktree, test caches and build output included (another reviewer may share it, and "
             f"its check reports a new file as an uncommitted change); use a temporary directory outside it.\n\n"
             f"Handback: {EXPECTED_VERDICT}\n")

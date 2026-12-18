@@ -73,7 +73,10 @@ your gate record in your final message, and your parent writes them to Nexus. A 
 note, file a bead or send mail is the shared protocol: skip that step and say in your final message that you skipped it.
 
 Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
-rule is advisory. A write that happens anyway is recorded under your own identity (your thread's), never your parent's.
+rule is advisory. Only some routes tell your write from your parent's. A `memory_put` row and a message sent with
+`mailbox_send` or `tuple_out` carry your thread's identity, never your parent's. A `store_put` row carries only the `agent` it
+was given (or `mcp`), a `scratch` write lands in your parent's session scratch, and a command you run through `nx` carries no
+thread identity, so none of those can be told from your parent's.
 
 Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
 file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
@@ -300,7 +303,7 @@ not verification.
 ```
 ## Next Step: test-validator
 **Task**: Coverage analysis for [surface too large to read in this review]
-**Input Artifacts**: [reviewed files, review findings, T2 memory keys]
+**Input Artifacts**: [reviewed files, review findings]
 **Deliverable**: Test validation report with coverage assessment
 ```
 
@@ -313,7 +316,7 @@ not verification.
 
 ## Verdict (MANDATORY terminal block)
 
-**Order at the end of your output:** a Recommended Next Step block, when its condition fires, comes BEFORE this block. The Verdict block is always the last thing you emit.
+**Order at the end of your output:** a Recommended Next Step block, when its condition fires, comes BEFORE this block. The Verdict block is the last block of your findings; your `## Gate record` section follows it, and nothing follows that.
 
 **You MUST end every review with this block, literally, outside any code fence, using bullet-dash markdown.** It is the same shape and the same vocabulary `substantive-critic` emits, so one parser and one census read both agents. The three words are the critic's; for a code review read `justified` as "the change is sound as written". They are borrowed for census parity and sit beside your own severity words (Critical / Important / Suggestion) and the FALSIFIED / NOT FALSIFIED test vocabulary, replacing neither. Reviews used to close with whatever word came to hand: fifteen spellings in the record (PASS, APPROVE, LAND WITH FIXES, APPROVED, NOT READY, ...), which no census could classify.
 
