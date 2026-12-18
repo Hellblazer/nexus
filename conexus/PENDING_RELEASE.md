@@ -67,3 +67,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/orchestration/SKILL.md`: a Codex reviewer writes no Nexus record, so the parent stores it with its role (nexus-c6t9v.2.18)
 - `codex/conexus/skills/orchestration/reference.md`: a Codex reviewer writes no Nexus record, so the parent stores it with its role (nexus-c6t9v.2.18)
 - `codex/conexus/skills/rdr-fix-checklist/SKILL.md`: a Codex reviewer writes no Nexus record, so the parent stores it with its role (nexus-c6t9v.2.18)
+- `conexus/hooks/scripts/routing/_git_target.py`: the subagent git guard denies a command when a word the shell fills in ("$@", an array, $(...), a variable) may supply a flag, and reads sudo -D/--chdir/-R as a directory change (nexus-h0krx.14, .15, .17)
+- `conexus/hooks/scripts/routing/_git_target_parse.py`: the guard reads eval, source, . and zsh -c text as commands, skips heredoc bodies only when the opener is real, and treats a glob or expansion command word followed by options as git (nexus-h0krx.16, .18)
+- `conexus/hooks/scripts/routing/_git_target_tables.py`: the guard's option tables: sudo's directory options, and -n valued only for log, rev-list, show and whatchanged (nexus-h0krx.14, .17)
+- `conexus/hooks/scripts/routing/_git_target_words.py`: new module; decides whether a shell word can supply a flag, and lists the read-only git commands whose substitutions print data (nexus-h0krx.14, .15)
