@@ -726,6 +726,7 @@ def test_the_mail_step_does_not_link_credentials_when_an_earlier_check_failed(tm
 def test_the_install_gate_mail_step_on_a_real_codex_and_a_real_model(tmp_path: Path) -> None:
     codex = gate.locate_codex()
     if codex is None:
+        assert os.environ.get(gate.REQUIRED_ENV) != "1", "RDR268_LIVE=1 and NX_CODEX_GATE_REQUIRED=1 but no Codex CLI"
         pytest.skip("no Codex CLI")
     report = gate.run_gate(tmp_path / "work", codex, live_mail=True)
     assert report.ok, report.render()
