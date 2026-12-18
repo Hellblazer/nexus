@@ -149,6 +149,7 @@ SHA_ALLOWLIST: dict[str, str] = {
     "04e052f": "rdr-269: a commit in the lamina repository (the tree the draft read lamina's ledger at), not a commit here",
     "0374bdf82c": "rdr-269: a commit in the lamina repository (where the licence of the script under trial was read), not a commit here",
     "c8ba36e6f9a1": "rdr-268: the RDR file's blob id (git rev-parse HEAD:<file>), which the gate record and fix check in T2 are keyed to; a blob, not a commit",
+    "0de0164dc62a": "rdr-268: the RDR file's blob id before the round-1 gate fixes (the gated blob), which the fix check in T2 names; a blob, not a commit",
     "01a2727e": "rdr-268: the first segment of an owner tumbler's uuid in the continuity evidence, not a commit",
     "a8d9d8218f58": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
     "e2a8f5c4bcbc": "rdr-268: an identity token's hash prefix in the outage evidence, not a commit",
