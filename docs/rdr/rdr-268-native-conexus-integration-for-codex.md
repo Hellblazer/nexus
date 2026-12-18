@@ -1161,15 +1161,20 @@ decisions.
   5 seconds while the lease stays unready (`identity_lease.py:676-687`), and
   `tests/identity/test_codex_thread_identity.py:284`, run against the in-memory
   engine of `tests/identity/fake_engine.py`, steps the clock past the token's life
-  and sees the next call return the same identity with a new token. Still owed:
-  nexus-c6t9v.2.21 (the recovery in the shared lease primitive, with red tests for
-  a stepped clock, an engine-only expiry under the data credential, and a failed
-  rebind that retries at the next prompt without a tight loop) is open, and so is
-  the Step 17 lapsed-lease run (nexus-c6t9v.3.10), which then checks recovery
-  where it used to check silence. Inferred, not run: a lapsed identity's read most
-  likely fails with a 401, which comes back as the fixed "mail could not be
-  checked" line, though a lapse that leaves no usable token makes the tool return
-  that same line without a network call.
+  and sees the next call return the same identity with a new token. Built and run
+  against a real engine in nexus-c6t9v.2.21
+  (`tests/identity/test_codex_rebind_engine.py`): a stepped lease clock, an
+  engine-only expiry under the data credential and a failed rebind each recover
+  at the next prompt, the last at most once per 5 seconds. A lapsed identity's read
+  fails with a 401, which shows the fixed "mail could not be checked" line. That
+  refusal, or a 403 `identity_token_required`, marks the process-owned lease
+  whose token was refused, so the next prompt starts the same identity again
+  while the engine still holds it; the mark is noted where the read ran, so it
+  survives the read deadline (`mail_peek.py`, `_note_refusal`;
+  `tests/identity/test_codex_lease_edges.py`). A lapse that leaves no usable token
+  makes the tool return that same line without a network call. Still owed: the
+  Step 17 lapsed-lease run (nexus-c6t9v.3.10), which checks recovery where it used
+  to check silence.
 - Closed: can users discover and trust the generated hook in the normal desktop
   UI, and what is the supported version floor? Sam decided on 2026-12-15 (comments
   on nexus-c6t9v.2.1 and nexus-c6t9v.1.4), ahead of the measurements. The identity
@@ -1539,4 +1544,4 @@ New Dependencies.
 | 2026-12-15 | Amended after the merge review (status stays accepted): the shipped route and its probe-and-notice behaviour are described, Open Questions 4 and 9 are closed with Sam's 2026-12-14 decisions (nexus-c6t9v.1.1, nexus-c6t9v.1.3), Open Question 5 is decided with 8, engine-service v0.1.213 is named as the floor, and the text says that conexus 8.9.0 carries the package and the release after it adds the hooks, `mailbox_peek` and the profiles; the lapsed-identity claim is marked inferred, not run, with the Step 17 run owed. Owed live runs stay marked owed. Source: nexus-c6t9v.1.8, .1.9. |
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
-| 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick. Source: nexus-c6t9v.2.21 and its tests. |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
