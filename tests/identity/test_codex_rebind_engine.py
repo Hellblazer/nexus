@@ -26,9 +26,10 @@ from mcp.server.mcpserver import MCPServer
 from structlog.testing import capture_logs
 
 from nexus.db.t2.http_tuple_store import HttpTupleStore
+from nexus import mcp_infra
 from nexus.identity import token_header
 from nexus.identity.bind_client import IdentityUnavailableError
-from nexus.mcp import identity_lease, thread_identity
+from nexus.mcp import identity_lease, subscriptions, thread_identity
 from nexus.mcp import mail_peek as mp
 from nexus.mcp.identity_lease import TOKEN_LAPSED_NOTICE, IdentityLease, ProcessSession
 from tests._mcp_inproc import call_tool
@@ -84,7 +85,7 @@ class _Codex:
 
         deps = mp.Deps(scope=lambda: f"thread:{thread_identity.current_thread()}", token=token_header.verified_current,
                        capability=lambda timeout: True,
-                       read=lambda payload, timeout: self.store._post("/mailbox_peek", payload, mutates=False, timeout=timeout),
+                       read=self._read,
                        identity_of=lambda: (lambda session: ""))
         server = MCPServer("probe")
 
@@ -98,9 +99,22 @@ class _Codex:
         def mailbox_peek() -> str:
             return mp.peek(deps)
 
+        @server.tool()
+        def claim(address: str) -> str:
+            """Consume the oldest message at *address*, under the call thread's token (a mailbox claim is fenced)."""
+            row, claim_id = self.store.in_(f"mailbox/{address}", {"to": address}, claimant=address, lease_s=30)
+            self.store.ack(claim_id, address)
+            return json.dumps({"id": row.id, "body": row.body})
+
         thread_identity.install(server, host="codex", build=build, build_scratch=FakeScratch,
                                 drain=lambda session_id, store: store.close())
         return server
+
+    def _read(self, payload: dict, timeout: float):
+        """The owner-only read, one round trip below the store's self-heal: this row's store is pinned to the test engine, so
+        its own 401 handling would raise a RuntimeError, where production's data-token store hands the caller the
+        ``HTTPStatusError`` of a 401 that a re-mint did not cure."""
+        return self.store._request_once("POST", "/v1/tuples/mailbox_peek", json=payload, timeout=timeout)
 
     def exit(self, pid: int) -> None:
         """The process ends: its lease lets go and leaves the identity open; its memory (the peek cursors) goes with it."""
@@ -109,12 +123,18 @@ class _Codex:
         mp.reset_for_tests()
         self.world.procs.stop(pid)
 
-    def send(self, address: str, nonce: str) -> None:
-        self.store.out(f"mailbox/{address}", {"to": address}, {"from": self.sender, "kind": "t"}, f"{CANARY} {nonce}",
+    def send(self, address: str, nonce: str) -> str:
+        """Send a message to *address*; the tuple id the engine gave it."""
+        return self.store.out(f"mailbox/{address}", {"to": address}, {"from": self.sender, "kind": "t"}, f"{CANARY} {nonce}",
                        nonce=f"{self.world.tag}-{nonce}")
 
     def who(self, server: MCPServer) -> dict:
         result = call_tool(server, "whoami", meta={"threadId": THREAD, "sessionId": THREAD})
+        assert not result.is_error, result.content
+        return json.loads(result.content[0].text)
+
+    def claim(self, server: MCPServer, address: str) -> dict:
+        result = call_tool(server, "claim", {"address": address}, meta={"threadId": THREAD, "sessionId": THREAD})
         assert not result.is_error, result.content
         return json.loads(result.content[0].text)
 
@@ -131,6 +151,11 @@ def _codex(world: World) -> Iterator[_Codex]:
     world.now = time.time()
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(thread_identity, "POLL_S", 3600.0)       # no heartbeat thread: the row drives the lease
+        monkeypatch.setattr(mp, "READ_DEADLINE_S", 10.0)             # a slow box must not turn a rebind inside the budget into the notice
+        # install and shutdown set these to None or False, not to what they were: the context puts the earlier values back
+        for owner, name in ((thread_identity, "_IDENTITIES"), (token_header, "_LEASE_OWNER"), (token_header, "_PROCESS_RECORD"),
+                            (subscriptions, "_CALL_IDENTITY"), (mcp_infra, "_t1_call_provider")):
+            monkeypatch.setattr(owner, name, getattr(owner, name))
         mp.reset_for_tests()
         token_header.reset_for_tests()
         try:
@@ -160,7 +185,7 @@ def row_mail_left_at_a_threads_address_before_a_restart_is_reached_after_the_reb
         first = codex.process(4101)
         before = codex.who(first)
         assert before["identity"] and before["token"]
-        codex.send(before["identity"], "before-restart")
+        sent = codex.send(before["identity"], "before-restart")
         codex.exit(4101)
         assert world.identity(before["identity"])["state"] == "live", "the exit leaves the thread's identity open"
 
@@ -170,6 +195,7 @@ def row_mail_left_at_a_threads_address_before_a_restart_is_reached_after_the_reb
         assert after["generation"] == before["generation"] + 1 and after["token"] != before["token"]
         shown = codex.peek(second)
         assert shown.count(mp.REFERENCE_PREFIX) == 1 and CANARY not in shown, shown
+        assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
         assert "resume" in world.events(before["identity"]) and world.events(before["identity"]).count("start") == 1, (
             "taken up again, not bound anew")
         assert world.client.session(thread_identity.thread_session_id(THREAD))["identity"] == before["identity"]
@@ -182,8 +208,8 @@ def row_mail_sent_between_the_old_process_and_the_new_one_is_delivered_after_the
         identity = codex.who(first)["identity"]
         codex.exit(4201)
 
-        codex.send(identity, "in-the-gap")                          # the old process is gone and the new one is not started
-        assert world.identity(identity)["state"] in ("live", "lapsed")
+        sent = codex.send(identity, "in-the-gap")                          # the old process is gone and the new one is not started
+        assert world.identity(identity)["state"] == "live", "the gap is seconds: far short of the engine's 300 s lapse"
         gap = codex.store.rd(f"mailbox/{identity}", {"to": identity}, n=5)
         assert [m.body for m in gap] == [f"{CANARY} in-the-gap"], "the engine holds the message while nothing is bound"
 
@@ -191,6 +217,7 @@ def row_mail_sent_between_the_old_process_and_the_new_one_is_delivered_after_the
         assert codex.who(second)["identity"] == identity
         shown = codex.peek(second)
         assert shown.count(mp.REFERENCE_PREFIX) == 1 and CANARY not in shown, shown
+        assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
 
 
 def row_a_lease_clock_past_the_token_expiry_rebinds_at_the_next_prompt_and_delivers_the_mail_sent_during_the_lapse(
@@ -202,41 +229,64 @@ def row_a_lease_clock_past_the_token_expiry_rebinds_at_the_next_prompt_and_deliv
         before = codex.who(server)
         lease = codex.leases[0]
         world.now += 4000                                           # past the hour the engine gave the token
-        codex.send(before["identity"], "during-the-lapse")
+        sent = codex.send(before["identity"], "during-the-lapse")
         assert not lease._live_token(), "the lease's token is past its life"  # noqa: SLF001
         shown = codex.peek(server)                                  # the next prompt: it rebinds first, then reads
         assert shown.count(mp.REFERENCE_PREFIX) == 1, shown
+        assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
         after = codex.who(server)
         assert after["identity"] == before["identity"] and after["token"] != before["token"]
         assert after["generation"] == before["generation"], "the same process starts its own identity again"
         assert lease.bound and codex.leases == [lease], "no second lease and no second identity"
 
 
-def row_an_engine_only_token_expiry_under_the_data_credential_rebinds_and_delivers_the_mail_sent_during_the_lapse(
+def row_a_scheduled_refresh_the_engine_answers_403_under_the_data_credential_is_recovered_in_the_tick_that_finds_it(
         world: World) -> None:
-    """nexus-c6t9v.2.21 (2): the engine expires the token and the lease does not know. Its scheduled refresh answers 403
-    ``identity_token_required`` (268-research-22 C4d: the lease then stopped for good); it must start the identity again
-    with no token, at the same address, and the next prompt must read the mail sent while the token was dead."""
+    """nexus-c6t9v.2.21 (2), the heartbeat's half: the engine expires the token and the lease does not know. Its scheduled
+    refresh answers 403 ``identity_token_required`` (268-research-22 C4d: the lease then stopped for good); the same tick
+    starts the identity again with no token, at the same address, and the next prompt reads the mail sent meanwhile. The
+    tick is run by hand after the clock step; the prompt-driven half is the row below."""
     with _codex(world) as codex:
         server = codex.process(4401)
         before = codex.who(server)
         lease = codex.leases[0]
         _expire_in_engine(world, before["identity"])
-        codex.send(before["identity"], "during-the-lapse")
-        dark = codex.peek(server)                                   # the engine refuses the dead token: nothing is read
-        assert mp.REFERENCE_PREFIX not in dark, dark
+        sent = codex.send(before["identity"], "during-the-lapse")
         world.now += 700                                            # under 3000 s of the hour left: a refresh is due
         with capture_logs() as logs:
             report = lease.tick()
         said = [e for e in logs if e.get("consequence") == TOKEN_LAPSED_NOTICE]
         assert len(said) == 1, f"the refresh must have met the engine's 403: {logs}"
         assert report.pending_bound and lease.bound, f"the lapse is recovered in the tick that found it: {report} {logs}"
-        mp.reset_for_tests()                                        # the breaker the dark prompt fed is a minute old by now
         shown = codex.peek(server)
         assert shown.count(mp.REFERENCE_PREFIX) == 1, shown
+        assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
         after = codex.who(server)
         assert after["identity"] == before["identity"] and after["token"] != before["token"]
         assert codex.leases == [lease] and world.identity(before["identity"])["state"] == "live"
+
+
+def row_an_engine_only_token_expiry_shows_the_notice_once_and_the_very_next_prompt_rebinds_and_delivers(
+        world: World) -> None:
+    """nexus-c6t9v.2.21 (2), the prompt's half: the engine expires the token and the lease does not know. The prompt that
+    meets the refusal shows the fixed notice; with the heartbeat parked and the clock still, the very next prompt starts the
+    identity again, at the same address, and reads the mail that waited."""
+    with _codex(world) as codex:
+        server = codex.process(4601)
+        before = codex.who(server)
+        lease = codex.leases[0]
+        _expire_in_engine(world, before["identity"])
+        sent = codex.send(before["identity"], "during-the-lapse")
+        assert codex.peek(server) == mp.NOTICE_UNCHECKED, "the prompt that meets the refusal says mail could not be checked"
+        assert lease.bound, "the lease still believes its token: nothing but the refusal has told it"
+        shown = codex.peek(server)                                  # no tick, no clock step: the signal alone
+        assert shown.count(mp.REFERENCE_PREFIX) == 1, shown
+        assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
+        after = codex.who(server)
+        assert after["identity"] == before["identity"] and after["token"] != before["token"]
+        assert after["generation"] == before["generation"] and codex.leases == [lease] and lease.bound
+        taken = codex.claim(server, before["identity"])
+        assert taken["id"] == sent and CANARY in taken["body"], "the new token consumes the message, not only lists it"
 
 
 def row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prompt_without_a_tight_loop(world: World) -> None:
@@ -245,7 +295,7 @@ def row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prom
     with _codex(world) as codex:
         server = codex.process(4501)
         before = codex.who(server)
-        codex.send(before["identity"], "during-the-lapse")
+        sent = codex.send(before["identity"], "during-the-lapse")
         world.now += 4000
         codex.client.down = True
         starts = codex.client.starts
@@ -259,6 +309,7 @@ def row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prom
         world.now += identity_lease.ENSURE_RETRY_S + 1
         shown = codex.peek(server)
         assert shown.count(mp.REFERENCE_PREFIX) == 1, shown
+        assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
         assert codex.who(server)["identity"] == before["identity"] and codex.leases[0].bound
 
 
@@ -266,6 +317,7 @@ ROWS = (
     row_mail_left_at_a_threads_address_before_a_restart_is_reached_after_the_rebind,
     row_mail_sent_between_the_old_process_and_the_new_one_is_delivered_after_the_rebind,
     row_a_lease_clock_past_the_token_expiry_rebinds_at_the_next_prompt_and_delivers_the_mail_sent_during_the_lapse,
-    row_an_engine_only_token_expiry_under_the_data_credential_rebinds_and_delivers_the_mail_sent_during_the_lapse,
+    row_a_scheduled_refresh_the_engine_answers_403_under_the_data_credential_is_recovered_in_the_tick_that_finds_it,
+    row_an_engine_only_token_expiry_shows_the_notice_once_and_the_very_next_prompt_rebinds_and_delivers,
     row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prompt_without_a_tight_loop,
 )

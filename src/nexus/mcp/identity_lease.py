@@ -198,6 +198,7 @@ class IdentityLease:
         self._wake_pending = False
         self._wake_failures = 0                   # failed attempts at the refresh a wake owes: the retry backs off by them
         self._token_lapsed = False
+        self._suspect = False                     # the engine refused this token on a read while the lease held it live
         self._closed = False                      # shutdown ran: a process-owned lease neither binds nor recovers again
         self._last_wall: float | None = None      # the wall clock at the last tick, to see a step backwards
         self._fork_sid: str | None = None         # the session id of the fork row in flight, for a once-per-id warning
@@ -283,6 +284,7 @@ class IdentityLease:
             self._observe_wake(now)
             try:
                 if self._process_session is not None:
+                    self._take_suspect()
                     if self._closed:
                         pass
                     elif self.identity is None:
@@ -446,9 +448,10 @@ class IdentityLease:
 
     def _lapse(self, exc: IdentityApiError, identity: str | None, held: str | None) -> bool:
         """Whether *exc* is the engine's 403 ``identity_token_required`` for a refresh or fork: the token is gone (engine
-        0.1.198 gives an expired token no grace), so refreshing stops until a SessionStart bind writes a fresh token into
-        the file, which :meth:`_adopt` picks up. Logged once. The token file is left as it is, and no bind is made in its
-        place: a fenced write now fails with the engine's own 403.
+        0.1.198 gives an expired token no grace). A Claude-owned lease stops refreshing until a SessionStart bind writes a
+        fresh token into the file, which :meth:`_adopt` picks up: its token file is left as it is, and no bind is made in its
+        place, so a fenced write now fails with the engine's own 403. A process-owned lease has no hook: :meth:`tick` starts
+        the identity again (:meth:`_recover_lapse`) right after this. Logged once.
 
         *held* is the token the lease held when the call went out (the one sent, or the expired one that was not). The
         flag is set only if the lease still holds it: a marker may have adopted a live token while the call was in flight,
@@ -671,7 +674,26 @@ class IdentityLease:
         return not self._token_lapsed
 
     def _ready(self) -> bool:
-        return not (self.identity is None or self._token_lapsed or self._live_token() is None)
+        return not (self.identity is None or self._token_lapsed or self._live_token() is None or self._suspect)
+
+    def suspect(self) -> None:
+        """The engine refused this lease's token on a read (401 or 403) while the lease holds it live: its clock and the
+        engine's differ (RDR-268 Open Question 1). The next :meth:`ensure_live` or :meth:`tick` takes it as a lapse and starts
+        the identity again, without waiting for a scheduled refresh. Process-owned leases only: a Claude-owned lease binds
+        again through its SessionStart hook."""
+        if self._process_session is not None:
+            self._suspect = True
+
+    def _take_suspect(self) -> None:
+        """Turn a suspicion into the lapse :meth:`_recover_lapse` recovers, when the lease still holds a live token."""
+        with self._lock:
+            suspected, self._suspect = self._suspect, False
+            if not suspected or self.identity is None or self._token_lapsed or self.superseded or self._closed:
+                return
+            self._token_lapsed = True
+            identity = self.identity
+        _notify_identity(None, self._notify_scope)
+        _log.warning("identity_token_suspect", identity=identity, consequence="the engine refused the token; starting the identity again")
 
     def ensure_live(self) -> None:
         """Make a process-owned lease ready for a call: bind one that is not bound, recover one whose token lapsed.
@@ -683,8 +705,11 @@ class IdentityLease:
         with self._ensure_lock:
             if self._closed or self._ready() or self._clock() < self._ensure_retry_at:
                 return
+            suspected = self._suspect
             self.tick()
-            self._ensure_retry_at = 0.0 if self._ready() else self._clock() + ENSURE_RETRY_S
+            # a lease taken for a suspect waits out the window even when it recovers: an engine that keeps refusing a fresh
+            # token must not be asked to start the identity again at every prompt
+            self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not self._ready() else 0.0
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""

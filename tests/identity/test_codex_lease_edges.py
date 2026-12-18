@@ -287,6 +287,67 @@ def test_a_refresh_answered_identity_token_required_starts_a_codex_identity_agai
         identity_lease.remove_identity_listener(heard.append)
 
 
+def test_repeated_refusals_of_a_live_token_make_one_start_per_back_off_window(machine: Machine) -> None:
+    """RDR-268 Open Question 1 (nexus-c6t9v.2.21): a 401 on the mailbox read marks the thread's lease suspect and the next
+    call starts the identity again, once per ``ENSURE_RETRY_S``, so an engine that keeps refusing is not asked at every prompt."""
+    from tests._mcp_inproc import call_tool  # noqa: PLC0415
+
+    server = machine.process()
+    before = _who(server, THREAD_A)
+
+    def starts() -> int:
+        return len([c for c in machine.engine.ids_called("bind") if c[1] == "start"])
+
+    def refused() -> str:
+        result = call_tool(server, "peek_refused", meta={"threadId": THREAD_A, "sessionId": THREAD_A})
+        assert not result.is_error, result.content
+        return json.loads(result.content[0].text)["hookSpecificOutput"]["additionalContext"]
+
+    from nexus.mcp import mail_peek  # noqa: PLC0415
+
+    mail_peek.reset_for_tests()
+    assert refused() == mail_peek.NOTICE_UNCHECKED and starts() == 0, "the prompt that meets the refusal only says so"
+    assert refused() == mail_peek.NOTICE_UNCHECKED and starts() == 1, "the next call starts the identity again, then meets another"
+    for _ in range(3):
+        _who(server, THREAD_A)
+        assert starts() == 1, "a suspect lease inside the window waits"
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    _who(server, THREAD_A)
+    assert starts() == 2, "a later call tries again"
+    after = _who(server, THREAD_A)
+    assert after["identity"] == before["identity"] and after["token"] != before["token"]
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+    mail_peek.reset_for_tests()
+
+
+def test_a_claude_owned_lease_is_not_made_suspect_by_a_refusal(tmp_path: Path) -> None:
+    """The signal reaches process-owned leases only: a Claude-owned lease binds again through its SessionStart hook, and
+    a refusal of its token leaves it renewing and refreshing as before."""
+    from nexus.identity.token_file import TokenFile, token_path, write_token_file  # noqa: PLC0415
+
+    machine = Machine(tmp_path)
+    machine.procs.start(100, T0, started_at=100_000, session_id="sid-1")
+    identity = machine.engine.stage(kind="seat", name="alpha", state="live", generation=1,
+                                    holder={"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T0,
+                                            "session_id": "sid-1", "pane": None})
+    lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", claude_pid=100,
+                          procs=machine.procs, clock=lambda: machine.now[0], client_version="1", sleep=lambda s: None,
+                          monotonic=lambda: machine.now[0])
+    write_token_file(token_path(tmp_path / "config" / "identity", 100, 100_000),
+                     TokenFile(identity=identity, generation=1, token="tok-0", expires_at=machine.now[0] + 3_600,
+                               session_id="sid-1", pid=100, started_at=100_000, proc_start=T0))
+    assert lease.tick().adopted and lease.bound
+    lease.suspect()
+    assert lease._ready() and not lease._suspect, "nothing was marked"  # noqa: SLF001
+    before = len(machine.engine.calls)
+    lease.ensure_live()
+    assert len(machine.engine.calls) == before, "a ready lease is not touched, by ensure_live or by any signal"
+    machine.now[0] += identity_lease.HEARTBEAT_S
+    report = lease.tick()
+    assert report.renewed and lease.bound and lease.token == "tok-0"
+    assert not [c for c in machine.engine.ids_called("bind") if c[1] in ("start", "resume")]
+
+
 def test_a_process_whose_os_start_time_is_unreadable_has_no_session(monkeypatch) -> None:
     class _Procs:
         host = HOST
