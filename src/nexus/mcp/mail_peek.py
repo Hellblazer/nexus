@@ -12,7 +12,8 @@ claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; readin
   (``POST /v1/tuples/mailbox_peek``, owner-only); nothing here names a mailbox. Under Codex the token is the calling
   thread's (``thread_identity``), under Claude the session's.
 * **What moves.** The cursor is per thread (Codex) or per session (Claude), in memory: a reference is shown once, a
-  restart shows pending mail again once (Sam, OQ4 / nexus-c6t9v.1.1).
+  restart shows pending mail again once (Sam, OQ4 / nexus-c6t9v.1.1). A prompt cancelled while reading or resolving
+  senders leaves the last shown cursor in place (Step 16).
 * **Sender labels.** Each line says who the message claims to be from and whether the engine backs it: confirmed,
   mismatch (the engine resolves the sender's session to another identity) or unresolved (it could not be looked up).
   The three are worded apart; an unresolved sender is never called a mismatch (``tuple_sender``).
@@ -39,6 +40,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import structlog
@@ -290,17 +292,33 @@ def _sender(ref: dict[str, Any], identity_of: Callable[[str], str]) -> str:
     return f"{who}, unverified: the claimed name does not match the session the engine recorded"
 
 
-def render(refs: list[dict[str, Any]], identity_of: Callable[[str], str]) -> str:
-    """The notice text for *refs*: a fixed header, then one line each, kept inside :data:`MAX_CONTEXT_CHARS`."""
-    if not refs:
-        return ""
-    lines = [HEADER.format(n=len(refs), s="" if len(refs) == 1 else "s")]
-    for ref in refs:
-        line = f"{REFERENCE_PREFIX}{ref['id']} {_sender(ref, identity_of)}"
-        if sum(len(x) + 1 for x in lines) + len(line) > MAX_CONTEXT_CHARS:
+def _labelled(refs: list[dict[str, Any]], identity_of: Callable[[str], str]) -> list[tuple[tuple[str, str], str]]:
+    """Pair each engine cursor with its line. Resolve senders once and outside the cursor lock."""
+    return [((r["created_at"], r["id"]), f"{REFERENCE_PREFIX}{r['id']} {_sender(r, identity_of)}") for r in refs]
+
+
+def _notice(rows: list[tuple[tuple[str, str], str]]) -> tuple[str, tuple[str, str] | None]:
+    """Return the bounded text and the last reference actually included in it."""
+    lines: list[str] = []
+    last = None
+    header = ""
+    for position, line in rows:
+        candidate = HEADER.format(n=len(lines) + 1, s="s" if lines else "")
+        if len(candidate) + sum(len(x) + 1 for x in lines) + len(line) + 1 > MAX_CONTEXT_CHARS:
             break
         lines.append(line)
-    return "\n".join(lines)
+        last, header = position, candidate
+    return "\n".join([header, *lines]), last
+
+
+def render(refs: list[dict[str, Any]], identity_of: Callable[[str], str]) -> str:
+    """The bounded notice text for *refs*, with a sender label on each line."""
+    return _notice(_labelled(refs, identity_of))[0]
+
+
+def _order(cursor: tuple[str, str]) -> tuple[datetime, str]:
+    """The engine orders by instant then byte id. Fractional seconds and offsets can vary on the wire."""
+    return datetime.fromisoformat(cursor[0]), cursor[1]
 
 
 def peek(deps: Deps | None = None) -> str:
@@ -318,6 +336,17 @@ def _held_by(deps: Deps) -> str:
     except Exception:  # noqa: BLE001 -- the fixed notice stands when the holder cannot be named
         return ""
     return who if re.fullmatch(r"pid [0-9]{1,10}( on [A-Za-z0-9._-]{1,64})?", who or "") else ""
+
+
+def _check_cancelled() -> None:
+    """The MCP SDK runs sync tools in an AnyIO worker. Check the request scope there, not in the engine thread."""
+    from anyio import from_thread  # noqa: PLC0415
+
+    try:
+        from_thread.check_cancelled()
+    except RuntimeError:
+        # Direct, in-process callers have no AnyIO worker scope. Cancellation itself is a BaseException.
+        pass
 
 
 def _peek(deps: Deps) -> str:
@@ -369,15 +398,27 @@ def _peek(deps: Deps) -> str:
             raise TimeoutError("mailbox read finished after the deadline")
     except Exception as exc:  # noqa: BLE001
         return _failed(deps, f"read:{type(exc).__name__}")
+    # The breaker measures engine reads. Sender lookups can outlast failures on other threads.
     with _STATE.lock:
         _STATE.failures = 0
         _STATE.open_until = 0.0
-        if refs:
-            _STATE.cursors[scope] = (refs[-1]["created_at"], refs[-1]["id"])
+    _check_cancelled()  # includes the re-read after a refused token
+    rows = _labelled(refs, deps.identity_of())
+    with _STATE.lock:
+        # Another call for this thread may have shown some or all of this window during the lookup.
+        current = _STATE.cursors.get(scope)
+        if current is not None and current != cursor:
+            floor = _order(current)
+            rows = [row for row in rows if _order(row[0]) > floor]
+        text, last = _notice(rows)
+        result = response(text)
+        _check_cancelled()
+        if last is not None:
+            _STATE.cursors[scope] = last
             _STATE.cursors.move_to_end(scope)
             while len(_STATE.cursors) > MAX_SCOPES:
                 _STATE.cursors.popitem(last=False)
-    return response(render(refs, deps.identity_of()))
+    return result
 
 
 # ── the production wiring ────────────────────────────────────────────────────
