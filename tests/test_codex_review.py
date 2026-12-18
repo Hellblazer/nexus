@@ -463,6 +463,9 @@ def test_a_sent_child_with_no_header_and_a_header_nobody_sent_are_both_refused_b
     assert code != 0 and "--sent names b_r1 but the input has no header for it" in out
     code, out = _stateless(*AB, stdin="=== verdict a_r1 ===\n" + VERDICT)
     assert code != 0 and "a_r1" in out and "--sent does not name" in out, "a message with no --sent at all is refused"
+    code, out = _stateless(*AB, "--sent", "a_r1", "--sent", "b_r1",
+                           stdin="=== verdict a_r1 ===\n" + VERDICT + "=== verdict b_r1 ===\n" + VERDICT + "=== verdict c_r1 ===\n" + VERDICT)
+    assert code != 0 and "a header for c_r1 that --sent does not name" in out, "a header nobody sent is refused even when every sent child answered"
 
 
 # --- a deleted tracked file ------------------------------------------------------------------------------------------------

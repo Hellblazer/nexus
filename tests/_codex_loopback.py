@@ -21,6 +21,19 @@ from pathlib import Path
 from typing import Any
 
 BINARY = os.environ.get("RDR268_CODEX") or "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+GATE_ENV = "NX_CODEX_GATE_REQUIRED"
+
+
+def require_binary(path: str | Path, reason: str) -> None:
+    """Skip when *path* is not a file, and fail instead where ``NX_CODEX_GATE_REQUIRED=1`` says a binary is required."""
+    if Path(path).is_file():
+        return
+    assert os.environ.get(GATE_ENV) != "1", f"{GATE_ENV}=1 and the Codex binary is absent: {reason}"
+    import pytest  # noqa: PLC0415 -- the module is also imported outside a pytest run
+
+    pytest.skip(reason)
+
+
 #: A model in the binary's bundled catalog (an unknown label rejects ``reasoning_effort``); nothing is sent to a model.
 MODEL = os.environ.get("RDR268_MODEL", "gpt-5.5")
 

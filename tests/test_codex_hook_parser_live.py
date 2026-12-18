@@ -43,9 +43,13 @@ def _locate() -> Path | None:
 
 CODEX = _locate()
 pytestmark = [
-    pytest.mark.skipif(CODEX is None, reason="no Codex CLI (set NX_CODEX_BIN)"),
     pytest.mark.skipif(sys.platform == "win32", reason="the lab quotes its probe command for a POSIX shell"),
+    # Under ``--dist loadgroup`` the live cases and the final check share one worker. Nothing here relies on that: see the
+    # last test, which reads ``_ran`` strictly only where the whole module runs in one process.
+    pytest.mark.xdist_group("codex-hook-live"),
 ]
+#: On each live test and not on the module, so the last test still runs without a binary and can fail a run that required one.
+needs_codex = pytest.mark.skipif(CODEX is None, reason="no Codex CLI (set NX_CODEX_BIN)")
 
 
 @pytest.fixture(scope="module")
@@ -65,6 +69,7 @@ def _invalid(turn: Any) -> list[str]:
     return [e for e in turn.errors() if "invalid" in e]
 
 
+@needs_codex
 def test_the_lab_loads_the_hooks_trusted_and_a_clean_turn_runs_them_all(lab: Any) -> None:
     _clean(lab)
     turn = lab.turn("hello")
@@ -78,6 +83,7 @@ def test_the_lab_loads_the_hooks_trusted_and_a_clean_turn_runs_them_all(lab: Any
     assert set(lab.payloads("UserPromptSubmit")[0]) >= {"session_id", "turn_id", "prompt", "cwd", "model"}
 
 
+@needs_codex
 def test_session_start_context_reaches_the_model_and_is_not_invalid(lab: Any) -> None:
     _clean(lab)
     lab.say("SessionStart", adapt_stdout("SessionStart", _io.additional_context("SessionStart", "CODEX_CANARY_START")).stdout)
@@ -88,6 +94,7 @@ def test_session_start_context_reaches_the_model_and_is_not_invalid(lab: Any) ->
     assert "CODEX_CANARY_START" in turn.model_text()
 
 
+@needs_codex
 def test_the_claude_session_start_envelope_with_a_reason_key_is_invalid_for_codex(lab: Any) -> None:
     """Control: the detector sees an invalid response."""
     _clean(lab)
@@ -100,6 +107,7 @@ def test_the_claude_session_start_envelope_with_a_reason_key_is_invalid_for_code
     assert "CODEX_CANARY_RAW" not in turn.model_text()
 
 
+@needs_codex
 def test_user_prompt_submit_context_and_a_block(lab: Any) -> None:
     _clean(lab)
     lab.say("UserPromptSubmit", adapt("UserPromptSubmit", {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
@@ -120,6 +128,7 @@ def _guarded_command(lab: Any, name: str) -> Path:
     return path
 
 
+@needs_codex
 def test_the_adapted_deny_stops_the_command_and_the_raw_claude_deny_does_not(lab: Any) -> None:
     routing = importlib.util.spec_from_file_location("routing_lib_live", ROOT / "conexus/hooks/scripts/routing/_lib.py")
     assert routing and routing.loader
@@ -146,6 +155,7 @@ def test_the_adapted_deny_stops_the_command_and_the_raw_claude_deny_does_not(lab
     _clean(lab)
 
 
+@needs_codex
 def test_a_stop_hook_continues_the_turn_once_with_the_reason(lab: Any) -> None:
     _clean(lab)
     instruction = "CODEX_CANARY_CONTINUE dispatch the reviews"
@@ -159,6 +169,7 @@ def test_a_stop_hook_continues_the_turn_once_with_the_reason(lab: Any) -> None:
     assert [p["stop_hook_active"] for p in stops[-2:]] == [False, True]
 
 
+@needs_codex
 def test_compaction_hooks_accept_the_adapter_and_session_start_reports_the_compact_source(lab: Any) -> None:
     _clean(lab)
     lab.say("PreCompact", adapt("PreCompact", {"systemMessage": "checkpoint written"}).stdout)
@@ -176,6 +187,7 @@ def test_compaction_hooks_accept_the_adapter_and_session_start_reports_the_compa
     _clean(lab)
 
 
+@needs_codex
 def test_the_session_start_handlers_compact_output_is_accepted_and_the_checkpoint_survives(
         lab: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Not the adapter's canned output: what ``codex_session_start.run`` prints for source ``compact``, with a checkpoint to restore."""
@@ -205,6 +217,7 @@ def test_the_session_start_handlers_compact_output_is_accepted_and_the_checkpoin
     _clean(lab)
 
 
+@needs_codex
 def test_the_stop_handlers_block_for_an_edit_turn_with_no_review_continues_the_real_turn(
         lab: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """What ``codex_stop_review.run`` prints for a turn that edited with apply_patch and ran no review, through the real parser."""
@@ -232,15 +245,21 @@ def test_the_stop_handlers_block_for_an_edit_turn_with_no_review_continues_the_r
     _clean(lab)
 
 
-def test_the_live_cases_ran() -> None:
+def test_the_live_cases_ran(request: pytest.FixtureRequest) -> None:
     expected = {"clean", "session-start", "control-start", "user-prompt", "deny", "stop", "compact", "handler-start-compact",
                 "handler-stop-block"}
     if CODEX is None:
         assert os.environ.get("NX_CODEX_GATE_REQUIRED") != "1", "NX_CODEX_GATE_REQUIRED=1 and no Codex CLI was found"
         pytest.skip(f"no Codex CLI: skipped {len(expected)} live hook cases")
+    if os.environ.get("PYTEST_XDIST_WORKER") and getattr(request.config.option, "dist", "no") != "loadgroup":
+        # Another worker may hold the cases this one did not run, and CI and ``-n auto`` do not use loadgroup. Each live test
+        # is unskippable with a binary present (it passes or fails on its own worker), so only an unknown name is wrong here.
+        assert set(_ran) <= expected, f"unexpected cases: {sorted(set(_ran) - expected)}"
+        return
     assert set(_ran) == expected, f"cases that did not complete: {sorted(expected - set(_ran))}"
 
 
+@needs_codex
 def test_nx_hook_resolves_on_the_path_codex_gives_hooks(tmp_path: Path) -> None:
     """The hooks are ``nx-hook ...`` commands. Codex runs a hook command through the user's login shell with the environment it
     was started with, so the PATH of the hook is the PATH of Codex plus what the login profile adds. A fake ``nx-hook`` in a
