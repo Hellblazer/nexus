@@ -191,8 +191,8 @@
     {
       "id": "code-12",
       "set": "code",
-      "query": "Which file records that an install is in the middle of an upgrade so other long-running processes show a warning banner and pause their work?",
-      "target": "src/nexus/migration/state.py"
+      "query": "When a router has to decide how to treat a collection, which module says to ask the collection's catalog row for its kind instead of looking at the name's prefix, and what does a name that no row backs get back?",
+      "target": "src/nexus/collection_route.py"
     },
     {
       "id": "code-13",

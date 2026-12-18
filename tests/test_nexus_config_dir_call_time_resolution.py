@@ -29,7 +29,7 @@ already-fixed ``gc_purge_marker.py`` regression pin proves at
 ``tests/test_health_service_checks.py::test_marker_path_resolves_config_dir_at_call_time``.
 
 ``_poisoned_then_reloaded`` below is the ONE physical ``monkeypatch.setattr``
-call site all four tests share (deliberately factored to a single call site
+call site these tests share (deliberately factored to a single call site
 rather than one per test -- ``tests/test_nexus_config_dir_setattr_lint.py``'s
 Sweep 1 ratchet counts call sites, and every genuine reproduction of this
 defect class necessarily patches ``nexus.config.nexus_config_dir`` at least
@@ -55,7 +55,7 @@ import pytest
 
 #: Each reloaded module's namespace as it was before the poisoned reload. A reload re-runs the module in place, so its
 #: classes are new objects afterwards; a reload in ``finally`` would leave a third set, and a test elsewhere in the same
-#: worker that imported the original class (``tests/migration/test_state.py``'s ``MigrationState``) then compares
+#: worker that imported the original class then compares
 #: unequal to what the module now builds. Putting the saved namespace back restores the original objects.
 _SAVED_NAMESPACES: dict[str, dict[str, object]] = {}
 
@@ -152,30 +152,6 @@ def test_daemon_restart_stale_config_dir_resolves_at_call_time_not_import_time(
         converge.assert_called_once_with(live, dry_run=False)
     finally:
         _restore_namespace(daemon_mod)
-
-
-def test_migration_state_path_resolves_at_call_time_not_import_time(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """src/nexus/migration/state.py:41 -- ``state_path()`` must resolve
-    ``nexus_config_dir()`` through the ``nexus.config`` module at call time,
-    not a frozen by-value import captured at ``migration.state``'s own
-    first import."""
-    from nexus.migration import state as m
-
-    poisoned = tmp_path / "poisoned"
-    try:
-        with _poisoned_then_reloaded(m, poisoned):
-            pass
-        live = tmp_path / "live"
-        monkeypatch.setenv("NEXUS_CONFIG_DIR", str(live))
-        result = m.state_path()
-        assert result == live / "migration.state", (
-            f"expected {live / 'migration.state'}, got {result} "
-            f"(still pinned to poisoned dir {poisoned}?)"
-        )
-    finally:
-        _restore_namespace(m)
 
 
 @pytest.mark.t2_tenant

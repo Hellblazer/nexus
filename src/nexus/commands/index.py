@@ -272,28 +272,11 @@ def _open_catalog_or_none() -> Any:
 @click.pass_context
 def index(ctx: click.Context) -> None:
     """Index repositories, PDFs, and Markdown into T3 collections."""
-    # RDR-159 P1c (S2 quiesce): suspend ALL indexing while a guided upgrade
-    # migration is in flight. Indexing into a half-migrated store would write
-    # rows the migration cannot see, breaking the RF-6 T3 count window.
-    # Single sentinel read (migration_banner() is non-None iff migrating /
-    # migrated-failed) — avoids a TOCTOU "None —" message if the sentinel
-    # clears between two separate reads.
-    from nexus.migration.banner import migration_banner  # noqa: PLC0415 — deliberate function-local import (branch-local migration sentinel check)
-
-    _banner = migration_banner()
-    if _banner:
-        raise click.ClickException(
-            f"{_banner} — `nx index` is suspended until the upgrade "
-            "completes (or fails and is cleared)."
-        )
-
     # nexus-m20mf P3: one shared httpx.Client for this ENTIRE `nx index
     # <subcmd>` process invocation (repo/pdf/md/rdr/failures), stashed in
     # ctx.obj -- see taxonomy_cmd.taxonomy's identical mechanism for the
     # full rationale (dict-key coexistence with main's ctx.obj["verbose"],
     # ctx.call_on_close firing on both the success and exception paths).
-    # Built AFTER the migration-quiesce guard above so a suspended-index
-    # invocation never bothers constructing a client it will not use.
     # nexus-m20mf P3 fold-in: T2_SHARED_CLIENT_CTX_KEY now lives in
     # commands._helpers (the unified helper both taxonomy_cmd.py and
     # index.py use — code-review Suggestion, no more near-duplicate copy).

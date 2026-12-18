@@ -675,7 +675,7 @@ class TestFloorComparison:
 
 def test_module_is_stdlib_only_leaf() -> None:
     """engine_version.py must import cleanly with zero ``nexus.*`` deps — it is
-    a leaf module both ``nexus.db`` and ``nexus.migration`` import from, so any
+    a leaf module both ``nexus.db`` and ``nexus.upgrade_ladder`` import from, so any
     ``nexus`` import here risks a circular-import class of bug."""
     import ast
     import pathlib

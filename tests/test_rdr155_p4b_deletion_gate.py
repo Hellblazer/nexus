@@ -88,6 +88,13 @@ DELETED_SRC = [
     "migration/guided_upgrade.py",
     "migration/remap_client.py",
     "migration/etl_ports.py",
+    # nexus-uy54u: the last of the package, the RDR-159 migration.state
+    # sentinel, its read-surface banner and the hidden `nx migration` verb
+    # (nothing wrote the sentinel after 6.x).
+    "migration/__init__.py",
+    "migration/state.py",
+    "migration/banner.py",
+    "commands/migration_cmd.py",
     # commands
     "commands/storage_cmd.py",
     "commands/migrate_cmd.py",
@@ -128,6 +135,9 @@ DELETED_MODULE_IMPORTS = [
     "nexus.migration.guided_upgrade",
     "nexus.migration.remap_client",
     "nexus.migration.etl_ports",
+    "nexus.migration.state",
+    "nexus.migration.banner",
+    "nexus.commands.migration_cmd",
     "nexus.commands.storage_cmd",
     "nexus.commands.migrate_cmd",
     "nexus.commands.guided_upgrade_cmd",
@@ -456,17 +466,6 @@ def test_survivor_symbols_present() -> None:
         assert missing == set(), (
             f"{path.relative_to(REPO_ROOT)} lost rehomed survivor symbols: {sorted(missing)}"
         )
-
-
-def test_surviving_migration_modules_present() -> None:
-    # The migration PACKAGE survives the wave (state sentinel, banner,
-    # hidden state verbs). Deleting the package wholesale per the STALE
-    # 2026-06 bead text must fail here. (pg_read.py left this list when it
-    # was deleted, nexus-nhym2; DELETED_SRC now pins its absence.)
-    for rel in ("state.py", "banner.py", "__init__.py"):
-        assert (SRC / "migration" / rel).exists(), f"migration/{rel} must survive P2"
-    for rel in ("migration_cmd.py",):
-        assert (SRC / "commands" / rel).exists(), f"commands/{rel} must survive P2"
 
 
 def test_ladder_registry_is_rung_less() -> None:

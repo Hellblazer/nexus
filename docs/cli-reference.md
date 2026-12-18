@@ -5848,21 +5848,11 @@ demoted-not-deleted primitives — still callable, out of `--help`:
 
 | Demoted verb | Its only job was | Now done by |
 |---|---|---|
-| `nx migration [--clear-state [--force]]` | migration-sentinel inspect/recover | crash-recovery plumbing behind the trigger |
 | `nx hooks update-all` | manual managed-hook sweep | `nx upgrade` refreshes managed hooks itself |
 
-`nx collection backfill-hash` is gone (RDR-223 P3 follow-up): it called `col.upsert`, which the service-backed collection handle does not have, and in the PG era the chunk id is the chash, so there is no `chunk_text_hash` metadata to repair.
+`nx migration`, the verb that read the RDR-159 migration sentinel, is gone with the sentinel: nothing writes `~/.config/nexus/migration.state` and nothing reads it, so a file left there by a 6.x run is inert and can be deleted.
 
-**`nx migration`** (RDR-159) inspects or recovers the cross-process
-migration-sentinel file that a crashed migration/rekey can leave stranded,
-banner-wrapping every read surface with a "migration in progress" warning
-forever. Bare `nx migration` prints the current sentinel read-only
-(`not-migrating` when none exists). `--clear-state` removes a stranded
-`migrated-failed` sentinel (safe — a resumed migration recomputes
-done-vs-total from live source-vs-target state, never trusts the stale
-marker); clearing a `migrating` sentinel additionally requires `--force`,
-since that phase may be a live migration in another process and dropping
-the banner mid-migration is only safe if that process actually crashed.
+`nx collection backfill-hash` is gone (RDR-223 P3 follow-up): it called `col.upsert`, which the service-backed collection handle does not have, and in the PG era the chunk id is the chash, so there is no `chunk_text_hash` metadata to repair.
 
 Verbs that appeared in the old upgrade graph but have a genuine **non-upgrade**
 job keep their surface — `nx collection reindex` (refresh changed content),

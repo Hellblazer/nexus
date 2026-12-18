@@ -639,19 +639,8 @@ class AspectExtractionWorker:
         All exceptions inside the loop are caught and recorded; the
         worker thread itself never dies from a row's failure.
         """
-        from nexus.migration.state import is_migrating as _migration_in_progress  # noqa: PLC0415 — deferred to avoid circular import (migration.state)
-
         side = self._tuple_side
         while not self._stop_event.is_set():
-            # RDR-159 P1c (S2 quiesce): while a guided upgrade migration holds
-            # the migration.state sentinel, SUSPEND the claim/extract cycle.
-            # This is the cross-process suspend the process-local drain_worker
-            # cannot reach (workers resident in other nx-mcp processes). The
-            # worker resumes on its next cycle once the sentinel clears (UNLOCK).
-            if _migration_in_progress():
-                self._wait_for_wake_or_timeout(self._poll_interval)
-                continue
-
             if not side.supported():
                 # The engine has no ``aspects`` template (it predates
                 # engine-service-v0.1.169; the pin makes this unreachable on a

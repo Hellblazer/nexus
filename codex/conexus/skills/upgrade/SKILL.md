@@ -257,11 +257,10 @@ nx upgrade
 
 - **This surface adds no upgrade logic.** It routes to `nx upgrade`. Anything
   needing orchestration belongs in `nexus.upgrade_ladder`, not here.
-- **Do not reach for the old migration primitives.** `nx migration` is an
-  internal primitive, callable but out of the user story because the ladder
-  does its job; `guided-upgrade`, `migrate-to-service` and `migration-audit`
-  no longer exist. If one seems necessary, that is a
-  finding worth reporting, not a step to take.
+- **Do not reach for the old migration primitives.** `guided-upgrade`,
+  `migrate-to-service`, `migration-audit` and `migration` no longer exist.
+  If one seems necessary, that is a finding worth reporting, not a step to
+  take.
 - **A new upgrade verb is never the answer.** New data axes become rungs.
 
 ## Notes

@@ -61,22 +61,6 @@ The old Chroma directories are not a way back. Nothing in the current release re
 
 Moving a migrated store to the managed cloud is a second hop with the current client. See [Installs that predate Postgres](runbooks/installs-that-predate-postgres.md#getting-that-data-into-the-managed-cloud).
 
-## A stranded migration banner
-
-`~/.config/nexus/migration.state` is a sentinel that long-lived readers poll,
-banner-wrapping every read surface while a migration is in flight. Nothing in
-this release writes it — its writers were deleted — so a sentinel you find
-today is stranded from an older install and will otherwise banner forever.
-
-```bash
-nx migration                  # print the sentinel, read-only
-nx migration --clear-state    # clear it
-```
-
-Clearing a `migrated-failed` sentinel is unambiguous: its writer is dead.
-Clearing a `migrating` sentinel needs `--force`, since it may belong to a live
-process; only do that once you know the process actually crashed.
-
 ## If the service will not start
 
 The stack never dies silently. The evidence is in the persistent logs

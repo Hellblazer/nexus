@@ -44,7 +44,6 @@ from nexus.catalog.rows.legacy_names import is_conformant_collection_name, split
 from nexus.catalog.rows.resolve import embedding_model_for
 from nexus.db.t2.records import ReplySpec
 from nexus.db.t3 import verify_collection_deep
-from nexus.migration.banner import degrade_loud_when_migrating
 from nexus import sensitivity as _sensitivity  # reads go through the module so one test patch reaches every entry point
 from nexus.label_quote import unquote_label  # nexus-o5vbo: a quoted corpus part names a label exactly
 from nexus.sensitivity import ReadSensitivity, bound_to
@@ -3365,7 +3364,6 @@ def _structured_no_results(diagnostics: list, *, base: str = "No results.") -> d
 # Note: catalog server also registers a "search" tool. No collision — Claude Code
 # disambiguates by server prefix (mcp__plugin_conexus_nexus__search vs
 # mcp__plugin_conexus_nexus-catalog__search).
-@degrade_loud_when_migrating
 def _search_render(
     query: str,
     corpus: str = "knowledge,code,docs",
@@ -6606,7 +6604,6 @@ def store_put(
     annotations={"readOnlyHint": True},
     structured_output=False,
 )
-@degrade_loud_when_migrating
 def store_get(
     doc_id: Annotated[str, Field(
         description=(
@@ -7261,7 +7258,6 @@ def display_truncation_marker(cap: int) -> str:
     annotations={"readOnlyHint": True},
     structured_output=False,
 )
-@degrade_loud_when_migrating
 def store_get_many(
     ids: Annotated[str | list, Field(
         description=(
@@ -13673,7 +13669,6 @@ NX_ANSWER_CONTINUATION_REPORT_MARKER_PREFIX: str = "[continuation completed"
     annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
-@degrade_loud_when_migrating
 @bound_to("nx_answer_operators")
 async def nx_answer(
     question: Annotated[str, Field(description="Natural-language question to answer.")],
