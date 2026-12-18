@@ -176,8 +176,65 @@ def test_compaction_hooks_accept_the_adapter_and_session_start_reports_the_compa
     _clean(lab)
 
 
+def test_the_session_start_handlers_compact_output_is_accepted_and_the_checkpoint_survives(
+        lab: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not the adapter's canned output: what ``codex_session_start.run`` prints for source ``compact``, with a checkpoint to restore."""
+    from nexus.hooks import codex_binding, codex_checkpoint, codex_session_start  # noqa: PLC0415 -- the handlers under test
+
+    def no_engine(timeout: float) -> object:
+        raise OSError("no engine in this test")
+
+    monkeypatch.setattr(codex_binding, "identity_client", no_engine)
+    monkeypatch.setattr(codex_binding, "memory_store", no_engine)
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
+    monkeypatch.delenv("PLUGIN_ROOT", raising=False)
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    thread = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"
+    git = {("git", "rev-parse", "--abbrev-ref", "HEAD"): "feature/live-canary\n"}
+    codex_checkpoint.write({"session_id": thread, "trigger": "auto", "cwd": str(tmp_path)},
+                           probe=lambda argv, cwd, timeout: git.get(tuple(argv)))
+    result = codex_session_start.run({"session_id": thread, "source": "compact", "hook_event_name": "SessionStart"})
+    assert result.stdout is not None and "feature/live-canary" in result.stdout
+    _clean(lab)
+    lab.say("SessionStart", result.stdout)
+    compacted = lab.compact()
+    follow = lab.turn("after compaction")
+    _ran.append("handler-start-compact")
+    assert _invalid(compacted) == [] and _invalid(follow) == [], (compacted.errors(), follow.errors())
+    assert "compact" in [p["source"] for p in lab.payloads("SessionStart")]
+    _clean(lab)
+
+
+def test_the_stop_handlers_block_for_an_edit_turn_with_no_review_continues_the_real_turn(
+        lab: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What ``codex_stop_review.run`` prints for a turn that edited with apply_patch and ran no review, through the real parser."""
+    from nexus.hooks import codex_stop_review  # noqa: PLC0415 -- the handler under test
+
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "nx"))
+    monkeypatch.setenv("NX_CODEX_REQUIRE_REVIEWS", "1")
+    thread, turn_id = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01", "019b7c2e-5000-7c11-8d3e-000000000001"
+    edit = {"type": "response_item", "payload": {
+        "type": "custom_tool_call", "name": "apply_patch", "call_id": "c", "input": "*** Begin Patch\n*** End Patch\n",
+        "internal_chat_message_metadata_passthrough": {"turn_id": turn_id}}}
+    rollout = tmp_path / "rollout.jsonl"
+    rollout.write_text(json.dumps(edit) + "\n", encoding="utf-8")
+    result = codex_stop_review.run({"session_id": thread, "turn_id": turn_id, "transcript_path": str(rollout), "hook_event_name": "Stop",
+                                    "stop_hook_active": False, "last_assistant_message": "done", "cwd": str(tmp_path), "model": "m"})
+    assert result.stdout is not None and json.loads(result.stdout)["decision"] == "block"
+    reason = json.loads(result.stdout)["reason"]
+    _clean(lab)
+    lab.say("Stop", result.stdout, once=True)
+    turn = lab.turn("finish", [answer("first answer")], [answer("second answer")])
+    _ran.append("handler-stop-block")
+    assert _invalid(turn) == [], turn.errors()
+    assert [h["status"] for h in turn.runs("stop")] == ["blocked", "completed"]
+    assert len(turn.requests) == 2 and json.dumps(reason)[1:-1] in json.dumps(turn.requests[1])  # the request is JSON, so the reason's quotes are escaped there
+    _clean(lab)
+
+
 def test_the_live_cases_ran() -> None:
-    expected = {"clean", "session-start", "control-start", "user-prompt", "deny", "stop", "compact"}
+    expected = {"clean", "session-start", "control-start", "user-prompt", "deny", "stop", "compact", "handler-start-compact",
+                "handler-stop-block"}
     if CODEX is None:
         assert os.environ.get("NX_CODEX_GATE_REQUIRED") != "1", "NX_CODEX_GATE_REQUIRED=1 and no Codex CLI was found"
         pytest.skip(f"no Codex CLI: skipped {len(expected)} live hook cases")
