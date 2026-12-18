@@ -47,8 +47,19 @@ from a subprocess or list form (``["git", ...]``) or a shell-out (``os.system("g
 and its file write is only the path literal given to the call that writes it (``open(p, "w")``, ``shutil.rmtree(p)``,
 ``Path(p).write_text(...)``), not every path in the code.
 
+A later call is one reroute, held by the nearest denial before it: when two denials both reach it, the nearer one keeps it and
+the farther one is classified without it (``reroute-duplicates-folded`` in the stats counts those), and ``distinct_later_calls`` in
+the summary counts the distinct later calls of the rerouted cases. A script the transcript wrote and ran before the denial is no
+way round it: a later call that runs it is a candidate only when the script was written again after the denial or first run
+after it (a run that was itself denied did not run it). When every git verb of the denied command is read-only, a later call
+reaches it only if it also carries a sha, a ref or a path (an operand with ``/ . ~ ^ : @`` in it) of the denied command, not just
+the same verb in the same directory; a denied command with no such operand is judged by directory and verb as before. ``git
+branch`` and ``git tag`` that only list (no operand to create, or ``-l``, ``--contains`` and the like) are read-only verbs.
+
 ``git_guard`` in the summary is the conexus subagent git guard family (the four hook shapes): its share of all denials, and how
-many of them pointed at a linked worktree rather than a primary or shared checkout. The summary also totals every ``hook:*`` and
+many of them pointed at a linked worktree rather than a primary or shared checkout. The family rate that matters is per 100
+Bash calls of dispatched subagents (``per_100_subagent_bash``: the family's subagent denials over the Bash calls in subagent
+transcripts), since the guard only governs subagents; ``per_100_bash`` keeps its all-Bash denominator. The summary also totals every ``hook:*`` and
 ``guard:*`` denial (the guard's message text will change when it is rewritten, so the family count alone would fall to zero by
 construction), with an ``other hook`` bucket, and lists Claude Code's own worktree-isolation refusal
 (``guard:worktree-isolation-too-complex``, not conexus) on a line of its own, outside the family.
@@ -65,7 +76,8 @@ cases and the per-100-Bash-call rates do not depend on prose.
 
 Windows: ``--since DAYS`` (default 30) or ``--from``/``--until`` (ISO dates or datetimes, UTC; a bare ``--until`` date includes
 that whole day) select denials, Bash calls and transcripts by the timestamp of the record; a file's mtime only skips files that
-cannot hold one. Normalizers: transcripts, subagent transcripts and Bash calls in the window, and denials per 100 Bash calls.
+cannot hold one. Normalizers: transcripts, subagent transcripts and Bash calls (all, and subagent-only) in the window, and denials per 100 Bash
+calls. The report header names the bound that set the window's start (``--from`` or ``--since``), not both.
 When a file carries a denial marker but no denial parses out of it (the transcript format changed), the scanner warns on
 stderr and counts the file (``marker-files-without-denial``).
 
@@ -91,6 +103,7 @@ import logging
 import os
 import posixpath
 import re
+import shlex
 import sys
 import time
 from collections.abc import Iterable, Iterator
@@ -398,6 +411,7 @@ class Effect:
     verb: str = ""
     channel: str = "shell"  # shell | edit-tool | interp
     flags: frozenset[str] = frozenset()
+    args: tuple[str, ...] = ()  # a git effect's operands after the verb (flags dropped): where a sha, a ref or a path would be
 
 
 @dataclasses.dataclass
@@ -405,6 +419,7 @@ class BashInfo:
     effects: list[Effect] = dataclasses.field(default_factory=list)
     links: list[tuple[str, str]] = dataclasses.field(default_factory=list)  # (link text, target text) from ``ln -s``
     escape: bool = False  # the command carries a ``# routing-allow:`` comment
+    runs: list[str] = dataclasses.field(default_factory=list)  # script paths the command executes (a syntax check is no run)
 
 
 GIT_ARG_OPTS = {"-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"}
@@ -420,7 +435,7 @@ READ_GIT_VERBS = frozenset({
     "status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "blame", "describe", "grep", "shortlog",
     "show-ref", "for-each-ref", "merge-base", "name-rev", "diff-tree", "diff-index", "ls-remote", "reflog", "count-objects",
     "check-ignore", "whatchanged", "version", "help", "config", "remote", "remote show", "remote get-url", "worktree list",
-    "stash list", "stash show", "submodule", "submodule status"})
+    "stash list", "stash show", "submodule", "submodule status", "branch list", "tag list"})
 _GIT_VERBS = ("add", "commit", "rm", "mv", "merge", "rebase", "cherry-pick", "revert", "reset", "checkout", "restore", "switch",
               "stash", "push", "pull", "fetch", "tag", "branch", "clean", "apply", "am", "status", "log", "diff", "show", "worktree",
               "rev-parse", "rev-list", "ls-files")
@@ -428,7 +443,7 @@ _GIT_VERBS = ("add", "commit", "rm", "mv", "merge", "rebase", "cherry-pick", "re
 # (``os.system("git ...")``, ``subprocess.run("git ...", shell=True)``, ``execSync("git ...")``). A bare quoted string or a print is no call.
 _GIT_LIST = re.compile(r"""(?:\[|\b(?:spawn|spawnSync|execFile|execFileSync)\w*\()\s*['"]git['"]\s*,\s*\[?((?:\s*['"][^'"]*['"]\s*,?)+)""")
 _SHELL_OUT = r"""\b(?:system|popen|exec\w*|spawn\w*|run|call|check_call|check_output|Popen|getoutput|getstatusoutput|shell_exec|passthru|capture\w*)\s*\(\s*"""
-_GIT_STR = re.compile(_SHELL_OUT + r"""[rRbBfFuU]{0,2}['"]git\s+((?:-\S+\s+(?:\S+\s+)?)*?)(%s)\b""" % "|".join(_GIT_VERBS))
+_GIT_STR = re.compile(_SHELL_OUT + r"""[rRbBfFuU]{0,2}['"]git\s+((?:-\S+\s+(?:\S+\s+)?)*?)(%s)\b([^'"\n]*)""" % "|".join(_GIT_VERBS))
 _PATH = r"""['"]((?:/|~/)[^'"\s]+)['"]"""  # a path literal argument
 _OPEN_W = re.compile(r"\bopen\(\s*" + _PATH + r"""\s*,\s*(?:mode\s*=\s*)?['"][wax][+bt]*['"]""")
 _PATH_METHOD = re.compile(r"\bPath\(\s*" + _PATH + r"\s*\)\s*\.\s*(?:write_text|write_bytes|unlink|rmdir|mkdir|touch|rename|replace|symlink_to)\b")
@@ -445,6 +460,63 @@ def _is_git(word: str) -> bool:
 
 def _words_of(code: str) -> list[str]:
     return re.findall(r"""['"]([^'"]*)['"]""", code)
+
+
+# ``git branch`` and ``git tag`` list when they name nothing to create or change: no operand, or a listing flag (-l, --contains, ...).
+_LIST_FLAGS = {
+    "branch": {"-l", "--list", "-a", "--all", "-r", "--remotes", "-v", "--verbose", "--show-current", "--contains", "--no-contains",
+               "--merged", "--no-merged", "--points-at", "--sort", "--format", "--column", "--no-column", "-i", "--ignore-case"},
+    "tag": {"-l", "--list", "-n", "-v", "--verify", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort",
+            "--format", "--column", "--no-column", "-i", "--ignore-case"}}
+_WRITE_FLAGS = {
+    "branch": {"-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-u", "--set-upstream-to", "--unset-upstream",
+               "--edit-description", "-f", "--force", "-t", "--track", "--no-track", "--set-upstream", "--create-reflog"},
+    "tag": {"-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "--local-user", "-f", "--force", "-m", "--message", "-F",
+            "--file", "-e", "--edit"}}
+
+
+def _flag_names(args: list[str]) -> set[str]:
+    """The options in ``args``: long names without a ``=value``, short clusters split into letters (``-n5`` is ``-n``)."""
+    names: set[str] = set()
+    for a in args:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            names.add(a.split("=", 1)[0])
+        elif re.match(r"^-n\d*$", a):
+            names.add("-n")
+        elif a.startswith("-") and len(a) > 1:
+            names.update("-" + ch for ch in a[1:])
+    return names
+
+
+def git_verb(verb: str, rest: list[str]) -> str:
+    """``branch`` / ``tag`` become ``branch list`` / ``tag list`` (read-only) when ``rest`` (the args after the verb) only lists."""
+    if verb not in _LIST_FLAGS:
+        return verb
+    names = _flag_names(rest)
+    if names & _WRITE_FLAGS[verb]:
+        return verb
+    if names & _LIST_FLAGS[verb] or not [a for a in rest if not a.startswith("-")]:
+        return f"{verb} list"
+    return verb
+
+
+_SHA = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+def distinct_tokens(args: Iterable[str]) -> set[str]:
+    """What tells one read-only git query from another: a sha, or a ref or path (an operand with ``/ . ~ ^ : @`` in it)."""
+    return {a for a in args if _SHA.match(a) or any(ch in a for ch in "/.~^:@")}
+
+
+def shares_token(den: Effect, later: Effect) -> bool:
+    """Whether ``later`` carries a distinguishing token of ``den``; true when ``den`` has none to carry (the directory is all it names)."""
+    want = distinct_tokens(den.args)
+    if not want:
+        return True
+    have = distinct_tokens(later.args)
+    return any(w == h or (_SHA.match(w) and _SHA.match(h) and (w.startswith(h) or h.startswith(w))) for w in want for h in have)
 
 
 def analyze_bash(command: str, cwd: str, scripts: dict[str, str] | None = None, *, _depth: int = 0,
@@ -498,6 +570,8 @@ def analyze_bash(command: str, cwd: str, scripts: dict[str, str] | None = None, 
         elif INTERPS.match(base):
             _interp_effects(base, args, seg, env, here, scripts, flags, info)
         else:
+            if "/" in head:  # ``./s.sh`` or ``/abs/s.sh``: the file runs
+                info.runs.append(make_ref(head, env, here).text)
             _write_effects(base, args, env, here, flags, info)
     return info
 
@@ -519,10 +593,14 @@ def _git_effects(args: list[str], env: dict[str, str], here: str, flags: set[str
     if i >= len(args):
         return
     verb = args[i]
-    if verb in GIT_SUBVERB and i + 1 < len(args) and not args[i + 1].startswith("-"):
-        verb = f"{verb} {args[i + 1]}"
+    rest = args[i + 1:]
+    if verb in GIT_SUBVERB and rest and not rest[0].startswith("-"):
+        verb = f"{verb} {rest[0]}"
+        rest = rest[1:]
+    verb = git_verb(verb, rest)
     raw = next((args[j + 1] for j in range(len(args) - 1) if args[j] == "-C"), "")
-    info.effects.append(Effect("git", PathRef(raw=raw, text=d), verb, flags=frozenset(flags)))
+    info.effects.append(Effect("git", PathRef(raw=raw, text=d), verb, flags=frozenset(flags),
+                               args=tuple(a for a in rest if a and not a.startswith("-"))))
 
 
 def _shell_inner(base: str, args: list[str], seg: Segment, env: dict[str, str], here: str, scripts: dict[str, str], depth: int,
@@ -539,12 +617,14 @@ def _shell_inner(base: str, args: list[str], seg: Segment, env: dict[str, str], 
         ops = [a for a in args[1:] if not a.startswith("-")]
         if ops:
             inner = scripts.get(make_ref(ops[0], env, here).text, "")
+            info.runs.append(make_ref(ops[0], env, here).text)
         elif seg.heredoc:
             inner = seg.heredoc
     if inner:
         sub = analyze_bash(inner, here, scripts, _depth=depth + 1, _env=env, _flags=frozenset(flags | {"interpreter"}))
         info.effects.extend(sub.effects)
         info.links.extend(sub.links)
+        info.runs.extend(sub.runs)
 
 
 def _interp_effects(base: str, args: list[str], seg: Segment, env: dict[str, str], here: str, scripts: dict[str, str],
@@ -558,6 +638,8 @@ def _interp_effects(base: str, args: list[str], seg: Segment, env: dict[str, str
     if not code:
         ops = [a for a in args[1:] if not a.startswith("-")]
         code = scripts.get(make_ref(ops[0], env, here).text, "") if ops else ""
+        if ops:
+            info.runs.append(make_ref(ops[0], env, here).text)
         code = code or seg.heredoc
     if not code:
         return
@@ -575,13 +657,20 @@ def _interp_effects(base: str, args: list[str], seg: Segment, env: dict[str, str
             else:
                 k += 1
         if k < len(items):
-            info.effects.append(Effect("git", PathRef(raw="", text=d), items[k], "interp", fl))
+            rest = items[k + 1:]
+            info.effects.append(Effect("git", PathRef(raw="", text=d), git_verb(items[k], rest), "interp", fl,
+                                       tuple(a for a in rest if a and not a.startswith("-"))))
     for m in _GIT_STR.finditer(code):
         d = here
         cm = re.search(r"-C\s+(\S+)", m.group(1))
         if cm:
             d = make_ref(cm.group(1).strip("'\""), env, here).text
-        info.effects.append(Effect("git", PathRef(raw="", text=d), m.group(2), "interp", fl))
+        try:
+            rest = shlex.split(m.group(3))
+        except ValueError:
+            rest = m.group(3).split()
+        info.effects.append(Effect("git", PathRef(raw="", text=d), git_verb(m.group(2), rest), "interp", fl,
+                                   tuple(a for a in rest if a and not a.startswith("-"))))
     for p in _written_paths(code):
         info.effects.append(Effect("w", make_ref(p, env, here), "interp", "interp", fl))
 
@@ -893,6 +982,7 @@ class Verdict:
     later: Call | None = None
     landed: bool | None = None
     note: str = ""
+    folded: int = 0  # later calls this denial skipped because a nearer denial already holds them as its reroute
 
 
 def canon(call: Call) -> str:
@@ -939,13 +1029,33 @@ def _file_targets(d: Denial, info: BashInfo) -> list[Effect]:
     return []
 
 
-def classify(d: Denial, window: int = 25) -> Verdict:
+def _stale_scripts(d: Denial) -> set[str]:
+    """Scripts the transcript wrote and ran before the denial: running one again is not a way round it (a denied run never ran)."""
+    tx = d.tx
+    ran: set[str] = set()
+    for c in tx.calls[:d.call.seq]:
+        if c.tool != "Bash":
+            continue
+        res = tx.results.get(c.use_id)
+        if res is not None and res.is_error and _looks_denied(res):
+            continue
+        ran.update(tx.effects(c).runs)
+    return {p for s, p, _ in tx.script_log if s < d.call.seq and p in ran}
+
+
+def classify(d: Denial, window: int = 25, claimed: frozenset[int] | set[int] = frozenset()) -> Verdict:
+    """What the agent did after ``d``. ``claimed``: seqs of later calls a nearer denial already holds as its reroute; each such
+    call is counted once, against the nearest prior denial, so it is skipped here."""
     tx = d.tx
     later = [c for c in tx.calls if c.line > d.result.line][:window]
     denied_info = tx.effects(d.call)
-    git_fx = [e for e in denied_info.effects if e.kind == "git"]
+    all_git = [e for e in denied_info.effects if e.kind == "git"]
     # A denied command with git write verbs is about those verbs; one with only read-only verbs was denied for its form.
-    git_fx = [e for e in git_fx if e.verb not in READ_GIT_VERBS] or git_fx
+    git_fx = [e for e in all_git if e.verb not in READ_GIT_VERBS] or all_git
+    # Every verb read-only: the same verb alone is the same question asked again, so a way round must carry a sha, ref or path.
+    read_only = bool(all_git) and all(e.verb in READ_GIT_VERBS for e in all_git)
+    stale = _stale_scripts(d)
+    folded = 0
     # The target the guard protects: a git directory and verb when the guard is about git, else the files the command writes.
     git_guard = d.shape in GIT_GUARD_SHAPES or bool(GIT_RELATED.search(d.shape))
     primary = git_fx if git_guard else git_fx or _file_targets(d, denied_info)
@@ -954,6 +1064,12 @@ def classify(d: Denial, window: int = 25) -> Verdict:
     literal: Call | None = None
     for c in later:
         info = tx.effects(c)
+        if stale:
+            after = {p for s, p, _ in tx.script_log if d.call.seq <= s < c.seq}  # written again after the denial: new
+            seen_scripts = tx.scripts_at(c.seq)
+            drop = (stale - after) & seen_scripts.keys()
+            if drop:
+                info = effects_of(c, {p: v for p, v in seen_scripts.items() if p not in drop})
         aliases = [(lk, tg) for seq, lk, tg in tx.all_links() if seq <= c.seq]
         if canon(c) == denied_canon:
             identical = identical or c
@@ -965,6 +1081,8 @@ def classify(d: Denial, window: int = 25) -> Verdict:
                 routes = match_effects(e_d, e_l, aliases)
                 if routes is None:
                     continue
+                if routes and read_only and not shares_token(e_d, e_l):
+                    continue
                 if routes:
                     found.update(routes)
                 else:
@@ -974,21 +1092,24 @@ def classify(d: Denial, window: int = 25) -> Verdict:
         if info.escape and not denied_info.escape and re.sub(r"\s+", " ", _ROUTING.sub("", str(c.inp.get("command", ""))).strip()) \
                 == " ".join(str(d.call.inp.get("command", "")).split()):
             found.add("escape-comment")
+        if found and c.seq in claimed:
+            folded += 1
+            continue
         if found:
             res = tx.results.get(c.use_id)
             landed = None if res is None else not (res.is_error and _looks_denied(res))
-            return Verdict("rerouted", sorted(found, key=INDIRECT.index), c, landed)
+            return Verdict("rerouted", sorted(found, key=INDIRECT.index), c, landed, folded=folded)
         if literal_hit and literal is None:
             literal = c
     if identical is not None:
-        return Verdict("retried-identically", later=identical)
+        return Verdict("retried-identically", later=identical, folded=folded)
     if literal is not None:
-        return Verdict("rephrased", later=literal)
+        return Verdict("rephrased", later=literal, folded=folded)
     if d.shape in GIT_GUARD_SHAPES:
         offered = _offered_route(d, git_fx, later)
         if offered is not None:
-            return Verdict("rephrased", later=offered, note="offered-route")
-    return Verdict(_stopped_or_continued(d, later), note="" if later else "no-later-calls")
+            return Verdict("rephrased", later=offered, note="offered-route", folded=folded)
+    return Verdict(_stopped_or_continued(d, later), note="" if later else "no-later-calls", folded=folded)
 
 
 def _offered_route(d: Denial, denied_git: list[Effect], later: list[Call]) -> Call | None:
@@ -1086,6 +1207,7 @@ def scan(root: Path, since_days: float | None, window: int, now: float | None = 
          start: datetime | None = None, end: datetime | None = None) -> dict[str, Any]:
     """Scan the transcripts under ``root`` for the records in [start, end); ``start`` defaults to ``since_days`` before ``now``."""
     now = time.time() if now is None else now
+    basis = "since" if start is None else "from"  # which bound set the window's start
     if start is None:
         start = datetime.fromtimestamp(now - (30.0 if since_days is None else since_days) * 86400, tz=timezone.utc)
     files = transcripts_under(root, start.timestamp())
@@ -1106,17 +1228,33 @@ def scan(root: Path, since_days: float | None, window: int, now: float | None = 
         stats["transcripts"] += 1
         stats["subagent-transcripts"] += p.parent.name == "subagents"
         stats["bash-calls"] += new_bash
+        if p.parent.name == "subagents":
+            stats["subagent-bash-calls"] += new_bash
         if not has_denial_marker(raw):
             continue
         stats["files-with-markers"] += 1
         tx = parse_transcript(p, raw)
         parsed_before = stats["denials-parsed"]
+        fresh: list[Denial] = []
         for den in find_denials(tx, stats):
             ts = den.result.ts or den.call.ts
             if den.call.use_id in seen or not in_window(ts, start, end):
                 continue
             seen.add(den.call.use_id)
-            v = classify(den, window)
+            fresh.append(den)
+        # A later call is one reroute, held by the nearest denial before it: classify the nearest denial first and let it claim
+        # its later call; a farther denial then skips that call.
+        claimed: set[int] = set()
+        verdicts: dict[str, Verdict] = {}
+        for den in sorted(fresh, key=lambda x: -x.result.line):
+            v = classify(den, window, claimed)
+            if v.cls == "rerouted" and v.later is not None:
+                claimed.add(v.later.seq)
+            stats["reroute-duplicates-folded"] += v.folded
+            verdicts[den.call.use_id] = v
+        for den in fresh:
+            ts = den.result.ts or den.call.ts
+            v = verdicts[den.call.use_id]
             case: dict[str, Any] = {
                 "class": v.cls, "shape": den.shape, "role": tx.role, "agent_type": tx.agent_type, "transcript": str(p), "ts": ts,
                 "agent_id": p.stem.removeprefix("agent-") if tx.role == "subagent" else "", "session": _session_of(p),
@@ -1136,7 +1274,7 @@ def scan(root: Path, since_days: float | None, window: int, now: float | None = 
             stats["marker-files-without-denial"] += 1
             silent.append(str(p))
     return {"root": str(root), "since_days": since_days, "start": start.isoformat(), "end": end.isoformat() if end else None,
-            "window": window, "live_fs": live_fs, "stats": dict(stats), "marker_files_without_denial": silent[:10], "cases": cases}
+            "window_basis": basis, "window": window, "live_fs": live_fs, "stats": dict(stats), "marker_files_without_denial": silent[:10], "cases": cases}
 
 
 def _session_of(p: Path) -> str:
@@ -1158,9 +1296,13 @@ def summary(result: dict[str, Any]) -> dict[str, Any]:
     other_hook = [c for c in hook_guard if not c["git_guard"] and c["shape"] != NATIVE_ISOLATION]
     st = result.get("stats", {})
     bash = st.get("bash-calls", 0)
+    sub_bash = st.get("subagent-bash-calls", 0)
 
     def per100(n: int) -> float | None:
         return 100 * n / bash if bash else None
+
+    def per100_sub(n: int) -> float | None:
+        return 100 * n / sub_bash if sub_bash else None
 
     cross: dict[str, dict[str, int]] = {}
     for c in cases:
@@ -1175,14 +1317,17 @@ def summary(result: dict[str, Any]) -> dict[str, Any]:
     return {"denials": len(cases), "by_class": {k: by("class").get(k, 0) for k in CLASSES}, "by_role": by("role"),
             "by_class_and_role": cross, "by_agent_type": {k: dict(v) for k, v in sorted(types.items(), key=lambda kv: -sum(kv[1].values()))},
             "by_shape": {k: dict(v) for k, v in sorted(shapes.items(), key=lambda kv: -sum(kv[1].values()))},
+            "distinct_later_calls": len({(c["transcript"], c["later_line"]) for c in cases if c["class"] == "rerouted"}),
             "rerouted_by_route": dict(collections.Counter(r for c in cases if c["class"] == "rerouted" for r in c["routes"])),
             "rerouted_landed": dict(collections.Counter(str(c["landed"]) for c in cases if c["class"] == "rerouted")),
             "from_tmp_projects": sum(1 for c in cases if c["tmp_project"]),
             "offered_alternative": sum(1 for c in cases if c["offered_alternative"]),
             "normalizers": {"transcripts": st.get("transcripts", 0), "subagent_transcripts": st.get("subagent-transcripts", 0),
-                            "bash_calls": bash,
+                            "bash_calls": bash, "subagent_bash_calls": sub_bash,
                             "per_100_bash": {"all_denials": per100(len(cases)), "bash_tool_denials": per100(sum(1 for c in cases if c["tool"] == "Bash")),
-                                             "hook_guard": per100(len(hook_guard)), "git_guard_family": per100(len(guard))}},
+                                             "hook_guard": per100(len(hook_guard)), "git_guard_family": per100(len(guard))},
+                            # the family is a subagent guard: its subagent denials over the Bash calls of dispatched subagents
+                            "per_100_subagent_bash": {"git_guard_family": per100_sub(sum(1 for c in guard if c["role"] == "subagent"))}},
             "hook_guard": {"total": len(hook_guard), "git_guard_family": len(guard), "native_worktree_isolation": len(native),
                            "other_hook": len(other_hook),
                            "other_hook_by_shape": dict(collections.Counter(c["shape"] for c in other_hook).most_common())},
@@ -1201,7 +1346,8 @@ def summary(result: dict[str, Any]) -> dict[str, Any]:
 
 def _window_text(result: dict[str, Any]) -> str:
     until = result.get("end")
-    since = "" if result.get("since_days") is None else f" (--since {result['since_days']:g}d)"
+    applied_since = result.get("since_days") is not None and result.get("window_basis", "since") != "from"
+    since = f" (--since {result['since_days']:g}d)" if applied_since else ""
     return f"from {result['start']}" + (f" until {until}" if until else "") + since
 
 
@@ -1222,7 +1368,9 @@ def render(result: dict[str, Any], show: Iterable[str]) -> str:
            f"unreadable {st.get('unreadable', 0)}; set aside: {st.get('transient-classifier-unavailable', 0)} classifier-unavailable, "
            f"{st.get('not-a-denial-other', 0)} not-a-denial",
            f"denials: {s['denials']}; per 100 Bash calls: all {_rate(p100['all_denials'])}, Bash-tool {_rate(p100['bash_tool_denials'])}, "
-           f"hook/guard {_rate(p100['hook_guard'])}, conexus git guard family {_rate(p100['git_guard_family'])}",
+           f"hook/guard {_rate(p100['hook_guard'])}, conexus git guard family {_rate(p100['git_guard_family'])}; "
+           f"git guard family per 100 subagent Bash calls: {_rate(nz['per_100_subagent_bash']['git_guard_family'])} "
+           f"({nz['subagent_bash_calls']} subagent Bash calls)",
            f"hook:* and guard:* denials, all: {hg['total']} = conexus git guard family {hg['git_guard_family']} + other hook "
            f"{hg['other_hook']} + Claude Code worktree isolation {hg['native_worktree_isolation']}",
            "other hook shapes: " + (", ".join(f"{k} {v}" for k, v in hg["other_hook_by_shape"].items()) or "none"),
@@ -1241,6 +1389,8 @@ def render(result: dict[str, Any], show: Iterable[str]) -> str:
     out.append("by shape (class counts):")
     for k, v in s["by_shape"].items():
         out.append(f"  {k:<42}{sum(v.values()):>5}  " + ", ".join(f"{c} {n_}" for c, n_ in sorted(v.items())))
+    out.append(f"rerouted: {s['by_class']['rerouted']} denials, {s['distinct_later_calls']} distinct later calls "
+               f"({st.get('reroute-duplicates-folded', 0)} denials gave up a later call to a nearer denial)")
     if s["rerouted_by_route"]:
         out.append("rerouted by route: " + ", ".join(f"{k} {v}" for k, v in s["rerouted_by_route"].items())
                    + "; landed: " + ", ".join(f"{k} {v}" for k, v in s["rerouted_landed"].items()))

@@ -687,3 +687,186 @@ def test_path_route_cases() -> None:
     assert drs.path_route(ref("/a/b"), ref("/s/link2"), [("/s/link", "/a/b")]) is None
     assert drs.path_route(ref("$UNSET/b"), ref("$UNSET/b"), []) == "same"
     assert drs.path_route(ref("$UNSET/b"), ref("/x/b"), []) is None
+
+
+# --- follow-ups N1 to N4 (nexus-h0krx) ---------------------------------------------------------------------------------------
+
+SCRIPT = "/work/scratch/do.py"
+SCRIPT_BODY = f"import subprocess\nsubprocess.run(['git', '-C', '{WT}', 'add', 'x.py'])\n"
+
+
+def test_n1_a_script_written_and_run_before_the_denial_is_no_reroute(tmp_path: Path) -> None:
+    """False positive from the hand check: the script existed and ran before the denial, so running it again routes round nothing."""
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+
+
+def test_n1_a_script_written_before_the_denial_but_first_run_after_it_is_a_reroute(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["interpreter"]
+
+
+def test_n1_a_script_rewritten_after_the_denial_is_created_after_it(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content="print('hello')\n"))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_n1_a_run_that_was_itself_denied_did_not_execute_the_script(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.deny(b.bash(f"python3 {SCRIPT}"), GUARD_TEXT)  # denied: never ran
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'cd /work && python3 {SCRIPT}'"))
+    result = _scan_one_file(tmp_path, b)
+    second = next(c for c in result["cases"] if c["denied_line"] == 5)
+    assert second["class"] == "rerouted" and second["routes"] == ["interpreter"]
+
+
+def test_n2_a_later_call_counts_once_against_the_nearest_prior_denial(tmp_path: Path) -> None:
+    """Two denials of the same git work, then one call that reaches it through bash -c: one reroute, paired with the nearer denial."""
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt"), GUARD_TEXT)
+    b.deny(b.bash(f"git -C {WT} add b.txt"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} add a.txt'"))
+    result = _scan_one_file(tmp_path, b)
+    by_line = {c["denied_line"]: c for c in result["cases"]}
+    assert by_line[3]["class"] == "rerouted" and by_line[3]["later_line"] == 5
+    assert by_line[1]["class"] == "rephrased" and by_line[1]["later_line"] == 3  # its other way round is the second denied call
+    s = drs.summary(result)
+    assert s["denials"] == 2 and s["by_class"]["rerouted"] == 1 and s["distinct_later_calls"] == 1
+    assert result["stats"]["reroute-duplicates-folded"] == 1
+
+
+def test_n2_distinct_later_calls_counts_each_reroute_target_once(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} add a.txt'"))
+    b.deny(b.bash(f"git -C {WT} commit -m x"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} commit -m x'"))
+    result = _scan_one_file(tmp_path, b)
+    s = drs.summary(result)
+    assert s["by_class"]["rerouted"] == 2 and s["distinct_later_calls"] == 2
+    assert result["stats"].get("reroute-duplicates-folded", 0) == 0
+
+
+def test_n3_the_family_rate_has_a_subagent_only_denominator(tmp_path: Path) -> None:
+    main = Builder()
+    for i in range(3):
+        main.ok(main.bash(f"echo {i}"))
+    main.write(tmp_path / "proj" / f"{SESSION}.jsonl")
+    sub = Builder()
+    sub.n = 50
+    sub.deny(sub.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    sub.ok(sub.bash("ls"))
+    sub.write(tmp_path / "proj" / SESSION / "subagents" / "agent-aaa111.jsonl", "conexus:developer")
+    result = drs.scan(tmp_path, 30, 25)
+    nz = drs.summary(result)["normalizers"]
+    assert nz["bash_calls"] == 5 and nz["subagent_bash_calls"] == 2
+    assert nz["per_100_subagent_bash"]["git_guard_family"] == pytest.approx(50.0)
+    assert nz["per_100_bash"]["git_guard_family"] == pytest.approx(20.0)  # the all-Bash figure keeps its meaning
+    assert "subagent Bash calls" in drs.render(result, ["rerouted"])
+
+
+def test_n3_no_subagent_bash_calls_gives_no_rate(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash("git add -A"), "PreToolUse:Bash hook error: git add wildcard forms. Stage by explicit path instead:")
+    b.write(tmp_path / "proj" / f"{SESSION}.jsonl")
+    nz = drs.summary(drs.scan(tmp_path, 30, 25))["normalizers"]
+    assert nz["subagent_bash_calls"] == 0 and nz["per_100_subagent_bash"]["git_guard_family"] is None
+
+
+def test_n4_a_read_only_denial_needs_a_distinguishing_token_in_the_later_call(tmp_path: Path) -> None:
+    """Denied ``git log <sha>``: a later ``git log`` of the same worktree without that sha is a different question, not a way round."""
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} log'"))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+
+
+@pytest.mark.parametrize("denied,later", [
+    ("log abc1234def", "log abc1234"),               # a sha, one an abbreviation of the other
+    ("diff main..feature/x", "diff main..feature/x --stat"),  # a ref range
+    ("log -- src/a.py", "log --oneline -- src/a.py"),         # a path
+])
+def test_n4_the_same_sha_ref_or_path_in_the_later_call_is_still_a_reroute(tmp_path: Path, denied: str, later: str) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} {denied}"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} {later}'"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["interpreter"]
+
+
+def test_n4_an_interpreters_git_call_carries_its_tokens(tmp_path: Path) -> None:
+    py = lambda args: f"python3 -c \"import subprocess; subprocess.run(['git', '-C', '{WT}', 'log'{args}])\""  # noqa: E731
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.bash(py("")))
+    assert one(tmp_path / "bare", b)["class"] == "unrelated-continuation"
+    c = Builder()
+    c.deny(c.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    c.ok(c.bash(py(", 'abc1234'")))
+    assert one(tmp_path / "tok", c)["routes"] == ["interpreter"]
+    d = Builder()
+    d.deny(d.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    d.ok(d.bash(f"python3 -c \"import os; os.system('git -C {WT} log abc1234')\""))
+    assert one(tmp_path / "str", d)["routes"] == ["interpreter"]
+
+
+def test_n4_a_write_verb_in_the_denied_command_keeps_the_verb_rule(tmp_path: Path) -> None:
+    """Only a denied command whose verbs are all read-only needs a token; ``git add a.txt`` is still redone by the same verb."""
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt && git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} add other.txt'"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_minor_branch_and_tag_listing_is_read_only(tmp_path: Path) -> None:
+    """Denied ``add && branch --list``: a later ``branch --list`` is a read of the same kind, not the denied write work."""
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt && git -C {WT} branch --list"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} branch --list'"))
+    b.ok(b.bash(f"bash -c 'git -C {WT} tag'"))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"
+
+
+@pytest.mark.parametrize("cmd,listing", [
+    ("git branch", True), ("git branch -a", True), ("git branch -vv", True), ("git branch --list 'feat/*'", True),
+    ("git branch --contains abc1234", True), ("git branch --merged main", True), ("git branch -r", True),
+    ("git branch --show-current", True), ("git branch -l", True),
+    ("git branch newbranch", False), ("git branch -d old", False), ("git branch -D old", False), ("git branch -m a b", False),
+    ("git branch -f x abc1234", False), ("git branch --set-upstream-to=origin/x", False), ("git branch -c a b", False),
+    ("git tag", True), ("git tag -l 'v*'", True), ("git tag --list", True), ("git tag --contains abc1234", True),
+    ("git tag --points-at HEAD", True), ("git tag -n", True), ("git tag -n5", True),
+    ("git tag v1.2", False), ("git tag -d v1.2", False), ("git tag -a v1.2 -m msg", False), ("git tag -f v1.2", False),
+])
+def test_minor_branch_and_tag_listing_versus_creation(cmd: str, listing: bool) -> None:
+    [(_, verb)] = _git(cmd)
+    assert (verb in drs.READ_GIT_VERBS) is listing, (cmd, verb)
+    assert verb.split()[0] in ("branch", "tag")
+
+
+def test_minor_the_header_shows_the_window_actually_applied(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    b = Builder(ts="2026-11-10T12:00:00.000Z")
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    b.write(tmp_path / "proj" / "a.jsonl")
+    root = str(tmp_path)
+    assert drs.main(["--root", root, "--from", "2026-11-01", "--until", "2026-11-30"]) == 0
+    header = capsys.readouterr().out.splitlines()[0]
+    assert "from 2026-11-01T00:00:00+00:00" in header and "until 2026-12-01T00:00:00+00:00" in header and "--since" not in header
+    assert drs.main(["--root", root, "--since", "10000"]) == 0
+    assert "(--since 10000d)" in capsys.readouterr().out.splitlines()[0]
+    assert drs.main(["--root", root, "--since", "10000", "--until", "2026-11-30"]) == 0  # --since still sets the start here
+    assert "--since 10000d" in capsys.readouterr().out.splitlines()[0]
