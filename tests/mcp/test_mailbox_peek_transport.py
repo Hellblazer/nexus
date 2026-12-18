@@ -13,10 +13,12 @@ connect and refuses it (the no-token tests).
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import socket
 import threading
 import time
+import types
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -25,7 +27,9 @@ from typing import Any
 
 import pytest
 
+from nexus.db.data_token import mint_deadline
 from nexus.db.t2 import _refreshable_client
+from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.identity import token_contract, token_header
 from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
 from nexus.identity.token_file import TokenFile, write_token_file
@@ -37,9 +41,16 @@ from tests.identity.fakes import HOST, FakeProcesses
 REF = "a" * 64
 T0 = "2026-11-17T08:00:00Z"
 #: What the peek may spend beyond its deadline on thread start and the join.
-MARGIN_S = 0.6
+MARGIN_S = 0.25
 #: The deadline the hang tests run under: short, so a failing test costs seconds. The assertions read the module's constant.
 TEST_DEADLINE_S = 0.6
+#: How long after a peek returned its abandoned worker thread may still run. The transport clamps each attempt to the
+#: deadline, and the client re-sends a read that timed out once (the endpoint self-heal), so a hung read ends at about two
+#: deadlines after the worker started: one more deadline after the peek returned, measured 0.6 s of 0.6. An unclamped
+#: worker runs to the client's 30 s.
+WORKER_SLACK_S = TEST_DEADLINE_S + 0.5
+#: The transport timeout the thread-join tests hand the read and the probe: far past the deadline, so only the join holds it.
+LONG_TRANSPORT_S = 8.0
 #: A hang the fake lets go of at teardown; this cap only keeps a forgotten release from outliving the run.
 HANG_CAP_S = 30.0
 #: A fixed epoch far ahead of the process's real clock (year 2096): the real clock reads a token minted at this instant as
@@ -79,6 +90,7 @@ class FakeEngine:
     peek_modes: list[str] = field(default_factory=lambda: ["ok"])
     version_mode: str = "ok"
     requests: list[tuple[str, str]] = field(default_factory=list)
+    bodies: list[dict[str, Any]] = field(default_factory=list)       # the JSON body of each mailbox_peek request
     release: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     url: str = ""
@@ -129,9 +141,11 @@ class FakeEngine:
                 self._serve(engine.version_mode, {"mailbox_peek_supported": True})
 
             def do_POST(self) -> None:  # noqa: N802
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 with engine.lock:
                     engine.requests.append(("POST", self.path))
+                    if self.path == "/v1/tuples/mailbox_peek":
+                        engine.bodies.append(json.loads(raw or b"{}"))
                 if self.path == "/v1/tuples/mailbox_peek":
                     self._serve(engine._next_peek_mode(), {"messages": [reference()]})
                 else:
@@ -168,6 +182,23 @@ def engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEngine]:
         thread.join(5.0)
 
 
+@pytest.fixture
+def workers(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
+    """The threads ``mail_peek._bounded`` starts (their target is a ``Context.run``), in start order: the abandoned worker of
+    a peek that returned at its deadline."""
+    started: list[threading.Thread] = []
+    real_start = threading.Thread.start
+
+    def start(self: threading.Thread) -> None:
+        target = getattr(self, "_target", None)
+        if isinstance(target, types.BuiltinMethodType) and isinstance(getattr(target, "__self__", None), contextvars.Context):
+            started.append(self)
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    return started
+
+
 def peek_timed() -> tuple[str, float]:
     started = time.monotonic()
     result = mp.peek(mp.default_deps())
@@ -180,13 +211,34 @@ def assert_within_the_deadline(elapsed: float, *, waited: bool) -> None:
         assert elapsed >= mp.READ_DEADLINE_S * 0.8, f"returned in {elapsed:.2f}s: the hang was never reached"
 
 
-def assert_the_mail_is_still_pending(engine: FakeEngine) -> None:
-    """Nothing was claimed or acknowledged, and a healthy engine hands the same reference over on the next peek."""
+def assert_the_worker_ended(workers: list[threading.Thread]) -> None:
+    """The transport's own deadline ended the abandoned worker: it is not left on a hung socket or a retry."""
+    assert workers, "the peek started no worker: the read never went out"
+    for worker in workers:
+        worker.join(WORKER_SLACK_S)
+        assert not worker.is_alive(), f"the abandoned worker was still running {WORKER_SLACK_S}s after the peek returned"
+
+
+def prime(engine: FakeEngine) -> dict[str, Any]:
+    """One healthy peek, so the thread has a cursor; returns the ``since`` the next read must still carry."""
+    assert mp.REFERENCE_PREFIX + REF in context(mp.peek(mp.default_deps()))
+    cursor = mp._STATE.cursors[mp._scope()]
+    return {"since": {"created_at": cursor[0], "id": cursor[1]}}
+
+
+def assert_the_mail_is_still_pending(engine: FakeEngine, since: dict[str, Any]) -> None:
+    """Checked against state: nothing was claimed or acknowledged, the cursor is where the last good read left it, and the
+    next read carries that same ``since`` (a failure advanced nothing)."""
     assert engine.claims() == [], "a claim or an ack reached the engine"
+    expected = since.get("since")
+    cursor = mp._STATE.cursors.get(mp._scope())
+    assert (None if cursor is None else {"created_at": cursor[0], "id": cursor[1]}) == expected, "a failure moved the cursor"
+    assert all(body == since for body in engine.bodies[-1:]), "the failed read carried another cursor"
     engine.release.set()
     engine.peek_modes = ["ok"]
     engine.version_mode = "ok"
     assert mp.REFERENCE_PREFIX + REF in context(mp.peek(mp.default_deps()))
+    assert engine.bodies[-1] == since, "the next read did not ask from where the last good one stopped"
 
 
 # ── nexus-c6t9v.1.11: the engine read has a deadline ────────────────────────────────────────────────────────────────────
@@ -194,71 +246,182 @@ def assert_the_mail_is_still_pending(engine: FakeEngine) -> None:
 
 @pytest.mark.parametrize("schedule", [None, (0.05, 0.05)], ids=["production_backoff", "retries_run"])
 def test_a_502_with_the_gateway_retry_returns_the_notice_inside_the_deadline(
-        engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, schedule: tuple[float, ...] | None) -> None:
-    """With the production schedule (2 s first) the client refuses a retry that would pass the deadline; with a short one
-    the retries run, and the engine counts them."""
-    engine.peek_modes = ["502"]
+        engine: FakeEngine, workers: list[threading.Thread], monkeypatch: pytest.MonkeyPatch,
+        schedule: tuple[float, ...] | None) -> None:
+    """With the production schedule (2 s first) the client refuses a retry that would pass the deadline, so the read fails at
+    once and no retry follows it; with a short schedule the retries run, and the engine counts them."""
+    engine.peek_modes = ["ok", "502"]
+    since = prime(engine)
+    del workers[:]
     if schedule is not None:
         monkeypatch.setattr(_refreshable_client, "_GATEWAY_RETRY_SLEEPS", schedule)
     result, elapsed = peek_timed()
     assert context(result) == mp.NOTICE_UNCHECKED
     assert_within_the_deadline(elapsed, waited=False)
+    assert_the_worker_ended(workers)
     if schedule is not None:
-        assert engine.peeks() == len(schedule) + 1, "the gateway retry did not run"
+        assert engine.peeks() == 1 + len(schedule) + 1, "the gateway retry did not run"
     else:
-        assert engine.peeks() == 1
-    assert_the_mail_is_still_pending(engine)
+        assert elapsed < mp.READ_DEADLINE_S / 2, f"{elapsed:.2f}s: the past-deadline retry was waited on, not refused"
+        assert engine.peeks() == 2, "a late retry reached the engine after the peek returned"
+    assert_the_mail_is_still_pending(engine, since)
 
 
 def test_a_502_whose_retry_then_hangs_still_returns_at_the_deadline(
-        engine: FakeEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+        engine: FakeEngine, workers: list[threading.Thread], monkeypatch: pytest.MonkeyPatch) -> None:
     """268-research-21: the attempt after a backoff sleep carried the full 30 s client timeout and outlived the hook."""
-    engine.peek_modes = ["502", "hang"]
+    engine.peek_modes = ["ok", "502", "hang"]
+    since = prime(engine)
+    del workers[:]
     monkeypatch.setattr(_refreshable_client, "_GATEWAY_RETRY_SLEEPS", (0.05, 0.05))
     result, elapsed = peek_timed()
     assert context(result) == mp.NOTICE_UNCHECKED
     assert_within_the_deadline(elapsed, waited=True)
-    assert engine.peeks() >= 2, "the retry that hangs was never sent"
-    assert_the_mail_is_still_pending(engine)
+    assert engine.peeks() >= 3, "the retry that hangs was never sent"
+    assert_the_worker_ended(workers)
+    assert_the_mail_is_still_pending(engine, since)
 
 
 @pytest.mark.parametrize("mode", ["hang", "headers_then_stall"])
 def test_a_read_the_engine_accepts_and_never_answers_returns_the_notice_at_the_deadline(
-        engine: FakeEngine, mode: str) -> None:
-    engine.peek_modes = [mode]
+        engine: FakeEngine, workers: list[threading.Thread], mode: str) -> None:
+    engine.peek_modes = ["ok", mode]
+    since = prime(engine)
+    del workers[:]
     result, elapsed = peek_timed()
     assert context(result) == mp.NOTICE_UNCHECKED
     assert_within_the_deadline(elapsed, waited=True)
-    assert engine.peeks() >= 1
-    assert_the_mail_is_still_pending(engine)
+    assert engine.peeks() >= 2
+    assert_the_worker_ended(workers)
+    assert_the_mail_is_still_pending(engine, since)
 
 
-def test_a_capability_probe_the_engine_never_answers_is_bounded_by_the_same_deadline(engine: FakeEngine) -> None:
+def test_a_capability_probe_the_engine_never_answers_returns_the_notice_at_the_deadline(
+        engine: FakeEngine, workers: list[threading.Thread]) -> None:
+    """The probe path: the peek returns at the deadline, the read never goes out behind it, and the probe's own timeout ends
+    the abandoned worker. Which guard holds the deadline is shown by the two tests below."""
     engine.version_mode = "hang"
     result, elapsed = peek_timed()
     assert context(result) == mp.NOTICE_UNCHECKED
     assert_within_the_deadline(elapsed, waited=True)
     assert engine.peeks() == 0, "the read went out behind a probe that never answered"
-    assert_the_mail_is_still_pending(engine)
+    assert_the_worker_ended(workers)
+    assert_the_mail_is_still_pending(engine, {})
+
+
+@pytest.fixture
+def long_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The production read and probe, handed a transport timeout of :data:`LONG_TRANSPORT_S` whatever the peek's budget is, so
+    the transport-level deadline can never be what ends the wait."""
+    real_read, real_probe = mp._read, mp._capability
+    monkeypatch.setattr(mp, "_read", lambda payload, timeout: real_read(payload, LONG_TRANSPORT_S))
+    monkeypatch.setattr(mp, "_capability", lambda timeout: real_probe(LONG_TRANSPORT_S))
+
+
+@pytest.mark.parametrize("hang", ["read", "headers_then_stall", "probe"])
+def test_the_peek_holds_its_deadline_by_itself_when_the_transport_timeout_is_far_longer(
+        engine: FakeEngine, workers: list[threading.Thread], long_transport: None, hang: str) -> None:
+    """The thread join (``_bounded``) alone returns the peek at the deadline: the read and the probe wait up to 8 s here."""
+    if hang == "probe":
+        engine.version_mode = "hang"
+    else:
+        engine.peek_modes = ["hang" if hang == "read" else hang]
+    result, elapsed = peek_timed()
+    assert context(result) == mp.NOTICE_UNCHECKED
+    assert_within_the_deadline(elapsed, waited=True)
+    assert workers and workers[-1].is_alive(), "the read ended on its own: its transport timeout was not the long one"
+    engine.release.set()
+    for worker in workers:
+        worker.join(LONG_TRANSPORT_S * 3)
+
+
+def test_the_transport_deadline_ends_an_abandoned_worker_by_itself(
+        engine: FakeEngine, workers: list[threading.Thread]) -> None:
+    """The other half: with the peek's own join taken out of the picture, the clamp on the read (``mint_deadline`` and the
+    httpx timeout) and on the probe ends each worker near the deadline. The read is called straight, as ``_bounded`` does."""
+    engine.peek_modes = ["hang"]
+    started = time.monotonic()
+    with pytest.raises(Exception):  # noqa: B017, PT011 -- the timeout, whatever the client wraps it in
+        mp._read({}, mp.READ_DEADLINE_S)
+    read_s = time.monotonic() - started
+    assert engine.peeks() >= 1, "the read never reached the engine"
+    assert read_s < mp.READ_DEADLINE_S + MARGIN_S + WORKER_SLACK_S, f"the read took {read_s:.2f}s"
+    engine.version_mode = "hang"
+    started = time.monotonic()
+    with pytest.raises(Exception):  # noqa: B017, PT011
+        mp._capability(mp.READ_DEADLINE_S)
+    probe_s = time.monotonic() - started
+    assert probe_s < mp.READ_DEADLINE_S + MARGIN_S, f"the probe took {probe_s:.2f}s"
+
+
+@pytest.mark.parametrize("mode", ["hang", "headers_then_stall", "502", "502_then_hang"])
+def test_the_store_under_a_mint_deadline_returns_within_it(
+        engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Bead item 4: ``HttpTupleStore._post`` as ``_read`` calls it, under ``mint_deadline(D)``, against the same fake."""
+    deadline = mp.READ_DEADLINE_S
+    if mode == "502_then_hang":
+        engine.peek_modes = ["502", "hang"]
+        monkeypatch.setattr(_refreshable_client, "_GATEWAY_RETRY_SLEEPS", (0.05, 0.05))
+    else:
+        engine.peek_modes = [mode]
+    store = HttpTupleStore(base_url=engine.url, _token="test-service-token")
+    started = time.monotonic()
+    try:
+        with mint_deadline(deadline), pytest.raises(Exception):  # noqa: B017, PT011
+            store._post("/mailbox_peek", {}, mutates=False, timeout=deadline)
+    finally:
+        elapsed = time.monotonic() - started
+        engine.release.set()
+        store.close()
+    assert elapsed < deadline + MARGIN_S, f"the store call took {elapsed:.2f}s under a {deadline}s deadline"
+    if mode == "502":
+        assert elapsed < deadline / 2 and engine.peeks() == 1, "the past-deadline retry was not refused"
 
 
 # ── nexus-c6t9v.1.13: no usable token, no network call ──────────────────────────────────────────────────────────────────
 
 
 class Tripwire:
-    """Every connect the process attempts, recorded and refused. ``socket.socket.connect`` is the one door under urllib (the
-    capability probe), httpx (the engine read) and the identity client (the sender lookup)."""
+    """Every connect and every name lookup the code under test attempts, recorded and refused. ``socket.socket.connect`` is the
+    one door under urllib (the capability probe), httpx (the engine read) and the identity client (the sender lookup);
+    ``socket.getaddrinfo`` is the lookup before it. It acts only for the test's own thread and for threads started after it
+    was installed (the peek's worker); a thread that was already running passes through to the real call."""
 
     def __init__(self) -> None:
         self.connects: list[Any] = []
+        self.lookups: list[Any] = []
+        self._own = threading.get_ident()
+        self._older: set[int] = set()
+
+    def _is_ours(self) -> bool:
+        ident = threading.get_ident()
+        return ident == self._own or ident not in self._older
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def refuse(sock: socket.socket, address: Any, *args: Any) -> None:
+        self._older = {t.ident for t in threading.enumerate() if t.ident is not None} - {self._own}
+        real_connect, real_connect_ex, real_lookup = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
+
+        def connect(sock: socket.socket, address: Any, *args: Any) -> Any:
+            if not self._is_ours():
+                return real_connect(sock, address, *args)
             self.connects.append(address)
             raise AssertionError(f"a network call was made to {address!r}")
 
-        monkeypatch.setattr(socket.socket, "connect", refuse)
-        monkeypatch.setattr(socket.socket, "connect_ex", lambda sock, address: self.connects.append(address) or 111)
+        def connect_ex(sock: socket.socket, address: Any) -> Any:
+            if not self._is_ours():
+                return real_connect_ex(sock, address)
+            self.connects.append(address)
+            return 111
+
+        def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+            if not self._is_ours():
+                return real_lookup(host, *args, **kwargs)
+            self.lookups.append(host)
+            raise AssertionError(f"a name lookup was made for {host!r}")
+
+        monkeypatch.setattr(socket.socket, "connect", connect)
+        monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+        monkeypatch.setattr(socket, "getaddrinfo", lookup)
 
 
 @pytest.fixture
@@ -279,6 +442,7 @@ def assert_notice_and_no_call(wire: Tripwire) -> None:
     assert context(result) == mp.NOTICE_UNCHECKED
     assert "tok-" not in result and mp.REFERENCE_PREFIX not in result, "the notice carries a token or a reference"
     assert wire.connects == [], f"the transport was called: {wire.connects}"
+    assert wire.lookups == [], f"a name was looked up: {wire.lookups}"
     assert mp._STATE.failures == 0, "no token is not an engine failure"
 
 
@@ -322,8 +486,18 @@ def test_a_live_lease_is_read_as_a_token_so_the_lapse_tests_are_not_vacuous(tmp_
     lease = lease_that_cannot_recover(tmp_path, clock, refuse_refresh=False)
     assert token_header.verified_current() is not None
     mp.peek(mp.default_deps())
-    assert tripwire.connects, "the tripwire did not see the capability probe of a peek that has a token"
+    assert tripwire.connects or tripwire.lookups, "the tripwire did not see the capability probe of a peek that has a token"
     assert lease.bound
+
+
+def test_a_live_lease_with_a_hostname_endpoint_is_seen_by_the_name_lookup_trap(
+        tmp_path: Path, tripwire: Tripwire, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Control for the lookup trap: a peek that has a token resolves the engine's name before it connects. (The client refuses
+    a plain-http endpoint that is not loopback before any lookup, so the name is an https one.)"""
+    monkeypatch.setenv("NX_SERVICE_URL", "https://engine.invalid:9")
+    lease_that_cannot_recover(tmp_path, Clock(), refuse_refresh=False)
+    mp.peek(mp.default_deps())
+    assert "engine.invalid" in tripwire.lookups, f"the trap did not see the lookup: {tripwire.lookups}"
 
 
 def test_a_lease_whose_refresh_the_engine_refused_has_lapsed_and_the_peek_says_so_with_no_call(
@@ -331,6 +505,7 @@ def test_a_lease_whose_refresh_the_engine_refused_has_lapsed_and_the_peek_says_s
     clock = Clock()
     lease = lease_that_cannot_recover(tmp_path, clock, refuse_refresh=True)
     clock.now += 3500                                          # the token is still usable, and due for a refresh
+    assert token_contract.usable(lease.token, lease.token_expires_at, now=clock.now), "the token had lapsed before the refusal"
     lease.tick()
     assert lease._token_lapsed and not lease.bound            # noqa: SLF001 -- the honest way in: a 403 on the refresh
     assert token_header.verified_current() is None
@@ -360,7 +535,10 @@ def test_a_token_file_past_its_recorded_expiry_says_so_with_no_call(
     assert_notice_and_no_call(tripwire)
 
 
-def test_a_process_with_no_identity_token_says_so_with_no_call(tripwire: Tripwire) -> None:
+@pytest.mark.parametrize("url", ["http://127.0.0.1:9", "https://engine.invalid:9"], ids=["address", "hostname"])
+def test_a_process_with_no_identity_token_says_so_with_no_call(
+        tripwire: Tripwire, monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setenv("NX_SERVICE_URL", url)
     assert token_header.verified_current() is None
     assert_notice_and_no_call(tripwire)
 
