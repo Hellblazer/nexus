@@ -377,7 +377,11 @@ def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_pat
     missing = sorted(key for key in enabled if after.get(key, (0, 0, 0)) < target)
     if missing:
         return f"Codex plugins still behind or missing after refresh: {', '.join(missing)}. Check with {manual}"
-    return "Codex plugin files updated. Review the hooks and restart Codex Desktop before verifying a receiving thread."
+    return ("Codex plugin files updated. Review the hooks and restart Codex Desktop before verifying a receiving thread. "
+            "For mail, stop any old watcher, run a normal turn and confirm tuple_subscriptions. "
+            "Run nx codex wake --idle-only --check --thread UUID --identity ID. "
+            "To include waiting mail, start nx codex wake --idle-only --catch-up --thread UUID --identity ID "
+            "(may start paid turns). Verify a matching reply with the sender.")
 
 
 def converge_plugins(

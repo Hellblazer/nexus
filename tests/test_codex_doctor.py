@@ -239,6 +239,7 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
 
     first = upgrade()
     assert first and "Codex plugin files updated" in first
+    assert "--idle-only --check" in first and "--idle-only --catch-up" in first
     assert (new / "hooks/hooks.json").read_bytes() == hooks
     answer = _first_run.codex_status_answer(setup_tools.NOTHING_MISSING)
     for text in (first, upgrade(), answer, cd.render(cd.check(codex=cd.find_codex()))):
@@ -524,3 +525,16 @@ def test_the_declaration_hash_is_what_a_real_codex_reported() -> None:
     assert len(golden) == 5
     for event, entry in golden.items():
         assert cd.declaration_hash(event, entry["group"], entry["group"]["hooks"][0]) == entry["hash"], event
+
+
+@pytest.mark.parametrize("extra_plugin", [True, False])
+def test_doctor_and_setup_refuse_ambiguous_hook_trust(home: tuple[Path, Path], tmp_path: Path, extra_plugin: bool) -> None:
+    codex_home, installed = home
+    extra = '[plugins."conexus@another"]\nenabled = true\n' if extra_plugin else ""
+    if not extra_plugin:
+        _install(codex_home, version="8.7.0")
+    _config(codex_home, installed, extra=extra)
+    rows = _check(codex_home, tmp_path)
+    assert "multiple" in _texts(rows, "warn")
+    assert "hooks trusted" not in _texts(rows, "ok")
+    assert "multiple" in (cd.review_notice(codex_home) or "")

@@ -196,13 +196,18 @@ class HookTrust:
 
 
 def _installed_root(home: Path, plugin_id: str, *, require_unique: bool = False) -> Path | None:
-    """The newest cached version of the plugin (``plugins/cache/<marketplace>/<plugin>/<version>``). When more than one version is
-    cached, Codex's active one is not told apart here: the newest by modification time is judged."""
+    """Return a unique cached plugin. The newest copy need not be the active one."""
     name, _, marketplace = plugin_id.partition("@")
     versions = [p for p in (home / "plugins" / "cache" / marketplace / name).glob("*") if p.is_dir()]
-    if require_unique and len(versions) != 1:
-        return None
-    return max(versions, key=lambda p: p.stat().st_mtime) if versions else None
+    if len(versions) > 1:
+        if require_unique:
+            return None
+        raise _AmbiguousHooks
+    return versions[0] if versions else None
+
+
+class _AmbiguousHooks(ValueError):
+    """More than one plugin or cache entry could be the active installation."""
 
 
 def hook_trust(home: Path, deadline: float, *, require_unique: bool = False) -> tuple[str, list[HookTrust]] | None:
@@ -212,6 +217,8 @@ def hook_trust(home: Path, deadline: float, *, require_unique: bool = False) -> 
     config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")) if (home / "config.toml").is_file() else {}
     plugins = config.get("plugins") if isinstance(config.get("plugins"), dict) else {}
     ids = sorted(k for k, v in plugins.items() if k.startswith(PLUGIN + "@") and isinstance(v, dict) and v.get("enabled", True))
+    if not require_unique and len(ids) > 1:
+        raise _AmbiguousHooks
     if not ids or (require_unique and len(ids) != 1):
         return None
     plugin_id = ids[0]
@@ -276,6 +283,10 @@ def _review_steps(plugin_id: str) -> str:
 def _hook_rows(home: Path, deadline: float) -> list[Row]:
     try:
         found = hook_trust(home, deadline)
+    except _AmbiguousHooks:
+        return [Row("warn", "Codex hooks: multiple enabled Conexus plugins or cached versions. Keep one enabled "
+                    "plugin and one cached version, then review hooks and run nx codex wake --idle-only --check "
+                    "with the receiving thread and identity before rearming.", review_pending=True)]
     except (OSError, ValueError, TimeoutError, AttributeError, TypeError, KeyError) as exc:
         return [Row("warn", f"Codex hooks: could not read their trust from {home} ({type(exc).__name__}). "
                             "Please check /hooks in Codex's interactive CLI.")]
