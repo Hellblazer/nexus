@@ -116,11 +116,11 @@ def test_full_batch_with_a_purged_old_ack_does_not_maroon_the_sixth_row() -> Non
     assert h.run(idle_turn=lambda: 1 if h.now < 10 else 2) == 2
 
 
-def test_new_writes_during_preflight_do_not_starve_the_same_waiting_head() -> None:
+def test_new_writes_during_preflight_do_not_starve_the_same_waiting_head(tmp_path: Path) -> None:
     first = census(1)
     h = Harness(census(0), *(replace(census(i), available=i, total=i,
                                      oldest_claimable_created_at=first.newest_created_at) for i in range(1, 18)))
-    assert h.run(once=True, idle_turn=lambda: 1) == 1
+    assert h.run(once=True, idle_turn=lambda: 1, reservation=tmp_path / "wake") == 1
     assert h.now == 5
 
 
@@ -805,7 +805,6 @@ def test_rearm_catches_pending_once_even_across_restarts(tmp_path: Path) -> None
 def test_rearm_never_replays_an_ambiguous_queue_submission(tmp_path: Path) -> None:
     journal = tmp_path / "wake"
     h = Harness(census(0), census(1), census(1), census(1))
-
     def uncertain(owner: wake.Owner) -> None:
         raise subprocess.TimeoutExpired("codex", 10)
 
@@ -884,7 +883,6 @@ def test_install_change_during_preflight_stops_old_watcher(monkeypatch: pytest.M
 def test_transient_census_timeout_rechecks_owner_before_recovery(rebind: bool) -> None:
 
     h = Harness(census(0), census(2), census(2))
-
     def read() -> SubspaceCensus:
         if h.now == 5:
             if rebind:
@@ -947,11 +945,14 @@ def test_readiness_transport_timeout_after_arming_recovers(tmp_path: Path, monke
     assert h.now == 10
 
 
-def test_consumed_newer_write_cannot_replay_a_lone_pending_head(tmp_path: Path) -> None:
+@pytest.mark.parametrize("before_ack", [0, 1, 2])
+def test_consumed_newer_write_cannot_replay_a_lone_pending_head(tmp_path: Path, before_ack: int) -> None:
     journal = tmp_path / "wake"
     assert Harness(census(0), *([census(1)] * 10)).run(once=True, idle_turn=lambda: 1, reservation=journal) == 1
-    newer = replace(census(2), consumed=1, oldest_claimable_created_at=census(1).newest_created_at)
-    assert Harness(*([newer] * 14)).run(idle_turn=lambda: 2, reservation=journal, catch_up=True) == 0
+    # Start the race on the first poll after the persisted cooldown.
+    newer = replace(census(6), consumed=5, oldest_claimable_created_at=census(1).newest_created_at)
+    both = replace(newer, consumed=4, total=2, available=2)
+    assert Harness(*([both] * (6 + before_ack)), *([newer] * 14)).run(seconds=39, idle_turn=lambda: 2, reservation=journal, catch_up=True) == 0
 
 
 def test_local_lease_moves_keep_the_reservation_and_stop_the_stale_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

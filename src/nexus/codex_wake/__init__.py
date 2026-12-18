@@ -437,6 +437,14 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
         if owner() != target:
             raise WakeError("The mailbox binding changed. Wait for a live binding, verify tuple_subscriptions and rearm with --idle-only --catch-up.")
 
+    def eligible(snapshot: SubspaceCensus, watermark: datetime) -> bool:
+        # A retained acknowledgment advances the watermark even when the
+        # only claimable row is exactly the head we already signalled.
+        if admitted and snapshot.oldest_claimable_created_at == admitted.oldest_claimable_created_at:
+            if snapshot.available - snapshot.delayed == 1:
+                return False
+        return watermark != last or bool(idle_turn and admitted and _backlog_progress(admitted, snapshot))
+
     check_binding()
     mode = "idle-only" if idle_turn else "mailbox only"
     if catch_up:
@@ -464,13 +472,7 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
                 last = stamp
                 admitted = None
                 continue
-            # Only a new timestamp or observable progress can trigger another wake.
-            if stamp == last and not (idle_turn and admitted and _backlog_progress(admitted, counts)):
-                continue
-            # A retained acknowledgment can advance newest_created_at while the
-            # only live row is exactly the head we already signalled.
-            if (admitted and counts.total == 1 and counts.oldest_claimable_created_at == admitted.oldest_claimable_created_at
-                    and not _backlog_progress(admitted, counts)):
+            if not eligible(counts, stamp):
                 continue
             if clock() < next_send:
                 continue
@@ -488,7 +490,7 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
                 check_binding()
                 if fresh_stamp is None or fresh_stamp < stamp or fresh.oldest_claimable_created_at != counts.oldest_claimable_created_at:
                     continue
-                if fresh_stamp == last and admitted and not _backlog_progress(admitted, fresh):
+                if not eligible(fresh, fresh_stamp):
                     continue
                 if idle_turn() != turn:
                     continue
@@ -498,9 +500,11 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
                     # Flush first. Revalidate after the potentially slow I/O and publish
                     # only a decision we are about to attempt.
                     latest = census()
-                    _stamp(latest, target)
+                    newest = _stamp(latest, target)
                     check_binding()
-                    if (latest != counts or (idle_turn and idle_turn() != turn) or clock() >= deadline):
+                    # Appends behind this same head must not starve a busy mailbox.
+                    if (newest is None or newest < stamp or latest.oldest_claimable_created_at != counts.oldest_claimable_created_at
+                            or not eligible(latest, newest) or (idle_turn and idle_turn() != turn) or clock() >= deadline):
                         continue
                     staged.replace(reservation)
         except (CensusTimeoutError, httpx.TransportError, IdentityUnavailableError, _ReadUnavailable):
