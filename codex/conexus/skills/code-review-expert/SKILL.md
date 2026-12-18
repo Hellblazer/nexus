@@ -75,8 +75,9 @@ note, file a bead or send mail is the shared protocol: skip that step and say in
 Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
 rule is advisory. Only some routes tell your write from your parent's. A `memory_put` row and a message sent with
 `mailbox_send` or `tuple_out` carry your thread's identity, never your parent's. A `store_put` row carries only the `agent` it
-was given (or `mcp`), a `scratch` write lands in your parent's session scratch, and a command you run through `nx` carries no
-thread identity, so none of those can be told from your parent's.
+was given, `NX_AGENT` or `mcp`, a `scratch` write in the default session scope lands in your parent's scratch
+(`scope="identity"` is your own), and a command you run through `nx` carries no thread identity, so apart from that scope none
+of those can be told from your parent's.
 
 Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
 file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
@@ -314,11 +315,11 @@ not verification.
 - **If the relay states no acceptance bar**, the first line of your response says `NO ACCEPTANCE BAR: the relay has no "Ship when <X>"`, and every Critical counts as a ship-blocker.
 - **A confirmation-pass relay is not a review.** It lists findings to confirm. For each, emit `CONFIRMED-CLOSED` or `NOT-CLOSED` with the evidence line (file:line). Open no new attack axes, name no new suspect categories, enumerate no further paths. Observations outside the list go under a final "For beads" heading, one line each; they never justify another round. One exception: a ship-blocking defect INTRODUCED by the fix under confirmation is a Critical; name the fix line that introduced it. End with the Verdict block as usual.
 
-## Verdict (MANDATORY terminal block)
+## Verdict (MANDATORY: the last block of your findings)
 
 **Order at the end of your output:** a Recommended Next Step block, when its condition fires, comes BEFORE this block. The Verdict block is the last block of your findings; your `## Gate record` section follows it, and nothing follows that.
 
-**You MUST end every review with this block, literally, outside any code fence, using bullet-dash markdown.** It is the same shape and the same vocabulary `substantive-critic` emits, so one parser and one census read both agents. The three words are the critic's; for a code review read `justified` as "the change is sound as written". They are borrowed for census parity and sit beside your own severity words (Critical / Important / Suggestion) and the FALSIFIED / NOT FALSIFIED test vocabulary, replacing neither. Reviews used to close with whatever word came to hand: fifteen spellings in the record (PASS, APPROVE, LAND WITH FIXES, APPROVED, NOT READY, ...), which no census could classify.
+**You MUST end the findings of every review with this block (your `## Gate record` section follows it), literally, outside any code fence, using bullet-dash markdown.** It is the same shape and the same vocabulary `substantive-critic` emits, so one parser and one census read both agents. The three words are the critic's; for a code review read `justified` as "the change is sound as written". They are borrowed for census parity and sit beside your own severity words (Critical / Important / Suggestion) and the FALSIFIED / NOT FALSIFIED test vocabulary, replacing neither. Reviews used to close with whatever word came to hand: fifteen spellings in the record (PASS, APPROVE, LAND WITH FIXES, APPROVED, NOT READY, ...), which no census could classify.
 
 The outcome field MUST be one of exactly three literal strings, `justified`, `partial`, or `not-justified`. Do not substitute `PASS`, `FAIL`, `APPROVE`, `APPROVED`, `LAND WITH FIXES`, `NOT READY`, or any other vocabulary, and do not add a second verdict line in other words.
 

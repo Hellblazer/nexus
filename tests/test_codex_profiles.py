@@ -167,7 +167,7 @@ def test_a_reviewer_profile_carries_the_read_only_rule_and_leaves_every_record_t
     assert text.startswith(builder.REVIEWER_RULE_TITLE), "the rule comes first"
     for needle in ("read-only", "Change no file", "Your parent stores every record", "memory_put", "tuple_out",
                    "mailbox_send", "advisory", "carry your thread's identity", "none of those can be told from your parent's", "TARGET_OK", "TARGET_MISMATCH", "uncommitted change"):
-        assert needle in text, needle
+        assert needle in " ".join(text.split()), needle
     outside = text.replace(_rule_block(text), "").replace(builder.REVIEWER_GATE_RECORD, "")
     assert not WRITE_CALL.search(outside), WRITE_CALL.search(outside)[0]
     assert not WRITE_NAME.search(outside), WRITE_NAME.search(outside)[0]
@@ -219,6 +219,8 @@ def test_a_parent_skill_tells_the_parent_to_store_each_reviewers_record_as_itsel
         assert f"`role` set to `{role}`" in text, role
     assert "you store the record yourself, as you" in text and "`## Gate record` section" in text
     assert 'procedure_run(name="gate_record"' in text and "`mcp__nexus__memory_put` passing the returned" in text
+    assert ("When a reviewer's final message has no `## Gate record` section, build the record from that reviewer's Verdict "
+            "and findings, still passing `role`") in text
 
 
 def test_the_orchestration_review_gate_has_the_parent_store_each_confirmation_with_its_role() -> None:
@@ -247,15 +249,38 @@ def test_no_codex_skill_credits_a_reviewer_with_a_nexus_write_it_does_not_make()
 
 @pytest.mark.parametrize("stem", READ_ONLY)
 def test_the_profile_orders_the_verdict_then_the_gate_record_and_names_no_t2_memory_template_line(stem: str) -> None:
-    text = _load(_profiles()["nexus-" + stem])["developer_instructions"]
-    assert "The Verdict block is always the last thing you emit" not in text
-    assert "your `## Gate record` section follows it" in text
-    assert "T2 memory path" not in text and "T2 memory keys" not in text
+    profile = _load(_profiles()["nexus-" + stem])["developer_instructions"]
+    skill = (TREE / "conexus/skills" / stem / "SKILL.md").read_text(encoding="utf-8")
+    for text in (profile, skill):
+        assert "The Verdict block is always the last thing you emit" not in text
+        assert "MANDATORY terminal block" not in text and "MUST end every review with this block" not in text
+        assert "your `## Gate record` section follows it" in text
+        assert "T2 memory path" not in text and "T2 memory keys" not in text
+    from nexus import codex_review  # noqa: PLC0415
+
+    brief = " ".join(codex_review.EXPECTED_VERDICT.split())
+    assert "as the last block of your findings" in brief and "`## Gate record` section as its last section" in brief
+    assert "ends with a `## Verdict`" not in brief
 
 
 def test_the_reviewer_rule_refuses_an_empty_tool_list() -> None:
     with pytest.raises(AssertionError, match="no Nexus write tool"):
         builder.reviewer_rule(())
+
+
+def test_orchestration_reference_has_the_parent_store_each_round_two_confirmation() -> None:
+    text = " ".join((TREE / "conexus/skills/orchestration/reference.md").read_text(encoding="utf-8").split())
+    assert "because you store one round-2 confirmation for the code reviewer and another for the critic on one commit" in text
+    assert "each write a round-2 confirmation" not in text
+    assert "(the reviewer's role name, `code-review-expert` or `substantive-critic`)" in text
+
+
+def test_a_parent_stores_entry_no_file_used_fails_the_build(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setitem(builder.PARENT_STORES, "a-skill-that-was-renamed", [("old text", "new text")])
+    with pytest.raises(ValueError, match="a-skill-that-was-renamed"):
+        builder.build(tmp_path, verify_ref=False)
+    monkeypatch.delitem(builder.PARENT_STORES, "a-skill-that-was-renamed")
+    builder.build(tmp_path, verify_ref=False)  # every real entry is applied
 
 
 def test_a_parent_skill_source_that_moved_fails_the_build_loudly() -> None:

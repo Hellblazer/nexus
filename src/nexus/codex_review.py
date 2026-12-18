@@ -26,8 +26,8 @@ from nexus.util.nx_argv import nx_argv
 
 ROLES = ("code-review-expert", "substantive-critic")
 #: The handback every brief asks for (the generated profile's read-only rule says the same from the child's side).
-EXPECTED_VERDICT = ("your final message ends with a `## Verdict` block (outcome: justified, partial or not-justified; "
-                    "ship_blockers: a count) and then a `## Gate record` section. You write no record; your parent stores it. Start your final "
+EXPECTED_VERDICT = ("your final message has a `## Verdict` block as the last block of your findings (outcome: justified, partial or "
+                    "not-justified; ship_blockers: a count), and then a `## Gate record` section as its last section. You write no record; your parent stores it. Start your final "
                     "message with the line your target check printed (`TARGET_OK ...`), copied as it printed; a verdict without that line "
                     "is held as unchecked.")
 MISMATCH = "TARGET_MISMATCH"
@@ -204,7 +204,7 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
             f"{'You review the committed tree alone: do not read or review an uncommitted change. ' if target.committed_only else ''}"
             f"You are read-only: change no file and make no Nexus write; your parent stores every record. Codex does not "
             f"enforce this, so the rule is advisory. A `memory_put` row or a mail you send anyway carries your thread's "
-            f"identity, and a `store_put`, `scratch` or `nx` command write cannot be told from your parent's. "
+            f"identity, and a `store_put`, default-scope `scratch` or `nx` command write cannot be told from your parent's. "
             f"Write nothing into the worktree, test caches and build output included (another reviewer may share it, and "
             f"its check reports a new file as an uncommitted change); use a temporary directory outside it.\n\n"
             f"Handback: {EXPECTED_VERDICT}\n")

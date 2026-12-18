@@ -102,7 +102,8 @@ def _parent_stores(role: str) -> str:
             f"`mcp__nexus__procedure_run(name=\"gate_record\", args={{...}})` (the section's `kind`, `bead`, `sha`, `outcome` and "
             f"`round`, its record text as `body`, `rdr` when the bead serves one, and `role` set to `{role}`, which keeps the two "
             f"reviewers' round-2 records under different titles), then write it with `mcp__nexus__memory_put` passing the returned "
-            f"`project`, `title`, `tags` and `content` unchanged and no `ttl`.")
+            f"`project`, `title`, `tags` and `content` unchanged and no `ttl`. When a reviewer's final message has no `## Gate record` "
+            f"section, build the record from that reviewer's Verdict and findings, still passing `role`.")
 
 
 def _spawn(role: str | None, roles: dict[str, tuple[str, ...]]) -> str:
@@ -174,8 +175,20 @@ PARENT_STORES: dict[str, list[tuple[str, str]]] = {
          "reviewer writes none): pass `role` (`code-review-expert` or `substantive-critic`) to `gate_record`, so the two titles "
          "differ and both stay readable.")],
     "orchestration/reference.md": [
-        ("(the value the writer passes as `agent=`)", "(the reviewer's role name, `code-review-expert` or `substantive-critic`)")],
+        ("(the value the writer passes as `agent=`)", "(the reviewer's role name, `code-review-expert` or `substantive-critic`)"),
+        ("because the code reviewer and the critic each write a round-2 confirmation of one commit",
+         "because you store one round-2 confirmation for the code reviewer and another for the critic on one commit")],
 }
+
+
+#: The keys of ``PARENT_STORES`` that a build has applied; ``build`` refuses to finish with one missing (a renamed skill).
+_PARENT_APPLIED: set[str] = set()
+
+
+def _assert_parent_stores_applied() -> None:
+    unused = sorted(set(PARENT_STORES) - _PARENT_APPLIED)
+    if unused:
+        raise ValueError(f"PARENT_STORES entries that no rendered file used: {unused}; the skill or file was renamed or removed")
 
 
 def _parent_stores_text(key: str, text: str) -> str:
@@ -184,6 +197,8 @@ def _parent_stores_text(key: str, text: str) -> str:
         if text.count(old) != 1:
             raise ValueError(f"expected one {old!r} in {key}, found {text.count(old)}: the source moved, update PARENT_STORES")
         text = text.replace(old, new)
+    if key in PARENT_STORES:
+        _PARENT_APPLIED.add(key)
     return text
 
 
@@ -567,8 +582,9 @@ note, file a bead or send mail is the shared protocol: skip that step and say in
 Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
 rule is advisory. Only some routes tell your write from your parent's. A `memory_put` row and a message sent with
 `mailbox_send` or `tuple_out` carry your thread's identity, never your parent's. A `store_put` row carries only the `agent` it
-was given (or `mcp`), a `scratch` write lands in your parent's session scratch, and a command you run through `nx` carries no
-thread identity, so none of those can be told from your parent's.
+was given, `NX_AGENT` or `mcp`, a `scratch` write in the default session scope lands in your parent's scratch
+(`scope="identity"` is your own), and a command you run through `nx` carries no thread identity, so apart from that scope none
+of those can be told from your parent's.
 
 Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
 file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
@@ -599,6 +615,9 @@ _REVIEWER_TRIMS: list[tuple[str, str]] = [
      "bead or a stored pattern, and your parent files it.\n\n"),
     (r"(?ms)^### Completion Protocol\n.*?(?=^## )",
      "### Completion Protocol\n\nFinish with the critique, then the `## Gate record` section. Nothing is persisted by you.\n\n"),
+    (r"## Verdict \(MANDATORY terminal block\)", "## Verdict (MANDATORY: the last block of your findings)"),
+    (r"You MUST end every review with this block, literally,",
+     "You MUST end the findings of every review with this block (your `## Gate record` section follows it), literally,"),
     (r"The Verdict block is always the last thing you emit\.",
      "The Verdict block is the last block of your findings; your `## Gate record` section follows it, and nothing follows that."),
     (r", T2 memory (?:keys|path)\]", "]"),
@@ -710,6 +729,7 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
     market = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
     entries = []
     written: set[Path] = set()
+    _PARENT_APPLIED.clear()
     roles = _roles(root)
     if verify_ref and not local:
         wanted = [e for e in market["plugins"] if e["name"] in DESCRIPTIONS]
@@ -801,6 +821,7 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                 data = data[:start] + ready + data[end:]
             write(package / rel, data, bool(path.stat().st_mode & 0o111))
 
+    _assert_parent_stores_applied()
     if {e["name"] for e in entries} != DESCRIPTIONS.keys():
         raise ValueError("missing Claude marketplace entry for a Codex package")
     title = ("nexus-local", "Nexus Local") if local else (market["name"], "Nexus Plugins")

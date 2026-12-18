@@ -75,8 +75,9 @@ note, file a bead or send mail is the shared protocol: skip that step and say in
 Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
 rule is advisory. Only some routes tell your write from your parent's. A `memory_put` row and a message sent with
 `mailbox_send` or `tuple_out` carry your thread's identity, never your parent's. A `store_put` row carries only the `agent` it
-was given (or `mcp`), a `scratch` write lands in your parent's session scratch, and a command you run through `nx` carries no
-thread identity, so none of those can be told from your parent's.
+was given, `NX_AGENT` or `mcp`, a `scratch` write in the default session scope lands in your parent's scratch
+(`scope="identity"` is your own), and a command you run through `nx` carries no thread identity, so apart from that scope none
+of those can be told from your parent's.
 
 Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
 file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it

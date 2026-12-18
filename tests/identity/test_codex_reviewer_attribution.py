@@ -209,6 +209,7 @@ def test_the_reviewer_profile_states_the_advisory_rule_and_the_attribution(role:
     for route in ("`store_put` row", "`scratch` write", "`nx`"):
         assert route in unstamped, route
     assert "none of those can be told from your parent's" in unstamped
+    assert "`NX_AGENT` or `mcp`" in unstamped and 'default session scope lands in your parent\'s scratch (`scope="identity"` is your own)' in unstamped
     assert "recorded under your own identity" not in rule
     assert "Make no Nexus write" in rule and "Your parent stores every record" in rule
     for tool in ("memory_put", "store_put", "tuple_out", "mailbox_send", "scratch_manage"):
