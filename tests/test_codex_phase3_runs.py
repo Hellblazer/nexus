@@ -730,8 +730,16 @@ class TestDeliveryHelpers:
 
     def test_a_missing_reference_after_an_unserved_read_is_not_implemented_not_a_fail(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=1, clock=FakeClock())
-        engine.unrouted.append("POST /v1/owner/read")
+        engine.unrouted.append("POST /v1/tuples/owner-read")
         with pytest.raises(NotImplementedPart, match="does not serve"):
+            ctxm.expect_delivery(engine, self._prompt("nothing"), "t-3", "x")
+
+    def test_a_catalog_request_in_the_window_does_not_excuse_a_missing_reference(self) -> None:
+        """The server's own catalog and vector calls in a prompt's window cannot have carried mail, so a stand-in gap on one of
+        those routes is not a reason to skip the mail check."""
+        engine = engine_mod.StubIdentityEngine(life_s=1, clock=FakeClock())
+        engine.unrouted.append("POST /v1/catalog/resolve_many")
+        with pytest.raises(AssertionError, match="never reached the model"):
             ctxm.expect_delivery(engine, self._prompt("nothing"), "t-3", "x")
 
     def test_a_missing_reference_after_a_served_read_is_a_failure(self) -> None:

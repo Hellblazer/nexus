@@ -591,7 +591,9 @@ def expect_delivery(engine: StubIdentityEngine, prompt: Prompt, tuple_id: str, w
     window says nothing about this one."""
     if tuple_id in prompt.model_input:
         return
-    if stray := engine.unrouted_since(unrouted_before):
+    # Only a request on a mail or identity route can explain a missing reference. Catalog, vector and taxonomy calls that the
+    # Nexus server makes in the same window (a server that starts inside it) cannot have carried the mail, so they do not excuse it.
+    if stray := [r for r in engine.unrouted_since(unrouted_before) if r.split(" ", 1)[-1].startswith(("/v1/tuples", "/v1/identity"))]:
         raise NotImplementedPart(f"{what}: a request in this prompt's window went to {sorted(set(stray))}, which the stand-in does "
                                  "not serve")
     raise AssertionError(f"{what}: the reference {tuple_id} never reached the model (hook {prompt.hook_status}, "

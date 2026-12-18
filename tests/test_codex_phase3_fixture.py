@@ -315,7 +315,7 @@ class TestIdentityWindow:
 
     def test_a_stray_unrouted_request_from_an_earlier_window_does_not_excuse_a_missing_reference(self) -> None:
         engine = _engine()
-        engine.handle("POST", "/v1/old/route", None, {})
+        engine.handle("POST", "/v1/tuples/old-route", None, {})
         prompt = ctxm.Prompt("t", 0.0, "completed", {"status": "completed", "durationMs": 5}, None, 0.0, "nothing")
         with pytest.raises(AssertionError, match="never reached the model"):
             ctxm.expect_delivery(engine, prompt, "a" * 64, "x", unrouted_before=len(engine.unrouted))
@@ -980,4 +980,116 @@ class TestTurnPartsAgainstTheFixture:
         assert by_thread["reload-turn"]["applied_sandbox"] == "workspaceWrite" and by_thread["breaker"]["applied_sandbox"] == "readOnly"
         assert "workspaceWrite" in fixture_run["results"]["mcp-reload"].reason and "workspaceWrite" in fixture_run["results"]["mcp-reload:turn"].reason
         turn = fixture_run["results"]["mcp-reload:turn"].reason
-        assert "stayed pending" in turn and "Not examined: the sender label" in turn and "generation" in turn
+        assert "stayed pending" in turn and "confirmed sender" in turn and "generation matched before and after the reload" in turn
+
+
+# -- RDR-268 Step 16 (nexus-c6t9v.3.7): resume, second thread, fork, stale binding, interrupt, child under a read-only parent ------
+
+
+STEP16_PARTS = ("resume-compact-fork:resume", "resume-compact-fork:fork-second-thread", "resume-compact-fork:stale-binding",
+                "resume-compact-fork:interrupt", "resume-compact-fork:child-read-only")
+
+
+@pytest.fixture(scope="module")
+def step16_run(tmp_path_factory: pytest.TempPathFactory, peek_market: Path) -> dict[str, Any]:
+    return run_checks(tmp_path_factory.mktemp("step16-run"), peek_market, (runs.check_resume,))
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(_codex() is None, reason="needs a codex binary")
+class TestStep16AgainstTheFixture:
+    @pytest.mark.parametrize("part", STEP16_PARTS)
+    def test_every_step16_part_passes_on_a_correct_fixture(self, step16_run: dict[str, Any], part: str) -> None:
+        result = step16_run["results"][part]
+        assert result.status == Status.PASS, f"{part}: {result.status.value}: {result.reason}"
+
+    def test_the_resume_part_says_it_checked_a_loaded_and_an_unloaded_thread(self, step16_run: dict[str, Any]) -> None:
+        reason = step16_run["results"]["resume-compact-fork:resume"].reason
+        assert "loaded: thread/resume in place" in reason and "unloaded:" in reason and "new App Server" in reason
+
+    def test_the_child_under_a_read_only_parent_is_read_only_and_reads_its_own_identity(self, step16_run: dict[str, Any]) -> None:
+        by_thread = {p["thread"]: p for p in step16_run["policies"]}
+        assert by_thread["child"]["applied_sandbox"] == "readOnly" and by_thread["child-parent"]["applied_sandbox"] == "readOnly"
+
+    def test_a_second_thread_that_reads_the_owners_mailbox_fails_the_denial(self, tmp_path: Path, peek_market: Path,
+                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+        def window_for_anyone(self: Any, owner: str | None, body: Any) -> list[dict[str, Any]]:
+            return [{"id": m.id, "created_at": m.created_at, "from": m.sender, "sender_session": None}
+                    for m in self.mail if not m.consumed and m.state == "pending"][:engine_mod.MAX_REFERENCES]
+
+        monkeypatch.setattr(engine_mod.StubIdentityEngine, "_window", window_for_anyone)
+        result = run_checks(tmp_path, peek_market, (runs.check_resume,))["results"]["resume-compact-fork:fork-second-thread"]
+        assert result.status == Status.FAIL, f"{result.status.value}: {result.reason}"
+
+    def test_a_stale_binding_whose_final_check_still_serves_rows_fails(self, tmp_path: Path, peek_market: Path,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+        def finish_ignoring_supersession(self: Any, token: str, body: Any) -> tuple[int, dict[str, Any]]:
+            return 200, {"messages": self._window(self.token_identity(token), body)}
+
+        monkeypatch.setattr(engine_mod.StubIdentityEngine, "finish_read", finish_ignoring_supersession)
+        result = run_checks(tmp_path, peek_market, (runs.check_resume,))["results"]["resume-compact-fork:stale-binding"]
+        assert result.status == Status.FAIL, f"{result.status.value}: {result.reason}"
+
+    def test_an_interrupt_whose_read_consumes_the_mail_fails(self, tmp_path: Path, peek_market: Path,
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+        real_window = engine_mod.StubIdentityEngine._window
+
+        def window_and_consume(self: Any, owner: str | None, body: Any) -> list[dict[str, Any]]:
+            rows = real_window(self, owner, body)
+            for m in self.mail:
+                if m.id in {r["id"] for r in rows}:
+                    m.state, m.claimant = "claimed", "phase3-broken"
+            return rows
+
+        monkeypatch.setattr(engine_mod.StubIdentityEngine, "_window", window_and_consume)
+        result = run_checks(tmp_path, peek_market, (runs.check_resume,))["results"]["resume-compact-fork:interrupt"]
+        assert result.status == Status.FAIL, f"{result.status.value}: {result.reason}"
+
+
+class TestFixtureModelHold:
+    def test_a_held_reply_is_recorded_on_arrival_and_answered_only_after_release(self) -> None:
+        with fixture.FixtureModel() as model:
+            model.hold()
+            got: list[int] = []
+
+            def call() -> None:
+                req = urllib.request.Request(f"http://127.0.0.1:{model.port}/v1/responses", data=b'{"model": "x", "input": []}',
+                                             headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    got.append(resp.status)
+
+            thread = threading.Thread(target=call)
+            thread.start()
+            end = time.monotonic() + 10
+            while len(model) == 0 and time.monotonic() < end:
+                time.sleep(0.02)
+            time.sleep(0.2)
+            assert len(model) == 1 and not got, "the request is recorded when it arrives and not answered while held"
+            model.release()
+            thread.join(10)
+            assert got == [200]
+
+
+class TestReloadSenderAndGeneration:
+    """RDR-268 Step 14 (nexus-c6t9v.3.5): the reference that reaches the prompt after an unchanged-config reload names a confirmed
+    sender (no ``unverified`` or ``unattested`` suffix), and the identity's generation is the same before and after the reload."""
+
+    def test_the_reload_part_reports_a_confirmed_sender_and_the_same_generation(self, tmp_path: Path, peek_market: Path) -> None:
+        result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,))["results"]["mcp-reload:turn"]
+        assert result.status == Status.PASS, f"{result.status.value}: {result.reason}"
+        assert "confirmed sender" in result.reason and "generation matched before and after the reload" in result.reason, result.reason
+
+    def test_an_unverified_sender_after_the_reload_fails_the_part(self, tmp_path: Path, peek_market: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+        """The reference's writer stamp names a session the engine has no record of (a UUID no identity ever bound), so the
+        sender cannot be confirmed: the label is unverified, and the part must fail rather than call the reference delivered."""
+        monkeypatch.setattr(engine_mod.StubIdentityEngine, "_session_of", lambda self, identity: "00000000-0000-5000-8000-00000000dead")
+        result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,))["results"]["mcp-reload:turn"]
+        assert result.status == Status.FAIL and "confirmed sender" in result.reason, f"{result.status.value}: {result.reason}"
+
+    def test_a_generation_change_across_the_reload_fails_the_part(self, tmp_path: Path, peek_market: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+        generations = iter([1, 2])
+        monkeypatch.setattr(runs, "identity_generation", lambda engine, who: next(generations))
+        result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,))["results"]["mcp-reload:turn"]
+        assert result.status == Status.FAIL and "generation" in result.reason and "1 before" in result.reason, result.reason
