@@ -94,7 +94,6 @@ SHA_ALLOWLIST: dict[str, str] = {
     "ba18218c": "rdr-270: a T1 scratch entry id (the search-503 structural reading), not a commit",
     "b9366e48": "rdr-270: a T1 scratch entry id (the search-503 structural reading), not a commit",
     "6459610e89": "rdr-270: a commit in the conexus deploy repo (no deploy file sets NX_POOL_SIZE), not a commit here",
-    "e4b191ecdd59": "rdr-270 gate round 1: the git blob of the RDR file the gate read (`git cat-file -t` says blob), not a commit",
     "1dc42fdabf": "rdr-270: the accept-rulings commit before the 2026-12-16 rebase onto develop (now 83b6172bbb); the fix checks in T2 name it, so the citation keeps that sha",
     "41910ff6161b": "rdr-270: fix-check round 2 commit before the 2026-12-16 rebase onto develop (now 10d2c0b645); the fix checks in T2 name it, so the citation keeps that sha",
     "328b6b68": "rdr-244 pre-registration: Hugging Face revision of CoIR-Retrieval/codetrans-dl queries-corpus, not a commit here",
