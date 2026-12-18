@@ -338,8 +338,9 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
 
     /** Each sub-batch holds a permit from {@code gate} while it encodes and runs, and no longer. */
     private float[] scoreBatch(String query, List<String> documents, Gate gate) throws Exception {
+        int subBatches = (documents.size() + subBatchSize - 1) / subBatchSize;
         return scoreInSubBatches(documents.size(), subBatchSize, (from, to) -> {
-            try (Held permit = gate.acquire()) {
+            try (Held permit = gate.acquire(from / subBatchSize + 1, subBatches)) {
                 return scoreSubBatch(query, documents.subList(from, to));
             }
         });

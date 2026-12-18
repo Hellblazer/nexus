@@ -184,6 +184,7 @@ class CrossEncoderRerankerInferenceTest {
     private static final class RecordingGate implements PermitScopedReranker.Gate {
         final CrossEncoderReranker reranker;
         final java.util.List<String> events = new java.util.ArrayList<>();
+        final java.util.List<String> asked = new java.util.ArrayList<>();
         final int refuseAt;
         int acquires;
         int open;
@@ -195,8 +196,9 @@ class CrossEncoderRerankerInferenceTest {
         }
 
         @Override
-        public PermitScopedReranker.Held acquire() {
+        public PermitScopedReranker.Held acquire(int subBatch, int subBatches) {
             acquires++;
+            asked.add(subBatch + "/" + subBatches);
             if (acquires == refuseAt) {
                 events.add("refused-at-runs=" + reranker.sessionRunCount());
                 throw LocalOnnxAdmission.admissionTimeoutException("interactive rerank", 10_000);
@@ -232,6 +234,7 @@ class CrossEncoderRerankerInferenceTest {
                     "acquire-at-runs=0", "release-at-runs=1",
                     "acquire-at-runs=1", "release-at-runs=2",
                     "acquire-at-runs=2", "release-at-runs=3");
+            assertThat(gate.asked).as("each acquire names its sub-batch").containsExactly("1/3", "2/3", "3/3");
             assertThat(gate.maxOpen).isEqualTo(1);
             assertThat(gate.open).isZero();
         } finally {

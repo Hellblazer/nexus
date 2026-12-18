@@ -329,7 +329,7 @@ class CrossEncoderRerankerTest {
         }
 
         @Override
-        public PermitScopedReranker.Held acquire() {
+        public PermitScopedReranker.Held acquire(int subBatch, int subBatches) {
             acquires++;
             if (acquires == refuseAt) throw refusal;
             return () -> closes++;
@@ -392,7 +392,7 @@ class CrossEncoderRerankerTest {
     }
 
     @Test
-    void theThreeArgumentRerankTakesNoPermit() {
+    void theThreeArgumentRerankRunsUngatedAndReachesTheFirstEncode() {
         int[] encodes = {0};
         var reranker = rerankerWithAnEncodeThatCountsCalls(encodes);
 

@@ -15,6 +15,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -39,6 +40,10 @@ class AdmissionControlledRerankerPermitScopeTest {
         final CountDownLatch[] started;
         final CountDownLatch[] finish;
         volatile IntConsumer afterRelease = i -> { };
+        /** Called inside each sub-batch, while its permit is held; the values it returns are kept in order. */
+        volatile IntSupplier probeInside = () -> -1;
+        final List<Integer> probed = Collections.synchronizedList(new ArrayList<>());
+        final List<String> asked = Collections.synchronizedList(new ArrayList<>());
         volatile int throwAt = -1;
 
         SteppedFake(int steps) {
@@ -69,7 +74,9 @@ class AdmissionControlledRerankerPermitScopeTest {
         public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
             List<Scored> out = new ArrayList<>();
             for (int i = 0; i < steps; i++) {
-                try (Held permit = gate.acquire()) {
+                try (Held permit = gate.acquire(i + 1, steps)) {
+                    asked.add((i + 1) + " of " + steps);
+                    probed.add(probeInside.getAsInt());
                     events.add("sb" + i + "-start");
                     started[i].countDown();
                     try {
@@ -90,6 +97,10 @@ class AdmissionControlledRerankerPermitScopeTest {
         }
     }
 
+    /**
+     * Waits for a state, never asserts a duration. The state is "a thread is parked in the semaphore's queue",
+     * which has no event to latch on: the thread cannot signal after it parks, and signalling before would race.
+     */
     private static void awaitTrue(BooleanSupplier condition, String what) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(LONG_WAIT_SECONDS);
         while (!condition.getAsBoolean()) {
@@ -163,18 +174,20 @@ class AdmissionControlledRerankerPermitScopeTest {
     }
 
     @Test
-    void aWideRerankHoldsAtMostOnePermitAndOnlyWhileASubBatchRuns() throws Exception {
+    void aRerankHoldsExactlyOnePermitInsideEachSubBatchAndNoneBetweenThem() {
         LocalOnnxAdmission admission = new LocalOnnxAdmission(2, 600_000);
         SteppedFake fake = new SteppedFake(4);
         fake.finishAll();
-        List<Integer> heldInsideBetweenBatches = Collections.synchronizedList(new ArrayList<>());
-        fake.afterRelease = i -> heldInsideBetweenBatches.add(admission.inFlightCount());
+        fake.probeInside = admission::inFlightCount;
+        List<Integer> heldBetweenBatches = Collections.synchronizedList(new ArrayList<>());
+        fake.afterRelease = i -> heldBetweenBatches.add(admission.inFlightCount());
         var rerank = new AdmissionControlledReranker(fake, admission, true);
 
         assertThat(rerank.rerank("q", List.of("a"), null)).hasSize(4);
 
-        assertThat(heldInsideBetweenBatches)
-                .as("between sub-batches the rerank holds no permit").containsExactly(0, 0, 0, 0);
+        assertThat(fake.probed).as("one permit inside each sub-batch").containsExactly(1, 1, 1, 1);
+        assertThat(fake.asked).containsExactly("1 of 4", "2 of 4", "3 of 4", "4 of 4");
+        assertThat(heldBetweenBatches).as("none between sub-batches").containsExactly(0, 0, 0, 0);
         assertThat(admission.inFlightCount()).isZero();
     }
 
@@ -230,12 +243,28 @@ class AdmissionControlledRerankerPermitScopeTest {
                 .as("no partial scores: the call throws")
                 .isInstanceOf(OnnxAdmissionTimeoutException.class)
                 .hasRootCauseInstanceOf(SQLTransientConnectionException.class)
-                .hasMessageContaining("interactive rerank");
+                .hasMessageContaining("interactive rerank sub-batch 2 of 3");
         assertThat(fake.events).as("only sub-batch one ran").containsExactly("sb0-start", "sb0-end");
         assertThat(admission.inFlightCount()).as("the rerank holds nothing; the other caller holds one").isEqualTo(1);
 
         admission.release();   // the other caller is done
         assertThat(admission.inFlightCount()).as("balanced: no leak, no double release").isZero();
+    }
+
+    @Test
+    void aRefusalAtTheFirstSubBatchNamesSubBatchOneSoItReadsDifferentlyFromALateOne() throws Exception {
+        LocalOnnxAdmission admission = new LocalOnnxAdmission(1, 50);
+        admission.acquireInterruptible();   // another caller holds the only permit
+        SteppedFake fake = new SteppedFake(3);
+        fake.finishAll();
+        var rerank = new AdmissionControlledReranker(fake, admission, true);
+
+        assertThatThrownBy(() -> rerank.rerank("q", List.of("a"), null))
+                .isInstanceOf(OnnxAdmissionTimeoutException.class)
+                .hasMessageContaining("interactive rerank sub-batch 1 of 3");
+        assertThat(fake.events).isEmpty();
+        admission.release();
+        assertThat(admission.inFlightCount()).isZero();
     }
 
     @Test
@@ -290,13 +319,19 @@ class AdmissionControlledRerankerPermitScopeTest {
     }
 
     @Test
-    void theBlockingPolicyAlsoTakesAPermitPerSubBatchAndEndsBalanced() throws Exception {
+    void theBlockingPolicyAlsoTakesOnePermitPerSubBatchAndNoneBetween() {
         LocalOnnxAdmission admission = new LocalOnnxAdmission(1, 600_000);
         SteppedFake fake = new SteppedFake(3);
         fake.finishAll();
+        fake.probeInside = admission::inFlightCount;
+        List<Integer> between = Collections.synchronizedList(new ArrayList<>());
+        fake.afterRelease = i -> between.add(admission.inFlightCount());
         var rerank = new AdmissionControlledReranker(fake, admission, false);
 
         assertThat(rerank.rerank("q", List.of("a"), null)).hasSize(3);
+
+        assertThat(fake.probed).containsExactly(1, 1, 1);
+        assertThat(between).containsExactly(0, 0, 0);
         assertThat(admission.inFlightCount()).isZero();
     }
 
@@ -347,7 +382,9 @@ class AdmissionControlledRerankerPermitScopeTest {
         };
 
         assertThatThrownBy(() -> new AdmissionControlledReranker(plain, admission, true).rerank("q", List.of("a"), null))
-                .isInstanceOf(OnnxAdmissionTimeoutException.class);
+                .isInstanceOf(OnnxAdmissionTimeoutException.class)
+                .hasMessageContaining("for interactive rerank after")
+                .hasMessageNotContaining("sub-batch");
         admission.release();
         assertThat(admission.inFlightCount()).isZero();
     }

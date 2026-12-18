@@ -8,13 +8,20 @@ import java.util.List;
  * A {@link Reranker} that scores in steps and can hold an ONNX admission permit one step at a time
  * (GH #1716).
  *
- * <p>{@link AdmissionControlledReranker} takes one {@link LocalOnnxAdmission} permit around a whole
+ * <p>{@link AdmissionControlledReranker} used to take one {@link LocalOnnxAdmission} permit around a whole
  * {@link Reranker#rerank} call. For the local cross-encoder that call is every sub-batch of a wide rerank, so
- * a 296-candidate rerank held a permit for 7 s (12 to 17 s on a Linux lab host) while an interactive embed
- * waits at most {@code queryTimeoutMs} (10 s) for one: a 503 storm. A reranker that implements this interface
- * takes the permit from the {@link Gate} for each sub-batch only and gives it back before the next, so a waiter
- * queued behind it gets a permit within about one sub-batch. A reranker that does not implement it
- * ({@link VoyageReranker}) keeps one permit for the whole call.
+ * a 296-candidate rerank held a permit for about 7 s (12 to 17 s on a Linux lab host) while an interactive
+ * embed waits at most {@code queryTimeoutMs} (10 s) for one: a 503 storm. Permits are cores/2, so a few wide
+ * reranks held them all. A reranker that implements this interface takes the permit from the {@link Gate} for
+ * each sub-batch only and gives it back before the next. A queued embed then waits for the queue ahead of it,
+ * counted in sub-batches (each slower than a lone one when runs share the CPU), not for whole reranks.
+ *
+ * <p>The trade: concurrent reranks now share the permits sub-batch by sub-batch, in arrival order, and past
+ * the point where the queue outlasts the interactive timeout a rerank can fail late, after some of its
+ * sub-batches ran, where before it failed at the start. {@code BootPlan.buildReranker} wraps only the local
+ * cross-encoder in {@link AdmissionControlledReranker} (the Voyage reranker is not admission-gated at all), and
+ * the cross-encoder implements this interface. The wrapper's one-permit branch is for a future local reranker
+ * that does not.
  */
 interface PermitScopedReranker extends Reranker {
 
@@ -23,18 +30,22 @@ interface PermitScopedReranker extends Reranker {
     interface Gate {
 
         /** Takes no permit and holds nothing: for a reranker used without admission control. */
-        Gate UNGATED = () -> () -> { };
+        Gate UNGATED = (subBatch, subBatches) -> () -> { };
 
         /**
          * Waits for a permit and returns the hold on it.
          *
+         * @param subBatch   which sub-batch the permit is for, counting from 1
+         * @param subBatches how many sub-batches the rerank has; both go into the refusal message, so a
+         *                   refusal at the start and one after some sub-batches read differently in the log
+
          * @throws OnnxAdmissionTimeoutException an interactive caller waited its whole timeout
          * @throws AdmissionInterruptedException the waiting thread was interrupted (its interrupt flag is set)
          */
-        Held acquire();
+        Held acquire(int subBatch, int subBatches);
     }
 
-    /** A permit held for one step. Closing gives the permit back once; closing again does nothing. */
+    /** A permit held for one step. Close it once, in a try-with-resources: that gives the permit back. */
     @FunctionalInterface
     interface Held extends AutoCloseable {
         @Override
