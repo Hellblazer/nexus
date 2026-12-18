@@ -11,6 +11,7 @@ import subprocess
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -18,6 +19,7 @@ from click.testing import CliRunner
 from nexus import codex_wake as wake
 from nexus import install_layout, upgrade_finish
 from nexus.db.t2.tuple_errors import CensusTimeoutError
+from nexus.db.engine_errors.vector_errors import VectorServiceError
 from nexus.commands.codex_cmd import codex_group
 from nexus.db.t2.records import SubspaceCensus
 from nexus.hooks import codex_session_start
@@ -802,7 +804,7 @@ def test_rearm_catches_pending_once_even_across_restarts(tmp_path: Path) -> None
 
 def test_rearm_never_replays_an_ambiguous_queue_submission(tmp_path: Path) -> None:
     journal = tmp_path / "wake"
-    h = Harness(census(0), census(1), census(1))
+    h = Harness(census(0), census(1), census(1), census(1))
 
     def uncertain(owner: wake.Owner) -> None:
         raise subprocess.TimeoutExpired("codex", 10)
@@ -817,7 +819,7 @@ def test_rearm_never_replays_an_ambiguous_queue_submission(tmp_path: Path) -> No
 def test_rearm_recovers_a_batch_mid_drain_but_never_on_same_boundary(tmp_path: Path) -> None:
     journal = tmp_path / "wake"
     burst = replace(census(6), available=6, total=6, oldest_claimable_created_at=census(1).newest_created_at)
-    assert Harness(census(0), burst, burst).run(idle_turn=lambda: 8, once=True, reservation=journal) == 1
+    assert Harness(census(0), burst, burst, burst).run(idle_turn=lambda: 8, once=True, reservation=journal) == 1
     rest = replace(census(6), consumed=5)
     assert Harness(*([rest] * 14)).run(idle_turn=lambda: 8, reservation=journal, catch_up=True) == 0
     assert Harness(*([rest] * 14)).run(idle_turn=lambda: 9, reservation=journal, catch_up=True) == 1
@@ -878,14 +880,118 @@ def test_install_change_during_preflight_stops_old_watcher(monkeypatch: pytest.M
     assert not h.queued
 
 
-def test_transient_census_timeout_rechecks_owner_before_recovery() -> None:
+@pytest.mark.parametrize("rebind", [True, False])
+def test_transient_census_timeout_rechecks_owner_before_recovery(rebind: bool) -> None:
 
     h = Harness(census(0), census(2), census(2))
 
     def read() -> SubspaceCensus:
         if h.now == 5:
+            if rebind:
+                h.owner = replace(OWNER, generation=9)
             raise CensusTimeoutError("slow")
         return next(h.counts)
 
-    assert h.run(once=True, idle_turn=lambda: 1, census=read) == 1
+    if rebind:
+        with pytest.raises(wake.WakeError, match="binding"):
+            h.run(once=True, idle_turn=lambda: 1, census=read)
+        assert not h.queued
+    else:
+        assert h.run(once=True, idle_turn=lambda: 1, census=read) == 1
     assert h.now == 10
+
+
+@pytest.mark.parametrize("event", ["timeout", "busy", "drained", "rebound"])
+def test_state_changes_during_reservation_never_submit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str) -> None:
+    h = Harness()
+    changed = False
+
+    def during_flush(fd: int) -> None:
+        nonlocal changed
+        changed = True
+        if event == "timeout":
+            h.now = 20
+        if event == "rebound":
+            h.owner = replace(OWNER, generation=9)
+
+    monkeypatch.setattr(wake.os, "fsync", during_flush)
+    journal = tmp_path / "wake"
+
+    def run() -> int:
+        return h.run(seconds=12, reservation=journal, catch_up=True,
+                     idle_turn=lambda: None if changed and event == "busy" else 1,
+                     census=lambda: census(1, not (changed and event == "drained")))
+
+    if event == "rebound":
+        with pytest.raises(wake.WakeError, match="binding"):
+            run()
+    else:
+        assert run() == 0
+    assert changed and not h.queued and not journal.exists()
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_readiness_transport_timeout_after_arming_recovers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool) -> None:
+    h = Harness(census(0), *([census(1)] * 8))
+    _config(tmp_path, _install(tmp_path))
+
+    def version(*args, **kwargs):
+        if h.now == 5:
+            if managed:
+                raise VectorServiceError("unavailable") from TimeoutError()
+            raise ConnectionRefusedError()
+        return {"mailbox_peek_supported": True}
+
+    monkeypatch.setattr("nexus.db.http_vector_client._get", version)
+    assert h.run(once=True, idle_turn=lambda: 1, ready=lambda: wake._check_ready(tmp_path)) == 1
+    assert h.now == 10
+
+
+def test_consumed_newer_write_cannot_replay_a_lone_pending_head(tmp_path: Path) -> None:
+    journal = tmp_path / "wake"
+    assert Harness(census(0), *([census(1)] * 10)).run(once=True, idle_turn=lambda: 1, reservation=journal) == 1
+    newer = replace(census(2), consumed=1, oldest_claimable_created_at=census(1).newest_created_at)
+    assert Harness(*([newer] * 14)).run(idle_turn=lambda: 2, reservation=journal, catch_up=True) == 0
+
+
+def test_local_lease_moves_keep_the_reservation_and_stop_the_stale_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr("nexus.config.get_service_url", lambda: "")
+    monkeypatch.delenv("NX_SERVICE_PORT", raising=False)
+    old, new = "http://127.0.0.1:54001", "http://127.0.0.1:54002"
+    before = wake._reservation_path(old, "tenant", tmp_path, THREAD, IDENTITY)
+    assert before == wake._reservation_path(new, "tenant", tmp_path, THREAD, IDENTITY)
+    assert before != wake._reservation_path(old, "other", tmp_path, THREAD, IDENTITY)
+    client = SimpleNamespace(base_url=old, tenant="tenant", close=lambda: None)
+    endpoint = [old]
+    store = SimpleNamespace(subspace_stats=lambda *a, **kw: census(1), close=lambda: None)
+    monkeypatch.setattr("nexus.db.service_endpoint.resolve_service_endpoint", lambda: (endpoint[0], "secret"))
+    monkeypatch.setattr(wake.IdentityClient, "from_config", lambda **kw: client)
+    monkeypatch.setattr(wake, "HttpTupleStore", lambda **kw: store)
+    monkeypatch.setattr(wake, "current_owner", lambda *a: OWNER)
+    monkeypatch.setattr(wake, "_executable", lambda: tmp_path / "cli")
+    monkeypatch.setattr(wake, "_check_thread_ready", lambda *a: None)
+    monkeypatch.setattr(wake, "idle_probe", lambda *a: lambda: 1)
+    monkeypatch.setattr(wake.codex_doctor, "codex_home", lambda: tmp_path)
+    monkeypatch.setattr(wake, "POLL_SECONDS", 1)
+    admissions = []
+    monkeypatch.setattr(wake, "queue", lambda *a: admissions.append(a))
+    real_watch = wake.watch
+
+    def simulated(**kw):
+        h = Harness()
+        return real_watch(clock=lambda: h.now, sleep=h.wait, **kw)
+
+    monkeypatch.setattr(wake, "watch", simulated)
+
+    def arm(emit):
+        return wake.run(THREAD, IDENTITY, once=True, idle_only=True, catch_up=True, timeout=45, emit=emit)
+
+    assert arm(lambda line: None) == 1
+    with pytest.raises(wake.WakeError, match="endpoint changed"):
+        arm(lambda line: endpoint.__setitem__(0, new))
+    client.base_url = new
+    assert arm(lambda line: None) == 0 and len(admissions) == 1
+    assert before.is_file()
+    monkeypatch.setenv("NX_SERVICE_PORT", "54001")
+    assert before != wake._reservation_path(old, "tenant", tmp_path, THREAD, IDENTITY)

@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -177,14 +179,19 @@ def _check_install() -> None:
         raise WakeError("The nx install changed. Verify hooks, reload Desktop and run --idle-only --check before rearming.")
 
 
+class _ReadUnavailable(WakeError):
+    """A transport failure during read-only preflight, never a refusal."""
+
+
 def _check_ready(home: Path) -> str:
-    from nexus.db.http_vector_client import _get  # noqa: PLC0415
+    from nexus.db.http_vector_client import VectorServiceError, _get  # noqa: PLC0415
 
     try:
         advertised = _get("/version", timeout=REQUEST_SECONDS).get("mailbox_peek_supported")
-    except httpx.TransportError:
-        raise
-    except Exception as exc:  # noqa: BLE001 -- any transport failure is one fact: the engine did not answer
+    except Exception as exc:  # noqa: BLE001 -- do not expose a credential or response body
+        cause = exc.__cause__ if isinstance(exc, VectorServiceError) and exc.code is None else exc
+        if isinstance(cause, (URLError, ConnectionError, TimeoutError, httpx.TransportError)) and not isinstance(cause, HTTPError):
+            raise _ReadUnavailable("The Nexus engine did not answer. Check the connection and try again.") from exc
         raise WakeError(f"The Nexus engine did not answer ({type(exc).__name__}). Check that it is running, then try again.") from exc
     if advertised is not True:
         raise WakeError("This engine does not advertise owner-checked mailbox_peek.")
@@ -217,10 +224,7 @@ def _check_thread_ready(home: Path, thread: str) -> None:
 def check(thread: str, identity: str) -> Owner:
     """Verify the installed hooks and the live target without arming or queueing."""
     _check_install()
-    try:
-        _check_thread_ready(codex_doctor.codex_home().resolve(), thread)
-    except httpx.TransportError as exc:
-        raise WakeError("The Nexus engine did not answer. Verify the installation and try again.") from exc
+    _check_thread_ready(codex_doctor.codex_home().resolve(), thread)
     _executable()
     try:
         with closing(IdentityClient.from_config(timeout=REQUEST_SECONDS)) as client:
@@ -345,7 +349,35 @@ def _backlog_progress(previous: SubspaceCensus, current: SubspaceCensus) -> bool
     return current.claimed + current.delayed < previous.claimed + previous.delayed
 
 
-def _reserve(path: Path, counts: SubspaceCensus, turn: int | None) -> None:
+def _lease_backed(url: str) -> bool:
+    from nexus.config import get_service_url  # noqa: PLC0415
+    from nexus.db.service_endpoint import is_loopback_host  # noqa: PLC0415
+
+    return is_loopback_host(urlsplit(url).hostname or "") and not get_service_url() and not os.environ.get("NX_SERVICE_PORT")
+
+
+def _reservation_path(url: str, tenant: str, home: Path, thread: str, identity: str) -> Path:
+    from nexus import config  # noqa: PLC0415
+
+    # The local supervisor's port is ephemeral. Its config directory survives a restart.
+    endpoint = "local-supervisor" if _lease_backed(url) else url
+    scope = json.dumps([endpoint, tenant, str(home), thread, identity]).encode()
+    return config.nexus_config_dir() / "locks" / f"codex-wake-{hashlib.sha256(scope).hexdigest()}.json"
+
+
+def _check_endpoint(url: str) -> None:
+    from nexus.db.service_endpoint import resolve_service_endpoint  # noqa: PLC0415
+
+    try:
+        current, _ = resolve_service_endpoint()
+    except Exception as exc:  # noqa: BLE001 -- no credential details
+        raise _ReadUnavailable("Cannot resolve the Nexus endpoint.") from exc
+    if current.rstrip("/") != url:
+        raise WakeError("The Nexus endpoint changed. Verify the thread and rearm with --idle-only --catch-up.")
+
+
+@contextmanager
+def _reserve(path: Path, counts: SubspaceCensus, turn: int | None) -> Iterator[Path]:
     """Record before submission under the thread lock. A crash is an ambiguous submission."""
     fields = [counts.newest_created_at, counts.oldest_claimable_created_at, counts.total,
               counts.claimed, counts.delayed, counts.consumed, turn, time.time()]
@@ -356,7 +388,7 @@ def _reserve(path: Path, counts: SubspaceCensus, turn: int | None) -> None:
             stream.write(json.dumps(fields).encode("ascii"))
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(path)
+        yield temporary
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -435,6 +467,11 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
             # Only a new timestamp or observable progress can trigger another wake.
             if stamp == last and not (idle_turn and admitted and _backlog_progress(admitted, counts)):
                 continue
+            # A retained acknowledgment can advance newest_created_at while the
+            # only live row is exactly the head we already signalled.
+            if (admitted and counts.total == 1 and counts.oldest_claimable_created_at == admitted.oldest_claimable_created_at
+                    and not _backlog_progress(admitted, counts)):
+                continue
             if clock() < next_send:
                 continue
             turn = idle_turn() if idle_turn else None
@@ -456,17 +493,25 @@ def watch(*, once: bool, timeout: int | None, owner: Callable[[], Owner], census
                 if idle_turn() != turn:
                     continue
                 counts, stamp = fresh, fresh_stamp
-        except (CensusTimeoutError, httpx.TransportError, IdentityUnavailableError):
+            if reservation:
+                with _reserve(reservation, counts, turn) as staged:
+                    # Flush first. Revalidate after the potentially slow I/O and publish
+                    # only a decision we are about to attempt.
+                    latest = census()
+                    _stamp(latest, target)
+                    check_binding()
+                    if (latest != counts or (idle_turn and idle_turn() != turn) or clock() >= deadline):
+                        continue
+                    staged.replace(reservation)
+        except (CensusTimeoutError, httpx.TransportError, IdentityUnavailableError, _ReadUnavailable):
             # Only reads may be retried. Never replay a possibly accepted queue command.
             if not interrupted:
                 emit("Nexus read unavailable. Deferring delivery until the original binding can be verified.")
                 interrupted = True
             continue
         interrupted = False
-        if clock() >= deadline:
+        if reservation is None and clock() >= deadline:
             break
-        if reservation:
-            _reserve(reservation, counts, turn)
         enqueue(target)
         deferred = False
         admitted, last_turn = counts, turn
@@ -491,11 +536,17 @@ def run(thread: str, identity: str, *, once: bool, timeout: int | None, emit: Ca
         closing(IdentityClient.from_config(timeout=REQUEST_SECONDS)) as client,
         closing(HttpTupleStore(base_url=client.base_url, tenant=client.tenant, timeout=REQUEST_SECONDS)) as store,
     ):
-        scope = json.dumps([client.base_url, client.tenant, str(home), thread, identity]).encode()
-        reservation = config.nexus_config_dir() / "locks" / f"codex-wake-{hashlib.sha256(scope).hexdigest()}.json"
+        reservation = _reservation_path(client.base_url, client.tenant, home, thread, identity)
+        local = _lease_backed(client.base_url)
+
+        def bound_owner() -> Owner:
+            if local:
+                _check_endpoint(client.base_url)
+            return current_owner(client, thread, identity)
+
         return watch(once=once, timeout=timeout, emit=emit, reservation=reservation, catch_up=catch_up,
                      idle_turn=idle_probe(home, thread) if idle_only else None,
                      ready=lambda: _check_thread_ready(home, thread),
-                     owner=lambda: current_owner(client, thread, identity),
+                     owner=bound_owner,
                      census=lambda: store.subspace_stats(f"mailbox/{identity}", timeout=REQUEST_SECONDS, single_shot=True),
                      enqueue=lambda target: queue(executable, home, target))
