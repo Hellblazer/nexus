@@ -42,7 +42,7 @@ MODEL = os.environ.get("RDR268_LIVE_MODEL", "gpt-6-luna")
 @pytest.mark.skipif(not AUTH.exists(), reason="needs a signed-in ~/.codex/auth.json")
 def test_a_real_parent_dispatches_the_code_reviewer_by_agent_type_and_the_child_gets_the_profile() -> None:
     lb.require_binary(lb.BINARY, "needs the Codex binary (RDR268_CODEX names one)")
-    base = Path(tempfile.mkdtemp(prefix="rdr268live."))
+    base = Path(tempfile.mkdtemp(prefix="rdr268live.", dir=lb.sandbox_visible_tempdir()))  # the child shell runs sandboxed
     try:
         home, work = base / "home", base / "work"
         (home / "agents").mkdir(parents=True)

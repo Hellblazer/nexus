@@ -14,6 +14,7 @@ import os
 import queue
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -35,6 +36,36 @@ def require_binary(path: str | Path, reason: str) -> None:
     import pytest  # noqa: PLC0415 -- the module is also imported outside a pytest run
 
     pytest.skip(reason)
+
+
+def _under_dev(path: str | Path) -> bool:
+    return Path(path).resolve().is_relative_to("/dev")
+
+
+def sandbox_visible_tempdir() -> str | None:
+    """A ``dir=`` for :func:`tempfile.mkdtemp` that Codex's sandboxed shell tools can see: ``None`` (the default tempdir) unless
+    that lies under ``/dev``.
+
+    Codex's Linux sandbox (bubblewrap) mounts a fresh ``/dev`` for every shell tool call, so nothing under ``/dev/shm`` exists
+    inside it, and a ``workdir`` there silently falls back to ``$HOME`` or ``/``. Inside a lab-run grant ``tests/_tmp_root.py``
+    puts ``TMPDIR`` and ``tmp_path`` on ``/dev/shm`` and keeps the real tempdir in ``NX_TEST_TMP_ORIG``; a tree that a sandboxed
+    command must see goes there.
+    """
+    if not _under_dev(tempfile.gettempdir()):
+        return None
+    orig = os.environ.get("NX_TEST_TMP_ORIG")
+    assert orig and not _under_dev(orig), (
+        f"the tempdir {tempfile.gettempdir()} is under /dev, which Codex's Linux sandbox does not show, and "
+        f"NX_TEST_TMP_ORIG={orig!r} names no directory outside it")
+    return orig
+
+
+def sandbox_visible_root(tmp_path: Path) -> Path:
+    """*tmp_path*, or, where it lies under ``/dev`` (see :func:`sandbox_visible_tempdir`), a fresh directory in the run's
+    original on-disk tempdir. The caller removes the returned directory when it is not *tmp_path*."""
+    if not _under_dev(tmp_path):
+        return tmp_path
+    return Path(tempfile.mkdtemp(prefix="codex-loopback-", dir=sandbox_visible_tempdir())).resolve()
 
 
 #: A model in the binary's bundled catalog (an unknown label rejects ``reasoning_effort``); nothing is sent to a model.
