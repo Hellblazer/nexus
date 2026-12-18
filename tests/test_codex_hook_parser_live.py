@@ -42,12 +42,8 @@ def _locate() -> Path | None:
 
 
 CODEX = _locate()
-pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32", reason="the lab quotes its probe command for a POSIX shell"),
-    # Under ``--dist loadgroup`` the live cases and the final check share one worker. Nothing here relies on that: see the
-    # last test, which reads ``_ran`` strictly only where the whole module runs in one process.
-    pytest.mark.xdist_group("codex-hook-live"),
-]
+_WIN32 = pytest.mark.skipif(sys.platform == "win32", reason="the lab quotes its probe command for a POSIX shell")
+pytestmark = [_WIN32]
 #: On each live test and not on the module, so the last test still runs without a binary and can fail a run that required one.
 needs_codex = pytest.mark.skipif(CODEX is None, reason="no Codex CLI (set NX_CODEX_BIN)")
 
@@ -246,14 +242,32 @@ def test_the_stop_handlers_block_for_an_edit_turn_with_no_review_continues_the_r
 
 
 def test_the_live_cases_ran(request: pytest.FixtureRequest) -> None:
-    expected = {"clean", "session-start", "control-start", "user-prompt", "deny", "stop", "compact", "handler-start-compact",
-                "handler-stop-block"}
+    live = {"clean": "test_the_lab_loads_the_hooks_trusted_and_a_clean_turn_runs_them_all",
+            "session-start": "test_session_start_context_reaches_the_model_and_is_not_invalid",
+            "control-start": "test_the_claude_session_start_envelope_with_a_reason_key_is_invalid_for_codex",
+            "user-prompt": "test_user_prompt_submit_context_and_a_block",
+            "deny": "test_the_adapted_deny_stops_the_command_and_the_raw_claude_deny_does_not",
+            "stop": "test_a_stop_hook_continues_the_turn_once_with_the_reason",
+            "compact": "test_compaction_hooks_accept_the_adapter_and_session_start_reports_the_compact_source",
+            "handler-start-compact": "test_the_session_start_handlers_compact_output_is_accepted_and_the_checkpoint_survives",
+            "handler-stop-block": "test_the_stop_handlers_block_for_an_edit_turn_with_no_review_continues_the_real_turn"}
+    expected = set(live)
     if CODEX is None:
         assert os.environ.get("NX_CODEX_GATE_REQUIRED") != "1", "NX_CODEX_GATE_REQUIRED=1 and no Codex CLI was found"
         pytest.skip(f"no Codex CLI: skipped {len(expected)} live hook cases")
-    if os.environ.get("PYTEST_XDIST_WORKER") and getattr(request.config.option, "dist", "no") != "loadgroup":
-        # Another worker may hold the cases this one did not run, and CI and ``-n auto`` do not use loadgroup. Each live test
-        # is unskippable with a binary present (it passes or fails on its own worker), so only an unknown name is wrong here.
+    # What runs on another xdist worker cannot be seen from this one, so assert what any worker can: each live case is collected
+    # here, once, and nothing but the binary check and the platform mark can skip it.
+    collected = [i for i in request.session.items if i.path == Path(__file__) and i.originalname in live.values()]
+    missing = sorted(c for c, name in live.items() if not any(i.originalname == name for i in collected))
+    assert not missing, f"live cases not collected: {missing}"
+    assert len(collected) == len(expected), [i.nodeid for i in collected]
+    allowed = [needs_codex.mark, _WIN32.mark]
+    extra = {i.name: [m.kwargs.get("reason", m.name) for m in i.iter_markers() if m.name in {"skip", "skipif", "xfail"} and m not in allowed]
+             for i in collected}
+    extra = {name: marks for name, marks in extra.items() if marks}
+    assert not extra, f"live cases with a skip or xfail mark beyond the binary and platform checks: {extra}"
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        # Another worker may hold the cases this one did not run: only an unknown name is wrong here.
         assert set(_ran) <= expected, f"unexpected cases: {sorted(set(_ran) - expected)}"
         return
     assert set(_ran) == expected, f"cases that did not complete: {sorted(expected - set(_ran))}"

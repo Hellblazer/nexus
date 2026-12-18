@@ -21,7 +21,7 @@ claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; readin
   ``mailbox_peek_supported`` in ``GET /version`` is "too old", said once per process, and the route is never called
   (OQ9, nexus-c6t9v.1.3; a 404 is not read as "too old").
 * **Time.** In Codex the identity bind, capability probe, and engine read share :data:`READ_DEADLINE_S` (OQ5/8,
-  nexus-c6t9v.1.2). Sender lookups get at most another half second, under the hook's 3 s timeout. Codex declares
+  nexus-c6t9v.1.2). Sender lookups get at most another :data:`nexus.tuple_sender.SENDER_LOOKUP_S` (half a second), under the hook's 3 s timeout. Codex declares
   timeouts in whole seconds. After :data:`BREAKER_FAILURES` consecutive failures the engine is not asked for
   :data:`BREAKER_SKIP_S`. One success resets the count.
 """
