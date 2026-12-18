@@ -20,7 +20,9 @@ _P41_STEP4_WAITS = [f"rdr229-p41-step4-{t}" for t in (
     "chash_remap", "pdf_pipeline", "reembed_jobs")]
 # then step 5's two changesets (Phase F, vectors-095): the name-lookup functions rewrite, which waits for the drop move, and the registry changeset, which waits for it, the drop move and step 4
 _P41_STEP5_WAITS = ["rdr229-p41-step5-name-lookup-functions", "rdr229-p41-step5-catalog_collections"]
-_P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)] + _P41_STEP4_WAITS + _P41_STEP5_WAITS
+# then P4.G's quarantine-mover changeset (nexus-p2m1x.39, vectors-099), which waits for the drop move and the name-lookup functions changeset
+_P4G_WAITS = ["rdr229-p4g-quarantine-mover-refuse-non-quarantine"]
+_P41_VALIDATE_WAITS = [f"vectors-088-{n}" for n in (13, 14, 15, 16, 17, 18, 19, 21)] + _P41_STEP4_WAITS + _P41_STEP5_WAITS + _P4G_WAITS
 
 
 def test_the_p41_a1_validate_waits_are_allowed_pending_on_a_fresh_boot() -> None:

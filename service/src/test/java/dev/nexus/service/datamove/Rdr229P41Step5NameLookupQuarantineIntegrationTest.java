@@ -202,6 +202,106 @@ class Rdr229P41Step5NameLookupQuarantineIntegrationTest {
         assertThat(env.holds(TENANT, w.ql, c)).as("reaper_quarantine_chunks moved into the live sibling").isTrue();
     }
 
+    // -- nexus-p2m1x.39 (RDR-229 P4.G): the post-drop bodies refuse a row that is not a quarantine collection ------------------------------------------------
+
+    /**
+     * The post-drop bodies are the ones the real boot leaves (the drop move's on_complete, then the name-lookup changeset, then vectors-099's post-drop changeset), ids only. A LIVE row of another
+     * tuple bears the sibling's name; the origin is live and holds an orphan. Each mover refuses by name (22023) with the remedy and moves nothing, and the row keeps its own tuple.
+     */
+    @org.junit.jupiter.params.ParameterizedTest(name = "{0}: a live row bears the sibling's name, refused, nothing moved")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"gc_quarantine_orphans", "gc_quarantine_orphans_bounded", "reaper_quarantine_chunks"})
+    void aMove_refusesALiveRowBearingTheSiblingsName_andMovesNothing(String fn) {
+        World w = new World().uniqueOrigin();
+        env.row(TENANT, w.ql, w.sibling, model, "o-squat-" + w.n, null, "live");
+        byte[] c = w.orphan("p4g-" + fn);
+
+        org.assertj.core.api.ThrowableAssert.ThrowingCallable call = switch (fn) {
+            case "gc_quarantine_orphans" -> () -> env.ctx.selectFrom(GC_QUARANTINE_ORPHANS.call(DIM, TENANT, w.label, w.sibling, TS, 20)).fetch();
+            case "gc_quarantine_orphans_bounded" -> () -> env.ctx.selectFrom(GC_QUARANTINE_ORPHANS_BOUNDED.call(DIM, TENANT, w.label, w.sibling, TS, 20, 100)).fetch();
+            default -> () -> env.ctx.selectFrom(REAPER_QUARANTINE_CHUNKS.call(TENANT, w.label, w.sibling, TS, 100, null, 1.0, 0, false)).fetch();
+        };
+        org.assertj.core.api.Assertions.assertThatThrownBy(call)
+            .as("%s refuses by name", fn)
+            .satisfies(t -> assertThat(t instanceof org.jooq.exception.DataAccessException e ? e.sqlState() : null).isEqualTo("22023"))
+            .hasMessageContaining("is not a quarantine collection").hasMessageContaining(w.sibling)
+            .hasMessageContaining("nx collection rename").hasMessageContaining("nx collection delete")
+            .hasMessageContaining("reports the collection not found").hasMessageContaining("holds no chunks").hasMessageContaining("removes no vectors")
+            .hasMessageNotContaining("loses nothing").hasMessageNotContaining("name-column drop")   // post-drop: a rename frees the name, no era words
+            .hasMessageNotContaining("nx collection info").hasMessageNotContaining("has no documents");   // nx collection info cannot see a chunkless row (round 7, R2)
+
+        assertThat(env.holds(TENANT, w.l, c)).as("nothing moved: the orphan is still in the origin").isTrue();
+        assertThat(env.holds(TENANT, w.ql, c)).as("the live row took nothing").isFalse();
+        assertThat(env.ctx.select(CATALOG_COLLECTIONS.OWNER_ID).from(CATALOG_COLLECTIONS)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(w.ql)).fetchOne(CATALOG_COLLECTIONS.OWNER_ID))
+            .as("and keeps its own tuple, not the origin's").isEqualTo("o-squat-" + w.n);
+    }
+
+    /**
+     * nexus-p2m1x.39 round 4 (D5; linda): the post-drop twin of QuarantineMoverRenameRemedyIntegrationTest's chunk-bearing squatter case. On the store the drop move has left, a chunk has no
+     * name column, so the rename remedy frees the name for good: the renamed collection's chunks carry its own id and the chunk key is (tenant, collection id, chash, model). The scenario
+     * that loses a chunk before the drop move (a renamed squatter whose chunk shares a chash with the origin orphan) must lose nothing here: the move refuses while the squatter bears the
+     * name, the rename frees it (the one-row rename is a registry label change, its chunks keep their id), and the move then mints a fresh sibling and moves the orphan into it, leaving the
+     * renamed collection's chunk, its text and its embedding exactly as they were.
+     */
+    @org.junit.jupiter.params.ParameterizedTest(name = "{0}: a renamed chunk-bearing squatter keeps its chunk, the orphan moves to the fresh sibling")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"gc_quarantine_orphans", "gc_quarantine_orphans_bounded", "reaper_quarantine_chunks"})
+    void aMove_afterTheRename_neverTakesTheRenamedSquattersChunk_postDrop(String fn) {
+        World w = new World().uniqueOrigin();
+        long squatter = w.ql;
+        env.row(TENANT, squatter, w.sibling, model, "o-squat-" + w.n, null, "live");
+        byte[] shared = Step5NameLookupEnv.chash("p4g-ren-" + fn + "-" + w.n);
+        chunkWithText(w.l, shared, "origin orphan text", 0.1f, 90);
+        chunkWithText(squatter, shared, "squatter own text", 0.7f, 90);
+        String squatterEmbedding = embeddingOf(squatter, shared);
+        assertThat(squatterEmbedding).as("non-vacuity: the squatter's embedding is read").isNotNull();
+
+        org.assertj.core.api.ThrowableAssert.ThrowingCallable call = () -> move(fn, w);
+        org.assertj.core.api.Assertions.assertThatThrownBy(call).as("%s refuses while the squatter bears the name", fn)
+            .satisfies(t -> assertThat(t instanceof org.jooq.exception.DataAccessException e ? e.sqlState() : null).isEqualTo("22023"));
+        assertThat(env.holds(TENANT, w.l, shared)).as("the refusal moved nothing").isTrue();
+
+        // the remedy: free the name. Post-drop the one-row rename changes the registry label and nothing else of the collection.
+        String freed = "docs__qn-sq-" + w.n + "__" + model + "__v1";
+        env.ctx.update(CATALOG_COLLECTIONS).set(CATALOG_COLLECTIONS.NAME, freed)
+            .where(CATALOG_COLLECTIONS.TENANT_ID.eq(TENANT)).and(CATALOG_COLLECTIONS.COLLECTION_ID.eq(squatter)).execute();
+
+        move(fn, w);
+
+        Long sibling = env.liveId(TENANT, w.sibling);
+        assertThat(sibling).as("the move minted a sibling under the freed name").isNotNull().isNotEqualTo(squatter);
+        assertThat(env.holds(TENANT, squatter, shared)).as("%s: the renamed collection keeps its chunk", fn).isTrue();
+        assertThat(textOf(squatter, shared)).as("%s: with its own text", fn).isEqualTo("squatter own text");
+        assertThat(embeddingOf(squatter, shared)).as("%s: and its own embedding", fn).isEqualTo(squatterEmbedding);
+        assertThat(env.holds(TENANT, sibling, shared)).as("%s: the orphan is in the fresh sibling", fn).isTrue();
+        assertThat(textOf(sibling, shared)).isEqualTo("origin orphan text");
+        assertThat(env.holds(TENANT, w.l, shared)).as("%s: and out of the origin", fn).isFalse();
+    }
+
+    private void move(String fn, World w) {
+        switch (fn) {
+            case "gc_quarantine_orphans" -> env.ctx.selectFrom(GC_QUARANTINE_ORPHANS.call(DIM, TENANT, w.label, w.sibling, TS, 20)).fetch();
+            case "gc_quarantine_orphans_bounded" -> env.ctx.selectFrom(GC_QUARANTINE_ORPHANS_BOUNDED.call(DIM, TENANT, w.label, w.sibling, TS, 20, 100)).fetch();
+            default -> env.ctx.selectFrom(REAPER_QUARANTINE_CHUNKS.call(TENANT, w.label, w.sibling, TS, 100, null, 1.0, 0, false)).fetch();
+        }
+    }
+
+    private void chunkWithText(long collectionId, byte[] chash, String text, float fill, int ageDays) {
+        env.ctx.insertInto(CHUNKS).set(CHUNKS.TENANT_ID, TENANT).set(CHUNKS.CHASH, chash).set(CHUNKS.EMBEDDING_MODEL, model)
+            .set(CHUNKS.COLLECTION_ID, collectionId).set(CHUNKS.CHUNK_TEXT, text)
+            .set(dev.nexus.service.VectorSeeds.chunkEmbedding(DIM), dev.nexus.service.VectorSeeds.vec(DIM, fill))
+            .set(CHUNKS.METADATA, org.jooq.JSONB.valueOf("{}"))
+            .set(CHUNKS.LAST_WRITTEN_AT, java.time.OffsetDateTime.now().minusDays(ageDays)).execute();
+    }
+
+    private String textOf(long collectionId, byte[] chash) {
+        return env.ctx.select(CHUNKS.CHUNK_TEXT).from(CHUNKS)
+            .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION_ID.eq(collectionId)).and(CHUNKS.CHASH.eq(chash)).fetchOne(CHUNKS.CHUNK_TEXT);
+    }
+
+    private String embeddingOf(long collectionId, byte[] chash) {
+        return env.ctx.fetchValue("select embedding_768::text from nexus.chunks where tenant_id = ? and collection_id = ? and chash = ?", TENANT, collectionId, chash) instanceof String s ? s : null;
+    }
+
     // -- the restores ------------------------------------------------------------------------------------------------------
 
     @Test

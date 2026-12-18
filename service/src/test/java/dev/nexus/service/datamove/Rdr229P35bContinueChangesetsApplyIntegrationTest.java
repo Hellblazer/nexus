@@ -48,10 +48,11 @@ class Rdr229P35bContinueChangesetsApplyIntegrationTest {
 
     private static final String MASTER_CHANGELOG = "db/changelog/db.changelog-master.xml";
     private static final String CONTINUE_LIST = "db/rdr229/p35b-continue-changesets.txt";
-    /** vectors-094's CONTINUE changesets that wait for the P4.1 drop move (the queue's records at boot 2 where its table is absent), and vectors-095's registry changeset, which waits for them and it. */
+    /** vectors-094's CONTINUE changesets that wait for the P4.1 drop move (the queue's records at boot 2 where its table is absent), vectors-095's registry changeset, which waits for them and it, and vectors-099's post-drop quarantine-mover changeset (nexus-p2m1x.39), which waits for the drop move and the name-lookup changeset. */
     private static final List<String> STEP4_WAITING = java.util.stream.Stream.concat(List.of("taxonomy_centroids", "document_aspects", "topics", "taxonomy_meta",
         "document_highlights", "canary_query_ring", "catalog_documents", "chash_remap", "pdf_pipeline", "reembed_jobs").stream()
-        .map(t -> "rdr229-p41-step4-" + t), java.util.stream.Stream.of("rdr229-p41-step5-name-lookup-functions", "rdr229-p41-step5-catalog_collections")).toList();
+        .map(t -> "rdr229-p41-step4-" + t), java.util.stream.Stream.of("rdr229-p41-step5-name-lookup-functions", "rdr229-p41-step5-catalog_collections",
+            "rdr229-p4g-quarantine-mover-refuse-non-quarantine")).toList();
     private static final Table<?> JOURNAL = DSL.table(DSL.name("public", "databasechangelog"));
     private static final Field<String> ID = DSL.field(DSL.name("id"), String.class);
 
@@ -80,7 +81,7 @@ class Rdr229P35bContinueChangesetsApplyIntegrationTest {
                     assertThat(ctx.fetchCount(JOURNAL, ID.eq(id)))
                         .as("boot 2 records %s exactly once: the deferred changeset does not stay pending", id).isEqualTo(1);
                 }
-                assertThat(pendingIds(admin)).as("after boot 2 only the ten step-4 changesets of vectors-094 and step 5's of vectors-095 are pending: each waits for "
+                assertThat(pendingIds(admin)).as("after boot 2 only the ten step-4 changesets of vectors-094, step 5's of vectors-095 and P4.G's of vectors-099 are pending: each waits for "
                     + "rdr229-p41-drop, the move the P4.1 sequence completes and a fresh walk's worker never runs "
                     + "(Rdr229P41Step4ChangesetsIntegrationTest applies them once it has; the eleventh, the queue's, records on boot 2)")
                     .containsExactlyInAnyOrderElementsOf(STEP4_WAITING);
@@ -88,7 +89,7 @@ class Rdr229P35bContinueChangesetsApplyIntegrationTest {
                 int recorded = ctx.fetchCount(JOURNAL);
                 SchemaMigrator.migrate(admin, installer);  // boot 3: nothing left to apply
                 assertThat(ctx.fetchCount(JOURNAL)).as("boot 3 records nothing new").isEqualTo(recorded);
-                assertThat(pendingIds(admin)).as("and the same eleven, no more, stay pending").containsExactlyInAnyOrderElementsOf(STEP4_WAITING);
+                assertThat(pendingIds(admin)).as("and the same thirteen, no more, stay pending").containsExactlyInAnyOrderElementsOf(STEP4_WAITING);
             }
         } finally {
             pg.stop();

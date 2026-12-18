@@ -19,6 +19,7 @@ import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -40,6 +41,12 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
     static final Map<String, Integer> SITES = siteCounts();
 
     private static final Pattern LIVE_FIRST = Pattern.compile(" ORDER BY \\((?:\\w+\\.)?superseded_by_id IS NULL\\) DESC, (?:\\w+\\.)?collection_id DESC LIMIT 1");
+    /**
+     * vectors-099's post-drop changeset (nexus-p2m1x.39, RDR-229 P4.G) rewrites the three SQL quarantine movers once more, at the same boot and after this changeset: the sibling upsert's
+     * DO UPDATE WHERE, its comment and the refusal after it. This test judges THIS changeset's lookup rewrite, so that region (from the WHERE to its END IF) is cut from both sides of the comparison.
+     */
+    private static final Pattern QUARANTINE_REFRESH_REGION = Pattern.compile("(?s)      WHERE cc0\\.lifecycle_state = 'quarantine'.*?    END IF;");
+    private static final Set<String> P4G_MOVERS = Set.of("gc_quarantine_orphans", "gc_quarantine_orphans_bounded", "reaper_quarantine_chunks");
     private static final Pattern RETIRED_ORIGIN = Pattern.compile("(?s)    -- A label only a retired row bears.*?END IF;\\n\\n");
     private static final String DOC_OWNER = "catalog_collection_doc_owner";
     private static final String OWNER_TRIGGER = "catalog_collections_owner_from_docs";
@@ -178,7 +185,33 @@ class Rdr229P41Step5NameLookupChangesetIntegrationTest {
             }
             String stripped = LIVE_FIRST.matcher(RETIRED_ORIGIN.matcher(body).replaceAll("")).replaceAll("");
             String was = LIVE_FIRST.matcher(single(before, name).src()).replaceAll("");
+            if (P4G_MOVERS.contains(name)) {
+                assertThat(QUARANTINE_REFRESH_REGION.matcher(stripped).find() && QUARANTINE_REFRESH_REGION.matcher(was).find())
+                    .as("%s: non-vacuity: the quarantine refresh region is in both bodies before it is cut", name).isTrue();
+                stripped = QUARANTINE_REFRESH_REGION.matcher(stripped).replaceAll("");
+                was = QUARANTINE_REFRESH_REGION.matcher(was).replaceAll("");
+            }
             assertThat(stripped).as("%s: remove the live-first clauses from both and the on_complete's body is what is left, byte for byte", name).isEqualTo(was);
+        }
+    }
+
+    /** nexus-p2m1x.39: at the boot after the drop move the post-drop changeset of vectors-099 follows this one and narrows the three movers' sibling refresh to a quarantine row. */
+    @Test
+    void theThreeQuarantineMoversEndUpWithVectors098sNarrowedRefreshAndItsRemedy() {
+        assertThat(ctx.select(EXECTYPE).from(JOURNAL).where(ID.eq("rdr229-p4g-quarantine-mover-refuse-non-quarantine")).fetchOne(EXECTYPE))
+            .as("the post-drop quarantine-mover changeset is recorded at this boot, after the name-lookup changeset").isEqualTo("EXECUTED");
+        assertThat(P4G_MOVERS).as("non-vacuity: the three movers").hasSize(3);
+        for (String name : P4G_MOVERS) {
+            String src = single(after, name).src();
+            assertThat(src).as("%s: only a quarantine row is refreshed", name).contains("WHERE cc0.lifecycle_state = 'quarantine';")
+                .doesNotContain("to_regclass('nexus.catalog_collections_live_tuple_uq')");
+            assertThat(src).as("%s: the refusal names the remedy that is reachable: rename, then delete as the last resort", name)
+                .contains("nx collection rename --force-prefix-change").contains("nx collection delete").doesNotContain("move that row to quarantine")
+                .as("%s: and says what a not-found rename means: the row holds no chunks, so deleting it removes no vectors; it names no check, because nx collection info cannot see a chunkless row (round 7, R2)", name)
+                .contains("reports the collection not found").contains("holds no chunks").contains("removes no vectors").doesNotContain("loses nothing")
+                .contains("catalog documents");
+            String message = String.join("\n", code(src));   // the comments explain why no check is named, so they may say so; the message may not ask for one
+            assertThat(message).as("%s: the message names no nx collection info check", name).doesNotContain("nx collection info").doesNotContain("has no documents");
         }
     }
 

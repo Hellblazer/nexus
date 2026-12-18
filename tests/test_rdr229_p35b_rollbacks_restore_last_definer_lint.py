@@ -38,8 +38,11 @@ OWN = ("db/changelog/vectors-077-rdr229-p35b-readers-both.xml", "db/changelog/ve
 # gc_restore_rereferenced_bounded the same way: not "before P3.5b", so not a last definer here, and its own rollbacks are not judged by this test.
 # vectors-086 (nexus-p2m1x.28) is the same kind: it redefines the two reaper expiries once more, and its rollbacks restore vectors-077-55's and vectors-083-7's text.
 # vectors-095-rdr229-p41-step5-name-lookup-functions (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35) redefines 22 of the same objects in their post-drop text: a later definer, not judged here either.
+# vectors-099-rdr229-p4g-quarantine-mover-refuse (RDR-229 P4.G, nexus-p2m1x.39) redefines the three SQL quarantine movers once more, pre-drop (vectors-099-1..3, whose rollbacks restore vectors-085's text)
+# and post-drop (no rollback): a later definer.
 LATER = ("db/changelog/vectors-083-restore-by-origin-id.xml", "db/changelog/vectors-085-quarantine-tuple-guards.xml",
-         "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml", "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml")
+         "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml", "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml",
+         "db/changelog/vectors-099-rdr229-p4g-quarantine-mover-refuse.xml")
 # vectors-084 ADDS overloads (nexus.taxonomy_ann_query_<dim> with a trailing p_collection_id bigint) and redefines nothing: it is not a
 # definer of the object the 078 rollbacks restore, and its own rollback drops exactly the overload it added.
 OVERLOADS = ("db/changelog/vectors-084-rdr229-ann-query-by-id.xml",)
