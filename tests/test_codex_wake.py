@@ -874,7 +874,7 @@ def test_install_change_during_preflight_stops_old_watcher(monkeypatch: pytest.M
         nonlocal changed
         changed = bool(h.now)
 
-    with pytest.raises(wake.WakeError, match="install"):
+    with pytest.raises(wake.WakeError, match="installed version of Nexus changed"):
         h.run(idle_turn=lambda: 1, ready=ready)
     assert not h.queued
 
@@ -912,7 +912,7 @@ def test_state_changes_during_reservation_never_submit(tmp_path: Path, monkeypat
         if event == "rebound":
             h.owner = replace(OWNER, generation=9)
 
-    monkeypatch.setattr(wake.os, "fsync", during_flush)
+    setattr_in(monkeypatch, "nexus.codex_wake", "os.fsync", during_flush)
     journal = tmp_path / "wake"
 
     def run() -> int:

@@ -176,7 +176,7 @@ def _check_install() -> None:
 
     generation = upgrade_finish.running_generation()
     if generation is not None and install_layout.is_stale(generation):
-        raise WakeError("The nx install changed. Verify hooks, reload Desktop and run --idle-only --check before rearming.")
+        raise WakeError("The installed version of Nexus changed. Verify hooks, reload Desktop and run --idle-only --check before rearming.")
 
 
 class _ReadUnavailable(WakeError):
