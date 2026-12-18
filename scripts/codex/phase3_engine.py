@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs
 
 from phase3_lapse import IDENTITY_TOKEN_HEADER, EngineRequest, Issued
 
@@ -268,6 +269,8 @@ class StubIdentityEngine:
                 return self._t1_list(method, body or {})
             if route.startswith("/v1/identity/sessions/"):
                 return self._session_lookup(method, route)
+            if method == "GET" and route == "/v1/identity/bindings":
+                return self._bindings(parse_qs(path.partition("?")[2]))
             shown = re.fullmatch(r"/v1/identity/(i[0-9]+)", route)
             if method == "GET" and shown:
                 return self._show(shown[1])
@@ -336,7 +339,7 @@ class StubIdentityEngine:
             elif held and key == rec["holder"]:
                 rec["evidence"] = _process_evidence(body)  # the same process: a resume or a take-over of what it already holds, no new generation
             elif held and event != "takeover":
-                return 409, {"error": "held", "message": f"{identity} is held by another process"}
+                return 409, {"error": "held", "message": f"{identity} is held by another process", "holder": rec.get("evidence")}
             else:
                 rec.update(generation=rec["generation"] + 1, holder=key, state="live", evidence=_process_evidence(body))
             self._index_session(identity, _session_named(body))
@@ -366,10 +369,29 @@ class StubIdentityEngine:
                      "current_generation": rec["generation"], "kind": "ephemeral", "state": state, "liveness": liveness,
                      "holder": rec.get("evidence")}
 
+    def _bindings(self, query: Mapping[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        """``GET /v1/identity/bindings?host=&pid=``: the live identities whose stored holder is on *host* (and *pid*), each with
+        its ``holder``, as ``bindings_by_host`` reads them."""
+        host = (query.get("host") or [None])[0]
+        pid = (query.get("pid") or [None])[0]
+        rows = []
+        for identity, rec in self._holders.items():
+            evidence = rec.get("evidence")
+            if rec.get("state", "live") != "live" or not isinstance(evidence, Mapping):
+                continue
+            if host is not None and evidence.get("host") != host:
+                continue
+            if pid is not None and str(evidence.get("pid")) != pid:
+                continue
+            rows.append(self._show(identity)[1])
+        return 200, {"bindings": rows}
+
     def _show(self, identity: str) -> tuple[int, dict[str, Any]]:
         if identity not in {i.identity for i in self.issued}:
             return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
-        return 200, {"id": identity, "kind": "ephemeral", "state": "live", "generation": self._holders.get(identity, {}).get("generation", 1)}
+        rec = self._holders.get(identity, {"generation": 1, "state": "live", "holder": None, "evidence": None})
+        return 200, {"id": identity, "kind": "ephemeral", "state": rec.get("state", "live"), "generation": rec["generation"],
+                     "holder": rec.get("evidence")}
 
     def _live_owner(self, token: str, now: float) -> str | None:
         """The identity a token names while it is unexpired and its binding is not superseded; ``None`` otherwise."""

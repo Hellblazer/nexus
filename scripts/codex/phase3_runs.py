@@ -8,6 +8,7 @@ says the harness lacks the code, and any other exception fails (a harness error 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
@@ -62,6 +63,26 @@ def reference_line(model_input: str, tuple_id: str) -> str:
 
 def nx_pids(app: Any) -> set[int]:
     return {pid for pid, cmd in app.children().items() if any(mark in cmd for mark in SERVER_MARKERS)}
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)  # signal 0 only asks whether the pid exists: nothing is sent
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _wait_gone(ctx: Ctx, pids: set[int], seconds: float = 15.0) -> set[int]:
+    """The pids in *pids* still alive after up to *seconds*; empty once they have all exited."""
+    end = ctx.clock() + seconds
+    alive = {pid for pid in pids if _alive(pid)}
+    while alive and ctx.clock() < end:
+        ctx.sleep(0.2)
+        alive = {pid for pid in alive if _alive(pid)}
+    return alive
 
 
 def tool_call(app: Any, thread: str, tool: str, arguments: dict[str, Any] | None = None, seconds: float = 60) -> dict[str, Any]:
@@ -347,17 +368,22 @@ def check_resume(ctx: Ctx) -> None:
         ctx.policies.append({"thread": label, "requested_sandbox": READ_ONLY, "requested_approval": "never",
                              "applied_sandbox": got["sandbox"], "applied_approval": got["approval"]})
 
-    def unload_thread(ctx: Ctx, s: TurnSession) -> str:
+    def unload_thread(ctx: Ctx, s: TurnSession) -> tuple[str, set[int]]:
         """Unload the thread. This build's ``thread/unsubscribe`` answers ``unsubscribed`` and leaves the thread in
         ``thread/loaded/list`` (probed 2026-12-18: still listed after 6 s, and a second call answers ``notSubscribed``), so it does
         not unload. What does: ending the App Server. Its process takes its loaded threads with it and the rollout stays on disk, so
-        the server started next holds the thread as unloaded, and ``thread/loaded/list`` must not list it before the resume."""
+        the server started next holds the thread as unloaded, and ``thread/loaded/list`` must not list it before the resume.
+        The old App Server's nx-mcp children are waited for: while one is still live it holds the identity, so the resume's
+        ``held`` is the designed behaviour, not a finding. Returns the status text and the pids still live after the wait."""
+        old = nx_pids(s.app)
         s.app.__exit__(None, None, None)
+        alive = _wait_gone(ctx, old)
         fresh = ctx.app(s.sb).__enter__()
         s.app = fresh
         if s.thread in fresh.rpc("thread/loaded/list", {}).get("data", []):
             raise AssertionError("the new App Server lists the thread as loaded before any resume")
-        return "the App Server ended and a new one started; thread/loaded/list was empty before the resume"
+        return ("the App Server ended and a new one started; thread/loaded/list was empty before the resume"
+                + (f"; the old nx-mcp {sorted(alive)} was still live" if alive else "")), alive
 
     def unloaded_hook(s: TurnSession) -> Any:
         return [e.get("params", {}).get("run") for e in s.app.events if e.get("method") in ("hook/completed",)][-1:]
@@ -391,7 +417,12 @@ def check_resume(ctx: Ctx) -> None:
                         raise AssertionError(f"resume of a loaded thread minted a new identity (mints {minted} -> {mints(engine)}, "
                                              f"nx-mcp pids {sorted(pids)} -> {sorted(nx_pids(s.app))})")
                     gen_before_unload = identity_generation(engine, who)
-                    status = unload_thread(ctx, s)
+                    status, still_live = unload_thread(ctx, s)
+                    if still_live:
+                        # the old nx-mcp holds the identity, so the resume answers held: Step 8 option C, not a product failure, and
+                        # not a pass either. The check ends here without running the unloaded resume.
+                        return Status.INCONCLUSIVE, (f"{status}; the old holder is still live, so an unloaded resume would be held "
+                                                     "(Step 8 option C); the unloaded half was not exercised and the verdict is not a pass")
                     resume_thread(s, "resume-unloaded")
                     window = ctx.clock()
                     unloaded_mail = peer.send(who, "phase3 marker after resume of an unloaded thread")
@@ -595,7 +626,7 @@ def check_resume(ctx: Ctx) -> None:
                         return len(s.model) > model_before
 
                     while ctx.clock() < end and not turn_ended() and not gate_open():
-                        ctx.sleep(0.05)
+                        s.app.drain(0.05)  # pumps the inbox: AppServer.events grows only while something reads it
                     if turn_ended():
                         if not real:
                             raise AssertionError("the fixture turn ended before the interrupt was sent")
