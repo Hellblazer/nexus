@@ -386,10 +386,10 @@ def _standalone(machine: Machine, *, client_factory=None) -> IdentityLease:
 
 
 def test_a_thread_let_go_at_the_cap_is_closed_and_takes_its_own_identity_up_when_it_returns(machine: Machine, monkeypatch) -> None:
-    """At MAX_THREADS the least recently used lease is shut down. Its identity stays open for a process that resumes it
-    later, and this process is that process (one ``started_at`` per session), so the same thread coming back here takes the
-    identity up again: no second address (nexus-c6t9v.2.16). The calls that are still served keep their own identities
-    throughout."""
+    """At MAX_THREADS the least recently used lease is shut down and its identity released (RDR-268 Step 8, Sam 2026-12-18),
+    so another process can take it up at once (``test_codex_thread_release.py``), and this process, whose ``started_at`` per
+    session is stable, takes it up again when the thread comes back: the same address, no second one (nexus-c6t9v.2.16). The
+    calls that are still served keep their own identities throughout."""
     monkeypatch.setattr(thread_identity, "MAX_THREADS", 2)
     server = machine.process()
     third = "019e0000-cccc-7000-8000-000000000003"
@@ -400,7 +400,7 @@ def test_a_thread_let_go_at_the_cap_is_closed_and_takes_its_own_identity_up_when
     c = _who(server, third)["identity"]
     assert identities.lease(THREAD_A) is None and identities.lease(THREAD_B) is not None, "A was the least recently used"
     assert lease_a._closed and not lease_a.bound, "the evicted lease was shut down and no longer renews"  # noqa: SLF001
-    assert machine.engine.records[a]["state"] == "live", "its identity is left open for a resume, not ended"
+    assert machine.engine.records[a]["state"] == "unheld", "its identity is released for a resume, not ended"
     assert len({a, b, c}) == 3
     again = _who(server, THREAD_A)["identity"]
     assert again == a, "the same process: the thread's own identity, not a new one"
@@ -496,7 +496,7 @@ class _FakeLease:
     def tick(self) -> None:
         pass
 
-    def shutdown(self, wait_for_claude: bool = True) -> None:
+    def shutdown(self, wait_for_claude: bool = True, release: bool = False) -> None:
         self.closed = True
 
 
@@ -615,10 +615,10 @@ class _SlowLease(_FakeLease):
         super().__init__(thread_id)
         self._paused, self._go = paused, go
 
-    def shutdown(self, wait_for_claude: bool = True) -> None:
+    def shutdown(self, wait_for_claude: bool = True, release: bool = False) -> None:
         self._paused.set()
         assert self._go.wait(10)
-        super().shutdown(wait_for_claude)
+        super().shutdown(wait_for_claude, release)
 
 
 def test_the_release_of_an_evicted_thread_never_drops_the_set_it_loaded_after_coming_back(

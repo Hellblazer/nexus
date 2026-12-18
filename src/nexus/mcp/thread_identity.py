@@ -10,7 +10,8 @@ from it, on the first call of each thread:
   in every process that serves it;
 * the lease for it is *resumable* (:attr:`ProcessSession.resumable`): the first process binds a new ephemeral identity,
   a later process for the same thread takes that identity up again, with its mailbox, once the old process is gone;
-  an exit leaves the identity open for it;
+  an exit leaves the identity open for it, and a thread let go for the cap while the process runs releases it
+  (:meth:`IdentityLease.shutdown` with ``release``), so another process takes it up at once;
 * one lease per thread, so a server that several threads share keeps each thread's identity apart: the call's thread is
   carried in a context variable, and the token header and the mailbox listing (:func:`call_identity`) read the identity
   of that thread. Lease notifications are process-wide and move no call's mailbox;
@@ -22,7 +23,8 @@ from it, on the first call of each thread:
   (``docs/agents/t1-sub-agent-contract.md``), and two unrelated conversations never share one. A call that carries no
   ``sessionId`` (the hook-initiated path sends ``threadId`` only) is scoped by its ``threadId``. Codex starts the server with
   no ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to;
-* a thread's lease and subscription set are let go, least recently used first, when more than :data:`MAX_THREADS` are held;
+* a thread's lease and subscription set are let go, least recently used first, when more than :data:`MAX_THREADS` are held
+  (its identity is released, see :data:`MAX_THREADS`);
   never the thread just served, and never one with a call in flight (:meth:`ThreadIdentities.pin`), so a long call
   keeps one identity from its first token lookup to its last;
 * a tree's store is let go when more than :data:`MAX_TREES` trees are held (and no call of the tree is in flight), and
@@ -56,10 +58,16 @@ _log = structlog.get_logger(__name__)
 
 _NAMESPACE = thread_session.NAMESPACE
 _THREAD_ID = thread_session.THREAD_ID
-#: Leases kept at once; the least recently used is shut down. Its identity stays open, still held by this process (whose pid
-#: lives): a thread that comes back to this process takes it up again (one ``started_at`` per session, so the engine reads the
-#: same holder), but another process that serves the thread waits, with the held notice, until this process exits.
+#: Leases kept at once; the least recently used is shut down and its ephemeral identity RELEASED (RDR-268 Step 8, Sam
+#: 2026-12-18): another process that serves the thread takes the same identity up at once, and a thread that comes back to
+#: this process takes it up again (one ``started_at`` per session). An engine that will not release it (one before the route,
+#: an expired token, no engine) leaves it open and held by this process, whose pid lives, so another process that serves the
+#: thread waits, with the held notice, until this process exits. Process exit never releases: it leaves the identity open
+#: for the next process (the exit that ends the host session's last server is not told apart from a restart).
 MAX_THREADS = 16
+#: Bound on the wait of a thread that returns while the release of its own earlier lease is still on the wire: its new lease
+#: would otherwise resume the identity a moment before the old one's release frees it. The release is one engine call.
+RELEASE_WAIT_S = 12.0
 #: T1 stores kept at once, one per thread tree; the least recently used one that no call is using is drained and closed.
 MAX_TREES = 16
 POLL_S = 1.0
@@ -164,10 +172,14 @@ class ThreadIdentities:
         self._busy: Counter[str] = Counter()
         #: thread id -> the build of its lease in progress, so concurrent first calls of one thread make one lease.
         self._making_lease: dict[str, concurrent.futures.Future] = {}
+        #: thread id -> its evicted leases whose release is still on the wire; :meth:`ensure` waits for them before it builds the
+        #: thread's next lease. Guarded by the registry lock, which the condition shares.
+        self._releasing: Counter[str] = Counter()
         # Prompt hooks on the server's event loop share one in-flight bind per thread.
         self._peek_binds: dict[str, asyncio.Task[None]] = {}
         self._closed = False
         self._lock = threading.Lock()
+        self._released = threading.Condition(self._lock)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         #: tree id -> its T1 store, least recently used first; and what each of the lock's users is doing.
@@ -201,6 +213,8 @@ class ThreadIdentities:
                     making = self._making_lease[thread_id] = concurrent.futures.Future()
                     owner = True
         if owner:
+            with self._released:
+                self._released.wait_for(lambda: not self._releasing.get(thread_id), timeout=RELEASE_WAIT_S)
             lease = self._make_lease(thread_id, making)
         elif making is not None:
             lease = making.result()
@@ -290,6 +304,8 @@ class ThreadIdentities:
         for thread_id in forgotten:
             del self._served[thread_id]
         dropped = [(t, self._leases.pop(t)) for t in self._least_used(self._leases)]
+        for t, _old in dropped:
+            self._releasing[t] += 1
         return forgotten, dropped
 
     def _least_used(self, held: OrderedDict[str, Any]) -> list[str]:
@@ -306,17 +322,34 @@ class ThreadIdentities:
         set is taken out of the cache first, so a thread that comes back during the shutdowns loads a set of its own,
         which the teardown at the end never touches. A *background* release (:meth:`unpin`, on the event loop) does all
         of it on a thread of its own: taking the cache lock can wait for a set's T1 round trip."""
-        def run() -> None:
-            let_go = [t for t, _old in dropped]
-            outgoing = self._detach_subscription_sets(self._gone(forgotten, let_go),
-                                                      keep=lambda t: self._came_back(t, forgotten, let_go))
-            for _old_thread, old in dropped:
-                old.shutdown(wait_for_claude=False)
-            if outgoing:
-                from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred, as in :meth:`_drop_subscription_sets`
+        def done(thread_id: str) -> None:
+            with self._released:
+                self._releasing[thread_id] -= 1
+                if self._releasing[thread_id] <= 0:
+                    del self._releasing[thread_id]
+                self._released.notify_all()
 
-                for session_id, subs in outgoing:
-                    subscriptions.reset_cache(session_id, only=subs)
+        def run() -> None:
+            pending = [t for t, _old in dropped]
+            try:
+                let_go = list(pending)
+                outgoing = self._detach_subscription_sets(self._gone(forgotten, let_go),
+                                                          keep=lambda t: self._came_back(t, forgotten, let_go))
+                for old_thread, old in dropped:
+                    try:
+                        # the thread is let go while this process runs: release its identity (RDR-268 Step 8)
+                        old.shutdown(wait_for_claude=False, release=True)
+                    finally:
+                        pending.remove(old_thread)
+                        done(old_thread)
+                if outgoing:
+                    from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred, as in :meth:`_drop_subscription_sets`
+
+                    for session_id, subs in outgoing:
+                        subscriptions.reset_cache(session_id, only=subs)
+            finally:
+                for left in pending:   # a failure before the shutdowns: nobody is left waiting for them
+                    done(left)
 
         if background and (forgotten or dropped):
             threading.Thread(target=run, name="nx-thread-lease-release", daemon=True).start()

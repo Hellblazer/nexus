@@ -8,8 +8,10 @@ every reply, the ``mailbox/<identity>`` subscription and the prompt-time mail re
 identity the engine no longer holds (ended, with no holder) binds a NEW address: replies are addressed from the new mailbox, the old id is refused as
 a ``from_address``, the subscription follows, and the mail left at the old address is not shown (268-research-15: it is
 neither recovered nor forwarded; it stays where it is). An identity a running process HOLDS is never replaced: the newcomer
-waits, with a notice naming the holder, and takes up the same identity once the holder is gone (option C, nexus-c6t9v.2.16); a
-thread let go for the cap that returns to the same process takes its own identity up again.
+waits, with a notice naming the holder, and takes up the same identity once the holder is gone (option C, nexus-c6t9v.2.16). A
+thread let go for the cap RELEASES its identity (Sam 2026-12-18, board ask rdr268-held-thread): another process takes the same
+identity up at once, with its mail, and the thread that returns to the same process takes it up again; on an engine that
+refuses the release the identity stays open and held, and another process waits as it does for any live holder.
 
 The rows reuse the machinery of ``test_codex_rebind_engine.py`` and are run by tests/identity/test_identity_engine_journeys.py
 on its one tenant (``NX_ROWS=codex_address_recheck_engine`` runs these alone). Each row has a thread of its own.
@@ -29,11 +31,12 @@ from mcp.server.mcpserver import MCPServer
 from nexus import tuple_directory
 from nexus import mcp_infra
 from nexus.identity import token_header
+from nexus.identity.bind_client import SCOPE_TENANT, IdentityApiError, IdentityClient
 from nexus.mcp import core, identity_lease, subscriptions, thread_identity
 from nexus.mcp import mail_peek as mp
 from tests._mcp_inproc import call_tool
 from tests.identity.conftest import World
-from tests.identity.test_codex_rebind_engine import _codex, _Codex
+from tests.identity.test_codex_rebind_engine import _codex, _Codex, _Flaky
 
 TREE = "019e2222-aaaa-7000-8000-0000000{n:05d}"
 
@@ -311,8 +314,8 @@ def row_a_holder_that_stopped_renewing_but_whose_process_runs_is_not_taken_over(
     """nexus-c6t9v.2.16, a hung holder: A's process runs and its renewals stop, so the engine lapses the identity, and then
     its 10-minute reservation passes. B finds the pid alive (no verdict that it is gone) and the host the same, so the engine
     never frees the identity to it: B waits until A's process is gone. Pins what the engine does today. The same wait is what
-    a thread LET GO FOR THE CAP meets (the next row): its identity stays open and held by the live pid that let it go, though
-    that process no longer serves the thread."""
+    a thread LET GO FOR THE CAP meets on an engine that refuses the release (the last row): its identity stays open and held
+    by the live pid that let it go, though that process no longer serves the thread."""
     thread = _thread(7)
     with _addressed(world) as (codex, _reads):
         made = _counting_creates(codex)
@@ -332,43 +335,92 @@ def row_a_holder_that_stopped_renewing_but_whose_process_runs_is_not_taken_over(
 
 
 def row_a_thread_let_go_for_the_cap_that_returns_takes_up_its_own_identity_with_its_mail(world: World) -> None:
-    """nexus-c6t9v.2.16, option C, the eviction path: a thread let go for the cap leaves its identity open, held by this
-    same process. The thread that returns is this process again (one ``started_at`` per session), so the engine hands the
-    identity back at the same generation: no second address, replies from it, and the mail that waited is shown."""
+    """nexus-c6t9v.2.16, the eviction path: a thread let go for the cap releases its identity. The thread that returns is
+    this process again (one ``started_at`` per session), so it takes the same identity up at the next generation: no second
+    address, replies from it, and the mail that waited is shown."""
     thread, other = _thread(8), _thread(9)
     with _addressed(world) as (codex, _reads), pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
         made = _counting_creates(codex)
         server, before = _start(codex, 5701, thread)
         assert _call(server, other, "whoami")["identity"] not in (None, before["identity"]), "another thread takes the slot"
+        assert world.identity(before["identity"])["state"] == "unheld", "the eviction released it"
         sent = codex.send(before["identity"], "while-let-go")
         after = _call(server, thread, "whoami")
-        assert after["identity"] == before["identity"] and after["generation"] == before["generation"], after
+        assert after["identity"] == before["identity"] and after["generation"] == before["generation"] + 1, after
         assert made == [before["identity"], _call(server, other, "whoami")["identity"]], "none was made for the return"
         _replies_come_from(codex, server, thread, before["identity"], None)
         shown = _peek(server, thread)
         assert shown.count(mp.REFERENCE_PREFIX) == 1 and sent in shown, shown
 
 
-def row_a_thread_let_go_for_the_cap_in_a_live_process_keeps_another_process_waiting_until_that_process_exits(world: World) -> None:
-    """nexus-c6t9v.2.16, the eviction variant of the held wait: A lets the thread go at the cap and stays alive, so the
-    thread's identity stays open, held by A's live pid, though A no longer serves the thread. B serves the thread and waits
-    with the notice that names A's pid; no second identity is made. When A exits, B takes up the same identity."""
-    thread, other = _thread(10), _thread(11)
+def _taken_up_at_once(world: World, thread: str, other: str, pids: tuple[int, int], *, tenant_client: bool) -> None:
+    """The body of the two release rows. *tenant_client* makes the processes' engine client the one a local install builds
+    (``IdentityClient.from_config`` over the static service token: the tenant credential, which sends no identity token);
+    otherwise it is the managed data credential of a cloud install."""
     with _addressed(world) as (codex, _reads), pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+        if tenant_client:
+            codex.client = _Flaky(IdentityClient.from_config())
+            assert codex.client._client.scope == SCOPE_TENANT, "the client of a local install holds the tenant credential"  # noqa: SLF001
         made = _counting_creates(codex)
-        first, held = _start(codex, 5801, thread)
+        first, held = _start(codex, pids[0], thread)
+        i1 = held["identity"]
+        a = _Live(first)
+        sent = codex.send(i1, "queued-before-the-eviction")
+        kept = a.call(other, "whoami")["identity"]
+        assert kept not in (None, i1), "A serves another thread: the cap lets T go"
+        assert world.identity(i1)["state"] == "unheld" and world.identity(i1).get("holder") is None, "T's identity is released"
+        second, got = _start(codex, pids[1], thread)
+        b = _Live(second)
+        assert got["identity"] == i1 and got["generation"] == held["generation"] + 1 and got["token"] != held["token"], got
+        shown = b.peek(thread)
+        assert mp.NOTICE_HELD.format(who=f"pid {pids[0]}") not in shown, "B is not told to wait"
+        assert shown.count(mp.REFERENCE_PREFIX) == 1 and sent in shown, f"the mail queued before the eviction is B's: {shown}"
+        assert b.call(thread, "addr") == {"sender": i1, "reply_from": i1}, "the same address"
+        assert made == [i1, kept], "no second identity for T"
+        assert world.events(i1) == ["start", "release", "resume"]
+        assert world.client.session(thread_identity.thread_session_id(thread))["identity"] == i1
+        assert a.call(other, "whoami")["identity"] == kept, "A, still running, serves its other thread as before"
+
+
+def row_a_thread_let_go_for_the_cap_in_a_live_process_is_taken_up_at_once_by_another_process_with_its_address_and_mail(
+        world: World) -> None:
+    """nexus-c6t9v.2.16, the engine release route (Sam 2026-12-18, board ask rdr268-held-thread), with the managed data
+    credential of a cloud install: A lets the thread go at the cap and stays alive; the eviction sends ``release`` with A's own
+    token, so B, a second process serving the thread, binds the SAME identity at once: no wait, no held notice, no second
+    identity, and the mail queued before the eviction is shown to B. A keeps serving its other thread."""
+    _taken_up_at_once(world, _thread(10), _thread(11), (5801, 5802), tenant_client=False)
+
+
+def row_a_thread_let_go_for_the_cap_is_taken_up_at_once_with_the_tenant_credential_of_a_local_install(world: World) -> None:
+    """The same, as local mode runs it: the processes' client is ``IdentityClient.from_config`` over the static service token
+    (the tenant credential), which sends the release with the holder's process and no identity token."""
+    _taken_up_at_once(world, _thread(14), _thread(15), (5821, 5822), tenant_client=True)
+
+
+def row_a_thread_let_go_for_the_cap_on_an_engine_that_refuses_the_release_keeps_another_process_waiting_until_that_process_exits(
+        world: World) -> None:
+    """nexus-c6t9v.2.16, the fallback (the variant the release route replaced; an engine before the route answers a data
+    credential's ``release`` with a 403): A lets the thread go at the cap and stays alive, the release is refused, so the
+    thread's identity stays open and held by A's live pid, though A no longer serves it. B serves the thread and waits with the
+    notice that names A's pid; no second identity is made. When A exits, B takes up the same identity."""
+    thread, other = _thread(12), _thread(13)
+    with _addressed(world) as (codex, _reads), pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+        codex.client.release_error = IdentityApiError(403, "forbidden", "a 'data' credential may not send the 'release' event")
+        made = _counting_creates(codex)
+        first, held = _start(codex, 5811, thread)
         a = _Live(first)
         assert a.call(other, "whoami")["identity"] not in (None, held["identity"]), "A serves another thread: the cap lets T go"
-        assert world.identity(held["identity"])["state"] == "live", "T's identity is left open, held by A's pid"
-        second, none = _start(codex, 5802, thread)
+        assert world.identity(held["identity"])["state"] == "live", "the release was refused: T's identity is left open, held by A's pid"
+        second, none = _start(codex, 5812, thread)
         b = _Live(second)
         assert none == {"identity": None}
-        assert b.peek(thread) == mp.NOTICE_HELD.format(who="pid 5801"), "B is told who holds it, though A no longer serves T"
+        assert b.peek(thread) == mp.NOTICE_HELD.format(who="pid 5811"), "B is told who holds it, though A no longer serves T"
         assert len(made) == 2 and made[0] == held["identity"], "no second identity for T"
         a.activate()
-        codex.exit(5801)
+        codex.exit(5811)
         world.now += identity_lease.ENSURE_RETRY_S + 1
         b.peek(thread)
         assert b.call(thread, "whoami")["identity"] == held["identity"], "A is gone: B takes up the same identity"
@@ -382,5 +434,7 @@ ROWS = (
     row_a_second_process_on_a_held_thread_binds_nothing_and_takes_the_identity_up_when_the_holder_is_gone,
     row_a_holder_that_stopped_renewing_but_whose_process_runs_is_not_taken_over,
     row_a_thread_let_go_for_the_cap_that_returns_takes_up_its_own_identity_with_its_mail,
-    row_a_thread_let_go_for_the_cap_in_a_live_process_keeps_another_process_waiting_until_that_process_exits,
+    row_a_thread_let_go_for_the_cap_in_a_live_process_is_taken_up_at_once_by_another_process_with_its_address_and_mail,
+    row_a_thread_let_go_for_the_cap_is_taken_up_at_once_with_the_tenant_credential_of_a_local_install,
+    row_a_thread_let_go_for_the_cap_on_an_engine_that_refuses_the_release_keeps_another_process_waiting_until_that_process_exits,
 )

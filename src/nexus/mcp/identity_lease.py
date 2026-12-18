@@ -23,6 +23,10 @@ server, which is the one process that outlives every ``/clear``:
   refresh and end a binding and create an ephemeral identity, and the pending bind needs nothing else.
 * **end.** On a clean shutdown it appends ``end`` with its expected generation, so a late ``end`` from a superseded
   process is refused, and deletes its token file.
+* **release.** A resumable lease that is let go while its process runs (a Codex thread evicted for the cap,
+  :meth:`shutdown` with ``release=True``) sends ``release`` of its ephemeral identity (a data credential with its own token), so another
+  process serving the thread takes the same identity up at once (RDR-268 Step 8). An engine that refuses it, or an engine
+  that cannot be reached, leaves the identity open and held by this process until it exits, as before.
 
 One thread per server (:func:`start`); :meth:`IdentityLease.tick` is one heartbeat and holds the logic, so a test
 drives it with a fixed clock and no thread.
@@ -44,7 +48,7 @@ from typing import Any
 import structlog
 
 from nexus.identity import token_contract
-from nexus.identity.bind_client import IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body
+from nexus.identity.bind_client import SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body
 from nexus.identity.binder import LaunchFacts, SessionBinder
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process, normalise_instant, read_registry_entry
 from nexus.identity.pending import delete_pending, take_pending
@@ -91,7 +95,8 @@ class ProcessSession:
     started_at: int
     proc_start: str
     #: The host session outlives this process (a Codex thread): its identity stays open at exit, and the next process
-    #: for the same session id takes it up again (:meth:`IdentityLease._resume_process`).
+    #: for the same session id takes it up again (:meth:`IdentityLease._resume_process`). A lease let go while the process
+    #: runs releases it (:meth:`IdentityLease.shutdown` with ``release=True``).
     resumable: bool = False
 
 
@@ -782,11 +787,36 @@ class IdentityLease:
 
     # ── shutdown ────────────────────────────────────────────────────────────
 
-    def shutdown(self, *, wait_for_claude: bool = True) -> None:
+    def _release_ephemeral(self, identity: str, generation: int) -> None:
+        """Let go of the ephemeral identity of a thread this process stops serving while it keeps running (RDR-268 Step 8,
+        Sam 2026-12-18): ``release`` with this process as the holder, so the identity is free for whichever process serves
+        the thread next, with its mailbox as it was. A data credential also sends the lease's own live token; the tenant
+        credential (a local install's client) is the trust boundary and sends none. Any refusal (an engine before the route
+        answers 403 or 400; an expired token; a generation that moved) or a failure to reach the engine leaves the identity
+        open and held by this process until it exits, which is the behaviour without the route: logged, never raised, so
+        letting the thread go is never held up by it."""
+        token = self._live_token()
+        try:
+            client = self._engine()
+            if token is None and getattr(client, "scope", SCOPE_DATA) == SCOPE_DATA:
+                _log.info("identity_release_kept_open", identity=identity, reason="no live token to prove the holder")
+                return
+            client.bind(identity, "release", generation,
+                        evidence_body(client_version=self._version, **self._process_evidence()), token=token)
+        except (IdentityApiError, IdentityUnavailableError) as exc:
+            _log.info("identity_release_kept_open", identity=identity, error=str(exc),
+                      consequence="another process serving the thread waits until this one exits")
+            return
+        _log.info("identity_released", identity=identity)
+
+    def shutdown(self, *, wait_for_claude: bool = True, release: bool = False) -> None:
         """A clean exit: append ``end`` with the expected generation and delete the token file. Done only when the
         Claude process is gone: a server shutting down under a live Claude (a ``/mcp`` reconnect) leaves the
         binding and the file for its successor, which has no hook to bind it again. A server that stopped writing
-        because it was superseded sends nothing. Best effort and never raises."""
+        because it was superseded sends nothing. A resumable lease leaves its identity open at exit, as a process
+        exit does, unless *release* (the thread was let go while the process runs): then it sends ``release`` so
+        another process takes the identity up now, and keeps it open when the engine will not
+        (:meth:`_release_ephemeral`). Best effort and never raises."""
         got = self._tick_lock.acquire(timeout=1.0)        # a heartbeat stuck in a call must not hold the exit hostage
         try:
             if self._process_session is None and wait_for_claude:
@@ -804,6 +834,8 @@ class IdentityLease:
                                         evidence_body(client_version=self._version, **self._process_evidence()))
                 except IdentityApiError as exc:
                     _log.info("identity_end_refused", identity=identity, error=str(exc))
+            elif identity is not None and generation is not None and not superseded and release:
+                self._release_ephemeral(identity, generation)
             path = self.token_path()
             if path is not None:
                 delete_token_file(path)
