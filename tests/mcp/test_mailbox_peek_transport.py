@@ -3,8 +3,8 @@
 
 ``test_mailbox_peek.py`` stands in for the whole world (``mp.Deps``). These tests do not: ``mp.default_deps()`` is the
 production wiring, so the capability probe, the identity token and the engine read are the real ones, and the engine is
-either a real HTTP server on 127.0.0.1 port 0 in a thread (the deadline tests) or a socket tripwire that records every
-connect and refuses it (the no-token tests).
+either a real HTTP server on 127.0.0.1 port 0 in a thread (the deadline tests) or a connection tripwire that records every
+connection the code opens and refuses it (the no-token tests).
 
 * .1.11: a 502 with the client's gateway retry, a read that is accepted and never answered, and one that stalls after
   its headers, each return the fixed notice inside :data:`mail_peek.READ_DEADLINE_S` and leave the mail pending.
@@ -13,12 +13,9 @@ connect and refuses it (the no-token tests).
 """
 from __future__ import annotations
 
-import contextvars
 import json
-import socket
 import threading
 import time
-import types
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +25,7 @@ from typing import Any
 import pytest
 
 from nexus.db.data_token import mint_deadline
+from nexus.db.gateway_backoff import retry_past_deadline
 from nexus.db.t2 import _refreshable_client
 from nexus.db.t2.http_tuple_store import HttpTupleStore
 from nexus.identity import token_contract, token_header
@@ -36,6 +34,7 @@ from nexus.identity.token_file import TokenFile, write_token_file
 from nexus.mcp import mail_peek as mp
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
 from tests.identity.fake_engine import FakeEngine as FakeIdentityEngine
+from tests._module_seam import setattr_in
 from tests.identity.fakes import HOST, FakeProcesses
 
 REF = "a" * 64
@@ -44,11 +43,10 @@ T0 = "2026-11-17T08:00:00Z"
 MARGIN_S = 0.25
 #: The deadline the hang tests run under: short, so a failing test costs seconds. The assertions read the module's constant.
 TEST_DEADLINE_S = 0.6
-#: How long after a peek returned its abandoned worker thread may still run. The transport clamps each attempt to the
-#: deadline, and the client re-sends a read that timed out once (the endpoint self-heal), so a hung read ends at about two
-#: deadlines after the worker started: one more deadline after the peek returned, measured 0.6 s of 0.6. An unclamped
-#: worker runs to the client's 30 s.
-WORKER_SLACK_S = TEST_DEADLINE_S + 0.5
+#: How long after a peek returned its abandoned worker thread may still run: the transport clamps each attempt to the
+#: deadline and the client does not re-send a read that timed out past it, so the worker ends with the peek (the worker
+#: builds its T2 handle first, which is the margin).
+WORKER_SLACK_S = MARGIN_S
 #: The transport timeout the thread-join tests hand the read and the probe: far past the deadline, so only the join holds it.
 LONG_TRANSPORT_S = 8.0
 #: A hang the fake lets go of at teardown; this cap only keeps a forgotten release from outliving the run.
@@ -184,18 +182,16 @@ def engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeEngine]:
 
 @pytest.fixture
 def workers(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
-    """The threads ``mail_peek._bounded`` starts (their target is a ``Context.run``), in start order: the abandoned worker of
-    a peek that returned at its deadline."""
+    """The threads ``mail_peek._bounded`` starts, in start order: the abandoned worker of a peek that returned at its
+    deadline. ``mail_peek`` alone sees a ``Thread`` that records itself (``tests/_module_seam.py``)."""
     started: list[threading.Thread] = []
-    real_start = threading.Thread.start
 
-    def start(self: threading.Thread) -> None:
-        target = getattr(self, "_target", None)
-        if isinstance(target, types.BuiltinMethodType) and isinstance(getattr(target, "__self__", None), contextvars.Context):
+    class RecordingThread(threading.Thread):
+        def start(self) -> None:
             started.append(self)
-        real_start(self)
+            super().start()
 
-    monkeypatch.setattr(threading.Thread, "start", start)
+    setattr_in(monkeypatch, mp, "threading.Thread", RecordingThread)
     return started
 
 
@@ -345,13 +341,44 @@ def test_the_transport_deadline_ends_an_abandoned_worker_by_itself(
         mp._read({}, mp.READ_DEADLINE_S)
     read_s = time.monotonic() - started
     assert engine.peeks() >= 1, "the read never reached the engine"
-    assert read_s < mp.READ_DEADLINE_S + MARGIN_S + WORKER_SLACK_S, f"the read took {read_s:.2f}s"
+    assert read_s < mp.READ_DEADLINE_S + MARGIN_S, f"the read took {read_s:.2f}s"
     engine.version_mode = "hang"
     started = time.monotonic()
     with pytest.raises(Exception):  # noqa: B017, PT011
         mp._capability(mp.READ_DEADLINE_S)
     probe_s = time.monotonic() - started
     assert probe_s < mp.READ_DEADLINE_S + MARGIN_S, f"the probe took {probe_s:.2f}s"
+
+
+@pytest.mark.parametrize(("timed_out", "left", "attempt", "skipped"), [
+    (True, None, 0.3, False),       # no deadline minted: the re-send is as it always was
+    (True, 30.0, 0.3, False),       # the deadline holds another attempt
+    (True, 0.2, 0.3, True),         # it cannot hold one
+    (True, 0.0, None, True),        # spent, whatever the attempt's timeout
+    (True, 5.0, None, False),       # no timeout known and time left
+    (False, 0.0, 0.3, False),       # not a timeout: the other retryable errors are untouched
+])
+def test_the_re_send_rule_skips_only_a_timeout_the_deadline_cannot_hold(
+        timed_out: bool, left: float | None, attempt: float | None, skipped: bool) -> None:
+    assert retry_past_deadline(timed_out, left, attempt) is skipped
+
+
+def test_a_timed_out_read_is_re_sent_when_no_deadline_is_minted_and_when_the_deadline_has_room(
+        engine: FakeEngine) -> None:
+    """The self-heal re-send stays: with no deadline minted, and with one that can hold a whole second attempt."""
+    for deadline in (None, 30.0):
+        engine.requests.clear()
+        engine.peek_modes = ["hang", "ok"]
+        store = HttpTupleStore()
+        try:
+            with mint_deadline(deadline):
+                answer = store._post("/mailbox_peek", {}, mutates=False, timeout=0.3)
+        finally:
+            engine.release.set()
+            store.close()
+        assert answer == {"messages": [reference()]}, f"deadline={deadline}: the re-send did not return the answer"
+        assert engine.peeks() == 2, f"deadline={deadline}: expected the hung attempt and one re-send"
+        engine.release.clear()
 
 
 @pytest.mark.parametrize("mode", ["hang", "headers_then_stall", "502", "502_then_hang"])
@@ -364,7 +391,7 @@ def test_the_store_under_a_mint_deadline_returns_within_it(
         monkeypatch.setattr(_refreshable_client, "_GATEWAY_RETRY_SLEEPS", (0.05, 0.05))
     else:
         engine.peek_modes = [mode]
-    store = HttpTupleStore(base_url=engine.url, _token="test-service-token")
+    store = HttpTupleStore()                       # resolved from NX_SERVICE_URL as in _read: its endpoint self-heal is live
     started = time.monotonic()
     try:
         with mint_deadline(deadline), pytest.raises(Exception):  # noqa: B017, PT011
@@ -382,46 +409,24 @@ def test_the_store_under_a_mint_deadline_returns_within_it(
 
 
 class Tripwire:
-    """Every connect and every name lookup the code under test attempts, recorded and refused. ``socket.socket.connect`` is the
-    one door under urllib (the capability probe), httpx (the engine read) and the identity client (the sender lookup);
-    ``socket.getaddrinfo`` is the lookup before it. It acts only for the test's own thread and for threads started after it
-    was installed (the peek's worker); a thread that was already running passes through to the real call."""
+    """Every connection the code under test opens, recorded and refused, host and port as the client asked for them (a name
+    is recorded before any lookup of it). ``create_connection`` is the one door under urllib and ``http.client`` (the
+    capability probe) and under httpcore, which httpx (the engine read, the identity client's sender lookup) runs on. The
+    fake is installed in those two modules only (``tests/_module_seam.py``); no other thread or module sees it."""
 
     def __init__(self) -> None:
         self.connects: list[Any] = []
-        self.lookups: list[Any] = []
-        self._own = threading.get_ident()
-        self._older: set[int] = set()
-
-    def _is_ours(self) -> bool:
-        ident = threading.get_ident()
-        return ident == self._own or ident not in self._older
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self._older = {t.ident for t in threading.enumerate() if t.ident is not None} - {self._own}
-        real_connect, real_connect_ex, real_lookup = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
-
-        def connect(sock: socket.socket, address: Any, *args: Any) -> Any:
-            if not self._is_ours():
-                return real_connect(sock, address, *args)
+        def create_connection(address: Any, *args: Any, **kwargs: Any) -> Any:
             self.connects.append(address)
             raise AssertionError(f"a network call was made to {address!r}")
 
-        def connect_ex(sock: socket.socket, address: Any) -> Any:
-            if not self._is_ours():
-                return real_connect_ex(sock, address)
-            self.connects.append(address)
-            return 111
+        for module in ("http.client", "httpcore._backends.sync"):
+            setattr_in(monkeypatch, module, "socket.create_connection", create_connection)
 
-        def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
-            if not self._is_ours():
-                return real_lookup(host, *args, **kwargs)
-            self.lookups.append(host)
-            raise AssertionError(f"a name lookup was made for {host!r}")
-
-        monkeypatch.setattr(socket.socket, "connect", connect)
-        monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
-        monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    def hosts(self) -> list[Any]:
+        return [address[0] for address in self.connects]
 
 
 @pytest.fixture
@@ -442,7 +447,6 @@ def assert_notice_and_no_call(wire: Tripwire) -> None:
     assert context(result) == mp.NOTICE_UNCHECKED
     assert "tok-" not in result and mp.REFERENCE_PREFIX not in result, "the notice carries a token or a reference"
     assert wire.connects == [], f"the transport was called: {wire.connects}"
-    assert wire.lookups == [], f"a name was looked up: {wire.lookups}"
     assert mp._STATE.failures == 0, "no token is not an engine failure"
 
 
@@ -486,18 +490,18 @@ def test_a_live_lease_is_read_as_a_token_so_the_lapse_tests_are_not_vacuous(tmp_
     lease = lease_that_cannot_recover(tmp_path, clock, refuse_refresh=False)
     assert token_header.verified_current() is not None
     mp.peek(mp.default_deps())
-    assert tripwire.connects or tripwire.lookups, "the tripwire did not see the capability probe of a peek that has a token"
+    assert tripwire.connects, "the tripwire did not see the capability probe of a peek that has a token"
     assert lease.bound
 
 
-def test_a_live_lease_with_a_hostname_endpoint_is_seen_by_the_name_lookup_trap(
+def test_a_live_lease_with_a_hostname_endpoint_is_seen_by_the_connection_trap(
         tmp_path: Path, tripwire: Tripwire, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Control for the lookup trap: a peek that has a token resolves the engine's name before it connects. (The client refuses
-    a plain-http endpoint that is not loopback before any lookup, so the name is an https one.)"""
+    """Control for a hostname endpoint: a peek that has a token asks for the engine's name, and the trap records it. (The
+    client refuses a plain-http endpoint that is not loopback before it connects, so the name is an https one.)"""
     monkeypatch.setenv("NX_SERVICE_URL", "https://engine.invalid:9")
     lease_that_cannot_recover(tmp_path, Clock(), refuse_refresh=False)
     mp.peek(mp.default_deps())
-    assert "engine.invalid" in tripwire.lookups, f"the trap did not see the lookup: {tripwire.lookups}"
+    assert "engine.invalid" in tripwire.hosts(), f"the trap did not see the name: {tripwire.connects}"
 
 
 def test_a_lease_whose_refresh_the_engine_refused_has_lapsed_and_the_peek_says_so_with_no_call(

@@ -54,6 +54,14 @@ _BOOT_FLOOR_MAX_STEP_S = 30.0
 BOOT_FLOOR_PERMANENT_MISSING = frozenset({"pg_background", "data_move_libraries"})
 
 
+def retry_past_deadline(timed_out: bool, hook_left: float | None, attempt_s: float | None) -> bool:
+    """Whether the self-heal re-send of an attempt that timed out is skipped: the caller minted a hook deadline
+    (``data_token.mint_deadline``, *hook_left* seconds still left) and it cannot hold another attempt of *attempt_s*
+    seconds. With no deadline minted it is never skipped. An attempt that timed out has spent its whole timeout, so a
+    re-send under a deadline of that same size would outlive it by a full timeout (RDR-268 Step 5)."""
+    return timed_out and hook_left is not None and hook_left <= (attempt_s or 0.0)
+
+
 def _response_body(response: Any) -> bytes:
     """A response's body, ``b""`` when it cannot be read (a streamed one that was never read)."""
     try:
