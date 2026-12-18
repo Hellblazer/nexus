@@ -258,7 +258,7 @@ command = [
 id = "upgrade-boot-writes-leg-a"
 twin = "exact"
 host = "chas-test or qwent-test, on the Linux host by name (the harness reads /proc; hellmini cannot run it)"
-note = "Not a CI step: .claude/skills/engine-release Step 3h runs it at the go, as a deploy gate. A lane runs leg A on its stack tip so an upgrade that rewrites user data at boot shows before the cut. NX_GATE_JAR_CACHE=off (the switch scripts/build-gate-jar.sh reads) forces the gate jar to be built at this tip: a cache hit reuses an earlier build_ref, and --new-jar-commit must name the commit the jar carries. PREV is the newest released conexus client (v8.5.6 on 2026-11-25, `git tag -l 'v8.5*'`): re-check it at each use. Legs B (an unpaired cut only) and C stay with the cut."
+note = "Not a CI step: .claude/skills/engine-release Step 3h runs it at the go, as a deploy gate. A lane runs leg A on its stack tip so an upgrade that rewrites user data at boot shows before the cut. NX_GATE_JAR_CACHE=off (the switch scripts/build-gate-jar.sh reads) forces the gate jar to be built at this tip: a cache hit reuses an earlier build_ref, and --new-jar-commit must name the commit the jar carries. PREV is the newest released conexus client (v8.5.6 on 2026-11-25, `git tag -l 'v8.5*'`): re-check it at each use. Legs B and C stay with the cut (every cut runs A, B and C)."
 command = [
   "PREV=8.5.6",
   "uv sync -q",

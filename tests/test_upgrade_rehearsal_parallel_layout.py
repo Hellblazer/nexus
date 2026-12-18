@@ -265,10 +265,10 @@ def test_the_dry_run_fetches_each_start_to_its_host_and_to_the_other_linux_hosts
     lab["env"] = {**lab["env"], "NEXUS_UPGRADE_REHEARSAL_SEED_FETCH": "1"}
     cp = _script(lab, "--dry-run")
     fetches = [ln for ln in cp.stdout.splitlines() if "upgrade_rehearsal_seed_store.py fetch" in ln]
-    assert len(fetches) == 2, "one fetch per Linux host a part can run on (chas plans them all, qwent takes a relay), not per part"
+    assert len(fetches) == 3, "one fetch per host, not per part"
     got = {ln.split("--to ")[1].split()[0]: ln.split("--from-version ")[1].split()[0].split(",") for ln in fetches}
-    linux = ["8.7.1", "8.2.0"]  # 8.2.0+engine-first folds into its base; every Linux host gets every start planned on one
-    assert got == {"nxtest@chas": linux, "nxtest@qwent-test": linux}
+    linux = ["8.2.0"]  # 8.2.0+engine-first folds into its base; every Linux host gets every start planned on a Linux host
+    assert got == {"nxtest@chas": linux, "nxtest@qwent-test": linux, "hhildebrand@hellmini": ["8.7.1"]}
     assert cp.stdout.index("seed_store.py fetch") < cp.stdout.index("DRY RUN: lab-remote")
 
 
@@ -297,7 +297,7 @@ def test_hosts_name_the_hosts_in_order_of_preference(lab: dict) -> None:
     cp = _script(lab, "--hosts", "hellmini,chas", "--dry-run")
     got = {ln.split("--from-version ")[1].split()[0]: ln.split("--host ")[1].split()[0] for ln in _runs(cp)}
     names = ["hellmini", "chas"]
-    want = mg.assign(DEFAULT_STARTS, [1, 3])  # hellmini has one slot, chas three; three starts over four slots is one round
+    want = mg.assign(DEFAULT_STARTS, [1, 1])  # one slot each on hellmini and chas; three starts over two slots is two rounds
     assert got == {s: names[i] for s, i in zip(DEFAULT_STARTS, want, strict=True)}
     assert got["8.2.0"] == "hellmini", "the longest start goes to the first host named"
     assert PLANNED["8.2.0"] == "chas"

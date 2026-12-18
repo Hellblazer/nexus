@@ -10,8 +10,9 @@
 #      the plan puts on a host before it uses the next one in --hosts, and every part is dispatched at once (the host's
 #      lab-run admits each when room frees). Hosts are tried in --hosts order, the longest start first (weights are
 #      measured seconds, plain 8.2.0 the longest), each start to the first host with a free slot: three starts on the three
-#      defaults (chas 3, qwent 1, hellmini 1) are all on chas (8.2.0, 8.2.0+engine-first, then the newest-below start), qwent
-#      and hellmini nothing (7.76.0 and the last 7.x are not default starts since 2026-12-17, nexus-uy54u). When the starts outnumber
+#      defaults (chas 1, qwent 1, hellmini 1) are chas 8.2.0, qwent 8.2.0+engine-first and hellmini the newest-below start,
+#      so the Linux and macOS hosts each get one (7.76.0 and the last 7.x are not default starts since 2026-12-17,
+#      nexus-uy54u). When the starts outnumber
 #      the slots the rest are placed in a second round by the same rule and the script says so in one line;
 #   2. each part runs from its own stable detached worktree, <main checkout>/../nexus-wt/.6e-parts/part-N (the root is
 #      NEXUS_6E_PARTS_ROOT when set), made on first use and reset to this worktree's HEAD and cleaned on every run:
@@ -70,7 +71,7 @@
 #                          chas,qwent,hellmini); names only, no `!`, no repeats, each one in the HOST_OS table of this
 #                          script (host -> linux or darwin: lab-remote moves a part only within an OS family); a host
 #                          not in it is NOT RUN
-#   --slots chas=3,qwent=1,hellmini=1   how many parts the plan puts on each host before the next (these are the defaults;
+#   --slots chas=1,qwent=1,hellmini=1   how many parts the plan puts on each host before the next (these are the defaults;
 #                          an entry overrides the default of that host); each a positive
 #                          number and each host named must be in --hosts. Placement only: every part is dispatched at once
 #                          (qwent stays at one: AGENTS.md rule 12 limits a hand grant there while develop CI has shards queued)
@@ -117,7 +118,7 @@ e2e_python_resolve 11 || die "no usable Python for the harness (see the message 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HOSTS="chas,qwent,hellmini"
 CLASS_SPEC="lab-m"
-SLOTS_SPEC="chas=3,qwent=1,hellmini=1"
+SLOTS_SPEC="chas=1,qwent=1,hellmini=1"
 # The OS family of each host the pool knows: lab-remote moves a part only within a family, so the seed fetch and the
 # install-cache lines decide who can receive a part from this table. A host not in it is refused in --hosts.
 HOST_OS="chas=linux,qwent=linux,hellmini=darwin"

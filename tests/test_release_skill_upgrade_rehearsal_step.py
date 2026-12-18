@@ -376,9 +376,9 @@ def test_the_step_names_the_parallel_form_and_what_clears_it() -> None:
     assert "the merge is given the worktree the script ran from" in step
     assert "voids on ANY new commit or tracked change, so it is stricter than the void table" in step
     assert "uncommitted bump" not in step and "Record the merge's last line and `merged.json` on the bead" in step
-    assert "default `chas=3,qwent=1,hellmini=1`" in step and "each start to the first host with a free slot" in step
+    assert "default `chas=1,qwent=1,hellmini=1`" in step and "each start to the first host with a free slot" in step
     assert "Slots are placement only" in step and "every part is dispatched at once, the longest first" in step
-    assert "chas gets all three starts (8.2.0, 8.2.0+engine-first and the newest-below start; three starts on five slots, so qwent and hellmini get none)" in step
+    assert "chas gets 8.2.0, qwent 8.2.0+engine-first and hellmini the newest-below start (three starts on three slots)" in step
     parallel = step.split("**The parallel form.**")[1].split("**The three starts.**")[0]
     for stale in ("one after another", "would wait for the first", "longer than 7.76.0 alone"):
         assert stale not in parallel, stale

@@ -92,8 +92,9 @@ def lab(tmp_path: Path) -> Iterator[dict]:
 
 
 HOSTS = ["chas", "qwent", "hellmini"]
-SLOTS = [3, 1, 1]  # the default slots of chas, qwent and hellmini
-#: the host each start is planned on with the default three hosts: all three on chas (its three slots); qwent and hellmini none
+SLOTS = [1, 1, 1]  # the default slots of chas, qwent and hellmini
+#: the host each start is planned on with the default three hosts: chas 8.2.0, qwent 8.2.0+engine-first, hellmini the
+#: newest-below start (one slot each)
 PLANNED = {s: HOSTS[i] for s, i in zip(DEFAULT_STARTS, mg.assign(DEFAULT_STARTS, SLOTS), strict=True)}
 
 
@@ -239,12 +240,12 @@ def test_one_host_runs_every_part(lab: dict) -> None:
     assert sorted(ln.split("--from-version ")[1].split()[0] for ln in runs) == sorted(DEFAULT_STARTS)
 
 
-def test_the_default_plan_puts_the_three_starts_on_chas_and_none_on_qwent_or_hellmini(lab: dict) -> None:
+def test_the_default_plan_gives_chas_qwent_and_hellmini_one_start_each(lab: dict) -> None:
     cp = _script(lab, "--dry-run")
     got = {ln.split("--from-version ")[1].split()[0]: ln.split("--host ")[1].split()[0] for ln in _runs(cp)}
-    assert got == {"8.2.0": "chas", "8.2.0+engine-first": "chas", "8.7.1": "chas"}, "the default set has neither 7.76.0 nor a 7.x"
-    assert "DRY RUN: slots chas=3,qwent=1,hellmini=1" in cp.stdout
-    assert "second round" not in cp.stdout, "three starts fit the five slots"
+    assert got == {"8.2.0": "chas", "8.2.0+engine-first": "qwent", "8.7.1": "hellmini"}, "the default set has neither 7.76.0 nor a 7.x"
+    assert "DRY RUN: slots chas=1,qwent=1,hellmini=1" in cp.stdout
+    assert "second round" not in cp.stdout, "three starts fit the three slots"
 
 
 def test_slots_override_the_defaults_per_host_and_a_second_round_is_said_once(lab: dict) -> None:
@@ -274,13 +275,15 @@ def _runs(cp: subprocess.CompletedProcess[str]) -> list[str]:
 
 def test_the_class_is_per_host_when_asked(lab: dict) -> None:
     runs = _runs(_script(lab, "--class", "chas=lab-m,qwent=lab-4c8g", "--dry-run"))
+    assert {PLANNED[ln.split("--from-version ")[1].split()[0]] for ln in runs} == {"chas", "qwent", "hellmini"}, "a part on each host"
     for ln in runs:
         start = ln.split("--from-version ")[1].split()[0]
         assert f"--host {PLANNED[start]} -c {'lab-4c8g' if PLANNED[start] == 'qwent' else 'lab-m'} " in ln, ln
     cp = _script(lab, "--class", "lab-4c8g", "--dry-run")
     assert cp.stdout.count("-c lab-4c8g ") == len(DEFAULT_STARTS)
     cp = _script(lab, "--class", "qwent=lab-4c8g", "--dry-run")
-    assert "--host chas -c lab-m " in cp.stdout and "lab-4c8g" not in cp.stdout, "every part is planned on chas, so the qwent class applies to none"
+    assert "--host chas -c lab-m " in cp.stdout and "--host hellmini -c lab-m " in cp.stdout
+    assert "--host qwent -c lab-4c8g " in cp.stdout and cp.stdout.count("-c lab-4c8g ") == 1, "only the qwent part takes the qwent class"
 
 
 def test_every_part_gets_the_run_id_and_the_merge_is_given_the_plan(lab: dict) -> None:

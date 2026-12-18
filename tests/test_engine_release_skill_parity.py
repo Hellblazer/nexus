@@ -723,6 +723,15 @@ def test_the_relay_trigger_and_figures_are_one_phrase_in_the_skill_and_the_autho
     assert "the actual seed count" not in skill and "each start's `nx upgrade` time" not in skill, "the older, shorter figure lists are gone"
 
 
+def test_no_step_of_the_skill_still_says_leg_b_is_unpaired_only() -> None:
+    """Leg B runs on every cut (2026-12-17). Steps 2b and 6 once named the legs that apply; the whole file is checked,
+    not only the 3h block, because two stale copies of the old rule survived the first fix."""
+    flat = re.sub(r"\s+", " ", _skill())
+    assert not re.search(r"B on an unpaired", flat, re.I) and not re.search(r"unpaired cut only", flat, re.I), flat
+    assert "the legs of Step 3h (A, B and C, on every cut)" in flat, "Step 2b names all three legs"
+    assert "every Step 3h leg (A, B and C, on every cut)" in flat and "leg that applies" not in flat, "Step 6's precondition too"
+
+
 def test_the_slip_rule_is_at_step_3h_as_well_as_5b1_and_the_paired_definition_is_the_go() -> None:
     """Leg B runs on every cut (2026-12-17), so a slip adds only 5b.1's rehearsal; 3h says so, and so do the two docs."""
     step_3h = _sentence(_section(_skill(), "### 3h.", "### 3j."), "A slip changes nothing here")
