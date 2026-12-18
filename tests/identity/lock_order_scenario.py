@@ -22,7 +22,7 @@ class _Lease:
     def ensure_live(self) -> None:
         pass
 
-    def shutdown(self, wait_for_claude: bool = True) -> None:
+    def shutdown(self, wait_for_claude: bool = True, release: bool = False) -> None:
         pass
 
     def process_record(self) -> None:

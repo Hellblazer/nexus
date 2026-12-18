@@ -470,6 +470,16 @@ public final class IdentityRepository {
      */
     public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
                                     IdentityEvidence ev) {
+        return bind(tenant, id, event, expectedGeneration, ev, null);
+    }
+
+    /**
+     * As {@link #bind(String, String, String, Integer, IdentityEvidence)}, for a bind from the data credential:
+     * {@code dataCaller} is the session whose live identity token the request carried (null for the tenant credential,
+     * which adds nothing). Only {@code release} reads it: RDR-268 Step 8, see {@link #releaseEphemeral}.
+     */
+    public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
+                                    IdentityEvidence ev, DataCaller dataCaller) {
         requireId(id);
         if (event == null || !BIND_EVENTS.contains(event)) {
             throw new IdentityException(400, "bad_event", "event must be one of " + new java.util.TreeSet<>(BIND_EVENTS));
@@ -498,7 +508,8 @@ public final class IdentityRepository {
                     renewLocked(ctx, rec, evidence.clientVersion(), now);
                 }
                 case "end" -> noop = end(ctx, rec, evidence, now);
-                case "release" -> noop = release(ctx, rec, evidence, now);
+                case "release" -> noop = dataCaller != null || "ephemeral".equals(rec.getKind())
+                    ? releaseEphemeral(rec, evidence, dataCaller, now, ctx) : release(ctx, rec, evidence, now);
                 default -> throw new IllegalStateException(event);
             }
             rec.update();
@@ -626,6 +637,57 @@ public final class IdentityRepository {
         boolean otherHostFree = reserved != null && cur != null && ev.host() != null
             && !ev.host().equals(cur.host()) && !now.isBefore(reserved);
         if (!self && !gone && !otherHostFree) {
+            throw held(rec);
+        }
+        IdentityEvidence row = withHolder(rec, ev);
+        rec.setState("unheld");
+        rec.setGoneAt(null);
+        IdentityRows.appendBinding(ctx, rec, "release", now, row, null);
+        IdentityRows.clearHolder(rec);
+        return false;
+    }
+
+    /**
+     * The {@code release} of an EPHEMERAL identity (RDR-268 Step 8, Sam 2026-12-18, board ask rdr268-held-thread, option 2;
+     * the coordinator extended it to the tenant credential the same day, because a local install's client holds that one):
+     * the process that holds the identity lets it go while it keeps running (a Codex MCP server that evicts a thread for its
+     * cap), so another process serving the thread binds the same identity at once instead of waiting for this one to exit. The
+     * identity is left {@code unheld} at the same generation, with its mailbox and its session index as they were; a later
+     * {@code resume} finds nothing held and needs no verdict.
+     *
+     * <p>The request must name the holder's own process, for either credential: {@code 400 missing_evidence} when it names
+     * none, {@code 403 other_host} when its host is not the one that holds the identity, {@code 409 held} when it names another
+     * process than the holder (host, pid, {@code started_at}). A {@code holder_gone} verdict or a recorded {@code gone} opens no
+     * other way: only the holder's own process releases an ephemeral identity. An identity that is not held is a no-op.
+     *
+     * <p>{@code dataCaller} is the session whose live identity token the data credential carried, proved by
+     * {@code IdentityFence.requireCaller} before this runs (null for the tenant credential, which is the trust boundary and
+     * adds no token): the target must be that identity ({@code 403 not_owner}), and the caller's host the request's
+     * ({@code 403 other_host}). A data credential releases an ephemeral identity only ({@code 403 forbidden} for any other
+     * kind); the tenant credential's release of a seat is {@link #release}, of a delegated identity {@code 400 not_a_seat}.
+     */
+    private static boolean releaseEphemeral(IdentityRecordsRecord rec, IdentityEvidence ev, DataCaller caller,
+                                            OffsetDateTime now, DSLContext ctx) {
+        if (!"ephemeral".equals(rec.getKind())) {
+            throw new IdentityException(403, "forbidden",
+                "a data credential releases an ephemeral identity only; " + rec.getId() + " is a " + rec.getKind());
+        }
+        if (caller != null && !caller.identity().equals(rec.getId())) {
+            throw new IdentityException(403, "not_owner", "the identity token names " + caller.identity() + ", not " + rec.getId(),
+                Map.of("identity", rec.getId(), "token_identity", caller.identity()));
+        }
+        requireProcess(ev, false);
+        if (!isHeld(rec)) {
+            return true;
+        }
+        if (caller != null && !java.util.Objects.equals(caller.host(), ev.host())
+            || !java.util.Objects.equals(rec.getHolderHost(), ev.host())) {
+            throw new IdentityException(403, "other_host",
+                "an ephemeral identity is released only from the host that holds it, " + rec.getHolderHost()
+                    + "; the request names " + ev.host(),
+                Map.of("holder_host", String.valueOf(rec.getHolderHost()), "request_host", String.valueOf(ev.host())));
+        }
+        if (!sameProcess(IdentityRows.holder(rec), ev)) {
             throw held(rec);
         }
         IdentityEvidence row = withHolder(rec, ev);
