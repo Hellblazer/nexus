@@ -139,7 +139,14 @@ class Server:
             self.failures, self.open_until = 0, 0.0
             if refs:
                 self.cursors[thread] = (refs[-1]["created_at"], refs[-1]["id"])
-        return response(render(refs, identity))
+        def identity_of(session: str) -> str:
+            """The identity the engine's session index names for *session*, or '' (a 404 or any failure is not resolved)."""
+            try:
+                return str(self.call("GET", f"/v1/identity/sessions/{session}", None, token, self.deadline).get("identity") or "")
+            except Exception:  # noqa: BLE001 -- an unresolved session stays unverified, as the product treats it
+                return ""
+
+        return response(render(refs, identity_of))
 
     def failed(self, exc: Exception) -> None:
         with self.state:
@@ -202,12 +209,14 @@ def valid(raw: Any) -> list[dict[str, Any]]:
     return raw["messages"]
 
 
-def render(refs: list[dict[str, Any]], identity: str) -> str:
+def render(refs: list[dict[str, Any]], identity_of: Any) -> str:
+    """The product's own notice (``nexus.mcp.mail_peek.render``): the sender label comes from its sender rules and the engine's
+    session index, so a confirmed, unverified or unattested sender in the prompt is what the product would print."""
     if not refs:
         return ""
-    lines = [HEADER.format(n=len(refs), s="" if len(refs) == 1 else "s")]
-    lines += [f"Nexus mailbox reference {r['id']} from {r['from'] or 'an unnamed sender'}, to {identity}" for r in refs]
-    return "\n".join(lines)
+    from nexus.mcp import mail_peek  # noqa: PLC0415 -- the product's rendering, loaded on use
+
+    return mail_peek.render(refs, identity_of)
 
 
 def response(text: str) -> str:

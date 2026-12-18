@@ -524,3 +524,72 @@ class TestFixtureServerCalls:
             engine.handle = lambda m, p, t, b=None: (200, {"tuple_id": "t-1"}) if p == "/v1/tuples/out" else real(m, p, t, b)  # type: ignore[method-assign]
             drifted = _call(server, "mailbox_send", to="i555", body="y")
             assert drifted["isError"] and "KeyError" in mcp_mod.tool_text(drifted)
+
+
+# -- 7. the authorization pause and supersession of a binding (RDR-268 Step 16: a stale binding yields no data) -----------------
+
+
+class TestSupersededBinding:
+    def test_a_read_paused_after_its_token_check_answers_its_rows_when_nothing_supersedes_the_binding(self) -> None:
+        engine, owner, _ = _two()
+        msg = engine.deliver("i101", "i900", "hello")
+        engine.pause_reads(1)
+        assert engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})[0] == engine_mod.HELD_AUTH
+        assert engine.paused_reads() == 1
+        code, out = engine.finish_read(owner["identity_token"], {})
+        assert code == 200 and [m["id"] for m in out["messages"]] == [msg]
+        assert engine.pending("i101")[0].id == msg  # a read consumes nothing
+
+    def test_a_read_whose_binding_is_superseded_between_the_token_check_and_the_final_check_yields_no_rows(self) -> None:
+        engine, owner, _ = _two()
+        engine.deliver("i101", "i900", "hello")
+        engine.pause_reads(1)
+        engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})
+        engine.supersede("i101")  # the binding is superseded after the token check and before the final authorization check
+        code, out = engine.finish_read(owner["identity_token"], {})
+        assert (code, out) == (401, {"error": "unauthorized"})
+        assert "messages" not in out and engine.pending("i101")  # no rows, and the mail stays pending
+
+    def test_a_superseded_token_is_refused_on_every_later_read_and_the_identity_can_bind_again(self) -> None:
+        engine, owner, _ = _two()
+        engine.deliver("i101", "i900", "hello")
+        engine.supersede("i101")
+        assert engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {}) == (401, {"error": "unauthorized"})
+        code, view = engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "resume"})
+        assert code == 200 and view["identity_token"] != owner["identity_token"]
+        code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", view["identity_token"], {})
+        assert code == 200 and len(out["messages"]) == 1
+
+    def test_a_pause_with_no_superseding_read_is_not_taken_by_a_read_without_a_token(self) -> None:
+        engine, _, _ = _two()
+        engine.pause_reads(1)
+        assert engine.handle("POST", "/v1/tuples/mailbox_peek", None, {})[0] == 403
+        assert engine.paused_reads() == 0 and engine.pause_reads_left() == 1  # the pause is kept for the next authorized read
+
+
+class TestSessionIndex:
+    """The engine's session index (``IdentityRepository.lookupSession``): a bind or create that names a session id is found by
+    ``GET /v1/identity/sessions/<id>``, and the identity is then shown and bound again (the resume of an unloaded thread)."""
+
+    def test_a_session_named_at_a_mint_is_found_shown_and_bound_again(self) -> None:
+        engine, owner, _ = _two()
+        sid = "41937a32-2e15-5bb2-859e-376db7070014"
+        engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "start", "session_id": sid})
+        code, found = engine.handle("GET", f"/v1/identity/sessions/{sid}", None, None)
+        assert code == 200 and found["identity"] == "i101" and found["session_id"] == sid and found["state"] == "live"
+        code, shown = engine.handle("GET", "/v1/identity/i101", None, None)
+        assert code == 200 and shown["kind"] == "ephemeral" and shown["state"] == "live"
+        code, bound = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "resume", "expected_generation": 1, "session_id": sid})
+        assert code == 200 and bound["id"] == "i101" and bound["identity_token"]
+
+    def test_a_session_nobody_named_is_404_unknown_session_and_an_unknown_identity_is_404(self) -> None:
+        engine, _, _ = _two()
+        code, body = engine.handle("GET", "/v1/identity/sessions/never-bound", None, None)
+        assert code == 404 and body["error"] == "unknown_session"
+        assert engine.handle("GET", "/v1/identity/i999", None, None)[0] == 404
+
+    def test_a_create_names_its_session_under_bind(self) -> None:
+        engine = _engine()
+        view = engine.handle("POST", "/v1/identity", None, {"kind": "ephemeral", "bind": {"session_id": "sid-create"}})[1]
+        code, found = engine.handle("GET", "/v1/identity/sessions/sid-create", None, None)
+        assert code == 200 and found["identity"] == view["id"] == "i101"

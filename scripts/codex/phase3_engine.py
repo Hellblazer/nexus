@@ -23,6 +23,9 @@ from phase3_lapse import IDENTITY_TOKEN_HEADER, EngineRequest, Issued
 
 #: The engine's answer when a request is held (hang mode): there is no HTTP status, the connection just stays open.
 HELD = 0
+#: The answer when a mailbox read was paused after its token check (:meth:`StubIdentityEngine.pause_reads`): the read is held
+#: until :meth:`StubIdentityEngine.finish_read` runs its final authorization check, as the engine's own read does.
+HELD_AUTH = -3
 #: Held for ``slow_s`` and then answered 502 (slow502 mode): the shape of a gateway that gives up after the client's deadline.
 SLOW_BAD_GATEWAY = -1
 #: The owner-only mailbox read of RDR-268 Step 4 (``src/nexus/mcp/mail_peek.py``, engine v0.1.213): exactly this POST route.
@@ -58,6 +61,21 @@ class Touch:
     claimant: str | None
     #: The claim the request named (a claim's own id; the claimed row's id on a first claim), so a model call is matched on it.
     claim_id: str | None = None
+
+
+def _session_named(evidence: Mapping[str, Any] | None) -> str | None:
+    """The session a mint or bind names: its ``session_id``, or the session a Codex thread derives from its ``thread`` id (the
+    Codex MCP's bind names the thread, and ``thread_session.thread_session_id`` is the session the product stamps on its sends)."""
+    if not isinstance(evidence, Mapping):
+        return None
+    if isinstance(evidence.get("session_id"), str):
+        return evidence["session_id"]
+    thread = evidence.get("thread")
+    if isinstance(thread, str) and thread:
+        from nexus.identity import thread_session  # noqa: PLC0415 -- the product's own thread-to-session rule
+
+        return thread_session.thread_session_id(thread)
+    return None
 
 
 @dataclass
@@ -166,6 +184,13 @@ class StubIdentityEngine:
         self._session_mints = 0
         self._lock = threading.Lock()
         self._release = threading.Event()
+        self._pause_left = 0  # authorized mailbox reads still to be paused after their token check
+        self._paused: list[tuple[str | None, Mapping[str, Any]]] = []
+        self._paused_evt = threading.Event()
+        self._release_auth = threading.Event()
+        self._superseded: set[str] = set()  # tokens whose binding was superseded: refused from then on
+        self.finished: list[tuple[str | None, int]] = []  # (token, answer) of each paused read's final check
+        self.session_index: dict[str, str] = {}  # session id -> identity, from a mint or bind that named the session
 
     @property
     def mode(self) -> str:
@@ -207,31 +232,112 @@ class StubIdentityEngine:
                 return 200, {"version": "phase3-stand-in", "mailbox_peek_supported": self.peek_supported}
             owner: str | None = None
             if token is not None:
-                known = next((i for i in self.issued if i.token == token), None)
-                if known is not None and now < known.expires_at_s:
-                    owner = known.identity
-                elif not IDENTITY_BIND_ROUTE.fullmatch(route):  # AuthFilter: ignored on bind and renew, a 401 anywhere else
+                owner = self._live_owner(token, now)
+                if owner is None and not IDENTITY_BIND_ROUTE.fullmatch(route):  # AuthFilter: ignored on bind and renew, a 401 elsewhere
                     return 401, {"error": "unauthorized"}
             if route.startswith("/v1/sessions/"):
                 return self._session(method, route, body or {})
             if route == "/v1/t1/list":
                 return self._t1_list(method, body or {})
             if route.startswith("/v1/identity/sessions/"):
-                return 404, {"error": "unknown_session"}
+                return self._session_lookup(method, route)
+            shown = re.fullmatch(r"/v1/identity/(i[0-9]+)", route)
+            if method == "GET" and shown:
+                return self._show(shown[1])
             bound = IDENTITY_BIND_ROUTE.fullmatch(route)
             if method == "POST" and route == "/v1/identity":
                 self._mints += 1
-                return 200, self._view(now, self.identity if self._mints == 1 else f"i{100 + self._mints}")
+                made = self._view(now, self.identity if self._mints == 1 else f"i{100 + self._mints}")
+                named = body.get("bind") if isinstance(body, Mapping) else None
+                self._index_session(made["id"], _session_named(named if isinstance(named, Mapping) else body))
+                return 200, made
             if method == "POST" and bound:
-                return 200, self._view(now, bound[1]) if bound[2] == "bind" else {"ok": True}
+                if bound[2] != "bind":
+                    return 200, {"ok": True}
+                view = self._view(now, bound[1])
+                self._index_session(bound[1], _session_named(body))
+                return 200, view
             if method == "POST" and route == "/v1/tuples/out":
                 return 200, self._store(now, owner, body)
             if method == "POST" and READ_ROUTE.fullmatch(route):
+                if self._pause_left and owner is not None:  # held after its token check, for the final check (finish_read)
+                    self._pause_left -= 1
+                    self._paused.append((token, dict(body or {})))
+                    self._paused_evt.set()
+                    return HELD_AUTH, {}
                 return self._peek(owner, body or {})
             if method == "POST" and route in READ_ONLY_ROUTES + CLAIM_ROUTES + CLAIM_ID_ROUTES:
                 return self._tuple_verb(now, route, owner, body or {})
             self.unrouted.append(f"{method} {route}")
             return 404, {"error": "unrouted"}
+
+    def _index_session(self, identity: str, session: Any) -> None:
+        if isinstance(session, str) and session.strip():
+            self.session_index[session] = identity
+
+    def _session_lookup(self, method: str, route: str) -> tuple[int, dict[str, Any]]:
+        """``GET /v1/identity/sessions/<id>``: the identity a mint or bind named that session for (``lookupSession``); 404 otherwise."""
+        session = route.rsplit("/", 1)[-1]
+        if method != "GET" or "/" in session:
+            return 404, {"error": "not found"}
+        identity = self.session_index.get(session)
+        if identity is None:
+            return 404, {"error": "unknown_session", "message": f"no identity has held session {session}"}
+        return 200, {"session_id": session, "identity": identity, "generation": 1, "current_generation": 1, "kind": "ephemeral",
+                     "state": "live"}
+
+    def _show(self, identity: str) -> tuple[int, dict[str, Any]]:
+        if identity not in {i.identity for i in self.issued}:
+            return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
+        return 200, {"id": identity, "kind": "ephemeral", "state": "live", "generation": 1}
+
+    def _live_owner(self, token: str, now: float) -> str | None:
+        """The identity a token names while it is unexpired and its binding is not superseded; ``None`` otherwise."""
+        known = next((i for i in self.issued if i.token == token), None)
+        if known is None or now >= known.expires_at_s or token in self._superseded:
+            return None
+        return known.identity
+
+    def pause_reads(self, count: int = 1) -> None:
+        """Hold the next ``count`` mailbox reads that pass their token check, after it and before the final check. A held read
+        answers :data:`HELD_AUTH`; the caller then runs :meth:`finish_read` once the binding is superseded or not."""
+        with self._lock:
+            self._pause_left = count
+            self._paused_evt.clear()
+            self._release_auth.clear()
+
+    def pause_reads_left(self) -> int:
+        with self._lock:
+            return self._pause_left
+
+    def paused_reads(self) -> int:
+        with self._lock:
+            return len(self._paused)
+
+    def wait_paused(self, seconds: float) -> bool:
+        """Whether a read has been held after its token check within ``seconds``."""
+        return self._paused_evt.wait(seconds)
+
+    def supersede(self, identity: str) -> int:
+        """Supersede the binding of ``identity``: every token it was given stops working now, and a bind mints a new one. Returns how
+        many tokens were superseded."""
+        with self._lock:
+            tokens = {i.token for i in self.issued if i.identity == identity} - self._superseded
+            self._superseded |= tokens
+            return len(tokens)
+
+    def finish_read(self, token: str | None, body: Mapping[str, Any] | None) -> tuple[int, dict[str, Any]]:
+        """The final authorization check of a mailbox read that was held after its token check: a token that is still live answers
+        the rows of its identity; a superseded or expired token answers 401 and no rows."""
+        with self._lock:
+            owner = self._live_owner(token, self.clock()) if token is not None else None
+            answer = (401, {"error": "unauthorized"}) if owner is None else self._peek(owner, dict(body or {}))
+            self.finished.append((token, answer[0]))
+            return answer
+
+    def release_read(self) -> None:
+        """Let a read held by the socket handler continue to its final check."""
+        self._release_auth.set()
 
     def _store(self, now: float, owner: str | None, body: Mapping[str, Any] | None) -> dict[str, Any]:
         to = recipient_of(body)
@@ -261,7 +367,13 @@ class StubIdentityEngine:
     def _window(self, owner: str | None, body: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         """The unconsumed messages of ``owner`` after the ``since`` cursor, oldest first, at most one window."""
         rows = [m for m in self.mail if m.to == owner and not m.consumed and _after(m, (body or {}).get("since"))]
-        return [{"id": m.id, "created_at": m.created_at, "from": m.sender, "sender_session": None} for m in rows[:MAX_REFERENCES]]
+        return [{"id": m.id, "created_at": m.created_at, "from": m.sender, "sender_session": self._session_of(m.sender)}
+                for m in rows[:MAX_REFERENCES]]
+
+    def _session_of(self, identity: str | None) -> str | None:
+        """The session the engine last saw ``identity`` bound under (the writer's stamp on a reference), or None."""
+        held = [s for s, i in self.session_index.items() if i == identity]
+        return held[-1] if held else None
 
     def _peek(self, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
         """``TupleHandler.handleMailboxPeek``: the body may carry only ``since`` (a 400 before anything else), the mailbox is the
@@ -459,6 +571,9 @@ class StubIdentityEngine:
                     engine._release.wait(engine.hold_s)
                     self.close_connection = True
                     return
+                if code == HELD_AUTH:
+                    engine._release_auth.wait(engine.hold_s)
+                    code, out = engine.finish_read(self.headers.get(IDENTITY_TOKEN_HEADER), body)
                 if code == SLOW_BAD_GATEWAY:
                     engine._release.wait(engine.slow_s)
                     code, out = 502, {"error": "bad_gateway"}
@@ -480,6 +595,7 @@ class StubIdentityEngine:
 
     def __exit__(self, *exc: object) -> None:
         self._release.set()
+        self._release_auth.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=2)
