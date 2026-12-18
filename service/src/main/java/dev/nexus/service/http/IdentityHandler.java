@@ -62,7 +62,8 @@ import java.util.Set;
  * a session on the holder's host, for a lapsed leased holder past its reservation (Sam 2026-12-08, ask i256-gone-scope) or an {@code unleased} holder that session found absent (ask unleased-dead-gone); seat creation, promotion and delegated creation take the tenant
  * credential, or the data credential for the identity its own identity token names only ({@link #selfService}; RDR-253
  * amendment, Sam 2026-11-19), and a data credential binds only the events {@link #DATA_EVENTS}, a {@code refresh} or
- * {@code fork} only with the identity's own live token ({@link #TOKEN_GUARDED_DATA_EVENTS}). Any other scope is a
+ * {@code fork} only with the identity's own live token ({@link #TOKEN_GUARDED_DATA_EVENTS}), a {@code release} only of an ephemeral
+ * identity, with that token and the holder's own process (RDR-268 Step 8, Sam 2026-12-18; {@link #DATA_RELEASE_EVENTS}). Any other scope is a
  * 403, as is a scope not listed. Reads admit both.
  */
 public final class IdentityHandler implements HttpHandler {
@@ -73,13 +74,24 @@ public final class IdentityHandler implements HttpHandler {
         .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() { };
 
-    /** The bind events the MCP server's data credential may send: pending bind, fork row, refresh and end. */
-    public static final Set<String> DATA_EVENTS = Set.of("start", "resume", "fork", "refresh", "end");
+    /**
+     * The bind events the MCP server's data credential may send: pending bind, fork row, refresh and end, and (RDR-268
+     * Step 8, Sam 2026-12-18, board ask rdr268-held-thread) {@code release} of an ephemeral identity that process holds
+     * ({@link #DATA_RELEASE_EVENTS}): a seat is refused by the repository.
+     */
+    public static final Set<String> DATA_EVENTS = Set.of("start", "resume", "fork", "refresh", "end", "release");
 
     /** The bind events after which the caller holds the identity, so the response carries a token for the binding. */
     static final Set<String> TOKEN_EVENTS = Set.of("start", "resume", "takeover", "clear", "fork", "refresh");
     /** The data events that mint a token for an identity already held, and so need its own live token (RDR-253, Sam 2026-11-19). */
     static final Set<String> TOKEN_GUARDED_DATA_EVENTS = Set.of("refresh", "fork");
+    /**
+     * The data events that free what a holder holds, and so are fenced by the holder's own live token AND the holder's
+     * process: {@link IdentityFence#requireCaller} for the token, {@code IdentityRepository.releaseEphemeral} for the
+     * process and the kind (a seat's {@code release} stays {@code IdentityRepository.release}, which the data credential
+     * never reaches). The tenant credential is not fenced here.
+     */
+    static final Set<String> DATA_RELEASE_EVENTS = Set.of("release");
 
     private final IdentityRepository repo;
     private final IdentityTokenStore tokens;
@@ -394,7 +406,18 @@ public final class IdentityHandler implements HttpHandler {
                     // the holder is readable by the same credential. The tenant credential is not fenced here.
                     selfService(ex, tenant, scope, id);
                 }
-                Map<String, Object> bound = repo.bind(tenant, id, event, integer(body, "expected_generation"), evidence(body));
+                IdentityRepository.DataCaller releaser = null;
+                if (!tenantScope(scope) && DATA_RELEASE_EVENTS.contains(event)) {
+                    // RDR-268 Step 8: the identity's own live token, at its current generation, naming the target, held;
+                    // the repository then checks the host and process the evidence names against the holder, and the kind.
+                    releaser = fence.requireCaller(ex, tenant);
+                    if (!releaser.identity().equals(id)) {
+                        throw new IdentityException(403, "not_owner",
+                            "the identity token names " + releaser.identity() + ", not " + id,
+                            Map.of("identity", id, "token_identity", releaser.identity()));
+                    }
+                }
+                Map<String, Object> bound = repo.bind(tenant, id, event, integer(body, "expected_generation"), evidence(body), releaser);
                 return TOKEN_EVENTS.contains(event) ? withToken(tenant, bound) : bound;
             }
             case "gone" -> {

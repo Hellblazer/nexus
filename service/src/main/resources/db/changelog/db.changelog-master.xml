@@ -2687,6 +2687,21 @@
     <include file="db/changelog/vectors-097-chunk-pending-sweep.xml"/>
 
     <!--
+        RDR-270 Phase 1 Step 3 (nexus-w47y6.14): vectors-098 adds nexus.pci_leaf_required_set (one row per partition leaf: the collections the per-collection index planner requires an
+        id index for, published by the reconciler pass for the partitioned search's gate), global, no RLS. DATA EFFECT: none; a new empty table. After vectors-097, before the
+        grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-098-rdr270-pci-leaf-required-set.xml"/>
+
+    <!--
+        Bead nexus-p2m1x.39 (RDR-229 P4.G): vectors-099 re-creates gc_quarantine_orphans, gc_quarantine_orphans_bounded and reaper_quarantine_chunks so that only a quarantine row bearing the sibling's name is
+        refreshed with the origin's tuple; any other row bearing the name is refused (22023) with the remedy named, nothing moved. CONTINUE-gated like the registry changeset: it waits, unrecorded and retried at
+        every boot, for the drop move and for rdr229-p41-step5-name-lookup-functions, so its bodies are written after that changeset's. DATA EFFECT: none; three function redefinitions. After vectors-098, before the
+        grants-nexus-svc.xml runAlways block. See the included file's header.
+    -->
+    <include file="db/changelog/vectors-099-rdr229-p4g-quarantine-mover-refuse.xml"/>
+
+    <!--
         Consolidated nexus_svc DML grants (bead nexus-net63) — runAlways="true".
         Must be LAST so all schema objects exist before grants are issued.
         Replaces the per-store IF-EXISTS-skip DO-blocks that silently skipped when

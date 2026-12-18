@@ -30,8 +30,8 @@ import java.util.Map;
  *
  * <p>What is pinned, each against rows a superuser reads back: a request that does not say {@code dry_run:false}
  * writes nothing; apply strips exactly the keys outside the allow-list and keeps the rest; a rerun finds nothing;
- * {@code last_written_at} is untouched; another tenant, a {@code quarantine-} collection and a {@code taxonomy}
- * collection are left alone; a collection whose census reads {@code legacy-unmanifested} is skipped and a row with a
+ * {@code last_written_at} is untouched; another tenant and a {@code quarantine-} collection are left alone (a retired
+ * {@code taxonomy} collection is pinned in {@link ChunkKeySweepTaxonomyIntegrationTest}); a collection whose census reads {@code legacy-unmanifested} is skipped and a row with a
  * 16-byte chash is not rewritten; the preconditions are counted from the rows and refuse apply until each is accepted;
  * batches and the per-call batch limit work; a data credential and no credential are refused.
  */
@@ -64,16 +64,14 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
 
     // ---- the happy path: a fixture swept clean ------------------------------------------------------------------
 
-    /** One tenant with a swept-able collection, a quarantine sibling and a taxonomy collection; another tenant beside. */
-    private record Fx(String tenant, String token, String live, String quarantine, String taxonomy,
-                      List<String> legacyRows, List<String> cleanRows, List<String> quarantineRows,
-                      List<String> taxonomyRows) {}
+    /** One tenant with a swept-able collection and a quarantine sibling; another tenant beside. */
+    private record Fx(String tenant, String token, String live, String quarantine,
+                      List<String> legacyRows, List<String> cleanRows, List<String> quarantineRows) {}
 
     private Fx tenantFixture(String tenant) throws Exception {
         String token = tenantToken(tenant);
         String live = conformant(tenant);
         String quarantine = "quarantine-" + live;
-        String taxonomy = TAXONOMY_PREFIX + tenant;
         Map<String, Map<String, Object>> liveRows = new LinkedHashMap<>();
         for (int i = 1; i <= 5; i++) {
             liveRows.put("legacy" + i, legacy(keyed(tenant, live, "legacy" + i)));
@@ -86,9 +84,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
                 "origin_collection", live)),
             "q2", legacy(keyed(tenant, quarantine, "q2", "quarantined_at", "2026-01-02T00:00:00Z",
                 "origin_collection", live))));
-        List<String> taxo = seed(tenant, taxonomy, rows("t1", legacy(Map.of("anything", "goes"))));
-        return new Fx(tenant, token, live, quarantine, taxonomy, hex.subList(0, 5), hex.subList(5, 7), quarantined,
-            taxo);
+        return new Fx(tenant, token, live, quarantine, hex.subList(0, 5), hex.subList(5, 7), quarantined);
     }
 
     private Map<String, Object> applyBody(Object... extra) {
@@ -120,8 +116,8 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(c.path("sweepable_rows").asLong()).isEqualTo(5);
         assertThat(body.path("totals").path("sweepable_rows").asLong()).isEqualTo(5);
         assertThat(body.path("applicable").asBoolean()).isTrue();
-        // The quarantine and taxonomy collections hold retired keys and are not counted: the allow-list leaves them be.
-        assertThat(r.body()).doesNotContain(f.quarantine()).doesNotContain(f.taxonomy());
+        // The quarantine collection holds retired keys and is not counted: the allow-list leaves it be.
+        assertThat(r.body()).doesNotContain(f.quarantine());
 
         JsonNode cost = body.path("batch_cost");
         assertThat(cost.path("projection_is_lower_bound").asBoolean()).as("select only: a lower bound").isTrue();
@@ -275,12 +271,11 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
     }
 
     @Test
-    void anotherTenantAndTheBypassCollectionsAreUntouched() throws Exception {
+    void anotherTenantAndTheBypassCollectionAreUntouched() throws Exception {
         Fx mine = tenantFixture("sw-iso-a");
         Fx theirs = tenantFixture("sw-iso-b");
         Map<String, Object> theirRow = metadataOf(theirs.tenant(), theirs.live(), theirs.legacyRows().get(0));
         Map<String, Object> quarantined = metadataOf(mine.tenant(), mine.quarantine(), mine.quarantineRows().get(0));
-        Map<String, Object> taxonomy = metadataOf(mine.tenant(), mine.taxonomy(), mine.taxonomyRows().get(0));
 
         assertThat(sweep(mine.token(), applyBody()).statusCode()).isEqualTo(200);
 
@@ -290,8 +285,6 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(metadataOf(mine.tenant(), mine.quarantine(), mine.quarantineRows().get(0)))
             .as("a quarantine collection's retired keys wait for the restore, which strips to the CHUNK keys")
             .isEqualTo(quarantined).containsKey("title");
-        assertThat(metadataOf(mine.tenant(), mine.taxonomy(), mine.taxonomyRows().get(0)))
-            .as("a taxonomy collection is never swept").isEqualTo(taxonomy).containsKey("title");
     }
 
     @Test
@@ -313,7 +306,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
             var sweep = new dev.nexus.service.vectors.ChunkKeySweep(scope,
                 new dev.nexus.service.vectors.PgVectorRepository(scope, embedder, embedder));
             var plan = dev.nexus.service.vectors.ChunkKeyPlan.of(
-                (List<String>) plan().get("allowed_keys"), List.of(TAXONOMY_PREFIX, "quarantine-"),
+                (List<String>) plan().get("allowed_keys"), List.of("quarantine-"),
                 (List<String>) plan().get("quarantine_implies"));
 
             var applied = sweep.apply(mine.tenant(), plan, Map.of(), null, 1000, 5,
@@ -891,7 +884,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
             });
             @SuppressWarnings("unchecked")
             var plan = dev.nexus.service.vectors.ChunkKeyPlan.of((List<String>) plan().get("allowed_keys"),
-                List.of(TAXONOMY_PREFIX, "quarantine-"), (List<String>) plan().get("quarantine_implies"));
+                List.of("quarantine-"), (List<String>) plan().get("quarantine_implies"));
             var report = unread.dryRun(tenant, plan, Map.of(), 1000, false);
             assertThat(report.collections()).hasSize(1);
             assertThat(report.collections().get(0).blockedReason()).isEqualTo("census_unread");
@@ -911,18 +904,17 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
     private static dev.nexus.service.vectors.ChunkKeyPlan enginePlan() {
         @SuppressWarnings("unchecked")
         var plan = dev.nexus.service.vectors.ChunkKeyPlan.of((List<String>) plan().get("allowed_keys"),
-            List.of(TAXONOMY_PREFIX, "quarantine-"), (List<String>) plan().get("quarantine_implies"));
+            List.of("quarantine-"), (List<String>) plan().get("quarantine_implies"));
         return plan;
     }
 
     @Test
-    void aForgedResumeNamingTaxonomyQuarantineAndCensusBlockedCollectionsSweepsNoneOfThem() throws Exception {
+    void aForgedResumeNamingQuarantineAndCensusBlockedCollectionsSweepsNoneOfThem() throws Exception {
         String tenant = "sw-forged";
         String token = tenantToken(tenant);
         String live = conformant(tenant + "-live");
         String blocked = conformant(tenant + "-blocked");
         String quarantine = "quarantine-" + live;
-        String taxonomy = TAXONOMY_PREFIX + tenant;
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.insertCatalogDocument(DSL.using(su, SQLDialect.POSTGRES), tenant, "census.f");
         }
@@ -932,10 +924,9 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         List<String> quarantineRows = seed(tenant, quarantine, rows(
             "q1", legacy(keyed(tenant, quarantine, "q1", "quarantined_at", "2026-01-02T00:00:00Z",
                 "origin_collection", live))));
-        List<String> taxonomyRows = seed(tenant, taxonomy, rows("t1", legacy(Map.of("anything", "goes"))));
         Map<String, Object> forged = new LinkedHashMap<>();
         forged.put("cursor", null);
-        forged.put("collections", List.of(taxonomy, quarantine, blocked));
+        forged.put("collections", List.of(quarantine, blocked));
         forged.put("blocked", List.of());
         forged.put("remaining", 99);
 
@@ -945,7 +936,6 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
         JsonNode body = json(r);
         assertThat(body.path("resume_ignored").asBoolean()).as("an unsigned token is not a continuation").isTrue();
-        assertThat(metadataOf(tenant, taxonomy, taxonomyRows.get(0))).containsKey("title");
         assertThat(metadataOf(tenant, quarantine, quarantineRows.get(0))).containsKey("title");
         assertThat(metadataOf(tenant, blocked, blockedRows.get(0))).as("the census-blocked collection is still "
             + "blocked: the call checked it itself").containsKeys("title", "catalog_doc_id");
@@ -959,7 +949,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         String tenant = "sw-tamper";
         String token = tenantToken(tenant);
         String live = conformant(tenant);
-        String taxonomy = TAXONOMY_PREFIX + tenant;
+        String taxonomy = TAXONOMY_NAME_PREFIX + tenant;
         Map<String, Map<String, Object>> rows = new LinkedHashMap<>();
         for (int i = 1; i <= 4; i++) rows.put("k" + i, legacy(keyed(tenant, live, "k" + i)));
         seed(tenant, live, rows);
@@ -1079,7 +1069,7 @@ class ChunkKeySweepIntegrationTest extends ChunkKeysTestBase {
         String live = conformant(tenant + "-live");
         String held = conformant(tenant + "-held");
         String quarantine = "quarantine-" + live;
-        String taxonomy = TAXONOMY_PREFIX + tenant;
+        String taxonomy = TAXONOMY_NAME_PREFIX + tenant;
         List<String> liveRows = seed(tenant, live, rows("l1", legacy(keyed(tenant, live, "l1"))));
         List<String> heldRows = seed(tenant, held, rows("h1", legacy(keyed(tenant, held, "h1"))));
         List<String> quarantineRows = seed(tenant, quarantine, rows(

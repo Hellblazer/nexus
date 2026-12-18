@@ -1,0 +1,2711 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    RDR-229 P4.G (bead nexus-p2m1x.39; linda approved the narrowing 2026-12-18): the three SQL quarantine movers, gc_quarantine_orphans, gc_quarantine_orphans_bounded and reaper_quarantine_chunks,
+    refresh a row only when it is a quarantine row.
+
+    WHY. Each mover upserts the quarantine sibling (name quarantine-<origin>) with ON CONFLICT (tenant_id, name) WHERE superseded_by_id IS NULL DO UPDATE, copying the ORIGIN's tuple onto the row that
+    already bears that name. vectors-085 (nexus-p2m1x.28) let that update run on a LIVE (non-quarantine) row when the live tuple index did not exist yet or no other live row held the origin's tuple, and
+    vectors-095-rdr229-p41-step5-name-lookup-functions carried the same condition into the post-drop bodies. A live row that holds a quarantine-<origin> label (it exists by legacy ghost-sweep revivals and by
+    tenant import) then had the origin's tuple copied onto it and received the orphan chunks, so a live collection took chunks that belong to a quarantine sibling.
+
+    WHAT IT DOES. The one change to each body is the DO UPDATE WHERE: it is only cc0.lifecycle_state = 'quarantine' (the to_regclass arm and the NOT EXISTS arm are gone). A row of any other lifecycle is skipped
+    by the WHERE, the existing IF NOT FOUND refuses with SQLSTATE 22023 and the call moves nothing. The message names the remedy that is reachable: rename that collection (nx collection rename with its force-prefix-change flag, which
+    the CLI needs because a quarantine- label reads as another type prefix), and if the rename reports the collection not found the row holds no chunks (the rename probes T3, which lists only collections that hold a chunk), so deleting it (nx collection delete) removes no vectors; delete also removes the row's catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows), and no command here counts a row's documents (nx collection info lists only collections that hold a chunk), so the message says what delete removes and names no check. No command sets a quarantine lifecycle on an existing
+    row, so "move that row to quarantine" is not a remedy. The row blocks quarantine for its origin until it is renamed or deleted; after a rename the move registers a fresh quarantine sibling under the freed name
+    (pinned by QuarantineMoverRenameRemedyIntegrationTest). The nexus-p2m1x.28 comment block in each body now states this rule. The restores (gc_restore_rereferenced and _bounded) are not touched. The movers have two live generations, so there are two sets of bodies:
+      vectors-099-1, -2, -3   the PRE-DROP bodies (vectors-085's text, which reads the name columns and the ids), for a store where the drop move has not run: the shape of every install today. MARK_RAN
+                              where chunks has no collection column (the drop move has dropped it), so these never overwrite a post-drop body with one that reads a dropped column. Each has a rollback that restores vectors-085's body.
+      rdr229-p4g-quarantine-mover-refuse-non-quarantine
+                              the POST-DROP bodies (vectors-095-name-lookup-functions' text, ids only), written after the drop move has completed and after that changeset is recorded, so nothing re-writes the
+                              old condition over them. CONTINUE-gated like the registry changeset: unrecorded, retried at every boot, until both hold. It reads superseded_by_id, which both registry shapes have.
+    The drop move's own on_complete text (db/rdr229/p41-drop-on-complete.sql) is not edited: it writes the unnarrowed bodies in the transaction that completes the move, and the name-lookup and this changeset rewrite them at the boot that follows.
+
+    THE PRE-DROP BODIES REFUSE A HELD NAME TOO (round 4, linda 2026-12-18, option b). The chunk upsert of the pre-drop bodies arbitrates on the chunk NAME key (tenant_id, collection, chash, embedding_model), and the one-row rename keeps a
+    chunk's name column at the old label. A collection renamed away from the sibling name therefore still has chunks that read it, and when one shares a chash with an origin orphan the upsert's DO UPDATE re-points it to the new sibling and the
+    origin copy is deleted. So before any chunk write each pre-drop body refuses (22023, QuarantineOrigin.SIBLING_NAME_HELD_MARKER, nothing moved, the sibling registration rolled back) when any chunk
+    of the tenant names the sibling and belongs to a LIVE collection (a registry row with superseded_by_id IS NULL) other than the sibling's own (a chunk of a collection that no longer exists holds nothing). Rename cannot free the name here (it does not rewrite chunk name columns), so the pre-drop remedies say: rename the row away
+    (nx collection rename with its force-prefix-change flag); if the move then refuses with the held-name message its chunks still carry the name, so quarantine waits for the RDR-229 P4.1 name-column drop (held, not yet released, no date) or the row is deleted by its new name;
+    if the rename reports the collection not found the row holds no chunks and nx collection delete removes no vectors; if the rename is refused (gate3_latch or name_key_drop_move) delete is the only way to free the name before the drop. Delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows). The post-drop bodies need no such check: a chunk has no name column there and the
+    chunk key is the collection id, so the rename remedy frees the name for good (pinned by Rdr229P41Step5NameLookupQuarantineIntegrationTest). The check reads nexus.chunks by (tenant_id, collection) on its name primary key, once per call. The canary query ring and the orphaned-at table are not probed: see the comment above the probe.
+
+    ROLLBACK of vectors-099-1, -2, -3 (a Liquibase rollback runs a changeset's rollback block even when the changeset was recorded MARK_RAN): on a store where the drop move has run, those blocks write the PRE-DROP bodies, which
+    read the dropped name columns, over the post-drop bodies. They are not safe there. The way back on a post-drop store is the point-in-time restore, as for the post-drop changeset below.
+
+    DATA EFFECT: none. Function redefinitions; no row is read or changed by any changeset here, and no live row is moved or retired for the operator (Sam's 2026-11-10 rule: a release does not rewrite
+    user data at boot). An install that holds such a row sees the refusal at its next quarantine of that origin, with the remedy in the message.
+
+    CONTINUE lint (the post-drop changeset): the bodies name chunk-family tables, which is sound for a function body (CREATE OR REPLACE FUNCTION takes only the pg_proc lock and a SQL body is not run, so it
+    conflicts with no index build; the lint exempts the CREATE OR REPLACE FUNCTION body and its allowlist entry says so). SET LOCAL lock_timeout = '5s' bounds the one lock wait.
+    ROLLBACK of the post-drop changeset: none; the previous bodies are vectors-095-name-lookup-functions' and a rollback would restore the arm that lets a live row take the origin's tuple. The way back is the point-in-time restore.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="vectors-099-1" author="nexus-p2m1x.39">
+        <preConditions onFail="MARK_RAN" onError="HALT" onFailMessage="vectors-099-1 skipped: nexus.chunks has no collection column (the drop move has run); the post-drop changeset rdr229-p4g-quarantine-mover-refuse-non-quarantine writes the post-drop body">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = to_regclass('nexus.chunks') AND a.attname = 'collection' AND a.attnum &gt; 0 AND NOT a.attisdropped) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.gc_quarantine_orphans: the quarantine sibling refresh (ON CONFLICT DO UPDATE) runs only on a quarantine row; every other row bearing the sibling's name is refused (22023) with the remedy named, nothing moved (RDR-229 P4.G, nexus-p2m1x.39). Pre-drop body (vectors-085-1's text with the WHERE narrowed). DATA EFFECT: none; a function redefinition. Rollback restores vectors-085-1's body.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.gc_quarantine_orphans(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer)
+ RETURNS TABLE(moved bigint, sample jsonb)
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+    v_moved                   bigint;
+    v_sample                  jsonb;
+    v_collision_count         bigint;
+    v_collision_sample        text[];
+    v_sample_limit            int;
+    v_origin_content_type     text;
+    v_origin_owner_id         text;
+    v_origin_embedding_model  text;
+    v_origin_model_version    text;
+    v_origin_dimension        int;
+    v_origin_id               bigint;
+    v_quarantine_id           bigint;
+BEGIN
+    IF dim NOT IN (384, 768, 1024) THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: unsupported dim %. Supported values: 384, 768, 1024',
+            dim;
+    END IF;
+
+    -- nexus-0uuit/sybbh crit-fix critique 2026-08-19 (code-review-expert):
+    -- p_sample_limit is caller-supplied over HTTP (VectorHandler's
+    -- handleGcQuarantineOrphans, optInt default 20) and unlike purge_trash /
+    -- gc_expire_quarantine (both hard-capped in-function), this function
+    -- previously trusted it unbounded -- a caller passing a large
+    -- sample_limit could insert a gc_audit row with an unbounded chashes
+    -- array. VectorHandler now clamps server-side too, but this is defense
+    -- in depth: the SAME GC_AUDIT_MAX_CHASHES cap (5000, CatalogRepository.
+    -- java) enforced here independently of the HTTP layer. Carried forward
+    -- from catalog-033-2 into this changeset's body (nexus-uxd2a; see this
+    -- changeset's own comment above).
+    v_sample_limit := LEAST(GREATEST(COALESCE(p_sample_limit, 20), 0), 5000);
+
+    -- nexus-sa731: EXCLUSIVE half of the RDR-191 sweep gate (unchanged from
+    -- catalog-028-1 — see that changeset's comment for the full derivation).
+    PERFORM set_config('lock_timeout', '2000', true);
+    PERFORM set_config('statement_timeout', '5000', true);
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+    EXCEPTION
+        WHEN lock_not_available THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer is holding it; retry',
+                p_tenant_id, p_collection
+                USING ERRCODE = 'lock_not_available';
+    END;
+
+    -- RDR-192 Step 8 (nexus-wbfpw.16): the candidate set is reapable(c), nexus.chunk_is_reapable
+    -- (vectors-021): no own-collection manifest row in any owner state, last_written_at past the
+    -- grace (default 30 days), not a quarantine sibling. It is chosen ONCE here and every later
+    -- statement reads this one set, so a condition that lapses between the copy INSERT and the
+    -- DELETE cannot delete a chunk that was not copied. The DELETE re-checks the predicate on its
+    -- target row, so a client write that refreshes last_written_at after this point wins at the
+    -- READ COMMITTED recheck and the chunk stays.
+    -- RDR-229 P3.5b: the origin's registry id, resolved once from the label the caller passes (label-kept registry read).
+    -- A chunk row is the origin's when it carries that id, or carries none and names the label.
+    SELECT cc.collection_id INTO v_origin_id
+      FROM nexus.catalog_collections cc
+     WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection;
+
+    CREATE TEMP TABLE IF NOT EXISTS _wbfpw16_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+    DELETE FROM _wbfpw16_victim;
+    INSERT INTO _wbfpw16_victim(chash)
+    SELECT c.chash
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL));
+
+    IF NOT EXISTS (SELECT 1 FROM _wbfpw16_victim) THEN
+        RETURN QUERY SELECT 0::bigint, NULL::jsonb;
+        RETURN;
+    END IF;
+
+    -- N7-STYLE cross-dim collision guard (Critical-1 fix, T2 [22454]): the
+    -- unified PK (tenant_id, collection, chash) cannot hold two different-
+    -- dim rows. Detect, BEFORE any row moves, any orphan whose chash
+    -- already exists at p_quarantine_collection under a DIFFERENT
+    -- populated embedding_<dim> column than the orphan's own -- the blind
+    -- ON CONFLICT ... DO UPDATE ... EXCLUDED below would otherwise
+    -- silently overwrite (destroy) one of the two chunks' text/embedding.
+    -- RAISE aborts only THIS (tenant, collection) sweep call -- an ongoing
+    -- GC cycle, not vectors-004's one-time migration, so the bounded
+    -- blast radius is one collection's pass, retried next cycle, not the
+    -- whole batch.
+    SELECT cc.collection_id INTO v_quarantine_id
+      FROM nexus.catalog_collections cc
+     WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+
+    WITH orphan AS (
+        SELECT c.chash,
+               CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                    WHEN c.embedding_768  IS NOT NULL THEN 768
+                    WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim
+          FROM nexus.chunks c
+          JOIN _wbfpw16_victim v ON v.chash = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+    ),
+    collision AS (
+        SELECT o.chash, o.src_dim,
+               CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                    WHEN e.embedding_768  IS NOT NULL THEN 768
+                    WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+          FROM orphan o
+          JOIN nexus.chunks e
+            ON e.tenant_id  = p_tenant_id
+           AND (e.collection_id = v_quarantine_id OR (e.collection_id IS NULL AND e.collection = p_quarantine_collection AND p_quarantine_collection <> ''))
+           AND e.chash      = o.chash
+    )
+    SELECT count(*),
+           COALESCE(array_agg(encode(chash, 'hex') ORDER BY chash), '{}'::text[])
+      INTO v_collision_count, v_collision_sample
+      FROM collision
+     WHERE src_dim IS DISTINCT FROM existing_dim;
+
+    IF v_collision_count > 0 THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=% -- the unified PK cannot hold two different-dim rows for the same chash (mirrors vectors-004''s N7 guard, T2 22454). Sample chashes: %. Refusing to overwrite; verify the quarantine-collection naming keeps distinct dims/collections separated before retrying.',
+            v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+            USING ERRCODE = 'unique_violation';
+    END IF;
+
+    -- Registration MUST precede the copy INSERT below (FK on collection).
+    -- RDR-204 nexus-uxd2a (hygiene-005-1): NO ENGINE PATH DERIVES A
+    -- COLLECTION'S ATTRIBUTES FROM ITS NAME (coordinator nexus-71
+    -- decision -- see this changelog file's own header). The PRIOR body
+    -- (hygiene-002-2) parsed p_quarantine_collection's OWN name via
+    -- string_to_array(name, '__') -- for the real production shape
+    -- "quarantine-<ct>__owner__model__vN" that split v_seg[1] to the
+    -- LITERAL FIRST SEGMENT, "quarantine-<ct>" WITH THE PREFIX STILL
+    -- ATTACHED (the migration-time walk's regex-based branch B, by
+    -- contrast, has always captured the base type via a capture group that
+    -- excludes the prefix) -- shipped as a live defect (nexus-uxd2a: a real
+    -- row landed with content_type = 'quarantine-code', outside the CCE
+    -- profile vocabulary). p_collection (the ORIGIN) is ALWAYS already
+    -- registered by this point -- every caller resolves dim from it before
+    -- ever reaching this function (PgVectorRepository.quarantineOrphans) --
+    -- so its own row is the one true source for the quarantine sibling's
+    -- attributes. An unregistered origin is now a fail-loud precondition,
+    -- never a silent 'unknown' stub.
+    SELECT content_type, owner_id, embedding_model, model_version, dimension
+      INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+           v_origin_model_version, v_origin_dimension
+      FROM nexus.catalog_collections
+     WHERE tenant_id = p_tenant_id AND name = p_collection;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from the quarantine sibling name (RDR-204 nexus-uxd2a); register the origin before quarantining orphans',
+            p_collection, p_tenant_id;
+    END IF;
+
+    INSERT INTO nexus.catalog_collections AS cc0
+        (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+    VALUES (
+        p_tenant_id, p_quarantine_collection,
+        v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+        v_origin_model_version, v_origin_dimension, 'quarantine'
+    )
+    ON CONFLICT (tenant_id, name) WHERE superseded_by = '' AND superseded_by_id IS NULL DO UPDATE
+      SET content_type    = EXCLUDED.content_type,
+          owner_id        = EXCLUDED.owner_id,
+          embedding_model = EXCLUDED.embedding_model,
+          model_version   = EXCLUDED.model_version,
+          dimension       = EXCLUDED.dimension,
+          superseded_by_id = CASE WHEN cc0.superseded_by = '' THEN NULL
+                 ELSE COALESCE(cc0.superseded_by_id,
+                               (SELECT s.collection_id FROM nexus.catalog_collections s
+                                 WHERE s.tenant_id = cc0.tenant_id AND s.name = cc0.superseded_by),
+                               cc0.collection_id) END
+      WHERE cc0.lifecycle_state = 'quarantine';
+
+    -- nexus-p2m1x.39 (RDR-229 P4.G; linda 2026-12-18, narrowing the nexus-p2m1x.28 rule of 2026-11-25): only a QUARANTINE row is refreshed with the ORIGIN's tuple. For a
+    -- quarantine row that is the designed heal, and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the sibling's name
+    -- is never refreshed, so the WHERE above skips it, FOUND is false, and the call refuses here by name (22023): nothing moved, no tuple copied onto it, whether or not
+    -- another live row holds the origin's tuple and whether or not the live tuple index exists yet. The remedy is on that row, not in this function. Before the RDR-229 P4.1 name-column drop (held, not yet released) a rename does not free the name for a row that holds chunks (see the held-name check below), so the remedy is: rename it away; if the move then refuses with the held-name message its chunks still carry the name, and quarantine for this origin waits for that drop or the row is deleted by its new name; if nx collection rename reports it not found it holds no chunks and nx collection delete removes no vectors; if the rename is refused (gate3_latch or name_key_drop_move) delete is the only way to free the name before the drop. Delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows); no command counts a chunkless row's documents (nx collection info lists only collections that hold a chunk), so the message names no such check. No command sets a quarantine lifecycle on an existing row.
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: the row named % is not a quarantine collection (it bears the quarantine sibling name of origin %); nothing moved; free the name by renaming that collection away (nx collection rename --force-prefix-change % <new name>); if the move then refuses with the held-name message, its chunks still carry the name until the RDR-229 P4.1 name-column drop (held, not yet released, no date), so quarantine for that origin waits for that drop, or you delete it by its new name (nx collection delete <new name>); if the rename reports the collection not found, the row holds no chunks, and nx collection delete % removes no vectors; if the rename is refused (gate3_latch or name_key_drop_move), delete (nx collection delete %) is the only way to free the name before the drop; delete removes the chunks of the row (if any), its catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); until then it blocks quarantine for that origin',
+            p_quarantine_collection, p_collection, p_quarantine_collection, p_quarantine_collection, p_quarantine_collection
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- nexus-p2m1x.39 round 4 (RDR-229 P4.G, linda 2026-12-18; option b): the chunk upsert below arbitrates on the chunk NAME key (tenant_id, collection, chash, embedding_model), and a one-row rename keeps a
+    -- chunk's name column at the old label (CollectionOneRowRename). So a collection that was renamed away from this sibling name still has chunks whose name column reads it, and the upsert's DO UPDATE would
+    -- re-point such a chunk to the sibling (copying the origin's text and embedding over its own) when the origin's orphan shares its chash, and the origin copy is then deleted: the renamed collection loses a chunk.
+    -- Refuse before any chunk write (22023, a marker the HTTP layer and the reaper recognise) when any chunk of this tenant names the sibling and belongs to another collection id than the sibling's live row; nothing
+    -- moved (the sibling registration above is rolled back with the call). A chunk with no id is the sibling's own (the name arm). Rename does not rewrite chunk name columns, so it cannot free the name before the
+    -- RDR-229 P4.1 name-column drop (held, not yet released, no date), which drops the column; post-drop the chunk key is the id and this cannot happen, so the post-drop bodies carry no such check.
+    -- Why "collection_id IS NOT NULL" drops nothing (round 5, L1): a rename that frees a name is the one-row rename, and it refuses before the gate 3 latch (RenameGuard.requireOneRow, reason gate3_latch). Gate 3 cannot
+    -- latch until every stamp move is complete, and a stamp label is complete only while its CHECKs are VALID (CompletionCheck: "A stamp label is complete only while its table's CHECKs are present and validated", and the
+    -- gate list below it); for nexus.chunks that includes chunks_collection_id_not_null (vectors-068, NOT VALID, validated by the on_complete of rdr229-stamp-chunks). So a renamed squatter's chunks never have a NULL
+    -- collection_id, and the NOT NULL arm excludes only the sibling's own rows that are not stamped yet.
+    -- Only a LIVE holder holds the name (coordinator decision, round 5): a chunk counts only when its collection_id is a catalog_collections row with superseded_by_id IS NULL (a dormant collection is live here). A chunk whose
+    -- id names no live row belongs to a collection that no longer exists or to a retired tombstone, and a retired collection is not read, so the upsert re-points such a chunk to the new sibling: when it shares its chash and
+    -- embedding model with an origin orphan it is the same content, the row becomes the sibling's and the origin copy is deleted (pinned by aMove_repointsARetiredTombstonesChunkThatSharesTheOrphansChash); refusing on it would
+    -- block quarantine on rows nobody reads. nx collection delete removes the holder's chunks (CatalogRepository.deleteCollection), so after it the name is free. The holder's name always resolves from its live row (round 5, L2).
+    -- What is probed (round 7, R1): nexus.chunks only, the one table this body writes whose arbiter is the name key. canary_query_ring and chunk_orphaned_at are not probed. The live ring writer (vectors-078-8, form A)
+    -- refreshes a ring row by collection_id and, on a name-key unique_violation, skips the entry without a restamp; its DO UPDATE on the name key is in that changeset's rollback block only. A chunk_orphaned_at row has a foreign key to
+    -- a chunk of the same name and collection id, so the chunk probe sees every name a row of that table holds.
+    -- Why the other tables of ArbiterTwins.ALL need no probe: this body never writes them, and their Java writers arbitrate on the id key once gate 3 holds (the Java list: chash_remap RemapRepository.java:188, taxonomy_meta
+    -- TaxonomyRepository.java:1770, :2269 and :2494, document_aspects AspectRepository.java:384, :815 and :893, taxonomy_centroids TaxonomyCentroidRepository.java:185; topics are a generated id and a plain insert
+    -- (TaxonomyRepository.java:415); pdf_pipeline inserts DO NOTHING and re-reads by id (PipelineRepository.java:305)), and the ring writer's forward body never restamps (vectors-078-8). A stale name row of those tables therefore
+    -- fails a write loud (23505) or is skipped, and is never re-pointed.
+    -- Pinned by QuarantineMoverRenameRemedyIntegrationTest (the renamed squatter, the delete follow-through, a dormant holder, a retired tombstone with and without a shared chash).
+    DECLARE
+        v_held_name text;
+        v_sibling_id bigint;
+    BEGIN
+        SELECT s.collection_id INTO v_sibling_id FROM nexus.catalog_collections s
+         WHERE s.tenant_id = p_tenant_id AND s.name = p_quarantine_collection AND s.superseded_by = '' AND s.superseded_by_id IS NULL;
+        SELECT h.name INTO v_held_name
+          FROM nexus.chunks ch
+          JOIN nexus.catalog_collections h ON h.tenant_id = ch.tenant_id AND h.collection_id = ch.collection_id AND h.superseded_by_id IS NULL
+         WHERE ch.tenant_id = p_tenant_id AND ch.collection = p_quarantine_collection AND ch.collection_id IS NOT NULL
+           AND ch.collection_id IS DISTINCT FROM v_sibling_id
+         LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans: the quarantine sibling name is still carried by chunks of another collection: the chunks of the collection % still carry the name % in their collection name column (a rename keeps it until the RDR-229 P4.1 name-column drop, held and not yet released), and moving origin % would re-point them to the sibling; nothing moved; a rename does not free the name; quarantine for that origin waits for that drop, or delete that collection (nx collection delete %), which deletes its chunks, catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows)',
+                v_held_name, p_quarantine_collection, p_collection, v_held_name
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    END;
+
+    -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+    -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+    -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+    FOR v_p35b_try IN 1 .. 2 LOOP
+        BEGIN
+            -- RDR-225: the row carries its own embedding_model (the quarantine sibling is registered under the
+        -- origin's model just above, so the model is the same and the composite collection foreign key holds),
+        -- and the arbiter is the four-column primary key of the partitioned table.
+        INSERT INTO nexus.chunks (tenant_id, collection, chash, chunk_text,
+                                   embedding_384, embedding_768, embedding_1024, metadata,
+                                   embedding_model, collection_id)
+        SELECT p_tenant_id, p_quarantine_collection, c.chash, c.chunk_text,
+               c.embedding_384, c.embedding_768, c.embedding_1024,
+               COALESCE(c.metadata, '{}'::jsonb)
+                 || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                        'origin_collection', p_collection)
+                 || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                     (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                       WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection))),
+               c.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection)
+          FROM nexus.chunks c
+          JOIN _wbfpw16_victim v ON v.chash = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+        ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE
+          SET chunk_text     = EXCLUDED.chunk_text,
+              embedding_384  = EXCLUDED.embedding_384,
+              embedding_768  = EXCLUDED.embedding_768,
+              embedding_1024 = EXCLUDED.embedding_1024,
+              metadata       = EXCLUDED.metadata,
+              collection_id  = EXCLUDED.collection_id;
+            EXIT;
+        EXCEPTION WHEN unique_violation THEN
+            GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+            IF v_p35b_try = 2 OR NOT EXISTS (
+                    SELECT 1
+                      FROM pg_catalog.pg_class ic
+                      JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                      JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                     WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                       AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                       AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                           = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+
+    WITH del AS (
+        DELETE FROM nexus.chunks c
+         USING _wbfpw16_victim v
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+           AND c.chash = v.chash
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+        RETURNING c.tenant_id, c.collection, c.collection_id, c.chash, c.embedding_model,
+                  left(c.chunk_text, 80) AS text_prefix
+    ),
+    counted AS (SELECT count(*) AS n FROM del),
+    sampled AS (
+        SELECT jsonb_agg(jsonb_build_object('chash', encode(lim.chash, 'hex'), 'title', lim.title,
+                                            'text_prefix', lim.text_prefix)) AS s
+          FROM (SELECT d.chash, d.text_prefix,
+                       (SELECT od.title
+                          FROM nexus.catalog_document_chunks oc
+                          JOIN nexus.catalog_documents od
+                            ON od.tenant_id = oc.tenant_id AND od.tumbler = oc.doc_id
+                         WHERE oc.tenant_id = d.tenant_id
+                           AND oc.chash = d.chash
+                           AND oc.embedding_model = d.embedding_model
+                           AND od.deleted_at IS NULL
+                         ORDER BY COALESCE((oc.collection_id = d.collection_id OR ((oc.collection_id IS NULL OR d.collection_id IS NULL) AND oc.collection = d.collection AND oc.collection <> '')), false) DESC, oc.doc_id
+                         LIMIT 1) AS title
+                  FROM del d
+                 LIMIT v_sample_limit) lim
+    )
+    SELECT counted.n, sampled.s INTO v_moved, v_sample FROM counted, sampled;
+
+    -- nexus-sybbh: audit the move IN THE SAME TRANSACTION as the DELETE
+    -- above. `chashes` here is deliberately the v_sample_limit-capped
+    -- sample the function already computes (extracting just the chash
+    -- field) -- chash_count still carries the exact full v_moved count
+    -- regardless of sample size. `chashes_truncated`/`chashes_stored` are
+    -- set (same convention as purge_trash / gc_expire_quarantine) only
+    -- when the CALLER's requested p_sample_limit itself exceeded
+    -- GC_AUDIT_MAX_CHASHES and had to be clamped -- distinct from
+    -- `chashes_is_sample`, which is always true here by design (the sample
+    -- is intentionally partial even when p_sample_limit is well within
+    -- bounds). Carried forward from catalog-033-2 into this changeset's
+    -- body (nexus-uxd2a; catalog-033-2's original comment, adapted).
+    INSERT INTO nexus.gc_audit
+        (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+    VALUES (
+        p_tenant_id, 'gc_quarantine_orphans', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection), 'engine', false, v_moved,
+        COALESCE(
+            (SELECT jsonb_agg(elem->>'chash') FROM jsonb_array_elements(COALESCE(v_sample, '[]'::jsonb)) elem),
+            '[]'::jsonb),
+        jsonb_build_object(
+            'quarantine_collection', p_quarantine_collection,
+            'sample_limit', v_sample_limit,
+            'chashes_is_sample', true)
+            || CASE WHEN COALESCE(p_sample_limit, 20) > 5000
+                    THEN jsonb_build_object('chashes_truncated', true, 'chashes_stored', 5000)
+                    ELSE '{}'::jsonb END
+    );
+
+    RETURN QUERY SELECT v_moved, v_sample;
+END;
+$function$;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false"><![CDATA[
+    CREATE OR REPLACE FUNCTION nexus.gc_quarantine_orphans(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer)
+     RETURNS TABLE(moved bigint, sample jsonb)
+     LANGUAGE plpgsql
+    AS $function$
+    DECLARE
+        v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+        v_moved                   bigint;
+        v_sample                  jsonb;
+        v_collision_count         bigint;
+        v_collision_sample        text[];
+        v_sample_limit            int;
+        v_origin_content_type     text;
+        v_origin_owner_id         text;
+        v_origin_embedding_model  text;
+        v_origin_model_version    text;
+        v_origin_dimension        int;
+        v_origin_id               bigint;
+        v_quarantine_id           bigint;
+    BEGIN
+        IF dim NOT IN (384, 768, 1024) THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans: unsupported dim %. Supported values: 384, 768, 1024',
+                dim;
+        END IF;
+    
+        -- nexus-0uuit/sybbh crit-fix critique 2026-08-19 (code-review-expert):
+        -- p_sample_limit is caller-supplied over HTTP (VectorHandler's
+        -- handleGcQuarantineOrphans, optInt default 20) and unlike purge_trash /
+        -- gc_expire_quarantine (both hard-capped in-function), this function
+        -- previously trusted it unbounded -- a caller passing a large
+        -- sample_limit could insert a gc_audit row with an unbounded chashes
+        -- array. VectorHandler now clamps server-side too, but this is defense
+        -- in depth: the SAME GC_AUDIT_MAX_CHASHES cap (5000, CatalogRepository.
+        -- java) enforced here independently of the HTTP layer. Carried forward
+        -- from catalog-033-2 into this changeset's body (nexus-uxd2a; see this
+        -- changeset's own comment above).
+        v_sample_limit := LEAST(GREATEST(COALESCE(p_sample_limit, 20), 0), 5000);
+    
+        -- nexus-sa731: EXCLUSIVE half of the RDR-191 sweep gate (unchanged from
+        -- catalog-028-1 — see that changeset's comment for the full derivation).
+        PERFORM set_config('lock_timeout', '2000', true);
+        PERFORM set_config('statement_timeout', '5000', true);
+        BEGIN
+            PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+        EXCEPTION
+            WHEN lock_not_available THEN
+                RAISE EXCEPTION
+                    'gc_quarantine_orphans: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer is holding it; retry',
+                    p_tenant_id, p_collection
+                    USING ERRCODE = 'lock_not_available';
+        END;
+    
+        -- RDR-192 Step 8 (nexus-wbfpw.16): the candidate set is reapable(c), nexus.chunk_is_reapable
+        -- (vectors-021): no own-collection manifest row in any owner state, last_written_at past the
+        -- grace (default 30 days), not a quarantine sibling. It is chosen ONCE here and every later
+        -- statement reads this one set, so a condition that lapses between the copy INSERT and the
+        -- DELETE cannot delete a chunk that was not copied. The DELETE re-checks the predicate on its
+        -- target row, so a client write that refreshes last_written_at after this point wins at the
+        -- READ COMMITTED recheck and the chunk stays.
+        -- RDR-229 P3.5b: the origin's registry id, resolved once from the label the caller passes (label-kept registry read).
+        -- A chunk row is the origin's when it carries that id, or carries none and names the label.
+        SELECT cc.collection_id INTO v_origin_id
+          FROM nexus.catalog_collections cc
+         WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection;
+    
+        CREATE TEMP TABLE IF NOT EXISTS _wbfpw16_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+        DELETE FROM _wbfpw16_victim;
+        INSERT INTO _wbfpw16_victim(chash)
+        SELECT c.chash
+          FROM nexus.chunks c
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, NULL));
+    
+        IF NOT EXISTS (SELECT 1 FROM _wbfpw16_victim) THEN
+            RETURN QUERY SELECT 0::bigint, NULL::jsonb;
+            RETURN;
+        END IF;
+    
+        -- N7-STYLE cross-dim collision guard (Critical-1 fix, T2 [22454]): the
+        -- unified PK (tenant_id, collection, chash) cannot hold two different-
+        -- dim rows. Detect, BEFORE any row moves, any orphan whose chash
+        -- already exists at p_quarantine_collection under a DIFFERENT
+        -- populated embedding_<dim> column than the orphan's own -- the blind
+        -- ON CONFLICT ... DO UPDATE ... EXCLUDED below would otherwise
+        -- silently overwrite (destroy) one of the two chunks' text/embedding.
+        -- RAISE aborts only THIS (tenant, collection) sweep call -- an ongoing
+        -- GC cycle, not vectors-004's one-time migration, so the bounded
+        -- blast radius is one collection's pass, retried next cycle, not the
+        -- whole batch.
+        SELECT cc.collection_id INTO v_quarantine_id
+          FROM nexus.catalog_collections cc
+         WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+    
+        WITH orphan AS (
+            SELECT c.chash,
+                   CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                        WHEN c.embedding_768  IS NOT NULL THEN 768
+                        WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim
+              FROM nexus.chunks c
+              JOIN _wbfpw16_victim v ON v.chash = c.chash
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+        ),
+        collision AS (
+            SELECT o.chash, o.src_dim,
+                   CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                        WHEN e.embedding_768  IS NOT NULL THEN 768
+                        WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+              FROM orphan o
+              JOIN nexus.chunks e
+                ON e.tenant_id  = p_tenant_id
+               AND (e.collection_id = v_quarantine_id OR (e.collection_id IS NULL AND e.collection = p_quarantine_collection AND p_quarantine_collection <> ''))
+               AND e.chash      = o.chash
+        )
+        SELECT count(*),
+               COALESCE(array_agg(encode(chash, 'hex') ORDER BY chash), '{}'::text[])
+          INTO v_collision_count, v_collision_sample
+          FROM collision
+         WHERE src_dim IS DISTINCT FROM existing_dim;
+    
+        IF v_collision_count > 0 THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=% -- the unified PK cannot hold two different-dim rows for the same chash (mirrors vectors-004''s N7 guard, T2 22454). Sample chashes: %. Refusing to overwrite; verify the quarantine-collection naming keeps distinct dims/collections separated before retrying.',
+                v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+                USING ERRCODE = 'unique_violation';
+        END IF;
+    
+        -- Registration MUST precede the copy INSERT below (FK on collection).
+        -- RDR-204 nexus-uxd2a (hygiene-005-1): NO ENGINE PATH DERIVES A
+        -- COLLECTION'S ATTRIBUTES FROM ITS NAME (coordinator nexus-71
+        -- decision -- see this changelog file's own header). The PRIOR body
+        -- (hygiene-002-2) parsed p_quarantine_collection's OWN name via
+        -- string_to_array(name, '__') -- for the real production shape
+        -- "quarantine-<ct>__owner__model__vN" that split v_seg[1] to the
+        -- LITERAL FIRST SEGMENT, "quarantine-<ct>" WITH THE PREFIX STILL
+        -- ATTACHED (the migration-time walk's regex-based branch B, by
+        -- contrast, has always captured the base type via a capture group that
+        -- excludes the prefix) -- shipped as a live defect (nexus-uxd2a: a real
+        -- row landed with content_type = 'quarantine-code', outside the CCE
+        -- profile vocabulary). p_collection (the ORIGIN) is ALWAYS already
+        -- registered by this point -- every caller resolves dim from it before
+        -- ever reaching this function (PgVectorRepository.quarantineOrphans) --
+        -- so its own row is the one true source for the quarantine sibling's
+        -- attributes. An unregistered origin is now a fail-loud precondition,
+        -- never a silent 'unknown' stub.
+        SELECT content_type, owner_id, embedding_model, model_version, dimension
+          INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+               v_origin_model_version, v_origin_dimension
+          FROM nexus.catalog_collections
+         WHERE tenant_id = p_tenant_id AND name = p_collection;
+    
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from the quarantine sibling name (RDR-204 nexus-uxd2a); register the origin before quarantining orphans',
+                p_collection, p_tenant_id;
+        END IF;
+    
+        INSERT INTO nexus.catalog_collections AS cc0
+            (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+        VALUES (
+            p_tenant_id, p_quarantine_collection,
+            v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+            v_origin_model_version, v_origin_dimension, 'quarantine'
+        )
+        ON CONFLICT (tenant_id, name) WHERE superseded_by = '' AND superseded_by_id IS NULL DO UPDATE
+          SET content_type    = EXCLUDED.content_type,
+              owner_id        = EXCLUDED.owner_id,
+              embedding_model = EXCLUDED.embedding_model,
+              model_version   = EXCLUDED.model_version,
+              dimension       = EXCLUDED.dimension,
+              superseded_by_id = CASE WHEN cc0.superseded_by = '' THEN NULL
+                     ELSE COALESCE(cc0.superseded_by_id,
+                                   (SELECT s.collection_id FROM nexus.catalog_collections s
+                                     WHERE s.tenant_id = cc0.tenant_id AND s.name = cc0.superseded_by),
+                                   cc0.collection_id) END
+          WHERE cc0.lifecycle_state = 'quarantine'
+             OR to_regclass('nexus.catalog_collections_live_tuple_uq') IS NULL
+             OR NOT EXISTS (SELECT 1 FROM nexus.catalog_collections h
+                             WHERE h.tenant_id       = cc0.tenant_id
+                               AND h.collection_id  <> cc0.collection_id
+                               AND h.superseded_by   = ''
+                               AND h.lifecycle_state <> 'quarantine'
+                               AND h.content_type    = EXCLUDED.content_type
+                               AND h.owner_id        = EXCLUDED.owner_id
+                               AND h.embedding_model = EXCLUDED.embedding_model
+                               AND h.model_version   = EXCLUDED.model_version);
+    
+        -- nexus-p2m1x.28 (linda 2026-11-25): the refresh above copies the ORIGIN's tuple onto a row that bears the sibling's name. For a quarantine row
+        -- that is the designed heal and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the name
+        -- is inside the index, so, where the index is in force, the copy is skipped by the WHERE when another live row (the origin, as a rule) already holds that
+        -- tuple, and the call refuses here by name: nothing moved, no second live holder, never a bare 23505. A non-quarantine row with no live twin of the tuple,
+        -- and every row where the index does not exist yet (it waits for the re-own move), is refreshed as before.
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans: the row named % is not a quarantine collection and another live collection already holds the tuple of origin % that the quarantine sibling would copy onto it; nothing moved (the live tuple index allows one live holder of a tuple)',
+                p_quarantine_collection, p_collection
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    
+        -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+        -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+        -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+        FOR v_p35b_try IN 1 .. 2 LOOP
+            BEGIN
+                -- RDR-225: the row carries its own embedding_model (the quarantine sibling is registered under the
+            -- origin's model just above, so the model is the same and the composite collection foreign key holds),
+            -- and the arbiter is the four-column primary key of the partitioned table.
+            INSERT INTO nexus.chunks (tenant_id, collection, chash, chunk_text,
+                                       embedding_384, embedding_768, embedding_1024, metadata,
+                                       embedding_model, collection_id)
+            SELECT p_tenant_id, p_quarantine_collection, c.chash, c.chunk_text,
+                   c.embedding_384, c.embedding_768, c.embedding_1024,
+                   COALESCE(c.metadata, '{}'::jsonb)
+                     || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                            'origin_collection', p_collection)
+                     || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                         (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                           WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection))),
+                   c.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection)
+              FROM nexus.chunks c
+              JOIN _wbfpw16_victim v ON v.chash = c.chash
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+            ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE
+              SET chunk_text     = EXCLUDED.chunk_text,
+                  embedding_384  = EXCLUDED.embedding_384,
+                  embedding_768  = EXCLUDED.embedding_768,
+                  embedding_1024 = EXCLUDED.embedding_1024,
+                  metadata       = EXCLUDED.metadata,
+                  collection_id  = EXCLUDED.collection_id;
+                EXIT;
+            EXCEPTION WHEN unique_violation THEN
+                GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+                IF v_p35b_try = 2 OR NOT EXISTS (
+                        SELECT 1
+                          FROM pg_catalog.pg_class ic
+                          JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                          JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                         WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                           AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                           AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                                  FROM pg_catalog.pg_attribute a
+                                 WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                               = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                    RAISE;
+                END IF;
+            END;
+        END LOOP;
+    
+        WITH del AS (
+            DELETE FROM nexus.chunks c
+             USING _wbfpw16_victim v
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+               AND c.chash = v.chash
+               AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+            RETURNING c.tenant_id, c.collection, c.collection_id, c.chash, c.embedding_model,
+                      left(c.chunk_text, 80) AS text_prefix
+        ),
+        counted AS (SELECT count(*) AS n FROM del),
+        sampled AS (
+            SELECT jsonb_agg(jsonb_build_object('chash', encode(lim.chash, 'hex'), 'title', lim.title,
+                                                'text_prefix', lim.text_prefix)) AS s
+              FROM (SELECT d.chash, d.text_prefix,
+                           (SELECT od.title
+                              FROM nexus.catalog_document_chunks oc
+                              JOIN nexus.catalog_documents od
+                                ON od.tenant_id = oc.tenant_id AND od.tumbler = oc.doc_id
+                             WHERE oc.tenant_id = d.tenant_id
+                               AND oc.chash = d.chash
+                               AND oc.embedding_model = d.embedding_model
+                               AND od.deleted_at IS NULL
+                             ORDER BY COALESCE((oc.collection_id = d.collection_id OR ((oc.collection_id IS NULL OR d.collection_id IS NULL) AND oc.collection = d.collection AND oc.collection <> '')), false) DESC, oc.doc_id
+                             LIMIT 1) AS title
+                      FROM del d
+                     LIMIT v_sample_limit) lim
+        )
+        SELECT counted.n, sampled.s INTO v_moved, v_sample FROM counted, sampled;
+    
+        -- nexus-sybbh: audit the move IN THE SAME TRANSACTION as the DELETE
+        -- above. `chashes` here is deliberately the v_sample_limit-capped
+        -- sample the function already computes (extracting just the chash
+        -- field) -- chash_count still carries the exact full v_moved count
+        -- regardless of sample size. `chashes_truncated`/`chashes_stored` are
+        -- set (same convention as purge_trash / gc_expire_quarantine) only
+        -- when the CALLER's requested p_sample_limit itself exceeded
+        -- GC_AUDIT_MAX_CHASHES and had to be clamped -- distinct from
+        -- `chashes_is_sample`, which is always true here by design (the sample
+        -- is intentionally partial even when p_sample_limit is well within
+        -- bounds). Carried forward from catalog-033-2 into this changeset's
+        -- body (nexus-uxd2a; catalog-033-2's original comment, adapted).
+        INSERT INTO nexus.gc_audit
+            (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+        VALUES (
+            p_tenant_id, 'gc_quarantine_orphans', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection), 'engine', false, v_moved,
+            COALESCE(
+                (SELECT jsonb_agg(elem->>'chash') FROM jsonb_array_elements(COALESCE(v_sample, '[]'::jsonb)) elem),
+                '[]'::jsonb),
+            jsonb_build_object(
+                'quarantine_collection', p_quarantine_collection,
+                'sample_limit', v_sample_limit,
+                'chashes_is_sample', true)
+                || CASE WHEN COALESCE(p_sample_limit, 20) > 5000
+                        THEN jsonb_build_object('chashes_truncated', true, 'chashes_stored', 5000)
+                        ELSE '{}'::jsonb END
+        );
+    
+        RETURN QUERY SELECT v_moved, v_sample;
+    END;
+    $function$;
+    ]]></sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-099-2" author="nexus-p2m1x.39">
+        <preConditions onFail="MARK_RAN" onError="HALT" onFailMessage="vectors-099-2 skipped: nexus.chunks has no collection column (the drop move has run); the post-drop changeset rdr229-p4g-quarantine-mover-refuse-non-quarantine writes the post-drop body">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = to_regclass('nexus.chunks') AND a.attname = 'collection' AND a.attnum &gt; 0 AND NOT a.attisdropped) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.gc_quarantine_orphans_bounded: the quarantine sibling refresh (ON CONFLICT DO UPDATE) runs only on a quarantine row; every other row bearing the sibling's name is refused (22023) with the remedy named, nothing moved (RDR-229 P4.G, nexus-p2m1x.39). Pre-drop body (vectors-085-2's text with the WHERE narrowed). DATA EFFECT: none; a function redefinition. Rollback restores vectors-085-2's body.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.gc_quarantine_orphans_bounded(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer)
+ RETURNS TABLE(moved bigint, sample jsonb, remaining bigint)
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+    v_origin_id bigint;
+    v_quar_id bigint;
+    v_moved            bigint;
+    v_sample           jsonb;
+    v_remaining        bigint;
+    v_origin_content_type     text;
+    v_origin_owner_id         text;
+    v_origin_embedding_model  text;
+    v_origin_model_version    text;
+    v_origin_dimension        int;
+    v_collision_count  bigint;
+    v_collision_sample text[];
+    v_sample_limit     int;
+    v_row_limit        int;
+BEGIN
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+    IF dim NOT IN (384, 768, 1024) THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: unsupported dim %. Supported values: 384, 768, 1024',
+            dim;
+    END IF;
+
+    -- A non-positive bound is a caller error, not "unbounded". The whole point
+    -- of this function is the bound; silently removing it would hand back the
+    -- 58-second transaction this exists to prevent.
+    IF COALESCE(p_row_limit, 0) <= 0 THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: p_row_limit must be positive, got %. Use nexus.gc_quarantine_orphans for the unbounded sweep.',
+            p_row_limit
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    v_sample_limit := LEAST(GREATEST(COALESCE(p_sample_limit, 20), 0), 5000);
+    v_row_limit    := LEAST(p_row_limit, 100000);
+
+    PERFORM set_config('lock_timeout', '2000', true);
+    PERFORM set_config('statement_timeout', '25000', true);
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+    EXCEPTION
+        WHEN lock_not_available THEN
+            -- nexus-a6mon requirement 4: name the caller's OWN in-flight call as
+            -- a possibility. The unbounded form advised "retry", which cannot
+            -- succeed while the holder IS the caller's previous, still-committing
+            -- call -- the exact state a cut-then-resubmit loop produces.
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer holds it, OR your own previous bounded call is still committing after the edge cut you. Poll pg_stat_activity for an active sweep on this collection before retrying; a fixed sleep builds a lock convoy.',
+                p_tenant_id, p_collection
+                USING ERRCODE = 'lock_not_available';
+    END;
+
+    -- THE VICTIM SET, chosen ONCE and ordered for deterministic progress.
+    -- RDR-192 Step 8 (nexus-wbfpw.16): a candidate is reapable(c), nexus.chunk_is_reapable
+    -- (vectors-021): no own-collection manifest row in any owner state, last_written_at past
+    -- the grace (default 30 days), not a quarantine sibling. The DELETE below re-checks it on
+    -- the target row, so a refresh that lands after the victim set was chosen wins at the
+    -- READ COMMITTED recheck and the chunk stays.
+    CREATE TEMP TABLE IF NOT EXISTS _a6mon_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+    DELETE FROM _a6mon_victim;
+    INSERT INTO _a6mon_victim(chash)
+    SELECT c.chash
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+     ORDER BY c.chash
+     LIMIT v_row_limit;
+
+    IF NOT EXISTS (SELECT 1 FROM _a6mon_victim) THEN
+        RETURN QUERY SELECT 0::bigint, NULL::jsonb, 0::bigint;
+        RETURN;
+    END IF;
+
+    -- Cross-dim collision guard, same contract as the unbounded form
+    -- (vectors-004's N7 guard, T2 22454) but scoped to this batch.
+    SELECT count(*),
+           COALESCE(array_agg(encode(x.chash, 'hex') ORDER BY x.chash), '{}'::text[])
+      INTO v_collision_count, v_collision_sample
+      FROM (
+        SELECT c.chash,
+               CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                    WHEN c.embedding_768  IS NOT NULL THEN 768
+                    WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim,
+               CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                    WHEN e.embedding_768  IS NOT NULL THEN 768
+                    WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+          FROM nexus.chunks c
+          JOIN _a6mon_victim v ON v.chash = c.chash
+          JOIN nexus.chunks e
+            ON e.tenant_id  = p_tenant_id
+           AND (e.collection_id = v_quar_id OR (e.collection_id IS NULL AND e.collection = p_quarantine_collection AND p_quarantine_collection <> ''))
+           AND e.chash      = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+      ) x
+     WHERE x.src_dim IS DISTINCT FROM x.existing_dim;
+
+    IF v_collision_count > 0 THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=%. Sample chashes: %. Refusing to overwrite.',
+            v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+            USING ERRCODE = 'unique_violation';
+    END IF;
+
+    -- nexus-0rxvg: the quarantine sibling's attributes are copied from the
+    -- ORIGIN's registered row, never parsed from the sibling's own name. The
+    -- catalog-037-1 body split p_quarantine_collection on '__', so for the
+    -- production shape quarantine-<ct>__owner__model__vN the first segment
+    -- carried the prefix and the sibling registered with content_type
+    -- 'quarantine-<ct>' and no dimension -- the defect hygiene-005-1 retired
+    -- in the unbounded twin. PgVectorRepository.quarantineOrphansBounded
+    -- resolves dim from the origin before reaching this function, so an
+    -- unregistered origin is a fail-loud precondition here, as there.
+    SELECT content_type, owner_id, embedding_model, model_version, dimension
+      INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+           v_origin_model_version, v_origin_dimension
+      FROM nexus.catalog_collections
+     WHERE tenant_id = p_tenant_id AND name = p_collection;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from the quarantine sibling name (nexus-0rxvg, as hygiene-005-1); register the origin before quarantining orphans',
+            p_collection, p_tenant_id;
+    END IF;
+
+    INSERT INTO nexus.catalog_collections AS cc0
+        (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+    VALUES (
+        p_tenant_id, p_quarantine_collection,
+        v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+        v_origin_model_version, v_origin_dimension, 'quarantine'
+    )
+    ON CONFLICT (tenant_id, name) WHERE superseded_by = '' AND superseded_by_id IS NULL DO UPDATE
+      SET content_type    = EXCLUDED.content_type,
+          owner_id        = EXCLUDED.owner_id,
+          embedding_model = EXCLUDED.embedding_model,
+          model_version   = EXCLUDED.model_version,
+          dimension       = EXCLUDED.dimension,
+          superseded_by_id = CASE WHEN cc0.superseded_by = '' THEN NULL
+                 ELSE COALESCE(cc0.superseded_by_id,
+                               (SELECT s.collection_id FROM nexus.catalog_collections s
+                                 WHERE s.tenant_id = cc0.tenant_id AND s.name = cc0.superseded_by),
+                               cc0.collection_id) END
+      WHERE cc0.lifecycle_state = 'quarantine';
+
+    -- nexus-p2m1x.39 (RDR-229 P4.G; linda 2026-12-18, narrowing the nexus-p2m1x.28 rule of 2026-11-25): only a QUARANTINE row is refreshed with the ORIGIN's tuple. For a
+    -- quarantine row that is the designed heal, and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the sibling's name
+    -- is never refreshed, so the WHERE above skips it, FOUND is false, and the call refuses here by name (22023): nothing moved, no tuple copied onto it, whether or not
+    -- another live row holds the origin's tuple and whether or not the live tuple index exists yet. The remedy is on that row, not in this function. Before the RDR-229 P4.1 name-column drop (held, not yet released) a rename does not free the name for a row that holds chunks (see the held-name check below), so the remedy is: rename it away; if the move then refuses with the held-name message its chunks still carry the name, and quarantine for this origin waits for that drop or the row is deleted by its new name; if nx collection rename reports it not found it holds no chunks and nx collection delete removes no vectors; if the rename is refused (gate3_latch or name_key_drop_move) delete is the only way to free the name before the drop. Delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows); no command counts a chunkless row's documents (nx collection info lists only collections that hold a chunk), so the message names no such check. No command sets a quarantine lifecycle on an existing row.
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: the row named % is not a quarantine collection (it bears the quarantine sibling name of origin %); nothing moved; free the name by renaming that collection away (nx collection rename --force-prefix-change % <new name>); if the move then refuses with the held-name message, its chunks still carry the name until the RDR-229 P4.1 name-column drop (held, not yet released, no date), so quarantine for that origin waits for that drop, or you delete it by its new name (nx collection delete <new name>); if the rename reports the collection not found, the row holds no chunks, and nx collection delete % removes no vectors; if the rename is refused (gate3_latch or name_key_drop_move), delete (nx collection delete %) is the only way to free the name before the drop; delete removes the chunks of the row (if any), its catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); until then it blocks quarantine for that origin',
+            p_quarantine_collection, p_collection, p_quarantine_collection, p_quarantine_collection, p_quarantine_collection
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- nexus-p2m1x.39 round 4 (RDR-229 P4.G, linda 2026-12-18; option b): the chunk upsert below arbitrates on the chunk NAME key (tenant_id, collection, chash, embedding_model), and a one-row rename keeps a
+    -- chunk's name column at the old label (CollectionOneRowRename). So a collection that was renamed away from this sibling name still has chunks whose name column reads it, and the upsert's DO UPDATE would
+    -- re-point such a chunk to the sibling (copying the origin's text and embedding over its own) when the origin's orphan shares its chash, and the origin copy is then deleted: the renamed collection loses a chunk.
+    -- Refuse before any chunk write (22023, a marker the HTTP layer and the reaper recognise) when any chunk of this tenant names the sibling and belongs to another collection id than the sibling's live row; nothing
+    -- moved (the sibling registration above is rolled back with the call). A chunk with no id is the sibling's own (the name arm). Rename does not rewrite chunk name columns, so it cannot free the name before the
+    -- RDR-229 P4.1 name-column drop (held, not yet released, no date), which drops the column; post-drop the chunk key is the id and this cannot happen, so the post-drop bodies carry no such check.
+    -- Why "collection_id IS NOT NULL" drops nothing (round 5, L1): a rename that frees a name is the one-row rename, and it refuses before the gate 3 latch (RenameGuard.requireOneRow, reason gate3_latch). Gate 3 cannot
+    -- latch until every stamp move is complete, and a stamp label is complete only while its CHECKs are VALID (CompletionCheck: "A stamp label is complete only while its table's CHECKs are present and validated", and the
+    -- gate list below it); for nexus.chunks that includes chunks_collection_id_not_null (vectors-068, NOT VALID, validated by the on_complete of rdr229-stamp-chunks). So a renamed squatter's chunks never have a NULL
+    -- collection_id, and the NOT NULL arm excludes only the sibling's own rows that are not stamped yet.
+    -- Only a LIVE holder holds the name (coordinator decision, round 5): a chunk counts only when its collection_id is a catalog_collections row with superseded_by_id IS NULL (a dormant collection is live here). A chunk whose
+    -- id names no live row belongs to a collection that no longer exists or to a retired tombstone, and a retired collection is not read, so the upsert re-points such a chunk to the new sibling: when it shares its chash and
+    -- embedding model with an origin orphan it is the same content, the row becomes the sibling's and the origin copy is deleted (pinned by aMove_repointsARetiredTombstonesChunkThatSharesTheOrphansChash); refusing on it would
+    -- block quarantine on rows nobody reads. nx collection delete removes the holder's chunks (CatalogRepository.deleteCollection), so after it the name is free. The holder's name always resolves from its live row (round 5, L2).
+    -- What is probed (round 7, R1): nexus.chunks only, the one table this body writes whose arbiter is the name key. canary_query_ring and chunk_orphaned_at are not probed. The live ring writer (vectors-078-8, form A)
+    -- refreshes a ring row by collection_id and, on a name-key unique_violation, skips the entry without a restamp; its DO UPDATE on the name key is in that changeset's rollback block only. A chunk_orphaned_at row has a foreign key to
+    -- a chunk of the same name and collection id, so the chunk probe sees every name a row of that table holds.
+    -- Why the other tables of ArbiterTwins.ALL need no probe: this body never writes them, and their Java writers arbitrate on the id key once gate 3 holds (the Java list: chash_remap RemapRepository.java:188, taxonomy_meta
+    -- TaxonomyRepository.java:1770, :2269 and :2494, document_aspects AspectRepository.java:384, :815 and :893, taxonomy_centroids TaxonomyCentroidRepository.java:185; topics are a generated id and a plain insert
+    -- (TaxonomyRepository.java:415); pdf_pipeline inserts DO NOTHING and re-reads by id (PipelineRepository.java:305)), and the ring writer's forward body never restamps (vectors-078-8). A stale name row of those tables therefore
+    -- fails a write loud (23505) or is skipped, and is never re-pointed.
+    -- Pinned by QuarantineMoverRenameRemedyIntegrationTest (the renamed squatter, the delete follow-through, a dormant holder, a retired tombstone with and without a shared chash).
+    DECLARE
+        v_held_name text;
+        v_sibling_id bigint;
+    BEGIN
+        SELECT s.collection_id INTO v_sibling_id FROM nexus.catalog_collections s
+         WHERE s.tenant_id = p_tenant_id AND s.name = p_quarantine_collection AND s.superseded_by = '' AND s.superseded_by_id IS NULL;
+        SELECT h.name INTO v_held_name
+          FROM nexus.chunks ch
+          JOIN nexus.catalog_collections h ON h.tenant_id = ch.tenant_id AND h.collection_id = ch.collection_id AND h.superseded_by_id IS NULL
+         WHERE ch.tenant_id = p_tenant_id AND ch.collection = p_quarantine_collection AND ch.collection_id IS NOT NULL
+           AND ch.collection_id IS DISTINCT FROM v_sibling_id
+         LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: the quarantine sibling name is still carried by chunks of another collection: the chunks of the collection % still carry the name % in their collection name column (a rename keeps it until the RDR-229 P4.1 name-column drop, held and not yet released), and moving origin % would re-point them to the sibling; nothing moved; a rename does not free the name; quarantine for that origin waits for that drop, or delete that collection (nx collection delete %), which deletes its chunks, catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows)',
+                v_held_name, p_quarantine_collection, p_collection, v_held_name
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    END;
+
+    -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+    -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+    -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+    FOR v_p35b_try IN 1 .. 2 LOOP
+        BEGIN
+            -- created_at CARRIED THROUGH (nexus-a6mon's second finding): the unbounded
+        -- form omits it, so the default restamps every moved row to quarantine time
+        -- and the collection's generation history is destroyed.
+        -- RDR-225: embedding_model rides with the row; the arbiter is the four-column primary key.
+        INSERT INTO nexus.chunks (tenant_id, collection, chash, chunk_text,
+                                   embedding_384, embedding_768, embedding_1024,
+                                   metadata, created_at, embedding_model, collection_id)
+        SELECT p_tenant_id, p_quarantine_collection, c.chash, c.chunk_text,
+               c.embedding_384, c.embedding_768, c.embedding_1024,
+               COALESCE(c.metadata, '{}'::jsonb)
+                 || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                        'origin_collection', p_collection)
+                 || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                     (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                       WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection))),
+               c.created_at, c.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection)
+          FROM nexus.chunks c
+          JOIN _a6mon_victim v ON v.chash = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+        ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE
+          SET chunk_text     = EXCLUDED.chunk_text,
+              embedding_384  = EXCLUDED.embedding_384,
+              embedding_768  = EXCLUDED.embedding_768,
+              embedding_1024 = EXCLUDED.embedding_1024,
+              metadata       = EXCLUDED.metadata,
+              created_at     = EXCLUDED.created_at,
+              collection_id  = EXCLUDED.collection_id;
+            EXIT;
+        EXCEPTION WHEN unique_violation THEN
+            GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+            IF v_p35b_try = 2 OR NOT EXISTS (
+                    SELECT 1
+                      FROM pg_catalog.pg_class ic
+                      JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                      JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                     WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                       AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                       AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                           = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+
+    WITH del AS (
+        DELETE FROM nexus.chunks c
+         USING _a6mon_victim v
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+           AND c.chash = v.chash
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+        RETURNING c.tenant_id, c.collection, c.chash, c.embedding_model,
+                  left(c.chunk_text, 80) AS text_prefix
+    ),
+    counted AS (SELECT count(*) AS n FROM del),
+    sampled AS (
+        SELECT jsonb_agg(jsonb_build_object('chash', encode(lim.chash, 'hex'), 'title', lim.title,
+                                            'text_prefix', lim.text_prefix)) AS s
+          FROM (SELECT d.chash, d.text_prefix,
+                       (SELECT od.title
+                          FROM nexus.catalog_document_chunks oc
+                          JOIN nexus.catalog_documents od
+                            ON od.tenant_id = oc.tenant_id AND od.tumbler = oc.doc_id
+                         WHERE oc.tenant_id = d.tenant_id
+                           AND oc.chash = d.chash
+                           AND oc.embedding_model = d.embedding_model
+                           AND od.deleted_at IS NULL
+                         ORDER BY COALESCE((oc.collection_id = v_origin_id OR (oc.collection_id IS NULL AND oc.collection = p_collection AND p_collection <> '')), false) DESC, oc.doc_id
+                         LIMIT 1) AS title
+                  FROM del d
+                 LIMIT v_sample_limit) lim
+    )
+    SELECT counted.n, sampled.s INTO v_moved, v_sample FROM counted, sampled;
+
+    -- What is LEFT after this commit, so the caller has a terminator it does not
+    -- have to invent from a stalling count.
+    SELECT count(*) INTO v_remaining
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL));
+
+    -- nexus-a6mon requirement 5: instrument it. The unbounded form logged only
+    -- the edge's 499 -- no completion line, no timing, nothing between the cut
+    -- and the eventual commit.
+    INSERT INTO nexus.gc_audit
+        (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+    VALUES (
+        p_tenant_id, 'gc_quarantine_orphans_bounded', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection), 'engine', false, v_moved,
+        COALESCE(
+            (SELECT jsonb_agg(elem->>'chash') FROM jsonb_array_elements(COALESCE(v_sample, '[]'::jsonb)) elem),
+            '[]'::jsonb),
+        jsonb_build_object(
+            'quarantine_collection', p_quarantine_collection,
+            'sample_limit', v_sample_limit,
+            'row_limit', v_row_limit,
+            'remaining_after', v_remaining,
+            'chashes_is_sample', true));
+
+    RETURN QUERY SELECT v_moved, v_sample, v_remaining;
+END;
+$function$;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false"><![CDATA[
+    CREATE OR REPLACE FUNCTION nexus.gc_quarantine_orphans_bounded(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer)
+     RETURNS TABLE(moved bigint, sample jsonb, remaining bigint)
+     LANGUAGE plpgsql
+    AS $function$
+    DECLARE
+        v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+        v_origin_id bigint;
+        v_quar_id bigint;
+        v_moved            bigint;
+        v_sample           jsonb;
+        v_remaining        bigint;
+        v_origin_content_type     text;
+        v_origin_owner_id         text;
+        v_origin_embedding_model  text;
+        v_origin_model_version    text;
+        v_origin_dimension        int;
+        v_collision_count  bigint;
+        v_collision_sample text[];
+        v_sample_limit     int;
+        v_row_limit        int;
+    BEGIN
+        SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection;
+        SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+        IF dim NOT IN (384, 768, 1024) THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: unsupported dim %. Supported values: 384, 768, 1024',
+                dim;
+        END IF;
+    
+        -- A non-positive bound is a caller error, not "unbounded". The whole point
+        -- of this function is the bound; silently removing it would hand back the
+        -- 58-second transaction this exists to prevent.
+        IF COALESCE(p_row_limit, 0) <= 0 THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: p_row_limit must be positive, got %. Use nexus.gc_quarantine_orphans for the unbounded sweep.',
+                p_row_limit
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    
+        v_sample_limit := LEAST(GREATEST(COALESCE(p_sample_limit, 20), 0), 5000);
+        v_row_limit    := LEAST(p_row_limit, 100000);
+    
+        PERFORM set_config('lock_timeout', '2000', true);
+        PERFORM set_config('statement_timeout', '25000', true);
+        BEGIN
+            PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+        EXCEPTION
+            WHEN lock_not_available THEN
+                -- nexus-a6mon requirement 4: name the caller's OWN in-flight call as
+                -- a possibility. The unbounded form advised "retry", which cannot
+                -- succeed while the holder IS the caller's previous, still-committing
+                -- call -- the exact state a cut-then-resubmit loop produces.
+                RAISE EXCEPTION
+                    'gc_quarantine_orphans_bounded: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer holds it, OR your own previous bounded call is still committing after the edge cut you. Poll pg_stat_activity for an active sweep on this collection before retrying; a fixed sleep builds a lock convoy.',
+                    p_tenant_id, p_collection
+                    USING ERRCODE = 'lock_not_available';
+        END;
+    
+        -- THE VICTIM SET, chosen ONCE and ordered for deterministic progress.
+        -- RDR-192 Step 8 (nexus-wbfpw.16): a candidate is reapable(c), nexus.chunk_is_reapable
+        -- (vectors-021): no own-collection manifest row in any owner state, last_written_at past
+        -- the grace (default 30 days), not a quarantine sibling. The DELETE below re-checks it on
+        -- the target row, so a refresh that lands after the victim set was chosen wins at the
+        -- READ COMMITTED recheck and the chunk stays.
+        CREATE TEMP TABLE IF NOT EXISTS _a6mon_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+        DELETE FROM _a6mon_victim;
+        INSERT INTO _a6mon_victim(chash)
+        SELECT c.chash
+          FROM nexus.chunks c
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+         ORDER BY c.chash
+         LIMIT v_row_limit;
+    
+        IF NOT EXISTS (SELECT 1 FROM _a6mon_victim) THEN
+            RETURN QUERY SELECT 0::bigint, NULL::jsonb, 0::bigint;
+            RETURN;
+        END IF;
+    
+        -- Cross-dim collision guard, same contract as the unbounded form
+        -- (vectors-004's N7 guard, T2 22454) but scoped to this batch.
+        SELECT count(*),
+               COALESCE(array_agg(encode(x.chash, 'hex') ORDER BY x.chash), '{}'::text[])
+          INTO v_collision_count, v_collision_sample
+          FROM (
+            SELECT c.chash,
+                   CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                        WHEN c.embedding_768  IS NOT NULL THEN 768
+                        WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim,
+                   CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                        WHEN e.embedding_768  IS NOT NULL THEN 768
+                        WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+              FROM nexus.chunks c
+              JOIN _a6mon_victim v ON v.chash = c.chash
+              JOIN nexus.chunks e
+                ON e.tenant_id  = p_tenant_id
+               AND (e.collection_id = v_quar_id OR (e.collection_id IS NULL AND e.collection = p_quarantine_collection AND p_quarantine_collection <> ''))
+               AND e.chash      = c.chash
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+          ) x
+         WHERE x.src_dim IS DISTINCT FROM x.existing_dim;
+    
+        IF v_collision_count > 0 THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=%. Sample chashes: %. Refusing to overwrite.',
+                v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+                USING ERRCODE = 'unique_violation';
+        END IF;
+    
+        -- nexus-0rxvg: the quarantine sibling's attributes are copied from the
+        -- ORIGIN's registered row, never parsed from the sibling's own name. The
+        -- catalog-037-1 body split p_quarantine_collection on '__', so for the
+        -- production shape quarantine-<ct>__owner__model__vN the first segment
+        -- carried the prefix and the sibling registered with content_type
+        -- 'quarantine-<ct>' and no dimension -- the defect hygiene-005-1 retired
+        -- in the unbounded twin. PgVectorRepository.quarantineOrphansBounded
+        -- resolves dim from the origin before reaching this function, so an
+        -- unregistered origin is a fail-loud precondition here, as there.
+        SELECT content_type, owner_id, embedding_model, model_version, dimension
+          INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+               v_origin_model_version, v_origin_dimension
+          FROM nexus.catalog_collections
+         WHERE tenant_id = p_tenant_id AND name = p_collection;
+    
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from the quarantine sibling name (nexus-0rxvg, as hygiene-005-1); register the origin before quarantining orphans',
+                p_collection, p_tenant_id;
+        END IF;
+    
+        INSERT INTO nexus.catalog_collections AS cc0
+            (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+        VALUES (
+            p_tenant_id, p_quarantine_collection,
+            v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+            v_origin_model_version, v_origin_dimension, 'quarantine'
+        )
+        ON CONFLICT (tenant_id, name) WHERE superseded_by = '' AND superseded_by_id IS NULL DO UPDATE
+          SET content_type    = EXCLUDED.content_type,
+              owner_id        = EXCLUDED.owner_id,
+              embedding_model = EXCLUDED.embedding_model,
+              model_version   = EXCLUDED.model_version,
+              dimension       = EXCLUDED.dimension,
+              superseded_by_id = CASE WHEN cc0.superseded_by = '' THEN NULL
+                     ELSE COALESCE(cc0.superseded_by_id,
+                                   (SELECT s.collection_id FROM nexus.catalog_collections s
+                                     WHERE s.tenant_id = cc0.tenant_id AND s.name = cc0.superseded_by),
+                                   cc0.collection_id) END
+          WHERE cc0.lifecycle_state = 'quarantine'
+             OR to_regclass('nexus.catalog_collections_live_tuple_uq') IS NULL
+             OR NOT EXISTS (SELECT 1 FROM nexus.catalog_collections h
+                             WHERE h.tenant_id       = cc0.tenant_id
+                               AND h.collection_id  <> cc0.collection_id
+                               AND h.superseded_by   = ''
+                               AND h.lifecycle_state <> 'quarantine'
+                               AND h.content_type    = EXCLUDED.content_type
+                               AND h.owner_id        = EXCLUDED.owner_id
+                               AND h.embedding_model = EXCLUDED.embedding_model
+                               AND h.model_version   = EXCLUDED.model_version);
+    
+        -- nexus-p2m1x.28 (linda 2026-11-25): the refresh above copies the ORIGIN's tuple onto a row that bears the sibling's name. For a quarantine row
+        -- that is the designed heal and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the name
+        -- is inside the index, so, where the index is in force, the copy is skipped by the WHERE when another live row (the origin, as a rule) already holds that
+        -- tuple, and the call refuses here by name: nothing moved, no second live holder, never a bare 23505. A non-quarantine row with no live twin of the tuple,
+        -- and every row where the index does not exist yet (it waits for the re-own move), is refreshed as before.
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: the row named % is not a quarantine collection and another live collection already holds the tuple of origin % that the quarantine sibling would copy onto it; nothing moved (the live tuple index allows one live holder of a tuple)',
+                p_quarantine_collection, p_collection
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    
+        -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+        -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+        -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+        FOR v_p35b_try IN 1 .. 2 LOOP
+            BEGIN
+                -- created_at CARRIED THROUGH (nexus-a6mon's second finding): the unbounded
+            -- form omits it, so the default restamps every moved row to quarantine time
+            -- and the collection's generation history is destroyed.
+            -- RDR-225: embedding_model rides with the row; the arbiter is the four-column primary key.
+            INSERT INTO nexus.chunks (tenant_id, collection, chash, chunk_text,
+                                       embedding_384, embedding_768, embedding_1024,
+                                       metadata, created_at, embedding_model, collection_id)
+            SELECT p_tenant_id, p_quarantine_collection, c.chash, c.chunk_text,
+                   c.embedding_384, c.embedding_768, c.embedding_1024,
+                   COALESCE(c.metadata, '{}'::jsonb)
+                     || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                            'origin_collection', p_collection)
+                     || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                         (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                           WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection))),
+                   c.created_at, c.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection)
+              FROM nexus.chunks c
+              JOIN _a6mon_victim v ON v.chash = c.chash
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+            ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE
+              SET chunk_text     = EXCLUDED.chunk_text,
+                  embedding_384  = EXCLUDED.embedding_384,
+                  embedding_768  = EXCLUDED.embedding_768,
+                  embedding_1024 = EXCLUDED.embedding_1024,
+                  metadata       = EXCLUDED.metadata,
+                  created_at     = EXCLUDED.created_at,
+                  collection_id  = EXCLUDED.collection_id;
+                EXIT;
+            EXCEPTION WHEN unique_violation THEN
+                GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+                IF v_p35b_try = 2 OR NOT EXISTS (
+                        SELECT 1
+                          FROM pg_catalog.pg_class ic
+                          JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                          JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                         WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                           AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                           AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                                  FROM pg_catalog.pg_attribute a
+                                 WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                               = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                    RAISE;
+                END IF;
+            END;
+        END LOOP;
+    
+        WITH del AS (
+            DELETE FROM nexus.chunks c
+             USING _a6mon_victim v
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+               AND c.chash = v.chash
+               AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+            RETURNING c.tenant_id, c.collection, c.chash, c.embedding_model,
+                      left(c.chunk_text, 80) AS text_prefix
+        ),
+        counted AS (SELECT count(*) AS n FROM del),
+        sampled AS (
+            SELECT jsonb_agg(jsonb_build_object('chash', encode(lim.chash, 'hex'), 'title', lim.title,
+                                                'text_prefix', lim.text_prefix)) AS s
+              FROM (SELECT d.chash, d.text_prefix,
+                           (SELECT od.title
+                              FROM nexus.catalog_document_chunks oc
+                              JOIN nexus.catalog_documents od
+                                ON od.tenant_id = oc.tenant_id AND od.tumbler = oc.doc_id
+                             WHERE oc.tenant_id = d.tenant_id
+                               AND oc.chash = d.chash
+                               AND oc.embedding_model = d.embedding_model
+                               AND od.deleted_at IS NULL
+                             ORDER BY COALESCE((oc.collection_id = v_origin_id OR (oc.collection_id IS NULL AND oc.collection = p_collection AND p_collection <> '')), false) DESC, oc.doc_id
+                             LIMIT 1) AS title
+                      FROM del d
+                     LIMIT v_sample_limit) lim
+        )
+        SELECT counted.n, sampled.s INTO v_moved, v_sample FROM counted, sampled;
+    
+        -- What is LEFT after this commit, so the caller has a terminator it does not
+        -- have to invent from a stalling count.
+        SELECT count(*) INTO v_remaining
+          FROM nexus.chunks c
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, NULL));
+    
+        -- nexus-a6mon requirement 5: instrument it. The unbounded form logged only
+        -- the edge's 499 -- no completion line, no timing, nothing between the cut
+        -- and the eventual commit.
+        INSERT INTO nexus.gc_audit
+            (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+        VALUES (
+            p_tenant_id, 'gc_quarantine_orphans_bounded', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection), 'engine', false, v_moved,
+            COALESCE(
+                (SELECT jsonb_agg(elem->>'chash') FROM jsonb_array_elements(COALESCE(v_sample, '[]'::jsonb)) elem),
+                '[]'::jsonb),
+            jsonb_build_object(
+                'quarantine_collection', p_quarantine_collection,
+                'sample_limit', v_sample_limit,
+                'row_limit', v_row_limit,
+                'remaining_after', v_remaining,
+                'chashes_is_sample', true));
+    
+        RETURN QUERY SELECT v_moved, v_sample, v_remaining;
+    END;
+    $function$;
+    ]]></sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="vectors-099-3" author="nexus-p2m1x.39">
+        <preConditions onFail="MARK_RAN" onError="HALT" onFailMessage="vectors-099-3 skipped: nexus.chunks has no collection column (the drop move has run); the post-drop changeset rdr229-p4g-quarantine-mover-refuse-non-quarantine writes the post-drop body">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = to_regclass('nexus.chunks') AND a.attname = 'collection' AND a.attnum &gt; 0 AND NOT a.attisdropped) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>nexus.reaper_quarantine_chunks: the quarantine sibling refresh (ON CONFLICT DO UPDATE) runs only on a quarantine row; every other row bearing the sibling's name is refused (22023) with the remedy named, nothing moved (RDR-229 P4.G, nexus-p2m1x.39). Pre-drop body (vectors-085-3's text with the WHERE narrowed). DATA EFFECT: none; a function redefinition. Rollback restores vectors-085-3's body.</comment>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.reaper_quarantine_chunks(p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_row_limit integer, p_grace interval, p_floor_fraction double precision, p_floor_min_chunks integer, p_dry_run boolean)
+ RETURNS TABLE(moved bigint, reapable_count bigint, total_count bigint, refused boolean, remaining bigint)
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+    v_origin_id bigint;
+    v_quar_id bigint;
+    v_moved                   bigint;
+    v_chashes                 jsonb;
+    v_reapable                bigint;
+    v_total                   bigint;
+    v_row_limit               int;
+    v_collision_count         bigint;
+    v_collision_sample        text[];
+    v_origin_content_type     text;
+    v_origin_owner_id         text;
+    v_origin_embedding_model  text;
+    v_origin_model_version    text;
+    v_origin_dimension        int;
+BEGIN
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+    IF COALESCE(p_row_limit, 0) <= 0 THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: p_row_limit must be positive, got %', p_row_limit
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF p_floor_fraction IS NULL OR p_floor_fraction < 0 OR p_floor_fraction > 1
+       OR p_floor_min_chunks IS NULL OR p_floor_min_chunks < 0 THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: the floor must be a fraction in [0, 1] and a non-negative minimum, got % / %',
+            p_floor_fraction, p_floor_min_chunks
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    v_row_limit := LEAST(p_row_limit, 5000);
+
+    IF p_dry_run THEN
+        SELECT count(*),
+               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace)))
+          INTO v_total, v_reapable
+          FROM nexus.chunks c
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''));
+        RETURN QUERY SELECT 0::bigint, v_reapable, v_total, false, v_reapable;
+        RETURN;
+    END IF;
+
+    PERFORM set_config('lock_timeout', '2000', true);
+    PERFORM set_config('statement_timeout', '25000', true);
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+    EXCEPTION
+        WHEN lock_not_available THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer holds it; the reaper skips this collection until its next pass',
+                p_tenant_id, p_collection
+                USING ERRCODE = 'lock_not_available';
+    END;
+
+    -- Counted again UNDER the gate: the dry run's snapshot may be a pass old, and the floor must be judged
+    -- on what is true while no manifest writer can move the ground.
+    SELECT count(*),
+           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace)))
+      INTO v_total, v_reapable
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''));
+
+    IF v_reapable = 0 THEN
+        RETURN QUERY SELECT 0::bigint, 0::bigint, v_total, false, 0::bigint;
+        RETURN;
+    END IF;
+
+    -- The floor on the move (see the header). Same shape as gc_expire_quarantine's: at least the minimum, and
+    -- strictly more than the fraction.
+    IF v_reapable >= p_floor_min_chunks AND v_reapable::float8 / v_total::float8 > p_floor_fraction THEN
+        RETURN QUERY SELECT 0::bigint, v_reapable, v_total, true, v_reapable;
+        RETURN;
+    END IF;
+
+    -- THE VICTIM SET, chosen once and ordered for deterministic progress.
+    CREATE TEMP TABLE IF NOT EXISTS _x9_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+    DELETE FROM _x9_victim;
+    INSERT INTO _x9_victim(chash)
+    SELECT c.chash
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace))
+     ORDER BY c.chash
+     LIMIT v_row_limit;
+
+    -- Cross-dim collision guard (vectors-004's N7 guard): the unified PK cannot hold two different-dim rows.
+    SELECT count(*),
+           COALESCE(array_agg(encode(x.chash, 'hex') ORDER BY x.chash), '{}'::text[])
+      INTO v_collision_count, v_collision_sample
+      FROM (
+        SELECT c.chash,
+               CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                    WHEN c.embedding_768  IS NOT NULL THEN 768
+                    WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim,
+               CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                    WHEN e.embedding_768  IS NOT NULL THEN 768
+                    WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+          FROM nexus.chunks c
+          JOIN _x9_victim v ON v.chash = c.chash
+          JOIN nexus.chunks e
+            ON e.tenant_id  = p_tenant_id
+           AND (e.collection_id = v_quar_id OR (e.collection_id IS NULL AND e.collection = p_quarantine_collection AND p_quarantine_collection <> ''))
+           AND e.chash      = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+      ) x
+     WHERE x.src_dim IS DISTINCT FROM x.existing_dim;
+
+    IF v_collision_count > 0 THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=%. Sample chashes: %. Refusing to overwrite.',
+            v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+            USING ERRCODE = 'unique_violation';
+    END IF;
+
+    -- The sibling's attributes come from the ORIGIN's registered row, never from a name (RDR-204,
+    -- hygiene-005-1). An unregistered origin is a fail-loud precondition.
+    SELECT content_type, owner_id, embedding_model, model_version, dimension
+      INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+           v_origin_model_version, v_origin_dimension
+      FROM nexus.catalog_collections
+     WHERE tenant_id = p_tenant_id AND name = p_collection;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from a name; register the origin before quarantining chunks',
+            p_collection, p_tenant_id;
+    END IF;
+
+    INSERT INTO nexus.catalog_collections AS cc0
+        (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+    VALUES (
+        p_tenant_id, p_quarantine_collection,
+        v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+        v_origin_model_version, v_origin_dimension, 'quarantine'
+    )
+    ON CONFLICT (tenant_id, name) WHERE superseded_by = '' AND superseded_by_id IS NULL DO UPDATE
+      SET content_type    = EXCLUDED.content_type,
+          owner_id        = EXCLUDED.owner_id,
+          embedding_model = EXCLUDED.embedding_model,
+          model_version   = EXCLUDED.model_version,
+          dimension       = EXCLUDED.dimension,
+          superseded_by_id = CASE WHEN cc0.superseded_by = '' THEN NULL
+                 ELSE COALESCE(cc0.superseded_by_id,
+                               (SELECT s.collection_id FROM nexus.catalog_collections s
+                                 WHERE s.tenant_id = cc0.tenant_id AND s.name = cc0.superseded_by),
+                               cc0.collection_id) END
+      WHERE cc0.lifecycle_state = 'quarantine';
+
+    -- nexus-p2m1x.39 (RDR-229 P4.G; linda 2026-12-18, narrowing the nexus-p2m1x.28 rule of 2026-11-25): only a QUARANTINE row is refreshed with the ORIGIN's tuple. For a
+    -- quarantine row that is the designed heal, and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the sibling's name
+    -- is never refreshed, so the WHERE above skips it, FOUND is false, and the call refuses here by name (22023): nothing moved, no tuple copied onto it, whether or not
+    -- another live row holds the origin's tuple and whether or not the live tuple index exists yet. The remedy is on that row, not in this function. Before the RDR-229 P4.1 name-column drop (held, not yet released) a rename does not free the name for a row that holds chunks (see the held-name check below), so the remedy is: rename it away; if the move then refuses with the held-name message its chunks still carry the name, and quarantine for this origin waits for that drop or the row is deleted by its new name; if nx collection rename reports it not found it holds no chunks and nx collection delete removes no vectors; if the rename is refused (gate3_latch or name_key_drop_move) delete is the only way to free the name before the drop. Delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows); no command counts a chunkless row's documents (nx collection info lists only collections that hold a chunk), so the message names no such check. No command sets a quarantine lifecycle on an existing row.
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: the row named % is not a quarantine collection (it bears the quarantine sibling name of origin %); nothing moved; free the name by renaming that collection away (nx collection rename --force-prefix-change % <new name>); if the move then refuses with the held-name message, its chunks still carry the name until the RDR-229 P4.1 name-column drop (held, not yet released, no date), so quarantine for that origin waits for that drop, or you delete it by its new name (nx collection delete <new name>); if the rename reports the collection not found, the row holds no chunks, and nx collection delete % removes no vectors; if the rename is refused (gate3_latch or name_key_drop_move), delete (nx collection delete %) is the only way to free the name before the drop; delete removes the chunks of the row (if any), its catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); until then it blocks quarantine for that origin',
+            p_quarantine_collection, p_collection, p_quarantine_collection, p_quarantine_collection, p_quarantine_collection
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- nexus-p2m1x.39 round 4 (RDR-229 P4.G, linda 2026-12-18; option b): the chunk upsert below arbitrates on the chunk NAME key (tenant_id, collection, chash, embedding_model), and a one-row rename keeps a
+    -- chunk's name column at the old label (CollectionOneRowRename). So a collection that was renamed away from this sibling name still has chunks whose name column reads it, and the upsert's DO UPDATE would
+    -- re-point such a chunk to the sibling (copying the origin's text and embedding over its own) when the origin's orphan shares its chash, and the origin copy is then deleted: the renamed collection loses a chunk.
+    -- Refuse before any chunk write (22023, a marker the HTTP layer and the reaper recognise) when any chunk of this tenant names the sibling and belongs to another collection id than the sibling's live row; nothing
+    -- moved (the sibling registration above is rolled back with the call). A chunk with no id is the sibling's own (the name arm). Rename does not rewrite chunk name columns, so it cannot free the name before the
+    -- RDR-229 P4.1 name-column drop (held, not yet released, no date), which drops the column; post-drop the chunk key is the id and this cannot happen, so the post-drop bodies carry no such check.
+    -- Why "collection_id IS NOT NULL" drops nothing (round 5, L1): a rename that frees a name is the one-row rename, and it refuses before the gate 3 latch (RenameGuard.requireOneRow, reason gate3_latch). Gate 3 cannot
+    -- latch until every stamp move is complete, and a stamp label is complete only while its CHECKs are VALID (CompletionCheck: "A stamp label is complete only while its table's CHECKs are present and validated", and the
+    -- gate list below it); for nexus.chunks that includes chunks_collection_id_not_null (vectors-068, NOT VALID, validated by the on_complete of rdr229-stamp-chunks). So a renamed squatter's chunks never have a NULL
+    -- collection_id, and the NOT NULL arm excludes only the sibling's own rows that are not stamped yet.
+    -- Only a LIVE holder holds the name (coordinator decision, round 5): a chunk counts only when its collection_id is a catalog_collections row with superseded_by_id IS NULL (a dormant collection is live here). A chunk whose
+    -- id names no live row belongs to a collection that no longer exists or to a retired tombstone, and a retired collection is not read, so the upsert re-points such a chunk to the new sibling: when it shares its chash and
+    -- embedding model with an origin orphan it is the same content, the row becomes the sibling's and the origin copy is deleted (pinned by aMove_repointsARetiredTombstonesChunkThatSharesTheOrphansChash); refusing on it would
+    -- block quarantine on rows nobody reads. nx collection delete removes the holder's chunks (CatalogRepository.deleteCollection), so after it the name is free. The holder's name always resolves from its live row (round 5, L2).
+    -- What is probed (round 7, R1): nexus.chunks only, the one table this body writes whose arbiter is the name key. canary_query_ring and chunk_orphaned_at are not probed. The live ring writer (vectors-078-8, form A)
+    -- refreshes a ring row by collection_id and, on a name-key unique_violation, skips the entry without a restamp; its DO UPDATE on the name key is in that changeset's rollback block only. A chunk_orphaned_at row has a foreign key to
+    -- a chunk of the same name and collection id, so the chunk probe sees every name a row of that table holds.
+    -- Why the other tables of ArbiterTwins.ALL need no probe: this body never writes them, and their Java writers arbitrate on the id key once gate 3 holds (the Java list: chash_remap RemapRepository.java:188, taxonomy_meta
+    -- TaxonomyRepository.java:1770, :2269 and :2494, document_aspects AspectRepository.java:384, :815 and :893, taxonomy_centroids TaxonomyCentroidRepository.java:185; topics are a generated id and a plain insert
+    -- (TaxonomyRepository.java:415); pdf_pipeline inserts DO NOTHING and re-reads by id (PipelineRepository.java:305)), and the ring writer's forward body never restamps (vectors-078-8). A stale name row of those tables therefore
+    -- fails a write loud (23505) or is skipped, and is never re-pointed.
+    -- Pinned by QuarantineMoverRenameRemedyIntegrationTest (the renamed squatter, the delete follow-through, a dormant holder, a retired tombstone with and without a shared chash).
+    DECLARE
+        v_held_name text;
+        v_sibling_id bigint;
+    BEGIN
+        SELECT s.collection_id INTO v_sibling_id FROM nexus.catalog_collections s
+         WHERE s.tenant_id = p_tenant_id AND s.name = p_quarantine_collection AND s.superseded_by = '' AND s.superseded_by_id IS NULL;
+        SELECT h.name INTO v_held_name
+          FROM nexus.chunks ch
+          JOIN nexus.catalog_collections h ON h.tenant_id = ch.tenant_id AND h.collection_id = ch.collection_id AND h.superseded_by_id IS NULL
+         WHERE ch.tenant_id = p_tenant_id AND ch.collection = p_quarantine_collection AND ch.collection_id IS NOT NULL
+           AND ch.collection_id IS DISTINCT FROM v_sibling_id
+         LIMIT 1;
+        IF FOUND THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: the quarantine sibling name is still carried by chunks of another collection: the chunks of the collection % still carry the name % in their collection name column (a rename keeps it until the RDR-229 P4.1 name-column drop, held and not yet released), and moving origin % would re-point them to the sibling; nothing moved; a rename does not free the name; quarantine for that origin waits for that drop, or delete that collection (nx collection delete %), which deletes its chunks, catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows)',
+                v_held_name, p_quarantine_collection, p_collection, v_held_name
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    END;
+
+    -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+    -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+    -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+    FOR v_p35b_try IN 1 .. 2 LOOP
+        BEGIN
+            -- The move: DELETE with the predicate in its own WHERE, copy through RETURNING, one statement. A chunk a
+        -- client refreshed after the victim set was chosen fails the recheck, is not deleted, and is not copied.
+        WITH del AS (
+            DELETE FROM nexus.chunks c
+             USING _x9_victim v
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+               AND c.chash = v.chash
+               AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace))
+            RETURNING c.chash, c.chunk_text, c.embedding_384, c.embedding_768, c.embedding_1024,
+                      c.metadata, c.created_at, c.embedding_model
+        ),
+        copied AS (
+            -- RDR-225: the moved row keeps its embedding_model (the quarantine sibling is registered under the
+            -- origin's model above); the arbiter is the four-column primary key.
+            INSERT INTO nexus.chunks (tenant_id, collection, chash, chunk_text,
+                                       embedding_384, embedding_768, embedding_1024,
+                                       metadata, created_at, embedding_model, collection_id)
+            SELECT p_tenant_id, p_quarantine_collection, d.chash, d.chunk_text,
+                   d.embedding_384, d.embedding_768, d.embedding_1024,
+                   COALESCE(d.metadata, '{}'::jsonb)
+                     || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                            'origin_collection', p_collection,
+                                            'quarantined_by', 'engine-reaper',
+                                            'reaper_quarantined_at', p_quarantined_at)
+                     || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                     (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                       WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection))),
+                   d.created_at, d.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection)
+              FROM del d
+            ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE
+              SET chunk_text     = EXCLUDED.chunk_text,
+                  embedding_384  = EXCLUDED.embedding_384,
+                  embedding_768  = EXCLUDED.embedding_768,
+                  embedding_1024 = EXCLUDED.embedding_1024,
+                  metadata       = EXCLUDED.metadata,
+                  created_at     = EXCLUDED.created_at,
+                  collection_id  = EXCLUDED.collection_id
+            RETURNING 1
+        )
+        SELECT count(*), COALESCE(jsonb_agg(encode(d.chash, 'hex')), '[]'::jsonb)
+          INTO v_moved, v_chashes
+          FROM del d;
+            EXIT;
+        EXCEPTION WHEN unique_violation THEN
+            GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+            IF v_p35b_try = 2 OR NOT EXISTS (
+                    SELECT 1
+                      FROM pg_catalog.pg_class ic
+                      JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                      JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                     WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                       AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                       AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                           = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+
+    IF v_moved > 0 THEN
+        INSERT INTO nexus.gc_audit
+            (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+        VALUES (
+            p_tenant_id, 'reaper_quarantine', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection), 'engine-reaper', false, v_moved, v_chashes,
+            jsonb_build_object(
+                'quarantine_collection', p_quarantine_collection,
+                'row_limit', v_row_limit,
+                'grace', COALESCE(p_grace::text, 'default'),
+                'floor_fraction', p_floor_fraction,
+                'floor_min_chunks', p_floor_min_chunks,
+                'reapable_before', v_reapable,
+                'total_before', v_total,
+                'remaining_after', GREATEST(v_reapable - v_moved, 0)));
+    END IF;
+
+    RETURN QUERY SELECT v_moved, v_reapable, v_total, false, GREATEST(v_reapable - v_moved, 0);
+END;
+$function$;
+]]></sql>
+        <rollback>
+            <sql splitStatements="false" stripComments="false"><![CDATA[
+    CREATE OR REPLACE FUNCTION nexus.reaper_quarantine_chunks(p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_row_limit integer, p_grace interval, p_floor_fraction double precision, p_floor_min_chunks integer, p_dry_run boolean)
+     RETURNS TABLE(moved bigint, reapable_count bigint, total_count bigint, refused boolean, remaining bigint)
+     LANGUAGE plpgsql
+    AS $function$
+    DECLARE
+        v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+        v_origin_id bigint;
+        v_quar_id bigint;
+        v_moved                   bigint;
+        v_chashes                 jsonb;
+        v_reapable                bigint;
+        v_total                   bigint;
+        v_row_limit               int;
+        v_collision_count         bigint;
+        v_collision_sample        text[];
+        v_origin_content_type     text;
+        v_origin_owner_id         text;
+        v_origin_embedding_model  text;
+        v_origin_model_version    text;
+        v_origin_dimension        int;
+    BEGIN
+        SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection;
+        SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection;
+        IF COALESCE(p_row_limit, 0) <= 0 THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: p_row_limit must be positive, got %', p_row_limit
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+        IF p_floor_fraction IS NULL OR p_floor_fraction < 0 OR p_floor_fraction > 1
+           OR p_floor_min_chunks IS NULL OR p_floor_min_chunks < 0 THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: the floor must be a fraction in [0, 1] and a non-negative minimum, got % / %',
+                p_floor_fraction, p_floor_min_chunks
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+        v_row_limit := LEAST(p_row_limit, 5000);
+    
+        IF p_dry_run THEN
+            SELECT count(*),
+                   count(*) FILTER (WHERE EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                         p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace)))
+              INTO v_total, v_reapable
+              FROM nexus.chunks c
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''));
+            RETURN QUERY SELECT 0::bigint, v_reapable, v_total, false, v_reapable;
+            RETURN;
+        END IF;
+    
+        PERFORM set_config('lock_timeout', '2000', true);
+        PERFORM set_config('statement_timeout', '25000', true);
+        BEGIN
+            PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+        EXCEPTION
+            WHEN lock_not_available THEN
+                RAISE EXCEPTION
+                    'reaper_quarantine_chunks: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer holds it; the reaper skips this collection until its next pass',
+                    p_tenant_id, p_collection
+                    USING ERRCODE = 'lock_not_available';
+        END;
+    
+        -- Counted again UNDER the gate: the dry run's snapshot may be a pass old, and the floor must be judged
+        -- on what is true while no manifest writer can move the ground.
+        SELECT count(*),
+               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace)))
+          INTO v_total, v_reapable
+          FROM nexus.chunks c
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''));
+    
+        IF v_reapable = 0 THEN
+            RETURN QUERY SELECT 0::bigint, 0::bigint, v_total, false, 0::bigint;
+            RETURN;
+        END IF;
+    
+        -- The floor on the move (see the header). Same shape as gc_expire_quarantine's: at least the minimum, and
+        -- strictly more than the fraction.
+        IF v_reapable >= p_floor_min_chunks AND v_reapable::float8 / v_total::float8 > p_floor_fraction THEN
+            RETURN QUERY SELECT 0::bigint, v_reapable, v_total, true, v_reapable;
+            RETURN;
+        END IF;
+    
+        -- THE VICTIM SET, chosen once and ordered for deterministic progress.
+        CREATE TEMP TABLE IF NOT EXISTS _x9_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+        DELETE FROM _x9_victim;
+        INSERT INTO _x9_victim(chash)
+        SELECT c.chash
+          FROM nexus.chunks c
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace))
+         ORDER BY c.chash
+         LIMIT v_row_limit;
+    
+        -- Cross-dim collision guard (vectors-004's N7 guard): the unified PK cannot hold two different-dim rows.
+        SELECT count(*),
+               COALESCE(array_agg(encode(x.chash, 'hex') ORDER BY x.chash), '{}'::text[])
+          INTO v_collision_count, v_collision_sample
+          FROM (
+            SELECT c.chash,
+                   CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                        WHEN c.embedding_768  IS NOT NULL THEN 768
+                        WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim,
+                   CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                        WHEN e.embedding_768  IS NOT NULL THEN 768
+                        WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+              FROM nexus.chunks c
+              JOIN _x9_victim v ON v.chash = c.chash
+              JOIN nexus.chunks e
+                ON e.tenant_id  = p_tenant_id
+               AND (e.collection_id = v_quar_id OR (e.collection_id IS NULL AND e.collection = p_quarantine_collection AND p_quarantine_collection <> ''))
+               AND e.chash      = c.chash
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+          ) x
+         WHERE x.src_dim IS DISTINCT FROM x.existing_dim;
+    
+        IF v_collision_count > 0 THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=%. Sample chashes: %. Refusing to overwrite.',
+                v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+                USING ERRCODE = 'unique_violation';
+        END IF;
+    
+        -- The sibling's attributes come from the ORIGIN's registered row, never from a name (RDR-204,
+        -- hygiene-005-1). An unregistered origin is a fail-loud precondition.
+        SELECT content_type, owner_id, embedding_model, model_version, dimension
+          INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+               v_origin_model_version, v_origin_dimension
+          FROM nexus.catalog_collections
+         WHERE tenant_id = p_tenant_id AND name = p_collection;
+    
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from a name; register the origin before quarantining chunks',
+                p_collection, p_tenant_id;
+        END IF;
+    
+        INSERT INTO nexus.catalog_collections AS cc0
+            (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+        VALUES (
+            p_tenant_id, p_quarantine_collection,
+            v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+            v_origin_model_version, v_origin_dimension, 'quarantine'
+        )
+        ON CONFLICT (tenant_id, name) WHERE superseded_by = '' AND superseded_by_id IS NULL DO UPDATE
+          SET content_type    = EXCLUDED.content_type,
+              owner_id        = EXCLUDED.owner_id,
+              embedding_model = EXCLUDED.embedding_model,
+              model_version   = EXCLUDED.model_version,
+              dimension       = EXCLUDED.dimension,
+              superseded_by_id = CASE WHEN cc0.superseded_by = '' THEN NULL
+                     ELSE COALESCE(cc0.superseded_by_id,
+                                   (SELECT s.collection_id FROM nexus.catalog_collections s
+                                     WHERE s.tenant_id = cc0.tenant_id AND s.name = cc0.superseded_by),
+                                   cc0.collection_id) END
+          WHERE cc0.lifecycle_state = 'quarantine'
+             OR to_regclass('nexus.catalog_collections_live_tuple_uq') IS NULL
+             OR NOT EXISTS (SELECT 1 FROM nexus.catalog_collections h
+                             WHERE h.tenant_id       = cc0.tenant_id
+                               AND h.collection_id  <> cc0.collection_id
+                               AND h.superseded_by   = ''
+                               AND h.lifecycle_state <> 'quarantine'
+                               AND h.content_type    = EXCLUDED.content_type
+                               AND h.owner_id        = EXCLUDED.owner_id
+                               AND h.embedding_model = EXCLUDED.embedding_model
+                               AND h.model_version   = EXCLUDED.model_version);
+    
+        -- nexus-p2m1x.28 (linda 2026-11-25): the refresh above copies the ORIGIN's tuple onto a row that bears the sibling's name. For a quarantine row
+        -- that is the designed heal and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the name
+        -- is inside the index, so, where the index is in force, the copy is skipped by the WHERE when another live row (the origin, as a rule) already holds that
+        -- tuple, and the call refuses here by name: nothing moved, no second live holder, never a bare 23505. A non-quarantine row with no live twin of the tuple,
+        -- and every row where the index does not exist yet (it waits for the re-own move), is refreshed as before.
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: the row named % is not a quarantine collection and another live collection already holds the tuple of origin % that the quarantine sibling would copy onto it; nothing moved (the live tuple index allows one live holder of a tuple)',
+                p_quarantine_collection, p_collection
+                USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+    
+        -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+        -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+        -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+        FOR v_p35b_try IN 1 .. 2 LOOP
+            BEGIN
+                -- The move: DELETE with the predicate in its own WHERE, copy through RETURNING, one statement. A chunk a
+            -- client refreshed after the victim set was chosen fails the recheck, is not deleted, and is not copied.
+            WITH del AS (
+                DELETE FROM nexus.chunks c
+                 USING _x9_victim v
+                 WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id OR (c.collection_id IS NULL AND c.collection = p_collection AND p_collection <> ''))
+                   AND c.chash = v.chash
+                   AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                         p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace))
+                RETURNING c.chash, c.chunk_text, c.embedding_384, c.embedding_768, c.embedding_1024,
+                          c.metadata, c.created_at, c.embedding_model
+            ),
+            copied AS (
+                -- RDR-225: the moved row keeps its embedding_model (the quarantine sibling is registered under the
+                -- origin's model above); the arbiter is the four-column primary key.
+                INSERT INTO nexus.chunks (tenant_id, collection, chash, chunk_text,
+                                           embedding_384, embedding_768, embedding_1024,
+                                           metadata, created_at, embedding_model, collection_id)
+                SELECT p_tenant_id, p_quarantine_collection, d.chash, d.chunk_text,
+                       d.embedding_384, d.embedding_768, d.embedding_1024,
+                       COALESCE(d.metadata, '{}'::jsonb)
+                         || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                                'origin_collection', p_collection,
+                                                'quarantined_by', 'engine-reaper',
+                                                'reaper_quarantined_at', p_quarantined_at)
+                         || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                         (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                           WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection))),
+                       d.created_at, d.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection)
+                  FROM del d
+                ON CONFLICT (tenant_id, collection, chash, embedding_model) DO UPDATE
+                  SET chunk_text     = EXCLUDED.chunk_text,
+                      embedding_384  = EXCLUDED.embedding_384,
+                      embedding_768  = EXCLUDED.embedding_768,
+                      embedding_1024 = EXCLUDED.embedding_1024,
+                      metadata       = EXCLUDED.metadata,
+                      created_at     = EXCLUDED.created_at,
+                      collection_id  = EXCLUDED.collection_id
+                RETURNING 1
+            )
+            SELECT count(*), COALESCE(jsonb_agg(encode(d.chash, 'hex')), '[]'::jsonb)
+              INTO v_moved, v_chashes
+              FROM del d;
+                EXIT;
+            EXCEPTION WHEN unique_violation THEN
+                GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+                IF v_p35b_try = 2 OR NOT EXISTS (
+                        SELECT 1
+                          FROM pg_catalog.pg_class ic
+                          JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                          JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                         WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                           AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                           AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                                  FROM pg_catalog.pg_attribute a
+                                 WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                               = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                    RAISE;
+                END IF;
+            END;
+        END LOOP;
+    
+        IF v_moved > 0 THEN
+            INSERT INTO nexus.gc_audit
+                (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+            VALUES (
+                p_tenant_id, 'reaper_quarantine', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection), 'engine-reaper', false, v_moved, v_chashes,
+                jsonb_build_object(
+                    'quarantine_collection', p_quarantine_collection,
+                    'row_limit', v_row_limit,
+                    'grace', COALESCE(p_grace::text, 'default'),
+                    'floor_fraction', p_floor_fraction,
+                    'floor_min_chunks', p_floor_min_chunks,
+                    'reapable_before', v_reapable,
+                    'total_before', v_total,
+                    'remaining_after', GREATEST(v_reapable - v_moved, 0)));
+        END IF;
+    
+        RETURN QUERY SELECT v_moved, v_reapable, v_total, false, GREATEST(v_reapable - v_moved, 0);
+    END;
+    $function$;
+    ]]></sql>
+        </rollback>
+    </changeSet>
+
+    <changeSet id="rdr229-p4g-quarantine-mover-refuse-non-quarantine" author="nexus-p2m1x.39" failOnError="false">
+        <preConditions onFail="CONTINUE" onError="CONTINUE" onFailMessage="rdr229-p4g-quarantine-mover-refuse-non-quarantine skipped: the drop move rdr229-p41-drop has not completed or rdr229-p41-step5-name-lookup-functions is not recorded; retried at every boot">
+            <sqlCheck expectedResult="1">SELECT CASE WHEN EXISTS (SELECT 1 FROM nexus.data_moves WHERE label = 'rdr229-p41-drop' AND completed_at IS NOT NULL) AND EXISTS (SELECT 1 FROM public.databasechangelog WHERE id = 'rdr229-p41-step5-name-lookup-functions' AND exectype IN ('EXECUTED', 'RERAN', 'MARK_RAN')) THEN 1 ELSE 0 END</sqlCheck>
+        </preConditions>
+        <comment>gc_quarantine_orphans, gc_quarantine_orphans_bounded and reaper_quarantine_chunks refresh only a quarantine row with the origin's tuple; every other row that bears the quarantine sibling's name is refused (22023) with the remedy named, nothing moved (RDR-229 P4.G, nexus-p2m1x.39). Post-drop bodies. Guarded by onFail="CONTINUE": the drop move has completed and the name-lookup functions changeset is recorded. DATA EFFECT: none; three function redefinitions, no row read or changed.</comment>
+        <sql splitStatements="false" stripComments="false">SET LOCAL lock_timeout = '5s';</sql>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.gc_quarantine_orphans(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer)
+ RETURNS TABLE(moved bigint, sample jsonb)
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+    v_moved                   bigint;
+    v_sample                  jsonb;
+    v_collision_count         bigint;
+    v_collision_sample        text[];
+    v_sample_limit            int;
+    v_origin_content_type     text;
+    v_origin_owner_id         text;
+    v_origin_embedding_model  text;
+    v_origin_model_version    text;
+    v_origin_dimension        int;
+    v_origin_id               bigint;
+    v_quarantine_id           bigint;
+BEGIN
+    IF dim NOT IN (384, 768, 1024) THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: unsupported dim %. Supported values: 384, 768, 1024',
+            dim;
+    END IF;
+
+    -- nexus-0uuit/sybbh crit-fix critique 2026-08-19 (code-review-expert):
+    -- p_sample_limit is caller-supplied over HTTP (VectorHandler's
+    -- handleGcQuarantineOrphans, optInt default 20) and unlike purge_trash /
+    -- gc_expire_quarantine (both hard-capped in-function), this function
+    -- previously trusted it unbounded -- a caller passing a large
+    -- sample_limit could insert a gc_audit row with an unbounded chashes
+    -- array. VectorHandler now clamps server-side too, but this is defense
+    -- in depth: the SAME GC_AUDIT_MAX_CHASHES cap (5000, CatalogRepository.
+    -- java) enforced here independently of the HTTP layer. Carried forward
+    -- from catalog-033-2 into this changeset's body (nexus-uxd2a; see this
+    -- changeset's own comment above).
+    v_sample_limit := LEAST(GREATEST(COALESCE(p_sample_limit, 20), 0), 5000);
+
+    -- nexus-sa731: EXCLUSIVE half of the RDR-191 sweep gate (unchanged from
+    -- catalog-028-1 — see that changeset's comment for the full derivation).
+    PERFORM set_config('lock_timeout', '2000', true);
+    PERFORM set_config('statement_timeout', '5000', true);
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+    EXCEPTION
+        WHEN lock_not_available THEN
+            RAISE EXCEPTION
+                'gc_quarantine_orphans: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer is holding it; retry',
+                p_tenant_id, p_collection
+                USING ERRCODE = 'lock_not_available';
+    END;
+
+    -- RDR-192 Step 8 (nexus-wbfpw.16): the candidate set is reapable(c), nexus.chunk_is_reapable
+    -- (vectors-021): no own-collection manifest row in any owner state, last_written_at past the
+    -- grace (default 30 days), not a quarantine sibling. It is chosen ONCE here and every later
+    -- statement reads this one set, so a condition that lapses between the copy INSERT and the
+    -- DELETE cannot delete a chunk that was not copied. The DELETE re-checks the predicate on its
+    -- target row, so a client write that refreshes last_written_at after this point wins at the
+    -- READ COMMITTED recheck and the chunk stays.
+    -- RDR-229 P3.5b: the origin's registry id, resolved once from the label the caller passes (label-kept registry read).
+    -- A chunk row is the origin's when it carries that id, or carries none and names the label.
+    SELECT cc.collection_id INTO v_origin_id
+      FROM nexus.catalog_collections cc
+     WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+
+    CREATE TEMP TABLE IF NOT EXISTS _wbfpw16_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+    DELETE FROM _wbfpw16_victim;
+    INSERT INTO _wbfpw16_victim(chash)
+    SELECT c.chash
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL));
+
+    IF NOT EXISTS (SELECT 1 FROM _wbfpw16_victim) THEN
+        RETURN QUERY SELECT 0::bigint, NULL::jsonb;
+        RETURN;
+    END IF;
+
+    -- N7-STYLE cross-dim collision guard (Critical-1 fix, T2 [22454]): the
+    -- unified PK (tenant_id, collection, chash) cannot hold two different-
+    -- dim rows. Detect, BEFORE any row moves, any orphan whose chash
+    -- already exists at p_quarantine_collection under a DIFFERENT
+    -- populated embedding_<dim> column than the orphan's own -- the blind
+    -- ON CONFLICT ... DO UPDATE ... EXCLUDED below would otherwise
+    -- silently overwrite (destroy) one of the two chunks' text/embedding.
+    -- RAISE aborts only THIS (tenant, collection) sweep call -- an ongoing
+    -- GC cycle, not vectors-004's one-time migration, so the bounded
+    -- blast radius is one collection's pass, retried next cycle, not the
+    -- whole batch.
+    SELECT cc.collection_id INTO v_quarantine_id
+      FROM nexus.catalog_collections cc
+     WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+
+    WITH orphan AS (
+        SELECT c.chash,
+               CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                    WHEN c.embedding_768  IS NOT NULL THEN 768
+                    WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim
+          FROM nexus.chunks c
+          JOIN _wbfpw16_victim v ON v.chash = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+    ),
+    collision AS (
+        SELECT o.chash, o.src_dim,
+               CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                    WHEN e.embedding_768  IS NOT NULL THEN 768
+                    WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+          FROM orphan o
+          JOIN nexus.chunks e
+            ON e.tenant_id  = p_tenant_id
+           AND (e.collection_id = v_quarantine_id)
+           AND e.chash      = o.chash
+    )
+    SELECT count(*),
+           COALESCE(array_agg(encode(chash, 'hex') ORDER BY chash), '{}'::text[])
+      INTO v_collision_count, v_collision_sample
+      FROM collision
+     WHERE src_dim IS DISTINCT FROM existing_dim;
+
+    IF v_collision_count > 0 THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=% -- the unified PK cannot hold two different-dim rows for the same chash (mirrors vectors-004''s N7 guard, T2 22454). Sample chashes: %. Refusing to overwrite; verify the quarantine-collection naming keeps distinct dims/collections separated before retrying.',
+            v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+            USING ERRCODE = 'unique_violation';
+    END IF;
+
+    -- Registration MUST precede the copy INSERT below (FK on collection).
+    -- RDR-204 nexus-uxd2a (hygiene-005-1): NO ENGINE PATH DERIVES A
+    -- COLLECTION'S ATTRIBUTES FROM ITS NAME (coordinator nexus-71
+    -- decision -- see this changelog file's own header). The PRIOR body
+    -- (hygiene-002-2) parsed p_quarantine_collection's OWN name via
+    -- string_to_array(name, '__') -- for the real production shape
+    -- "quarantine-<ct>__owner__model__vN" that split v_seg[1] to the
+    -- LITERAL FIRST SEGMENT, "quarantine-<ct>" WITH THE PREFIX STILL
+    -- ATTACHED (the migration-time walk's regex-based branch B, by
+    -- contrast, has always captured the base type via a capture group that
+    -- excludes the prefix) -- shipped as a live defect (nexus-uxd2a: a real
+    -- row landed with content_type = 'quarantine-code', outside the CCE
+    -- profile vocabulary). p_collection (the ORIGIN) is ALWAYS already
+    -- registered by this point -- every caller resolves dim from it before
+    -- ever reaching this function (PgVectorRepository.quarantineOrphans) --
+    -- so its own row is the one true source for the quarantine sibling's
+    -- attributes. An unregistered origin is now a fail-loud precondition,
+    -- never a silent 'unknown' stub.
+    SELECT content_type, owner_id, embedding_model, model_version, dimension
+      INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+           v_origin_model_version, v_origin_dimension
+      FROM nexus.catalog_collections
+     WHERE tenant_id = p_tenant_id AND name = p_collection ORDER BY (superseded_by_id IS NULL) DESC, collection_id DESC LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from the quarantine sibling name (RDR-204 nexus-uxd2a); register the origin before quarantining orphans',
+            p_collection, p_tenant_id;
+    END IF;
+
+    INSERT INTO nexus.catalog_collections AS cc0
+        (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+    VALUES (
+        p_tenant_id, p_quarantine_collection,
+        v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+        v_origin_model_version, v_origin_dimension, 'quarantine'
+    )
+    ON CONFLICT (tenant_id, name) WHERE superseded_by_id IS NULL DO UPDATE
+      SET content_type    = EXCLUDED.content_type,
+          owner_id        = EXCLUDED.owner_id,
+          embedding_model = EXCLUDED.embedding_model,
+          model_version   = EXCLUDED.model_version,
+          dimension       = EXCLUDED.dimension
+      WHERE cc0.lifecycle_state = 'quarantine';
+
+    -- nexus-p2m1x.39 (RDR-229 P4.G; linda 2026-12-18, narrowing the nexus-p2m1x.28 rule of 2026-11-25): only a QUARANTINE row is refreshed with the ORIGIN's tuple. For a
+    -- quarantine row that is the designed heal, and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the sibling's name
+    -- is never refreshed, so the WHERE above skips it, FOUND is false, and the call refuses here by name (22023): nothing moved, no tuple copied onto it, whether or not
+    -- another live row holds the origin's tuple and whether or not the live tuple index exists yet. The remedy is on that row, not in this function: rename it (nx collection rename --force-prefix-change); if the rename reports it not found it holds no chunks, and nx collection delete removes no vectors; delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows), and no command counts a chunkless row's documents (nx collection info lists only collections that hold a chunk), so the message names no such check. No command sets a quarantine lifecycle on an existing row.
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans: the row named % is not a quarantine collection (it bears the quarantine sibling name of origin %); nothing moved; free the name by renaming that collection (nx collection rename --force-prefix-change % <new name>); if the rename reports the collection not found, the row holds no chunks, and nx collection delete % removes no vectors; delete removes the chunks of the row (if any), its catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); until then it blocks quarantine for that origin',
+            p_quarantine_collection, p_collection, p_quarantine_collection, p_quarantine_collection
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+    -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+    -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+    FOR v_p35b_try IN 1 .. 2 LOOP
+        BEGIN
+            -- RDR-225: the row carries its own embedding_model (the quarantine sibling is registered under the
+        -- origin's model just above, so the model is the same and the composite collection foreign key holds),
+        -- and the arbiter is the four-column primary key of the partitioned table.
+        INSERT INTO nexus.chunks (tenant_id, chash, chunk_text,
+                                   embedding_384, embedding_768, embedding_1024, metadata,
+                                   embedding_model, collection_id)
+        SELECT p_tenant_id, c.chash, c.chunk_text,
+               c.embedding_384, c.embedding_768, c.embedding_1024,
+               COALESCE(c.metadata, '{}'::jsonb)
+                 || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                        'origin_collection', p_collection)
+                 || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                     (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                       WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection ORDER BY (oc.superseded_by_id IS NULL) DESC, oc.collection_id DESC LIMIT 1))),
+               c.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1)
+          FROM nexus.chunks c
+          JOIN _wbfpw16_victim v ON v.chash = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+        ON CONFLICT (tenant_id, collection_id, chash, embedding_model) DO UPDATE
+          SET chunk_text     = EXCLUDED.chunk_text,
+              embedding_384  = EXCLUDED.embedding_384,
+              embedding_768  = EXCLUDED.embedding_768,
+              embedding_1024 = EXCLUDED.embedding_1024,
+              metadata       = EXCLUDED.metadata,
+              collection_id  = EXCLUDED.collection_id;
+            EXIT;
+        EXCEPTION WHEN unique_violation THEN
+            GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+            IF v_p35b_try = 2 OR NOT EXISTS (
+                    SELECT 1
+                      FROM pg_catalog.pg_class ic
+                      JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                      JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                     WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                       AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                       AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                           = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+
+    WITH del AS (
+        DELETE FROM nexus.chunks c
+         USING _wbfpw16_victim v
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+           AND c.chash = v.chash
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+        RETURNING c.tenant_id, c.collection_id, c.chash, c.embedding_model,
+                  left(c.chunk_text, 80) AS text_prefix
+    ),
+    counted AS (SELECT count(*) AS n FROM del),
+    sampled AS (
+        SELECT jsonb_agg(jsonb_build_object('chash', encode(lim.chash, 'hex'), 'title', lim.title,
+                                            'text_prefix', lim.text_prefix)) AS s
+          FROM (SELECT d.chash, d.text_prefix,
+                       (SELECT od.title
+                          FROM nexus.catalog_document_chunks oc
+                          JOIN nexus.catalog_documents od
+                            ON od.tenant_id = oc.tenant_id AND od.tumbler = oc.doc_id
+                         WHERE oc.tenant_id = d.tenant_id
+                           AND oc.chash = d.chash
+                           AND oc.embedding_model = d.embedding_model
+                           AND od.deleted_at IS NULL
+                         ORDER BY COALESCE((oc.collection_id = d.collection_id), false) DESC, oc.doc_id
+                         LIMIT 1) AS title
+                  FROM del d
+                 LIMIT v_sample_limit) lim
+    )
+    SELECT counted.n, sampled.s INTO v_moved, v_sample FROM counted, sampled;
+
+    -- nexus-sybbh: audit the move IN THE SAME TRANSACTION as the DELETE
+    -- above. `chashes` here is deliberately the v_sample_limit-capped
+    -- sample the function already computes (extracting just the chash
+    -- field) -- chash_count still carries the exact full v_moved count
+    -- regardless of sample size. `chashes_truncated`/`chashes_stored` are
+    -- set (same convention as purge_trash / gc_expire_quarantine) only
+    -- when the CALLER's requested p_sample_limit itself exceeded
+    -- GC_AUDIT_MAX_CHASHES and had to be clamped -- distinct from
+    -- `chashes_is_sample`, which is always true here by design (the sample
+    -- is intentionally partial even when p_sample_limit is well within
+    -- bounds). Carried forward from catalog-033-2 into this changeset's
+    -- body (nexus-uxd2a; catalog-033-2's original comment, adapted).
+    INSERT INTO nexus.gc_audit
+        (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+    VALUES (
+        p_tenant_id, 'gc_quarantine_orphans', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1), 'engine', false, v_moved,
+        COALESCE(
+            (SELECT jsonb_agg(elem->>'chash') FROM jsonb_array_elements(COALESCE(v_sample, '[]'::jsonb)) elem),
+            '[]'::jsonb),
+        jsonb_build_object(
+            'quarantine_collection', p_quarantine_collection,
+            'sample_limit', v_sample_limit,
+            'chashes_is_sample', true)
+            || CASE WHEN COALESCE(p_sample_limit, 20) > 5000
+                    THEN jsonb_build_object('chashes_truncated', true, 'chashes_stored', 5000)
+                    ELSE '{}'::jsonb END
+    );
+
+    RETURN QUERY SELECT v_moved, v_sample;
+END;
+$function$;
+]]></sql>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.gc_quarantine_orphans_bounded(dim integer, p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_sample_limit integer, p_row_limit integer)
+ RETURNS TABLE(moved bigint, sample jsonb, remaining bigint)
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+    v_origin_id bigint;
+    v_quar_id bigint;
+    v_moved            bigint;
+    v_sample           jsonb;
+    v_remaining        bigint;
+    v_origin_content_type     text;
+    v_origin_owner_id         text;
+    v_origin_embedding_model  text;
+    v_origin_model_version    text;
+    v_origin_dimension        int;
+    v_collision_count  bigint;
+    v_collision_sample text[];
+    v_sample_limit     int;
+    v_row_limit        int;
+BEGIN
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    IF dim NOT IN (384, 768, 1024) THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: unsupported dim %. Supported values: 384, 768, 1024',
+            dim;
+    END IF;
+
+    -- A non-positive bound is a caller error, not "unbounded". The whole point
+    -- of this function is the bound; silently removing it would hand back the
+    -- 58-second transaction this exists to prevent.
+    IF COALESCE(p_row_limit, 0) <= 0 THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: p_row_limit must be positive, got %. Use nexus.gc_quarantine_orphans for the unbounded sweep.',
+            p_row_limit
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    v_sample_limit := LEAST(GREATEST(COALESCE(p_sample_limit, 20), 0), 5000);
+    v_row_limit    := LEAST(p_row_limit, 100000);
+
+    PERFORM set_config('lock_timeout', '2000', true);
+    PERFORM set_config('statement_timeout', '25000', true);
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+    EXCEPTION
+        WHEN lock_not_available THEN
+            -- nexus-a6mon requirement 4: name the caller's OWN in-flight call as
+            -- a possibility. The unbounded form advised "retry", which cannot
+            -- succeed while the holder IS the caller's previous, still-committing
+            -- call -- the exact state a cut-then-resubmit loop produces.
+            RAISE EXCEPTION
+                'gc_quarantine_orphans_bounded: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer holds it, OR your own previous bounded call is still committing after the edge cut you. Poll pg_stat_activity for an active sweep on this collection before retrying; a fixed sleep builds a lock convoy.',
+                p_tenant_id, p_collection
+                USING ERRCODE = 'lock_not_available';
+    END;
+
+    -- THE VICTIM SET, chosen ONCE and ordered for deterministic progress.
+    -- RDR-192 Step 8 (nexus-wbfpw.16): a candidate is reapable(c), nexus.chunk_is_reapable
+    -- (vectors-021): no own-collection manifest row in any owner state, last_written_at past
+    -- the grace (default 30 days), not a quarantine sibling. The DELETE below re-checks it on
+    -- the target row, so a refresh that lands after the victim set was chosen wins at the
+    -- READ COMMITTED recheck and the chunk stays.
+    CREATE TEMP TABLE IF NOT EXISTS _a6mon_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+    DELETE FROM _a6mon_victim;
+    INSERT INTO _a6mon_victim(chash)
+    SELECT c.chash
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+     ORDER BY c.chash
+     LIMIT v_row_limit;
+
+    IF NOT EXISTS (SELECT 1 FROM _a6mon_victim) THEN
+        RETURN QUERY SELECT 0::bigint, NULL::jsonb, 0::bigint;
+        RETURN;
+    END IF;
+
+    -- Cross-dim collision guard, same contract as the unbounded form
+    -- (vectors-004's N7 guard, T2 22454) but scoped to this batch.
+    SELECT count(*),
+           COALESCE(array_agg(encode(x.chash, 'hex') ORDER BY x.chash), '{}'::text[])
+      INTO v_collision_count, v_collision_sample
+      FROM (
+        SELECT c.chash,
+               CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                    WHEN c.embedding_768  IS NOT NULL THEN 768
+                    WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim,
+               CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                    WHEN e.embedding_768  IS NOT NULL THEN 768
+                    WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+          FROM nexus.chunks c
+          JOIN _a6mon_victim v ON v.chash = c.chash
+          JOIN nexus.chunks e
+            ON e.tenant_id  = p_tenant_id
+           AND (e.collection_id = v_quar_id)
+           AND e.chash      = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+      ) x
+     WHERE x.src_dim IS DISTINCT FROM x.existing_dim;
+
+    IF v_collision_count > 0 THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=%. Sample chashes: %. Refusing to overwrite.',
+            v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+            USING ERRCODE = 'unique_violation';
+    END IF;
+
+    -- nexus-0rxvg: the quarantine sibling's attributes are copied from the
+    -- ORIGIN's registered row, never parsed from the sibling's own name. The
+    -- catalog-037-1 body split p_quarantine_collection on '__', so for the
+    -- production shape quarantine-<ct>__owner__model__vN the first segment
+    -- carried the prefix and the sibling registered with content_type
+    -- 'quarantine-<ct>' and no dimension -- the defect hygiene-005-1 retired
+    -- in the unbounded twin. PgVectorRepository.quarantineOrphansBounded
+    -- resolves dim from the origin before reaching this function, so an
+    -- unregistered origin is a fail-loud precondition here, as there.
+    SELECT content_type, owner_id, embedding_model, model_version, dimension
+      INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+           v_origin_model_version, v_origin_dimension
+      FROM nexus.catalog_collections
+     WHERE tenant_id = p_tenant_id AND name = p_collection ORDER BY (superseded_by_id IS NULL) DESC, collection_id DESC LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from the quarantine sibling name (nexus-0rxvg, as hygiene-005-1); register the origin before quarantining orphans',
+            p_collection, p_tenant_id;
+    END IF;
+
+    INSERT INTO nexus.catalog_collections AS cc0
+        (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+    VALUES (
+        p_tenant_id, p_quarantine_collection,
+        v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+        v_origin_model_version, v_origin_dimension, 'quarantine'
+    )
+    ON CONFLICT (tenant_id, name) WHERE superseded_by_id IS NULL DO UPDATE
+      SET content_type    = EXCLUDED.content_type,
+          owner_id        = EXCLUDED.owner_id,
+          embedding_model = EXCLUDED.embedding_model,
+          model_version   = EXCLUDED.model_version,
+          dimension       = EXCLUDED.dimension
+      WHERE cc0.lifecycle_state = 'quarantine';
+
+    -- nexus-p2m1x.39 (RDR-229 P4.G; linda 2026-12-18, narrowing the nexus-p2m1x.28 rule of 2026-11-25): only a QUARANTINE row is refreshed with the ORIGIN's tuple. For a
+    -- quarantine row that is the designed heal, and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the sibling's name
+    -- is never refreshed, so the WHERE above skips it, FOUND is false, and the call refuses here by name (22023): nothing moved, no tuple copied onto it, whether or not
+    -- another live row holds the origin's tuple and whether or not the live tuple index exists yet. The remedy is on that row, not in this function: rename it (nx collection rename --force-prefix-change); if the rename reports it not found it holds no chunks, and nx collection delete removes no vectors; delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows), and no command counts a chunkless row's documents (nx collection info lists only collections that hold a chunk), so the message names no such check. No command sets a quarantine lifecycle on an existing row.
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'gc_quarantine_orphans_bounded: the row named % is not a quarantine collection (it bears the quarantine sibling name of origin %); nothing moved; free the name by renaming that collection (nx collection rename --force-prefix-change % <new name>); if the rename reports the collection not found, the row holds no chunks, and nx collection delete % removes no vectors; delete removes the chunks of the row (if any), its catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); until then it blocks quarantine for that origin',
+            p_quarantine_collection, p_collection, p_quarantine_collection, p_quarantine_collection
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+    -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+    -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+    FOR v_p35b_try IN 1 .. 2 LOOP
+        BEGIN
+            -- created_at CARRIED THROUGH (nexus-a6mon's second finding): the unbounded
+        -- form omits it, so the default restamps every moved row to quarantine time
+        -- and the collection's generation history is destroyed.
+        -- RDR-225: embedding_model rides with the row; the arbiter is the four-column primary key.
+        INSERT INTO nexus.chunks (tenant_id, chash, chunk_text,
+                                   embedding_384, embedding_768, embedding_1024,
+                                   metadata, created_at, embedding_model, collection_id)
+        SELECT p_tenant_id, c.chash, c.chunk_text,
+               c.embedding_384, c.embedding_768, c.embedding_1024,
+               COALESCE(c.metadata, '{}'::jsonb)
+                 || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                        'origin_collection', p_collection)
+                 || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                     (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                       WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection ORDER BY (oc.superseded_by_id IS NULL) DESC, oc.collection_id DESC LIMIT 1))),
+               c.created_at, c.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1)
+          FROM nexus.chunks c
+          JOIN _a6mon_victim v ON v.chash = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+        ON CONFLICT (tenant_id, collection_id, chash, embedding_model) DO UPDATE
+          SET chunk_text     = EXCLUDED.chunk_text,
+              embedding_384  = EXCLUDED.embedding_384,
+              embedding_768  = EXCLUDED.embedding_768,
+              embedding_1024 = EXCLUDED.embedding_1024,
+              metadata       = EXCLUDED.metadata,
+              created_at     = EXCLUDED.created_at,
+              collection_id  = EXCLUDED.collection_id;
+            EXIT;
+        EXCEPTION WHEN unique_violation THEN
+            GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+            IF v_p35b_try = 2 OR NOT EXISTS (
+                    SELECT 1
+                      FROM pg_catalog.pg_class ic
+                      JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                      JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                     WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                       AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                       AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                           = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+
+    WITH del AS (
+        DELETE FROM nexus.chunks c
+         USING _a6mon_victim v
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+           AND c.chash = v.chash
+           AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL))
+        RETURNING c.tenant_id, c.collection_id, c.chash, c.embedding_model,
+                  left(c.chunk_text, 80) AS text_prefix
+    ),
+    counted AS (SELECT count(*) AS n FROM del),
+    sampled AS (
+        SELECT jsonb_agg(jsonb_build_object('chash', encode(lim.chash, 'hex'), 'title', lim.title,
+                                            'text_prefix', lim.text_prefix)) AS s
+          FROM (SELECT d.chash, d.text_prefix,
+                       (SELECT od.title
+                          FROM nexus.catalog_document_chunks oc
+                          JOIN nexus.catalog_documents od
+                            ON od.tenant_id = oc.tenant_id AND od.tumbler = oc.doc_id
+                         WHERE oc.tenant_id = d.tenant_id
+                           AND oc.chash = d.chash
+                           AND oc.embedding_model = d.embedding_model
+                           AND od.deleted_at IS NULL
+                         ORDER BY COALESCE((oc.collection_id = v_origin_id), false) DESC, oc.doc_id
+                         LIMIT 1) AS title
+                  FROM del d
+                 LIMIT v_sample_limit) lim
+    )
+    SELECT counted.n, sampled.s INTO v_moved, v_sample FROM counted, sampled;
+
+    -- What is LEFT after this commit, so the caller has a terminator it does not
+    -- have to invent from a stalling count.
+    SELECT count(*) INTO v_remaining
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, NULL));
+
+    -- nexus-a6mon requirement 5: instrument it. The unbounded form logged only
+    -- the edge's 499 -- no completion line, no timing, nothing between the cut
+    -- and the eventual commit.
+    INSERT INTO nexus.gc_audit
+        (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+    VALUES (
+        p_tenant_id, 'gc_quarantine_orphans_bounded', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1), 'engine', false, v_moved,
+        COALESCE(
+            (SELECT jsonb_agg(elem->>'chash') FROM jsonb_array_elements(COALESCE(v_sample, '[]'::jsonb)) elem),
+            '[]'::jsonb),
+        jsonb_build_object(
+            'quarantine_collection', p_quarantine_collection,
+            'sample_limit', v_sample_limit,
+            'row_limit', v_row_limit,
+            'remaining_after', v_remaining,
+            'chashes_is_sample', true));
+
+    RETURN QUERY SELECT v_moved, v_sample, v_remaining;
+END;
+$function$;
+]]></sql>
+        <sql splitStatements="false" stripComments="false"><![CDATA[
+CREATE OR REPLACE FUNCTION nexus.reaper_quarantine_chunks(p_tenant_id text, p_collection text, p_quarantine_collection text, p_quarantined_at text, p_row_limit integer, p_grace interval, p_floor_fraction double precision, p_floor_min_chunks integer, p_dry_run boolean)
+ RETURNS TABLE(moved bigint, reapable_count bigint, total_count bigint, refused boolean, remaining bigint)
+ LANGUAGE plpgsql
+AS $function$
+DECLARE
+    v_p35b_con text;  -- the constraint of a unique_violation, for the retry on the id twin
+    v_origin_id bigint;
+    v_quar_id bigint;
+    v_moved                   bigint;
+    v_chashes                 jsonb;
+    v_reapable                bigint;
+    v_total                   bigint;
+    v_row_limit               int;
+    v_collision_count         bigint;
+    v_collision_sample        text[];
+    v_origin_content_type     text;
+    v_origin_owner_id         text;
+    v_origin_embedding_model  text;
+    v_origin_model_version    text;
+    v_origin_dimension        int;
+BEGIN
+    SELECT cc.collection_id INTO v_origin_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    SELECT cc.collection_id INTO v_quar_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1;
+    IF COALESCE(p_row_limit, 0) <= 0 THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: p_row_limit must be positive, got %', p_row_limit
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF p_floor_fraction IS NULL OR p_floor_fraction < 0 OR p_floor_fraction > 1
+       OR p_floor_min_chunks IS NULL OR p_floor_min_chunks < 0 THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: the floor must be a fraction in [0, 1] and a non-negative minimum, got % / %',
+            p_floor_fraction, p_floor_min_chunks
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    v_row_limit := LEAST(p_row_limit, 5000);
+
+    IF p_dry_run THEN
+        SELECT count(*),
+               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace)))
+          INTO v_total, v_reapable
+          FROM nexus.chunks c
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id);
+        RETURN QUERY SELECT 0::bigint, v_reapable, v_total, false, v_reapable;
+        RETURN;
+    END IF;
+
+    PERFORM set_config('lock_timeout', '2000', true);
+    PERFORM set_config('statement_timeout', '25000', true);
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtext('sweepgate:' || p_tenant_id || '/' || p_collection));
+    EXCEPTION
+        WHEN lock_not_available THEN
+            RAISE EXCEPTION
+                'reaper_quarantine_chunks: timed out acquiring the RDR-191 sweep gate for tenant=%, collection=% -- a manifest writer holds it; the reaper skips this collection until its next pass',
+                p_tenant_id, p_collection
+                USING ERRCODE = 'lock_not_available';
+    END;
+
+    -- Counted again UNDER the gate: the dry run's snapshot may be a pass old, and the floor must be judged
+    -- on what is true while no manifest writer can move the ground.
+    SELECT count(*),
+           count(*) FILTER (WHERE EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace)))
+      INTO v_total, v_reapable
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id);
+
+    IF v_reapable = 0 THEN
+        RETURN QUERY SELECT 0::bigint, 0::bigint, v_total, false, 0::bigint;
+        RETURN;
+    END IF;
+
+    -- The floor on the move (see the header). Same shape as gc_expire_quarantine's: at least the minimum, and
+    -- strictly more than the fraction.
+    IF v_reapable >= p_floor_min_chunks AND v_reapable::float8 / v_total::float8 > p_floor_fraction THEN
+        RETURN QUERY SELECT 0::bigint, v_reapable, v_total, true, v_reapable;
+        RETURN;
+    END IF;
+
+    -- THE VICTIM SET, chosen once and ordered for deterministic progress.
+    CREATE TEMP TABLE IF NOT EXISTS _x9_victim(chash bytea PRIMARY KEY) ON COMMIT DROP;
+    DELETE FROM _x9_victim;
+    INSERT INTO _x9_victim(chash)
+    SELECT c.chash
+      FROM nexus.chunks c
+     WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+       AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                 p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace))
+     ORDER BY c.chash
+     LIMIT v_row_limit;
+
+    -- Cross-dim collision guard (vectors-004's N7 guard): the unified PK cannot hold two different-dim rows.
+    SELECT count(*),
+           COALESCE(array_agg(encode(x.chash, 'hex') ORDER BY x.chash), '{}'::text[])
+      INTO v_collision_count, v_collision_sample
+      FROM (
+        SELECT c.chash,
+               CASE WHEN c.embedding_384  IS NOT NULL THEN 384
+                    WHEN c.embedding_768  IS NOT NULL THEN 768
+                    WHEN c.embedding_1024 IS NOT NULL THEN 1024 END AS src_dim,
+               CASE WHEN e.embedding_384  IS NOT NULL THEN 384
+                    WHEN e.embedding_768  IS NOT NULL THEN 768
+                    WHEN e.embedding_1024 IS NOT NULL THEN 1024 END AS existing_dim
+          FROM nexus.chunks c
+          JOIN _x9_victim v ON v.chash = c.chash
+          JOIN nexus.chunks e
+            ON e.tenant_id  = p_tenant_id
+           AND (e.collection_id = v_quar_id)
+           AND e.chash      = c.chash
+         WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+      ) x
+     WHERE x.src_dim IS DISTINCT FROM x.existing_dim;
+
+    IF v_collision_count > 0 THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: % cross-dim (tenant_id, collection, chash) collision(s) at quarantine target % for tenant=%, origin collection=%. Sample chashes: %. Refusing to overwrite.',
+            v_collision_count, p_quarantine_collection, p_tenant_id, p_collection, v_collision_sample
+            USING ERRCODE = 'unique_violation';
+    END IF;
+
+    -- The sibling's attributes come from the ORIGIN's registered row, never from a name (RDR-204,
+    -- hygiene-005-1). An unregistered origin is a fail-loud precondition.
+    SELECT content_type, owner_id, embedding_model, model_version, dimension
+      INTO v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+           v_origin_model_version, v_origin_dimension
+      FROM nexus.catalog_collections
+     WHERE tenant_id = p_tenant_id AND name = p_collection ORDER BY (superseded_by_id IS NULL) DESC, collection_id DESC LIMIT 1;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: origin collection % is not registered for tenant % -- attributes for the quarantine sibling are copied from the origin row, never parsed from a name; register the origin before quarantining chunks',
+            p_collection, p_tenant_id;
+    END IF;
+
+    INSERT INTO nexus.catalog_collections AS cc0
+        (tenant_id, name, content_type, owner_id, embedding_model, model_version, dimension, lifecycle_state)
+    VALUES (
+        p_tenant_id, p_quarantine_collection,
+        v_origin_content_type, v_origin_owner_id, v_origin_embedding_model,
+        v_origin_model_version, v_origin_dimension, 'quarantine'
+    )
+    ON CONFLICT (tenant_id, name) WHERE superseded_by_id IS NULL DO UPDATE
+      SET content_type    = EXCLUDED.content_type,
+          owner_id        = EXCLUDED.owner_id,
+          embedding_model = EXCLUDED.embedding_model,
+          model_version   = EXCLUDED.model_version,
+          dimension       = EXCLUDED.dimension
+      WHERE cc0.lifecycle_state = 'quarantine';
+
+    -- nexus-p2m1x.39 (RDR-229 P4.G; linda 2026-12-18, narrowing the nexus-p2m1x.28 rule of 2026-11-25): only a QUARANTINE row is refreshed with the ORIGIN's tuple. For a
+    -- quarantine row that is the designed heal, and the row is outside catalog_collections_live_tuple_uq. A row of any other lifecycle that bears the sibling's name
+    -- is never refreshed, so the WHERE above skips it, FOUND is false, and the call refuses here by name (22023): nothing moved, no tuple copied onto it, whether or not
+    -- another live row holds the origin's tuple and whether or not the live tuple index exists yet. The remedy is on that row, not in this function: rename it (nx collection rename --force-prefix-change); if the rename reports it not found it holds no chunks, and nx collection delete removes no vectors; delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies (its quarantine- rows), and no command counts a chunkless row's documents (nx collection info lists only collections that hold a chunk), so the message names no such check. No command sets a quarantine lifecycle on an existing row.
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'reaper_quarantine_chunks: the row named % is not a quarantine collection (it bears the quarantine sibling name of origin %); nothing moved; free the name by renaming that collection (nx collection rename --force-prefix-change % <new name>); if the rename reports the collection not found, the row holds no chunks, and nx collection delete % removes no vectors; delete removes the chunks of the row (if any), its catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); until then it blocks quarantine for that origin',
+            p_quarantine_collection, p_collection, p_quarantine_collection, p_quarantine_collection
+            USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+
+    -- two unique keys on nexus.chunks until P4.1 (the name primary key and P3.3b's id twin on (tenant_id, collection_id, chash, embedding_model)): the ON CONFLICT
+    -- arbiter absorbs a race on itself only, so a racing writer's row trips the twin as a plain 23505. Retry once when the
+    -- 23505 is that twin (a unique index whose partition root is nexus.chunks, on the id key's columns); the retry sees the committed row on the arbiter. Any other 23505, or a second one, is raised (linda 2026-11-22).
+    FOR v_p35b_try IN 1 .. 2 LOOP
+        BEGIN
+            -- The move: DELETE with the predicate in its own WHERE, copy through RETURNING, one statement. A chunk a
+        -- client refreshed after the victim set was chosen fails the recheck, is not deleted, and is not copied.
+        WITH del AS (
+            DELETE FROM nexus.chunks c
+             USING _x9_victim v
+             WHERE c.tenant_id = p_tenant_id AND (c.collection_id = v_origin_id)
+               AND c.chash = v.chash
+               AND EXISTS (SELECT 1 FROM nexus.chunk_is_reapable(
+                     p_tenant_id, p_collection, c.chash, c.last_written_at, p_grace))
+            RETURNING c.chash, c.chunk_text, c.embedding_384, c.embedding_768, c.embedding_1024,
+                      c.metadata, c.created_at, c.embedding_model
+        ),
+        copied AS (
+            -- RDR-225: the moved row keeps its embedding_model (the quarantine sibling is registered under the
+            -- origin's model above); the arbiter is the four-column primary key.
+            INSERT INTO nexus.chunks (tenant_id, chash, chunk_text,
+                                       embedding_384, embedding_768, embedding_1024,
+                                       metadata, created_at, embedding_model, collection_id)
+            SELECT p_tenant_id, d.chash, d.chunk_text,
+                   d.embedding_384, d.embedding_768, d.embedding_1024,
+                   COALESCE(d.metadata, '{}'::jsonb)
+                     || jsonb_build_object('quarantined_at', p_quarantined_at,
+                                            'origin_collection', p_collection,
+                                            'quarantined_by', 'engine-reaper',
+                                            'reaper_quarantined_at', p_quarantined_at)
+                     || jsonb_strip_nulls(jsonb_build_object('origin_collection_id',
+                     (SELECT oc.collection_id FROM nexus.catalog_collections oc
+                       WHERE oc.tenant_id = p_tenant_id AND oc.name = p_collection ORDER BY (oc.superseded_by_id IS NULL) DESC, oc.collection_id DESC LIMIT 1))),
+                   d.created_at, d.embedding_model, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_quarantine_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1)
+              FROM del d
+            ON CONFLICT (tenant_id, collection_id, chash, embedding_model) DO UPDATE
+              SET chunk_text     = EXCLUDED.chunk_text,
+                  embedding_384  = EXCLUDED.embedding_384,
+                  embedding_768  = EXCLUDED.embedding_768,
+                  embedding_1024 = EXCLUDED.embedding_1024,
+                  metadata       = EXCLUDED.metadata,
+                  created_at     = EXCLUDED.created_at,
+                  collection_id  = EXCLUDED.collection_id
+            RETURNING 1
+        )
+        SELECT count(*), COALESCE(jsonb_agg(encode(d.chash, 'hex')), '[]'::jsonb)
+          INTO v_moved, v_chashes
+          FROM del d;
+            EXIT;
+        EXCEPTION WHEN unique_violation THEN
+            GET STACKED DIAGNOSTICS v_p35b_con = CONSTRAINT_NAME;
+            IF v_p35b_try = 2 OR NOT EXISTS (
+                    SELECT 1
+                      FROM pg_catalog.pg_class ic
+                      JOIN pg_catalog.pg_namespace ns ON ns.oid = ic.relnamespace
+                      JOIN pg_catalog.pg_index ix ON ix.indexrelid = ic.oid
+                     WHERE ns.nspname = 'nexus' AND ic.relname = v_p35b_con AND ix.indisunique
+                       AND coalesce(pg_catalog.pg_partition_root(ix.indrelid), ix.indrelid) = 'nexus.chunks'::regclass
+                       AND (SELECT pg_catalog.array_agg(a.attname::text ORDER BY a.attname)
+                              FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid = ix.indrelid AND a.attnum = ANY (ix.indkey))
+                           = ARRAY['chash', 'collection_id', 'embedding_model', 'tenant_id']) THEN
+                RAISE;
+            END IF;
+        END;
+    END LOOP;
+
+    IF v_moved > 0 THEN
+        INSERT INTO nexus.gc_audit
+            (tenant_id, operation, collection, collection_id, actor, dry_run, chash_count, chashes, details)
+        VALUES (
+            p_tenant_id, 'reaper_quarantine', p_collection, (SELECT cc.collection_id FROM nexus.catalog_collections cc WHERE cc.tenant_id = p_tenant_id AND cc.name = p_collection ORDER BY (cc.superseded_by_id IS NULL) DESC, cc.collection_id DESC LIMIT 1), 'engine-reaper', false, v_moved, v_chashes,
+            jsonb_build_object(
+                'quarantine_collection', p_quarantine_collection,
+                'row_limit', v_row_limit,
+                'grace', COALESCE(p_grace::text, 'default'),
+                'floor_fraction', p_floor_fraction,
+                'floor_min_chunks', p_floor_min_chunks,
+                'reapable_before', v_reapable,
+                'total_before', v_total,
+                'remaining_after', GREATEST(v_reapable - v_moved, 0)));
+    END IF;
+
+    RETURN QUERY SELECT v_moved, v_reapable, v_total, false, GREATEST(v_reapable - v_moved, 0);
+END;
+$function$;
+]]></sql>
+        <rollback/>
+    </changeSet>
+
+</databaseChangeLog>

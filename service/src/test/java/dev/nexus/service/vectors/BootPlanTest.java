@@ -299,6 +299,18 @@ class BootPlanTest {
     }
 
     @Test
+    void theBootBuiltLocalRerankerIsAnAdmissionWrapperAroundASubBatchingCrossEncoder() {
+        // Main passes CrossEncoderReranker::new; construction is lazy (no model is read here). A future decorator
+        // that hid PermitScopedReranker would put every rerank back on one permit for its whole run (GH #1716).
+        var plan = BootPlan.decide(presence(false, false, true, true), EmbeddingProfile.BGE);
+        var built = plan.buildReranker(() -> new CountingReranker("voyage"), CrossEncoderReranker::new,
+                new LocalOnnxAdmission(1, 1000));
+        assertThat(built).isInstanceOf(AdmissionControlledReranker.class);
+        assertThat(((AdmissionControlledReranker) built).delegate())
+                .isInstanceOf(CrossEncoderReranker.class).isInstanceOf(PermitScopedReranker.class);
+    }
+
+    @Test
     void aVoyageProfileWithAKey_buildsOnlyTheVoyageReranker() {
         var plan = BootPlan.decide(presence(true, false, true, true), EmbeddingProfile.VOYAGE);
         AtomicInteger crossBuilt = new AtomicInteger();

@@ -141,7 +141,7 @@ class ChunkMetadataKeysTest {
     @Test
     void theEnginesBypassSetIsTheTablesBypassPrefixes() throws IOException {
         // The table's bypass_prefixes line is the only statement of the set outside the engine; the engine holds the
-        // same two prefixes, built from the collection grammar rather than written as literals.
+        // same prefix (quarantine alone since RDR-229 P4.3), read from the quarantine constant, not written here.
         Matcher m = Pattern.compile("^bypass_prefixes\\s*=\\s*\\[(.*)\\]\\s*$", Pattern.MULTILINE)
             .matcher(Files.readString(TABLE));
         assertThat(m.find()).as("bypass_prefixes line in the table").isTrue();

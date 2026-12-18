@@ -279,9 +279,10 @@ includes = re.findall(r'<include\s+file="([^"]+)"', master)
 # (the row's own origin id guards it), so the baseline stays at the definer before P3.5b.
 # vectors-095-rdr229-p41-step5-name-lookup-functions (RDR-229 P4.1 step 5, Phase F, nexus-p2m1x.35) is the same kind once more: it redefines 22 of those objects in their post-drop text with a live-first label
 # lookup (and catalog_collection_doc_owner on the live row), a later definer, so the baseline stays at the definer before P3.5b; --live reads it.
+# vectors-099-rdr229-p4g-quarantine-mover-refuse (RDR-229 P4.G, nexus-p2m1x.39) redefines the three SQL quarantine movers once more (a quarantine row alone is refreshed): a later definer, same rule.
 P35B_OWN = {"db/changelog/vectors-077-rdr229-p35b-readers-both.xml", "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml", "db/changelog/vectors-078-rdr229-p35b-readers-continue.xml",
             "db/changelog/vectors-083-restore-by-origin-id.xml", "db/changelog/vectors-084-rdr229-ann-query-by-id.xml",
-            "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml"}
+            "db/changelog/vectors-086-reaper-expiry-by-origin-id.xml", "db/changelog/vectors-099-rdr229-p4g-quarantine-mover-refuse.xml"}
 # Files whose CREATE FUNCTIONs are ADDED OVERLOADS of functions an earlier file defines (vectors-084: taxonomy_ann_query_<dim> with a
 # trailing p_collection_id), not redefinitions: each is the object nexus.<name>/by-id, and the text-signature function keeps its own.
 OVERLOAD_FILES = {"db/changelog/vectors-084-rdr229-ann-query-by-id.xml"}

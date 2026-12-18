@@ -85,6 +85,10 @@ class ReapableConsumersScanTest {
         // handling and the sweep gate are vectors-085's, untouched (the scan below still demands the gate in this unit).
         SQL_CONSUMERS.put("vectors-095-rdr229-p41-step5-name-lookup-functions.xml#nexus.reaper_quarantine_chunks",
             "same as vectors-085's: only the label lookups took the live row; grace is injected by tests only, production passes NULL");
+        // RDR-229 P4.G (vectors-099, nexus-p2m1x.39) narrows the quarantine sibling's refresh to a quarantine row; the grace handling and the sweep gate are
+        // vectors-095's, untouched (the scan below still demands the gate in this unit).
+        SQL_CONSUMERS.put("vectors-099-rdr229-p4g-quarantine-mover-refuse.xml#nexus.reaper_quarantine_chunks",
+            "same as vectors-095's: only the sibling's refresh condition changed; grace is injected by tests only, production passes NULL");
     }
 
     private static final Pattern UNIT_START = Pattern.compile(

@@ -11,7 +11,7 @@ script's positional fields blanked (its ``normalize`` function), and blanks only
 something else. Rows that differ only there are reported as ``CENSUS_LINES_STALE <n>`` (n = rows of the primary census that moved)
 and the exit is 0. Rows of a sidecar (an anchors or excluded file) that moved are reported on their own line,
 ``CENSUS_SIDECAR_STALE <m>``, and do not count in n. An added, removed or changed non-line row, a row count that differs (two rows
-equal but for the line are two rows), or a changed comment or header line, is a difference and exits 1. ``--write`` is
+equal but for the line are two rows), or a changed comment or header line, is a difference and exits 1, after printing ``CENSUS_DIFF <file>`` and the first five differing rows. ``--write`` is
 unchanged: it writes the lines.
 
 Owner: this helper and its test report for owner release (the mechanism of the report-only check, nexus-zzbtl.2); the census scripts
@@ -29,6 +29,12 @@ Row = tuple[str, ...]
 Normalize = Callable[[Row], Row]
 
 STALE = "CENSUS_LINES_STALE"
+
+#: Alarm line for the moved-row count (report mode, owner release; AGENTS.md rule (h)). Line drift breaks nothing, since no consumer
+#: reads a committed line, but a large drift makes the next ``--write`` a noisy diff that can hide a real row change. 100 rows is about
+#: a third of the largest census (315 rows). Above it the check prints ``CENSUS_LINES_STALE_ALARM`` and still exits 0.
+MOVED_ALARM_LINE = 100
+STALE_ALARM = "CENSUS_LINES_STALE_ALARM"
 
 _LINE_IN_BRACKET = re.compile(r"(\[[^\[\]]*):\d+\]")
 _TRAILING_LINE = re.compile(r":\d+$")
@@ -84,6 +90,34 @@ def compare(committed: str, fresh: str, normalize: Normalize) -> tuple[bool, int
     return True, len(f_rows) - unchanged
 
 
+MAX_DIFF_ROWS = 5
+_MAX_ROW_CHARS = 200
+
+
+def _cell_row(row: Row) -> str:
+    text = " | ".join(row)
+    return text if len(text) <= _MAX_ROW_CHARS else text[:_MAX_ROW_CHARS] + "..."
+
+
+def differences(committed: str, fresh: str, normalize: Normalize, limit: int = MAX_DIFF_ROWS) -> list[str]:
+    """The first *limit* lines saying how a committed census file and a fresh run differ once positional fields are blanked: a changed
+    comment or header line, then rows only the committed file has (``- ``) and rows only the fresh run has (``+ ``), each shown normalised (a
+    line number is already blanked) and cut to 200 characters. A red that names no row sends the reader to re-run the census to find it."""
+    c_pre, c_rows = _split(committed)
+    f_pre, f_rows = _split(fresh)
+    out: list[str] = []
+    if c_pre != f_pre:
+        changed = [(c, f) for c, f in zip(c_pre, f_pre) if c != f]
+        c_line, f_line = changed[0] if changed else (f"{len(c_pre)} comment and header lines", f"{len(f_pre)}")
+        out.append(f"  header/comment differs: committed {c_line[:_MAX_ROW_CHARS]!r}, fresh {f_line[:_MAX_ROW_CHARS]!r}")
+    c_count = collections.Counter(normalize(r) for r in c_rows)
+    f_count = collections.Counter(normalize(r) for r in f_rows)
+    out += [f"  - committed only: {_cell_row(r)}" for r in (c_count - f_count).elements()]
+    out += [f"  + fresh only: {_cell_row(r)}" for r in (f_count - c_count).elements()]
+    more = len(out) - limit
+    return out[:limit] + ([f"  ... {more} more differing row(s)"] if more > 0 else [])
+
+
 def keys_agree(a_text: str, b_text: str, width: int = 5) -> bool:
     """Whether two committed files carry the same multiset of their first ``width`` columns, lines included (the census and its anchors,
     both written by one ``--write``)."""
@@ -99,13 +133,21 @@ def check_exit(primary: Iterable[tuple[Path, str, Normalize]], sidecars: Iterabl
         moved_total = 0
         for path, fresh, normalize in group:
             if not path.exists():
+                sys.stdout.write(f"CENSUS_DIFF {path} does not exist\n")
                 return 1
-            ok, moved = compare(path.read_text(), fresh, normalize)
+            committed = path.read_text()
+            ok, moved = compare(committed, fresh, normalize)
             if not ok:
+                sys.stdout.write(f"CENSUS_DIFF {path} differs from a fresh run:\n" + "\n".join(differences(committed, fresh, normalize)) + "\n")
                 return 1
             moved_total += moved
         counts.append(moved_total)
     for label, n in zip((STALE, SIDECAR_STALE), counts):
         if n:
             sys.stdout.write(f"{label} {n}\n")
+    if counts[0] > MOVED_ALARM_LINE:
+        sys.stdout.write(
+            f"{STALE_ALARM} {counts[0]} alarm_line={MOVED_ALARM_LINE} owner=release: "
+            "the committed lines are far behind; rerun this census with --write\n"
+        )
     return 0

@@ -28,3 +28,6 @@ rdr229-p41-step4-reembed_jobs
 # Phase F (nexus-p2m1x.35): step 5's registry changeset of vectors-095, which applies at the same boot as step 4's, after it
 rdr229-p41-step5-name-lookup-functions
 rdr229-p41-step5-catalog_collections
+
+# P4.G (nexus-p2m1x.39): vectors-099's quarantine-mover changeset waits for the drop move and for rdr229-p41-step5-name-lookup-functions, and applies at the same boot, after it
+rdr229-p4g-quarantine-mover-refuse-non-quarantine

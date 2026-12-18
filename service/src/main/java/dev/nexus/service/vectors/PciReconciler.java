@@ -281,6 +281,7 @@ public final class PciReconciler {
     private final Clock clock;
     private final TenantBinder tenantBinder;
     private final Duration countTimeout;
+    private final PciBuiltAnchor anchors;
     private final Duration period;
     private final RandomGenerator random;
     /** nexus-4lnn1.1.3: deletes the recall canary's query-ring rows older than 30 days; returns the row count. */
@@ -389,6 +390,8 @@ public final class PciReconciler {
             name -> reindex.owedAnchors().containsKey(name));
         this.phase = new PciReindexPhase(reindex, canary, clock, this::writeAnchor, ledger, ledger);
         ledger.afterWrite(() -> refreshSweep("anchor", false));
+        this.anchors = new PciBuiltAnchor(ledger, clock, Objects.requireNonNull(countTimeout, "countTimeout"),
+            Objects.requireNonNull(tenantBinder, "tenantBinder"), () -> refreshSweep("anchor", false));
         this.phase.idCanaryWhen(idBuilds::gate3Holds);
         this.ringExpiry = Objects.requireNonNull(ringExpiry, "ringExpiry");
         this.random = Objects.requireNonNull(random, "random");
@@ -686,6 +689,9 @@ public final class PciReconciler {
         idBuilds.readers(present);
     }
 
+    /** nexus-zzbtl: with gate 2 held, build no name index (singleton lock held; read at the start of each pass). */
+    public void stopNameBuildsWhen(java.util.function.BooleanSupplier stop) { idBuilds.stopNameBuilds(stop); }
+
     /** Sets what runs at the end of each pass; see the field. A null clears it. */
     public void onPassEnded(Runnable listener) {
         this.passEnded = listener == null ? () -> { } : listener;
@@ -750,6 +756,7 @@ public final class PciReconciler {
             Tally tally = new Tally();
             tally.gate2 = idBuilds.gate2Holds();
             tally.gate3 = idBuilds.gate3Holds();
+            tally.stopNames = idBuilds.stopNameBuildsHolds();
             tally.lastPlannable = lastPlannable(snapshot.leaves());
             for (Leaf leaf : snapshot.leaves()) {
                 if (!pass.live() || Thread.currentThread().isInterrupted()) {
@@ -761,8 +768,10 @@ public final class PciReconciler {
                 }
             }
             boolean ranToEnd = pass.live() && !Thread.currentThread().isInterrupted();
-            // A pass whose every leaf was skipped (a count timeout, a failed read) did no reconciling: reporting it
-            // as the last completed pass would hide that nothing has been checked.
+            if (ranToEnd) {
+                publishRequiredSets(pass, tally);   // after the builds (nexus-w47y6.9)
+            }
+            // A pass whose every leaf was skipped (a count timeout, a failed read) did no reconciling: it is not the last completed pass.
             if (ranToEnd && tally.processedLeaves > 0) {
                 lastDdlPassAt = clock.instant();
             }
@@ -796,6 +805,24 @@ public final class PciReconciler {
     }
 
     /**
+     * The pass's required sets (nexus-w47y6.9), published after its builds. A write that landed refreshes this engine's own read half at once,
+     * as a build or a drop does: otherwise the planner serves the set it read at boot (none, on the first boot after an upgrade) until the
+     * sweep's next tick, up to a sweep period of {@code no_snapshot} decisions. A pass that publishes nothing says why: an empty set is
+     * legitimate (before gate 2 no leaf has an id half to require; after it, a leaf whose collections are all below the build threshold, or
+     * all hold a null-id row, has nothing to require), and an older row of such a leaf ages out rather than being deleted.
+     */
+    private void publishRequiredSets(PciBuilderSession.Pass pass, Tally tally) {
+        if (PciRequiredSetStore.publishPass(pass, tally.required, clock.instant())) {
+            refreshSweep("publish", false);
+        } else if (tally.required.isEmpty()) {
+            String reason = tally.processedLeaves == 0 ? "no_leaf_processed"
+                : !tally.gate2 ? "gate2_not_held" : "no_qualifying_collection";
+            log.info("event=pci_required_set_not_published reason={} leaves={} processed_leaves={}", reason, tally.leaves,
+                tally.processedLeaves);
+        }
+    }
+
+    /**
      * The recall canary (nexus-4lnn1.1.4), after the pass's drops and builds: the family the serving statement selects by. Before gate 3 has latched
      * that is every valid name index the snapshot lists that the pass did not drop, and every name index it built; once it has (and the id readers are
      * present), the valid id indexes and every id index it built. It runs on the lock holder only and never fails the pass; a result is recorded and
@@ -806,33 +833,7 @@ public final class PciReconciler {
             return;
         }
         try {
-            Map<String, PciCanary.Target> targets = new java.util.LinkedHashMap<>();
-            for (Leaf leaf : snapshot.leaves()) {
-                if (leaf.model() == null || leaf.tenant() == null) {
-                    continue;
-                }
-                for (Index index : leaf.indexes()) {
-                    if (!index.valid() || tally.droppedIndexes.contains(index.name())) {
-                        continue;
-                    }
-                    if (!tally.gate3 && index.parsed()) {
-                        targets.put(index.name(), new PciCanary.Target(leafId(leaf), leaf.tenant(), leaf.model(),
-                            index.collection(), index.name()));
-                    } else if (tally.gate3 && index.idParsed()) {
-                        // Latched: the name family retires, the serving statement selects by id, so the canary follows it. The label is the
-                        // registry's current one for the id, read by this pass's counting transaction; an id it did not read is not measured.
-                        String label = PciReindexPhase.idLabel(tally.idLabels, leaf, index.collectionId());
-                        if (label != null) {
-                            targets.put(index.name(), new PciCanary.Target(leafId(leaf), leaf.tenant(), leaf.model(), label,
-                                index.name(), index.collectionId()));
-                        }
-                    }
-                }
-            }
-            for (PciCanary.Target built : tally.builtTargets) {
-                targets.put(built.index(), built);
-            }
-            canary.runPass(List.copyOf(targets.values()));
+            canary.runPass(PciCanaryTargets.of(snapshot, tally.droppedIndexes, tally.gate3, tally.idLabels, tally.builtTargets));
         } catch (RuntimeException e) {
             log.warn("event=pci_canary_pass_failed error=\"{}\"", PciQueryRing.sanitize(e));
         }
@@ -840,7 +841,7 @@ public final class PciReconciler {
 
     /**
      * The leaf's statistics, just committed, to the canary's vacuum trigger: the leaf's valid indexes of the family the canary measures
-     * ({@link #canaryFamily}) that the plan is not dropping.
+     * ({@link PciCanaryTargets#family}) that the plan is not dropping.
      */
     private void observeForCanary(Leaf leaf, Planned planned, boolean latched) {
         PciAnchorReads.LeafStats stats = planned.anchors().stats();
@@ -853,13 +854,7 @@ public final class PciReconciler {
                 dropping.add(d.name());
             }
         }
-        canary.observeLeaf(leafId(leaf), canaryFamily(leaf, dropping, latched), stats);
-    }
-
-    /** The names of the leaf's valid indexes the canary measures and the plan keeps: the id-predicate ones once the latch holds, the name-predicate ones before. */
-    static List<String> canaryFamily(Leaf leaf, Set<String> dropping, boolean latched) {
-        return leaf.indexes().stream()
-            .filter(i -> (latched ? i.idParsed() : i.parsed()) && i.valid() && !dropping.contains(i.name())).map(Index::name).toList();
+        canary.observeLeaf(leafId(leaf), PciCanaryTargets.family(leaf, dropping, latched), stats);
     }
 
     /**
@@ -893,9 +888,9 @@ public final class PciReconciler {
 
     static final class Tally {
         int leaves;
-        /** RDR-229 P3.4: gates 2 and 3 of the completion check as read at the start of the pass. */
+        /** RDR-229 P3.4: gates 2 and 3 of the completion check as read at the start of the pass; nexus-zzbtl: whether the name builds stop. */
         boolean gate2;
-        boolean gate3;
+        boolean gate3, stopNames;
         /**
          * The last leaf of the snapshot that can plan a build (its model and tenant parsed), or null when none can:
          * the {@code boot_work} total is not known before the pass has reached it (nexus-f3yqd.3).
@@ -911,6 +906,7 @@ public final class PciReconciler {
         int reindexes;
         /** What each processed leaf's counting transaction read, for the REINDEX rules (RDR-230 Technical Design 3). */
         final List<PciReindexState.Look> looks = new java.util.ArrayList<>();
+        final Map<Leaf, LeafRequiredSet> required = new java.util.LinkedHashMap<>();   // RDR-270: each reconciled leaf's required set
         /** The counting transactions' wall time over the leaves processed: their sum and their longest. */
         long sumCountMillis;
         long maxCountMillis;
@@ -968,7 +964,7 @@ public final class PciReconciler {
         }
         Planned planned;
         try {
-            planned = pass.transaction(tx -> countAndPlan(tx, leaf, tally.gate2, tally.gate3));
+            planned = pass.transaction(tx -> countAndPlan(tx, leaf, tally));
         } catch (DataAccessException e) {
             tally.skippedLeaves++;
             noteLeaf(leaf, tally, 0);
@@ -986,6 +982,7 @@ public final class PciReconciler {
             return true;
         }
         tally.processedLeaves++;
+        planned.required().ifPresent(r -> tally.required.put(leaf, r));   // only a leaf that was reconciled publishes (nexus-w47y6.9)
         tally.sumCountMillis += planned.countMillis();
         tally.maxCountMillis = Math.max(tally.maxCountMillis, planned.countMillis());
         ledger.apply(leaf, planned.anchors());
@@ -1000,10 +997,10 @@ public final class PciReconciler {
     // -- counting and planning, inside the transaction ---------------------------------------------------------
 
     private record Planned(List<Action> actions, int dimension, long countMillis, PciAnchorLedger.Reads anchors,
-                           Map<Long, String> idLabels) { }
+                           Map<Long, String> idLabels, java.util.Optional<LeafRequiredSet> required) { }
 
     /** The body of the counting transaction for one leaf; {@code null} means skip the leaf. */
-    private Planned countAndPlan(DSLContext tx, Leaf leaf, boolean gate2, boolean gate3) {
+    private Planned countAndPlan(DSLContext tx, Leaf leaf, Tally tally) {
         long startedNanos = System.nanoTime();
         String tenant = leaf.tenant();
         String model = leaf.model();
@@ -1045,8 +1042,7 @@ public final class PciReconciler {
         PciSettings uncapped = new PciSettings(settings.enabled(), b, settings.sweepSeconds(), Integer.MAX_VALUE);
         List<Action> preliminary = PciReconcilePlanner.plan(leaf, counts, registry, backedOff, inFlight, uncapped);
         long parsed = leaf.indexes().stream().filter(Index::parsed).count();
-        // A leftover is not a parsed index (it is not in `parsed`), so its drop frees no cap slot either; nor is a
-        // leftover of the leaf's own HNSW index.
+        // A leftover (of a builder index or of the leaf's own HNSW index) is not a parsed index, so its drop frees no cap slot.
         long drops = preliminary.stream()
             .filter(a -> a instanceof Drop d && d.reason() != PciReconcilePlanner.DropReason.REINDEX_LEFTOVER
                 && d.reason() != PciReconcilePlanner.DropReason.LEAF_REINDEX_LEFTOVER)
@@ -1055,19 +1051,20 @@ public final class PciReconciler {
         List<String> candidates = preliminary.stream().filter(a -> a instanceof Build)
             .map(a -> ((Build) a).collection()).toList();
         boolean recounted = slots > 0 && candidates.size() > slots;
+        int rankCap = Math.multiplyExact(b, RANK_CAP_FACTOR);
         if (recounted) {
-            int rankCap = Math.multiplyExact(b, RANK_CAP_FACTOR);
             for (String collection : candidates) {
                 counts.put(collection, PciLeafCounting.count(tx, dimension, collection, PciIdBuilds.idOfLabel(registry, collection), model, tenant, rankCap, readGate));
             }
         }
         // RDR-229 P3.4: the id half. The null-id read runs only once gate 2 holds, for the collections that could build.
-        var plan = PciIdBuilds.plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, gate2, gate3,
-            Math.multiplyExact(b, RANK_CAP_FACTOR), readGate);
+        var plan = PciIdBuilds.plan(tx, leaf, dimension, counts, registry, backedOff, inFlight, settings, tally.gate2, tally.gate3,
+            tally.stopNames, rankCap, readGate);
+        var required = PciIdBuilds.requiredSet(tx, leaf, dimension, counts, registry, settings, tally.gate2, tally.gate3, tally.stopNames, rankCap, readGate, now);   // RDR-270
+        PciUnindexedLog.log(leaf, counts, registry, b);   // RDR-270 (nexus-w47y6.15): the sizing read of the collections with no index
         List<Action> actions = plan.actions();
         PciAnchorLedger.Reads anchors = readAnchors(tx, leaf, dimension, actions, now);
-        // One reading, logged and carried: the pass line's sum and max are over exactly these figures. The per-leaf
-        // line stays DEBUG (one per leaf per pass is a lot of lines at 20,000 collections); the pass line is INFO.
+        // One reading, logged and carried: the pass line's sum and max are over exactly these figures; the per-leaf line stays DEBUG.
         long tookMs = (System.nanoTime() - startedNanos) / 1_000_000;
         log.debug("event=pci_count_done leaf={} counted={} recounted={} actions={} took_ms={}", leafId(leaf),
             counts.size(), recounted ? candidates.size() : 0, actions.size(), tookMs);
@@ -1077,7 +1074,7 @@ public final class PciReconciler {
                 labels.put(row.collectionId(), row.name());
             }
         }
-        return new Planned(actions, dimension, tookMs, anchors, labels);
+        return new Planned(actions, dimension, tookMs, anchors, labels, required);
     }
 
     /** The anchor reads of {@link PciAnchorLedger#read} for the valid parsed indexes the plan does not drop. */
@@ -1152,52 +1149,9 @@ public final class PciReconciler {
         writeAnchor(pass, leaf, dim, build, false);
     }
 
-    /**
-     * The anchor write of {@link #anchorAfterBuild}, for a built index (after a build) or a REINDEXed one
-     * ({@code afterReindex}; {@link PciReindexPhase}). After a build a failure leaves the index with no anchor and the
-     * next pass adopts it; after a REINDEX the old anchor is still there, so nothing adopts it, and the phase retries the
-     * write at the start of the next pass and does not judge the index in between.
-     *
-     * @return whether the anchor was written
-     */
+    /** The anchor write after a build or a REINDEX ({@link PciBuiltAnchor#write}). */
     boolean writeAnchor(PciBuilderSession.Pass pass, Leaf leaf, int dim, Build build, boolean afterReindex) {
-        if (build.collection() == null && !build.byId()) {   // a leaf's own HNSW index (P2.3): its own anchor, the same retry
-            return PciLeafIndexReads.anchorAfterReindex(pass, leaf, build.name(), clock, countTimeout);
-        }
-        String next = afterReindex ? "the next pass retries it" : "the next pass adopts it";
-        Instant builtAt = clock.instant();
-        Index index = build.byId() ? Index.byId(build.name(), true, build.collectionId(), null)
-            : new Index(build.name(), true, build.collection());
-        PciAnchorReads.Figures figures;
-        try {
-            figures = pass.transaction(tx -> PciLeafCounting.begin(tx, leaf, countTimeout, tenantBinder)
-                ? PciAnchorReads.figures(tx, leaf, dim, build, SIZE_LOCK_TIMEOUT) : null);
-        } catch (DataAccessException e) {
-            log.warn("event=pci_anchor_not_written origin=built index={} leaf={} reason=count_failed sqlstate={} "
-                + "detail=\"the index stands; {}\"", build.name(), leafId(leaf), e.sqlState(), next);
-            return false;
-        }
-        if (figures == null) {
-            log.warn("event=pci_anchor_not_written origin=built index={} leaf={} reason=count_skipped "
-                + "detail=\"the tenant did not bind or the index is gone; {} if it exists\"", build.name(),
-                leafId(leaf), next);
-            return false;
-        }
-        PciCatalog.Anchor previous = afterReindex ? ledger.anchor(leaf, build.name()) : null;   // nexus-enew7: the remedy's marks carry across
-        var written = pass.write(leaf, index,
-            ledger.carry(previous, new PciCatalog.Anchor(builtAt, figures.rows(), figures.bytes(), PciCatalog.ORIGIN_BUILT)));
-        DdlOutcome outcome = written.outcome();
-        if (outcome == DdlOutcome.DONE) {
-            ledger.put(leafId(leaf), build.name(), new IndexReading(written.anchor(), figures.bytes(), figures.rows(), 0, builtAt));
-            log.info("event=pci_anchor_written origin=built index={} leaf={} rows={} bytes={}", build.name(),
-                leafId(leaf), figures.rows(), figures.bytes());
-            ledger.carryRoute(pass, leaf, index, previous, figures.rows());
-            refreshSweep("anchor", false);
-            return true;
-        }
-        log.info("event=pci_anchor_not_written origin=built index={} leaf={} outcome={} detail=\"{}\"", build.name(),
-            leafId(leaf), outcome, next);
-        return false;
+        return anchors.write(pass, leaf, dim, build, afterReindex);
     }
 
     // -- REINDEX (RDR-230 Technical Design 3 and 4) -----------------------------------------------------------
@@ -1391,6 +1345,21 @@ public final class PciReconciler {
     private void build(PciBuilderSession.Pass pass, Leaf leaf, int dim, Build build, Tally tally) {
         LeafKey key = new LeafKey(leafId(leaf),
             build.byId() ? PciReconcilePlanner.idBackoffKey(build.collectionId()) : build.collection());
+        // nexus-zzbtl, review S1: the stamp can complete while a pass runs, so the stop is read again before each name build, not only at the
+        // pass's start. A pass that began before gate 2 plans a name build per large collection; once gate 2 holds the rest are skipped (the next
+        // pass builds the id indexes). The start line below is what the rehearsal judges a name index by: gate2 as read as this build begins.
+        boolean gate2 = idBuilds.gate2Holds();
+        if (!build.byId() && gate2 && idBuilds.stopNameBuildsHolds()) {
+            log.info("event=pci_build_skipped reason=name_family_stopped leaf={} index={} collection={}", leafId(leaf), build.name(),
+                build.collection());
+            PciBootWork skipped = bootWork;   // counted by noteLeaf when planned, like the failed-index skip in execute
+            if (skipped != null) {
+                skipped.buildSkipped();
+            }
+            return;
+        }
+        log.info("event=pci_build_start leaf={} index={} collection={} by_id={} gate2={}", leafId(leaf), build.name(), build.collection(),
+            build.byId(), gate2);
         building.set(build.name());
         PciBootWork work = bootWork;
         PciBootWork.Watch watch = work == null ? null : work.watchBuild();

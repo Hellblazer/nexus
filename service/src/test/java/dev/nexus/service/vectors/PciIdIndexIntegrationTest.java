@@ -128,6 +128,161 @@ class PciIdIndexIntegrationTest extends PciIdIndexSupport {
         assertThat(again.drops()).isZero();
     }
 
+    /** nexus-zzbtl: on an upgrade from a pre-PCI store the stamp completes first; the passes after it build ids only. */
+    @Test
+    void afterGate2_withTheNameFamilyStopped_onlyTheIdIndexIsBuilt_andGate3ReadsItAsCovered() throws Exception {
+        String tenant = newTenant("stop");
+        long id = collection(tenant, name("stop"), 300);
+        long heldId = collection(tenant, name("held"), 300);
+        unstampOneRow(tenant, name("held"));
+        PciReconciler r = reconciler(settings(16));
+        gate2 = true;
+        stopNames = true;
+
+        PassReport pass = r.reconcileOnce();
+
+        assertThat(pass.builds()).as("the stamped collection's id index; the unstamped one waits").isEqualTo(1);
+        assertThat(validNameIndexed(tenant)).as("no name index is built after the stamp").isEmpty();
+        assertThat(validIdIndexed(tenant)).containsExactly(id);
+        assertThat(uncovered(r, tenant)).as("the held-back collection is planned and uncovered: gate 3 cannot hold").hasSize(1);
+
+        stamp(tenant, name("held"));
+        r.reconcileOnce();
+        assertThat(validNameIndexed(tenant)).isEmpty();
+        assertThat(validIdIndexed(tenant)).containsExactlyInAnyOrder(id, heldId);
+        assertThat(uncovered(r, tenant)).as("covered by id indexes alone").isEmpty();
+        PassReport again = r.reconcileOnce();
+        assertThat(again.builds()).isZero();
+        assertThat(again.drops()).isZero();
+    }
+
+    /**
+     * The upgrade rehearsal (scripts/upgrade_rehearsal.py) reads the build-start line with these three patterns, EVENT_BUILD_START, _INDEX_FIELD_RE,
+     * _BY_ID_RE and _GATE2_RE, and judges a name index by the gate2 value on it. The same patterns are asserted here against the engine's own output, and
+     * tests/test_upgrade_rehearsal_pci_keyed.py pins this text against the script's.
+     */
+    static final String REHEARSAL_BUILD_START = "event=pci_build_start";
+    static final String REHEARSAL_INDEX_FIELD = "\\bindex=(pci_[0-9a-f]{24})\\b";
+    static final String REHEARSAL_BY_ID_FIELD = "\\bby_id=(true|false)\\b";
+    static final String REHEARSAL_GATE2_FIELD = "\\bgate2=(true|false)\\b";
+    /** The rehearsal's key column of its validity read (VALIDITY_SQL), byte for byte; the Python test pins it against the script. */
+    static final String REHEARSAL_VALIDITY_SQL =
+        "select c.relname, i.indisvalid, "
+        + "coalesce(pg_get_expr(i.indpred, i.indrelid) like '(collection\\_id = %' escape '\\', false) "
+        + "from pg_index i join pg_class c on c.oid = i.indexrelid "
+        + "where c.relname like 'pci\\_%' escape '\\'";
+
+    private static java.util.regex.Matcher field(String pattern, String line) {
+        var m = java.util.regex.Pattern.compile(pattern).matcher(line);
+        return m.find() ? m : null;
+    }
+
+    /**
+     * nexus-zzbtl, review S1: a pass that reads gate 2 false at its start plans a name build for every large collection and builds them one at a time;
+     * the stamp can complete while it runs. The stop is re-read before each name build: here the gate flips once the first name index is valid, so the
+     * pass ends after one name build and the next pass builds the id indexes of all three, and no further name index.
+     */
+    @Test
+    void aGateThatFlipsMidPass_skipsTheRemainingNameBuilds_andTheNextPassBuildsTheIds() throws Exception {
+        String tenant = newTenant("flip");
+        long a = collection(tenant, name("flipa"), 300);
+        long b = collection(tenant, name("flipb"), 300);
+        long c = collection(tenant, name("flipc"), 300);
+        PciReconciler r = reconciler(settings(16));
+        var root = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        logs.start();
+        root.addAppender(logs);
+        try {
+            flipPass(tenant, a, b, c, r, logs);
+        } finally {
+            root.detachAppender(logs);
+        }
+    }
+
+    private void flipPass(String tenant, long a, long b, long c, PciReconciler r,
+                          ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs) throws Exception {
+        // the stamp "completes" when the first name index lands: gate 2 holds from then on, and the lock is held (stopNames follows it)
+        r.idBuildGate(() -> !validNameIndexed(tenant).isEmpty());
+        r.stopNameBuildsWhen(() -> !validNameIndexed(tenant).isEmpty());
+
+        PassReport first = r.reconcileOnce();
+
+        assertThat(first.builds()).as("one name build began before the flip; the other two planned ones are skipped").isEqualTo(1);
+        assertThat(validNameIndexed(tenant)).hasSize(1);
+        assertThat(validIdIndexed(tenant)).isEmpty();
+        var lines = logs.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
+        var starts = lines.stream().filter(m -> m.startsWith(REHEARSAL_BUILD_START)).toList();
+        assertThat(starts).as("one start line, for the one name build that ran").hasSize(1);
+        assertThat(field(REHEARSAL_INDEX_FIELD, starts.get(0))).as("the rehearsal's index field").isNotNull();
+        assertThat(field(REHEARSAL_BY_ID_FIELD, starts.get(0)).group(1)).as("by_id").isEqualTo("false");
+        assertThat(field(REHEARSAL_GATE2_FIELD, starts.get(0)).group(1)).as("gate2 as that build began").isEqualTo("false");
+        assertThat(lines.stream().filter(m -> m.startsWith("event=pci_build_skipped reason=name_family_stopped")).toList())
+            .as("the two name builds the stop skipped, each naming its index").hasSize(2)
+            .allSatisfy(m -> assertThat(field(REHEARSAL_INDEX_FIELD, m)).isNotNull());
+        logs.list.clear();
+
+        PassReport second = r.reconcileOnce();
+
+        assertThat(second.builds()).as("the id indexes of all three; no second name index").isEqualTo(3);
+        assertThat(validNameIndexed(tenant)).hasSize(1);
+        assertThat(validIdIndexed(tenant)).containsExactlyInAnyOrder(a, b, c);
+        assertThat(uncovered(r, tenant)).isEmpty();
+        var idStarts = logs.list.stream().map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+            .filter(m -> m.startsWith(REHEARSAL_BUILD_START)).toList();
+        assertThat(idStarts).hasSize(3).allSatisfy(m -> {
+            assertThat(field(REHEARSAL_BY_ID_FIELD, m).group(1)).isEqualTo("true");
+            assertThat(field(REHEARSAL_GATE2_FIELD, m).group(1)).isEqualTo("true");
+        });
+        // the rehearsal's key column, on real PG: the name index reads false, each id index true
+        var names = leaf(tenant).indexes().stream().filter(i -> i.parsed() || i.idParsed()).collect(
+            java.util.stream.Collectors.toMap(PciCatalog.Index::name, PciCatalog.Index::idParsed));
+        assertThat(names.values().stream().filter(Boolean::booleanValue)).hasSize(3);
+        var keyColumn = asSuperuser(su -> su.resultQuery(REHEARSAL_VALIDITY_SQL).fetch().stream()
+            .collect(java.util.stream.Collectors.toMap(row -> row.get(0, String.class), row -> row.get(2, Boolean.class))));
+        names.forEach((index, isId) -> assertThat(keyColumn.get(index)).as("key column of %s", index).isEqualTo(isId));
+    }
+
+    /** nexus-zzbtl, review M4: the planner's flags are read once, at the start of a pass; a pass with nothing to build reads each supplier once. */
+    @Test
+    void theGateAndTheStopAreReadOncePerPass_whenNoNameBuildIsPlanned() throws Exception {
+        String tenant = newTenant("once");
+        String other = newTenant("once2");                   // a second leaf: the flags are read once per pass, not once per leaf
+        long id = collection(tenant, name("once"), 300);
+        long otherId = collection(other, name("once2"), 300);
+        PciReconciler r = reconciler(settings(16));
+        gate2 = true;
+        stopNames = true;
+        r.reconcileOnce();                                   // builds the id indexes
+        assertThat(validIdIndexed(tenant)).containsExactly(id);
+        assertThat(validIdIndexed(other)).containsExactly(otherId);
+        var gateReads = new java.util.concurrent.atomic.AtomicInteger();
+        var stopReads = new java.util.concurrent.atomic.AtomicInteger();
+        r.idBuildGate(() -> { gateReads.incrementAndGet(); return true; });
+        r.stopNameBuildsWhen(() -> { stopReads.incrementAndGet(); return true; });
+
+        PassReport pass = r.reconcileOnce();
+
+        assertThat(pass.builds()).isZero();
+        assertThat(gateReads.get()).as("gate 2, once").isEqualTo(1);
+        assertThat(stopReads.get()).as("the stop, once").isEqualTo(1);
+    }
+
+    @Test
+    void beforeGate2_theFlagBuildsNothingDifferent_theNameIndexIsStillBuilt() throws Exception {
+        String tenant = newTenant("stoppre");
+        collection(tenant, name("stoppre"), 300);
+        PciReconciler r = reconciler(settings(16));
+        gate2 = false;
+        stopNames = true;
+
+        PassReport pass = r.reconcileOnce();
+
+        assertThat(pass.builds()).isEqualTo(1);
+        assertThat(validNameIndexed(tenant)).containsExactly(name("stoppre"));
+        assertThat(validIdIndexed(tenant)).isEmpty();
+    }
+
     @Test
     void aCollectionWithANullIdRow_getsNoIdIndex_keepsItsNameIndex_andGate3DoesNotCountItComplete() throws Exception {
         String tenant = newTenant("null");

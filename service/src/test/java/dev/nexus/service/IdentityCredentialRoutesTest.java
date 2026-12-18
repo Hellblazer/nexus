@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * end, send the fork row, make the pending bind and keep memberships, and (RDR-253 amendment, Sam 2026-11-19) create
  * a seat, promote or delegate for the identity its own token names (IdentityDataSelfServiceTest), and (Sam 2026-12-08,
  * ask i256-gone-scope option 1) record the {@code gone} verdict of a lapsed holder on its own host (IdentityGoneRouteTest).
- * Purge and rename are tenant-only, a data credential may not send take-over, release or clear, and a mint or
+ * Purge and rename are tenant-only, a data credential may not send take-over or clear (and releases an ephemeral identity only, IdentityDataReleaseTest), and a mint or
  * board-ci credential reaches none of it.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -139,13 +139,14 @@ class IdentityCredentialRoutesTest {
         p.add(new Probe("gone", "POST", "/i999999/gone", Map.of("expected_generation", 1,
             "holder_gone", Map.of("host", "h1", "pid", 1, "started_at", 1)), true));
         p.add(new Probe("purge", "POST", "/i999999/purge", Map.of("operator", true), false));
-        for (String event : new String[] {"takeover", "release", "clear"}) {
+        for (String event : new String[] {"takeover", "clear"}) {
             Map<String, Object> b = new LinkedHashMap<>(bind);
             b.put("event", event);
             b.put("expected_generation", 0);
             p.add(new Probe("bind " + event, "POST", "/i999999/bind", b, false));
         }
-        for (String event : new String[] {"start", "resume", "fork", "refresh", "end"}) {
+        // RDR-268 Step 8 (Sam 2026-12-18): release too, fenced by the identity's own token, its process and its kind.
+        for (String event : new String[] {"start", "resume", "fork", "refresh", "end", "release"}) {
             Map<String, Object> b = new LinkedHashMap<>(bind);
             b.put("event", event);
             b.put("expected_generation", 0);

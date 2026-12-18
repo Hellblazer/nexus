@@ -240,6 +240,12 @@ final class TenantKeyedStateTables {
             + "remove them: process-wide credentials of the engine, never a tenant's, and nothing a tenant's reset has to clear");
         notKeyed.put("DataMoveWorker.loop", DATA_MOVE_HANDLE);
         notKeyed.put("DataMoveWorker.callConnection", DATA_MOVE_CALL);
+        notKeyed.put("DataMoveWorker.threadedMoves", "nexus-zzbtl: the test of which move labels may run on several dml_utils workers, "
+            + "bound to the closed list THREADED_MOVES (labels only) and replaced only by a test; a predicate, no tenant data");
+        notKeyed.put("DataMoveWorker.lastApplied", "nexus-zzbtl: the worker count the last pass applied to each run, by run label, so a reduction "
+            + "is warned about only when it changes; dropped with the move; a number per run, no tenant data");
+        notKeyed.put("DataMoveWorker.tuning", "nexus-zzbtl: the reads and writes of a run's worker count and throttle, bound to the "
+            + "dml_utils calls and replaced only by a test; behaviour over the run label, holds no tenant, collection or row");
         notKeyed.put("CallConnection.running", DATA_MOVE_CALL);
         notKeyed.put("VerifyingFinisher.inFlight", "the backend pid of the validation in flight (a move with no statement bound runs its "
             + "on_complete before its claim) and the engine's own admin values, kept so a stop can cancel it; no per-tenant state, "
@@ -433,6 +439,7 @@ final class TenantKeyedStateTables {
             notKeyed.put("TenantExport." + f, EXPORT_REGISTRY);
         }
         TenantExportKeyedStateTable.fill(keyed, notKeyed, RESULT);   // nexus-csayy.2 (RDR-248)
+        PartitionedSearchKeyedStateTable.fill(notKeyed, RESULT, PCI_OFF);   // nexus-w47y6.14 (RDR-270)
         notKeyed.put("ChunkReaper.tenants", "a supplier of the tenant list, re-read from service_tokens on "
             + "every pass; the reaper keeps no copy");
         notKeyed.put("Rdr192BackfillGate.emptyTenant", "a predicate that reads PG on each call; it caches nothing");
@@ -796,7 +803,9 @@ final class TenantKeyedStateTables {
             "PciReconciler.building",
             "PciReconciler.lastDdlPassAt",
             "PciReconciler.passStartedAt",
-            "PciReconciler.passes"
+            "PciReconciler.passes",
+            "PciReconciler.Planned.required",   // a leaf's computed required set, carried to the pass tally (RDR-270)
+            "PciAnchorLedger.readHookForTests"   // a test seam, null in production
         )) {
             notKeyed.put(f, PCI_OFF);
         }
@@ -859,6 +868,7 @@ final class TenantKeyedStateTables {
         // nexus-p2m1x.22 (RDR-229 P3.4): the id-predicate half's memory. The planned keys are replaced whole by each pass that saw
         // every leaf (and dropped to unknown by one that did not); the gate and the per-pass plan values are not kept.
         notKeyed.put("PciIdBuilds.readers", "whether this engine's id readers are present (IdReaders.PRESENT, which P3.5c flips) as a supplier, bound once at boot; a callback, no data");
+        notKeyed.put("PciIdBuilds.stopNames", "whether the name family stops building (nexus-zzbtl) as a supplier, bound once at boot; a callback, no data");
         notKeyed.put("PciIdBuilds.pciOffLatch", "whether the gate 3 latch row says it latched while PCI was off, as a supplier bound once at boot; a callback, no data");
         // RDR-229 P3.5a: W2's route classification and gc seam, W1's client-label carrier.
         notKeyed.put("CollectionSelectors.EXEMPT", "the route table's exempt routes and the reason for each, a constant built once; no tenant");
@@ -890,6 +900,7 @@ final class TenantKeyedStateTables {
         notKeyed.put("PciAnchorLedger.Reads.readings", PCI_OFF);
         notKeyed.put("PciAnchorLedger.Reads.writes", PCI_OFF);
         notKeyed.put("PciReconciler.tenantBinder", PCI_OFF);
+        notKeyed.put("PciBuiltAnchor.tenantBinder", PCI_OFF);   // the reconciler's binder, handed to the anchor writer split out of it (nexus-zzbtl)
         // nexus-4lnn1.1.10 (RDR-230 Phase 2): the REINDEX phase's in-memory fields; the list and why.
         PciReindexNotKeyedFields.FIELDS.forEach(f -> notKeyed.put(f, PCI_OFF));
         // nexus-f3yqd.3: GET /v1/status's boot_work. The registry lists the heavy work this engine is doing

@@ -55,7 +55,7 @@ import java.util.Map;
  * <p>Thread-safe: {@link OrtSession} and {@link GatedTokenizer} are
  * documented thread-safe for inference/encode; init is double-checked-locked.
  */
-public final class CrossEncoderReranker implements Reranker {
+public final class CrossEncoderReranker implements PermitScopedReranker {
 
     private static final Logger log = LoggerFactory.getLogger(CrossEncoderReranker.class);
 
@@ -74,8 +74,21 @@ public final class CrossEncoderReranker implements Reranker {
     /** BERT position-embedding bound for the (query, document) pair. */
     private static final int MAX_SEQ_LEN = 512;
 
+    /**
+     * Pairs per {@code session.run} (GH #1716). One run over every candidate needs an attention tensor of
+     * {@code docs x heads x len x len} floats (296 x 12 x 512 x 512 x 4 bytes is 3.7 GB), so the run's peak
+     * grows with the candidate count. Fixed sub-batches bound it, and each pads to its own longest pair.
+     */
+    static final int SUB_BATCH_SIZE = 32;
+
     private final String modelPath;
     private final String tokenizerPath;
+    private final int subBatchSize;
+    /** GH #1716: false (production) turns the session's CPU arena allocator off; see {@link #ensureInitialized}. */
+    private final boolean cpuArena;
+
+    /** Test observable (GH #1716): how many sub-batches, so how many {@code session.run} calls, have started. */
+    private int sessionRuns;
 
     private final Object initLock = new Object();
     private volatile boolean initialized;
@@ -93,9 +106,33 @@ public final class CrossEncoderReranker implements Reranker {
 
     /** Construct with explicit paths (testing / non-default provisioning). Touches no I/O. */
     public CrossEncoderReranker(String modelPath, String tokenizerPath) {
+        this(modelPath, tokenizerPath, SUB_BATCH_SIZE, false);
+    }
+
+    /**
+     * Test and measurement seam (GH #1716): a sub-batch size (1000 or more is the old one-shot run) and
+     * whether the session keeps its CPU arena.
+     */
+    CrossEncoderReranker(String modelPath, String tokenizerPath, int subBatchSize, boolean cpuArena) {
+        if (subBatchSize <= 0) {
+            throw new IllegalArgumentException("subBatchSize must be positive, got " + subBatchSize);
+        }
         this.modelPath = modelPath;
         this.tokenizerPath = tokenizerPath;
+        this.subBatchSize = subBatchSize;
+        this.cpuArena = cpuArena;
     }
+
+    /** Test observable (GH #1716): sub-batches started since construction (one {@code session.run} each). */
+    synchronized int sessionRunCount() { return sessionRuns; }
+
+    private synchronized void countSessionRun() { sessionRuns++; }
+
+    /** Test observable (GH #1716): the pairs per run this reranker was built with. */
+    int subBatchSize() { return subBatchSize; }
+
+    /** Test observable (GH #1716): whether the session keeps the CPU arena. */
+    boolean cpuArena() { return cpuArena; }
 
     @Override
     public String modelToken() {
@@ -146,6 +183,17 @@ public final class CrossEncoderReranker implements Reranker {
 
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK) {
+        return rerank(query, documents, topK, Gate.UNGATED);
+    }
+
+    /**
+     * Takes one permit from {@code gate} for each sub-batch and gives it back before the next (GH #1716), so a
+     * waiter queued at the gate is served after at most one sub-batch. A refused or interrupted acquire ends the
+     * whole rerank with the gate's own exception (never wrapped into a {@link RerankUpstreamException}, which
+     * the fused stage would degrade on), and no partial scores return.
+     */
+    @Override
+    public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("rerank query must be non-blank");
         }
@@ -162,13 +210,13 @@ public final class CrossEncoderReranker implements Reranker {
         }
         ensureInitialized();
         try {
-            float[] logits = scoreBatch(query, documents);
+            float[] logits = scoreBatch(query, documents, gate);
             return toScored(logits, topK);
-        } catch (RerankUpstreamException e) {
+        } catch (RerankUpstreamException | OnnxAdmissionTimeoutException | AdmissionInterruptedException e) {
             throw e;
         } catch (OrtInitGate.ShutdownInProgressException e) {
-            // nexus-89lp5: a refused tokenize (the encode loop runs before the gated run) degrades
-            // exactly like a refused or cancelled run in scoreBatch.
+            // nexus-89lp5: a refused tokenize (each sub-batch's encode loop runs before its gated run)
+            // degrades exactly like a refused or cancelled run (nexus-o5xyx.3).
             throw new RerankUpstreamException(
                     "local cross-encoder unavailable: service is shutting down", e);
         } catch (Exception e) {
@@ -217,6 +265,23 @@ public final class CrossEncoderReranker implements Reranker {
                 if (intraOp.isPresent()) {
                     sessionOpts.setIntraOpNumThreads(intraOp.getAsInt());
                 }
+                // GH #1716: the default CPU arena keeps the high-water mark of its runs and never gives it
+                // back, so one wide one-shot rerank pinned the process at tens of GB. Without it each run's
+                // tensors go back to the allocator when the run ends. Measured on 296 pairs at the 512-token
+                // cap in sub-batches of 32, two runs each, resident memory after the runs (JVM heap kept small):
+                //   one request, arena on:     2.3 GB held for good on Linux x86_64 and on macOS arm64.
+                //   one request, arena off:    Linux 0.33 GB (run peak 1.33 GB). macOS 2.6 GB at the end of
+                //                              the run, then about 0.24 GB after 40 s idle.
+                //   four concurrent, arena on: 5.2 GB held on both.
+                //   four concurrent, arena off: Linux 0.41 GB (run peak 4.2 GB). macOS 5.0 GB still held 63 s
+                //                              after the last run (2.8 GB after malloc_zone_pressure_relief),
+                //                              and a run peak of 8.6 GB against 5.2 GB with the arena on.
+                // So off frees the memory to the allocator, but macOS libmalloc keeps freed large blocks
+                // until pressure relief, and arena off costs time on Linux (one request 17.4 s against
+                // 12.4 s, four 39.6 s against 29.4 s; one run each); macOS showed no difference.
+                if (!cpuArena) {
+                    sessionOpts.setCPUArenaAllocator(false);
+                }
                 OrtEnvironment env = OrtEnvironment.getEnvironment();
                 sess = env.createSession(modelPath, sessionOpts);
                 // nexus-17jvq: through LocalTokenizers, never the DJL builder directly. Padded per batch in scoreBatch().
@@ -247,7 +312,45 @@ public final class CrossEncoderReranker implements Reranker {
 
     // ── Inference ─────────────────────────────────────────────────────────────
 
-    private float[] scoreBatch(String query, List<String> documents) throws Exception {
+    /** Scores {@code [from, to)} of the documents; the {@code to - from} logits come back in order. */
+    @FunctionalInterface
+    interface SubBatchScorer {
+        float[] score(int from, int to) throws Exception;
+    }
+
+    /**
+     * Run {@code scorer} over {@code [0, total)} in consecutive ranges of {@code size} (the last one may be
+     * short) and join the results in order. Package-private: the model-free seam for the batching bounds.
+     */
+    static float[] scoreInSubBatches(int total, int size, SubBatchScorer scorer) throws Exception {
+        float[] out = new float[total];
+        for (int from = 0; from < total; from += size) {
+            int to = Math.min(from + size, total);
+            float[] part = scorer.score(from, to);
+            if (part.length != to - from) {
+                throw new RerankUpstreamException(
+                        "cross-encoder sub-batch [" + from + "," + to + ") returned " + part.length + " scores");
+            }
+            System.arraycopy(part, 0, out, from, part.length);
+        }
+        return out;
+    }
+
+    /** Each sub-batch holds a permit from {@code gate} while it encodes and runs, and no longer. */
+    private float[] scoreBatch(String query, List<String> documents, Gate gate) throws Exception {
+        int subBatches = (documents.size() + subBatchSize - 1) / subBatchSize;
+        return scoreInSubBatches(documents.size(), subBatchSize, (from, to) -> {
+            try (Held permit = gate.acquire(from / subBatchSize + 1, subBatches)) {
+                return scoreSubBatch(query, documents.subList(from, to));
+            }
+        });
+    }
+
+    /**
+     * One sub-batch: encode and pad it to its own longest pair, then run it. The encode loop runs before
+     * the gated run (it touches no native ORT), so a refused tokenize degrades without opening one.
+     */
+    private float[] scoreSubBatch(String query, List<String> documents) throws Exception {
         int batchSize = documents.size();
 
         Encoding[] encodings = new Encoding[batchSize];
@@ -280,9 +383,10 @@ public final class CrossEncoderReranker implements Reranker {
 
         long[] shape = {batchSize, maxLen};
 
-        // nexus-o5xyx.3: the run sits in the OrtInitGate from tensor creation to tensor
-        // release, and shutdown cancels it (see GatedRun). Refused or cancelled, this
-        // request degrades loudly; rerank() rethrows RerankUpstreamException unchanged.
+        // nexus-o5xyx.3: each sub-batch's run sits in the OrtInitGate from tensor creation to tensor
+        // release, and shutdown cancels it (see GatedRun). A run cancelled or refused by shutdown throws
+        // ShutdownInProgressException, which ends the whole rerank (no later sub-batch starts) and
+        // rerank() turns into a loud RerankUpstreamException.
         try (GatedRun run = GatedRun.open("cross-encoder-run")) {
             OnnxTensor inputIdsTensor      = null;
             OnnxTensor attentionMaskTensor = null;
@@ -299,6 +403,7 @@ public final class CrossEncoderReranker implements Reranker {
                     inputs.put("token_type_ids", tokenTypeIdsTensor);
                 }
 
+                countSessionRun();
                 try (OrtSession.Result result = session.run(inputs, run.options())) {
                     return flattenLogits(result.get(0).getValue(), batchSize);
                 } catch (OrtException e) {
@@ -309,9 +414,6 @@ public final class CrossEncoderReranker implements Reranker {
                 if (attentionMaskTensor != null) attentionMaskTensor.close();
                 if (tokenTypeIdsTensor != null)  tokenTypeIdsTensor.close();
             }
-        } catch (OrtInitGate.ShutdownInProgressException e) {
-            throw new RerankUpstreamException(
-                    "local cross-encoder unavailable: service is shutting down", e);
         }
     }
 

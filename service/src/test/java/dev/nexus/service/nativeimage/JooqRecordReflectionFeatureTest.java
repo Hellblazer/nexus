@@ -333,7 +333,8 @@ class JooqRecordReflectionFeatureTest {
     // record type (IrreversibleMoveArmsRecord), +1.
     // 190 -> 191: shakedown-880-c, vectors-097-chunk-pending-sweep.xml added the table nexus.chunk_pending_sweep, one generated record type
     // (ChunkPendingSweepRecord), +1.
-    private static final int EXPECTED_RECORD_TYPES = 191;
+    // 191 -> 192: nexus-w47y6.14, vectors-098-rdr270-pci-leaf-required-set.xml added the table nexus.pci_leaf_required_set, one generated record type
+    private static final int EXPECTED_RECORD_TYPES = 192;
 
     @Test
     void enumeratesEveryGeneratedRecordTypeViaTheSchemaModel() {

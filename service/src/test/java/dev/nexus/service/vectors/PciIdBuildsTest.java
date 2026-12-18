@@ -56,4 +56,23 @@ class PciIdBuildsTest {
         assertThat(IdReaders.present()).as("true since P3.5c").isTrue();
         assertThat(b.gate3Holds()).isTrue();
     }
+
+    /** nexus-zzbtl: the name family stops building when {@code Main}'s supplier says so; unknown, and nothing wired, is not "holds". */
+    @Test
+    void stopNameBuildsIsClosedByDefault_followsItsSupplier_andUnknownIsNotHolds() {
+        var b = new PciIdBuilds();
+        assertThat(b.stopNameBuildsHolds()).as("nothing wired: closed").isFalse();
+
+        b.stopNameBuilds(() -> true);
+        assertThat(b.stopNameBuildsHolds()).isTrue();
+
+        b.stopNameBuilds(() -> false);
+        assertThat(b.stopNameBuildsHolds()).isFalse();
+
+        b.stopNameBuilds(() -> { throw new IllegalStateException("boom"); });
+        assertThat(b.stopNameBuildsHolds()).as("unknown is not holds").isFalse();
+
+        b.stopNameBuilds(null);
+        assertThat(b.stopNameBuildsHolds()).as("a null supplier closes it").isFalse();
+    }
 }

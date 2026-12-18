@@ -46,7 +46,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <ul>
  *   <li>The moves ({@code gc_quarantine_orphans}, {@code _bounded}, {@code reaper_quarantine_chunks}) refresh the row that bears the sibling's name
  *       with the ORIGIN's tuple. A row that is not a quarantine collection and bears that name sits inside the index; the copy lands on the origin's
- *       own tuple (the origin is live) and raised 23505. A quarantine row is refreshed as before.</li>
+ *       own tuple (the origin is live) and raised 23505. A quarantine row is refreshed as before; every other row that bears
+ *       the name is refused, whether or not another live row holds the tuple and whether or not the index exists (nexus-p2m1x.39).</li>
  *   <li>The restores ({@code gc_restore_rereferenced}, {@code _bounded}) mint a first-ever origin live with the sibling's tuple. An origin that is only
  *       a retired row (its label has no live row) while its successor holds the tuple raised 23505 at that INSERT.</li>
  * </ul>
@@ -175,6 +176,7 @@ class QuarantineTupleGuardIntegrationTest {
             .as("%s refuses by name, not with the tuple index's 23505", fn)
             .satisfies(t -> assertThat(sqlState(t)).isEqualTo(INVALID_PARAMETER_VALUE))
             .hasMessageContaining("not a quarantine collection")
+            .hasMessageContaining("nx collection delete").hasMessageContaining("RDR-229 P4.1 name-column drop").hasMessageContaining("held, not yet released").hasMessageNotContaining("nx collection info").hasMessageContaining("reports the collection not found").hasMessageContaining("holds no chunks").hasMessageContaining("removes no vectors").hasMessageNotContaining("loses nothing").hasMessageNotContaining("move that row to quarantine")
             .hasMessageNotContaining("catalog_collections_live_tuple_uq");
 
         assertThat(tupleOf(squatterId)).as("the row that bears the sibling's name keeps its own tuple").isEqualTo(before);
@@ -247,27 +249,86 @@ class QuarantineTupleGuardIntegrationTest {
             .as("one live holder of the tuple, the successor").isEqualTo(1);
     }
 
+    // -- nexus-p2m1x.39 (RDR-229 P4.G): a row that is not a quarantine collection is never refreshed ------------------
+
+    /** A live, non-quarantine row bears the sibling's name and NO live row holds the origin's tuple: the origin is a retired row whose successor took a different tuple. */
+    private void assertRefusedNothingMoved(Move fn, String origin, String sibling, long originId, long squatterId, byte[] hash, String ownerOfOrigin) {
+        assertThat(ctx.fetchCount(CATALOG_COLLECTIONS, CATALOG_COLLECTIONS.TENANT_ID.eq(T).and(CATALOG_COLLECTIONS.SUPERSEDED_BY.eq(""))
+            .and(CATALOG_COLLECTIONS.LIFECYCLE_STATE.ne("quarantine")).and(CATALOG_COLLECTIONS.OWNER_ID.eq(ownerOfOrigin))))
+            .as("non-vacuity: no live twin of the origin's tuple").isZero();
+        var before = tupleOf(squatterId);
+
+        assertThatThrownBy(() -> callMove(fn, origin, sibling))
+            .as("%s refuses by name", fn)
+            .satisfies(t -> assertThat(sqlState(t)).isEqualTo(INVALID_PARAMETER_VALUE))
+            .hasMessageContaining("not a quarantine collection")
+            .hasMessageContaining("nx collection delete").hasMessageContaining("RDR-229 P4.1 name-column drop").hasMessageContaining("held, not yet released").hasMessageNotContaining("nx collection info").hasMessageContaining("reports the collection not found").hasMessageContaining("holds no chunks").hasMessageContaining("removes no vectors").hasMessageNotContaining("loses nothing").hasMessageNotContaining("move that row to quarantine")
+            .hasMessageNotContaining("catalog_collections_live_tuple_uq");
+
+        assertThat(tupleOf(squatterId)).as("the row that bears the sibling's name keeps its own tuple").isEqualTo(before);
+        assertThat(chunkIn(originId, hash)).as("nothing moved: the chunk is still in the origin").isTrue();
+        assertThat(chunkIn(squatterId, hash)).isFalse();
+    }
+
+    private long[] retiredOriginAndSquatter(String tag, String origin, String sibling) {
+        long successorId = insertRow("docs__" + owner(tag) + "-succ__" + BGE + "__v1", owner(tag) + "-succ", "live", null, null);
+        long originId = insertRow(origin, owner(tag), "live", "docs__" + owner(tag) + "-succ__" + BGE + "__v1", successorId);
+        long squatterId = insertRow(sibling, owner(tag) + "-other", "live", null, null);
+        return new long[] {originId, squatterId};
+    }
+
+    @ParameterizedTest(name = "{0}: a live row bears the sibling's name, no live twin of the origin's tuple, index present")
+    @EnumSource(Move.class)
+    void aMove_refusesALiveRowWithNoLiveTwin_whereTheIndexIsInForce(Move fn) {
+        assertThat(CollectionMintSupport.indexPresent(ctx)).as("non-vacuity: the live tuple index is in force").isTrue();
+        String tag = "mn" + fn.ordinal() + "-" + seq.incrementAndGet();
+        String origin = "docs__" + owner(tag) + "__" + BGE + "__v1";
+        String sibling = "quarantine-" + origin;
+        long[] ids = retiredOriginAndSquatter(tag, origin, sibling);
+        byte[] hash = chunk(origin, ids[0], "orphan", "{}", 90);
+
+        assertRefusedNothingMoved(fn, origin, sibling, ids[0], ids[1], hash, owner(tag));
+    }
+
     /**
-     * Where the index does not exist yet (it waits for the re-own move) nothing raised, so nothing is refused: the refresh copies the origin's tuple
-     * onto the row as before. Runs last and leaves the index dropped, because the duplicate it makes is the state the index is waiting to be built over.
+     * Where the index does not exist yet (it waits for the re-own move) the refresh used to copy the origin's tuple onto the row; it now refuses the
+     * same way, with or without a live twin. Runs last and leaves the index dropped.
      */
-    @ParameterizedTest(name = "{0}: no live tuple index, refreshed as before")
+    @ParameterizedTest(name = "{0}: no live tuple index, a live row bears the sibling's name, no live twin")
     @EnumSource(Move.class)
     @Order(Integer.MAX_VALUE)
-    void aMove_withoutTheIndex_refreshesANonQuarantineRowAsBefore(Move fn) {
+    void aMove_refusesALiveRowWithNoLiveTwin_withoutTheIndex(Move fn) {
         CollectionMintSupport.dropIndex(ctx);
         assertThat(CollectionMintSupport.indexPresent(ctx)).as("non-vacuity: the index is gone").isFalse();
         String tag = "mx" + fn.ordinal() + "-" + seq.incrementAndGet();
         String origin = "docs__" + owner(tag) + "__" + BGE + "__v1";
         String sibling = "quarantine-" + origin;
+        long[] ids = retiredOriginAndSquatter(tag, origin, sibling);
+        byte[] hash = chunk(origin, ids[0], "orphan", "{}", 90);
+
+        assertRefusedNothingMoved(fn, origin, sibling, ids[0], ids[1], hash, owner(tag));
+    }
+
+    @ParameterizedTest(name = "{0}: no live tuple index, a live row bears the sibling's name, the origin is live")
+    @EnumSource(Move.class)
+    @Order(Integer.MAX_VALUE)
+    void aMove_refusesALiveRowWithALiveOrigin_withoutTheIndex(Move fn) {
+        CollectionMintSupport.dropIndex(ctx);
+        String tag = "my" + fn.ordinal() + "-" + seq.incrementAndGet();
+        String origin = "docs__" + owner(tag) + "__" + BGE + "__v1";
+        String sibling = "quarantine-" + origin;
         long originId = insertRow(origin, owner(tag), "live", null, null);
         long squatterId = insertRow(sibling, owner(tag) + "-other", "live", null, null);
         byte[] hash = chunk(origin, originId, "orphan", "{}", 90);
+        var before = tupleOf(squatterId);
 
-        callMove(fn, origin, sibling);
+        assertThatThrownBy(() -> callMove(fn, origin, sibling))
+            .satisfies(t -> assertThat(sqlState(t)).isEqualTo(INVALID_PARAMETER_VALUE))
+            .hasMessageContaining("nx collection delete").hasMessageContaining("RDR-229 P4.1 name-column drop").hasMessageContaining("held, not yet released").hasMessageNotContaining("nx collection info").hasMessageContaining("reports the collection not found").hasMessageContaining("holds no chunks").hasMessageContaining("removes no vectors").hasMessageNotContaining("loses nothing").hasMessageNotContaining("move that row to quarantine");
 
-        assertThat(tupleOf(squatterId).value2()).as("the old statement ran: the row took the origin's owner").isEqualTo(owner(tag));
-        assertThat(chunkIn(squatterId, hash)).isTrue();
+        assertThat(tupleOf(squatterId)).as("the row keeps its own tuple").isEqualTo(before);
+        assertThat(chunkIn(originId, hash)).as("nothing moved").isTrue();
+        assertThat(chunkIn(squatterId, hash)).isFalse();
     }
 
     @Test

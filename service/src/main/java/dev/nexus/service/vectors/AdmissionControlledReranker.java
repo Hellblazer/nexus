@@ -48,25 +48,43 @@ public final class AdmissionControlledReranker implements Reranker {
         return delegate.sendsTextOffMachine();
     }
 
+    /** The wrapped reranker (test seam: the boot wiring test checks it can still sub-batch). */
+    Reranker delegate() {
+        return delegate;
+    }
+
+    /**
+     * A {@link PermitScopedReranker} (the local cross-encoder, the only reranker wrapped in production) takes
+     * a permit for each sub-batch, so a wide rerank never holds one across the whole call (GH #1716). Any
+     * other delegate keeps one permit for the whole call. The semaphore is fair, so a waiter queued while a
+     * sub-batch runs is served before the rerank's next acquire.
+     */
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK) {
+        if (delegate instanceof PermitScopedReranker scoped) {
+            return scoped.rerank(query, documents, topK, (subBatch, subBatches) ->
+                    acquire("interactive rerank sub-batch " + subBatch + " of " + subBatches));
+        }
+        try (PermitScopedReranker.Held held = acquire("interactive rerank")) {
+            return delegate.rerank(query, documents, topK);
+        }
+    }
+
+    /** One permit, by the interactive (bounded wait) or the blocking policy; close the result to release it. */
+    private PermitScopedReranker.Held acquire(String what) {
         try {
             if (interactive) {
                 if (!admission.tryAcquire(admission.queryTimeoutMs())) {
-                    throw LocalOnnxAdmission.admissionTimeoutException(
-                            "interactive rerank", admission.queryTimeoutMs());
+                    throw LocalOnnxAdmission.admissionTimeoutException(what, admission.queryTimeoutMs());
                 }
             } else {
                 admission.acquireInterruptible();
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
-            throw new RuntimeException("interrupted awaiting local ONNX admission for rerank", ie);
+            throw new PermitScopedReranker.AdmissionInterruptedException(
+                    "interrupted awaiting local ONNX admission for " + what, ie);
         }
-        try {
-            return delegate.rerank(query, documents, topK);
-        } finally {
-            admission.release();
-        }
+        return admission::release;
     }
 }

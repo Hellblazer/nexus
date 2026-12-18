@@ -118,6 +118,15 @@ public final class OwnerStamper implements OwnerOutHook {
                 if ("sha".equals(dims.get("kind"))) {
                     log.info("event=board_done_no_verdict tenant={} base={} sha={} reason={}",
                         tenant, base, dims.get("sha"), r.reason());
+                    // Still re-decided: a settled row with no verdict of its own (a cancelled tip, a carry still
+                    // unknown) can be what a later tip's unknown carry was waiting on (LateCarry). Posts go to the
+                    // --owner subspace, which this hook does not re-enter for anything but a disclaim, and a clear
+                    // needs an open owner row, so the call cannot loop or clear twice.
+                    try {
+                        evaluate(tenant, base, OwnerDecision.Trigger.DONE, null);
+                    } catch (Throwable t) {
+                        log.warn("event=board_owner_stamper_failed tenant={} base={} error={}", tenant, base, t.getMessage(), t);
+                    }
                 }
                 return;
             }

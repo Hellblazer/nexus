@@ -9,7 +9,14 @@
 --
 -- RDR-229 P4.1 step 5, Phase F (nexus-p2m1x.35): rdr229-p41-step5-name-lookup-functions (vectors-095, before the registry changeset below) rewrites 22 registry-by-label functions live-first, behind a CONTINUE precondition on the drop move, so on the head
 -- schema this file is loaded against it is skipped as well and the functions keep the bodies the drop move left; a label here is held by one row, which both bodies resolve to the same row.
--- Follows the schema through changeset vectors-097-3 (the last changeset before the grants blocks of db.changelog-master.xml; with vectors-097-1 it adds the
+-- Follows the schema through changeset rdr229-p4g-quarantine-mover-refuse-non-quarantine (the last changeset before the grants blocks of db.changelog-master.xml; it is a post-drop
+-- CONTINUE changeset that redefines gc_quarantine_orphans, gc_quarantine_orphans_bounded and reaper_quarantine_chunks, and on the head schema this file is loaded against, where the drop move has not
+-- run, it is skipped, so the three keep the pre-drop bodies of vectors-099-1, -2 and -3 (RDR-229 P4.G, nexus-p2m1x.39): the same bodies as vectors-085's but for the refresh of a row that bears the sibling's name,
+-- which only a quarantine row receives, and a refusal (22023) of a sibling name held by a non-quarantine row or by chunks of another collection; this file seeds a sibling that is not held by either, so the
+-- one function it calls, gc_quarantine_orphans_bounded, moves as before; before it, vectors-098-2 redefines the function
+-- nexus.drop_tenant_partitions with one more DELETE, RDR-270 nexus-w47y6.14, a function this file does not call; before it, vectors-098-1 adds the table
+-- nexus.pci_leaf_required_set, which nothing here names: a global table of the index builder's per-leaf required set, no foreign key
+-- to a table this file writes; before it, vectors-097-3, which with vectors-097-1 adds the
 -- table nexus.chunk_pending_sweep, shakedown 880-c, which nothing here names: it has no foreign key to a table this file writes, and a chunk, a manifest row or an
 -- orphaning record seeded here is neither recorded in it nor read from it; before them, vectors-096-1 adds
 -- nexus.reembed_jobs.source_label, a nullable display column of a table this file names no column of, nexus-p2m1x.35; before it, changeset
@@ -28,7 +35,7 @@
 -- vectors-088's id NOT NULL CHECKs are met, every INSERT below supplies its collection_id; vectors-089 redefines the leaf
 -- helper, which nothing here calls; vectors-090's name-from-id triggers leave a row written with its name and id as it is. Before them,
 -- catalog-054-1 drops catalog_collections.legacy_grandfathered, which nothing here names, RDR-229 P4.2; the
--- last definer of the quarantine functions called below is vectors-085-2, of the reaper expiry vectors-086-2; aspects-006-1/-2 add a
+-- last definer of the quarantine function called below (gc_quarantine_orphans_bounded) is vectors-099-2 on this head schema, of the reaper expiry vectors-086-2; aspects-006-1/-2 add a
 -- read-only duplicate counter and a unique index on document_aspects (tenant_id, collection_id, doc_id), which nx_seed_aspects meets as
 -- the engine's own unique violation). A changeset after that one which touches a table or function used here changes this file in the
 -- same commit.

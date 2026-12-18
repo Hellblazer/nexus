@@ -354,11 +354,10 @@ class CollectionParseGateTest {
      *       sites): it reads the prefix through {@code isQuarantineName}, so a replacement of that predicate has to
      *       reach these callers too;</li>
      *   <li>{@code BYPASS_PREFIXES} and {@code bypassPrefixes()}: {@code ChunkKeyPlan.BYPASS_PREFIXES} is {@code
-     *       List.of(QuarantineOrigin.PREFIX, TAXONOMY_PREFIX)}, so every user of it carries the prefix, among them
+     *       List.of(QuarantineOrigin.PREFIX)}, so every user of it carries the prefix, among them
      *       {@code ChunkKeyAllowlistCheck}, {@code ChunkKeySweep} and {@code ChunkConstraintAdmin} (the run-time CHECK
-     *       built from the prefix). {@code TAXONOMY_PREFIX} is {@code "taxonomy" + COLLECTION_SEPARATOR}, built from a
-     *       constant, so no literal in the tree holds the {@code taxonomy__} half: this census sees it only through
-     *       the bypass set.</li>
+     *       built from the prefix). RDR-229 P4.3 (nexus-p2m1x.39) took the {@code taxonomy__} half out of the set; the
+     *       count did not move, because it was never a separate read.</li>
      * </ul>
      * By file: ChunkReaper 4, QuarantineOrigin 6, ChunkKeyPlan 6, CatalogRepository 5, CatalogHandler 4,
      * PgVectorRepository 3, ChashRepository 2, ChunkConstraintAdmin 2, and 1 each in VectorHandler,

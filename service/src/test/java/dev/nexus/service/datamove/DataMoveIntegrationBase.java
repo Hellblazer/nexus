@@ -130,8 +130,19 @@ abstract class DataMoveIntegrationBase {
     /** A worker on {@code clock}: the one {@link DataMoveFailureHandler} writes its times with, and the one backoffs wait on. */
     DataMoveWorker worker(DmlUtilsInstaller installer, Integer sleepOverrideMs, FailureHandler failures,
                           MoveFinisher finisher, boolean singletonLockHeld, Clock clock) {
+        return worker(installer, sleepOverrideMs, null, failures, finisher, singletonLockHeld, clock);
+    }
+
+    /** A worker a local engine would run: {@code threadsOverride} is what {@code NX_DATA_MOVE_THREADS} gives (null: a managed engine's one worker). */
+    DataMoveWorker worker(DmlUtilsInstaller installer, Integer sleepOverrideMs, Integer threadsOverride,
+                          FailureHandler failures, MoveFinisher finisher) {
+        return worker(installer, sleepOverrideMs, threadsOverride, failures, finisher, true, Clock.systemUTC());
+    }
+
+    DataMoveWorker worker(DmlUtilsInstaller installer, Integer sleepOverrideMs, Integer threadsOverride,
+                          FailureHandler failures, MoveFinisher finisher, boolean singletonLockHeld, Clock clock) {
         var w = new DataMoveWorker(adminConnection, installer,
-            new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), sleepOverrideMs),
+            new DataMoveWorker.Settings(Duration.ofMillis(50), Duration.ofMillis(10), sleepOverrideMs, threadsOverride),
             WORKER_NAME, clock, new MoveStates(clock), failures, finisher, singletonLockHeld);
         workers.add(w);
         return w;
@@ -153,6 +164,38 @@ abstract class DataMoveIntegrationBase {
                   String verificationResource, int statementTimeoutMs, String onCompleteResource) {
         DataMoveTestFixtures.register(ctx(), label, table, chunkSize, sleepMs, supersedes, templateResource,
             verificationResource, statementTimeoutMs, onCompleteResource);
+    }
+
+    /** A move over {@code dm_test.<table>} whose template is the test resource {@code templateResource}. */
+    void register(String label, String table, int chunkSize, int sleepMs, String templateResource) {
+        DataMoveTestFixtures.register(ctx(), label, table, chunkSize, sleepMs, null, templateResource);
+    }
+
+    /**
+     * Every background worker slot taken by a sleeping pg_background worker but {@code free} of them, as the host looks to a worker
+     * that reads it. {@link DataMoveTestFixtures#releaseWorkerSlots} ends the holders.
+     */
+    void leaveFreeSlots(int free) throws Exception {
+        DataMoveTestFixtures.holdWorkerSlots(su);
+        awaitFreeSlots(0);
+        var pid = DSL.field(DSL.name("pid"), Integer.class);
+        var holders = ctx().select(pid).from(table("pg_catalog", "pg_stat_activity"))
+            .where(DSL.field(DSL.name("query"), String.class).like("%nexus-datamove-slot-holder%"))
+            .and(DSL.field(DSL.name("backend_type"), String.class).ne("client backend"))
+            .orderBy(pid).limit(free).fetch(pid);
+        assertThat(holders).as("holders to end").hasSize(free);
+        for (int p : holders) {
+            ctx().select(DSL.function("pg_terminate_backend", SQLDataType.BOOLEAN, DSL.val(p))).fetch();
+        }
+        awaitFreeSlots(free);
+    }
+
+    void awaitFreeSlots(int free) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (MovePreflight.freeWorkerSlots(ctx()) != free && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        assertThat(MovePreflight.freeWorkerSlots(ctx())).as("free background worker slots").isEqualTo(free);
     }
 
     int countWhere(String table, Condition where) {
@@ -184,6 +227,34 @@ abstract class DataMoveIntegrationBase {
     }
 
     static final Field<String> LABEL = DSL.field(DSL.name("label"), String.class);
+
+    /** {@code label} of a run, qualified by the alias {@link #overlappingChunkPairs} gives the run table. */
+    static final Field<String> RUN_LABEL = DSL.field(DSL.name("r", "label"), String.class);
+
+    /**
+     * How many pairs of chunks of the runs {@code runs} selects (a condition on {@link #RUN_LABEL}) were claimed and finished
+     * while another of the same run was: two chunks of a run ran at once.
+     */
+    int overlappingChunkPairs(Condition runs) {
+        Table<?> b1 = table("dml_utils_data", "migration_boundary").as("b1");
+        Table<?> b2 = table("dml_utils_data", "migration_boundary").as("b2");
+        Table<?> r = table("dml_utils_data", "migration_run").as("r");
+        Field<Long> run1 = DSL.field(DSL.name("b1", "run_id"), Long.class);
+        Field<Long> run2 = DSL.field(DSL.name("b2", "run_id"), Long.class);
+        Field<Integer> no1 = DSL.field(DSL.name("b1", "boundary_no"), Integer.class);
+        Field<Integer> no2 = DSL.field(DSL.name("b2", "boundary_no"), Integer.class);
+        Field<java.time.OffsetDateTime> start1 = DSL.field(DSL.name("b1", "started_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        Field<java.time.OffsetDateTime> done1 = DSL.field(DSL.name("b1", "completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        Field<java.time.OffsetDateTime> start2 = DSL.field(DSL.name("b2", "started_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        Field<java.time.OffsetDateTime> done2 = DSL.field(DSL.name("b2", "completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
+        return ctx().selectCount().from(b1)
+            .join(b2).on(run1.eq(run2).and(no1.lt(no2)))
+            .join(r).on(DSL.field(DSL.name("r", "run_id"), Long.class).eq(run1))
+            .where(DSL.field(DSL.name("r", "archived_at")).isNull()).and(runs)
+            .and(start1.lt(done2)).and(start2.lt(done1))
+            .fetchOne(0, Integer.class);
+    }
+
     static final Field<java.time.OffsetDateTime> COMPLETED_AT =
         DSL.field(DSL.name("completed_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
 

@@ -5,7 +5,6 @@ package dev.nexus.service.vectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.sql.SQLTransientConnectionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -224,16 +223,13 @@ public final class LocalOnnxAdmission {
     /**
      * The typed-retryable failure for an interactive caller that could not
      * get a permit within its timeout — mirrors {@code TenantScope}'s
-     * admission-timeout idiom exactly: a {@link SQLTransientConnectionException}
-     * in the cause chain, so {@code HttpUtil.isPoolExhausted} maps it to a
+     * admission-timeout idiom: a {@link OnnxAdmissionTimeoutException} whose cause is a
+     * {@link java.sql.SQLTransientConnectionException}, so {@code HttpUtil.isPoolExhausted} maps it to a
      * 503 with zero new error-mapping surface at every handler that already
      * runs requests through {@code HttpUtil.sendTypedDbError}.
      */
     static RuntimeException admissionTimeoutException(String what, long timeoutMs) {
-        return new RuntimeException(
-                "local ONNX admission queue full for " + what + " after " + timeoutMs + "ms",
-                new SQLTransientConnectionException(
-                        "admission queue full after " + timeoutMs + "ms (retryable)"));
+        return new OnnxAdmissionTimeoutException(what, timeoutMs);
     }
 
     // ── permits resolver ─────────────────────────────────────────────────

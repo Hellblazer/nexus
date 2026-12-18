@@ -13,8 +13,8 @@ import org.jooq.impl.SQLDataType;
  * procedure before it), as a typed jOOQ routine, the way generated code models a stored routine: each parameter is a
  * {@link Parameter} with its data type and every value is a bind. All the procedure's parameters are passed, in its own
  * order, with the defaults pinned (alias {@code t}, chunking {@code primary_key}, poll timeout 1 ms, no boundary key
- * index, not partition-wise); the worker supplies the SQL text, the driving relation, the run label, the chunk size, one
- * thread and the throttle. The v1.26.0 procedure has two more, passed as {@code i_max_retries => 0} and
+ * index, not partition-wise); the worker supplies the SQL text, the driving relation, the run label, the chunk size, the
+ * worker count ({@code i_threads}: 1 on a managed engine, a local engine's setting otherwise) and the throttle. The v1.26.0 procedure has two more, passed as {@code i_max_retries => 0} and
  * {@code i_retry_backoff_ms => 0}: the library would otherwise retry a transient chunk failure itself (default 3 retries),
  * where the engine's {@link MoveRetryPolicy} classifies and counts every failure.
  *
@@ -59,7 +59,7 @@ final class CommittingProcedure extends AbstractRoutine<Void> {
         Internal.createParameter("i_retry_backoff_ms", SQLDataType.INTEGER, false, false);
 
     CommittingProcedure(EntryPoint entryPoint, String sqlText, String drivingSchema, String drivingTable, String runLabel,
-                        int chunkSize, int sleepMs) {
+                        int chunkSize, int sleepMs, int threads) {
         super(entryPoint.routine(), DSL.schema(DSL.name("dml_utils")));
         addInParameter(SQL_TEXT);
         addInParameter(SCHEMA);
@@ -84,7 +84,7 @@ final class CommittingProcedure extends AbstractRoutine<Void> {
         setValue(TABLE, drivingTable);
         setValue(LABEL, runLabel);
         setValue(CHUNK_SIZE, chunkSize);
-        setValue(THREADS, 1);
+        setValue(THREADS, threads);
         setValue(ALIAS, "t");
         setValue(CHUNK_BY, "primary_key");
         setValue(POLL_TIMEOUT_MS, 1);

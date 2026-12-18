@@ -27,9 +27,19 @@ public final class SearchStatementTimeoutException extends RuntimeException {
     private final int boundMs;
     private final List<String> collections;
     private final String route;
+    private final List<String> named;
 
     SearchStatementTimeoutException(String tenant, int nResults, int boundMs, List<String> collections, String route,
                                     Throwable cause) {
+        this(tenant, nResults, boundMs, collections, route, List.of(), cause);
+    }
+
+    /**
+     * The partitioned search's timeout (RDR-270): {@code collections} are all the search covered, {@code named} the arms whose own statement
+     * ran past its bound, which the 503 body lists as {@code collections}.
+     */
+    SearchStatementTimeoutException(String tenant, int nResults, int boundMs, List<String> collections, String route,
+                                    List<String> named, Throwable cause) {
         super("the search statement hit its " + boundMs + " ms time bound; narrow the search "
               + "(fewer collections, a filter, a smaller n_results)", cause);
         this.tenant = tenant;
@@ -37,6 +47,12 @@ public final class SearchStatementTimeoutException extends RuntimeException {
         this.boundMs = boundMs;
         this.collections = List.copyOf(collections);
         this.route = route;
+        this.named = List.copyOf(named);
+    }
+
+    /** The collections the 503 names (RDR-270): the arms that hit their bound; empty for a single-statement search, which names none. */
+    public List<String> namedCollections() {
+        return named;
     }
 
     /** The tenant that searched. */
@@ -70,6 +86,23 @@ public final class SearchStatementTimeoutException extends RuntimeException {
     /** The route label of the statement ({@code exact}, {@code hnsw@600}, {@code hybrid}, {@code scoped}). */
     public String route() {
         return route;
+    }
+
+    /**
+     * The 503 body: {@code error}, {@code reason}, {@code bound_ms}, {@code collection_count}, {@code route}, and, for a partitioned search
+     * (RDR-270), {@code collections}, a JSON array of the arms that hit their bound. The key is absent for a single-statement search.
+     */
+    public java.util.Map<String, Object> body() {
+        var out = new java.util.LinkedHashMap<String, Object>();
+        out.put("error", getMessage());
+        out.put("reason", SEARCH_STATEMENT_TIMEOUT_REASON);
+        out.put("bound_ms", boundMs);
+        out.put("collection_count", collectionCount());
+        out.put("route", route);
+        if (!named.isEmpty()) {
+            out.put("collections", named);
+        }
+        return out;
     }
 
     /** The collections for the log line: up to LOG_MAX_NAMES (25) names, then a count of the rest. */

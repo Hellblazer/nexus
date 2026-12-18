@@ -14,7 +14,7 @@ import java.util.Set;
  * {@code EngineOwnedPredicateIntegrationTest} forbids a main source naming them) and names the
  * home of the others in its {@code chunk_metadata_key_refused} 422; the database CHECK admits
  * {@link #CHUNK} and the ROW keys. Only metadata keys are listed here; the table's columns,
- * tables and catalog rows are not. The bypass prefixes (taxonomy, quarantine) are deliberately NOT
+ * tables and catalog rows are not. The bypass prefix (quarantine) is deliberately NOT
  * generated: a collection-prefix string literal is a parse site that {@code CollectionParseGateTest}
  * counts down, never up, so the Phase 4 check resolves the bypass another way.
  */
