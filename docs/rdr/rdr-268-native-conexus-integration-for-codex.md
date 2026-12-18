@@ -832,7 +832,7 @@ rebind fails under the managed data credential.
   for the holder instead of minting a second identity, and a thread let go for
   the cap returns to its own identity (Step 8, option C, nexus-c6t9v.2.16). A
   same-host holder whose process lives keeps another process waiting until it
-  ends: routinely after an eviction (releasing needs an engine change), and
+  ends: after an eviction (releasing needs an engine change), and
   for a holder whose renewals stopped (no known path). The bound is open with
   Sam (board ask `rdr268-held-thread`).
 - **Risk**: A Claude-only key in a generated role makes Codex drop the whole
@@ -1050,7 +1050,7 @@ same-host holder only on a verdict that its process is gone, and a live pid give
 none, so the waiting process has no mail until the holder's process ends. Two
 cases reach it:
 
-- Eviction, which is routine. A process that lets a thread go at the cap leaves
+- Eviction, the realistic case. A process that lets a thread go at the cap leaves
   that thread's identity open and held by its own live pid. The same process
   takes it up again when the thread returns, but another process that serves the
   thread waits for the first process's whole lifetime. Releasing on eviction
@@ -1062,7 +1062,7 @@ cases reach it:
   loop keeps renewing, and only a stopped process or a native call that holds
   the GIL would stop it.
 
-Rows pin both, the second past the 900 s reservation. Freeing the holder on a
+Rows pin both, the second past the reservation (300 s lapse plus 600 s). Freeing the holder on a
 lapse was rejected by the RDR-268 lead: it needs an RDR-253 fence change, and
 after a laptop sleep or an engine outage it would let a newcomer take over while
 Codex still routes to the first process.
@@ -1433,8 +1433,9 @@ decisions.
   is live. **Verify**: Delivery continues. This check must pass (Step 14).
 - **Scenario**: App Server restart. **Verify**: Once the old process is gone,
   the resumed thread takes its identity up again and receives the mail queued
-  during the gap. The two-process case is not decided and stays deferred
-  (Open Question 3; Step 15).
+  during the gap. A restart that overlaps the old process waits for it to end,
+  then takes the same identity up (Step 8, option C; real-engine rows in
+  `tests/identity/test_codex_address_recheck_engine.py`).
 - **Scenario**: Resume and compaction. **Verify**: The prompt check passes after
   each event (Step 16).
 - **Scenario**: Per-role MCP write restriction. **Verify**: The reviewer rule
@@ -1496,10 +1497,13 @@ nexus-c6t9v.2.20, the lapse recovery in nexus-c6t9v.2.21).
 
 The draft has no Critical Assumptions section, so no assumption is marked
 Verified or Unverified. The points the draft leaves unverified are open and
-listed under Open Questions: the data-credential rebind and the lapsed-lease run,
-the two-process restart case, acceptance in the normal desktop UI, live reviewer
+listed under Open Questions: acceptance in the normal desktop UI, live reviewer
 verdicts and the push attribution. The read window, the latency budget, the notice
 and the version floor have since been decided (Open Questions 2, 4, 5, 8 and 9).
+The data-credential rebind and the lapsed-lease run were run against a real engine
+(nexus-c6t9v.2.20, .2.21), and the two-process restart case was decided and run
+(Step 8, nexus-c6t9v.2.16); what stays open there is the held-by-a-live-pid bound
+(board ask `rdr268-held-thread`).
 Status: open.
 
 #### API Verification
@@ -1610,4 +1614,4 @@ New Dependencies.
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
 | 2026-12-18 | Amended to match the reviewed mailbox_peek fix (status stays accepted): Step 4 says a call that passes an argument is refused before any read, and that a model's own call moves the hook's cursor (nexus-c6t9v.1.19). |
-| 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, routinely after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
