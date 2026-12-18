@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A fixture ``nexus`` MCP server for the Phase 3 turn parts (RDR-268, nexus-c6t9v). Standard library only; run as a script.
+"""A fixture ``nexus`` MCP server for the Phase 3 turn parts (RDR-268, nexus-c6t9v). It runs under the product's Python and imports the
+product's own mail rendering, sender rule and bind evidence; run as a script.
 
 The build's own ``nx-mcp-codex`` has no ``mailbox_peek`` yet (RDR-268 Step 4 is on another branch), so no prompt-time check
 can run against it. This server speaks the same contract so the turn parts can be exercised end to end against real Codex:
@@ -25,12 +26,17 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 TOKEN_HEADER = "X-Nexus-Identity-Token"
+#: This process's start, as the bind evidence names it (``started_at`` in milliseconds, ``proc_start`` to the second, UTC).
+STARTED_AT_MS = int(time.time() * 1000)
+PROC_START = datetime.fromtimestamp(STARTED_AT_MS / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 NOTICE_UNCHECKED = "Nexus: mail could not be checked."
 NOTICE_ENGINE_OLD = "Nexus: this engine cannot list mailbox references, so mail could not be checked."
 HEADER = "Nexus mailbox: {n} message reference{s} pending. Message bodies are not shown here: read and acknowledge them with tuple_in and tuple_ack."
@@ -96,18 +102,32 @@ class Server:
             return known
         if not lost:  # a server started after a restart resumes the thread's identity (the product's resume path), when one is on record
             from nexus.identity import thread_session  # noqa: PLC0415 -- the product's thread-to-session rule
+            from nexus.identity.bind_client import evidence_body  # noqa: PLC0415 -- the product's bind evidence
 
             sid = thread_session.thread_session_id(thread)
             try:
                 found = self.call("GET", f"/v1/identity/sessions/{sid}", None, None, timeout)
-                resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", {"event": "resume", "thread": thread}, None, timeout)
+                # The harness stopped the process that held the seat (this resume follows its unload), so its verdict names it
+                # gone. The generation the bind expects is the identity's current one, which the session lookup reports as well.
+                prior = found.get("holder")
+                gone = prior if isinstance(prior, dict) and prior.get("pid") != os.getpid() else None
+                body = {"event": "resume", "thread": thread, "expected_generation": found["current_generation"],
+                        **evidence_body(session_id=sid, host=socket.gethostname(), pid=os.getpid(), started_at=STARTED_AT_MS,
+                                        proc_start=PROC_START, holder_gone=gone)}
+                resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", body, None, timeout)
                 bound = (str(resumed["id"]), str(resumed["identity_token"]))
                 with self.lock:
                     self.threads[thread] = bound
                 return bound
             except RuntimeError:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
                 pass
-        view = self.call("POST", "/v1/identity", {"thread": thread, "event": "start"}, None, timeout)
+        from nexus.identity import thread_session  # noqa: PLC0415 -- the product's thread-to-session rule
+        from nexus.identity.bind_client import evidence_body  # noqa: PLC0415 -- the product's bind evidence
+
+        mint = {"thread": thread, "event": "start",
+                **evidence_body(session_id=thread_session.thread_session_id(thread), host=socket.gethostname(), pid=os.getpid(),
+                                started_at=STARTED_AT_MS, proc_start=PROC_START)}
+        view = self.call("POST", "/v1/identity", mint, None, timeout)
         bound = (str(view["id"]), str(view["identity_token"]))
         with self.lock:
             self.threads[thread] = bound

@@ -321,7 +321,7 @@ class TestExpiredToken:
         assert engine.handle("POST", "/v1/tuples/out", token, {}) == (401, {"error": "unauthorized"})
         assert engine.handle("POST", "/v1/tuples/in", token, {**BOX, "claimant": "i101"})[0] == 401
         assert engine.handle("POST", "/v1/identity/i101/renew", token, {})[0] == 200
-        code, view = engine.handle("POST", "/v1/identity/i101/bind", token, {"event": "resume"})
+        code, view = engine.handle("POST", "/v1/identity/i101/bind", token, {"event": "resume", "expected_generation": 1})
         assert code == 200 and view["id"] == "i101"
         assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "unauthorized"})
         assert engine.handle("POST", "/v1/identity/i101/renew", "never-issued", {})[0] == 200
@@ -454,7 +454,8 @@ class TestT1List:
 
 
 def _server(engine: engine_mod.StubIdentityEngine, tmp_path: Path) -> mcp_mod.McpStdio:
-    env = {"PATH": os.environ.get("PATH", ""), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": str(engine.port), "STUB_READ_DEADLINE": "0.4"}
+    env = {"PATH": os.environ.get("PATH", ""), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": str(engine.port), "STUB_READ_DEADLINE": "0.4",
+           "HOME": str(tmp_path / "home"), "NEXUS_CONFIG_DIR": str(tmp_path / "nexus-config")}
     server = mcp_mod.McpStdio([sys.executable, str(STUB)], env, tmp_path)
     server.initialize()
     return server
@@ -547,16 +548,19 @@ class TestSupersededBinding:
         engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})
         engine.supersede("i101")  # the binding is superseded after the token check and before the final authorization check
         code, out = engine.finish_read(owner["identity_token"], {})
-        assert (code, out) == (401, {"error": "unauthorized"})
+        assert (code, out.get("error")) == (409, "generation_superseded")  # the engine's fence: the token is for the old generation
         assert "messages" not in out and engine.pending("i101")  # no rows, and the mail stays pending
 
     def test_a_superseded_token_is_refused_on_every_later_read_and_the_identity_can_bind_again(self) -> None:
         engine, owner, _ = _two()
         engine.deliver("i101", "i900", "hello")
         engine.supersede("i101")
-        assert engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {}) == (401, {"error": "unauthorized"})
-        assert engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "resume"})[0] == 409  # held by the superseder
-        code, view = engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "takeover", "session_id": "s-new"})
+        code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})
+        assert (code, out.get("error")) == (409, "generation_superseded")
+        assert engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"],
+                             {"event": "resume", "expected_generation": 2})[0] == 409  # held by the superseder
+        code, view = engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"],
+                                   {"event": "takeover", "session_id": "s-new", "expected_generation": 2})
         assert code == 200 and view["identity_token"] != owner["identity_token"]
         code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", view["identity_token"], {})
         assert code == 200 and len(out["messages"]) == 1
@@ -643,3 +647,101 @@ class TestGenerationFence:
         assert engine.handle("GET", f"/v1/identity/{view['id']}", None, None)[1]["generation"] == 2
         code, found = engine.handle("GET", f"/v1/identity/sessions/{sid}", None, None)
         assert found["generation"] == 1 and found["current_generation"] == 2  # the sender's stamp is an old generation now
+
+
+# -- 7. the bind rules of IdentityRepository.bind and the token fence of IdentityFence.owner ---------------------------------
+
+PROC_A = {"host": "host-a", "pid": 10, "started_at": 1_000, "proc_start": "2026-12-18T10:00:00Z"}
+PROC_B = {"host": "host-b", "pid": 20, "started_at": 2_000, "proc_start": "2026-12-18T10:05:00Z"}
+
+
+def _held_by(engine: engine_mod.StubIdentityEngine, proc: dict[str, Any]) -> dict[str, Any]:
+    """An identity minted with process evidence, so its holder is that process."""
+    code, view = engine.handle("POST", "/v1/identity", None, {"event": "start", **proc})
+    assert code == 200
+    return view
+
+
+class TestBindRules:
+    def test_a_bind_without_an_expected_generation_is_400_missing_generation(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        assert engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "resume", **PROC_A}) == (
+            400, {"error": "missing_generation", "message": "expected_generation is required"})
+
+    def test_an_unknown_event_is_400_and_an_unknown_identity_is_404_with_nothing_created(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        assert engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "nap", "expected_generation": 1})[0] == 400
+        code, body = engine.handle("POST", "/v1/identity/i999/bind", None, {"event": "resume", "expected_generation": 1, **PROC_A})
+        assert code == 404 and body["error"] == "unknown_identity"
+        assert engine.handle("GET", "/v1/identity/i999", None, None)[0] == 404  # not created by the bind
+
+    def test_the_holder_process_resuming_is_a_no_op_at_the_same_generation(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, again = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                    {"event": "resume", "expected_generation": 1, **PROC_A})
+        assert code == 200 and again["generation"] == 1
+
+    def test_another_process_resuming_a_held_identity_is_409_held(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "resume", "expected_generation": 1, **PROC_B})
+        assert (code, body["error"]) == (409, "held")
+
+    def test_a_holder_gone_verdict_naming_the_holder_takes_the_seat_at_a_new_generation(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, took = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "resume", "expected_generation": 1, "holder_gone": PROC_A, **PROC_B})
+        assert code == 200 and took["generation"] == 2
+
+    def test_a_holder_gone_verdict_naming_another_process_is_409_holder_mismatch(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "resume", "expected_generation": 1, "holder_gone": PROC_B, **PROC_B})
+        assert (code, body["error"]) == (409, "holder_mismatch")
+
+    def test_a_takeover_by_the_holder_process_is_a_no_op(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, took = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "takeover", "expected_generation": 1, **PROC_A})
+        assert code == 200 and took["generation"] == 1
+
+    def test_a_stale_expected_generation_is_superseded_for_a_holder_event_and_a_conflict_otherwise(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        engine.supersede(view["id"])  # generation 2 now
+        refresh = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "refresh", "expected_generation": 1, **PROC_A})
+        assert (refresh[0], refresh[1]["error"]) == (409, "generation_superseded")
+        start = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "start", "expected_generation": 1, **PROC_A})
+        assert (start[0], start[1]["error"]) == (409, "generation_conflict")
+
+    def test_end_frees_the_holder_so_a_refresh_is_identity_not_held(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        assert engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "end", "expected_generation": 1, **PROC_A})[0] == 200
+        code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "refresh", "expected_generation": 1, **PROC_A})
+        assert (code, body["error"]) == (409, "identity_not_held")
+
+
+class TestRevokedIdentityFence:
+    def test_a_read_whose_identity_ended_before_the_final_check_is_409_identity_not_held_and_yields_no_rows(self) -> None:
+        engine, owner, _ = _two()
+        engine.deliver("i101", "i900", "hello")
+        engine.pause_reads(1)
+        engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})
+        engine.end_identity("i101")  # the seat is ended: no process holds it, so the token fences nothing
+        code, out = engine.finish_read(owner["identity_token"], {})
+        assert (code, out.get("error")) == (409, "identity_not_held")
+        assert "messages" not in out and engine.pending("i101")
+
+    def test_a_released_identity_refuses_a_later_read_with_identity_not_held(self) -> None:
+        engine, owner, _ = _two()
+        engine.release_identity("i101")
+        code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})
+        assert (code, out.get("error")) == (409, "identity_not_held")
