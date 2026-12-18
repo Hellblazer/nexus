@@ -131,8 +131,12 @@ class TestModelToolCalls:
         events = [_item("mailbox_peek", ident="a", result=result("Nexus: mail could not be checked.")),
                   _item("mailbox_peek", ident="b", result=result("Nexus mailbox reference " + "a" * 64)),
                   _item("mailbox_peek", ident="c", result=result("Nexus: this engine cannot list mailbox references, so mail could not be checked.")),
-                  _item("mailbox_peek", ident="d")]
-        assert [(c.id, c.unchecked) for c in ctxm.model_tool_calls(events, THREAD)] == [("a", True), ("b", False), ("c", False), ("d", False)]
+                  _item("mailbox_peek", ident="d"),
+                  # a thread whose identity a running process holds: no token, no request, so unchecked too (mail_peek.NOTICE_HELD)
+                  _item("mailbox_peek", ident="e", result=result(
+                      "Nexus: mail could not be checked: this thread's identity is held by pid 4101. It is taken up here when that process ends."))]
+        assert [(c.id, c.unchecked) for c in ctxm.model_tool_calls(events, THREAD)] == [
+            ("a", True), ("b", False), ("c", False), ("d", False), ("e", True)]
 
     def test_a_call_carries_the_times_of_its_started_and_completed_events_and_its_arguments(self) -> None:
         events = [_started("a", 5.0), _item("tuple_in", ident="a", at=6.5, arguments={"claimant": "i101"})]

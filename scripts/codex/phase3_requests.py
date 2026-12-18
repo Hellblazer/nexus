@@ -34,9 +34,10 @@ HOOK_ROUTES = {"/version": "probe", "/v1/tuples/mailbox_peek": "read"}
 #: once. The bind is sent by every tool call (``thread_identity._bound_call`` binds a thread before any ``tools/call``), so any call's
 #: span explains one bind.
 PEEK_TOOL = "mailbox_peek"
-#: The fixed text a peek returns when it did not or could not read (``mail_peek.NOTICE_UNCHECKED``): a skipped peek (an open breaker) and
-#: one whose read ran past the deadline both return it, and only the second asked the engine.
-UNCHECKED_RE = re.compile(r"Nexus: mail could not be checked\.")
+#: The text a peek returns when it did not or could not read (``mail_peek.NOTICE_UNCHECKED``): a skipped peek (an open breaker) and
+#: one whose read ran past the deadline both return it, and only the second asked the engine. A thread whose identity a running process
+#: holds returns the same sentence with the holder after a colon (``mail_peek.NOTICE_HELD``); it asked the engine for nothing.
+UNCHECKED_RE = re.compile(r"Nexus: mail could not be checked[.:]")
 #: A read shows at most eight messages (``mail_peek``'s page), and the server looks a sender up once per message.
 LOOKUPS_PER_PEEK = 8
 #: The one server the model's tool calls are read from: a call to any other server explains nothing.

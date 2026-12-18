@@ -609,13 +609,13 @@ class IdentityLease:
         """No SessionStart hook. Bind on the lease thread so engine I/O never blocks initialization."""
         facts = self._process_session
         assert facts is not None
+        was_held, self._held_by = self._held_by is not None, None   # only the last answer counts: an outage forgets the holder
         view = self._resume_process(facts) if facts.resumable else None
         if isinstance(view, Held):
-            if self._held_by is None:
+            if not was_held:
                 _log.info("identity_held_elsewhere", holder=view.holder, consequence="no identity is bound until the holder is gone")
             self._held_by = view.holder
             return False
-        self._held_by = None
         if view is None:
             view = self._engine().create_ephemeral(
                 display_name=facts.name, created_by="session",
@@ -645,8 +645,8 @@ class IdentityLease:
     def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | Held | None:
         """Take up the identity this session id was last bound to, for a session that outlives its process. None when
         there is none to take: the id is in no index, its identity ended or is not an ephemeral one, or another live
-        process holds it with no verdict that it is gone (:class:`Held`: the caller waits and asks again; it mints no second
-        identity for a thread whose identity is held). A holder on this host that the check finds gone is taken over with
+        process holds it with no verdict that it is gone, or a rival is taking it (:class:`Held`: the caller waits and asks
+        again; it mints no second identity for a thread whose identity is held). A holder on this host that the check finds gone is taken over with
         that verdict, as the SessionStart hook does."""
         client = self._engine()
         try:
@@ -668,7 +668,9 @@ class IdentityLease:
                 if exc.status == 409 and exc.code == "generation_conflict" and attempt == 1:
                     view = client.show(target)
                     continue
-                if exc.status == 409 and exc.code == "held":
+                if exc.status == 409 and exc.code in ("held", "holder_mismatch", "generation_conflict"):
+                    # a live rival has the identity (``held``), took it between our verdict and our bind
+                    # (``holder_mismatch``), or keeps binding it (a second lost compare-and-set): wait, never mint a second
                     holder = exc.body.get("holder") if isinstance(exc.body, Mapping) else None
                     return Held(holder if isinstance(holder, Mapping) else {})
                 if exc.status in (404, 409):
