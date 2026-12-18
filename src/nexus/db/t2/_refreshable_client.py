@@ -90,6 +90,7 @@ from nexus.db.gateway_backoff import (
     boot_floor_still_held,
     note_boot_floor_cleared,
     note_boot_floor_exhausted,
+    retry_past_deadline,
 )
 from nexus.rate_brake import DEADLINE_OUTCOME_HEADER, parse_retry_after
 from nexus.db.service_endpoint import (
@@ -1238,7 +1239,9 @@ class RefreshableHttpStoreMixin:
             ConnectionResetError,
             ConnectionAbortedError,
         ) as exc:
-            if isinstance(exc, httpx.ReadTimeout) and not retry_read_timeout:
+            if (isinstance(exc, httpx.ReadTimeout) and not retry_read_timeout) or retry_past_deadline(  # nexus-c6t9v.1.12
+                    isinstance(exc, httpx.TimeoutException), _hook_deadline_left(),
+                    _numeric_timeout(kwargs.get("timeout", getattr(self._client, "timeout", None)))):
                 raise
             if not _is_retryable_endpoint_error(exc):
                 raise
@@ -1251,13 +1254,11 @@ class RefreshableHttpStoreMixin:
             )
             is_401 = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 401
             if is_401:
-                # nexus-umue1: single-flight + futility guard (porting
-                # nexus-r0d37 defect 2) -- see _invalidate_data_token_on_401.
-                # key_base_url/key_tenant are CAPTURED there, before
-                # _invalidate_and_reresolve() below can reassign
-                # self._base_url (CRE Significant, review round 2) -- use
-                # them, never self._base_url/self._tenant again, in the
-                # closing except block's mark_remint_futile call.
+                # nexus-umue1: single-flight + futility guard (porting nexus-r0d37 defect 2) -- see
+                # _invalidate_data_token_on_401. key_base_url/key_tenant are CAPTURED there, before
+                # _invalidate_and_reresolve() below can reassign self._base_url (CRE Significant, review
+                # round 2) -- use them, never self._base_url/self._tenant again, in the closing except
+                # block's mark_remint_futile call.
                 manager, reminted, key_base_url, key_tenant = self._invalidate_data_token_on_401(exc)
             else:
                 # nexus-wrwb7: drop any cached self-minted data token for this
@@ -1265,9 +1266,8 @@ class RefreshableHttpStoreMixin:
                 # _apply_data_token_override() inside _invalidate_and_reresolve
                 # would just hand back the same (possibly 401-rejected) cached
                 # token instead of re-minting. Harmless no-op when unconfigured
-                # or nothing was cached. Connection-class errors keep this
-                # UNCONDITIONAL invalidate -- the nexus-umue1 guard applies
-                # only to the 401 case (see the module docstring).
+                # or nothing was cached. Connection-class errors keep this UNCONDITIONAL
+                # invalidate; the nexus-umue1 guard applies only to a 401 (module docstring).
                 key_base_url, key_tenant = self._base_url, self._tenant
                 from nexus.db.data_token import get_data_token_manager  # noqa: PLC0415 — deferred to avoid circular import
 
