@@ -56,7 +56,8 @@ WRAPPER_VALUED_EXTRA: dict[str, frozenset[str]] = {
     "exec": frozenset({"-a"}),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
     "env": frozenset({"-a", "-P", "--argv0"}),
-    "sudo": frozenset({"--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--chroot", "--close-from"}),
+    "sudo": frozenset({"-a", "--user", "--group", "--host", "--prompt", "--chdir", "--role", "--type", "--other-user", "--chroot", "--close-from",
+                       "--command-timeout", "--login-class"}),
 }
 
 # ---------------------------------------------------------------------------------------------------------------------

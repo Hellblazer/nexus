@@ -27,9 +27,9 @@ def layout(tmp_path_factory: pytest.TempPathFactory) -> R.Layout:
 
 
 def _deny(layout: R.Layout, command: str, cwd: pathlib.Path) -> "G.Verdict | None":
-    for name in ("<primary>", "<nested>", "<scratch>", "<common>"):
-        command = command.replace(name, str({"<primary>": layout.primary, "<nested>": layout.nested, "<scratch>": layout.scratch,
-                                              "<common>": layout.common}[name]))
+    for name in ("<primary>", "<nested>", "<scratch>", "<common>"):  # Git Bash spells a path with forward slashes: an unquoted backslash is an escape there
+        command = command.replace(name, {"<primary>": layout.primary, "<nested>": layout.nested, "<scratch>": layout.scratch,
+                                         "<common>": layout.common}[name].as_posix())
     return G.verdict(command, str(cwd), None, resolver=RS.GitResolver([str(layout.primary)], RS.Budget(10.0)))
 
 

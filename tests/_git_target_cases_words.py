@@ -25,9 +25,9 @@ for _c in ('git diff "$@"', 'git diff "${args[@]}"', 'git log "$@"', 'git show "
         D("A", _c, _cwd, "h14", "h14:array-word")
 for _c in ('git diff "$@"', 'git log "${args[@]}"', 'git show "$@"'):  # run in the main checkout the same word is a flag that writes there
     D("A", _c, "primary", "h14", "h14:array-word-primary")
-for _c in ('git add "$@"', 'git commit -m "$MSG"', 'git add "${files[@]}"', 'git diff --stat HEAD', 'git log "$REV"', 'git diff "$F"', 'git checkout -q "$@"'):
+for _c in ('git add "$@"', 'git commit -m "$MSG"', 'git add "${files[@]}"', 'git diff --stat HEAD', 'git checkout -q "$@"'):
     for _cwd in _WT:
-        A(_c, _cwd, "h14", "h14:array-control")  # a verb that takes no output flag, and one quoted name, stay allowed from a worktree
+        A(_c, _cwd, "h14", "h14:array-control")  # a verb that takes no output flag stays allowed from a worktree
 
 # ---- .15: a substitution can supply a whole flag ----------------------------------------------------------------------------------------
 for _c in ("git diff $(echo --output=<primary>/x)", "git diff `echo --output=<primary>/x`", 'git diff "$(echo --output=<primary>/x)"',
