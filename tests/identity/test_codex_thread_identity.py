@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 from mcp import Client
 from mcp.server.mcpserver import MCPServer
+from structlog.testing import capture_logs
 
 from nexus.identity import token_header
 from nexus.identity.bind_client import IdentityApiError
@@ -314,7 +315,14 @@ def test_a_standalone_lease_recovers_from_a_lapse_without_a_thread(tmp_path: Pat
         assert lease.tick().pending_bound
         first = lease.identity
         machine.now[0] += 4000
-        assert lease.tick().pending_bound, "the lapse is recovered on the heartbeat that finds it"
+        with capture_logs() as logs:
+            assert lease.tick().pending_bound, "the lapse is recovered on the heartbeat that finds it"
+            machine.now[0] += identity_lease.HEARTBEAT_S
+            assert lease.tick().renewed
+        warnings = [row for row in logs if row.get("event") == "identity_token_lapsed"]
+        assert len(warnings) == 1
+        assert warnings[0]["identity"] == first
+        assert warnings[0]["consequence"] == identity_lease.TOKEN_LAPSED_NOTICE
         assert lease.bound and lease.identity == first and lease.process_record().token
         assert heard == [first, None, first]
     finally:
