@@ -574,9 +574,19 @@ reviewer profiles and their role skills open with a read-only rule that names
 every tool of the `nexus` and `nexus-catalog` servers whose annotations lack
 `readOnlyHint` (read from the servers at build time, with a test against the live
 tool lists; `scratch` is allowed for its read actions), and drop the protocol's
-store, bead and scratch-write steps. The parent stores every gate record. A
-write that breaks the rule is stamped with the child thread's own identity
-(nexus-c6t9v.2.18).
+store, bead and scratch-write steps. The parent stores every gate record: the
+dispatch text and the parent-facing skills tell it to build each reviewer's record
+from the `## Gate record` section of the child's final message with
+`gate_record`, passing `role`, and to write it as itself. A write that breaks the
+rule is attributable on some routes only. The engine stamps the calling thread's
+identity on a `memory_put` row and on the sender of a `mailbox_send` or
+`tuple_out` message. A `store_put` row carries only the `agent` it is given (or
+`mcp`), a `scratch` write lands in the parent's session scratch, and an `nx`
+command from the child's shell carries no thread identity, so none of those can
+be told from the parent's (nexus-c6t9v.2.18). The names the rule gives the
+catalog server's tools (`mcp__nexus_catalog__<tool>`) follow the build's rule
+that a hyphen in a server name becomes an underscore; no live Codex tool list was
+read for that form (inferred).
 
 The parent builds each reviewer's brief with `nx codex review-brief` (the task,
 the physical worktree, the full revision, the SHA-256 of every pinned
@@ -853,7 +863,9 @@ rebind fails under the managed data credential.
 - **Risk**: The sandbox does not govern MCP writes, and Codex 0.177.4 has no
   per-role Nexus write restriction.
   **Mitigation**: An advisory rule in the reviewer profiles, role skills and
-  briefs, with the child's own identity on any write that breaks it. A profile
+  briefs. A `memory_put` row or a mail the child sends anyway carries the child's
+  thread identity; the other write routes are not attributable (Agents and
+  enforcement). A profile
   or thread configuration removes a tool from the parent as well as the child
   (268-research-19), and the approval policy is read as thread-wide for the same
   reason (inferred, not read), so neither is adopted. Sam decided this on
@@ -1060,9 +1072,14 @@ Restrict the reviewers' Nexus writes by the route Open Question 6 chose: an
 advisory rule (built, nexus-c6t9v.2.18). Codex 0.177.4 offers no per-role
 restriction (268-research-19); an approval policy would be thread-wide, so it
 would cover the parent too (inferred, not read). The rule is in the reviewer
-profiles and role skills, the brief repeats it, and a write that breaks it is
-stamped with the child thread's own identity, which
-`tests/identity/test_codex_reviewer_attribution.py` checks at the identity layer.
+profiles and role skills, the brief repeats it, and a `memory_put` row or a mail
+that breaks it carries the child thread's identity, which
+`tests/identity/test_codex_reviewer_attribution.py` checks at the identity layer
+and through a real `memory_put` call from a child thread. Other write routes are
+not attributable (Agents and enforcement). The rule binds only the reviewer
+profiles, role skills and brief, so the parent's own Nexus writes are
+unrestricted and unchanged; whether an approval policy would bind the parent
+stays inferred, not read, since it was not adopted.
 A real child's Nexus write was not run under a live Codex: the live dispatch
 (268-research-24) gave the child no Nexus tools. Live attribution of a child
 write is owed. The sandbox still bounds filesystem writes; the rule is advice
@@ -1573,3 +1590,4 @@ New Dependencies.
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): `nx codex review-collect` fails closed (the collector hold, nexus-c6t9v.2.10: a verdict whose check never finished is held) and now requires `--revision` and the exact `TARGET_OK worktree=<path> head=<revision> pins=<n>` line (the review round after it; a bare marker, a marked-up one and one for another revision hold); the remedy is a new reviewer for the unchecked child only; the child starts its final message with the check line; the limit that the collector trusts its children's output (advisory beyond a stale or wrong-target check) is recorded under Step 18. |
 | 2026-12-18 | Amended to match the reviewed mailbox_peek fix (status stays accepted): Step 4 says a call that passes an argument is refused before any read, and that a model's own call moves the hook's cursor (nexus-c6t9v.1.19). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): the advisory reviewer rule names the routes where a stray write is attributable (a `memory_put` row and a `mailbox_send` or `tuple_out` sender carry the child thread's identity; a `store_put` row, a `scratch` write and an `nx` command do not), the parent stores each reviewer's gate record as itself, the parent-facing skills no longer credit the reviewer with a write, and the `mcp__nexus_catalog__` name form is marked inferred (nexus-c6t9v.2.18). |

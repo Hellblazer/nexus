@@ -1,0 +1,3 @@
+### Changed
+
+- **A Codex reviewer returns its gate record and the parent stores it.** The `nexus-code-review-expert` and `nexus-substantive-critic` profiles and role skills, and the dispatch text of the review skills, now say that the reviewer makes no Nexus write and ends with a `## Gate record` section, and that the parent builds the record with `gate_record` (passing `role`) and writes it as itself. The skills no longer credit the critic with `memory_put`, `store_put` or scratch writes. The reviewer rule is advisory: Codex has no per-role tool restriction. It says a stray `memory_put` row or mail carries the reviewer's thread identity, and that a `store_put`, `scratch` or `nx` command write cannot be told from the parent's.
