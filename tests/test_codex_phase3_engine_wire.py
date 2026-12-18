@@ -20,7 +20,13 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+
+from nexus.identity.bind_client import IdentityClient
+from nexus.identity.binder import LaunchFacts, SessionBinder
+from nexus.identity.holder import normalise_instant, read_registry_entry
+from tests.identity.fakes import FakeProcesses
 
 if os.name == "nt":  # the harness drives POSIX Codex homes
     pytest.skip("the Phase 3 harness is POSIX-only", allow_module_level=True)
@@ -745,3 +751,62 @@ class TestRevokedIdentityFence:
         engine.release_identity("i101")
         code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})
         assert (code, out.get("error")) == (409, "identity_not_held")
+
+
+class TestShowReportsTheHolder:
+    """``GET /v1/identity/<id>`` answers the holder the product's resume path reads (``binder._holder_gone``)."""
+
+    def test_show_carries_the_holder_process_and_its_state(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, shown = engine.handle("GET", f"/v1/identity/{view['id']}", None, None)
+        assert code == 200
+        assert shown["state"] == "live" and shown["generation"] == 1
+        assert shown["holder"] == PROC_A
+
+    def test_show_after_an_end_has_no_holder_and_state_ended(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "end", "expected_generation": 1})
+        _, shown = engine.handle("GET", f"/v1/identity/{view['id']}", None, None)
+        assert shown["state"] == "ended" and shown["holder"] is None
+
+    def test_the_held_body_names_the_holder_as_the_engine_does(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "resume", "expected_generation": 1, **PROC_B})
+        assert (code, body["error"]) == (409, "held")
+        assert body["holder"] == PROC_A
+
+
+class TestProductResumePathMeetsTheStandIn:
+    """The product's own ``SessionBinder`` resume, over HTTP to the stand-in: a gone holder's seat is taken at generation 2."""
+
+    def _binder(self, engine: engine_mod.StubIdentityEngine, procs: Any, tmp_path: Path) -> SessionBinder:
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content) if request.content else None
+            # the tenant credential is not a token the stand-in issued; the stand-in answers the identity routes without one
+            code, out = engine.handle(request.method, request.url.path, None, body)
+            return httpx.Response(code, json=out)
+
+        client = IdentityClient("http://engine.test", "bearer", http=httpx.Client(transport=httpx.MockTransport(handler)))
+        return SessionBinder(client=client, procs=procs, identity_dir=tmp_path / "identity", allow_privileged=True)
+
+    def test_a_resume_whose_holder_process_is_gone_takes_the_seat_at_generation_2(self, tmp_path: Path) -> None:
+
+        engine = _engine()
+        procs = FakeProcesses(tmp_path / "sessions", host=PROC_A["host"])
+        procs.start(20, "2026-12-18T10:05:00Z", session_id="s1")  # the resuming process is alive; holder pid 10 is not
+        code, minted = engine.handle("POST", "/v1/identity", None, {"event": "start", "session_id": "s1", **PROC_A})
+        assert code == 200
+
+        entry = read_registry_entry(20, procs.sessions_dir)
+        assert entry is not None
+        facts = LaunchFacts(source="resume", session_id="s1", host=procs.host, claude_pid=20,
+                            proc_start=normalise_instant(procs.os_start(20)), started_at=entry.started_at)
+        outcome = self._binder(engine, procs, tmp_path).bind(facts)
+        assert outcome.action != "pending", outcome
+        assert engine._holders[minted["id"]]["generation"] == 2
+        assert engine._holders[minted["id"]]["evidence"]["pid"] == 20  # the resuming process now holds the seat
