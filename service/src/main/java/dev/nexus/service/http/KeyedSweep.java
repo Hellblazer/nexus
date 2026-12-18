@@ -5,6 +5,7 @@ package dev.nexus.service.http;
 import com.sun.net.httpserver.HttpExchange;
 import dev.nexus.service.db.PgSession;
 import dev.nexus.service.db.RequestLedger;
+import dev.nexus.service.vectors.OnnxAdmissionTimeoutException;
 import dev.nexus.service.vectors.PgVectorRepository.LedgerMarker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -195,8 +196,9 @@ final class KeyedSweep {
             // other failure arms it, but the response waits at most FAIL_MARKER_WAIT_MS for it.
             boolean busy = gateBusy && isSweepGateBusy(e);
             if (HttpUtil.isPoolExhausted(e)) {
-                log.warn("event=request_ledger_fail_marker_skipped tenant={} request_id={} reason=pool_exhausted",
-                    tenant, requestId);
+                log.warn("event=request_ledger_fail_marker_skipped tenant={} request_id={} reason={}",
+                    tenant, requestId,
+                    OnnxAdmissionTimeoutException.isCausedBy(e) ? "onnx_admission_timeout" : "pool_exhausted");
             } else {
                 HttpUtil.armBeforeSend(ex,
                     status -> failMarkerWithinBudget(tenant, requestId, claimed.nonce(), status));

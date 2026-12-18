@@ -346,7 +346,7 @@ public final class HttpUtil {
 
     /**
      * Terminal typed-DB-error mapper for handler catch-alls (wave review, Java-tree
-     * audit High-2): pool exhaustion → retryable 503; class-23 integrity violation →
+     * audit High-2): pool exhaustion → retryable 503 (a local ONNX admission timeout gets its own event and body, GH #1716); class-23 integrity violation →
      * typed 409. Returns {@code true} when a typed response was sent; the caller's
      * catch block falls through to its own opaque-500 branch on {@code false}.
      *
@@ -484,8 +484,8 @@ public final class HttpUtil {
                                            org.slf4j.Logger log, String event,
                                            String context) throws IOException {
         if (isPoolExhausted(e)) {
-            // Bead nexus-h8rf6.2: HikariCP pool exhaustion is retryable — a typed 503
-            // lets the client's retry ladder back off instead of failing hard.
+            if (OnnxAdmissionReply.sendIfOnnxTimeout(exchange, e, log, event, context)) return true;
+            // Bead nexus-h8rf6.2: HikariCP pool exhaustion is retryable; a typed 503 lets the client's retry ladder back off.
             log.warn("event={}_pool_exhausted {} error={}", event, context, e.getMessage());
             send(exchange, 503, "{\"error\":\"database connection pool exhausted, retry\"}");
             return true;

@@ -195,6 +195,90 @@ class CrossEncoderRerankerTest {
                 .hasMessageContaining("nx");
     }
 
+    // ── Sub-batching (GH #1716) ──────────────────────────────────────────────
+
+    /** Records the ranges it is asked for and scores row i as i, so order and coverage show in the output. */
+    private static List<int[]> runSubBatches(int total, int size, float[][] outScores) throws Exception {
+        List<int[]> calls = new ArrayList<>();
+        outScores[0] = CrossEncoderReranker.scoreInSubBatches(total, size, (from, to) -> {
+            calls.add(new int[]{from, to});
+            float[] part = new float[to - from];
+            for (int i = 0; i < part.length; i++) part[i] = from + i;
+            return part;
+        });
+        return calls;
+    }
+
+    private static void assertBatches(int total, int size, int... expectedBounds) throws Exception {
+        float[][] scores = new float[1][];
+        List<int[]> calls = runSubBatches(total, size, scores);
+        assertThat(calls).hasSize(expectedBounds.length / 2);
+        for (int c = 0; c < calls.size(); c++) {
+            assertThat(calls.get(c)).containsExactly(expectedBounds[2 * c], expectedBounds[2 * c + 1]);
+        }
+        assertThat(scores[0]).hasSize(total);
+        for (int i = 0; i < total; i++) assertThat(scores[0][i]).isEqualTo((float) i);
+    }
+
+    @Test
+    void fewerDocumentsThanOneSubBatchRunOnce() throws Exception {
+        assertBatches(5, 32, 0, 5);
+    }
+
+    @Test
+    void exactlyOneSubBatchRunsOnce() throws Exception {
+        assertBatches(32, 32, 0, 32);
+    }
+
+    @Test
+    void anExactMultipleOfTheSizeHasNoShortTail() throws Exception {
+        assertBatches(96, 32, 0, 32, 32, 64, 64, 96);
+    }
+
+    @Test
+    void aPartialLastSubBatchCoversTheRemainder() throws Exception {
+        assertBatches(70, 32, 0, 32, 32, 64, 64, 70);
+        assertBatches(33, 32, 0, 32, 32, 33);
+    }
+
+    @Test
+    void theMostDocumentsARequestMayCarryCoverEveryIndexOnce() throws Exception {
+        float[][] scores = new float[1][];
+        List<int[]> calls = runSubBatches(CrossEncoderReranker.MAX_DOCS_PER_REQUEST,
+                CrossEncoderReranker.SUB_BATCH_SIZE, scores);
+        assertThat(calls).hasSize((CrossEncoderReranker.MAX_DOCS_PER_REQUEST + 31) / 32);
+        assertThat(calls.stream().mapToInt(c -> c[1] - c[0]).sum()).isEqualTo(1000);
+    }
+
+    @Test
+    void aSubBatchThatReturnsTheWrongNumberOfScoresIsRefusedNotMisaligned() {
+        assertThatThrownBy(() -> CrossEncoderReranker.scoreInSubBatches(10, 4, (from, to) -> new float[1]))
+                .isInstanceOf(RerankUpstreamException.class)
+                .hasMessageContaining("[0,4)");
+    }
+
+    @Test
+    void aFailureInOneSubBatchStopsTheRun() {
+        List<Integer> seen = new ArrayList<>();
+        assertThatThrownBy(() -> CrossEncoderReranker.scoreInSubBatches(100, 32, (from, to) -> {
+            seen.add(from);
+            if (from == 32) throw new IllegalStateException("boom");
+            return new float[to - from];
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(seen).containsExactly(0, 32);
+    }
+
+    @Test
+    void theProductionSubBatchSizeStaysInTheBoundedRange() {
+        assertThat(CrossEncoderReranker.SUB_BATCH_SIZE).isBetween(16, 32);
+    }
+
+    @Test
+    void aNonPositiveSubBatchSizeIsRefused() {
+        assertThatThrownBy(() -> new CrossEncoderReranker("m", "t", 0, false))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static CrossEncoderReranker rerankerAt(Path dir) {
         return new CrossEncoderReranker(
                 dir.resolve("model.onnx").toString(),

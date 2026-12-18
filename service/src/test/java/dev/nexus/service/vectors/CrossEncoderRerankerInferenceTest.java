@@ -11,6 +11,7 @@ import org.junit.jupiter.api.TestInstance;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -30,12 +31,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CrossEncoderRerankerInferenceTest {
 
     private CrossEncoderReranker reranker;
+    private String modelPath;
+    private String tokPath;
 
     @BeforeAll
     void setUp() {
-        String modelPath = System.getProperty("nexus.crossencoder.modelPath",
+        modelPath = System.getProperty("nexus.crossencoder.modelPath",
                 CrossEncoderReranker.DEFAULT_MODEL_PATH);
-        String tokPath   = System.getProperty("nexus.crossencoder.tokenizerPath",
+        tokPath   = System.getProperty("nexus.crossencoder.tokenizerPath",
                 CrossEncoderReranker.DEFAULT_TOKENIZER_PATH);
 
         boolean present = Files.isRegularFile(Path.of(modelPath)) && Files.isRegularFile(Path.of(tokPath));
@@ -99,5 +102,69 @@ class CrossEncoderRerankerInferenceTest {
                 "how do I bake bread", List.of(longDoc, "unrelated tax law text"), null);
 
         assertThat(out).hasSize(2);
+    }
+
+    // ── Sub-batching gives the one-shot scores (GH #1716) ────────────────────
+
+    /** Code-like text of about {@code targetWords} words, from a seeded generator. */
+    private static String codeText(Random rnd, int targetWords) {
+        String[] vocab = {"public", "static", "void", "return", "if", "else", "for", "while", "int", "String",
+                "List", "Map", "new", "null", "this", "private", "final", "class", "import", "throws",
+                "scoreBatch", "session", "tensor", "logits", "encode", "batch", "query", "document", "rerank",
+                "{", "}", "(", ")", ";", "=", "==", "+", "[", "]", "i", "j", "n", "len", "maxLen"};
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < targetWords; i++) {
+            sb.append(vocab[rnd.nextInt(vocab.length)]).append(i % 9 == 8 ? "\n" : " ");
+        }
+        return sb.toString();
+    }
+
+    /** Scores in input order: {@code rerank} returns them sorted, so put each back at its input index. */
+    private static double[] scoresByIndex(CrossEncoderReranker r, String query, List<String> docs) {
+        double[] out = new double[docs.size()];
+        for (Reranker.Scored s : r.rerank(query, docs, null)) {
+            out[s.index()] = s.relevanceScore();
+        }
+        return out;
+    }
+
+    @Test
+    void subBatchedScoresMatchTheOneShotRunOnMixedLengthsWithAPartialLastBatch() {
+        Random rnd = new Random(1716);
+        // 70 documents = two full sub-batches of 32 and a partial one of 6. Lengths run from a few tokens
+        // to past the 512-token cap, shuffled so each sub-batch pads to a different maximum.
+        int[] words = {3, 12, 40, 90, 200, 380, 700, 900};
+        java.util.ArrayList<String> docs = new java.util.ArrayList<>();
+        for (int i = 0; i < 70; i++) {
+            docs.add(codeText(rnd, words[rnd.nextInt(words.length)]));
+        }
+        String query = "where does the batch scorer pad the tensor and run the session";
+
+        // Sub-batch size 1000 (the request cap) is the old one-shot run: every pair in one tensor.
+        var oneShot = new CrossEncoderReranker(modelPath, tokPath, CrossEncoderReranker.MAX_DOCS_PER_REQUEST, true);
+        var batched = new CrossEncoderReranker(modelPath, tokPath, CrossEncoderReranker.SUB_BATCH_SIZE, false);
+        try {
+            double[] ref = scoresByIndex(oneShot, query, docs);
+            double[] got = scoresByIndex(batched, query, docs);
+
+            double maxDelta = 0;
+            for (int i = 0; i < ref.length; i++) {
+                maxDelta = Math.max(maxDelta, Math.abs(ref[i] - got[i]));
+            }
+            System.out.println("rerank sub-batch identity: n=" + ref.length + " maxAbsDelta=" + maxDelta);
+
+            assertThat(maxDelta).as("max |one-shot - sub-batched| logit").isLessThanOrEqualTo(1e-5);
+            assertThat(rankOf(got)).as("same ranking").containsExactly(rankOf(ref));
+        } finally {
+            oneShot.close();
+            batched.close();
+        }
+    }
+
+    private static Integer[] rankOf(double[] scores) {
+        Integer[] idx = new Integer[scores.length];
+        for (int i = 0; i < idx.length; i++) idx[i] = i;
+        java.util.Arrays.sort(idx, (a, b) -> Double.compare(scores[b], scores[a]));
+        return idx;
     }
 }

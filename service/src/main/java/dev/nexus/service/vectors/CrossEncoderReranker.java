@@ -74,8 +74,18 @@ public final class CrossEncoderReranker implements Reranker {
     /** BERT position-embedding bound for the (query, document) pair. */
     private static final int MAX_SEQ_LEN = 512;
 
+    /**
+     * Pairs per {@code session.run} (GH #1716). One run over every candidate needs an attention tensor of
+     * {@code docs x heads x len x len} floats (296 x 12 x 512 x 512 x 4 bytes is 3.7 GB), so the run's peak
+     * grows with the candidate count. Fixed sub-batches bound it, and each pads to its own longest pair.
+     */
+    static final int SUB_BATCH_SIZE = 32;
+
     private final String modelPath;
     private final String tokenizerPath;
+    private final int subBatchSize;
+    /** GH #1716: false (production) turns the session's CPU arena allocator off; see {@link #ensureInitialized}. */
+    private final boolean cpuArena;
 
     private final Object initLock = new Object();
     private volatile boolean initialized;
@@ -93,8 +103,21 @@ public final class CrossEncoderReranker implements Reranker {
 
     /** Construct with explicit paths (testing / non-default provisioning). Touches no I/O. */
     public CrossEncoderReranker(String modelPath, String tokenizerPath) {
+        this(modelPath, tokenizerPath, SUB_BATCH_SIZE, false);
+    }
+
+    /**
+     * Test and measurement seam (GH #1716): a sub-batch size (1000 or more is the old one-shot run) and
+     * whether the session keeps its CPU arena.
+     */
+    CrossEncoderReranker(String modelPath, String tokenizerPath, int subBatchSize, boolean cpuArena) {
+        if (subBatchSize <= 0) {
+            throw new IllegalArgumentException("subBatchSize must be positive, got " + subBatchSize);
+        }
         this.modelPath = modelPath;
         this.tokenizerPath = tokenizerPath;
+        this.subBatchSize = subBatchSize;
+        this.cpuArena = cpuArena;
     }
 
     @Override
@@ -217,6 +240,12 @@ public final class CrossEncoderReranker implements Reranker {
                 if (intraOp.isPresent()) {
                     sessionOpts.setIntraOpNumThreads(intraOp.getAsInt());
                 }
+                // GH #1716: the default CPU arena grows to the peak of the concurrent runs and never gives
+                // the memory back, so one wide rerank pinned the process at tens of GB. Without it each
+                // run's tensors go back to the allocator when the run ends.
+                if (!cpuArena) {
+                    sessionOpts.setCPUArenaAllocator(false);
+                }
                 OrtEnvironment env = OrtEnvironment.getEnvironment();
                 sess = env.createSession(modelPath, sessionOpts);
                 // nexus-17jvq: through LocalTokenizers, never the DJL builder directly. Padded per batch in scoreBatch().
@@ -247,7 +276,45 @@ public final class CrossEncoderReranker implements Reranker {
 
     // ── Inference ─────────────────────────────────────────────────────────────
 
+    /** Scores {@code [from, to)} of the documents; the {@code to - from} logits come back in order. */
+    @FunctionalInterface
+    interface SubBatchScorer {
+        float[] score(int from, int to) throws Exception;
+    }
+
+    /**
+     * Run {@code scorer} over {@code [0, total)} in consecutive ranges of {@code size} (the last one may be
+     * short) and join the results in order. Package-private: the model-free seam for the batching bounds.
+     */
+    static float[] scoreInSubBatches(int total, int size, SubBatchScorer scorer) throws Exception {
+        float[] out = new float[total];
+        for (int from = 0; from < total; from += size) {
+            int to = Math.min(from + size, total);
+            float[] part = scorer.score(from, to);
+            if (part.length != to - from) {
+                throw new RerankUpstreamException(
+                        "cross-encoder sub-batch [" + from + "," + to + ") returned " + part.length + " scores");
+            }
+            System.arraycopy(part, 0, out, from, part.length);
+        }
+        return out;
+    }
+
     private float[] scoreBatch(String query, List<String> documents) throws Exception {
+        // nexus-o5xyx.3: the runs sit in the OrtInitGate from the first tensor to the last release, and
+        // shutdown cancels them (see GatedRun): the terminate flag stays set, so the sub-batches after a
+        // cancel end at once. Refused or cancelled, this request degrades loudly; rerank() rethrows
+        // RerankUpstreamException unchanged.
+        try (GatedRun run = GatedRun.open("cross-encoder-run")) {
+            return scoreInSubBatches(documents.size(), subBatchSize,
+                    (from, to) -> scoreSubBatch(query, documents.subList(from, to), run));
+        } catch (OrtInitGate.ShutdownInProgressException e) {
+            throw new RerankUpstreamException(
+                    "local cross-encoder unavailable: service is shutting down", e);
+        }
+    }
+
+    private float[] scoreSubBatch(String query, List<String> documents, GatedRun run) throws Exception {
         int batchSize = documents.size();
 
         Encoding[] encodings = new Encoding[batchSize];
@@ -280,38 +347,30 @@ public final class CrossEncoderReranker implements Reranker {
 
         long[] shape = {batchSize, maxLen};
 
-        // nexus-o5xyx.3: the run sits in the OrtInitGate from tensor creation to tensor
-        // release, and shutdown cancels it (see GatedRun). Refused or cancelled, this
-        // request degrades loudly; rerank() rethrows RerankUpstreamException unchanged.
-        try (GatedRun run = GatedRun.open("cross-encoder-run")) {
-            OnnxTensor inputIdsTensor      = null;
-            OnnxTensor attentionMaskTensor = null;
-            OnnxTensor tokenTypeIdsTensor  = null;
-            try {
-                inputIdsTensor      = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(inputIdsFlat), shape);
-                attentionMaskTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(attentionMaskFlat), shape);
+        OnnxTensor inputIdsTensor      = null;
+        OnnxTensor attentionMaskTensor = null;
+        OnnxTensor tokenTypeIdsTensor  = null;
+        try {
+            inputIdsTensor      = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(inputIdsFlat), shape);
+            attentionMaskTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(attentionMaskFlat), shape);
 
-                Map<String, OnnxTensor> inputs = new HashMap<>();
-                inputs.put("input_ids", inputIdsTensor);
-                inputs.put("attention_mask", attentionMaskTensor);
-                if (wantsTokenTypeIds) {
-                    tokenTypeIdsTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(tokenTypeIdsFlat), shape);
-                    inputs.put("token_type_ids", tokenTypeIdsTensor);
-                }
-
-                try (OrtSession.Result result = session.run(inputs, run.options())) {
-                    return flattenLogits(result.get(0).getValue(), batchSize);
-                } catch (OrtException e) {
-                    throw run.cancelledOr(e);
-                }
-            } finally {
-                if (inputIdsTensor != null)      inputIdsTensor.close();
-                if (attentionMaskTensor != null) attentionMaskTensor.close();
-                if (tokenTypeIdsTensor != null)  tokenTypeIdsTensor.close();
+            Map<String, OnnxTensor> inputs = new HashMap<>();
+            inputs.put("input_ids", inputIdsTensor);
+            inputs.put("attention_mask", attentionMaskTensor);
+            if (wantsTokenTypeIds) {
+                tokenTypeIdsTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(tokenTypeIdsFlat), shape);
+                inputs.put("token_type_ids", tokenTypeIdsTensor);
             }
-        } catch (OrtInitGate.ShutdownInProgressException e) {
-            throw new RerankUpstreamException(
-                    "local cross-encoder unavailable: service is shutting down", e);
+
+            try (OrtSession.Result result = session.run(inputs, run.options())) {
+                return flattenLogits(result.get(0).getValue(), batchSize);
+            } catch (OrtException e) {
+                throw run.cancelledOr(e);
+            }
+        } finally {
+            if (inputIdsTensor != null)      inputIdsTensor.close();
+            if (attentionMaskTensor != null) attentionMaskTensor.close();
+            if (tokenTypeIdsTensor != null)  tokenTypeIdsTensor.close();
         }
     }
 
