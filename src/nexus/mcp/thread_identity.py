@@ -145,14 +145,19 @@ def held_by() -> str:
     return lease.held_by_text if lease is not None and not lease.bound else ""
 
 
-def suspect_current(held: str | None = None) -> None:
-    """The engine refused the token of the call being served: tell that call's own process-owned lease, the thread's or, for a
-    call that names no thread, the launcher's. *held* is the token the refused call carried. A no-op outside a call and for any other lease."""
+def _call_lease() -> Any | None:
+    """The lease of the call being served: the thread's, or for a call that names no thread the launcher's; None outside a call."""
     from nexus.mcp import identity_lease  # noqa: PLC0415 — deferred, as in :func:`call_identity`
 
     thread_id, identities = _THREAD.get(), _IDENTITIES
-    lease = (identity_lease.current() if _NO_THREAD_CALL.get()
-             else identities.lease(thread_id) if thread_id is not None and identities is not None else None)
+    return (identity_lease.current() if _NO_THREAD_CALL.get()
+            else identities.lease(thread_id) if thread_id is not None and identities is not None else None)
+
+
+def suspect_current(held: str | None = None) -> None:
+    """The engine refused the token of the call being served: tell that call's own process-owned lease, the thread's or, for a
+    call that names no thread, the launcher's. *held* is the token the refused call carried. A no-op outside a call and for any other lease."""
+    lease = _call_lease()
     if lease is not None:
         lease.suspect(held)
 
@@ -268,6 +273,19 @@ class _Release:
                 self._settled = True
                 self._cv.notify_all()
             self._on_settled(self)
+
+
+def rebind_current(held: str | None) -> str | None:
+    """Start the call's own process-owned lease again now, after the engine refused *held* (the lease was told with
+    :func:`suspect_current`): the work the next call's ``ensure_live`` would do, done for the call that met the refusal. The new
+    token when the lease now holds one other than *held*, else None (it did not change: the retry window, a start the engine
+    refused, a lease that is not process-owned). Blocks on the engine, so a caller bounds it. A no-op outside a call."""
+    lease = _call_lease()
+    if lease is None:
+        return None
+    lease.ensure_live()
+    token = getattr(lease, "token", None)
+    return token if token and token != held and getattr(lease, "bound", False) else None
 
 
 class ThreadIdentities:
@@ -845,7 +863,8 @@ def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None
     from nexus.mcp import identity_lease  # noqa: PLC0415
 
     launcher = identity_lease.current()
-    token_header.set_lease_owner(True, process_record=dispatch(launcher.process_record if launcher else None))
+    token_header.set_lease_owner(True, process_record=dispatch(launcher.process_record if launcher else None),
+                                 on_refused=suspect_current)
     from nexus.mcp import subscriptions  # noqa: PLC0415
 
     subscriptions.set_call_identity(call_identity)

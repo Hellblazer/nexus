@@ -229,19 +229,25 @@ def is_send(method: str, path: str) -> bool:
 _VERIFIED: set[tuple[str, str]] = set()
 _LEASE_OWNER = False
 _PROCESS_RECORD: Callable[[], TokenFile | None] | None = None
+_ON_REFUSED: Callable[[str], None] | None = None
 _RESOLVER_DOWN_UNTIL = 0.0
 #: How long an engine that could not be asked is not asked again (seconds): a session-id check is a courtesy, and a
 #: process whose engine is down must not pay a connect timeout on every write.
 RESOLVER_BACKOFF_S: float = 30.0
 
 
-def set_lease_owner(owner: bool, *, process_record: Callable[[], TokenFile | None] | None = None) -> None:
+def set_lease_owner(owner: bool, *, process_record: Callable[[], TokenFile | None] | None = None,
+                    on_refused: Callable[[str], None] | None = None) -> None:
     """Called by the MCP server's identity lease: this process owns the binding, so its spawn-time session id is not
     evidence of anything. After a cross-seat ``/resume`` the server still has the session id it started with (it never
-    sees the new one), which the index maps to the old identity; checking it would refuse every write of the server."""
-    global _LEASE_OWNER, _PROCESS_RECORD
+    sees the new one), which the index maps to the old identity; checking it would refuse every write of the server.
+    *on_refused* is told the token of a request the engine answered 401 (:func:`retry_headers_after_401`); the Codex thread
+    registry passes the call's lease's mark, so a refused send or claim marks the lease as a refused read does. Only a lease
+    owner sets one: a Claude CLI client never does."""
+    global _LEASE_OWNER, _PROCESS_RECORD, _ON_REFUSED
     _LEASE_OWNER = owner
     _PROCESS_RECORD = process_record if owner else None
+    _ON_REFUSED = on_refused if owner else None
 
 
 def _resolver_client() -> Any:
@@ -329,6 +335,11 @@ def retry_headers_after_401(sent: Mapping[str, str], path: str = "") -> dict[str
     attached = sent.get(token_contract.IDENTITY_TOKEN_HEADER)
     if not attached:
         return None
+    if (observer := _ON_REFUSED) is not None:
+        try:
+            observer(attached)             # mark only: the retry below is the one it always was
+        except Exception:  # noqa: BLE001 — the request's own answer never depends on the mark
+            pass
     record = current(now=time.time())
     if record is not None and record.token != attached:
         return {**sent, **token_contract.headers(record.token)}
