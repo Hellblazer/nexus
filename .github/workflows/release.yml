@@ -105,6 +105,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
           python-version: "3.12"
           # nexus-2ivn: see ci.yml. Bundled enable-cache caches metadata
           # only; explicit actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v5 step below targets the

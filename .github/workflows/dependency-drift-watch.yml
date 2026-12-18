@@ -45,6 +45,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
       - name: Ask what a fresh PyPI resolution would change
         run: |
           set -uo pipefail
@@ -65,6 +68,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
       - name: Audit the shipped install lock with pip-audit
         run: |
           set -uo pipefail
