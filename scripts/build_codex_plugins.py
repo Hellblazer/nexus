@@ -181,7 +181,8 @@ PARENT_STORES: dict[str, list[tuple[str, str]]] = {
 }
 
 
-#: The keys of ``PARENT_STORES`` that a build has applied; ``build`` refuses to finish with one missing (a renamed skill).
+#: The keys of ``PARENT_STORES`` that a build has applied; a build of this repository refuses to finish with one
+#: missing (a renamed skill). A build of another tree (a test fixture) carries only some skills, so it is not checked.
 _PARENT_APPLIED: set[str] = set()
 
 
@@ -821,7 +822,8 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                 data = data[:start] + ready + data[end:]
             write(package / rel, data, bool(path.stat().st_mode & 0o111))
 
-    _assert_parent_stores_applied()
+    if root.resolve() == ROOT.resolve():
+        _assert_parent_stores_applied()
     if {e["name"] for e in entries} != DESCRIPTIONS.keys():
         raise ValueError("missing Claude marketplace entry for a Codex package")
     title = ("nexus-local", "Nexus Local") if local else (market["name"], "Nexus Plugins")
