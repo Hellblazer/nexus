@@ -278,25 +278,26 @@ def row_a_scheduled_refresh_the_engine_answers_403_under_the_data_credential_is_
         assert codex.leases == [lease] and world.identity(before["identity"])["state"] == "live"
 
 
-def row_an_engine_only_token_expiry_shows_the_notice_once_and_the_very_next_prompt_rebinds_and_delivers(
+def row_an_engine_only_token_expiry_is_rebound_and_read_again_by_the_prompt_that_meets_it_and_delivers(
         world: World) -> None:
-    """nexus-c6t9v.2.21 (2), the prompt's half: the engine expires the token and the lease does not know. The prompt that
-    meets the refusal shows the fixed notice; with the heartbeat parked and the clock still, the very next prompt starts the
-    identity again, at the same address, and reads the mail that waited."""
+    """nexus-c6t9v.2.21 (2) and nexus-c6t9v.3.10: the engine expires the token and the lease does not know. The prompt that
+    meets the refusal marks the lease, starts the identity again at the same address and reads once more with the new token,
+    so the very prompt that was refused delivers the mail that waited, with no notice."""
     with _codex(world) as codex:
         server = codex.process(4601)
         before = codex.who(server)
         lease = codex.leases[0]
         _expire_in_engine(world, before["identity"])
         sent = codex.send(before["identity"], "during-the-lapse")
-        assert codex.peek(server) == mp.NOTICE_UNCHECKED, "the prompt that meets the refusal says mail could not be checked"
-        assert lease.bound, "the lease still believes its token: nothing but the refusal has told it"
-        shown = codex.peek(server)                                  # no tick, no clock step: the signal alone
-        assert shown.count(mp.REFERENCE_PREFIX) == 1, shown
+        shown = codex.peek(server)                                  # no tick, no clock step: the refusal alone
+        assert mp.NOTICE_UNCHECKED not in shown, "the refused prompt was answered, not told mail could not be checked"
+        assert shown.count(mp.REFERENCE_PREFIX) == 1 and CANARY not in shown, shown
         assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
         after = codex.who(server)
         assert after["identity"] == before["identity"] and after["token"] != before["token"]
         assert after["generation"] == before["generation"] and codex.leases == [lease] and lease.bound
+        assert world.events(before["identity"]).count("start") == 2, "the one bind and the one start again, no more"
+        assert codex.peek(server) == "", "shown once: the cursor moved past it"
         taken = codex.claim(server, before["identity"])
         assert taken["id"] == sent and CANARY in taken["body"], "the new token consumes the message, not only lists it"
 
@@ -330,6 +331,6 @@ ROWS = (
     row_mail_sent_between_the_old_process_and_the_new_one_is_delivered_after_the_rebind,
     row_a_lease_clock_past_the_token_expiry_rebinds_at_the_next_prompt_and_delivers_the_mail_sent_during_the_lapse,
     row_a_scheduled_refresh_the_engine_answers_403_under_the_data_credential_is_recovered_in_the_tick_that_finds_it,
-    row_an_engine_only_token_expiry_shows_the_notice_once_and_the_very_next_prompt_rebinds_and_delivers,
+    row_an_engine_only_token_expiry_is_rebound_and_read_again_by_the_prompt_that_meets_it_and_delivers,
     row_a_rebind_that_fails_leaves_the_notice_and_is_tried_again_at_a_later_prompt_without_a_tight_loop,
 )

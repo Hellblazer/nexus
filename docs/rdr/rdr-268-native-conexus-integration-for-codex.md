@@ -1307,12 +1307,26 @@ wrong-target check, and it is advisory, not enforced.
   (`tests/identity/test_codex_rebind_engine.py`): a stepped lease clock, an
   engine-only expiry under the data credential and a failed rebind each recover
   at the next prompt, the last at most once per 5 seconds. A lapsed identity's read
-  is refused (the engine answers 401: `IdentityMailboxPeekTest`), which shows the fixed "mail could not be checked" line. That
+  is refused (the engine answers 401: `IdentityMailboxPeekTest`). That
   refusal, or a 403 `identity_token_required`, marks the process-owned lease
-  whose token was refused, so the next prompt starts the same identity again
-  while the engine still holds it; the mark is noted where the read ran, so it
+  whose token was refused; the mark is noted where the read ran, so it
   survives the read deadline (`mail_peek.py`, `_note_refusal`;
-  `tests/identity/test_codex_lease_edges.py`). A lapse that leaves no usable token
+  `tests/identity/test_codex_lease_edges.py`). The prompt that met the refusal
+  then starts the same identity again and, when that gave a new token, reads
+  once more with it, all inside its read deadline (`_read_noting_refusal`,
+  `thread_identity.rebind_current`; `tests/identity/test_codex_peek_rebind.py`,
+  and the real-engine row in `test_codex_rebind_engine.py`): the refused prompt
+  delivers the waiting mail and shows no notice. There is no second retry, and
+  none when the token did not change (the lease's 5-second window, or a start
+  the engine refused), where the fixed "mail could not be checked" line shows as
+  before. A rebind that does not fit the deadline still shows the line, completes
+  in the read's worker, and its read is dropped with the cursor unmoved, so no
+  mail is lost and the next prompt delivers it. A 401 on any other fenced
+  request of the thread (a claim, an acknowledgement; a send is resent once
+  without its token as before) marks the lease too, with no retry of its own
+  (`token_header.retry_headers_after_401`), and a wall clock stepped back owes
+  the token a refresh at the next tick (`identity_lease.py`, `_observe_wake`). A
+  lapse that leaves no usable token
   makes the tool return that same line without a network call. Still owed: the
   Step 17 lapsed-lease run (nexus-c6t9v.3.10), which checks recovery where it used
   to check silence.
@@ -1696,3 +1710,4 @@ New Dependencies.
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the advisory reviewer rule names the routes where a stray write is attributable (a `memory_put` row and a `mailbox_send` or `tuple_out` sender carry the child thread's identity; a `store_put` row, a default-scope `scratch` write and an `nx` command do not; the Codex-layer test checks the token a child's `memory_put` sends, and the row and sender stamps rest on the engine's own code), the parent stores each reviewer's gate record as itself, and builds one from the verdict when a reviewer returns none, the parent-facing skills no longer credit the reviewer with a write, and the `mcp__nexus_catalog__` name form is marked inferred (nexus-c6t9v.2.18). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): eviction releases the thread's identity (Sam chose option 2 on board ask `rdr268-held-thread`) from a background worker that retries a transient failure while the lease keeps renewing; a returning thread cancels it. The engine accepts `release` of an ephemeral identity from the data or tenant credential only when the request names the holder's own process, the data credential also with the identity's live token; this widens the data credential's scope in RDR-253 (closed), and the forgery and resume exposure is stated. Seat release and the RDR-253 verdict rules are unchanged. The bound narrows to a holder whose renewals stopped while its pid lives: a release refused for good (an older engine, a promoted seat) or a stalled process. |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery. The prompt that meets an engine-only token refusal now rebinds the thread's identity and reads once more with the new token inside its read deadline, so it delivers the waiting mail where it used to show the fixed notice and rebind at the next call; a rebind past the deadline still shows the notice and loses no mail. A 401 on a claim or other fenced request marks the lease (mark only), and a backward wall-clock step owes a refresh (nexus-c6t9v.3.10). |

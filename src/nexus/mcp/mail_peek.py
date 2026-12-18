@@ -187,11 +187,12 @@ def bind_timed_out() -> None:
     _count_failure(time.monotonic(), "bind:timeout")
 
 
-def _note_refusal(exc: Exception, held: str | None) -> None:
+def _note_refusal(exc: Exception, held: str | None) -> bool:
     """A refusal of the token on the engine read: tell the call's own lease, so its next call starts the identity again
     (Open Question 1). That is a 401, whose body is a bare ``unauthorized`` and cannot be told from any other (so any 401
     counts), or a 403 whose error is ``identity_token_required``; a scope refusal, an edge 403, a server error or a timeout
-    are not. *held* is the token the read carried: the lease ignores a refusal of one it no longer holds. Never raises."""
+    are not. *held* is the token the read carried: the lease ignores a refusal of one it no longer holds. True when *exc* is
+    such a refusal. Never raises."""
     try:
         response = getattr(exc, "response", None)
         status = getattr(response, "status_code", None)
@@ -200,24 +201,52 @@ def _note_refusal(exc: Exception, held: str | None) -> None:
 
             body = response.json()
             if not isinstance(body, dict) or body.get("error") != token_contract.TOKEN_REQUIRED_CODE:
-                return
+                return False
         elif status != 401:
-            return
+            return False
         from nexus.mcp import thread_identity  # noqa: PLC0415
 
         thread_identity.suspect_current(held)
+        return True
     except Exception as noted:  # noqa: BLE001 -- the prompt's answer never depends on the lease being told
         _log.debug("mailbox_peek_refusal_not_noted", error=type(noted).__name__)
+        return False
+
+
+def _rebound_token(held: str | None) -> str | None:
+    """The token the call's own lease holds after starting the identity again, when it differs from *held*; else None.
+    Never raises: a start that fails leaves today's notice."""
+    try:
+        from nexus.mcp import thread_identity  # noqa: PLC0415
+
+        return thread_identity.rebind_current(held)
+    except Exception as failed:  # noqa: BLE001 -- the notice stands
+        _log.debug("mailbox_peek_rebind_failed", error=type(failed).__name__)
+        return None
 
 
 def _read_noting_refusal(read: Callable[[dict[str, Any], float], Any], payload: dict[str, Any], timeout: float,
-                         held: str | None) -> Any:
+                         held: str | None, clock: Callable[[], float] = time.monotonic) -> Any:
     """*read*, with a refusal noted on the thread that raised it: a store that re-mints and retries a 401 can outlive the
-    caller's deadline, and the refusal must not be lost with it."""
+    caller's deadline, and the refusal must not be lost with it. A noted refusal also starts the call's own process-owned lease
+    again (:func:`_rebound_token`) and, when that gave a new token, reads once more with it inside what is left of *timeout*,
+    so the prompt that met the refusal is answered. There is no second retry, and none when the token did not change. This
+    runs in the worker the read deadline bounds: a rebind that does not fit leaves the caller its notice, completes here, and
+    its answer is dropped with the cursor unmoved, so no mail is lost."""
+    started = clock()
     try:
         return read(payload, timeout)
+    except Exception as exc:  # noqa: BLE001 -- re-raised unless the rebind below gives another try
+        if not _note_refusal(exc, held):
+            raise
+        fresh = _rebound_token(held)
+        left = timeout - (clock() - started)
+        if fresh is None or left <= 0:
+            raise
+    try:
+        return read(payload, left)
     except Exception as exc:  # noqa: BLE001 -- re-raised
-        _note_refusal(exc, held)
+        _note_refusal(exc, fresh)
         raise
 
 
@@ -328,7 +357,7 @@ def _peek(deps: Deps) -> str:
     if left <= 0:
         return response(NOTICE_UNCHECKED)
     try:
-        refs = _valid(_bounded(lambda: _read_noting_refusal(deps.read, payload, max(left, 0.05), held), left))
+        refs = _valid(_bounded(lambda: _read_noting_refusal(deps.read, payload, max(left, 0.05), held, deps.clock), left))
     except Exception as exc:  # noqa: BLE001
         return _failed(deps, f"read:{type(exc).__name__}")
     with _STATE.lock:

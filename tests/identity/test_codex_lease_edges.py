@@ -448,12 +448,13 @@ def test_a_refusal_that_arrives_after_the_read_deadline_still_marks_the_lease(
     caller with a ``TimeoutError`` and the real refusal in the worker. The worker tells the lease, not the caller."""
     monkeypatch.setattr(peek_state, "READ_DEADLINE_S", 0.3)
     server = machine.process()
-    _who(server, THREAD_A)
+    before = _who(server, THREAD_A)
     assert _peek_fails(server, status=401, late=True) == peek_state.NOTICE_UNCHECKED, "the prompt did not wait for it"
     assert not _lease_of(THREAD_A)._suspect  # noqa: SLF001
     machine.gate.set()
     assert noted.wait(5), "the late refusal was never put to the lease"
-    assert _lease_of(THREAD_A)._suspect  # noqa: SLF001
+    after = _who(server, THREAD_A)          # the worker starts the identity again too (nexus-c6t9v.3.10); this waits on its lock
+    assert after["identity"] == before["identity"] and after["token"] != before["token"], "the late refusal reached the lease"
 
 
 def test_a_refusal_of_an_older_token_does_not_mark_a_lease_that_was_rebound_since(
@@ -532,7 +533,8 @@ def test_a_start_the_engine_answers_404_or_409_after_a_mark_goes_down_the_existi
 
 def test_repeated_refusals_of_a_live_token_make_one_start_per_back_off_window(machine: Machine) -> None:
     """RDR-268 Open Question 1 (nexus-c6t9v.2.21): a 401 on the mailbox read marks the thread's lease suspect and the next
-    call starts the identity again, once per ``ENSURE_RETRY_S``, so an engine that keeps refusing is not asked at every prompt."""
+    call starts the identity again (since nexus-c6t9v.3.10 the refused prompt itself, then the first call after each window), once per
+    ``ENSURE_RETRY_S``, so an engine that keeps refusing is not asked at every prompt."""
     from tests._mcp_inproc import call_tool  # noqa: PLC0415
 
     server = machine.process()
@@ -547,8 +549,9 @@ def test_repeated_refusals_of_a_live_token_make_one_start_per_back_off_window(ma
     from nexus.mcp import mail_peek  # noqa: PLC0415
 
     mail_peek.reset_for_tests()
-    assert refused() == mail_peek.NOTICE_UNCHECKED and starts() == 0, "the prompt that meets the refusal only says so"
-    assert refused() == mail_peek.NOTICE_UNCHECKED and starts() == 1, "the next call starts the identity again, then meets another"
+    assert refused() == mail_peek.NOTICE_UNCHECKED and starts() == 1, (
+        "the prompt that meets the refusal starts the identity again (nexus-c6t9v.3.10), reads once more and meets another")
+    assert refused() == mail_peek.NOTICE_UNCHECKED and starts() == 1, "the next prompt is inside the window: it only says so"
     for _ in range(3):
         _who(server, THREAD_A)
         assert starts() == 1, "a suspect lease inside the window waits"

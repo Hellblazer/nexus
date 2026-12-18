@@ -55,6 +55,10 @@ class Machine:
         self.no_lease: set[str] = set()
         #: released by a test to let a *late* failing read of ``peek_fails`` answer
         self.gate = threading.Event()
+        #: ``peek_engine``'s engine: the tokens it answers 401 to, the references it holds, and the token each read carried
+        self.refused_tokens: set[str] = set()
+        self.mail: list[dict] = []
+        self.read_tokens: list[str | None] = []
 
     def process(self) -> MCPServer:
         self._pid += 1
@@ -109,6 +113,29 @@ class Machine:
 
             return mail_peek.peek(mail_peek.Deps(scope=lambda: "thread:t", token=token_header.verified_current,
                                                  capability=lambda timeout: True, read=fail,
+                                                 identity_of=lambda: (lambda session: "")))
+
+        @server.tool()
+        def peek_engine() -> str:
+            """The mailbox read against an engine that holds ``machine.mail`` and answers 401 to a token in
+            ``machine.refused_tokens`` (what an engine-only token invalidation looks like to the read). The read sends the call's
+            own token, as the production request does."""
+            import httpx  # noqa: PLC0415
+
+            from nexus.mcp import mail_peek  # noqa: PLC0415
+
+            def read(payload, timeout):
+                record = token_header.current()
+                sent = record.token if record else None
+                self.read_tokens.append(sent)
+                if sent in self.refused_tokens:
+                    request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
+                    raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+                since = (payload.get("since") or {}).get("id")
+                return {"messages": [m for m in self.mail if since is None or m["id"] > since]}
+
+            return mail_peek.peek(mail_peek.Deps(scope=lambda: "thread:t", token=token_header.verified_current,
+                                                 capability=lambda timeout: True, read=read,
                                                  identity_of=lambda: (lambda session: "")))
 
         thread_identity.install(server, host="codex", build=build, build_scratch=self.scratch, drain=self.drain)
