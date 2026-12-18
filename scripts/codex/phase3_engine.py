@@ -64,6 +64,18 @@ class Touch:
     claim_id: str | None = None
 
 
+def _missing_evidence(evidence: Mapping[str, Any] | None, *, process: bool) -> list[str]:
+    """The evidence fields a mint or bind lacks (``IdentityRepository.createEphemeral`` and ``acquire``, ``requireProcess``): the
+    session always; host, pid and started_at when *process* (a start, resume or takeover, a mint). A clear or fork needs only the
+    session, to name the holder it continues."""
+    if not isinstance(evidence, Mapping):
+        evidence = {}
+    missing = [] if _session_named(evidence) else ["session_id"]
+    if process:
+        missing += [k for k in ("host", "pid", "started_at") if evidence.get(k) is None]
+    return missing
+
+
 def _session_named(evidence: Mapping[str, Any] | None) -> str | None:
     """The session a mint or bind names: its ``session_id``, or the session a Codex thread derives from its ``thread`` id (the
     Codex MCP's bind names the thread, and ``thread_session.thread_session_id`` is the session the product stamps on its sends)."""
@@ -279,6 +291,8 @@ class StubIdentityEngine:
                 self._mints += 1
                 named = body.get("bind") if isinstance(body, Mapping) else None
                 evidence = named if isinstance(named, Mapping) else body
+                if missing := _missing_evidence(evidence, process=True):
+                    return 400, {"error": "missing_evidence", "message": f"a mint needs {', '.join(missing)}"}
                 identity = self.identity if self._mints == 1 else f"i{100 + self._mints}"
                 self._holders[identity] = {"generation": 1, "holder": _process_key(evidence), "state": "live",
                                            "evidence": _process_evidence(evidence)}
@@ -324,6 +338,11 @@ class StubIdentityEngine:
         expected = body.get("expected_generation")
         if expected is None:
             return 400, {"error": "missing_generation", "message": "expected_generation is required"}
+        if event in ("start", "resume", "takeover"):
+            if missing := _missing_evidence(body, process=True):
+                return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
+        elif event in ("clear", "fork") and (missing := _missing_evidence(body, process=False)):
+            return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
         if expected != rec["generation"]:
             if event in HOLDER_EVENTS and expected < rec["generation"]:
                 return 409, {"error": "generation_superseded", "message": f"{identity} is at generation {rec['generation']}"}
@@ -349,6 +368,8 @@ class StubIdentityEngine:
             if key != rec["holder"]:
                 return 409, {"error": "holder_mismatch", "message": f"the evidence does not name the holder of {identity}"}
         elif event == "end":
+            if not held:
+                return 409, {"error": "identity_not_held", "message": f"{identity} is not held: nothing to end"}
             rec.update(state="ended", holder=None, evidence=None)
         else:  # release
             rec.update(state="unheld", holder=None, evidence=None)

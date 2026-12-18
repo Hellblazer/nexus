@@ -108,6 +108,7 @@ def summarize(results: Sequence[Result], beads: Sequence[str] | None = None) -> 
     per_bead = rollup(results, names)
     counts = Counter(r.status for r in results)
     n_pass, n_fail, n_skip = counts[Status.PASS], counts[Status.FAIL], counts[Status.SKIP]
+    n_inconclusive = counts[Status.INCONCLUSIVE]
     unproven = [b for b, v in per_bead.items() if v["verdict"] != "pass"]
     if n_fail:
         overall, why = "fail", f"{n_fail} check(s) failed"
@@ -117,7 +118,7 @@ def summarize(results: Sequence[Result], beads: Sequence[str] | None = None) -> 
         overall, why = "incomplete", f"{len(unproven)} of {len(per_bead)} bead(s) have no complete bead-tier proof: {', '.join(unproven)}"
     else:
         overall, why = "pass", f"{n_pass} passed, {n_skip} skipped, every bead proven"
-    return {"overall": overall, "why": why, "total": len(results), "pass": n_pass, "fail": n_fail, "skip": n_skip,
+    return {"overall": overall, "why": why, "total": len(results), "pass": n_pass, "fail": n_fail, "skip": n_skip, "inconclusive": n_inconclusive,
             "not_implemented": sum(not r.implemented for r in results),
             "by_tier": {t.value: {s.value: sum(r.tier == t and r.status == s for r in results) for s in Status} for t in Tier},
             "beads": names, "per_bead": per_bead}

@@ -10,6 +10,8 @@ hook for those, and must still blame it for a request nothing the model did can 
 """
 from __future__ import annotations
 
+import itertools
+
 import os
 import sys
 from pathlib import Path
@@ -27,6 +29,16 @@ import phase3_lapse as lapse  # noqa: E402
 import phase3_requests as reqs  # noqa: E402
 import phase3_runs_hook as hook_runs  # noqa: E402
 from phase3_requests import ModelCall  # noqa: E402
+
+
+_MINTS = itertools.count(1)
+
+
+def _mint_body() -> dict[str, Any]:
+    """Process evidence for one mint: a fresh session on a fresh pid, as the product's own mint carries (missing_evidence otherwise)."""
+    n = next(_MINTS)
+    return {"session_id": f"s-mint-{n}", "host": "host-a", "pid": 1000 + n, "started_at": 1000 + n,
+            "proc_start": "2026-12-18T10:00:00Z"}
 
 BOX = {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"}, "claimant": "i101", "lease_s": 30}
 
@@ -164,7 +176,7 @@ class TestACallCodexMarkedFailedAndTheClientsRetry:
 
     def test_a_failed_call_may_not_explain_mail_it_took(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=3600, clock=lambda: 100.0)
-        owner = engine.handle("POST", "/v1/identity", None, {})[1]
+        owner = engine.handle("POST", "/v1/identity", None, _mint_body())[1]
         msg = engine.deliver("i101", "i900", "to the codex thread")
         engine.handle("POST", "/v1/tuples/in", owner["identity_token"], BOX)  # a claim that took mail, inside a call Codex marked Failed
         failed = ctxm.who_handled(engine, [_call("tuple_in", 99.9, 100.1, failed=True)])
@@ -254,7 +266,7 @@ class TestMailTakenByTheHookOrByTheModel:
     def _setup(self) -> tuple[engine_mod.StubIdentityEngine, dict[str, Any], str]:
         now = [100.0]
         engine = engine_mod.StubIdentityEngine(life_s=3600, clock=lambda: now[0])
-        owner = engine.handle("POST", "/v1/identity", None, {})[1]
+        owner = engine.handle("POST", "/v1/identity", None, _mint_body())[1]
         return engine, owner, engine.deliver("i101", "i900", "to the codex thread")
 
     def test_nothing_taken_is_no_finding(self) -> None:

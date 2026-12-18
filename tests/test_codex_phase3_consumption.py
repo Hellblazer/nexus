@@ -12,6 +12,8 @@ hook's.
 """
 from __future__ import annotations
 
+import itertools
+
 import json
 import os
 import sys
@@ -27,6 +29,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "cod
 import phase3_ctx as ctxm  # noqa: E402
 import phase3_engine as engine_mod  # noqa: E402
 from phase3_requests import ModelCall  # noqa: E402
+
+
+_MINTS = itertools.count(1)
+
+
+def _mint_body() -> dict[str, Any]:
+    """Process evidence for one mint: a fresh session on a fresh pid, as the product's own mint carries (missing_evidence otherwise)."""
+    n = next(_MINTS)
+    return {"session_id": f"s-mint-{n}", "host": "host-a", "pid": 1000 + n, "started_at": 1000 + n,
+            "proc_start": "2026-12-18T10:00:00Z"}
 
 LIFE = 3600.0
 THREAD = "019b0000-aaaa-7bbb-8ccc-0000000000cc"
@@ -48,7 +60,7 @@ class Clock:
 def _setup() -> tuple[engine_mod.StubIdentityEngine, Clock, dict[str, Any], str]:
     clock = Clock()
     engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=clock)
-    owner = engine.handle("POST", "/v1/identity", None, {})[1]
+    owner = engine.handle("POST", "/v1/identity", None, _mint_body())[1]
     return engine, clock, owner, engine.deliver("i101", "i900", "to the codex thread")
 
 

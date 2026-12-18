@@ -10,6 +10,8 @@ plumbing against a local fixture model. ``-m slow`` adds the real ``nx-mcp-codex
 """
 from __future__ import annotations
 
+import itertools
+
 import json
 import os
 import shutil
@@ -39,6 +41,16 @@ import phase3_runs_hook as hook_runs  # noqa: E402
 import phase3_runs_write as write_runs  # noqa: E402
 from phase3_lapse import ToolCall  # noqa: E402
 from phase3_model import NotImplementedPart, PromptObservation, Status, Tier  # noqa: E402
+
+
+_MINTS = itertools.count(1)
+
+
+def _mint_body() -> dict[str, Any]:
+    """Process evidence for one mint: a fresh session on a fresh pid, as the product's own mint carries (missing_evidence otherwise)."""
+    n = next(_MINTS)
+    return {"session_id": f"s-mint-{n}", "host": "host-a", "pid": 1000 + n, "started_at": 1000 + n,
+            "proc_start": "2026-12-18T10:00:00Z"}
 
 
 class FakeClock:
@@ -261,7 +273,7 @@ class TestEngineModes:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=clock)
         engine.mode = "hang"
         clock.step(3.0)
-        assert engine.handle("POST", "/v1/identity", None, {}) == (engine_mod.HELD, {})
+        assert engine.handle("POST", "/v1/identity", None, _mint_body()) == (engine_mod.HELD, {})
         assert [(r.at_s, r.path) for r in engine.requests] == [(3.0, "/v1/identity")] and not engine.issued
 
     def test_attempts_since_selects_the_window(self) -> None:
@@ -275,7 +287,7 @@ class TestEngineModes:
     def test_over_a_socket_a_hung_request_gets_no_answer_and_is_released_by_leaving_hang(self) -> None:
         with engine_mod.StubIdentityEngine(life_s=LIFE, hold_s=5.0) as engine:
             engine.mode = "hang"
-            req = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/identity", data=b"{}", method="POST")
+            req = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/identity", data=json.dumps(_mint_body()).encode(), method="POST")
             with pytest.raises(Exception):  # noqa: B017,PT011  (a timeout or a closed connection, never an answer)
                 urllib.request.urlopen(req, timeout=0.6)
             assert engine.requests and engine.requests[0].path == "/v1/identity"  # the connection reached it
@@ -285,15 +297,16 @@ class TestEngineModes:
 
     def test_each_mint_after_the_first_is_a_new_identity_and_a_bind_keeps_its_own(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        first = engine.handle("POST", "/v1/identity", None, {})[1]
-        second = engine.handle("POST", "/v1/identity", None, {})[1]
-        again = engine.handle("POST", "/v1/identity/i102/bind", None, {"event": "start", "expected_generation": 1})[1]
+        first = engine.handle("POST", "/v1/identity", None, _mint_body())[1]
+        second_evidence = _mint_body()
+        second = engine.handle("POST", "/v1/identity", None, second_evidence)[1]
+        again = engine.handle("POST", "/v1/identity/i102/bind", None, {"event": "start", "expected_generation": 1, **second_evidence})[1]
         assert (first["id"], second["id"], again["id"]) == ("i101", "i102", "i102")
 
     def test_mail_a_peer_sends_is_held_for_its_recipient_and_a_peek_does_not_consume_it(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        a = engine.handle("POST", "/v1/identity", None, {})[1]
-        b = engine.handle("POST", "/v1/identity", None, {})[1]
+        a = engine.handle("POST", "/v1/identity", None, _mint_body())[1]
+        b = engine.handle("POST", "/v1/identity", None, _mint_body())[1]
         body = {"subspace": "mailbox/i101", "keys": {"to": "i101"}, "body": "hi"}
         _, sent = engine.handle("POST", "/v1/tuples/out", b["identity_token"], body)
         assert [m.id for m in engine.pending("i101")] == [sent["id"]] and engine.mail[0].sender == "i102"
@@ -353,13 +366,16 @@ class TestWriteAllowance:
 
 
 
-def _bound(engine: engine_mod.StubIdentityEngine, clock: FakeClock) -> None:
-    """What the server does on its thread's first call: look the session up, mint an identity, send under its token."""
+def _bound(engine: engine_mod.StubIdentityEngine, clock: FakeClock) -> dict[str, Any]:
+    """What the server does on its thread's first call: look the session up, mint an identity, send under its token.
+    Returns the process evidence the mint named, which the same process names again when it binds."""
     assert engine.handle("GET", "/v1/identity/sessions/s", None)[0] == 404
-    code, view = engine.handle("POST", "/v1/identity", None, {"bind": {}})
+    evidence = _mint_body()
+    code, view = engine.handle("POST", "/v1/identity", None, {"bind": evidence})
     assert code == 200
     clock.step(0.5)
     assert engine.handle("POST", "/v1/tuples/out", view["identity_token"], {})[0] == 200
+    return evidence
 
 
 def _lapse(engine: engine_mod.StubIdentityEngine, clock: FakeClock) -> float:
@@ -373,16 +389,16 @@ def _lapse_trace(*, recover: bool = True, down: bool = False, stale: bool = Fals
            ) -> tuple[bool, str]:
     clock = FakeClock()
     engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=clock)
-    _bound(engine, clock)
+    evidence = _bound(engine, clock)
     old = engine.issued[0].token
     if early:
         clock.step(0.1)
     call_at = clock() if early else _lapse(engine, clock)
     engine.down = down
     if mint:
-        engine.handle("POST", "/v1/identity", None, {"bind": {}})
+        engine.handle("POST", "/v1/identity", None, {"bind": _mint_body()})
     if recover and not down:
-        _, view = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "expected_generation": 1})
+        _, view = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "expected_generation": 1, **evidence})
         engine.handle("POST", "/v1/tuples/out", old if stale else None if token_less else view["identity_token"], {})
     elif down:
         if stale:
@@ -397,8 +413,10 @@ class TestStubIdentityEngine:
     def test_a_bind_answers_a_token_with_the_set_life_and_the_same_identity(self) -> None:
         clock = FakeClock()
         engine = engine_mod.StubIdentityEngine(life_s=7.0, clock=clock)
-        _, first = engine.handle("POST", "/v1/identity", None, {"thread": "T-life"})
-        _, again = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "thread": "T-life", "expected_generation": 1})
+        evidence = _mint_body()
+        _, first = engine.handle("POST", "/v1/identity", None, {"thread": "T-life", **evidence})
+        _, again = engine.handle("POST", "/v1/identity/i101/bind", None,
+                                 {"event": "start", "thread": "T-life", "expected_generation": 1, **evidence})
         assert first["identity_token_expires_in_seconds"] == 7.0 and first["id"] == again["id"] == "i101"
         assert first["identity_token"] != again["identity_token"] and first["generation"] == again["generation"] == 1
 
@@ -406,7 +424,7 @@ class TestStubIdentityEngine:
         """``TupleHandler``: rd answers ``tuples`` (and for a descending read ``order`` and ``limit``), in answers ``tuple`` and
         ``claim_id``; the client sends rd with no identity token, so an unowned rd selects by subspace and key pattern only."""
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        owner, other = (engine.handle("POST", "/v1/identity", None, {})[1] for _ in range(2))
+        owner, other = (engine.handle("POST", "/v1/identity", None, _mint_body())[1] for _ in range(2))
         assert owner["id"] == "i101"
         first, second = engine.deliver("i101", "i900", "one"), engine.deliver("i101", "i900", "two")
         spec = {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"}}
@@ -424,7 +442,7 @@ class TestStubIdentityEngine:
     def test_the_engine_refuses_an_expired_token_once_the_clock_passes_its_life(self) -> None:
         clock = FakeClock()
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=clock)
-        token = engine.handle("POST", "/v1/identity", None, {})[1]["identity_token"]
+        token = engine.handle("POST", "/v1/identity", None, _mint_body())[1]["identity_token"]
         clock.step(LIFE - 0.1)
         assert engine.handle("POST", "/v1/tuples/out", token, {})[0] == 200
         clock.step(0.1)
@@ -448,7 +466,7 @@ class TestStubIdentityEngine:
 
     def test_over_a_socket_the_header_reaches_the_engine_and_the_answer_is_json(self) -> None:
         with engine_mod.StubIdentityEngine(life_s=LIFE) as engine:
-            req = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/identity", data=b'{"bind": {}}', method="POST")
+            req = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/identity", data=json.dumps({"bind": _mint_body()}).encode(), method="POST")
             with urllib.request.urlopen(req, timeout=5) as resp:
                 token = json.load(resp)["identity_token"]
             send = urllib.request.Request(f"http://127.0.0.1:{engine.port}/v1/tuples/out", data=b"{}", method="POST",
@@ -751,7 +769,7 @@ class TestDeliveryHelpers:
         engine = engine_mod.StubIdentityEngine(life_s=1, clock=FakeClock())
         with pytest.raises(NotImplementedPart):
             ctxm.codex_identity(engine)
-        engine.handle("POST", "/v1/identity", None, {})
+        engine.handle("POST", "/v1/identity", None, _mint_body())
         assert ctxm.codex_identity(engine) == "i101"
 
 

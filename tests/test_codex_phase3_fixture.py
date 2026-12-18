@@ -13,6 +13,8 @@ breaker, the modified hook, the reload and the straggler check must FAIL on a de
 """
 from __future__ import annotations
 
+import itertools
+
 import json
 import os
 import re
@@ -44,6 +46,16 @@ import phase3_runs_write as write_runs  # noqa: E402
 from phase3_model import NotImplementedPart, Status  # noqa: E402
 from phase3_requests import ModelCall  # noqa: E402
 
+
+_MINTS = itertools.count(1)
+
+
+def _mint_body() -> dict[str, Any]:
+    """Process evidence for one mint: a fresh session on a fresh pid, as the product's own mint carries (missing_evidence otherwise)."""
+    n = next(_MINTS)
+    return {"session_id": f"s-mint-{n}", "host": "host-a", "pid": 1000 + n, "started_at": 1000 + n,
+            "proc_start": "2026-12-18T10:00:00Z"}
+
 STUB = ROOT / "scripts" / "codex" / "phase3_stub_server.py"
 LIFE = 3600.0
 HEX64 = re.compile(r"[a-f0-9]{64}")
@@ -66,7 +78,7 @@ def _engine() -> engine_mod.StubIdentityEngine:
 
 
 def _mint(engine: engine_mod.StubIdentityEngine) -> dict[str, Any]:
-    return engine.handle("POST", "/v1/identity", None, {})[1]
+    return engine.handle("POST", "/v1/identity", None, _mint_body())[1]
 
 
 def _send(engine: engine_mod.StubIdentityEngine, sender: dict[str, Any], to: str, body: str = "x") -> str:

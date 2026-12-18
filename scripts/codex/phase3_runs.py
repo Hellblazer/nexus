@@ -548,7 +548,8 @@ def check_resume(ctx: Ctx) -> None:
                 # recoverable: a process takes the identity over and reads through it
                 gen = identity_generation(engine, who)
                 code, took = engine.handle("POST", f"/v1/identity/{who}/bind", None, {
-                    "event": "takeover", "expected_generation": gen, "host": "recovery-host", "pid": 1, "started_at": 1,
+                    "event": "takeover", "expected_generation": gen, "session_id": "recovery-session", "host": "recovery-host",
+                    "pid": 1, "started_at": 1,
                     "proc_start": "2026-12-18T00:00:00Z"})
                 if code != 200:
                     raise AssertionError(f"the recovering process could not take {who} over: {code} {took}")
@@ -676,6 +677,10 @@ def check_resume(ctx: Ctx) -> None:
                 if delivered:
                     notes.append("after the hook: the turn was interrupted, the mail stayed pending and visible to a read by its identity, "
                                  "and the next prompt delivered it")
+                elif real:
+                    notes.append("after the hook: the turn was interrupted, the mail stayed pending and visible to a read by its identity; "
+                                 "the hook reported the reference before the interrupt (the model's input is not visible in real mode), "
+                                 "and the next prompt did not repeat it (the thread's cursor is past it)")
                 else:
                     notes.append("after the hook: the turn was interrupted, the mail stayed pending and visible to a read by its identity; "
                                  "the interrupted turn's own input carried the reference, and the next prompt did not repeat it (the "

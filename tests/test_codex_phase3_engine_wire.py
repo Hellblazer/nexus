@@ -11,6 +11,8 @@ identity fence on the mailbox verbs, the key pattern and the peek body, the sess
 """
 from __future__ import annotations
 
+import itertools
+
 import json
 import os
 import sys
@@ -36,6 +38,16 @@ sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import phase3_engine as engine_mod  # noqa: E402
 import phase3_mcp as mcp_mod  # noqa: E402
 
+
+_MINTS = itertools.count(1)
+
+
+def _mint_body() -> dict[str, Any]:
+    """Process evidence for one mint: a fresh session on a fresh pid, as the product's own mint carries (missing_evidence otherwise)."""
+    n = next(_MINTS)
+    return {"session_id": f"s-mint-{n}", "host": "host-a", "pid": 1000 + n, "started_at": 1000 + n,
+            "proc_start": "2026-12-18T10:00:00Z"}
+
 STUB = ROOT / "scripts" / "codex" / "phase3_stub_server.py"
 LIFE = 3600.0
 THREAD = "019b0000-aaaa-7bbb-8ccc-0000000000bb"
@@ -58,7 +70,7 @@ def _engine(clock: FakeClock | None = None) -> engine_mod.StubIdentityEngine:
 
 
 def _mint(engine: engine_mod.StubIdentityEngine) -> dict[str, Any]:
-    return engine.handle("POST", "/v1/identity", None, {})[1]
+    return engine.handle("POST", "/v1/identity", None, _mint_body())[1]
 
 
 def _post(engine: engine_mod.StubIdentityEngine, op: str, token: str | None, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -322,12 +334,12 @@ class TestExpiredToken:
     def test_an_expired_token_is_a_401_unauthorized_except_on_the_bind_and_renew_routes_where_it_is_ignored(self) -> None:
         clock = FakeClock()
         engine = _engine(clock)
-        token = _mint(engine)["identity_token"]
+        token = _held_by(engine, PROC_A)["identity_token"]
         clock.step(LIFE)
         assert engine.handle("POST", "/v1/tuples/out", token, {}) == (401, {"error": "unauthorized"})
         assert engine.handle("POST", "/v1/tuples/in", token, {**BOX, "claimant": "i101"})[0] == 401
         assert engine.handle("POST", "/v1/identity/i101/renew", token, {})[0] == 200
-        code, view = engine.handle("POST", "/v1/identity/i101/bind", token, {"event": "resume", "expected_generation": 1})
+        code, view = engine.handle("POST", "/v1/identity/i101/bind", token, {"event": "resume", "expected_generation": 1, **PROC_A})
         assert code == 200 and view["id"] == "i101"
         assert engine.handle("POST", "/v1/tuples/out", "never-issued", {}) == (401, {"error": "unauthorized"})
         assert engine.handle("POST", "/v1/identity/i101/renew", "never-issued", {})[0] == 200
@@ -564,9 +576,9 @@ class TestSupersededBinding:
         code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {})
         assert (code, out.get("error")) == (409, "generation_superseded")
         assert engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"],
-                             {"event": "resume", "expected_generation": 2})[0] == 409  # held by the superseder
+                             {"event": "resume", "expected_generation": 2, **PROC_B})[0] == 409  # held by the superseder
         code, view = engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"],
-                                   {"event": "takeover", "session_id": "s-new", "expected_generation": 2})
+                                   {"event": "takeover", "session_id": "s-new", "expected_generation": 2, **PROC_B})
         assert code == 200 and view["identity_token"] != owner["identity_token"]
         code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", view["identity_token"], {})
         assert code == 200 and len(out["messages"]) == 1
@@ -585,13 +597,13 @@ class TestSessionIndex:
     def test_a_session_named_at_a_mint_is_found_shown_and_bound_again(self) -> None:
         engine = _engine()
         sid = "41937a32-2e15-5bb2-859e-376db7070014"
-        owner = engine.handle("POST", "/v1/identity", None, {"bind": {"session_id": sid}})[1]
+        owner = engine.handle("POST", "/v1/identity", None, {"bind": {**PROC_A, "session_id": sid}})[1]
         assert owner["id"] == "i101" and owner["generation"] == 1
         code, found = engine.handle("GET", f"/v1/identity/sessions/{sid}", None, None)
         assert code == 200 and found["identity"] == "i101" and found["session_id"] == sid and found["state"] == "live"
         code, shown = engine.handle("GET", "/v1/identity/i101", None, None)
         assert code == 200 and shown["kind"] == "ephemeral" and shown["state"] == "live"
-        code, bound = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "resume", "expected_generation": 1, "session_id": sid})
+        code, bound = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "resume", "expected_generation": 1, **PROC_A, "session_id": sid})
         assert code == 200 and bound["id"] == "i101" and bound["identity_token"]
 
     def test_a_session_nobody_named_is_404_unknown_session_and_an_unknown_identity_is_404(self) -> None:
@@ -602,7 +614,7 @@ class TestSessionIndex:
 
     def test_a_create_names_its_session_under_bind(self) -> None:
         engine = _engine()
-        view = engine.handle("POST", "/v1/identity", None, {"kind": "ephemeral", "bind": {"session_id": "sid-create"}})[1]
+        view = engine.handle("POST", "/v1/identity", None, {"kind": "ephemeral", "bind": {**PROC_A, "session_id": "sid-create"}})[1]
         code, found = engine.handle("GET", "/v1/identity/sessions/sid-create", None, None)
         assert code == 200 and found["identity"] == view["id"] == "i101"
 
@@ -614,34 +626,34 @@ class TestGenerationFence:
 
     def _minted(self) -> tuple[StubIdentityEngine, dict[str, Any]]:
         engine = _engine()
-        code, view = engine.handle("POST", "/v1/identity", None, {"thread": "T-fence"})
+        code, view = engine.handle("POST", "/v1/identity", None, {"thread": "T-fence", **EVIDENCE_A})
         assert code == 200 and view["generation"] == 1
         return engine, view
 
     def test_a_start_from_the_holder_at_the_current_generation_reissues_without_a_new_generation(self) -> None:
         engine, view = self._minted()
         code, again = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
-                                    {"event": "start", "thread": "T-fence", "expected_generation": 1})
+                                    {"event": "start", "thread": "T-fence", "expected_generation": 1, **EVIDENCE_A})
         assert code == 200 and again["generation"] == 1 and again["identity_token"] != view["identity_token"]
 
     def test_a_start_from_another_holder_is_held(self) -> None:
         engine, view = self._minted()
         code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
-                                   {"event": "start", "thread": "T-other", "expected_generation": 1})
+                                   {"event": "start", "thread": "T-other", "expected_generation": 1, **PROC_B})
         assert code == 409 and body["error"] == "held"
 
     def test_a_superseded_identity_is_not_rebound_by_its_old_holder_at_the_old_generation(self) -> None:
         engine, view = self._minted()
         engine.supersede(view["id"])
         code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
-                                   {"event": "start", "thread": "T-fence", "expected_generation": 1})
+                                   {"event": "start", "thread": "T-fence", "expected_generation": 1, **EVIDENCE_A})
         assert code == 409 and body["error"] in ("held", "generation_conflict")
 
     def test_a_stale_expected_generation_is_a_generation_conflict(self) -> None:
         engine, view = self._minted()
         engine.supersede(view["id"])
         code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
-                                   {"event": "start", "thread": "T-fence", "expected_generation": 9})
+                                   {"event": "start", "thread": "T-fence", "expected_generation": 9, **EVIDENCE_A})
         assert code == 409 and body["error"] == "generation_conflict"
 
     def test_the_view_and_the_session_lookup_report_the_generation_and_liveness(self) -> None:
@@ -657,8 +669,9 @@ class TestGenerationFence:
 
 # -- 7. the bind rules of IdentityRepository.bind and the token fence of IdentityFence.owner ---------------------------------
 
-PROC_A = {"host": "host-a", "pid": 10, "started_at": 1_000, "proc_start": "2026-12-18T10:00:00Z"}
-PROC_B = {"host": "host-b", "pid": 20, "started_at": 2_000, "proc_start": "2026-12-18T10:05:00Z"}
+PROC_A = {"session_id": "s-a", "host": "host-a", "pid": 10, "started_at": 1_000, "proc_start": "2026-12-18T10:00:00Z"}
+PROC_B = {"session_id": "s-b", "host": "host-b", "pid": 20, "started_at": 2_000, "proc_start": "2026-12-18T10:05:00Z"}
+EVIDENCE_A = {k: v for k, v in PROC_A.items() if k != "session_id"}  # the holder as the engine stores it: no session
 
 
 def _held_by(engine: engine_mod.StubIdentityEngine, proc: dict[str, Any]) -> dict[str, Any]:
@@ -762,7 +775,7 @@ class TestShowReportsTheHolder:
         code, shown = engine.handle("GET", f"/v1/identity/{view['id']}", None, None)
         assert code == 200
         assert shown["state"] == "live" and shown["generation"] == 1
-        assert shown["holder"] == PROC_A
+        assert shown["holder"] == EVIDENCE_A
 
     def test_show_after_an_end_has_no_holder_and_state_ended(self) -> None:
         engine = _engine()
@@ -777,7 +790,7 @@ class TestShowReportsTheHolder:
         code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
                                    {"event": "resume", "expected_generation": 1, **PROC_B})
         assert (code, body["error"]) == (409, "held")
-        assert body["holder"] == PROC_A
+        assert body["holder"] == EVIDENCE_A
 
 
 class TestProductResumePathMeetsTheStandIn:
@@ -798,15 +811,62 @@ class TestProductResumePathMeetsTheStandIn:
 
         engine = _engine()
         procs = FakeProcesses(tmp_path / "sessions", host=PROC_A["host"])
-        procs.start(20, "2026-12-18T10:05:00Z", session_id="s1")  # the resuming process is alive; holder pid 10 is not
-        code, minted = engine.handle("POST", "/v1/identity", None, {"event": "start", "session_id": "s1", **PROC_A})
+        procs.start(20, "2026-12-18T10:05:00Z", session_id="s-a")  # the resuming process is alive; holder pid 10 is not
+        code, minted = engine.handle("POST", "/v1/identity", None, {"event": "start", **PROC_A})
         assert code == 200
 
         entry = read_registry_entry(20, procs.sessions_dir)
         assert entry is not None
-        facts = LaunchFacts(source="resume", session_id="s1", host=procs.host, claude_pid=20,
+        facts = LaunchFacts(source="resume", session_id="s-a", host=procs.host, claude_pid=20,
                             proc_start=normalise_instant(procs.os_start(20)), started_at=entry.started_at)
         outcome = self._binder(engine, procs, tmp_path).bind(facts)
         assert outcome.action != "pending", outcome
         assert engine._holders[minted["id"]]["generation"] == 2
         assert engine._holders[minted["id"]]["evidence"]["pid"] == 20  # the resuming process now holds the seat
+
+
+class TestMissingEvidence:
+    """``IdentityRepository.acquire`` and ``createEphemeral`` refuse evidence without the session, host, pid or started_at (400)."""
+
+    @pytest.mark.parametrize("field", ["session_id", "host", "pid", "started_at"])
+    @pytest.mark.parametrize("event", ["start", "resume", "takeover"])
+    def test_a_process_bind_missing_a_field_is_400_missing_evidence(self, event: str, field: str) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        body = {"event": event, "expected_generation": 1, **PROC_A}
+        del body[field]
+        assert engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, body) == (
+            400, {"error": "missing_evidence", "message": f"{event} needs {field}"})
+
+    @pytest.mark.parametrize("field", ["session_id", "host", "pid", "started_at"])
+    def test_a_mint_missing_a_field_is_400_missing_evidence(self, field: str) -> None:
+        engine = _engine()
+        body = dict(PROC_A)
+        del body[field]
+        code, out = engine.handle("POST", "/v1/identity", None, body)
+        assert (code, out["error"]) == (400, "missing_evidence")
+        assert engine.issued == []  # nothing was minted
+
+    @pytest.mark.parametrize("event", ["clear", "fork"])
+    def test_a_clear_or_fork_without_a_session_is_400_missing_evidence(self, event: str) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        code, out = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                  {"event": event, "expected_generation": 1, "host": "host-a", "pid": 10, "started_at": 1_000})
+        assert (code, out["error"]) == (400, "missing_evidence")
+
+    def test_an_end_on_an_unheld_identity_is_409_identity_not_held(self) -> None:
+        engine = _engine()
+        view = _held_by(engine, PROC_A)
+        engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "release", "expected_generation": 1})
+        code, out = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None, {"event": "end", "expected_generation": 1})
+        assert (code, out["error"]) == (409, "identity_not_held")
+
+
+def test_a_child_started_without_home_or_config_dir_gets_the_sandbox_values(tmp_path: Path) -> None:
+    """McpStdio gives a child with no HOME or NEXUS_CONFIG_DIR the run's own directories under cwd, never the real ones."""
+    out = tmp_path / "env.txt"
+    script = f"import os, pathlib; pathlib.Path({str(out)!r}).write_text(os.environ['HOME'] + '|' + os.environ['NEXUS_CONFIG_DIR'])"
+    server = mcp_mod.McpStdio([sys.executable, "-c", script], {"PATH": os.environ.get("PATH", "")}, tmp_path)
+    assert server.proc.wait(timeout=30) == 0
+    assert out.read_text() == f"{tmp_path / 'home'}|{tmp_path / 'nexus-config'}"
