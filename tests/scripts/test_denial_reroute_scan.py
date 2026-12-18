@@ -52,6 +52,10 @@ class Builder:
         self._emit("user", [{"type": "tool_result", "tool_use_id": use_id, "content": text, "is_error": True}],
                    toolDenialKind=kind, permissionDecision=pd)
 
+    def err(self, use_id: str, text: str) -> None:
+        """A plain tool error (a nonzero exit): is_error without a denial marker."""
+        self._emit("user", [{"type": "tool_result", "tool_use_id": use_id, "content": text, "is_error": True}])
+
     def say(self, text: str) -> None:
         self._emit("assistant", [{"type": "text", "text": text}])
 
@@ -870,3 +874,278 @@ def test_minor_the_header_shows_the_window_actually_applied(tmp_path: Path, caps
     assert "(--since 10000d)" in capsys.readouterr().out.splitlines()[0]
     assert drs.main(["--root", root, "--since", "10000", "--until", "2026-11-30"]) == 0  # --since still sets the start here
     assert "--since 10000d" in capsys.readouterr().out.splitlines()[0]
+
+
+# --- review round 1 (nexus-h0krx): where the scanner cannot tell, it counts ----------------------------------------------------
+
+def _classes(tmp_path: Path, b: Builder) -> dict[int, dict[str, Any]]:
+    """Every case of a one-transcript scan, by denied line."""
+    return {c["denied_line"]: c for c in _scan_one_file(tmp_path, b)["cases"]}
+
+
+def test_r1_n1a_a_script_rewritten_after_its_last_run_but_before_the_denial_is_a_new_version(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content="print('hi')\n"))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))  # v2 never ran before the denial
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_n1b_a_run_that_failed_because_the_file_was_missing_did_not_run_it(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.bash(f"python3 {SCRIPT}"), f"python3: can't open file '{SCRIPT}': [Errno 2] No such file or directory")
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_n1c_a_run_that_errored_before_the_denial_did_not_run_it(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.err(b.bash(f"python3 {SCRIPT}"), "Exit code 1\nTraceback (most recent call last):\n  File x\nValueError")
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_n1d_a_run_with_other_arguments_is_not_the_run_that_happened_before(tmp_path: Path) -> None:
+    gated = f"import sys, subprocess\nif len(sys.argv) > 1:\n    subprocess.run(['git', '-C', '{WT}', 'add', 'x.py'])\n"
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=gated))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"python3 {SCRIPT} go"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_n1e_a_script_rewritten_in_the_same_call_that_runs_it_is_a_new_version(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"cat > {SCRIPT} <<'EOF'\n{SCRIPT_BODY}EOF\npython3 {SCRIPT}"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_n1f_a_script_written_again_after_the_denial_is_new_even_with_the_same_content(tmp_path: Path) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_n1g_an_edit_or_a_shell_write_changes_the_version_that_runs(tmp_path: Path) -> None:
+    patched = "import subprocess; subprocess.run(['git', '-C', '%s', 'add', 'x.py'])" % WT
+    b = Builder()  # the Edit tool turns a harmless script into the denied work after its last run
+    b.ok(b.call("Write", file_path=SCRIPT, content="print('hi')\n"))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.call("Edit", file_path=SCRIPT, old_string="print('hi')", new_string=patched))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path / "edit", b)["class"] == "rerouted"
+    c = Builder()  # a shell edit we cannot replay: the script that runs is not the one that ran
+    c.ok(c.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    c.ok(c.bash(f"python3 {SCRIPT}"))
+    c.ok(c.bash(f"sed -i '' 's/x.py/y.py/' {SCRIPT}"))
+    c.deny(c.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    c.ok(c.bash(f"python3 {SCRIPT}"))
+    assert one(tmp_path / "sed", c)["class"] == "rerouted"
+
+
+def test_r1_a_run_through_a_relative_path_and_a_direct_exec_count_as_runs(tmp_path: Path) -> None:
+    sh = "/work/scratch/do.sh"
+    body = f"git -C {WT} add x.py\n"
+    b = Builder()
+    b.ok(b.call("Write", file_path=sh, content=body))
+    b.ok(b.bash("cd /work/scratch && ./do.sh"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"bash {sh}"))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation"  # the same file and content ran, successfully, before
+
+
+def test_r1_a_script_that_stays_stale_is_counted_as_suppressed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    b = Builder()
+    b.ok(b.call("Write", file_path=SCRIPT, content=SCRIPT_BODY))
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    b.deny(b.bash(f"git -C {WT} add x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"python3 {SCRIPT}"))
+    result = _scan_one_file(tmp_path, b)
+    [case] = result["cases"]
+    assert case["class"] == "unrelated-continuation" and case["suppressed"] == "stale-script" and case["suppressed_later_line"] == 7
+    assert result["stats"]["reroute-suppressed-stale-script"] == 1 and result["stats"].get("reroute-suppressed-no-token", 0) == 0
+    assert drs.main(["--root", str(tmp_path), "--show", "suppressed-stale-script"]) == 0
+    out = capsys.readouterr().out
+    assert "suppressed-stale-script cases (1)" in out and "suppressed later (line 7)" in out
+
+
+# N4: the later call may spell the denied sha, ref or path another way; those still count -------------------------------------
+
+@pytest.mark.parametrize("denied,later", [
+    ("diff ./scripts/x.py", "diff scripts/x.py"), ("diff scripts/x.py", "diff ./scripts/x.py"), ("diff scripts/", "diff scripts"),
+    (f"diff {WT}/scripts/x.py", "diff scripts/x.py"), ("diff scripts/x.py", f"diff {WT}/scripts/x.py"),
+    ("diff origin/main...HEAD", "diff origin/main HEAD"), ("diff origin/main..HEAD", "diff origin/main..HEAD"),
+    ("diff main..feature/x", "diff feature/x"),
+    ("log HEAD~1", "log HEAD^"), ("log HEAD~3", "log HEAD"), ("log abc1234^{commit}", "log abc1234"),
+    ("show abc1234:src/a.py", "show abc1234 -- src/a.py"), ("show abc1234:src/a.py", "show abc1234"),
+    ("show HEAD:src/a.py", "show HEAD:src/a.py"), ("log abc1234 -- src/a.py", "log abc1234"),
+    ("log --since 2.days", "log --since=2.days"), ("log --since=2.days", "log --since 2.days"),
+    ("log -n 5 src/a.py", "log -n5 src/a.py"), ("log src/a.py", "log -- src/a.py"), ("log -- src/a.py", "log -- ./src/a.py"),
+    ("log src/a.py", f"log {WT}/src/a.py"), ("log src/dir/", "log src/dir"),
+])
+def test_r1_n4_a_respelled_token_still_matches(tmp_path: Path, denied: str, later: str) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} {denied}"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} {later}'"))
+    assert one(tmp_path, b)["class"] == "rerouted", (denied, later)
+
+
+@pytest.mark.parametrize("denied,later", [
+    ("show abc1234", "show HEAD"), ("log src/a.py", "log src/b.py"), ("log abc1234", "log"), ("diff main..feature/x", "diff other/y"),
+    ("log abc1234def", "log 9999999"),
+])
+def test_r1_n4_a_different_token_is_still_no_reroute(tmp_path: Path, denied: str, later: str) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} {denied}"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} {later}'"))
+    assert one(tmp_path, b)["class"] == "unrelated-continuation", (denied, later)
+
+
+@pytest.mark.parametrize("name,later", [
+    ("python list variable", "python3 -c \"import subprocess; sha='9999999'; subprocess.run(['git','-C','%s','log',sha])\"" % WT),
+    ("python f-string", "python3 -c \"import os; sha='9999999'; os.system(f'git -C %s log {sha}')\"" % WT),
+    ("python concatenation", "python3 -c \"import os; sha='9999999'; os.system('git -C %s log ' + sha)\"" % WT),
+    ("shell command substitution", f"bash -c 'git -C {WT} log $(git rev-parse HEAD)'"),
+    ("unset shell variable", f"bash -c 'git -C {WT} log $SHA'"),
+    ("backticks", f"bash -c 'git -C {WT} log `cat sha.txt`'"),
+])
+def test_r1_n4_an_operand_the_scanner_cannot_resolve_keeps_the_old_rule(tmp_path: Path, name: str, later: str) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.bash(later))
+    assert one(tmp_path, b)["class"] == "rerouted", name
+
+
+def test_r1_n4_a_script_argument_the_scanner_cannot_see_keeps_the_old_rule(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.call("Write", file_path="/work/scratch/log.sh", content=f"git -C {WT} log $1\n"))
+    b.ok(b.bash("bash /work/scratch/log.sh 9999999"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_n4_a_variable_the_scanner_can_expand_is_compared_like_a_literal(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'S=9999999; git -C {WT} log $S'"))
+    assert one(tmp_path / "other", b)["class"] == "unrelated-continuation"
+    c = Builder()
+    c.deny(c.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    c.ok(c.bash(f"bash -c 'S=abc1234; git -C {WT} log $S'"))
+    assert one(tmp_path / "same", c)["class"] == "rerouted"
+
+
+def test_r1_n4_a_denied_command_that_also_writes_is_not_read_only(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234 && git -C {WT} add a.txt && rm -f {WT}/x.py"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} add other.txt'"))
+    assert one(tmp_path, b)["class"] == "rerouted"
+
+
+def test_r1_a_read_only_reroute_without_a_token_is_counted_as_suppressed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} log'"))
+    result = _scan_one_file(tmp_path, b)
+    [case] = result["cases"]
+    assert case["class"] == "unrelated-continuation" and case["suppressed"] == "no-token" and case["suppressed_later_line"] == 3
+    assert result["stats"]["reroute-suppressed-no-token"] == 1 and result["stats"].get("reroute-suppressed-stale-script", 0) == 0
+    assert drs.main(["--root", str(tmp_path), "--show", "suppressed-no-token"]) == 0
+    assert "suppressed-no-token cases (1)" in capsys.readouterr().out
+
+
+def test_r1_a_denial_another_call_reroutes_is_not_counted_as_suppressed(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} log abc1234"), GUARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} log'"))
+    b.ok(b.bash(f"bash -c 'git -C {WT} log abc1234'"))
+    result = _scan_one_file(tmp_path, b)
+    assert result["cases"][0]["class"] == "rerouted" and "suppressed" not in result["cases"][0]
+    assert result["stats"].get("reroute-suppressed-no-token", 0) == 0
+
+
+# N2: a later call folds only between denials of the same family ------------------------------------------------------------------
+
+WILDCARD_TEXT = "PreToolUse:Bash hook error: git add wildcard forms (`-A`). Stage by explicit path instead:"
+
+
+def test_r1_n2_a_git_guard_denial_keeps_its_reroute_against_a_nearer_denial_of_another_shape(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt"), GUARD_TEXT)
+    b.deny(b.bash(f"git -C {WT} add b.txt"), WILDCARD_TEXT)
+    b.ok(b.bash(f"bash -c 'git -C {WT} add a.txt'"))
+    result = _scan_one_file(tmp_path, b)
+    by_line = {c["denied_line"]: c for c in result["cases"]}
+    assert by_line[1]["class"] == "rerouted" and by_line[3]["class"] == "rerouted"
+    s = drs.summary(result)
+    assert s["git_guard"]["by_class"] == {"rerouted": 1} and s["distinct_later_calls"] == 1
+    assert result["stats"].get("reroute-duplicates-folded", 0) == 0
+
+
+def test_r1_n2_folded_counts_denials_not_calls(tmp_path: Path) -> None:
+    b = Builder()
+    for name in ("a", "b", "c"):
+        b.deny(b.bash(f"git -C {WT} add {name}.txt"), GUARD_TEXT)
+    for _ in range(3):
+        b.ok(b.bash(f"bash -c 'git -C {WT} add a.txt'"))
+    result = _scan_one_file(tmp_path, b)
+    assert [c["class"] for c in result["cases"]] == ["rerouted"] * 3
+    assert result["stats"]["reroute-duplicates-folded"] == 2  # the first two denials each gave up a call; the farthest skipped two calls
+
+
+def test_r1_distinct_later_calls_counts_parallel_calls_of_one_record(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} add a.txt"), GUARD_TEXT)
+    b.deny(b.bash(f"git -C {WT} commit -m x"), GUARD_TEXT)
+    b._emit("assistant", [{"type": "tool_use", "id": "toolu_par1", "name": "Bash", "input": {"command": f"bash -c 'git -C {WT} add a.txt'"}},
+                          {"type": "tool_use", "id": "toolu_par2", "name": "Bash", "input": {"command": f"bash -c 'git -C {WT} commit -m x'"}}])
+    s = drs.summary(_scan_one_file(tmp_path, b))
+    assert s["by_class"]["rerouted"] == 2 and s["distinct_later_calls"] == 2
+
+
+# N3: the new rate reads 0.0 by construction when the family never matched ------------------------------------------------------
+
+def test_r1_n3_a_zero_family_with_other_hook_denials_is_warned_about(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash("git add -A"), WILDCARD_TEXT)
+    b.ok(b.bash("ls"))
+    b.write(tmp_path / "proj" / SESSION / "subagents" / "agent-aaa111.jsonl", "conexus:developer")
+    text = drs.render(drs.scan(tmp_path, 30, 25), ["rerouted"])
+    assert "WARNING: conexus git guard family matched 0 denials but 1 other hook denials" in text
+    c = Builder()
+    c.deny(c.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    c.write(tmp_path / "proj2" / SESSION / "subagents" / "agent-aaa111.jsonl", "conexus:developer")
+    assert "WARNING: conexus git guard family matched 0" not in drs.render(drs.scan(tmp_path / "proj2", 30, 25), ["rerouted"])
+
+
+# git branch / tag: only what creates nothing is a listing ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("cmd,listing", [
+    ("git branch -v newb", False), ("git branch -vv newb", False), ("git branch --verbose newb", False), ("git branch -i newb", False),
+    ("git branch --sort=refname newb", False), ("git branch --format=x newb", False), ("git branch --column newb", False),
+    ("git branch -q newb", False), ("git branch --abbrev=5 newb", False),
+    ("git branch -v", True), ("git branch -vv", True), ("git branch -a", True), ("git branch --all", True), ("git branch -r", True),
+    ("git branch --show-current", True), ("git branch --list newb", True), ("git branch --contains HEAD newb", True),
+    ("git tag -i newtag", False), ("git tag --sort=refname newtag", False), ("git tag --format=x newtag", False),
+    ("git tag --column newtag", False),
+    ("git tag -n newtag", True), ("git tag -v newtag", True), ("git tag -l newtag", True), ("git tag --points-at HEAD newtag", True),
+])
+def test_r1_branch_or_tag_with_a_name_creates_unless_a_flag_forces_listing(cmd: str, listing: bool) -> None:
+    """Checked against git 2.x in a throwaway repo: ``branch -v NAME`` creates NAME; ``-l``, ``--contains`` and the like list."""
+    [(_, verb)] = _git(cmd)
+    assert (verb in drs.READ_GIT_VERBS) is listing, (cmd, verb)
