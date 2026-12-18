@@ -414,7 +414,7 @@ def check_resume(ctx: Ctx) -> None:
                     s.app.__exit__(None, None, None)
         return ok(f"loaded: thread/resume in place, {loaded_reads} mailbox read(s) as {who}, a new message delivered; unloaded: "
                   f"{status}, then thread/resume on a new App Server, {unloaded_reads} read(s) as {who}, a new message delivered; no "
-                  "identity minted in either case (the stand-in answers generation 1 for every bind, so the generation is not compared)")
+                  "identity minted in either case (the generation is not compared in this part)")
 
     def denial() -> tuple[Status, str]:
         """A second thread and a fork get no access to the first thread's mailbox through the owner-only read: their reads carry

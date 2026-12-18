@@ -555,7 +555,8 @@ class TestSupersededBinding:
         engine.deliver("i101", "i900", "hello")
         engine.supersede("i101")
         assert engine.handle("POST", "/v1/tuples/mailbox_peek", owner["identity_token"], {}) == (401, {"error": "unauthorized"})
-        code, view = engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "resume"})
+        assert engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "resume"})[0] == 409  # held by the superseder
+        code, view = engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "takeover", "session_id": "s-new"})
         assert code == 200 and view["identity_token"] != owner["identity_token"]
         code, out = engine.handle("POST", "/v1/tuples/mailbox_peek", view["identity_token"], {})
         assert code == 200 and len(out["messages"]) == 1
@@ -572,9 +573,10 @@ class TestSessionIndex:
     ``GET /v1/identity/sessions/<id>``, and the identity is then shown and bound again (the resume of an unloaded thread)."""
 
     def test_a_session_named_at_a_mint_is_found_shown_and_bound_again(self) -> None:
-        engine, owner, _ = _two()
+        engine = _engine()
         sid = "41937a32-2e15-5bb2-859e-376db7070014"
-        engine.handle("POST", "/v1/identity/i101/bind", owner["identity_token"], {"event": "start", "session_id": sid})
+        owner = engine.handle("POST", "/v1/identity", None, {"bind": {"session_id": sid}})[1]
+        assert owner["id"] == "i101" and owner["generation"] == 1
         code, found = engine.handle("GET", f"/v1/identity/sessions/{sid}", None, None)
         assert code == 200 and found["identity"] == "i101" and found["session_id"] == sid and found["state"] == "live"
         code, shown = engine.handle("GET", "/v1/identity/i101", None, None)
@@ -593,3 +595,51 @@ class TestSessionIndex:
         view = engine.handle("POST", "/v1/identity", None, {"kind": "ephemeral", "bind": {"session_id": "sid-create"}})[1]
         code, found = engine.handle("GET", "/v1/identity/sessions/sid-create", None, None)
         assert code == 200 and found["identity"] == view["id"] == "i101"
+
+
+class TestGenerationFence:
+    """The stand-in keeps a generation and a holder per identity, as ``IdentityRepository.acquire`` does: a start from the holder
+    process at the current generation reissues a token at that generation; a start from another holder, or at a stale generation,
+    is refused (409 ``held`` / ``generation_conflict``). A supersede is another holder taking the identity over."""
+
+    def _minted(self) -> tuple[StubIdentityEngine, dict[str, Any]]:
+        engine = _engine()
+        code, view = engine.handle("POST", "/v1/identity", None, {"thread": "T-fence"})
+        assert code == 200 and view["generation"] == 1
+        return engine, view
+
+    def test_a_start_from_the_holder_at_the_current_generation_reissues_without_a_new_generation(self) -> None:
+        engine, view = self._minted()
+        code, again = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                    {"event": "start", "thread": "T-fence", "expected_generation": 1})
+        assert code == 200 and again["generation"] == 1 and again["identity_token"] != view["identity_token"]
+
+    def test_a_start_from_another_holder_is_held(self) -> None:
+        engine, view = self._minted()
+        code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "start", "thread": "T-other", "expected_generation": 1})
+        assert code == 409 and body["error"] == "held"
+
+    def test_a_superseded_identity_is_not_rebound_by_its_old_holder_at_the_old_generation(self) -> None:
+        engine, view = self._minted()
+        engine.supersede(view["id"])
+        code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "start", "thread": "T-fence", "expected_generation": 1})
+        assert code == 409 and body["error"] in ("held", "generation_conflict")
+
+    def test_a_stale_expected_generation_is_a_generation_conflict(self) -> None:
+        engine, view = self._minted()
+        engine.supersede(view["id"])
+        code, body = engine.handle("POST", f"/v1/identity/{view['id']}/bind", None,
+                                   {"event": "start", "thread": "T-fence", "expected_generation": 9})
+        assert code == 409 and body["error"] == "generation_conflict"
+
+    def test_the_view_and_the_session_lookup_report_the_generation_and_liveness(self) -> None:
+        engine, view = self._minted()
+        sid = engine_mod._session_named({"thread": "T-fence"})
+        code, found = engine.handle("GET", f"/v1/identity/sessions/{sid}", None, None)
+        assert code == 200 and found["liveness"] == "live" and found["generation"] == found["current_generation"] == 1
+        engine.supersede(view["id"])
+        assert engine.handle("GET", f"/v1/identity/{view['id']}", None, None)[1]["generation"] == 2
+        code, found = engine.handle("GET", f"/v1/identity/sessions/{sid}", None, None)
+        assert found["generation"] == 1 and found["current_generation"] == 2  # the sender's stamp is an old generation now

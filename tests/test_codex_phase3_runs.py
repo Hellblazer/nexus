@@ -397,8 +397,8 @@ class TestStubIdentityEngine:
     def test_a_bind_answers_a_token_with_the_set_life_and_the_same_identity(self) -> None:
         clock = FakeClock()
         engine = engine_mod.StubIdentityEngine(life_s=7.0, clock=clock)
-        _, first = engine.handle("POST", "/v1/identity", None, {})
-        _, again = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
+        _, first = engine.handle("POST", "/v1/identity", None, {"thread": "T-life"})
+        _, again = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "thread": "T-life"})
         assert first["identity_token_expires_in_seconds"] == 7.0 and first["id"] == again["id"] == "i101"
         assert first["identity_token"] != again["identity_token"] and first["generation"] == again["generation"] == 1
 

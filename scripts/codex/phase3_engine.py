@@ -191,6 +191,10 @@ class StubIdentityEngine:
         self._superseded: set[str] = set()  # tokens whose binding was superseded: refused from then on
         self.finished: list[tuple[str | None, int]] = []  # (token, answer) of each paused read's final check
         self.session_index: dict[str, str] = {}  # session id -> identity, from a mint or bind that named the session
+        self._session_gen: dict[str, int] = {}  # session id -> the identity's generation when the session was indexed
+        #: identity -> its generation and holder (the process key that minted or last took it): the acquire rule of
+        #: ``IdentityRepository.acquire``, so a supersede is another holder taking the identity over.
+        self._holders: dict[str, dict[str, Any]] = {}
 
     @property
     def mode(self) -> str:
@@ -247,16 +251,17 @@ class StubIdentityEngine:
             bound = IDENTITY_BIND_ROUTE.fullmatch(route)
             if method == "POST" and route == "/v1/identity":
                 self._mints += 1
-                made = self._view(now, self.identity if self._mints == 1 else f"i{100 + self._mints}")
                 named = body.get("bind") if isinstance(body, Mapping) else None
-                self._index_session(made["id"], _session_named(named if isinstance(named, Mapping) else body))
+                evidence = named if isinstance(named, Mapping) else body
+                identity = self.identity if self._mints == 1 else f"i{100 + self._mints}"
+                self._holders[identity] = {"generation": 1, "holder": _session_named(evidence)}
+                made = self._view(now, identity)
+                self._index_session(made["id"], _session_named(evidence))
                 return 200, made
             if method == "POST" and bound:
                 if bound[2] != "bind":
                     return 200, {"ok": True}
-                view = self._view(now, bound[1])
-                self._index_session(bound[1], _session_named(body))
-                return 200, view
+                return self._bind(now, bound[1], body or {})
             if method == "POST" and route == "/v1/tuples/out":
                 return 200, self._store(now, owner, body)
             if method == "POST" and READ_ROUTE.fullmatch(route):
@@ -274,6 +279,24 @@ class StubIdentityEngine:
     def _index_session(self, identity: str, session: Any) -> None:
         if isinstance(session, str) and session.strip():
             self.session_index[session] = identity
+            self._session_gen[session] = self._holders.get(identity, {}).get("generation", 1)
+
+    def _bind(self, now: float, identity: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``IdentityRepository.acquire`` for a start or resume: a stale ``expected_generation`` is ``generation_conflict``; the holder
+        process at the current generation reissues a token with no new generation; another holder is ``held``."""
+        rec = self._holders.setdefault(identity, {"generation": 1, "holder": None})
+        expected = body.get("expected_generation")
+        if isinstance(expected, int) and not isinstance(expected, bool) and expected != rec["generation"]:
+            return 409, {"error": "generation_conflict", "message": f"{identity} is at generation {rec['generation']}"}
+        key = _session_named(body) or None
+        if body.get("event") == "takeover" or (key is None or rec["holder"] != key) and rec["holder"] is None:
+            rec["generation"] += 1  # a takeover, or a take-up of an identity nobody holds: a new generation
+            rec["holder"] = key
+        elif key is None or rec["holder"] != key:
+            return 409, {"error": "held", "message": f"{identity} is held by another process"}
+        view = self._view(now, identity)
+        self._index_session(identity, _session_named(body))
+        return 200, view
 
     def _session_lookup(self, method: str, route: str) -> tuple[int, dict[str, Any]]:
         """``GET /v1/identity/sessions/<id>``: the identity a mint or bind named that session for (``lookupSession``); 404 otherwise."""
@@ -283,13 +306,14 @@ class StubIdentityEngine:
         identity = self.session_index.get(session)
         if identity is None:
             return 404, {"error": "unknown_session", "message": f"no identity has held session {session}"}
-        return 200, {"session_id": session, "identity": identity, "generation": 1, "current_generation": 1, "kind": "ephemeral",
-                     "state": "live"}
+        current = self._holders.get(identity, {}).get("generation", 1)
+        return 200, {"session_id": session, "identity": identity, "generation": self._session_gen.get(session, current),
+                     "current_generation": current, "kind": "ephemeral", "state": "live", "liveness": "live"}
 
     def _show(self, identity: str) -> tuple[int, dict[str, Any]]:
         if identity not in {i.identity for i in self.issued}:
             return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
-        return 200, {"id": identity, "kind": "ephemeral", "state": "live", "generation": 1}
+        return 200, {"id": identity, "kind": "ephemeral", "state": "live", "generation": self._holders.get(identity, {}).get("generation", 1)}
 
     def _live_owner(self, token: str, now: float) -> str | None:
         """The identity a token names while it is unexpired and its binding is not superseded; ``None`` otherwise."""
@@ -324,6 +348,9 @@ class StubIdentityEngine:
         with self._lock:
             tokens = {i.token for i in self.issued if i.identity == identity} - self._superseded
             self._superseded |= tokens
+            if identity in self._holders:  # another holder takes the identity over: a new generation, held by that holder
+                self._holders[identity]["generation"] += 1
+                self._holders[identity]["holder"] = f"superseded:{identity}"
             return len(tokens)
 
     def finish_read(self, token: str | None, body: Mapping[str, Any] | None) -> tuple[int, dict[str, Any]]:
@@ -508,7 +535,8 @@ class StubIdentityEngine:
     def _view(self, now: float, identity: str) -> dict[str, Any]:
         token = f"tok-{len(self.issued) + 1}"
         self.issued.append(Issued(token, identity, now, now + self.life_s))
-        return {"id": identity, "generation": 1, "state": "live", "kind": "ephemeral", "identity_token": token,
+        generation = self._holders.get(identity, {}).get("generation", 1)
+        return {"id": identity, "generation": generation, "state": "live", "kind": "ephemeral", "identity_token": token,
                 "identity_token_expires_in_seconds": self.life_s}
 
     def latest_expiry(self) -> float | None:

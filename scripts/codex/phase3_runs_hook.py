@@ -232,8 +232,8 @@ def check_lapsed_lease(ctx: Ctx) -> None:
         return verdict(good, why, why)
 
     def notice_and_latency() -> tuple[Status, str]:
-        raise NotImplementedPart("the Step 6a no-token notice (nexus-c6t9v.1.14) is not in this tree, so there is no text to look "
-                                 "for in the model's context; hook latency on lapsed prompts needs that hook")
+        raise NotImplementedPart("this row is covered by a recorded live run on nexus-c6t9v.3.10 (2026-12-18) and is not implemented "
+                                 "in the harness")
 
     ctx.part("lapsed-lease", bead, Tier.PARTIAL, recovers)
     ctx.part("lapsed-lease:engine-down", bead, Tier.PARTIAL, fails_closed)
