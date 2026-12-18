@@ -27,7 +27,7 @@ server, which is the one process that outlives every ``/clear``:
   closed by :meth:`release_identity`, which the registry (``thread_identity``) drives from a worker of its own: one attempt
   sends ``release`` of the ephemeral identity (a data credential with its own token, the tenant credential with the
   process alone), so another process serving the thread takes the same identity up at once (RDR-268 Step 8). The attempt
-  says whether it landed, must be tried again (an engine that cannot be reached, a 5xx, a token that a refresh cures) or was
+  says whether it landed, must be tried again (an engine that cannot be reached, a 5xx, 408, 429, a token that a refresh cures) or was
   refused for good (an engine before the route, a promoted seat, another holder), and the registry keeps the lease renewing
   between attempts. A refused release leaves the identity open and held by this process until it exits.
 
@@ -89,8 +89,10 @@ TOKEN_LAPSED_NOTICE = ("identity expired during sleep. A standalone or Codex MCP
 
 #: What :meth:`IdentityLease.release_identity` answers.
 RELEASED = "released"      # the engine freed the identity (or this lease holds none): nothing is left to do
-RETRY = "retry"            # not freed, and a later attempt may free it: an outage, a 5xx, a token a refresh cures
+RETRY = "retry"            # not freed, and a later attempt may free it: an outage, a 5xx, 408, 429, a token a refresh cures
 REFUSED = "refused"        # not freed, and never will be by asking again: the identity stays open and held
+#: The 4xx answers that say "later", not "no": request timeout and too many requests. Any other 4xx is a refusal.
+TRANSIENT_STATUSES = frozenset({408, 429})
 #: Seconds each phase of the release request (connect, write, read, pool wait) may take, so the send lasts at most four times
 #: this (10 s). The registry's wait for a send in flight (``thread_identity.RELEASE_WAIT_S``) outlasts it.
 RELEASE_SEND_TIMEOUT_S = 2.5
@@ -804,7 +806,7 @@ class IdentityLease:
         2026-12-18): ``release`` with this process as the holder, and, for a data credential, the lease's own live token (the
         tenant credential, a local install's client, is the trust boundary and sends none). Answers :data:`RELEASED` when the
         engine freed it or this lease holds nothing to free, :data:`RETRY` when asking again later may free it (an engine that
-        cannot be reached, a 5xx, a token that is gone: the lease is marked lapsed, and the next :meth:`tick` starts the identity
+        cannot be reached, a 5xx, 408 or 429, a token that is gone: the lease is marked lapsed, and the next :meth:`tick` starts the identity
         again with a fresh one), and :data:`REFUSED` for any other answer (an engine before the route, 403 for a promoted
         seat, 409 held, a superseded generation): the identity stays open and held by this process. The request is bounded by
         :data:`RELEASE_SEND_TIMEOUT_S` a phase. Serialised with :meth:`tick` and :meth:`shutdown`; never raises."""
@@ -836,7 +838,7 @@ class IdentityLease:
                     return RELEASED                    # another process holds it now: nothing of this lease's to free
                 if exc.status == 409 and exc.code in ("not_held", "identity_not_held"):
                     return RELEASED                    # nobody holds it: it is free already
-                if exc.status >= 500 or self._lapse(exc, identity, token):
+                if exc.status >= 500 or exc.status in TRANSIENT_STATUSES or self._lapse(exc, identity, token):
                     _log.info("identity_release_retry", identity=identity, error=str(exc))
                     return RETRY
                 _log.info("identity_release_refused", identity=identity, error=str(exc),

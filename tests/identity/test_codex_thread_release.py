@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import json
 import threading
+from typing import Any
 from pathlib import Path
 
+import httpx
 import pytest
 import structlog
 from mcp.server.mcpserver import MCPServer
 
-from nexus.identity.bind_client import IdentityApiError, IdentityUnavailableError
+from nexus.identity.bind_client import SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError
 from nexus.mcp import identity_lease, thread_identity
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
 from tests._mcp_inproc import call_tool
@@ -245,6 +247,73 @@ def _lease_of(machine: Machine, tmp_path: Path, scope: str, pid: int) -> Identit
                           sleep=lambda s: None)
     lease.tick()
     return lease
+
+
+class _Wire:
+    """An httpx transport standing for the engine: it records each request (its timeouts included) and answers *status*."""
+
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return httpx.Response(self.status, json={"id": "i7", "generation": 1, "state": "unheld", "error": "busy"})
+
+    def lease(self, machine: Machine, tmp_path: Path, pid: int) -> IdentityLease:
+        """A lease that holds identity ``i7`` at generation 1 with a live token, over a real ``IdentityClient`` on this wire."""
+        client = IdentityClient("http://engine.test", "bearer", scope=SCOPE_DATA, http=httpx.Client(transport=httpx.MockTransport(self)))
+        machine.procs.start(pid, T0, registry=False)
+        facts = ProcessSession(session_id=thread_identity.thread_session_id(THREAD_A), name="wire", host=HOST, pid=pid,
+                               started_at=pid * 1000, proc_start=T0, resumable=True)
+        lease = IdentityLease(client_factory=lambda: client, config_dir=tmp_path / "config", process_session=facts,
+                              procs=machine.procs, clock=lambda: machine.now[0], client_version="1", sleep=lambda s: None)
+        lease.identity, lease.generation = "i7", 1
+        lease.token, lease.token_expires_at = "tok-own", machine.now[0] + 3600
+        return lease
+
+
+def test_the_release_request_reaches_the_http_layer_with_the_send_timeout(machine: Machine, tmp_path: Path) -> None:
+    """Red before the pin: deleting ``timeout=`` from the lease's call, or the plumbing under it in the client, left every test
+    green, and the wait of a returning thread rests on this bound."""
+    wire = _Wire()
+    assert wire.lease(machine, tmp_path, 4960).release_identity() == identity_lease.RELEASED
+    assert len(wire.requests) == 1 and wire.requests[0].url.path == "/v1/identity/i7/bind"
+    sent: Any = wire.requests[0].extensions["timeout"]
+    assert sent == {"connect": identity_lease.RELEASE_SEND_TIMEOUT_S, "read": identity_lease.RELEASE_SEND_TIMEOUT_S,
+                    "write": identity_lease.RELEASE_SEND_TIMEOUT_S, "pool": identity_lease.RELEASE_SEND_TIMEOUT_S}, sent
+
+
+def test_a_bind_that_asks_for_no_timeout_keeps_the_clients_own() -> None:
+    wire = _Wire()
+    client = IdentityClient("http://engine.test", "bearer", scope=SCOPE_DATA, http=httpx.Client(transport=httpx.MockTransport(wire)))
+    client.bind("i7", "refresh", 1, {"pid": 1}, token="tok")
+    assert wire.requests[0].extensions["timeout"]["read"] != identity_lease.RELEASE_SEND_TIMEOUT_S
+
+
+@pytest.mark.parametrize("status", [
+    pytest.param(408, id="408-request-timeout"),
+    pytest.param(429, id="429-too-many-requests"),
+    pytest.param(502, id="a-502"),
+])
+def test_a_release_answered_408_429_or_a_5xx_is_asked_again_later(machine: Machine, tmp_path: Path, status: int) -> None:
+    """Red before the change: 408 and 429 were classed as refusals no retry can change, and the lease was closed."""
+    wire = _Wire(status)
+    assert wire.lease(machine, tmp_path, 4961).release_identity() == identity_lease.RETRY
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 409])
+def test_a_release_answered_with_any_other_4xx_is_refused_for_good(machine: Machine, tmp_path: Path, status: int) -> None:
+    assert _Wire(status).lease(machine, tmp_path, 4962).release_identity() == identity_lease.REFUSED
+
+
+def test_a_release_the_engine_answers_429_is_sent_again_until_the_identity_is_free(machine: Machine, tmp_path: Path,
+                                                                                    monkeypatch) -> None:
+    machine.engine.refuse["release"] = IdentityApiError(429, "rate_limited", "slow down", {"error": "rate_limited"})
+    machine.engine.refuse_times["release"] = 2
+    _server, first = _evicted(machine, monkeypatch)
+    assert len(_releases(machine)) == 3, "two 429s, then the release that landed"
+    assert machine.engine.records[first["identity"]]["state"] == "unheld"
 
 
 def test_a_lease_whose_client_holds_the_tenant_credential_releases_with_the_process_and_no_token(
