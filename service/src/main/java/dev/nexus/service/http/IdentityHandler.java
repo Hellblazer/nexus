@@ -87,8 +87,9 @@ public final class IdentityHandler implements HttpHandler {
     static final Set<String> TOKEN_GUARDED_DATA_EVENTS = Set.of("refresh", "fork");
     /**
      * The data events that free what a holder holds, and so are fenced by the holder's own live token AND the holder's
-     * process: {@link IdentityFence#requireCaller} for the token, {@code IdentityRepository.release} for the process and
-     * the kind. The tenant credential is not fenced here.
+     * process: {@link IdentityFence#requireCaller} for the token, {@code IdentityRepository.releaseEphemeral} for the
+     * process and the kind (a seat's {@code release} stays {@code IdentityRepository.release}, which the data credential
+     * never reaches). The tenant credential is not fenced here.
      */
     static final Set<String> DATA_RELEASE_EVENTS = Set.of("release");
 

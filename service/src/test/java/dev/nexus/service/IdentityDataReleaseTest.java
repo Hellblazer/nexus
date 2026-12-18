@@ -136,8 +136,60 @@ class IdentityDataReleaseTest extends IdentityFenceHarness {
         assertThat(started.status()).as(started.raw()).isEqualTo(409);
         assertThat(started.error()).isEqualTo("held");
         Resp nobody = dataRelease(e.token(), e, Map.of());
-        assertThat(nobody.status()).as("a release that names no process proves nothing: " + nobody.raw()).isGreaterThanOrEqualTo(400);
+        assertThat(nobody.status()).as("a release that names no process proves nothing: " + nobody.raw()).isEqualTo(400);
+        assertThat(nobody.error()).isEqualTo("missing_evidence");
         assertThat(shown(e)).containsEntry("state", "live").containsEntry("holder", "held");
+    }
+
+    private Resp dataEvent(String event, Seat s, String token) {
+        Map<String, Object> body = new LinkedHashMap<>(s.evidence());
+        body.put("event", event);
+        body.put("expected_generation", s.generation());
+        return call(DATA_TOKEN, token, null, "POST", "/v1/identity/" + s.id() + "/bind", body);
+    }
+
+    private Resp dataRenew(Seat s) {
+        return call(DATA_TOKEN, null, null, "POST", "/v1/identity/" + s.id() + "/renew", Map.of("generation", s.generation()));
+    }
+
+    @Test
+    void theOldHoldersRenewRefreshAndEndAreRefusedWhileTheIdentityIsFreeAndAfterAnotherProcessTakesItUp() {
+        Seat old = bindEphemeral(330);
+        assertThat(dataRelease(old).status()).isEqualTo(200);
+
+        // The identity is free: the process that released it holds nothing, whatever token and generation it still has.
+        Resp freeRenew = dataRenew(old);
+        assertThat(freeRenew.status()).as(freeRenew.raw()).isEqualTo(409);
+        assertThat(freeRenew.error()).isEqualTo("not_held");
+        Resp freeRefresh = dataEvent("refresh", old, old.token());
+        assertThat(freeRefresh.status()).as(freeRefresh.raw()).isEqualTo(409);
+        assertThat(freeRefresh.error()).isEqualTo("identity_not_held");
+        Resp freeEnd = dataEvent("end", old, old.token());
+        assertThat(freeEnd.status()).as(freeEnd.raw()).isEqualTo(409);
+        assertThat(freeEnd.error()).isEqualTo("not_held");
+        assertThat(shown(old)).containsEntry("state", "unheld").containsEntry("holder", null);
+
+        // Another process resumes at once: the old holder is superseded on every route it still has.
+        String sid = "sess-" + java.util.UUID.randomUUID();
+        Map<String, Object> ev = evidence(sid, 331, null);
+        Map<String, Object> body = new LinkedHashMap<>(ev);
+        body.put("event", "resume");
+        body.put("expected_generation", old.generation());
+        Resp resumed = post(null, "/v1/identity/" + old.id() + "/bind", body);
+        assertThat(resumed.status()).as(resumed.raw()).isEqualTo(200);
+        Resp renew = dataRenew(old);
+        assertThat(renew.status()).as(renew.raw()).isEqualTo(409);
+        assertThat(renew.error()).isEqualTo("generation_superseded");
+        Resp refresh = dataEvent("refresh", old, old.token());
+        assertThat(refresh.status()).as(refresh.raw()).isEqualTo(409);
+        assertThat(refresh.error()).isEqualTo("generation_superseded");
+        Resp end = dataEvent("end", old, old.token());
+        assertThat(end.status()).as(end.raw()).isEqualTo(409);
+        assertThat(end.error()).isEqualTo("generation_superseded");
+        Resp release = dataRelease(old);
+        assertThat(release.status()).as(release.raw()).isEqualTo(409);
+        assertThat(shown(old)).containsEntry("state", "live").containsEntry("holder", "held")
+            .containsEntry("generation", old.generation() + 1);
     }
 
     @Test

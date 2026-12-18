@@ -10,8 +10,10 @@ a ``from_address``, the subscription follows, and the mail left at the old addre
 neither recovered nor forwarded; it stays where it is). An identity a running process HOLDS is never replaced: the newcomer
 waits, with a notice naming the holder, and takes up the same identity once the holder is gone (option C, nexus-c6t9v.2.16). A
 thread let go for the cap RELEASES its identity (Sam 2026-12-18, board ask rdr268-held-thread): another process takes the same
-identity up at once, with its mail, and the thread that returns to the same process takes it up again; on an engine that
-refuses the release the identity stays open and held, and another process waits as it does for any live holder.
+identity up at once, with its mail, and the thread that returns to the same process takes it up again; the release is sent
+from a worker and tried again while the engine cannot be reached; on an engine that refuses it for good the identity stays
+open and held, and another process waits as it does for any live holder. A row reads the engine only after the process's
+release workers have settled (``_Live.settled``).
 
 The rows reuse the machinery of ``test_codex_rebind_engine.py`` and are run by tests/identity/test_identity_engine_journeys.py
 on its one tenant (``NX_ROWS=codex_address_recheck_engine`` runs these alone). Each row has a thread of its own.
@@ -256,6 +258,11 @@ class _Live:
     def peek(self, thread: str) -> str:
         return _peek(self.activate().server, thread)
 
+    def settled(self) -> None:
+        """Wait for the release workers of this process: an eviction sends its release from a worker, so a row reads the
+        engine only after they have settled."""
+        assert self.activate().state[0].wait_releases(30), "the release workers settled"
+
 
 def _counting_creates(codex: _Codex) -> list[str]:
     """The identities the row's engine client made, as ``create_ephemeral`` returned them."""
@@ -344,6 +351,7 @@ def row_a_thread_let_go_for_the_cap_that_returns_takes_up_its_own_identity_with_
         made = _counting_creates(codex)
         server, before = _start(codex, 5701, thread)
         assert _call(server, other, "whoami")["identity"] not in (None, before["identity"]), "another thread takes the slot"
+        assert thread_identity._IDENTITIES.wait_releases(30), "the release worker settled"  # noqa: SLF001
         assert world.identity(before["identity"])["state"] == "unheld", "the eviction released it"
         sent = codex.send(before["identity"], "while-let-go")
         after = _call(server, thread, "whoami")
@@ -370,6 +378,7 @@ def _taken_up_at_once(world: World, thread: str, other: str, pids: tuple[int, in
         sent = codex.send(i1, "queued-before-the-eviction")
         kept = a.call(other, "whoami")["identity"]
         assert kept not in (None, i1), "A serves another thread: the cap lets T go"
+        a.settled()
         assert world.identity(i1)["state"] == "unheld" and world.identity(i1).get("holder") is None, "T's identity is released"
         second, got = _start(codex, pids[1], thread)
         b = _Live(second)
@@ -413,6 +422,7 @@ def row_a_thread_let_go_for_the_cap_on_an_engine_that_refuses_the_release_keeps_
         first, held = _start(codex, 5811, thread)
         a = _Live(first)
         assert a.call(other, "whoami")["identity"] not in (None, held["identity"]), "A serves another thread: the cap lets T go"
+        a.settled()
         assert world.identity(held["identity"])["state"] == "live", "the release was refused: T's identity is left open, held by A's pid"
         second, none = _start(codex, 5812, thread)
         b = _Live(second)
@@ -427,6 +437,36 @@ def row_a_thread_let_go_for_the_cap_on_an_engine_that_refuses_the_release_keeps_
         assert len(made) == 2
 
 
+def row_a_thread_let_go_for_the_cap_while_the_engine_is_down_is_released_when_it_answers_and_taken_up_at_once_by_another_process(
+        world: World) -> None:
+    """nexus-c6t9v.2.16, fix round 1: the engine cannot be reached when the cap lets the thread go. The release is tried again
+    from its worker, the evicted lease renewing in between, until the engine answers; B, a second process serving the
+    thread, then takes the SAME identity up at once, with no verdict and no second identity."""
+    thread, other = _thread(16), _thread(17)
+    with _addressed(world) as (codex, _reads), pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+        monkeypatch.setattr(thread_identity, "RELEASE_RETRY_S", (0.01,))
+        codex.client.release_outages = 3
+        made = _counting_creates(codex)
+        first, held = _start(codex, 5831, thread)
+        i1 = held["identity"]
+        a = _Live(first)
+        sent = codex.send(i1, "queued-before-the-outage")
+        kept = a.call(other, "whoami")["identity"]
+        assert kept not in (None, i1), "A serves another thread: the cap lets T go"
+        a.settled()
+        assert codex.client.release_outages == 0, "the release was refused three times and sent again"
+        assert world.identity(i1)["state"] == "unheld" and world.identity(i1).get("holder") is None, "released on the retry"
+        second, got = _start(codex, 5832, thread)
+        b = _Live(second)
+        assert got["identity"] == i1 and got["generation"] == held["generation"] + 1, got
+        shown = b.peek(thread)
+        assert mp.NOTICE_HELD.format(who="pid 5831") not in shown, "B is not told to wait"
+        assert shown.count(mp.REFERENCE_PREFIX) == 1 and sent in shown, shown
+        assert made == [i1, kept], "no second identity for T"
+        assert world.events(i1) == ["start", "release", "resume"]
+
+
 ROWS = (
     row_a_restart_that_rebinds_the_same_address_replies_from_it_with_the_fresh_token,
     row_a_lapse_that_rebinds_the_same_address_in_process_keeps_replies_and_the_subscription_on_it,
@@ -437,4 +477,5 @@ ROWS = (
     row_a_thread_let_go_for_the_cap_in_a_live_process_is_taken_up_at_once_by_another_process_with_its_address_and_mail,
     row_a_thread_let_go_for_the_cap_is_taken_up_at_once_with_the_tenant_credential_of_a_local_install,
     row_a_thread_let_go_for_the_cap_on_an_engine_that_refuses_the_release_keeps_another_process_waiting_until_that_process_exits,
+    row_a_thread_let_go_for_the_cap_while_the_engine_is_down_is_released_when_it_answers_and_taken_up_at_once_by_another_process,
 )

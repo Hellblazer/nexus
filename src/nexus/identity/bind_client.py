@@ -280,7 +280,7 @@ class IdentityClient:
     # ── transport ───────────────────────────────────────────────────────────
 
     def _request(self, method: str, path: str, *, json: Any = None, params: Mapping[str, Any] | None = None,
-                 fenced: bool = False, token: str | TokenFile | None = None) -> dict[str, Any]:
+                 fenced: bool = False, token: str | TokenFile | None = None, timeout: float | None = None) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._bearer()}", "X-Nexus-Tenant": self._tenant}
         headers.update(token_contract.headers(token.token if isinstance(token, TokenFile) else token))
         if fenced:
@@ -290,7 +290,8 @@ class IdentityClient:
 
             headers.update(identity_headers())
         try:
-            resp = self._http.request(method, f"{self._base}/v1/identity{path}", json=json, params=params, headers=headers)
+            extra = {} if timeout is None else {"timeout": httpx.Timeout(timeout)}
+            resp = self._http.request(method, f"{self._base}/v1/identity{path}", json=json, params=params, headers=headers, **extra)
         except httpx.HTTPError as exc:
             raise IdentityUnavailableError(f"{type(exc).__name__}: {exc}") from exc
         try:
@@ -397,7 +398,7 @@ class IdentityClient:
         return self._request("POST", f"/{identity}/purge", json={"operator": True})
 
     def bind(self, identity: str, event: str, expected_generation: int, evidence: Mapping[str, Any] | None = None, *,
-             token: str | TokenFile | None = None) -> dict[str, Any]:
+             token: str | TokenFile | None = None, timeout: float | None = None) -> dict[str, Any]:
         """The compare-and-set. The answer is the identity view plus ``event``, ``generation_changed``, ``noop``,
         and, from Step 2, ``identity_token``.
 
@@ -408,12 +409,15 @@ class IdentityClient:
         delegated child, a nested launch, a test under a live session). With none the engine answers 403
         ``identity_token_required``, the honest refusal. No other event sends one, and the tenant credential never
         does: it is the trust boundary for a request that names no process, and an identity token the engine cannot
-        resolve is a 401 on every route it rides."""
+        resolve is a 401 on every route it rides.
+
+        *timeout* bounds each phase of this one request (connect, write, read, pool wait) at that many seconds instead of the
+        client's own, so a caller that must know when a send is over can say how long it can last: at most four times it."""
         body: dict[str, Any] = {"event": event, "expected_generation": expected_generation}
         body.update(evidence or {})
         if event not in TOKEN_BIND_EVENTS or self._scope != SCOPE_DATA:
             token = None
-        return self._request("POST", f"/{identity}/bind", json=body, token=token)
+        return self._request("POST", f"/{identity}/bind", json=body, token=token, timeout=timeout)
 
     def gone(self, identity: str, expected_generation: int, holder_gone: Mapping[str, Any], *,
              token: str | TokenFile | None = None) -> dict[str, Any]:
