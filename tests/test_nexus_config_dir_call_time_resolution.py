@@ -13,9 +13,8 @@ module-level by-value import binds a reference to the SAME function object
 as ``nexus.config.nexus_config_dir``. Calling it through either name still
 executes the one function body, which reads ``NEXUS_CONFIG_DIR`` from the
 environment fresh on every call (``config.py``). So `import the module, set
-NEXUS_CONFIG_DIR, call it` passes both BEFORE and AFTER the fix for all four
-modules here (verified empirically while authoring this file, and
-independently for ``migration.state`` via a throwaway probe script) --
+NEXUS_CONFIG_DIR, call it` passes both BEFORE and AFTER the fix for the
+modules here (verified empirically while authoring this file) --
 setenv alone never exercises the actual bug.
 
 The real defect only manifests when something else REPLACES the

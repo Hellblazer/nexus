@@ -5850,7 +5850,7 @@ demoted-not-deleted primitives — still callable, out of `--help`:
 |---|---|---|
 | `nx hooks update-all` | manual managed-hook sweep | `nx upgrade` refreshes managed hooks itself |
 
-`nx migration`, the verb that read the RDR-159 migration sentinel, is gone with the sentinel: nothing writes `~/.config/nexus/migration.state` and nothing reads it, so a file left there by a 6.x run is inert and can be deleted.
+`nx migration`, the verb that read the RDR-159 migration sentinel, is gone with the sentinel: nothing writes `~/.config/nexus/migration.state` and nothing reads it, so a file left there by a 6.x run is inert for this release and can be deleted. The pinned `conexus==6.18.1` that the pre-Postgres hop installs still reads and writes it, so leave it alone until that hop is finished.
 
 `nx collection backfill-hash` is gone (RDR-223 P3 follow-up): it called `col.upsert`, which the service-backed collection handle does not have, and in the PG era the chunk id is the chash, so there is no `chunk_text_hash` metadata to repair.
 
