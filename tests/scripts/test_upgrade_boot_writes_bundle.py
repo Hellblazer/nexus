@@ -21,6 +21,7 @@ import pytest
 from nexus.daemon import pg_bundle_refresh, replace_quiesce
 from nexus.db import pg_bundle
 from nexus.engine_version import REQUIRED_ENGINE_VERSION
+from tests._module_seam import setattr_in
 
 _REPO = Path(__file__).parent.parent.parent
 _SCRIPT = _REPO / "scripts" / "upgrade_boot_writes.py"
@@ -335,7 +336,7 @@ def test_main_refreshes_after_the_old_state_and_before_the_new_boot_and_records_
     monkeypatch.setattr(_mod, "refresh_old_bundle", refresh)
     monkeypatch.setattr(_mod, "boot_new", boot)
     monkeypatch.setattr(_mod, "jar_identity", lambda _j: "sha")
-    monkeypatch.setattr(_mod.subprocess, "run", lambda *_a, **_k: None)
+    setattr_in(monkeypatch, _mod, "subprocess.run", lambda *_a, **_k: None)
     monkeypatch.setattr(_mod.Install, "pgdata", property(lambda self: tmp_path / "pgdata"))
     out = tmp_path / "report.json"
     rc = _mod.main(["--new-jar", str(jar), "--work", str(tmp_path / "work"), "--json", str(out), "--no-second-boot"])
@@ -358,7 +359,7 @@ def test_the_flags_parse_and_default_to_the_refresh(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(_mod, "refresh_old_bundle", lambda inst, a, env, rep: seen.append((a.bundle_refresh, a.bundle_tag)))
     monkeypatch.setattr(_mod, "boot_new", lambda inst, a, env, rep: setattr(rep, "boots", [{"label": "upgrade", "reached_ready": True}]))
     monkeypatch.setattr(_mod, "jar_identity", lambda _j: "sha")
-    monkeypatch.setattr(_mod.subprocess, "run", lambda *_a, **_k: None)
+    setattr_in(monkeypatch, _mod, "subprocess.run", lambda *_a, **_k: None)
     monkeypatch.setattr(_mod.Install, "pgdata", property(lambda self: tmp_path / "pgdata"))
     base = ["--new-jar", str(jar), "--no-second-boot"]
     _mod.main([*base, "--work", str(tmp_path / "w1")])
