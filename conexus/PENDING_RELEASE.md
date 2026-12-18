@@ -57,3 +57,10 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 
 - `conexus/skills/upgrade/SKILL.md`: the pre-Postgres section says nothing treats leftover files as a migration signal, and drops the stranded banner and its acknowledge command (nexus-uy54u)
 - `codex/conexus/skills/upgrade/SKILL.md`: the Codex render of the same upgrade skill change (nexus-uy54u)
+- `codex/conexus/agents/nexus-code-review-expert.toml`: the reviewer starts its final message with the exact line review-check printed (nexus-c6t9v.2.10)
+- `codex/conexus/agents/nexus-substantive-critic.toml`: the reviewer starts its final message with the exact line review-check printed (nexus-c6t9v.2.10)
+- `codex/conexus/skills/code-review-expert/SKILL.md`: the reviewer starts its final message with the exact line review-check printed (nexus-c6t9v.2.10)
+- `codex/conexus/skills/substantive-critic/SKILL.md`: the reviewer starts its final message with the exact line review-check printed (nexus-c6t9v.2.10)
+- `codex/conexus/skills/review-code/SKILL.md`: review-collect takes --revision; HOLD names an unchecked reviewer, and the remedy swaps a new reviewer into the roster (nexus-c6t9v.2.10)
+- `codex/conexus/skills/substantive-critique/SKILL.md`: review-collect takes --revision; HOLD names an unchecked reviewer, and the remedy swaps a new reviewer into the roster (nexus-c6t9v.2.10)
+- `codex/conexus/skills/rdr-gate-checklist/SKILL.md`: review-collect takes --revision; HOLD names an unchecked reviewer, and the remedy swaps a new reviewer into the roster (nexus-c6t9v.2.10)
