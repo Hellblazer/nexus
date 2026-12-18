@@ -457,6 +457,7 @@ public final class HttpUtil {
      *       carries {@code retry_after_seconds}, {@code nothing_moved} (false when an earlier sibling had already
      *       committed), {@code audit_ids} and {@code moved_chashes} (what those earlier siblings committed).
      *       Retryable.</li>
+     *   <li>{@code quarantine_sibling_not_quarantine} (409): a SQL quarantine mover refused a non-quarantine row bearing the sibling's name, or (pre-drop) chunks of another collection that still carry it ({@link QuarantineSiblingRefusalBody#REASON}).</li>
      *   <li>The tenant export routes ({@code /v1/tenant/export}, nexus-csayy.2, RDR-248) answer their own typed
      *       bodies from {@code TenantExportHandler}, whose class javadoc is the contract: {@code
      *       export_scope_forbidden} (403), {@code no_such_session} (404), {@code unknown_table} and {@code
@@ -604,6 +605,12 @@ public final class HttpUtil {
                 "{\"error\":\"doc_count posture tripwire\",\"sqlstate\":\""
                 + SQLSTATE_RAISE_EXCEPTION + "\",\"detail\":" + jsonString(tripwireDetail) + "}");
             return true;
+        }
+        // nexus-p2m1x.39: a SQL quarantine mover's sibling refusal (22023, matched with its message marker) is a typed 409 with the remedy, ahead of the class-22 arm.
+        String siblingNotQuarantine = dev.nexus.service.db.QuarantineOrigin.siblingRefusalMessage(e);
+        if (siblingNotQuarantine != null) {
+            log.warn("event={}_quarantine_sibling_not_quarantine {} error={}", event, context, siblingNotQuarantine);
+            send(exchange, 409, QuarantineSiblingRefusalBody.of(siblingNotQuarantine)); return true;
         }
         // nexus-mp8ys: an implicit chunk write to a retired (superseded) collection name. 409, and
         // deliberately NOT the "not registered" 422 above: a client's register-and-retry recognises

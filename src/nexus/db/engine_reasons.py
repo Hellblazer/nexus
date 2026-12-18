@@ -37,6 +37,17 @@ OWNERLESS_CHUNK_WRITE_REASON: str = "ownerless_chunk_write"
 #: does not retry it on its own; the CLI reads this and says so.
 QUARANTINE_RESTORE_BUSY_REASON: str = "quarantine_restore_busy"
 
+#: A SQL quarantine mover (``POST /v1/vectors/gc/quarantine-orphans`` in its plain, bounded, floored and keyed forms) refused because a collection
+#: that is not a quarantine collection bears the ``quarantine-<origin>`` name (HTTP 409, SQLSTATE 22023, nothing moved; nexus-p2m1x.39, RDR-229 P4.G).
+#: Also carries ``error``, ``sqlstate``, ``detail`` (the engine's message, naming the row and the origin) and ``remedy``. Not retryable as it
+#: stands: an operator frees the name (``nx collection rename --force-prefix-change``, or ``nx collection delete`` for a row that holds no
+#: chunks; delete removes its chunks (if any), catalog documents, aspects, highlights and topics and its own quarantined copies), then the same call goes through. The engine picks the remedy by the store: before the RDR-229 P4.1 name-column drop (held, not yet
+#: released) a rename does not free the name of a row that holds chunks, so the pre-drop remedy says what to do when the move then refuses again. The same reason covers the pre-drop movers' second refusal (round 4): chunks of ANOTHER live
+#: collection still carry the sibling's name because a one-row rename keeps their name column; there a rename cannot free the name, and the ``remedy`` says to wait for the RDR-229 P4.1
+#: name-column drop or delete the collection that holds them. A client does the same for either (nothing moved, apply the remedy, retry), so one reason serves both; ``remedy``
+#: and ``detail`` tell them apart. The engine's ``QuarantineSiblingRefusalBody.REASON``.
+QUARANTINE_SIBLING_NOT_QUARANTINE_REASON: str = "quarantine_sibling_not_quarantine"
+
 #: A re-home or rename across embedding models: the collection's chunks would
 #: move to a collection of another model (HTTP 409, RDR-225). Re-modelling a
 #: collection is a cross-model migration, never a rename.

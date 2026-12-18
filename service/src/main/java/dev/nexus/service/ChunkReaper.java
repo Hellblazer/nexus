@@ -358,6 +358,12 @@ final class ChunkReaper {
         BACKFILL_INCOMPLETE(true), UNREGISTERED_COLLECTION(true), COLLECTION_NOT_LIVE(true),
         CENSUS_LEGACY_UNMANIFESTED(true), CENSUS_UNCLASSIFIED(true), CENSUS_TIMED_OUT(true),
         CENSUS_SCOPE_MISMATCH(true), FLOOR_EXCEEDED(true),
+        /**
+         * The move refused (22023, nothing moved) because a row that is not a quarantine collection bears the sibling's name
+         * ({@code quarantine-<collection>}): an operator frees the name (rename that row, or delete it) and the next pass moves
+         * (nexus-p2m1x.39, RDR-229 P4.G). Audited once per state change, with the remedy.
+         */
+        SIBLING_NOT_QUARANTINE(true),
         /** A statement other than the census (the dry run, the move, one sibling's expiry) hit its bound (57014). */
         STATEMENT_TIMED_OUT(true),
         /** A manifest writer holds the per-collection sweep gate SHARED, so the exclusive acquire timed out. */
@@ -1075,6 +1081,18 @@ final class ChunkReaper {
                 // The dry run or the move hit its 25 s bound: a counted refusal, audited once, resting after the
                 // third in a row, never a stack trace every hour.
                 return statementTimedOut(tenant, name, stage, base + stage, pass);
+            }
+            String siblingRefusal = dev.nexus.service.db.QuarantineOrigin.siblingRefusalMessage(e);
+            if (siblingRefusal != null) {
+                // nexus-p2m1x.39: not a failure of the pass. The sibling's name is held by a collection that is not a quarantine collection, or (pre-drop) by chunks of another collection;
+                // the move refused it and moved nothing. A counted refusal, audited once per state change with the remedy that is true for it, never a stack trace every hour.
+                boolean chunksHoldIt = siblingRefusal.contains(dev.nexus.service.db.QuarantineOrigin.SIBLING_NAME_HELD_MARKER);
+                return refuse(tenant, name, Refusal.SIBLING_NOT_QUARANTINE, 0, 0,
+                    (chunksHoldIt
+                        ? "chunks of another collection still carry the sibling name " + QUARANTINE_PREFIX + name + " of " + name
+                        : "the collection named " + QUARANTINE_PREFIX + name + " is not a quarantine collection but bears the sibling name of " + name)
+                        + "; nothing was moved; " + dev.nexus.service.db.QuarantineOrigin.siblingRefusalRemedy(siblingRefusal),
+                    List.of());
             }
             log.warn("event=reaper_collection_failed tenant={} collection={} error={}", tenant, name, e.getMessage(), e);
             return new CollectionResult(name, 0, 0, 0, null, String.valueOf(e.getMessage()));
