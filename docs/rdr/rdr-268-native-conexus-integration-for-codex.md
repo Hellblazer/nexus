@@ -1158,7 +1158,7 @@ decisions.
   process makes the call, and the ruling names no role for the hook.
   Under `nx-mcp-codex` the shipped lease already recovers at the next tool call:
   `IdentityLease.ensure_live` does the heartbeat's work at once, and at most once per
-  5 seconds while the lease stays unready (`identity_lease.py:676-687`), and
+  5 seconds while the lease stays unready (`identity_lease.py`, `ensure_live`), and
   `tests/identity/test_codex_thread_identity.py:284`, run against the in-memory
   engine of `tests/identity/fake_engine.py`, steps the clock past the token's life
   and sees the next call return the same identity with a new token. Built and run
@@ -1166,7 +1166,7 @@ decisions.
   (`tests/identity/test_codex_rebind_engine.py`): a stepped lease clock, an
   engine-only expiry under the data credential and a failed rebind each recover
   at the next prompt, the last at most once per 5 seconds. A lapsed identity's read
-  fails with a 401, which shows the fixed "mail could not be checked" line. That
+  is refused (the engine answers 401: `IdentityMailboxPeekTest`), which shows the fixed "mail could not be checked" line. That
   refusal, or a 403 `identity_token_required`, marks the process-owned lease
   whose token was refused, so the next prompt starts the same identity again
   while the engine still holds it; the mark is noted where the read ran, so it
