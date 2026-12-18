@@ -858,11 +858,10 @@ rebind fails under the managed data credential.
   **Mitigation**: The resumable lease lets a later process take the identity up
   again (Session context and mail). A second live process for the thread waits
   for the holder instead of minting a second identity, and a thread let go for
-  the cap returns to its own identity (Step 8, option C, nexus-c6t9v.2.16). A
-  same-host holder whose process lives keeps another process waiting until it
-  ends: after an eviction (releasing needs an engine change), and
-  for a holder whose renewals stopped (no known path). The bound is open with
-  Sam (board ask `rdr268-held-thread`).
+  the cap is released, so another process takes it up at once (Step 8, option
+  C, nexus-c6t9v.2.16; Sam, board ask `rdr268-held-thread`). A holder whose
+  renewals stopped while its pid lives still keeps another process waiting
+  until it ends; no path to it is known, and the bound is open with Sam.
 - **Risk**: A Claude-only key in a generated role makes Codex drop the whole
   role.
   **Mitigation**: Emit only the role-file keys Codex accepts, and test that
@@ -1073,29 +1072,34 @@ The options were:
   One process presents one `started_at` per session, so a thread let go for the
   cap returns to its own identity. Client only.
 
-Bound: an evicted or stuck holder keeps the thread until its process exits;
-open with Sam (board ask `rdr268-held-thread`). A same-host holder whose process
-stays alive is never taken over, whether or not it still serves the thread. The engine frees a
-same-host holder only on a verdict that its process is gone, and a live pid gives
-none, so the waiting process has no mail until the holder's process ends. Two
-cases reach it:
+Eviction releases the identity (Sam, 2026-12-18, board ask `rdr268-held-thread`,
+option 2). A process that lets a thread go at the cap sends `release` for the
+thread's ephemeral identity, which goes to `unheld` at the same generation with
+its address, mail and session index kept. Another process that serves the thread
+then resumes the same identity at once, and a thread that returns to the first
+process takes it up again. The engine accepts the release from either credential
+only when the request names the holder's own process: the host must be the
+holder's (`other_host` otherwise) and host, pid and `started_at` must match the
+holder (`held` otherwise); a `holder_gone` verdict opens no other way. The data
+credential must also present the identity's own live token at the current
+generation. Stale evidence (an old pid or `started_at`) is refused as `held`. A
+caller holding the tenant credential could forge the evidence, but that credential
+can already `end` any identity, and a release takes less: it keeps the address
+and the mail. Seat release and the RDR-253 verdict rules are unchanged. On an
+engine that refuses the release (one older than this change), eviction keeps the
+identity held as before, and another process waits until the first process exits.
+Java tests: `IdentityDataReleaseTest`; real-engine rows for the data and the
+tenant (local install) credential in `tests/identity/test_codex_address_recheck_engine.py`.
 
-- Eviction, the realistic case. A process that lets a thread go at the cap leaves
-  that thread's identity open and held by its own live pid. The same process
-  takes it up again when the thread returns, but another process that serves the
-  thread waits for the first process's whole lifetime. Releasing on eviction
-  needs an engine change: the data credential may not send `release`
-  (`IdentityHandler` `DATA_EVENTS`), and `release` frees only a seat
-  (`not_a_seat`); `end` would cost the thread its address.
-- A holder whose renewals have stopped while its pid lives. No path to it is
-  known: the lease renews on its own thread, so a blocked stdio read or event
-  loop keeps renewing, and only a stopped process or a native call that holds
-  the GIL would stop it.
-
-Rows pin both, the second past the reservation (300 s lapse plus 600 s). Freeing the holder on a
-lapse was rejected by the RDR-268 lead: it needs an RDR-253 fence change, and
-after a laptop sleep or an engine outage it would let a newcomer take over while
-Codex still routes to the first process.
+Bound, open with Sam: a holder whose renewals have stopped while its pid lives
+keeps the thread until its process exits. No path to it is known: the lease
+renews on its own thread, so a blocked stdio read or event loop keeps renewing,
+and only a stopped process or a native call that holds the GIL would stop it.
+The engine frees a same-host holder only on a verdict that its process is gone,
+and a live pid gives none. A row pins it past the reservation (300 s lapse plus
+600 s). Freeing the holder on a lapse was rejected by the RDR-268 lead: it needs
+an RDR-253 fence change, and after a laptop sleep or an engine outage it would
+let a newcomer take over while Codex still routes to the first process.
 
 #### Step 9: Generate profiles and install them (built, nexus-c6t9v.2.6)
 
@@ -1664,3 +1668,4 @@ New Dependencies.
 | 2026-12-18 | Amended to match the reviewed mailbox_peek fix (status stays accepted): Step 4 says a call that passes an argument is refused before any read, and that a model's own call moves the hook's cursor (nexus-c6t9v.1.19). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the advisory reviewer rule names the routes where a stray write is attributable (a `memory_put` row and a `mailbox_send` or `tuple_out` sender carry the child thread's identity; a `store_put` row, a default-scope `scratch` write and an `nx` command do not; the Codex-layer test checks the token a child's `memory_put` sends, and the row and sender stamps rest on the engine's own code), the parent stores each reviewer's gate record as itself, and builds one from the verdict when a reviewer returns none, the parent-facing skills no longer credit the reviewer with a write, and the `mcp__nexus_catalog__` name form is marked inferred (nexus-c6t9v.2.18). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): eviction releases the thread's identity (Sam chose option 2 on board ask `rdr268-held-thread`). The engine accepts `release` of an ephemeral identity from the data or tenant credential only when the request names the holder's own process, the data credential also with the identity's live token; seat release and the RDR-253 verdict rules are unchanged. The client keeps the hold on an engine that refuses it. The bound narrows to a holder whose renewals stopped while its pid lives. |
