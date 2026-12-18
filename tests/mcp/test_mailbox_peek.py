@@ -128,17 +128,23 @@ def test_mailbox_peek_tool_returns_the_queued_reference_and_never_the_body(monke
 
 def test_a_canary_in_any_field_the_engine_returns_never_reaches_the_text() -> None:
     canary = "RDR268_CANARY_" + uuid.uuid4().hex
-    for hostile in (
+    refused = (
         {"messages": [{**ref(), "body": canary}]},                 # an extra field: the whole answer is refused
         {"messages": [ref()], "tuples": [{"body": canary}]},       # a whole row beside the references
+        {"messages": [ref(canary)]},                               # text where a 64-hex id belongs
+    )
+    shown_without_the_text = (
         {"messages": [ref(sender=canary)]},                        # a body-like text in the one field a sender types
         {"messages": [ref(session=canary)]},                       # and in the stamp
         {"messages": [ref(created_at=canary)]},
-    ):
+    )
+    for hostile in (*refused, *shown_without_the_text):
         mp.reset_for_tests()
         w = World(answers=[hostile])
         text = context(mp.peek(w.deps()))
         assert canary not in text, hostile
+        if hostile in refused:
+            assert text == mp.NOTICE_UNCHECKED, hostile
         assert canary not in mp.peek(w.deps()), "nor in the JSON, escaped or not"
 
 
@@ -148,11 +154,13 @@ def test_a_sender_text_outside_the_known_shapes_is_not_shown() -> None:
     assert "ignore" not in text and "from a sender whose name is not shown" in text and "\nand" not in text
 
 
-def test_the_text_is_bounded_with_a_full_window_of_references() -> None:
-    refs = [ref(f"{i:064x}", created_at=f"2026-12-15T10:00:0{i}.000001Z", sender=f"i{10 ** 17 + i}") for i in range(8)]
+def test_the_text_is_bounded_with_a_full_window_of_references(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the window widened to 40 and a UUID sender on each line (the longest label), the text cannot hold them all."""
+    monkeypatch.setattr(mp, "MAX_REFERENCES", 40)
+    refs = [ref(f"{i:064x}", created_at=f"2026-12-15T10:00:{i:02d}.000001Z", sender=str(uuid.UUID(int=i + 1))) for i in range(40)]
     text = context(mp.peek(World(answers=[{"messages": refs}]).deps()))
     assert len(text) <= mp.MAX_CONTEXT_CHARS
-    assert text.count(mp.REFERENCE_PREFIX) == 8
+    assert text.count(mp.REFERENCE_PREFIX) < 40, "the length guard dropped the lines that did not fit"
 
 
 def test_more_references_than_a_window_is_refused_as_a_bad_answer() -> None:
@@ -188,12 +196,14 @@ def test_each_thread_has_its_own_cursor() -> None:
 # ── the sender label: confirmed, mismatch, unresolved ────────────────────────
 
 
-@pytest.mark.parametrize("who", ["a Claude sender", "a Codex sender"])
-def test_a_sender_the_engine_backs_is_confirmed_and_carries_no_warning(who: str) -> None:
-    w = World(answers=[{"messages": [ref()]}], resolves={SESSION: "i12"})
+@pytest.mark.parametrize(("claim", "lookups"), [("i12", [SESSION]), (SESSION, [])], ids=["identity-claim", "session-claim"])
+def test_a_sender_the_engine_backs_is_confirmed_and_carries_no_warning(claim: str, lookups: list[str]) -> None:
+    """A Claude sender's ``from`` is its identity id when bound (looked up once), else its own session id (equal to the
+    stamp, so no lookup)."""
+    w = World(answers=[{"messages": [ref(sender=claim)]}], resolves={SESSION: "i12"})
     line = context(mp.peek(w.deps()))
-    assert w.lookups == [SESSION], who
-    assert line.endswith(f"{REF_A} from i12"), line
+    assert w.lookups == lookups
+    assert line.endswith(f"{REF_A} from {claim}"), line
     assert "unverified" not in line and "unattested" not in line
 
 
