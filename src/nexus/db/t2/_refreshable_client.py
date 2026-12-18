@@ -1239,9 +1239,9 @@ class RefreshableHttpStoreMixin:
             ConnectionResetError,
             ConnectionAbortedError,
         ) as exc:
-            if (isinstance(exc, httpx.ReadTimeout) and not retry_read_timeout) or retry_past_deadline(  # nexus-c6t9v.1.12
-                    isinstance(exc, httpx.TimeoutException), _hook_deadline_left(),
-                    _numeric_timeout(kwargs.get("timeout", getattr(self._client, "timeout", None)))):
+            if (isinstance(exc, httpx.ReadTimeout) and not retry_read_timeout) or (isinstance(exc, httpx.TimeoutException) and (
+                    left := _hook_deadline_left()) is not None and retry_past_deadline(True, left, _numeric_timeout(  # c6t9v.1.12
+                        kwargs["timeout"] if "timeout" in kwargs else getattr(getattr(self, "_client", None), "timeout", None)))):
                 raise
             if not _is_retryable_endpoint_error(exc):
                 raise
