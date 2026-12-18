@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
-from phase3_ctx import BEAD, PROBE_THREAD, Ctx, MailPeer, Prompt, codex_identity, verdict, who_handled
+from phase3_ctx import BEAD, PROBE_THREAD, Ctx, MailPeer, Prompt, codex_identity, nexus_server_config, verdict, who_handled
 from phase3_engine import StubIdentityEngine
 from phase3_lapse import ToolCall, verify_lapse_trace
 from phase3_mcp import McpStdio, tool_text
@@ -40,6 +40,16 @@ def observe(ctx: Ctx, engine: StubIdentityEngine, session: Any, text: str, origi
 def is_renewal(request: Any) -> bool:
     """A lease renewal is the server's own upkeep, never a mailbox read."""
     return request.path.split("?")[0].endswith("/renew")
+
+
+#: The only ``nexus`` tool the breaker check's model may call. The breaker's hook reads the mail through the engine, and a model tuple call
+#: in that session would reach the engine outside any hook window: the restriction keeps every read there the hook's own.
+BREAKER_ENABLED_TOOLS = ("mailbox_peek",)
+
+
+def breaker_server_config(cmd: list[str] | str, env: dict[str, str]) -> str:
+    """The breaker session's ``[mcp_servers.nexus]``: the stand-in engine's server with only :data:`BREAKER_ENABLED_TOOLS` enabled."""
+    return nexus_server_config(cmd, env, enabled_tools=BREAKER_ENABLED_TOOLS)
 
 
 def stray_split(engine: StubIdentityEngine, since_s: float, until_s: float, tool_calls: Sequence[ModelCall] = ()) -> Split:
@@ -80,7 +90,8 @@ def check_hook_timeout(ctx: Ctx) -> None:
         fails; a hook that waits longer than the read deadline plus ``READ_MARGIN_S`` for a hung engine fails too."""
         ctx.turn_gate()
         with StubIdentityEngine(life_s=3600, clock=ctx.clock, hold_s=ctx.read_deadline_s * 40) as engine, \
-                ctx.turn_session("breaker", engine=engine) as s:
+                ctx.turn_session("breaker", engine=engine,
+                                 server_config=breaker_server_config(ctx.server_command(), ctx.engine_server_env(engine))) as s:
             origin = ctx.clock()
             trace: list[PromptObservation] = []
             ends: list[float] = []  # when each prompt's hook ended, on the run's clock

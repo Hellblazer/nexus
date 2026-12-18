@@ -54,6 +54,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--real-model", action="store_true", help="send turns to the real model with the copied auth, not the local fixture model")
     p.add_argument("--bin-dir", type=Path, action="append", default=[], help="a directory holding nx-mcp-codex (repeatable)")
     p.add_argument("--plugins", help="comma-separated plugins to install (default: conexus)")
+    p.add_argument("--only", action="append", default=[], metavar="PART",
+                   help="run only this part id (repeatable); the rest are neither run nor recorded, for a one-part rerun")
     p.add_argument("--dry-run", action="store_true", help="install, probe and run the checks that need no model turn")
     p.add_argument("--json", type=Path, dest="json_path", help="write the JSON report here (default: stdout)")
     p.add_argument("--work-dir", type=Path, help="parent of the throwaway directory (default: the system temp dir)")
@@ -191,7 +193,8 @@ def _run(args: argparse.Namespace, clock: Callable[[], float]) -> tuple[dict[str
             return Ctx(sb=sb, caps=Capabilities(), roots=roots, source=source, dry_run=args.dry_run, real_model=args.real_model,
                        clock=clock, hook_timeout_s=args.hook_timeout, read_deadline_s=args.read_deadline,
                        breaker_failures=args.breaker_failures, breaker_skip_s=args.breaker_skip_s, primary_parent=primary,
-                       repo_root=ROOT, lease_life_s=args.lease_life, table=PART_TABLE)
+                       repo_root=ROOT, lease_life_s=args.lease_life, table=PART_TABLE,
+                       only=frozenset(args.only) if args.only else None)
 
         caps = probe(sb, roots, make_ctx)
         ctx = make_ctx()

@@ -145,12 +145,16 @@ class Ctx:
     latencies: list[dict[str, Any]] = field(default_factory=list)
     #: id -> (bead, tier) of every legal part; when set, a part outside it is a harness bug and raises.
     table: dict[str, tuple[str, Tier]] | None = None
+    #: When set, only the parts whose ids it names run; the others are not run and not recorded (a one-part rerun, --only).
+    only: frozenset[str] | None = None
     results: list[Result] = field(default_factory=list)
     extras: dict[str, Any] = field(default_factory=dict)
 
     def part(self, ident: str, bead: str, tier: Tier, fn: Part) -> Result:
         if self.table is not None and self.table.get(ident) != (bead, tier):
             raise KeyError(f"part {ident!r} ({bead}, {tier.value}) is not in the catalog as such")
+        if self.only is not None and ident not in self.only:
+            return None  # type: ignore[return-value]  (a part outside --only is neither run nor recorded)
         started = self.clock()
         implemented = True
         try:
@@ -486,16 +490,18 @@ def fmt_s(value: float | None) -> str:
     return "no duration" if value is None else f"{value:.2f} s"
 
 
-def nexus_server_config(cmd: list[str] | str, env: dict[str, str]) -> str:
+def nexus_server_config(cmd: list[str] | str, env: dict[str, str], enabled_tools: tuple[str, ...] | None = None) -> str:
     """A ``[mcp_servers.nexus]`` that replaces the plugin's: the same ``nx-mcp-codex``, with the stand-in engine's environment
-    (the throwaway home's own ``env`` plus only the keys that point at the engine)."""
+    (the throwaway home's own ``env`` plus only the keys that point at the engine). ``enabled_tools`` restricts the model to
+    those tools of the server; the hook is not a model tool and is unaffected."""
     keys = ("NX_MCP_HOST", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN", "NX_STORAGE_BACKEND", "NX_ALLOW_PROD_WRITE",
             "NEXUS_CONFIG_DIR", "HOME", "TMPDIR")
     parts = [cmd] if isinstance(cmd, str) else list(cmd)
     keys = keys + tuple(k for k in env if k.startswith("STUB_"))
     lines = "".join(f"{k} = {json.dumps(env[k])}\n" for k in keys if k in env)
+    restrict = "" if enabled_tools is None else f"enabled_tools = {json.dumps(list(enabled_tools))}\n"
     return (f"\n[mcp_servers.nexus]\ncommand = {json.dumps(parts[0])}\nargs = {json.dumps(parts[1:])}\nstartup_timeout_sec = 24\n"
-            f"[mcp_servers.nexus.env]\n{lines}")
+            f"{restrict}[mcp_servers.nexus.env]\n{lines}")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
