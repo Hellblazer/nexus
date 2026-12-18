@@ -1,0 +1,13 @@
+host=chas date=2026-12-18T08:37:51Z
+Linux chas 7.0.0-43-generic #43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026 x86_64 GNU/Linux
+nproc=8
+LAB_CPUS=8 LAB_CLASS=
+LAB_CPUS=8
+LAB_REMOTE=constantine:f368f5a29df1+:auto
+LAB_MEM_MB=16384
+LAB_JOB_KEY=hand-f13515ac
+model name	: AMD Ryzen Threadripper PRO 3975WX 32-Cores
+MemTotal:       129625812 kB
+MemAvailable:   61249476 kB
+/dev/mapper/ubuntu--vg-ubuntu--lv  935G  471G  417G  54% /
+fstype=ext2/ext3

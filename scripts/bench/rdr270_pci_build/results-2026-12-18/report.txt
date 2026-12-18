@@ -1,0 +1,164 @@
+kind,dim,variant_or_label,rows,collection,build_s,index_bytes,bytes_per_row,ms_per_row
+direct,768,cic_parallel,1000,knowledge__1-100__bge-base-en-v15-768__v1,0.885,4104192,4104.2,0.885
+direct,768,cic_serial,1000,knowledge__1-100__bge-base-en-v15-768__v1,0.274,4104192,4104.2,0.274
+direct,768,plain_parallel,1000,knowledge__1-100__bge-base-en-v15-768__v1,0.763,4104192,4104.2,0.763
+direct,768,plain_serial,1000,knowledge__1-100__bge-base-en-v15-768__v1,0.306,4104192,4104.2,0.306
+direct,768,cic_parallel,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.793,40968192,4096.8,0.179
+direct,768,cic_parallel_mwm256,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.194,40968192,4096.8,0.119
+direct,768,cic_parallel_mwm256,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.214,40968192,4096.8,0.121
+direct,768,cic_parallel_mwm512,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.355,40968192,4096.8,0.136
+direct,768,cic_parallel_mwm512,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.393,40968192,4096.8,0.139
+direct,768,cic_parallel_mwm64,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.378,40968192,4096.8,0.138
+direct,768,cic_parallel_mwm64,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.242,40968192,4096.8,0.124
+direct,768,cic_serial,10000,knowledge__1-1000__bge-base-en-v15-768__v1,2.334,40968192,4096.8,0.233
+direct,768,plain_parallel,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.693,40968192,4096.8,0.169
+direct,768,plain_serial,10000,knowledge__1-1000__bge-base-en-v15-768__v1,2.297,40968192,4096.8,0.23
+direct,768,cic_parallel,50000,knowledge__1-5000__bge-base-en-v15-768__v1,7.632,204808192,4096.2,0.153
+direct,768,cic_parallel_mwm256,50000,knowledge__1-5000__bge-base-en-v15-768__v1,6.265,204808192,4096.2,0.125
+direct,768,cic_parallel_mwm256,50000,knowledge__1-5000__bge-base-en-v15-768__v1,6.194,204808192,4096.2,0.124
+direct,768,cic_parallel_mwm512,50000,knowledge__1-5000__bge-base-en-v15-768__v1,6.347,204808192,4096.2,0.127
+direct,768,cic_parallel_mwm512,50000,knowledge__1-5000__bge-base-en-v15-768__v1,6.354,204808192,4096.2,0.127
+direct,768,cic_parallel_mwm64,50000,knowledge__1-5000__bge-base-en-v15-768__v1,23.361,204808192,4096.2,0.467
+direct,768,cic_parallel_mwm64,50000,knowledge__1-5000__bge-base-en-v15-768__v1,23.25,204808192,4096.2,0.465
+direct,768,cic_serial,50000,knowledge__1-5000__bge-base-en-v15-768__v1,15.406,204808192,4096.2,0.308
+direct,768,plain_parallel,50000,knowledge__1-5000__bge-base-en-v15-768__v1,6.701,204808192,4096.2,0.134
+direct,768,plain_serial,50000,knowledge__1-5000__bge-base-en-v15-768__v1,14.081,204808192,4096.2,0.282
+direct,768,cic_parallel,100000,knowledge__1-10000__bge-base-en-v15-768__v1,16.593,409608192,4096.1,0.166
+direct,768,cic_parallel_mwm256,100000,knowledge__1-10000__bge-base-en-v15-768__v1,37.27,409608192,4096.1,0.373
+direct,768,cic_parallel_mwm256,100000,knowledge__1-10000__bge-base-en-v15-768__v1,35.829,409608192,4096.1,0.358
+direct,768,cic_parallel_mwm512,100000,knowledge__1-10000__bge-base-en-v15-768__v1,15.403,409608192,4096.1,0.154
+direct,768,cic_parallel_mwm512,100000,knowledge__1-10000__bge-base-en-v15-768__v1,15.647,409608192,4096.1,0.156
+direct,768,cic_parallel_mwm64,100000,knowledge__1-10000__bge-base-en-v15-768__v1,66.979,409608192,4096.1,0.67
+direct,768,cic_parallel_mwm64,100000,knowledge__1-10000__bge-base-en-v15-768__v1,60.289,409608192,4096.1,0.603
+direct,768,cic_serial,100000,knowledge__1-10000__bge-base-en-v15-768__v1,35.833,409608192,4096.1,0.358
+direct,768,plain_parallel,100000,knowledge__1-10000__bge-base-en-v15-768__v1,15.883,409608192,4096.1,0.159
+direct,768,plain_serial,100000,knowledge__1-10000__bge-base-en-v15-768__v1,36.856,409608192,4096.1,0.369
+direct,1024,cic_parallel,1000,knowledge__1-100__voyage-context-3__v1,0.867,8200192,8200.2,0.867
+direct,1024,cic_serial,1000,knowledge__1-100__voyage-context-3__v1,0.286,8200192,8200.2,0.286
+direct,1024,plain_parallel,1000,knowledge__1-100__voyage-context-3__v1,0.747,8200192,8200.2,0.747
+direct,1024,plain_serial,1000,knowledge__1-100__voyage-context-3__v1,0.265,8200192,8200.2,0.265
+direct,1024,cic_parallel,10000,knowledge__1-1000__voyage-context-3__v1,1.823,81928192,8192.8,0.182
+direct,1024,cic_parallel_mwm256,10000,knowledge__1-1000__voyage-context-3__v1,1.444,81928192,8192.8,0.144
+direct,1024,cic_parallel_mwm256,10000,knowledge__1-1000__voyage-context-3__v1,1.474,81928192,8192.8,0.147
+direct,1024,cic_parallel_mwm512,10000,knowledge__1-1000__voyage-context-3__v1,1.555,81928192,8192.8,0.156
+direct,1024,cic_parallel_mwm512,10000,knowledge__1-1000__voyage-context-3__v1,1.608,81928192,8192.8,0.161
+direct,1024,cic_parallel_mwm64,10000,knowledge__1-1000__voyage-context-3__v1,1.713,81928192,8192.8,0.171
+direct,1024,cic_parallel_mwm64,10000,knowledge__1-1000__voyage-context-3__v1,1.39,81928192,8192.8,0.139
+direct,1024,cic_serial,10000,knowledge__1-1000__voyage-context-3__v1,2.513,81928192,8192.8,0.251
+direct,1024,plain_parallel,10000,knowledge__1-1000__voyage-context-3__v1,1.705,81928192,8192.8,0.171
+direct,1024,plain_serial,10000,knowledge__1-1000__voyage-context-3__v1,2.73,81928192,8192.8,0.273
+direct,1024,cic_parallel,50000,knowledge__1-5000__voyage-context-3__v1,7.759,409608192,8192.2,0.155
+direct,1024,cic_parallel_mwm256,50000,knowledge__1-5000__voyage-context-3__v1,7.156,409608192,8192.2,0.143
+direct,1024,cic_parallel_mwm256,50000,knowledge__1-5000__voyage-context-3__v1,7.983,409608192,8192.2,0.16
+direct,1024,cic_parallel_mwm512,50000,knowledge__1-5000__voyage-context-3__v1,8.277,409608192,8192.2,0.166
+direct,1024,cic_parallel_mwm512,50000,knowledge__1-5000__voyage-context-3__v1,7.189,409608192,8192.2,0.144
+direct,1024,cic_parallel_mwm64,50000,knowledge__1-5000__voyage-context-3__v1,32.544,409608192,8192.2,0.651
+direct,1024,cic_parallel_mwm64,50000,knowledge__1-5000__voyage-context-3__v1,32.056,409608192,8192.2,0.641
+direct,1024,cic_serial,50000,knowledge__1-5000__voyage-context-3__v1,15.711,409608192,8192.2,0.314
+direct,1024,plain_parallel,50000,knowledge__1-5000__voyage-context-3__v1,7.349,409608192,8192.2,0.147
+direct,1024,plain_serial,50000,knowledge__1-5000__voyage-context-3__v1,19.949,409608192,8192.2,0.399
+direct,1024,cic_parallel,100000,knowledge__1-10000__voyage-context-3__v1,19.635,819208192,8192.1,0.196
+direct,1024,cic_parallel_mwm256,100000,knowledge__1-10000__voyage-context-3__v1,55.969,819208192,8192.1,0.56
+direct,1024,cic_parallel_mwm256,100000,knowledge__1-10000__voyage-context-3__v1,61.99,819208192,8192.1,0.62
+direct,1024,cic_parallel_mwm512,100000,knowledge__1-10000__voyage-context-3__v1,18.155,819208192,8192.1,0.182
+direct,1024,cic_parallel_mwm512,100000,knowledge__1-10000__voyage-context-3__v1,18.185,819208192,8192.1,0.182
+direct,1024,cic_parallel_mwm64,100000,knowledge__1-10000__voyage-context-3__v1,80.323,819208192,8192.1,0.803
+direct,1024,cic_parallel_mwm64,100000,knowledge__1-10000__voyage-context-3__v1,89.763,819208192,8192.1,0.898
+direct,1024,cic_serial,100000,knowledge__1-10000__voyage-context-3__v1,43.068,819208192,8192.1,0.431
+direct,1024,plain_parallel,100000,knowledge__1-10000__voyage-context-3__v1,19.721,819208192,8192.1,0.197
+direct,1024,plain_serial,100000,knowledge__1-10000__voyage-context-3__v1,43.445,819208192,8192.1,0.434
+engine,768,run1,1000,knowledge__1-100__bge-base-en-v15-768__v1,0.79,4104192,4104.2,0.79
+engine,768,run1,1000,knowledge__1-101__bge-base-en-v15-768__v1,0.845,4104192,4104.2,0.845
+engine,768,run1,1000,knowledge__1-102__bge-base-en-v15-768__v1,0.799,4104192,4104.2,0.799
+engine,768,run2,1000,knowledge__1-100__bge-base-en-v15-768__v1,0.791,4104192,4104.2,0.791
+engine,768,run2,1000,knowledge__1-101__bge-base-en-v15-768__v1,0.798,4104192,4104.2,0.798
+engine,768,run2,1000,knowledge__1-102__bge-base-en-v15-768__v1,0.769,4104192,4104.2,0.769
+engine,768,run1,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.726,40968192,4096.8,0.173
+engine,768,run1,10000,knowledge__1-1001__bge-base-en-v15-768__v1,1.756,40968192,4096.8,0.176
+engine,768,run1,10000,knowledge__1-1002__bge-base-en-v15-768__v1,1.801,40968192,4096.8,0.18
+engine,768,run2,10000,knowledge__1-1000__bge-base-en-v15-768__v1,1.888,40968192,4096.8,0.189
+engine,768,run2,10000,knowledge__1-1001__bge-base-en-v15-768__v1,1.805,40968192,4096.8,0.181
+engine,768,run2,10000,knowledge__1-1002__bge-base-en-v15-768__v1,1.751,40968192,4096.8,0.175
+engine,768,run1,50000,knowledge__1-5000__bge-base-en-v15-768__v1,6.525,204808192,4096.2,0.13
+engine,768,run1,50000,knowledge__1-5001__bge-base-en-v15-768__v1,6.899,204808192,4096.2,0.138
+engine,768,run2,50000,knowledge__1-5000__bge-base-en-v15-768__v1,6.719,204808192,4096.2,0.134
+engine,768,run2,50000,knowledge__1-5001__bge-base-en-v15-768__v1,6.555,204808192,4096.2,0.131
+engine,768,big1,100000,knowledge__1-10000__bge-base-en-v15-768__v1,17.374,409608192,4096.1,0.174
+engine,768,big2,100000,knowledge__1-10000__bge-base-en-v15-768__v1,18.293,409608192,4096.1,0.183
+engine,1024,run1,1000,knowledge__1-100__voyage-context-3__v1,0.779,8200192,8200.2,0.779
+engine,1024,run1,1000,knowledge__1-101__voyage-context-3__v1,0.782,8200192,8200.2,0.782
+engine,1024,run1,1000,knowledge__1-102__voyage-context-3__v1,0.774,8200192,8200.2,0.774
+engine,1024,run2,1000,knowledge__1-100__voyage-context-3__v1,1.986,8200192,8200.2,1.986
+engine,1024,run2,1000,knowledge__1-101__voyage-context-3__v1,1.267,8200192,8200.2,1.267
+engine,1024,run2,1000,knowledge__1-102__voyage-context-3__v1,1.036,8200192,8200.2,1.036
+engine,1024,run1,10000,knowledge__1-1000__voyage-context-3__v1,1.932,81928192,8192.8,0.193
+engine,1024,run1,10000,knowledge__1-1001__voyage-context-3__v1,1.905,81928192,8192.8,0.19
+engine,1024,run1,10000,knowledge__1-1002__voyage-context-3__v1,1.858,81928192,8192.8,0.186
+engine,1024,run2,10000,knowledge__1-1000__voyage-context-3__v1,1.877,81928192,8192.8,0.188
+engine,1024,run2,10000,knowledge__1-1001__voyage-context-3__v1,1.808,81928192,8192.8,0.181
+engine,1024,run2,10000,knowledge__1-1002__voyage-context-3__v1,1.817,81928192,8192.8,0.182
+engine,1024,run1,50000,knowledge__1-5000__voyage-context-3__v1,7.735,409608192,8192.2,0.155
+engine,1024,run1,50000,knowledge__1-5001__voyage-context-3__v1,8.18,409608192,8192.2,0.164
+engine,1024,run2,50000,knowledge__1-5000__voyage-context-3__v1,8.116,409608192,8192.2,0.162
+engine,1024,run2,50000,knowledge__1-5001__voyage-context-3__v1,9.073,409608192,8192.2,0.181
+engine,1024,big1,100000,knowledge__1-10000__voyage-context-3__v1,19.657,819208192,8192.1,0.197
+engine,1024,big2,100000,knowledge__1-10000__voyage-context-3__v1,18.974,819208192,8192.1,0.19
+
+engine dim=768 rows=1000  n=6 build_s median=0.79 min=0.77 max=0.84 bytes/row median=4104 ms/row median=0.794
+engine dim=768 rows=10000  n=6 build_s median=1.78 min=1.73 max=1.89 bytes/row median=4097 ms/row median=0.178
+engine dim=768 rows=50000  n=4 build_s median=6.64 min=6.53 max=6.90 bytes/row median=4096 ms/row median=0.133
+engine dim=768 rows=100000  n=2 build_s median=17.83 min=17.37 max=18.29 bytes/row median=4096 ms/row median=0.178
+engine dim=1024 rows=1000  n=6 build_s median=0.91 min=0.77 max=1.99 bytes/row median=8200 ms/row median=0.909
+engine dim=1024 rows=10000  n=6 build_s median=1.87 min=1.81 max=1.93 bytes/row median=8193 ms/row median=0.187
+engine dim=1024 rows=50000  n=4 build_s median=8.15 min=7.74 max=9.07 bytes/row median=8192 ms/row median=0.163
+engine dim=1024 rows=100000  n=2 build_s median=19.32 min=18.97 max=19.66 bytes/row median=8192 ms/row median=0.194
+direct dim=768 rows=1000 cic_parallel n=1 build_s median=0.89 min=0.89 max=0.89 bytes/row median=4104 ms/row median=0.885
+direct dim=768 rows=1000 cic_serial n=1 build_s median=0.27 min=0.27 max=0.27 bytes/row median=4104 ms/row median=0.274
+direct dim=768 rows=1000 plain_parallel n=1 build_s median=0.76 min=0.76 max=0.76 bytes/row median=4104 ms/row median=0.763
+direct dim=768 rows=1000 plain_serial n=1 build_s median=0.31 min=0.31 max=0.31 bytes/row median=4104 ms/row median=0.306
+direct dim=768 rows=10000 cic_parallel n=1 build_s median=1.79 min=1.79 max=1.79 bytes/row median=4097 ms/row median=0.179
+direct dim=768 rows=10000 cic_parallel_mwm256 n=2 build_s median=1.20 min=1.19 max=1.21 bytes/row median=4097 ms/row median=0.120
+direct dim=768 rows=10000 cic_parallel_mwm512 n=2 build_s median=1.37 min=1.35 max=1.39 bytes/row median=4097 ms/row median=0.138
+direct dim=768 rows=10000 cic_parallel_mwm64 n=2 build_s median=1.31 min=1.24 max=1.38 bytes/row median=4097 ms/row median=0.131
+direct dim=768 rows=10000 cic_serial n=1 build_s median=2.33 min=2.33 max=2.33 bytes/row median=4097 ms/row median=0.233
+direct dim=768 rows=10000 plain_parallel n=1 build_s median=1.69 min=1.69 max=1.69 bytes/row median=4097 ms/row median=0.169
+direct dim=768 rows=10000 plain_serial n=1 build_s median=2.30 min=2.30 max=2.30 bytes/row median=4097 ms/row median=0.230
+direct dim=768 rows=50000 cic_parallel n=1 build_s median=7.63 min=7.63 max=7.63 bytes/row median=4096 ms/row median=0.153
+direct dim=768 rows=50000 cic_parallel_mwm256 n=2 build_s median=6.23 min=6.19 max=6.26 bytes/row median=4096 ms/row median=0.124
+direct dim=768 rows=50000 cic_parallel_mwm512 n=2 build_s median=6.35 min=6.35 max=6.35 bytes/row median=4096 ms/row median=0.127
+direct dim=768 rows=50000 cic_parallel_mwm64 n=2 build_s median=23.31 min=23.25 max=23.36 bytes/row median=4096 ms/row median=0.466
+direct dim=768 rows=50000 cic_serial n=1 build_s median=15.41 min=15.41 max=15.41 bytes/row median=4096 ms/row median=0.308
+direct dim=768 rows=50000 plain_parallel n=1 build_s median=6.70 min=6.70 max=6.70 bytes/row median=4096 ms/row median=0.134
+direct dim=768 rows=50000 plain_serial n=1 build_s median=14.08 min=14.08 max=14.08 bytes/row median=4096 ms/row median=0.282
+direct dim=768 rows=100000 cic_parallel n=1 build_s median=16.59 min=16.59 max=16.59 bytes/row median=4096 ms/row median=0.166
+direct dim=768 rows=100000 cic_parallel_mwm256 n=2 build_s median=36.55 min=35.83 max=37.27 bytes/row median=4096 ms/row median=0.365
+direct dim=768 rows=100000 cic_parallel_mwm512 n=2 build_s median=15.53 min=15.40 max=15.65 bytes/row median=4096 ms/row median=0.155
+direct dim=768 rows=100000 cic_parallel_mwm64 n=2 build_s median=63.63 min=60.29 max=66.98 bytes/row median=4096 ms/row median=0.637
+direct dim=768 rows=100000 cic_serial n=1 build_s median=35.83 min=35.83 max=35.83 bytes/row median=4096 ms/row median=0.358
+direct dim=768 rows=100000 plain_parallel n=1 build_s median=15.88 min=15.88 max=15.88 bytes/row median=4096 ms/row median=0.159
+direct dim=768 rows=100000 plain_serial n=1 build_s median=36.86 min=36.86 max=36.86 bytes/row median=4096 ms/row median=0.369
+direct dim=1024 rows=1000 cic_parallel n=1 build_s median=0.87 min=0.87 max=0.87 bytes/row median=8200 ms/row median=0.867
+direct dim=1024 rows=1000 cic_serial n=1 build_s median=0.29 min=0.29 max=0.29 bytes/row median=8200 ms/row median=0.286
+direct dim=1024 rows=1000 plain_parallel n=1 build_s median=0.75 min=0.75 max=0.75 bytes/row median=8200 ms/row median=0.747
+direct dim=1024 rows=1000 plain_serial n=1 build_s median=0.27 min=0.27 max=0.27 bytes/row median=8200 ms/row median=0.265
+direct dim=1024 rows=10000 cic_parallel n=1 build_s median=1.82 min=1.82 max=1.82 bytes/row median=8193 ms/row median=0.182
+direct dim=1024 rows=10000 cic_parallel_mwm256 n=2 build_s median=1.46 min=1.44 max=1.47 bytes/row median=8193 ms/row median=0.145
+direct dim=1024 rows=10000 cic_parallel_mwm512 n=2 build_s median=1.58 min=1.55 max=1.61 bytes/row median=8193 ms/row median=0.159
+direct dim=1024 rows=10000 cic_parallel_mwm64 n=2 build_s median=1.55 min=1.39 max=1.71 bytes/row median=8193 ms/row median=0.155
+direct dim=1024 rows=10000 cic_serial n=1 build_s median=2.51 min=2.51 max=2.51 bytes/row median=8193 ms/row median=0.251
+direct dim=1024 rows=10000 plain_parallel n=1 build_s median=1.71 min=1.71 max=1.71 bytes/row median=8193 ms/row median=0.171
+direct dim=1024 rows=10000 plain_serial n=1 build_s median=2.73 min=2.73 max=2.73 bytes/row median=8193 ms/row median=0.273
+direct dim=1024 rows=50000 cic_parallel n=1 build_s median=7.76 min=7.76 max=7.76 bytes/row median=8192 ms/row median=0.155
+direct dim=1024 rows=50000 cic_parallel_mwm256 n=2 build_s median=7.57 min=7.16 max=7.98 bytes/row median=8192 ms/row median=0.151
+direct dim=1024 rows=50000 cic_parallel_mwm512 n=2 build_s median=7.73 min=7.19 max=8.28 bytes/row median=8192 ms/row median=0.155
+direct dim=1024 rows=50000 cic_parallel_mwm64 n=2 build_s median=32.30 min=32.06 max=32.54 bytes/row median=8192 ms/row median=0.646
+direct dim=1024 rows=50000 cic_serial n=1 build_s median=15.71 min=15.71 max=15.71 bytes/row median=8192 ms/row median=0.314
+direct dim=1024 rows=50000 plain_parallel n=1 build_s median=7.35 min=7.35 max=7.35 bytes/row median=8192 ms/row median=0.147
+direct dim=1024 rows=50000 plain_serial n=1 build_s median=19.95 min=19.95 max=19.95 bytes/row median=8192 ms/row median=0.399
+direct dim=1024 rows=100000 cic_parallel n=1 build_s median=19.64 min=19.64 max=19.64 bytes/row median=8192 ms/row median=0.196
+direct dim=1024 rows=100000 cic_parallel_mwm256 n=2 build_s median=58.98 min=55.97 max=61.99 bytes/row median=8192 ms/row median=0.590
+direct dim=1024 rows=100000 cic_parallel_mwm512 n=2 build_s median=18.17 min=18.16 max=18.18 bytes/row median=8192 ms/row median=0.182
+direct dim=1024 rows=100000 cic_parallel_mwm64 n=2 build_s median=85.04 min=80.32 max=89.76 bytes/row median=8192 ms/row median=0.851
+direct dim=1024 rows=100000 cic_serial n=1 build_s median=43.07 min=43.07 max=43.07 bytes/row median=8192 ms/row median=0.431
+direct dim=1024 rows=100000 plain_parallel n=1 build_s median=19.72 min=19.72 max=19.72 bytes/row median=8192 ms/row median=0.197
+direct dim=1024 rows=100000 plain_serial n=1 build_s median=43.45 min=43.45 max=43.45 bytes/row median=8192 ms/row median=0.434
