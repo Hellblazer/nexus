@@ -56,9 +56,9 @@ _log = structlog.get_logger(__name__)
 
 _NAMESPACE = thread_session.NAMESPACE
 _THREAD_ID = thread_session.THREAD_ID
-#: Leases kept at once; the least recently used is shut down. Its identity stays open for a later resume by another
-#: process; a thread that comes back to this process after it was let go binds a new identity, since this process
-#: still holds the old one.
+#: Leases kept at once; the least recently used is shut down. Its identity stays open, still held by this process (whose pid
+#: lives): a thread that comes back to this process takes it up again (one ``started_at`` per session, so the engine reads the
+#: same holder), but another process that serves the thread waits, with the held notice, until this process exits.
 MAX_THREADS = 16
 #: T1 stores kept at once, one per thread tree; the least recently used one that no call is using is drained and closed.
 MAX_TREES = 16

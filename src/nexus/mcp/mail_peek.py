@@ -17,7 +17,9 @@ claims and acknowledges a message through ``tuple_in`` and ``tuple_ack``; readin
   mismatch (the engine resolves the sender's session to another identity) or unresolved (it could not be looked up).
   The three are worded apart; an unresolved sender is never called a mismatch (``tuple_sender``).
 * **Failure.** No usable token (no network call), a refused or failed read, a read past the deadline and an open breaker
-  all return the one fixed notice :data:`NOTICE_UNCHECKED`; the message stays where it is. An engine without
+  all return the one fixed notice :data:`NOTICE_UNCHECKED`; the message stays where it is. One variant: a thread whose
+  identity a running process holds has no token and says so, :data:`NOTICE_HELD` (the same sentence, then the holder's pid
+  in a fixed shape; a deliberate extension of OQ9, nexus-c6t9v.2.16). An engine without
   ``mailbox_peek_supported`` in ``GET /version`` is "too old", said once per process, and the route is never called
   (OQ9, nexus-c6t9v.1.3; a 404 is not read as "too old").
 * **Time.** In Codex the identity bind, capability probe, and engine read share :data:`READ_DEADLINE_S` (OQ5/8,

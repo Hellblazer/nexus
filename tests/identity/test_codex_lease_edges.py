@@ -147,6 +147,64 @@ def test_a_resume_that_loses_a_generation_race_is_tried_once_more_with_the_new_g
     assert len(raced) == 1 and lease.generation == raced[0] + 2, "bound at the generation that the race left"
 
 
+def test_a_resume_the_engine_refuses_as_a_holder_mismatch_waits_and_makes_no_second_identity(machine: Machine, tmp_path: Path) -> None:
+    """Two newcomers reach the identity after its holder died: the verdict one of them carries names a process that is no
+    longer the holder (409 ``holder_mismatch``, the rival took it first). The loser waits, naming the rival; it does not
+    make a second identity next to a live one (nexus-c6t9v.2.16 fix round 1)."""
+    lease = _lease(machine, tmp_path, resumable=True)
+    first = _held_by_a_gone_process(machine)
+    real, rival = machine.engine.bind, _other_holder(9002, SESSION)
+
+    def mismatch(identity, event, generation, evidence=None, **kwargs):
+        if event == "resume":
+            raise IdentityApiError(409, "holder_mismatch", "the verdict names a process that is not the holder", {"holder": rival})
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = mismatch  # type: ignore[method-assign]
+    report = lease.tick()
+    assert not report.pending_bound and not lease.bound and lease.held_by_text == "pid 9002", report
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1, "no second identity beside the one a rival is taking"
+    machine.engine.bind = real  # type: ignore[method-assign]
+    assert first["id"] == machine.engine.sessions[SESSION][0]
+
+
+def test_a_resume_that_loses_the_generation_race_twice_waits_and_makes_no_second_identity(machine: Machine, tmp_path: Path) -> None:
+    """The second compare-and-set loses as well: someone else keeps binding the identity. The lease waits (the holder is not
+    named: the engine's answer names none) and makes no second identity."""
+    lease = _lease(machine, tmp_path, resumable=True)
+    _held_by_a_gone_process(machine)
+    real = machine.engine.bind
+
+    def race(identity, event, generation, evidence=None, **kwargs):
+        if event == "resume":
+            machine.engine.records[identity]["generation"] += 1   # bound again between the show and each bind
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = race  # type: ignore[method-assign]
+    report = lease.tick()
+    assert not report.pending_bound and not lease.bound, report
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1, "no second identity"
+    assert len([c for c in machine.engine.ids_called("bind") if c[1] == "resume"]) == 2, "the compare-and-set was tried twice"
+
+
+def test_a_held_answer_is_forgotten_when_the_next_attempt_cannot_reach_the_engine(machine: Machine, tmp_path: Path) -> None:
+    """``held_by_text`` says who held the identity at the LAST answer: an outage mid-wait must not leave a stale holder in the
+    notice."""
+    lease = _lease(machine, tmp_path, resumable=True)
+    _held_by_a_gone_process(machine)
+    real = machine.engine.bind
+    machine.procs.start(9001, T0, registry=False)                  # the holder runs: the resume is answered ``held``
+    assert not lease.tick().pending_bound and lease.held_by_text == "pid 9001"
+
+    def down(identity, event, generation, evidence=None, **kwargs):
+        raise IdentityApiError(500, "boom", "engine error", {})
+
+    machine.engine.bind = down  # type: ignore[method-assign]
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    assert lease.tick().error and lease.held_by_text == "", "the last answer was not ``held``"
+    machine.engine.bind = real  # type: ignore[method-assign]
+
+
 def test_a_resume_the_engine_refuses_for_another_reason_is_an_error_not_a_new_identity(machine: Machine, tmp_path: Path) -> None:
     lease = _lease(machine, tmp_path, resumable=True)
     first = _held_by_a_gone_process(machine)

@@ -5,10 +5,11 @@
 
 Two single-process shapes. A rebind keeps the address (``test_codex_rebind_engine.py``): the token and generation change and
 every reply, the ``mailbox/<identity>`` subscription and the prompt-time mail read must use the new ones. A thread whose
-identity the engine no longer holds binds a NEW address (the lapse path's 404/409 branch, or a thread let go for the cap that
-returns while this process still holds its old identity): replies are addressed from the new mailbox, the old id is refused as
+identity the engine no longer holds (ended, with no holder) binds a NEW address: replies are addressed from the new mailbox, the old id is refused as
 a ``from_address``, the subscription follows, and the mail left at the old address is not shown (268-research-15: it is
-neither recovered nor forwarded; it stays where it is).
+neither recovered nor forwarded; it stays where it is). An identity a running process HOLDS is never replaced: the newcomer
+waits, with a notice naming the holder, and takes up the same identity once the holder is gone (option C, nexus-c6t9v.2.16); a
+thread let go for the cap that returns to the same process takes its own identity up again.
 
 The rows reuse the machinery of ``test_codex_rebind_engine.py`` and are run by tests/identity/test_identity_engine_journeys.py
 on its one tenant (``NX_ROWS=codex_address_recheck_engine`` runs these alone). Each row has a thread of its own.
@@ -309,7 +310,9 @@ def row_a_second_process_on_a_held_thread_binds_nothing_and_takes_the_identity_u
 def row_a_holder_that_stopped_renewing_but_whose_process_runs_is_not_taken_over(world: World) -> None:
     """nexus-c6t9v.2.16, a hung holder: A's process runs and its renewals stop, so the engine lapses the identity, and then
     its 10-minute reservation passes. B finds the pid alive (no verdict that it is gone) and the host the same, so the engine
-    never frees the identity to it: B waits until A's process is gone. Pins what the engine does today."""
+    never frees the identity to it: B waits until A's process is gone. Pins what the engine does today. The same wait is what
+    a thread LET GO FOR THE CAP meets (the next row): its identity stays open and held by the live pid that let it go, though
+    that process no longer serves the thread."""
     thread = _thread(7)
     with _addressed(world) as (codex, _reads):
         made = _counting_creates(codex)
@@ -347,6 +350,31 @@ def row_a_thread_let_go_for_the_cap_that_returns_takes_up_its_own_identity_with_
         assert shown.count(mp.REFERENCE_PREFIX) == 1 and sent in shown, shown
 
 
+def row_a_thread_let_go_for_the_cap_in_a_live_process_keeps_another_process_waiting_until_that_process_exits(world: World) -> None:
+    """nexus-c6t9v.2.16, the eviction variant of the held wait: A lets the thread go at the cap and stays alive, so the
+    thread's identity stays open, held by A's live pid, though A no longer serves the thread. B serves the thread and waits
+    with the notice that names A's pid; no second identity is made. When A exits, B takes up the same identity."""
+    thread, other = _thread(10), _thread(11)
+    with _addressed(world) as (codex, _reads), pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(thread_identity, "MAX_THREADS", 1)
+        made = _counting_creates(codex)
+        first, held = _start(codex, 5801, thread)
+        a = _Live(first)
+        assert a.call(other, "whoami")["identity"] not in (None, held["identity"]), "A serves another thread: the cap lets T go"
+        assert world.identity(held["identity"])["state"] == "live", "T's identity is left open, held by A's pid"
+        second, none = _start(codex, 5802, thread)
+        b = _Live(second)
+        assert none == {"identity": None}
+        assert b.peek(thread) == mp.NOTICE_HELD.format(who="pid 5801"), "B is told who holds it, though A no longer serves T"
+        assert len(made) == 2 and made[0] == held["identity"], "no second identity for T"
+        a.activate()
+        codex.exit(5801)
+        world.now += identity_lease.ENSURE_RETRY_S + 1
+        b.peek(thread)
+        assert b.call(thread, "whoami")["identity"] == held["identity"], "A is gone: B takes up the same identity"
+        assert len(made) == 2
+
+
 ROWS = (
     row_a_restart_that_rebinds_the_same_address_replies_from_it_with_the_fresh_token,
     row_a_lapse_that_rebinds_the_same_address_in_process_keeps_replies_and_the_subscription_on_it,
@@ -354,4 +382,5 @@ ROWS = (
     row_a_second_process_on_a_held_thread_binds_nothing_and_takes_the_identity_up_when_the_holder_is_gone,
     row_a_holder_that_stopped_renewing_but_whose_process_runs_is_not_taken_over,
     row_a_thread_let_go_for_the_cap_that_returns_takes_up_its_own_identity_with_its_mail,
+    row_a_thread_let_go_for_the_cap_in_a_live_process_keeps_another_process_waiting_until_that_process_exits,
 )
