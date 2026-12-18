@@ -251,8 +251,8 @@ def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
             "--ceiling-reboot": _BOUND,
             "--json": "output/gate/A.json",
         },
-        "B": {**old, "--restart-mode": "graceful", "--json": "output/gate/B.json"},
-        "C": {**old, "--restart-mode": "kill", "--json": "output/gate/C.json"},
+        "B": {**old, "--restart-mode": "graceful", "--max-wait": "7200", "--json": "output/gate/B.json"},
+        "C": {**old, "--restart-mode": "kill", "--max-wait": "7200", "--json": "output/gate/C.json"},
     }
     for name, leg in legs.items():
         host, steps, opts = _leg_parts(leg)
