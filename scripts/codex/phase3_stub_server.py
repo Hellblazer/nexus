@@ -94,6 +94,19 @@ class Server:
             lost = self.remint or (self.remint_after and self.peeks > self.remint_after)
         if known and not lost:
             return known
+        if not lost:  # a server started after a restart resumes the thread's identity (the product's resume path), when one is on record
+            from nexus.identity import thread_session  # noqa: PLC0415 -- the product's thread-to-session rule
+
+            sid = thread_session.thread_session_id(thread)
+            try:
+                found = self.call("GET", f"/v1/identity/sessions/{sid}", None, None, timeout)
+                resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", {"event": "resume", "thread": thread}, None, timeout)
+                bound = (str(resumed["id"]), str(resumed["identity_token"]))
+                with self.lock:
+                    self.threads[thread] = bound
+                return bound
+            except RuntimeError:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
+                pass
         view = self.call("POST", "/v1/identity", {"thread": thread, "event": "start"}, None, timeout)
         bound = (str(view["id"]), str(view["identity_token"]))
         with self.lock:
@@ -141,10 +154,13 @@ class Server:
                 self.cursors[thread] = (refs[-1]["created_at"], refs[-1]["id"])
         def identity_of(session: str) -> str:
             """The identity the engine's session index names for *session*, or '' (a 404 or any failure is not resolved)."""
+            from nexus import tuple_sender  # noqa: PLC0415 -- the product's own rule for an indexed identity (liveness, generation)
+
             try:
-                return str(self.call("GET", f"/v1/identity/sessions/{session}", None, token, self.deadline).get("identity") or "")
+                view = self.call("GET", f"/v1/identity/sessions/{session}", None, token, self.deadline)
             except Exception:  # noqa: BLE001 -- an unresolved session stays unverified, as the product treats it
                 return ""
+            return tuple_sender._indexed_identity(session, view)
 
         return response(render(refs, identity_of))
 

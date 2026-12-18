@@ -1087,9 +1087,28 @@ class TestReloadSenderAndGeneration:
         result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,))["results"]["mcp-reload:turn"]
         assert result.status == Status.FAIL and "confirmed sender" in result.reason, f"{result.status.value}: {result.reason}"
 
-    def test_a_generation_change_across_the_reload_fails_the_part(self, tmp_path: Path, peek_market: Path,
-                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
-        generations = iter([1, 2])
-        monkeypatch.setattr(runs, "identity_generation", lambda engine, who: next(generations))
+    def test_a_forced_re_mint_after_the_reload_fails_the_unchanged_generation_assert(self, tmp_path: Path, peek_market: Path,
+                                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+        """A re-mint of the thread's identity after the reload (another holder takes it over, so the stand-in moves it to a new
+        generation) must fail the unchanged-generation assert: the generation read after the prompt is the one the engine now holds."""
+        engines: list[Any] = []
+
+        class Recording(engine_mod.StubIdentityEngine):
+            def __init__(self, **kw: Any) -> None:
+                super().__init__(**kw)
+                engines.append(self)
+
+        real_generation = runs.identity_generation
+        reads: list[int] = []
+
+        def forced(engine: Any, who: str) -> int:
+            reads.append(1)
+            if len(reads) == 2:  # the read after the reload: the identity has been re-minted under another holder
+                engine.supersede(who)
+            return real_generation(engine, who)
+
+        monkeypatch.setattr(runs, "StubIdentityEngine", Recording)
+        monkeypatch.setattr(runs, "identity_generation", forced)
         result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,))["results"]["mcp-reload:turn"]
-        assert result.status == Status.FAIL and "generation" in result.reason and "1 before" in result.reason, result.reason
+        assert result.status == Status.FAIL and "generation changed across the reload" in result.reason and "1 before" in result.reason, (
+            f"{result.status.value}: {result.reason[:300]}")
