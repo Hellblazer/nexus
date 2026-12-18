@@ -146,6 +146,34 @@ def test_a_rebind_slower_than_the_deadline_shows_the_notice_loses_no_mail_and_th
     assert machine.read_tokens[-1] == after["token"] and _starts(machine) == 1
 
 
+def _unauthorized() -> Exception:
+    import httpx  # noqa: PLC0415
+
+    request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
+    return httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+
+
+def test_a_rebind_that_used_the_whole_deadline_makes_no_second_read_and_a_quick_one_does(monkeypatch) -> None:
+    """On the real clock: the read's timeout is the budget, the rebind spends it, nothing is left for another read."""
+    reads: list[float] = []
+
+    def read(payload, timeout):
+        reads.append(timeout)
+        if len(reads) == 1:
+            raise _unauthorized()
+        return {"messages": []}
+
+    gate = threading.Event()
+    monkeypatch.setattr(mp, "_rebound_token", lambda held: (gate.wait(0.08), "tok-new")[1])      # takes longer than the budget
+    with pytest.raises(Exception, match="401"):
+        mp._read_noting_refusal(read, {}, 0.05, "tok-old")  # noqa: SLF001
+    assert len(reads) == 1, "the budget was spent by the rebind: no second read"
+    reads.clear()
+    monkeypatch.setattr(mp, "_rebound_token", lambda held: "tok-new")
+    assert mp._read_noting_refusal(read, {}, 5.0, "tok-old") == {"messages": []}  # noqa: SLF001
+    assert len(reads) == 2 and reads[1] <= 5.0, "a quick rebind leaves the rest of the budget for one more read"
+
+
 def test_a_start_that_binds_a_new_identity_gives_no_token_to_read_with(machine: Machine) -> None:
     """Mail waits at the old address: a read of the new, empty mailbox with the old cursor would say nothing and move the
     cursor off the old mail, so the rebind that changed the identity gives nothing and the notice stands."""
