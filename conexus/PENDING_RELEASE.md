@@ -56,6 +56,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 ## Deferred to the next client release
 
 - `conexus/skills/upgrade/SKILL.md`: the pre-Postgres section says nothing treats leftover files as a migration signal, and drops the stranded banner and its acknowledge command (nexus-uy54u)
+- `codex/conexus/skills/mailbox/SKILL.md` documents idle-only wake delivery and checking for pending mail after a restart (nexus-5pxwk).
+- `codex/conexus/skills/peer-messaging/SKILL.md` explains how to rearm with catch-up and verify a reply after an upgrade (nexus-5pxwk).
 - `codex/conexus/skills/upgrade/SKILL.md`: the Codex render of the same upgrade skill change (nexus-uy54u)
 - `codex/conexus/agents/nexus-code-review-expert.toml`: the reviewer starts its final message with the exact line review-check printed; the reviewer writes no Nexus record and says which of its writes are attributable, and its parent stores the record (nexus-c6t9v.2.10, nexus-c6t9v.2.18)
 - `codex/conexus/agents/nexus-substantive-critic.toml`: the reviewer starts its final message with the exact line review-check printed; the reviewer writes no Nexus record and says which of its writes are attributable, and its parent stores the record (nexus-c6t9v.2.10, nexus-c6t9v.2.18)
