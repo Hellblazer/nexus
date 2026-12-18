@@ -97,6 +97,8 @@ RUNNING = re.compile(r"Process running with session ID (\d+)")
 #: The turn, the child's first yield on its check and each later poll, in seconds. The poll bound is derived from them, so a
 #: hung check trips the poll assert before the turn times out.
 TURN_S, CHECK_YIELD_S, POLL_S = 150, 20, 30
+#: Slack inside the turn for the model round trips between polls, so a hung check trips the assertion well before the turn ends.
+MARGIN_S = 30
 TASK_NAME = re.compile(r"ends with the round number, `([^`]+)` for the first dispatch")
 
 
@@ -145,7 +147,7 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
         # sandbox): poll the session until the process exits, as a model would, so the verdict carries what the check printed
         if running := RUNNING.search(outputs[-1]):
             # the first yield plus every poll must fit inside the turn, or a hung check ends as a turn timeout, not this message
-            assert CHECK_YIELD_S + POLL_S * len(outputs) < TURN_S, f"{role}: the check never finished: {outputs[-1][-300:]}"
+            assert CHECK_YIELD_S + POLL_S * len(outputs) + MARGIN_S < TURN_S, f"{role}: the check never finished: {outputs[-1][-300:]}"
             return [lb.call("write_stdin", {"session_id": int(running[1]), "chars": "", "yield_time_ms": POLL_S * 1000}, None)]
         return [lb.answer(f"## Verdict\n- **outcome**: justified\n- **ship_blockers**: 0\n\n{outputs[-1].split('Output:', 1)[-1].strip()}")]
 
