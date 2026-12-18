@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 import _git_target_parse as P
 import _git_target_tables as T
+import _git_target_words as W
 from _git_target_resolver import Budget, GitResolver, SpawnFailed, TOTAL_BUDGET_S, windows_budget
 
 _MAX_BYTES = 400
@@ -123,6 +124,7 @@ class Target(NamedTuple):
     cls: str  # primary | worktree | repo | elsewhere
     label: str
     bases: tuple = ()  # the lexical and the physical reading of where the command runs, when both can be named
+    text: bool = False  # the directory is unknown only because text the shell ran (``eval``, ``source``, ``.``) may have changed it
 
 
 def _raw_path(base: "str | None", path: str, known: dict[str, str]) -> "str | None":
@@ -167,6 +169,8 @@ def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
     reading is the primary has the primary as its target."""
     out: list[Target] = []
     for base in cmd.dirs:
+        text = base == W.TEXT_DIR
+        base = None if text else base
         lex: "str | None" = base
         phys: "str | None" = os.path.realpath(base) if base else None
         unplaced = False
@@ -202,7 +206,7 @@ def targets_of(ctx: Ctx, cmd: P.Cmd, call: "P.GitCall | None") -> list[Target]:
         first = _classify(ctx, lex, gitdirs, trees, cmd, _join)
         second = first if (phys == lex and not gitdirs and not trees) else _classify(ctx, phys, gitdirs, trees, cmd, _join_physical)
         chosen = first if _RANK[first.cls] <= _RANK[second.cls] else second
-        out.append(chosen._replace(bases=(lex, phys) if lex is not None and phys is not None else ()))
+        out.append(chosen._replace(bases=(lex, phys) if lex is not None and phys is not None else (), text=text and chosen.directory is None))
     return out
 
 
@@ -262,8 +266,9 @@ def _row_s(ctx: Ctx) -> "Verdict | None":
     return None
 
 
-def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None) -> "str | None":
-    """None when the call is on the read-only allowlist, else what is not."""
+def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None, text_dir: bool = False) -> "str | None":
+    """None when the call is on the read-only allowlist, else what is not. *text_dir*: the target is unknown only because text the shell ran
+    may have moved it, so the environment that text may have set is not judged, as it is not in a worktree (nexus-h0krx.16, .21)."""
     if call.hidden_verb:
         return "a verb that holds an expansion"
     if call.config_env:
@@ -281,7 +286,7 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
     for name in sorted(ctx.assigned):  # a variable that makes git run a program or read a config file the agent wrote (nexus-h0krx.21)
         if T.is_program_env(name):
             return name + "="
-    if (hidden := _hidden_env(ctx)) is not None:
+    if not text_dir and (hidden := _hidden_env(ctx)) is not None:
         return hidden
     if "ext::" in P.unquote(ctx.command).lower():  # an ext:: remote runs its command when the protocol is allowed, and a config file the agent wrote can allow it
         return "an ext:: URL"
@@ -329,6 +334,8 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
             return None if ok else why
         if sub not in ("list", "show"):
             return "stash " + sub
+        if W.supplies_flag(call.args, cmd.subst_bodies):
+            return "a word the shell fills in that may be a flag"
         ok, why = T.read_only_ok("stash", args[1:])
         return None if ok else why
     if verb == "worktree":
@@ -349,6 +356,8 @@ def _a_allows(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, where: "str | None" = None)
         if ok and (ctx.makes_links or _place(ctx, where, dest, cmd.known) != "elsewhere" or _in_a_repo(where, dest, cmd.known)):
             ok, why = False, new + " into a repository"
         return None if ok else why + "; what passes here is " + T.NEW_REPO_SHAPE[new] + ", every word literal, the path outside every repository, no GIT_ variable set"
+    if W.supplies_flag(call.args, cmd.subst_bodies):  # `"$@"`, `"${a[@]}"`, `$(echo --output=x)`: words that can be any flag, `--output` and `-O` included (nexus-h0krx.14, .15)
+        return "a word the shell fills in that may be a flag"
     ok, why = T.read_only_ok(verb, args)
     return None if ok else (why or verb)
 
@@ -477,6 +486,8 @@ def _output_in_primary(ctx: Ctx, cmd: P.Cmd, call: P.GitCall, t: Target) -> "str
     bases = t.bases or (t.directory,)
     seen = {**cmd.maybe, **cmd.known}
     args = [lit if "$" in a and (lit := P.expand(a, seen)) is not None else a for a in call.args]  # a name that holds `--output=x` is that flag
+    if W.takes_output_flag(call.verb, call.args) and W.supplies_flag(call.args, cmd.subst_bodies):  # an array or a substitution that may be `--output=<primary>/x`
+        return "an output flag the shell fills in"
     for word in T.output_paths(call.verb, args):
         if word in ("-", ""):
             continue
@@ -585,7 +596,7 @@ def _row_a(ctx: Ctx) -> "Verdict | None":
                     what = (call.verb or "command") + " (" + bad + ")"
                     return _deny("A", ctx.res.primary or t.label, what, _text("A", what=what, target=ctx.res.primary or t.label))
                 continue
-            bad = _a_allows(ctx, cmd, call, t.directory)
+            bad = _a_allows(ctx, cmd, call, t.directory, t.text)
             if bad is not None:
                 what = (call.verb or "command") + (" (" + bad + ")" if bad and bad != call.verb else "")
                 return _deny("A", t.label, what, _text("A-nocd" if _moved_by_nothing(ctx, cmd, call) else "A", what=what, target=t.label))

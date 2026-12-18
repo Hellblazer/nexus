@@ -18,6 +18,7 @@ import re
 import shlex
 from dataclasses import dataclass, field
 
+import _git_target_words as W
 import _user_git_seatbelt as _sb
 from _git_target_tables import GIT_BUILTINS, GIT_GLOBAL_OPTIONS, GLOBAL_VALUED, WRAPPER_VALUED_EXTRA, WRAPPERS
 
@@ -74,6 +75,7 @@ class Cmd:
     env_chdir: "str | None" = None
     known: dict = field(default_factory=dict)
     maybe: dict = field(default_factory=dict)  # names assigned in a chain that has ended: their value, or nothing when the chain stopped early
+    subst_bodies: "tuple | None" = ()  # the bodies of the `$( )` and backtick spans in the command's text; None when they could not be paired with it
 
     @property
     def name(self) -> str:
@@ -127,8 +129,9 @@ def has_expansion(word: str) -> bool:
     return "$" in word or "`" in word or SUBST in word or _BRACE.search(word) is not None
 
 
-#: A backslash-newline (a line continuation), a quote or a backslash: what the shell removes from a word, so ``gi""t``, ``g\it`` and ``"gi"t`` are ``git``.
-_QUOTING = re.compile(r"\\\n|[\\'\"]")
+#: A backslash-newline (a line continuation), a quote or a backslash, and the ``$`` of ``$'...'`` or ``$"..."``: what the shell removes from a word, so
+#: ``gi""t``, ``g\it``, ``"gi"t`` and ``$'g'$'it'`` are ``git``.
+_QUOTING = re.compile(r"\\\n|\$(?=['\"])|[\\'\"]")
 
 
 def unquote(text: str) -> str:
@@ -145,8 +148,9 @@ def has_git_word(text: str) -> bool:
     return _git_word(text) or ((plain := unquote(text)) != text and _git_word(plain))
 
 
-#: A command word that is an expansion or a glob, followed by a git verb: ``$G add f`` and ``/usr/bin/gi[t] add f`` hold git whatever the word is.
-EXPANSION_VERB = re.compile(r"(?:^|[;&|(\s])(?:\$\{?\w+\}?|[^\s;&|()]*[*?\[{][^\s;&|()]*)\s+(?:" + "|".join(sorted(GIT_BUILTINS, key=len, reverse=True)) + r")\b")
+#: A command word that is an expansion or a glob, then git options, then a git verb: ``$G add f``, ``$G -C <dir> add f`` and ``/usr/bin/gi[t] add f``
+#: hold git whatever the word is.
+EXPANSION_VERB = W.EXPANSION_VERB
 
 
 #: An ANSI-C string with an escape in it (`$'\x67it'`): a word can be spelled that has no git word in the text.
@@ -395,16 +399,21 @@ def _head(words: list[str]) -> tuple[int, dict[str, str], "str | None"]:
                     i += 1
                     continue
                 if base == "env" and f in ("-C", "--chdir") and i + 1 < n:
-                    chdir = words[i + 1]
+                    chdir = W.chain_dir(chdir, words[i + 1])
                 elif base == "env" and f.startswith("--chdir="):
-                    chdir = f.split("=", 1)[1]
+                    chdir = W.chain_dir(chdir, f.split("=", 1)[1])
+                elif base == "sudo":  # `-D <dir>` and `--chdir` run the command in that directory, `-R` and `--chroot` under another root (nexus-h0krx.17)
+                    where, took = W.sudo_dir(words, i, valued, _cluster)
+                    chdir = W.chain_dir(chdir, where)
+                    i += took
+                    continue
                 skip = 1
                 if base == "env" and f in ("-S", "--split-string") and i + 1 < n:
                     skip = 2
                 elif f not in valued and f.startswith("-") and not f.startswith("--") and len(f) > 2:
                     skip, letter, glued = _cluster(f, valued)  # `-la x`, `-ao x`, `-nu root`, `-iC dir`: the valued letter takes the rest or the next word
                     if base == "env" and letter == "C":
-                        chdir = glued or (words[i + 1] if i + 1 < n else None)
+                        chdir = W.chain_dir(chdir, glued or (words[i + 1] if i + 1 < n else None))
                 i += 2 if f in valued else skip
             if base == "timeout":
                 i += 1
@@ -451,6 +460,8 @@ def _cd_target(args: list[str], base: "str | None", assigns: dict[str, str], cdp
     if target is None or target == "-" or target == "":
         return None
     target = drive_slash(target)
+    if base == W.TEXT_DIR:
+        base = None  # where the text the shell ran left it is not known: only an absolute target names a place
     if base is None and not _is_abs(target):
         return None
     if not _is_abs(target):
@@ -647,7 +658,7 @@ def _parse_text(
     # `$((...))` is arithmetic in the current shell, and it can assign: a body that is wholly one parenthesised group is read as one
     arith = {i for i, b in enumerate(sub_bodies) if re.fullmatch(r"\s*\(.*\)\s*", b, re.S)}
     traps_from = len(out.trap_bodies)
-    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders, arith, len(sub_bodies), depth > 0, _arith_opens(blanked), _dbrack_opens(blanked))
+    _interpret(events, start, out, bodies, cdpath_env, seen_dirs, holders, arith, len(sub_bodies), depth > 0, _arith_opens(blanked), _dbrack_opens(blanked), sub_bodies)
     for body in out.trap_bodies[traps_from:]:  # a trap body runs when the signal comes, where the shell is then: anywhere
         before = len(out.cmds)
         _parse_text(body, frozenset({None}), out, [], depth + 1, cdpath_env)
@@ -843,7 +854,7 @@ def _cmd_changes_dir(words: list[str]) -> bool:
     """Does this simple command change the directory, name a git dir or work tree, or assign ``GIT_DIR``/``GIT_WORK_TREE``: a
     command in a function, loop, ``case`` or ``trap`` body that sits in the same run of body commands as one cannot be placed."""
     for w in words:
-        if w in ("cd", "pushd", "popd", "-C", "--git-dir", "--work-tree", "--chdir") or w.startswith(("--git-dir=", "--work-tree=", "--chdir=")):
+        if w in ("cd", "pushd", "popd", "chdir", "-C", "--git-dir", "--work-tree", "--chdir") or w.startswith(("--git-dir=", "--work-tree=", "--chdir=")):
             return True
         if w.startswith(("GIT_DIR=", "GIT_WORK_TREE=")) or "cd " in w:
             return True
@@ -875,7 +886,7 @@ def _region_facts(events: list[tuple[str, object]], flags: list[bool], fn_flags:
 def _interpret(
     events: list[tuple[str, object]], start: frozenset, out: Parsed, bodies: list[str], cdpath_env: bool,
     seen_dirs: set, holders: "list[Cmd] | None" = None, arith_subst: "set[int] | None" = None, n_bodies: int = 0,
-    inner: bool = False, text_arith: int = 0, text_dbrack: int = 0,
+    inner: bool = False, text_arith: int = 0, text_dbrack: int = 0, sub_bodies: "list[str] | None" = None,
 ) -> None:
     n_ev = len(events)
     regions, fn_flags = _regions(events)
@@ -897,7 +908,9 @@ def _interpret(
     out.changing_fn = changing_fn
     aliases: dict[str, str] = out.aliases
     redefined = inner and out.redefined  # cd, pushd, popd, builtin or command is a function or an alias here: nothing after it can be placed
-    arith_all = bool(arith_subst) and sum(w.count(SUBST) for kind, val in events if kind == "simple" for w in val) != n_bodies  # type: ignore[union-attr]
+    placeholders_in_text = sum(w.count(SUBST) for kind, val in events if kind == "simple" for w in val)  # type: ignore[union-attr]
+    arith_all = bool(arith_subst) and placeholders_in_text != n_bodies
+    bodies_paired = sub_bodies is not None and len(sub_bodies) == n_bodies == placeholders_in_text  # else a body cannot be tied to its command (a heredoc holds some)
     subst_seen = 0
     loops: list[tuple[frozenset, frozenset, frozenset]] = []  # (run of the header, ok after it, fail after it) of each open loop
     ok: frozenset = start
@@ -978,6 +991,7 @@ def _interpret(
         ci += 1
         placeholders = sum(w.count(SUBST) for w in words)
         holds_arith = arith_all or any(i in (arith_subst or ()) for i in range(subst_seen, subst_seen + placeholders))
+        cmd_bodies = tuple(sub_bodies[subst_seen:subst_seen + placeholders]) if bodies_paired and sub_bodies is not None else None
         subst_seen += placeholders
         words, redirs = _strip_redirects(words)
         if not words:
@@ -1031,9 +1045,10 @@ def _interpret(
             out.assigns.append((name, value))
         head_word = words[idx_head] if idx_head < len(words) else ""
         base = os.path.basename(head_word.replace("\\", "/")).lower()
+        base = "cd" if base == "chdir" else base  # zsh's `chdir` is `cd` (nexus-h0krx.16)
         eff_run = frozenset({None}) if ((in_region and region_changes[ci - 1]) or redefined) else run
         # `$PWD` is the one directory this command runs in, when there is only one (after `cd X &&`, not after `cd X;`)
-        pwd = next(iter(eff_run)) if len(eff_run) == 1 and None not in eff_run else None
+        pwd = next(iter(eff_run)) if len(eff_run) == 1 and None not in eff_run and W.TEXT_DIR not in eff_run else None
         here = known if (pwd is None or pwd_set or "PWD" in known) else {**known, "PWD": pwd}
         in_fn_body = in_region and in_function[ci - 1]
         if in_fn_body:  # a function runs later, with the names as they are then: nothing assigned before its definition is read in it
@@ -1065,6 +1080,7 @@ def _interpret(
                 env_chdir = new_chdir if new_chdir is not None else env_chdir
                 head_word = words[idx_head] if idx_head < len(words) else ""
                 base = os.path.basename(head_word.replace("\\", "/")).lower()
+                base = "cd" if base == "chdir" else base
         # words that are not commands: operands of `[[ ]]`, a `case` pattern, arithmetic, the elements of an array
         opens_test = dbrack_real and _opens_test(words)
         not_command = dbrack or arm_pat or out.arith_depth > 0 or (arith_real and any(arith)) or opens_test
@@ -1082,7 +1098,7 @@ def _interpret(
             unresolve(out, "command-word", head_word)  # a command word the shell fills in, whose value this text does not fix
         cmd = Cmd(words, idx_head, assigns, tuple(sorted(eff_run, key=lambda d: (d is None, d or ""))),
                   env_chdir=env_chdir,
-                  known=dict(here), maybe={} if in_fn_body else dict(maybe))
+                  known=dict(here), maybe={} if in_fn_body else dict(maybe), subst_bodies=cmd_bodies)
         if (why := _word_risk(cmd, out)) is not None:
             unresolve(out, why)
         if _env_split_names_a_git_dir(words[:idx_head]):
@@ -1214,6 +1230,8 @@ def _interpret(
             c_ok = c_fail = frozenset()
         elif calls_changing_fn or trap_moves:  # a function that changes directory, or a trap that may: where the shell is afterwards is not known
             c_ok = c_fail = run | frozenset({None})
+        elif base in ("eval", "source", "."):  # text or a file the shell runs here may `cd` anywhere (nexus-h0krx.16)
+            c_ok = c_fail = run | frozenset({W.TEXT_DIR})
         else:
             c_ok = c_fail = run
         if base in ("cd", "pushd", "popd") and "!" in words[:idx_head]:

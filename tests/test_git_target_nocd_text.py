@@ -56,7 +56,7 @@ def test_a_bare_git_command_in_the_primary_is_told_a_cd_from_an_earlier_call_is_
     ("cd <primary> && git commit -m x", "primary"), ("cd <nested>; cd <primary>; git add f", "primary"),
     ("git --git-dir=<common> --work-tree=<primary> commit -m x", "nested"), ("GIT_DIR=<common> git commit -m x", "primary"),
     ("cd <scratch> && git -C <primary> commit -m x", "primary"), ("git commit -m x && cd <nested>", "primary"),
-    ("sudo -D <nested> git commit -m x", "primary"), ("sudo --chdir=<nested> git commit -m x", "primary"),
+    ("sudo -D <primary> git commit -m x", "nested"), ("sudo --chdir=<primary> git commit -m x", "nested"),
     ("git -c core.worktree=<nested> commit -m x", "primary"), ("GIT_COMMON_DIR=<common> git commit -m x", "primary"),
     ("GIT_OBJECT_DIRECTORY=<scratch> git commit -m x", "primary"), ("eval cd <nested>; git commit -m x", "primary"),
     ("source ./f; git commit -m x", "primary"),

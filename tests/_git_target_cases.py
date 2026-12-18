@@ -763,3 +763,4 @@ from tests import _git_target_cases_objwriters  # noqa: E402,F401
 from tests import _git_target_cases_progenv  # noqa: E402,F401
 from tests import _git_target_cases_hidenv  # noqa: E402,F401
 from tests import _git_target_cases_trace  # noqa: E402,F401
+from tests import _git_target_cases_words  # noqa: E402,F401

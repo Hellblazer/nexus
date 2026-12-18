@@ -83,6 +83,9 @@ REQUIRED |= {"escape-never", "escape-ruled", "physical:-C", "physical:env-C", "p
 # round 4 (nexus-h0krx.4): text the reader cannot follow is denied when it holds a git word
 REQUIRED |= {"r4:" + t for t in ("alias", "trap", "command-word", "word-split", "cluster-o", "wrapper-cluster", "core-worktree")}
 REQUIRED |= {"r5:" + t for t in ("quoted-git", "command-word", "not-a-command-word", "assembled-git")}  # round 5: a quote-split git word, `[[` as an argument
+REQUIRED |= {"h14:array-word", "h14:array-word-primary", "h14:array-control", "h15:subst-flag", "h15:subst-flag-primary", "h15:subst-control",
+             "h16:moves-dir", "h16:chdir-model", "h16:after-git", "h16:alone", "h17:sudo-dir", "h17:sudo-control", "h18:option-after-word",
+             "h18:option-control"}  # nexus-h0krx.14 to .18: words the reader took for something else
 
 
 if WINDOWS:

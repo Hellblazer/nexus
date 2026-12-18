@@ -595,6 +595,9 @@ modules:
       _APPLY: the flag names of a read-only allowlist row; matched against the command, never injected
       _MERGE_FILE: the flag names of a read-only allowlist row; matched against the command, never injected
       _MERGE_TREE: the flag names of a read-only allowlist row; matched against the command, never injected
+  hooks/scripts/routing/_git_target_words.py:
+    wrapper: none
+    predicates: []
   hooks/scripts/_audience.py:
     wrapper: none
     predicates: []
