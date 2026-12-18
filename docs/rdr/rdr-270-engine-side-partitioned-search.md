@@ -285,8 +285,8 @@ permit ceiling is `max(1, pool - 2)` (research-10 E1; research-11 E11). Both are
 need Sam's separate go. A separate gate for the default route is not proposed here. RDR-247 names the
 pool and the arm-permit defaults as the lever (RDR-247:732-734).
 
-**Off-switch (S4).** `NX_SEARCH_PARTITION`, default `on`. `off` sends the default route back to
-today's single walking statement. The switch is an environment variable, read once at class init. The existing router
+**Off-switch (S4).** `NX_SEARCH_PARTITION`, default `off` since 2026-12-18 (it was `on` when this RDR was accepted; see Revision History).
+`on` enables the partition; `off`, or unset, is today's single walking statement. The switch is an environment variable, read once at class init. The existing router
 knob, `NX_SEARCH_EXACT_MAX_ROWS`, is read the same way (`PgSession.java:831`). Turning the partition
 off or on therefore takes an engine restart. In the cloud that is a settings change Sam approves.
 
@@ -516,7 +516,7 @@ default 600 s, `PgSession.java:877`), at the bytes and build time sized in Step 
 `search_partitioned` log line, the count of valid PCIs per leaf against its collection count, the index bytes, and the Day 2 metric: the share of `search_partition_decision` lines with outcome `partitioned`, out of all such lines.
 Day 2 settings, each a cloud change that waits for Sam's go: `NX_SEARCH_FANOUT_BUDGET_MS=25000` (the edge's 30 s bound minus a 5 s margin; cold K=6 walls reach 23.6 s, research-13), `NX_POOL_SIZE` of at least 12 with
 `NX_SEARCH_FANOUT_ARM_PERMITS=10`, `NX_SEARCH_PCI_BUILD_MIN_ROWS=1` and `NX_SEARCH_PCI_MAX_PER_LEAF` at least the largest leaf's collection count
-(39 on the code leaf), engine-wide and read at class init, so each is a restart; and `NX_SEARCH_PARTITION=off` as the rollback.
+(39 on the code leaf), engine-wide and read at class init, so each is a restart; and `NX_SEARCH_PARTITION`, which is `off` by default since 2026-12-18 and is set to `on` only after a passing D4 at those settings (`off` is the rollback).
 
 ### New Dependencies
 
@@ -546,8 +546,8 @@ None.
   `search_fanout_exhausted`, naming the collections not yet run; no rows served.
 - **Scenario**: a budget ends while an arm's statement runs — **Verify**: typed 503
   `search_fanout_exhausted` naming that collection, not `search_statement_timeout`; no rows served.
-- **Scenario**: `NX_SEARCH_PARTITION=off` — **Verify**: today's single statement, with no partition,
-  after a restart with the variable set to `off`; the decision line's outcome is `off`.
+- **Scenario**: `NX_SEARCH_PARTITION=off`, or unset (the default since 2026-12-18) — **Verify**: today's single statement, with no partition,
+  after a restart with the variable unset or set to `off`; the decision line's outcome is `off`.
 - **Scenario**: a PCI dropped after planning — **Verify**: that arm walks wide; the request
   succeeds.
 - **Scenario**: the request thread while arms run — **Verify**: holds no pooled connection.
@@ -730,7 +730,7 @@ The D4 measurement is Phase 1 Steps 1 and 4, in scope and blocking.
 - **Licensing**: N/A
 - **Deployment model**: engine, plus one client release for the new busy reason (Step 5); same code locally and in the cloud.
 - **IDE compatibility**: N/A
-- **Incremental adoption**: automatic trigger; `NX_SEARCH_PARTITION=off` returns the single walk
+- **Incremental adoption**: opt-in since 2026-12-18 (`NX_SEARCH_PARTITION=on`); once on, the trigger is automatic and `off` returns the single walk
   (Technical Design, Off-switch).
 - **Secret/credential lifecycle**: N/A
 - **Memory management**: at most arms x `n_results` rows in flight per request.
@@ -758,3 +758,4 @@ Short by request. Hybrid and scoped routes, and prewarm, get their own record if
 - 2026-12-16: wording amended to reviewed code under standing grant 3: required-set carve-out, outcomes off/error, Test Plan 9 per residual .9 (critique `nexus/critique-ed8a96c0f4-nexus-w47y6.13-2026-12-16-r2`; research `nexus_rdr/270-research-29`).
 - 2026-12-16: Step 5 and the two sentences that describe the client resending (D1, Contradiction Check) amended to the reviewed client code under standing grant 3: one resend of `search_fanout_exhausted`, paced by the longer of the ladder's next step (2 s on a first refusal) and `Retry-After`, then the typed error, no shared hold (nexus-w47y6.17, reviewed commit bb287e9636; no design change).
 - 2026-12-18: wording amended to reviewed code under standing grant 3: `no_snapshot` covers a leaf whose published required set is absent or older than its age bound (three sweep periods plus the catalog read bound), and a set survives an engine restart as a catalog row (nexus-w47y6.8; `SearchPartitionPlanner`, `PciIndexSweep`, `PciLeafRequiredSetSnapshotIntegrationTest.aSnapshotOlderThanItsAgeBound_readsAsAbsent`); the Existing Infrastructure Audit's Typed 503 row names the engine `SearchFanoutExhaustedException` and the client `SearchFanoutExhausted` (nexus-w47y6.12). No design change.
+- 2026-12-18: default of `NX_SEARCH_PARTITION` changed from `on` to `off` by Sam's decision (board ask `rdr270-d4-fail`, option a) after D4 failed at the shipped defaults (criterion 2, warm p50, 5 arm permits; T2 `nexus/rdr-270-step4-d4-results-2026-12-18`). It goes back on only after a passing D4 at `NX_SEARCH_FANOUT_ARM_PERMITS=10` and `NX_POOL_SIZE` of at least 12. The D4 criteria and results are unchanged (nexus-w47y6.16).
