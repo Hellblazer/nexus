@@ -307,7 +307,7 @@ stamp (a plain `mvnw package`).
   indexes (`--no-pci-wait`: the old engine builds none), with rows left in the
   retired aspect queue, and restarts the engine while the third index build
   runs. `--ceiling-boot` bounds the UPGRADE boot only, over migrate and ready
-  (measured 2.95 MB). The index builds after ready are expected work and carry
+  (measured 16,511,072 bytes on the refreshed bundle: 15,427,584 in migrate, 1,083,488 in ready; the increase over the 2.95 MB of the unrefreshed boot sits in the migrate phase). The index builds after ready are expected work and carry
   no byte bound on this leg. Later boots are reported in `boots[]`, not gated:
   on an engine that keeps builds across restarts, the kept build finishes while
   the next boot migrates, so that boot's migrate phase can carry about 100 MB of
@@ -321,14 +321,19 @@ Bundle refresh (nexus-c3y18.12; no flag on the legs). The 7.76.0 install's PG bu
 pg_background, and the harness boots the new engine without `nx upgrade`, so every RDR-229
 move parks, the chunk stamp never runs, and the PCI count (it reads `chunks.collection_id`
 since cb0c62da7d) builds nothing: Legs B and C then time out. Between the old stop and the
-first new boot the harness therefore replaces a bundle that lacks pg_background with the
+first new boot the harness therefore gives the old install the
 bundle of the engine tag this checkout's client pins (`--bundle-tag` names another), using
-the `prepare_refresh` / `apply_refresh` of `nx upgrade`'s engine convergence. Leg A's 8.6.0
-bundle has it, so nothing is refreshed there. The WAL baseline is read from the stopped
+the `prepare_refresh` / `apply_refresh` of `nx upgrade`'s engine convergence. That is
+`REQUIRED_ENGINE_VERSION`'s bundle, which at Step 3h time is the previous engine's, so a
+candidate that changes the bundle is measured on the old one. The refresh follows `nx upgrade`'s
+digest decision: it swaps whenever the pinned archive's digest differs from the one in place,
+pg_background or not, so Leg A swaps too when the 8.6.0 bundle is not the pinned one. The WAL baseline is read from the stopped
 cluster after the swap, so the refresh never counts against `--ceiling-boot`.
 `--no-bundle-refresh` reproduces the old no-refresh boot on purpose. Check `bundle_refresh`
-in each report: `ran` true on B and C with `after.pg_background` true, false on A; a refresh
-that leaves no pg_background is exit 2.
+in each report: `ran` true with `after.pg_background` true and `after.archive_tag` the pinned
+tag when the digest differed, `ran` false with reason "already current" only when `nx upgrade`
+would swap nothing either; a refresh that leaves no pg_background, an archive of another tag, or
+any WAL (PG is stopped) is exit 2.
 
 Data moves (Sam, T2 `nexus/sam-ruling-upgrade-gate-move-pacing-2026-11-23`). The
 harness sets `NX_DATA_MOVE_SLEEP_MS` for every boot of the new engine (`--data-move-sleep-ms`,

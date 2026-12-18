@@ -18,13 +18,15 @@ Bundle refresh (nexus-c3y18.12). A real ``nx upgrade`` replaces an old install's
 engine starts (``nexus.daemon.pg_bundle_refresh``: bundles from engine 0.1.190 on carry pg_background). Without it
 every RDR-229 data move parks "pg_background is not installed", the chunk stamp never runs, and since cb0c62da7d the
 PCI count (it reads ``chunks.collection_id``) finds nothing to build. So, between the old stop and the first new boot,
-a bundle that lacks pg_background is replaced with the bundle of ``--bundle-tag`` (default: the engine tag this
-checkout's client pins), by the same ``prepare_refresh`` / ``apply_refresh`` a real upgrade calls, run in a child
-process under the harness's config dir. A bundle that already has pg_background (8.6.0, leg A) is left alone;
-``--no-bundle-refresh`` keeps the old no-refresh boot on purpose. The refresh runs with the cluster stopped and
-before the measured boot: the WAL baseline (``checkpoint_lsn``) is read from the stopped cluster AFTER the swap, so
-nothing the refresh does counts against ``--ceiling-boot``. The report's ``bundle_refresh`` records whether it ran,
-the bundle in place before and after (extraction marker, archive tag and digest, pg_background), and both baselines.
+the harness decides as ``nx upgrade`` does: ``prepare_refresh`` / ``apply_refresh`` (run in a child process under the
+harness's config dir) swap in the bundle of ``--bundle-tag`` (default: the engine tag this checkout's client pins)
+whenever its archive digest differs from the one in place, pg_background or not. Leg A therefore swaps too when the
+8.6.0 bundle is not the pinned one, and records ``ran`` false ("already current") only when nx upgrade swaps nothing
+either. The install must end with pg_background, an archive sidecar naming the asked tag, and no WAL from the refresh
+(PG is stopped), or the harness exits 2. ``--no-bundle-refresh`` keeps the old no-refresh boot on purpose. The WAL
+baseline (``checkpoint_lsn``) is read from the stopped cluster AFTER the swap, so nothing the refresh does counts
+against ``--ceiling-boot``. The report's ``bundle_refresh`` records whether it ran, the bundle in place before and
+after (extraction marker, archive tag and digest, pg_background), and both baselines.
 
 New boot, the way users get it: this checkout's client runs ``nx daemon service start`` on the same
 config dir with ``NEXUS_SERVICE_JAR`` naming the new engine, through the same supervisor.
@@ -1011,26 +1013,27 @@ def bundle_snapshot(config_dir: Path) -> dict:
 
 
 def refresh_old_bundle(inst: Install, a: argparse.Namespace, env: dict[str, str], rep: Report) -> None:
-    """Between the old stop and the first new boot: give an old install without pg_background the bundle a real upgrade
-    gives it. Runs with the cluster stopped; the WAL baseline (``rep.checkpoint_lsn``) is read again after the swap,
-    so nothing the refresh did is counted by any boot. Fills ``rep.bundle_refresh``. A refresh that does not leave
-    the install with pg_background is a harness error (exit 2): the boot after it would park every move and the leg
-    would go red for a reason that is not the engine's."""
+    """Between the old stop and the first new boot: give the old install the bundle a real upgrade gives it, deciding
+    as ``nx upgrade`` does. ``prepare_refresh`` / ``apply_refresh`` swap whenever the pinned archive's digest differs
+    from the one the install's extraction marker names, whether or not the old bundle has pg_background; the harness
+    runs them and records ``ran`` as whether they swapped. Runs with the cluster stopped; the WAL baseline
+    (``rep.checkpoint_lsn``) is read again after the child, so nothing the refresh did is counted by any boot. Fills
+    ``rep.bundle_refresh``. Exit 2 (``HarnessError``) when the refresh reports a problem, leaves no pg_background,
+    leaves an archive of another tag than the one asked for, or wrote WAL (PG is stopped: any WAL means the boot's
+    baseline is wrong)."""
     before = bundle_snapshot(inst.config_dir)
     rec: dict = {"ran": False, "before": before, "after": before}
     rep.bundle_refresh = rec
-    if before["pg_background"]:
-        rec["reason"] = "the old install's bundle already has pg_background; a real upgrade has nothing to refresh for the moves"
-        return
     if not a.bundle_refresh:
-        rec["reason"] = "--no-bundle-refresh: the new engine boots on the old bundle, so every data move parks"
-        log(f"bundle refresh skipped (--no-bundle-refresh); the old bundle lacks pg_background: {before}")
+        rec["reason"] = "--no-bundle-refresh: the new engine boots on the old bundle" + (
+            "" if before["pg_background"] else ", so every data move parks")
+        log(f"bundle refresh skipped (--no-bundle-refresh); the old bundle: {before}")
         return
     tag = a.bundle_tag or default_bundle_tag()
     base_before = rep.checkpoint_lsn
     t0 = time.monotonic()
-    log(f"the old bundle lacks pg_background ({before}); refreshing it to the bundle of {tag} before the measured boot")
-    rec.update({"ran": True, "tag": tag, "reason": "the old install's bundle lacks pg_background"})
+    log(f"deciding the bundle refresh as nx upgrade does, against the bundle of {tag} (old bundle: {before})")
+    rec["tag"] = tag
     out = run(["uv", "run", "--project", str(REPO), "python", "-c", BUNDLE_REFRESH_CHILD, tag, str(inst.config_dir)],
               env, cwd=REPO, what="bundle refresh")
     rec["elapsed_s"] = round(time.monotonic() - t0, 1)
@@ -1041,13 +1044,22 @@ def refresh_old_bundle(inst: Install, a: argparse.Namespace, env: dict[str, str]
     except (ValueError, IndexError) as exc:
         raise HarnessError(f"bundle refresh printed no result line: {out.strip()[-500:]!r}") from exc
     rec["result"] = result
+    rec["ran"] = bool(result.get("refreshed"))
+    rec["reason"] = ("the pinned bundle's digest differs from the one in place: swapped, as nx upgrade does" if rec["ran"]
+                     else "already current: the pinned bundle's digest is the one in place, so nx upgrade swaps nothing either")
     # The stopped cluster's checkpoint again, after the swap: the baseline of every boot that follows.
     rep.checkpoint_lsn = inst.checkpoint_lsn()
-    rec.update({"checkpoint_lsn_before": base_before, "checkpoint_lsn_after": rep.checkpoint_lsn,
-                "refresh_wal_bytes": lsn_bytes(rep.checkpoint_lsn) - lsn_bytes(base_before)})
+    wal = lsn_bytes(rep.checkpoint_lsn) - lsn_bytes(base_before)
+    rec.update({"checkpoint_lsn_before": base_before, "checkpoint_lsn_after": rep.checkpoint_lsn, "refresh_wal_bytes": wal})
     if result.get("problem") or not after["pg_background"]:
         raise HarnessError(f"the bundle refresh to {tag} did not give the old install pg_background "
                            f"({result.get('problem') or 'no problem reported'}); before {before}, after {after}")
+    if after["archive_tag"] != tag:
+        raise HarnessError(f"the bundle refresh asked for {tag} but the install's archive sidecar names "
+                           f"{after['archive_tag']!r}; before {before}, after {after}")
+    if wal != 0:
+        raise HarnessError(f"the bundle refresh wrote {wal} bytes of WAL with PostgreSQL stopped ({base_before} -> "
+                           f"{rep.checkpoint_lsn}): the measured boot's baseline is not the old install's")
 
 
 def stop_new(env: dict[str, str]) -> None:

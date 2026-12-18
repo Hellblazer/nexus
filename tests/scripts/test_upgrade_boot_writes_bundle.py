@@ -72,13 +72,14 @@ def _args(**over) -> types.SimpleNamespace:  # noqa: ANN003
 
 
 def _fake_refresh(monkeypatch: pytest.MonkeyPatch, config: Path, events: list[str], *, gives_pg_background: bool = True,
-                  result: dict | None = None, seen: list | None = None) -> None:
+                  result: dict | None = None, seen: list | None = None, laid_tag: str = _PIN,
+                  laid_sha: str = "NEW") -> None:
     def run(cmd, env, **kw):  # noqa: ANN001, ANN003
         events.append("refresh")
         if seen is not None:
             seen.append((cmd, env, kw))
         if gives_pg_background:
-            _lay_bundle(config, sha="NEW", tag=_PIN, pg_background=True)
+            _lay_bundle(config, sha=laid_sha, tag=laid_tag, pg_background=True)
         return "uv noise\n" + json.dumps(result or {"refreshed": True, "problem": None, "next_step": ""}) + "\n"
 
     monkeypatch.setattr(_mod, "run", run)
@@ -122,31 +123,83 @@ def test_a_bundle_without_pg_background_is_refreshed_before_the_baseline_is_read
     assert env["NEXUS_CONFIG_DIR"] == str(tmp_path) and env["NX_LOCAL"] == "1" and kw["cwd"] == _REPO
 
 
-def test_wal_the_refresh_wrote_is_reported_and_left_out_of_the_baseline(
+def test_wal_from_a_refresh_on_a_stopped_cluster_is_a_harness_error_and_stays_in_the_report(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # It cannot with PG stopped; if it ever did, the figure would show and the boot would still start after it.
+    # PG is stopped, so any WAL means the baseline of the measured boot is not the old install's.
     _lay_bundle(tmp_path, sha="OLD", tag=_OLD_TAG, pg_background=False)
     events: list[str] = []
     _fake_refresh(monkeypatch, tmp_path, events)
     inst = _Inst(tmp_path, events, after_lsn="0/BBB")
     rep = _mod.Report(prev_client="7.76.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
-    _mod.refresh_old_bundle(inst, _args(), {}, rep)
-    assert rep.checkpoint_lsn == "0/BBB"
+    with pytest.raises(_mod.HarnessError, match=f"wrote {0xBBB - 0xAAA} bytes of WAL"):
+        _mod.refresh_old_bundle(inst, _args(), {}, rep)
     assert rep.bundle_refresh["refresh_wal_bytes"] == 0xBBB - 0xAAA
 
 
-def test_a_bundle_that_already_has_pg_background_is_left_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # Leg A (8.6.0): behaviour unchanged, nothing downloaded, nothing swapped, the baseline untouched.
+def test_an_archive_of_another_tag_than_the_one_asked_for_is_a_harness_error(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _lay_bundle(tmp_path, sha="OLD", tag=_OLD_TAG, pg_background=False)
+    _fake_refresh(monkeypatch, tmp_path, [], laid_tag="engine-service-v0.1.190")   # pg_background present, wrong tag
+    rep = _mod.Report(prev_client="7.76.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
+    with pytest.raises(_mod.HarnessError, match="asked for " + _PIN):
+        _mod.refresh_old_bundle(_Inst(tmp_path, []), _args(), {}, rep)
+    assert rep.bundle_refresh["after"]["archive_tag"] == "engine-service-v0.1.190"
+
+
+def test_an_install_with_no_sidecar_after_the_refresh_is_not_taken_for_the_asked_tag(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _lay_bundle(tmp_path, sha="OLD", tag=_OLD_TAG, pg_background=False)
+
+    def run(cmd, env, **kw):  # noqa: ANN001, ANN003
+        _lay_bundle(tmp_path, sha="NEW", tag=None, pg_background=True)
+        return json.dumps({"refreshed": True, "problem": None, "next_step": ""}) + "\n"
+
+    monkeypatch.setattr(_mod, "run", run)
+    rep = _mod.Report(prev_client="7.76.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
+    with pytest.raises(_mod.HarnessError, match="asked for"):
+        _mod.refresh_old_bundle(_Inst(tmp_path, []), _args(), {}, rep)
+
+
+def test_a_bundle_with_pg_background_but_another_digest_is_swapped_as_nx_upgrade_swaps_it(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Leg A (8.6.0): its bundle has pg_background but is not the pinned archive. nx upgrade swaps on the digest, so
+    # the harness runs the refresh instead of leaving it alone for having pg_background.
     _lay_bundle(tmp_path, sha="OLD", tag="engine-service-v0.1.200", pg_background=True)
     events: list[str] = []
-    monkeypatch.setattr(_mod, "run", lambda *a, **k: pytest.fail("the refresh ran for a bundle that has pg_background"))
-    inst = _Inst(tmp_path, events)
+    seen: list = []
+    _fake_refresh(monkeypatch, tmp_path, events, seen=seen)
     rep = _mod.Report(prev_client="8.6.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
-    _mod.refresh_old_bundle(inst, _args(prev_client="8.6.0"), {}, rep)
+    _mod.refresh_old_bundle(_Inst(tmp_path, events), _args(prev_client="8.6.0"), {}, rep)
     r = rep.bundle_refresh
-    assert r["ran"] is False and "already has pg_background" in r["reason"]
-    assert r["before"] == r["after"] and r["before"]["pg_background"] is True
-    assert events == [] and rep.checkpoint_lsn == "0/AAA"
+    assert len(seen) == 1 and r["ran"] is True and r["tag"] == _PIN
+    assert r["before"]["pg_background"] is True and r["before"]["extract_marker"] == "sha256=OLD"
+    assert r["after"]["extract_marker"] == "sha256=NEW" and r["after"]["archive_tag"] == _PIN
+    assert "differs" in r["reason"]
+
+
+def test_a_bundle_already_the_pinned_one_is_recorded_not_run_when_nx_upgrade_swaps_nothing(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _lay_bundle(tmp_path, sha="SAME", tag=_PIN, pg_background=True)
+    events: list[str] = []
+    seen: list = []
+    _fake_refresh(monkeypatch, tmp_path, events, seen=seen, laid_sha="SAME",
+                  result={"refreshed": False, "problem": None, "next_step": ""})
+    rep = _mod.Report(prev_client="8.6.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
+    _mod.refresh_old_bundle(_Inst(tmp_path, events), _args(prev_client="8.6.0"), {}, rep)
+    r = rep.bundle_refresh
+    assert len(seen) == 1, "the decision is prepare_refresh's, so the child runs even when the bundle has pg_background"
+    assert r["ran"] is False and r["reason"].startswith("already current")
+    assert r["before"] == r["after"] and r["after"]["pg_background"] is True and rep.checkpoint_lsn == "0/AAA"
+
+
+def test_a_bundle_with_pg_background_is_left_alone_under_no_bundle_refresh(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _lay_bundle(tmp_path, sha="OLD", tag="engine-service-v0.1.200", pg_background=True)
+    monkeypatch.setattr(_mod, "run", lambda *a, **k: pytest.fail("refreshed despite --no-bundle-refresh"))
+    rep = _mod.Report(prev_client="8.6.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
+    _mod.refresh_old_bundle(_Inst(tmp_path, []), _args(bundle_refresh=False), {}, rep)
+    r = rep.bundle_refresh
+    assert r["ran"] is False and "--no-bundle-refresh" in r["reason"] and "parks" not in r["reason"]
 
 
 def test_no_bundle_refresh_keeps_the_old_no_refresh_boot_and_says_so(
@@ -167,7 +220,19 @@ def test_a_refresh_that_leaves_no_pg_background_is_a_harness_error_not_a_red_leg
     rep = _mod.Report(prev_client="7.76.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
     with pytest.raises(_mod.HarnessError, match="held back: the engine is busy"):
         _mod.refresh_old_bundle(_Inst(tmp_path, []), _args(), {}, rep)
-    assert rep.bundle_refresh["ran"] is True and rep.bundle_refresh["after"]["pg_background"] is False   # kept for the report
+    assert rep.bundle_refresh["result"]["problem"] and rep.bundle_refresh["after"]["pg_background"] is False   # kept for the report
+
+
+def test_no_problem_reported_but_no_pg_background_after_is_still_a_harness_error(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The ``or not after["pg_background"]`` half of the check: a child that reports success and swaps nothing."""
+    _lay_bundle(tmp_path, sha="OLD", tag=_OLD_TAG, pg_background=False)
+    _fake_refresh(monkeypatch, tmp_path, [], gives_pg_background=False,
+                  result={"refreshed": False, "problem": None, "next_step": ""})
+    rep = _mod.Report(prev_client="7.76.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
+    with pytest.raises(_mod.HarnessError, match="no problem reported"):
+        _mod.refresh_old_bundle(_Inst(tmp_path, []), _args(), {}, rep)
+    assert rep.bundle_refresh["after"]["pg_background"] is False
 
 
 def test_a_refresh_that_reports_a_problem_fails_even_if_the_files_changed(
@@ -184,7 +249,7 @@ def test_the_bundle_tag_is_the_one_this_client_pins_unless_the_flag_names_anothe
     assert _mod.default_bundle_tag() == "engine-service-v" + ".".join(str(p) for p in REQUIRED_ENGINE_VERSION)
     _lay_bundle(tmp_path, sha="OLD", tag=_OLD_TAG, pg_background=False)
     seen: list = []
-    _fake_refresh(monkeypatch, tmp_path, [], seen=seen)
+    _fake_refresh(monkeypatch, tmp_path, [], seen=seen, laid_tag="engine-service-v0.1.190")
     rep = _mod.Report(prev_client="7.76.0", new_jar="j", rows_per_collection=1, checkpoint_lsn="0/AAA")
     _mod.refresh_old_bundle(_Inst(tmp_path, []), _args(bundle_tag="engine-service-v0.1.190"), {}, rep)
     assert seen[0][0][-2] == "engine-service-v0.1.190" and rep.bundle_refresh["tag"] == "engine-service-v0.1.190"
@@ -220,6 +285,36 @@ def test_the_child_prints_the_refresh_result_as_its_last_line(monkeypatch: pytes
     assert ("prepare", _PIN, tmp_path) in calls and ("apply", "PREP", "pg_bundle") in calls
     assert ("shared", tmp_path, False) in calls, "nothing may start after the swap: the harness's own boot is the next start"
     assert ("discard", tmp_path / "pg-bundle") in calls
+
+
+def test_the_child_discards_staging_even_when_apply_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The finally of the child: a staged tree is hundreds of megabytes, and an apply that raises must not leave it."""
+    discarded: list = []
+
+    class _Shared:
+        def __init__(self, config, restart_after=True) -> None:  # noqa: ANN001
+            pass
+
+        def __enter__(self):  # noqa: ANN204
+            return self
+
+        def __exit__(self, *_a) -> None:  # noqa: ANN002
+            return None
+
+        def guard(self, what):  # noqa: ANN001, ANN201
+            return what
+
+    def boom(prep, config, q):  # noqa: ANN001, ANN202
+        raise RuntimeError("apply blew up")
+
+    monkeypatch.setattr(pg_bundle_refresh, "prepare_refresh", lambda tag, config: "PREP")
+    monkeypatch.setattr(pg_bundle_refresh, "apply_refresh", boom)
+    monkeypatch.setattr(replace_quiesce, "SharedQuiesce", _Shared)
+    monkeypatch.setattr(pg_bundle, "discard_staging", lambda root: discarded.append(root))
+    monkeypatch.setattr(sys, "argv", ["-c", _PIN, str(tmp_path)])
+    with pytest.raises(RuntimeError, match="apply blew up"):
+        exec(compile(_mod.BUNDLE_REFRESH_CHILD, "<child>", "exec"), {"__name__": "__main__"})  # noqa: S102
+    assert discarded == [tmp_path / "pg-bundle"]
 
 
 def test_main_refreshes_after_the_old_state_and_before_the_new_boot_and_records_it(
