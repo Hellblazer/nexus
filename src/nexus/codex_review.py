@@ -212,9 +212,8 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
 #: A line that opens with the marker is the child's check output (possibly in a code fence or a quote); the marker inside a
 #: sentence ("it printed TARGET_MISMATCH earlier") is not.
 _MARK = re.compile(r"(?m)^[ \t`>*_-]*" + MISMATCH + r"\b")
-#: The line the check prints when the target is right. The child's final message carries it (the brief asks for it); a
-#: verdict without it, or with a mismatch line, was not checked, however clean its findings read.
-_CHECKED = re.compile(r"(?m)^[ \t`>*_-]*" + OK + r"\b")
+#: A full revision as ``git rev-parse HEAD`` prints it (SHA-1 or SHA-256).
+_REVISION = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: The verdict block every brief asks for. A final message with neither this nor a mismatch line is not a verdict (an empty
 #: message, "nx: command not found", a refusal): the child failed.
 _VERDICT = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*Verdict\b")
@@ -261,16 +260,31 @@ def require_sent(sent: Sequence[str], headers: Sequence[str]) -> None:
 class Collector:
     """The parent's view of its dispatched reviewers: a verdict, or a failure, by child id, and what to do next."""
 
-    def __init__(self, children: Sequence[str]) -> None:
+    def __init__(self, children: Sequence[str], revision: str) -> None:
         if not children or len(set(children)) != len(children):
             raise ReviewError("a collector needs one or more distinct child ids")
+        if not _REVISION.fullmatch(revision):
+            raise ReviewError(f"revision must be the full 40- or 64-digit lowercase hex revision the brief names, not {revision!r}")
         self._children = list(children)
+        self._revision = revision
+        #: The one line ``nx codex review-check`` prints for this revision, whole, at the start of a line, no prefix. A bare
+        #: marker, one in prose or behind a markdown prefix, or one for another revision is not it. The collector trusts its
+        #: children's output: a child that knows the revision can still print this line without running the check (advisory).
+        self._checked = re.compile(r"(?m)^" + re.escape(OK) + r" worktree=[^\r\n]+ head=" + revision + r" pins=\d+[ \t]*\r?$")
         self._verdicts: dict[str, str] = {}
         self._failed: dict[str, str] = {}
 
     @property
     def children(self) -> list[str]:
         return list(self._children)
+
+    @property
+    def revision(self) -> str:
+        return self._revision
+
+    def is_check_line(self, line: str) -> bool:
+        """Whether *line* is the exact check line for this collector's revision."""
+        return bool(self._checked.fullmatch(line.rstrip("\r\n")))
 
     def _known(self, child: str) -> None:
         if child not in self._children:
@@ -310,20 +324,21 @@ class Collector:
         return "done", dict(self._verdicts)
 
     def unchecked(self) -> list[str]:
-        """Children whose verdict carries neither a ``TARGET_OK`` nor a ``TARGET_MISMATCH`` line: the check did not finish."""
+        """Children whose verdict carries neither a ``TARGET_MISMATCH`` line nor the exact ``TARGET_OK`` line for this revision:
+        the check did not finish, or ran against another target."""
         return [c for c in self._children
-                if c in self._verdicts and not _MARK.search(self._verdicts[c]) and not _CHECKED.search(self._verdicts[c])]
+                if c in self._verdicts and not _MARK.search(self._verdicts[c]) and not self._checked.search(self._verdicts[c])]
 
     def dump(self) -> str:
-        return json.dumps({"children": self._children, "verdicts": self._verdicts, "failed": self._failed}, indent=1)
+        return json.dumps({"children": self._children, "revision": self._revision, "verdicts": self._verdicts, "failed": self._failed}, indent=1)
 
     @classmethod
     def load(cls, text: str) -> Collector:
         try:
             data = json.loads(text)
-            collector = cls(data["children"])
+            collector = cls(data["children"], data["revision"])
             collector._verdicts = {str(k): str(v) for k, v in data["verdicts"].items()}
             collector._failed = {str(k): str(v) for k, v in data["failed"].items()}
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:  # ReviewError is a ValueError
             raise ReviewError(f"the collector state is not one this command wrote ({exc})") from exc
         return collector

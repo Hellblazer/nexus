@@ -198,19 +198,24 @@ def review_check_cmd(worktree: str, revision: str, pins: tuple[str, ...], commit
 @click.option("--state", default=None, type=click.Path(dir_okay=False, path_type=Path),
               help="Keep the collector in this JSON file between calls (put it outside the reviewed work tree). Without it the "
                    "command is stateless: every message arrives on standard input in one call.")
+@click.option("--revision", required=True,
+              help="The full revision the briefs name (the `head=` of the line review-check printed). A verdict counts as checked "
+                   "only if it carries `TARGET_OK worktree=<path> head=<this revision> pins=<n>` exactly, at the start of a line.")
 @click.option("--child", "children", multiple=True, help="A dispatched child's task name (repeat; needed on the first call).")
 @click.option("--sent", "sent", multiple=True,
               help="Without --state: a child whose message is on standard input (repeat; none on a first call with nothing yet). "
                    "The headers in the input must be exactly these children's.")
 @click.option("--record", default=None, help="With --state: the child whose final message is on standard input.")
 @click.option("--failed", default=None, help="With --state: a child that closed or errored with no verdict.")
-def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tuple[str, ...], record: str | None,
+def review_collect_cmd(state: Path | None, revision: str, children: tuple[str, ...], sent: tuple[str, ...], record: str | None,
                        failed: str | None) -> None:
     """Say what the parent does next, given the reviewers' final messages.
 
     The first word printed is the instruction: HOLD (a child printed TARGET_MISMATCH, or its
-    message has neither that nor a TARGET_OK line because its check never finished: triage
-    nothing; fix the target or rerun the check, and dispatch again), FAILED (a child ended with no
+    message lacks the exact `TARGET_OK worktree=<path> head=<--revision> pins=<n>` line that
+    review-check prints for that revision, so its check never finished or ran against another
+    target: triage nothing; fix the target or rerun the check, and dispatch a new reviewer
+    for that child only), FAILED (a child ended with no
     verdict, or its message has no '## Verdict' block), WAIT (call wait_agent again for
     the children named) or DONE (every verdict is in; they follow). Exit status 0 is
     DONE and 1 is anything else.
@@ -222,6 +227,10 @@ def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tupl
     verdict). The headers must be exactly the --sent children: a line in a message that
     looks like a header for another child is refused, not believed. Call it again with
     the messages then known; nothing is written.
+
+    The collector trusts its children's output: a child that knows the revision can print
+    the check line without running the check, so --revision closes a stale or wrong-target
+    check and is advisory beyond that.
     """
     try:
         if state is not None and sent:
@@ -233,7 +242,7 @@ def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tupl
                 raise click.UsageError("--sent names a child twice")
             if not children:
                 raise click.UsageError("name every dispatched child with --child")
-            collector = codex_review.Collector(list(children))
+            collector = codex_review.Collector(list(children), revision)
             verdicts, dead = codex_review.parse_messages(sys.stdin.read())
             codex_review.require_sent(sent, [*verdicts, *dead])
             for child, text in verdicts.items():
@@ -241,7 +250,7 @@ def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tupl
             for child in dead:
                 collector.fail(child)
         else:
-            collector = _load_or_start(state, children)
+            collector = _load_or_start(state, children, revision)
             if record is not None:
                 collector.record(record, sys.stdin.read())
             if failed is not None:
@@ -253,25 +262,30 @@ def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tupl
     if kind == "done":
         click.echo("DONE")
         for child, verdict in detail.items():  # type: ignore[union-attr]
-            click.echo(f"{child}: {next((line.strip() for line in verdict.splitlines() if line.strip() and not line.lstrip().startswith(codex_review.OK)), '(empty)')[:160]}")
+            first = next((line.strip() for line in verdict.splitlines() if line.strip() and not collector.is_check_line(line)), "(empty)")
+            click.echo(f"{child}: {first[:160]}")
         return
     click.echo(f"{kind.upper()} {' '.join(detail)}")  # type: ignore[arg-type]
     if unchecked := collector.unchecked():
-        click.echo(f"{' '.join(unchecked)}: the final message has no {codex_review.OK} or {codex_review.MISMATCH} line, so its target "
-                   f"check never finished and the review is not a clean pass. Rerun `nx codex review-check` for the brief's target "
-                   f"(read all of its output), then have the reviewer return its verdict with that line first.")
+        click.echo(f"{' '.join(unchecked)}: unchecked. The final message has no {codex_review.MISMATCH} line and no line "
+                   f"`{codex_review.OK} worktree=<path> head={revision} pins=<n>`, exactly as `nx codex review-check` prints it for this "
+                   f"revision, so its check never finished or ran against another target, and the review is not a clean pass. "
+                   f"That child has ended and a second verdict from it is refused: dispatch a new reviewer (a new task name) for "
+                   f"this child only ({' '.join(unchecked)}), with the brief unchanged, and resend the sibling's verdict as it stands.")
     raise SystemExit(1)
 
 
-def _load_or_start(state: Path, children: tuple[str, ...]) -> codex_review.Collector:
+def _load_or_start(state: Path, children: tuple[str, ...], revision: str) -> codex_review.Collector:
     if state.exists():
         collector = codex_review.Collector.load(state.read_text(encoding="utf-8"))
+        if collector.revision != revision:
+            raise click.UsageError(f"{state} already tracks revision {collector.revision}, not {revision}")
         if children and sorted(children) != sorted(collector.children):
             raise click.UsageError(f"{state} already tracks {', '.join(collector.children)}")
         return collector
     if not children:
         raise click.UsageError("the first call needs the --child options")
-    return codex_review.Collector(list(children))
+    return codex_review.Collector(list(children), revision)
 
 
 def _save(state: Path, collector: codex_review.Collector) -> None:

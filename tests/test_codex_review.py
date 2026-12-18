@@ -254,22 +254,24 @@ def test_a_committed_only_brief_says_so_and_its_check_command_carries_the_flag(r
 
 
 def test_the_parent_holds_until_both_verdicts_have_arrived_by_child_id() -> None:
-    c = review.Collector(["code_review_expert_r1", "substantive_critic_r1"])
+    c = review.Collector(["code_review_expert_r1", "substantive_critic_r1"], REV)
     assert c.next_step() == ("wait", ["code_review_expert_r1", "substantive_critic_r1"])
-    c.record("substantive_critic_r1", "TARGET_OK worktree=/x\n## Verdict\n- **outcome**: justified")
+    c.record("substantive_critic_r1", CHECKED + "## Verdict\n- **outcome**: justified")
     assert c.next_step() == ("wait", ["code_review_expert_r1"]), "one verdict in: wait for the child still outstanding"
-    c.record("code_review_expert_r1", "TARGET_OK worktree=/x\n## Verdict\n- **outcome**: partial")
+    c.record("code_review_expert_r1", CHECKED + "## Verdict\n- **outcome**: partial")
     kind, verdicts = c.next_step()
     assert kind == "done" and set(verdicts) == {"code_review_expert_r1", "substantive_critic_r1"}
     assert verdicts["code_review_expert_r1"].endswith("partial")
 
 
-CHECKED = "TARGET_OK worktree=/x revision=abc\n"
+REV = "a" * 40
+#: What `nx codex review-check` prints for REV: the one line the collector accepts as proof the check ran.
+CHECKED = f"TARGET_OK worktree=/x head={REV} pins=0\n"
 VERDICT = CHECKED + "## Verdict\n- **outcome**: justified\n"
 
 
 def test_a_verdict_from_a_child_that_was_not_dispatched_is_refused_and_a_repeat_must_agree() -> None:
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     with pytest.raises(review.ReviewError, match="stranger_r1"):
         c.record("stranger_r1", "x")
     c.record("a_r1", VERDICT)
@@ -286,7 +288,7 @@ def test_a_verdict_from_a_child_that_was_not_dispatched_is_refused_and_a_repeat_
 ])
 def test_a_target_mismatch_verdict_holds_the_parent_even_with_both_verdicts_in(verdict: str) -> None:
     """The marker is a line of the child's output, wherever the message puts it, not a prefix of the whole message."""
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     c.record("a_r1", verdict)
     c.record("b_r1", VERDICT)
     kind, why = c.next_step()
@@ -294,7 +296,7 @@ def test_a_target_mismatch_verdict_holds_the_parent_even_with_both_verdicts_in(v
 
 
 def test_the_marker_inside_a_sentence_is_not_a_hold() -> None:
-    c = review.Collector(["a_r1"])
+    c = review.Collector(["a_r1"], REV)
     c.record("a_r1", CHECKED + "The check printed TARGET_OK; an earlier run printed TARGET_MISMATCH and was fixed.\n## Verdict\n- **outcome**: justified")
     assert c.next_step()[0] == "done"
 
@@ -310,19 +312,110 @@ _NO_CHECK = "## Verdict\n- **outcome**: justified\n- **ship_blockers**: 0\n"
 def test_a_verdict_with_no_check_line_is_held_and_names_the_missing_check(verdict: str) -> None:
     """Fail closed (RDR-268): a check that never finished must not read as a clean pass. A verdict with neither a
     TARGET_OK nor a TARGET_MISMATCH line at the start of a line is held, and the collector says which child to rerun."""
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     c.record("a_r1", verdict)
     c.record("b_r1", VERDICT)
     assert c.next_step() == ("hold", ["a_r1"])
     assert c.unchecked() == ["a_r1"]
 
 
+OTHER = "b" * 40
+
+
+@pytest.mark.parametrize("line", [
+    "TARGET_OK",
+    "- TARGET_OK is what I expected",
+    "> TARGET_OK never appeared",
+    "`TARGET_OK` was never printed",
+    f"> TARGET_OK worktree=/x head={REV} pins=0",
+    f"- TARGET_OK worktree=/x head={REV} pins=0",
+    f"`TARGET_OK worktree=/x head={REV} pins=0`",
+    f"  TARGET_OK worktree=/x head={REV} pins=0",
+    f"TARGET_OK worktree=/x head={REV}",
+    f"TARGET_OK worktree=/x head={REV} pins=0 and more",
+    f"TARGET_OK worktree=/x head={REV[:12]} pins=0",
+    f"TARGET_OK worktree=/x head={OTHER} pins=0",
+])
+def test_a_forged_or_stale_check_line_is_held_not_done(line: str) -> None:
+    """Only the exact line review-check prints for this revision proves the check ran: a bare marker, a marker in prose or a
+    markdown prefix, a truncated line, and a line for another revision all hold."""
+    c = review.Collector(["a_r1", "b_r1"], REV)
+    c.record("a_r1", line + "\n" + _NO_CHECK)
+    c.record("b_r1", VERDICT)
+    assert c.next_step() == ("hold", ["a_r1"]), line
+    assert c.unchecked() == ["a_r1"]
+
+
+def test_the_exact_line_for_the_right_revision_is_done_wherever_it_sits_at_the_start_of_a_line() -> None:
+    c = review.Collector(["a_r1", "b_r1"], REV)
+    c.record("a_r1", "I ran the check.\n" + CHECKED + _NO_CHECK)
+    c.record("b_r1", f"TARGET_OK worktree=/some path/with spaces head={REV} pins=3\r\n" + _NO_CHECK)
+    assert c.next_step()[0] == "done"
+
+
+def test_a_collector_needs_a_full_revision() -> None:
+    for bad in ("", "abc", "A" * 40, "g" * 40, REV + "0"):
+        with pytest.raises(review.ReviewError, match="revision"):
+            review.Collector(["a_r1"], bad)
+
+
+def test_the_state_carries_the_revision_and_an_older_file_without_one_is_refused() -> None:
+    c = review.Collector(["a_r1"], REV)
+    assert review.Collector.load(c.dump()).revision == REV
+    with pytest.raises(review.ReviewError, match="not one this command wrote"):
+        review.Collector.load('{"children": ["a_r1"], "verdicts": {}, "failed": {}}')
+
+
 def test_a_mismatch_is_a_checked_verdict_and_both_kinds_of_hold_are_reported_together() -> None:
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     c.record("a_r1", _NO_CHECK)
     c.record("b_r1", "TARGET_MISMATCH worktree: expected /x, found /y")
     assert c.next_step() == ("hold", ["a_r1", "b_r1"])
     assert c.unchecked() == ["a_r1"]
+
+
+def test_review_collect_needs_the_revision_and_refuses_a_malformed_one() -> None:
+    for rev, fragment in ((None, "--revision"), ("abc", "revision")):
+        code, out = _stateless(*AB, revision=rev)
+        assert code != 0 and fragment in out and "Traceback" not in out and "WAIT" not in out, out
+
+
+def test_review_collect_holds_each_forgery_and_a_check_for_another_revision_and_accepts_the_exact_line() -> None:
+    sent = ("--sent", "a_r1", "--sent", "b_r1")
+    for forged in ("TARGET_OK", "- TARGET_OK is what I expected", "> TARGET_OK never appeared", "`TARGET_OK` was never printed",
+                   f"TARGET_OK worktree=/x head={OTHER} pins=0"):
+        code, out = _stateless(*AB, *sent, stdin=f"=== verdict a_r1 ===\n{forged}\n{_NO_CHECK}=== verdict b_r1 ===\n{VERDICT}")
+        assert code == 1 and out.splitlines()[0] == "HOLD a_r1", (forged, out)
+    code, out = _stateless(*AB, *sent, stdin=f"=== verdict a_r1 ===\n{VERDICT}=== verdict b_r1 ===\n{VERDICT}")
+    assert code == 0 and out.startswith("DONE")
+
+
+def test_the_remedy_names_the_unchecked_child_and_says_to_dispatch_a_new_reviewer_for_it_alone() -> None:
+    sent = ("--sent", "a_r1", "--sent", "b_r1")
+    code, out = _stateless(*AB, *sent, stdin="=== verdict a_r1 ===\n" + _NO_CHECK + "=== verdict b_r1 ===\n" +
+                           "TARGET_MISMATCH worktree: expected /x, found /y\n")
+    assert code == 1 and out.splitlines()[0] == "HOLD a_r1 b_r1"
+    rest = out.split("\n", 1)[1]
+    assert rest.startswith("a_r1: ") and "b_r1" not in rest, "only the unchecked child is named; the mismatch id stays apart"
+    assert f"head={REV}" in rest and "new reviewer" in rest and "this child only" in rest and "resend" in rest
+    assert "return its verdict with that line first" not in rest, "the ended child cannot be told to resend"
+
+
+def test_the_done_summary_shows_the_check_line_only_when_it_is_the_exact_line() -> None:
+    quoted = "TARGET_OK is not something I could say\n## Verdict\n- **outcome**: justified\n"
+    c = review.Collector(["a_r1"], REV)
+    assert c.is_check_line(CHECKED.strip()) and not c.is_check_line("TARGET_OK is not something I could say")
+    code, out = _stateless("--child", "a_r1", "--sent", "a_r1", stdin="=== verdict a_r1 ===\n" + VERDICT)
+    assert code == 0 and out.splitlines()[1].startswith("a_r1: ## Verdict")
+    code, out = _stateless("--child", "a_r1", "--sent", "a_r1", stdin="=== verdict a_r1 ===\n" + quoted)
+    assert code == 1 and out.startswith("HOLD a_r1")
+
+
+def test_a_state_file_for_one_revision_refuses_another(tmp_path: Path) -> None:
+    state = tmp_path / "round.json"
+    _collect(state, "--child", "a_r1")
+    code, out = _collect(state, "--record", "a_r1", stdin=VERDICT, revision=OTHER)
+    assert code != 0 and "already tracks revision" in out
 
 
 def test_review_collect_holds_a_verdict_whose_check_never_finished_and_names_it() -> None:
@@ -336,7 +429,7 @@ def test_review_collect_holds_a_verdict_whose_check_never_finished_and_names_it(
 
 
 def test_a_child_that_ends_with_no_verdict_is_reported_not_waited_for() -> None:
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     c.record("b_r1", VERDICT)
     c.fail("a_r1")
     assert c.next_step() == ("failed", ["a_r1"]), "the parent must not wait for a verdict that will never come"
@@ -349,7 +442,7 @@ def test_a_child_that_ends_with_no_verdict_is_reported_not_waited_for() -> None:
 @pytest.mark.parametrize("message", ["", "   \n", "nx: command not found", "I could not run the check, so I stopped.",
                                      "The verdict is justified.", "see the Verdict below"])
 def test_a_final_message_with_no_verdict_block_is_a_failed_child_not_a_verdict(message: str) -> None:
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     c.record("b_r1", VERDICT)
     c.record("a_r1", message)
     assert c.next_step() == ("failed", ["a_r1"])
@@ -358,21 +451,21 @@ def test_a_final_message_with_no_verdict_block_is_a_failed_child_not_a_verdict(m
 
 
 def test_a_message_with_no_verdict_cannot_replace_a_verdict_already_in() -> None:
-    c = review.Collector(["a_r1"])
+    c = review.Collector(["a_r1"], REV)
     c.record("a_r1", VERDICT)
     with pytest.raises(review.ReviewError, match="a_r1"):
         c.record("a_r1", "")
 
 
 def test_a_mismatch_outranks_a_failed_child() -> None:
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     c.fail("a_r1")
     c.record("b_r1", "TARGET_MISMATCH worktree: x")
     assert c.next_step() == ("hold", ["b_r1"])
 
 
 def test_the_state_survives_a_round_trip_and_a_foreign_file_is_refused() -> None:
-    c = review.Collector(["a_r1", "b_r1"])
+    c = review.Collector(["a_r1", "b_r1"], REV)
     c.record("a_r1", VERDICT)
     c.fail("b_r1", "closed")
     back = review.Collector.load(c.dump())
@@ -384,8 +477,9 @@ def test_the_state_survives_a_round_trip_and_a_foreign_file_is_refused() -> None
 # --- nx codex review-collect: the parent's own caller of the collector ----------------------------------------------------
 
 
-def _collect(state: Path, *argv: str, stdin: str = "") -> tuple[int, str]:
-    out = CliRunner().invoke(main, ["codex", "review-collect", "--state", str(state), *argv], input=stdin)
+def _collect(state: Path, *argv: str, stdin: str = "", revision: str | None = REV) -> tuple[int, str]:
+    rev = ["--revision", revision] if revision else []
+    out = CliRunner().invoke(main, ["codex", "review-collect", "--state", str(state), *rev, *argv], input=stdin)
     return out.exit_code, out.output
 
 
@@ -429,8 +523,9 @@ def test_review_collect_names_an_unwritable_state_file_and_does_not_crash(tmp_pa
 # --- the stateless form: one call, every message on standard input, nothing written ----------------------------------------
 
 
-def _stateless(*argv: str, stdin: str = "") -> tuple[int, str]:
-    out = CliRunner().invoke(main, ["codex", "review-collect", *argv], input=stdin)
+def _stateless(*argv: str, stdin: str = "", revision: str | None = REV) -> tuple[int, str]:
+    rev = ["--revision", revision] if revision else []
+    out = CliRunner().invoke(main, ["codex", "review-collect", *rev, *argv], input=stdin)
     return out.exit_code, out.output
 
 

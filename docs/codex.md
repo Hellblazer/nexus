@@ -343,9 +343,11 @@ For an independent review, dispatch both `nexus-code-review-expert` and
    the full revision, a digest for each uncommitted file and the condition for
    shipping.
 2. The reviewer runs `nx codex review-check` first and goes on only when it prints
-   `TARGET_OK`, so it reviews the tree the brief names.
-3. You pass both final messages to `nx codex review-collect`. It says WAIT until
-   both are in, HOLD when a reviewer saw a different tree, and FAILED for a child
+   a `TARGET_OK` line, so it reviews the tree the brief names, and starts its final message with that line.
+3. You pass both final messages to `nx codex review-collect --revision <the brief's revision>`.
+   It says WAIT until both are in, HOLD when a reviewer saw a different tree or its
+   message lacks the exact check line for that revision (dispatch a new reviewer for
+   that child only and resend the sibling's verdict), and FAILED for a child
    that ended without a `## Verdict` block.
 
 Codex has no per-role tool limits, so the reviewers' read-only rule is advice in

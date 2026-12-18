@@ -193,13 +193,14 @@ The parent builds a reviewer's brief with `nx codex review-brief` (the task, the
 physical worktree, the full revision, a SHA-256 for each uncommitted file, the
 acceptance condition) and dispatches with `fork_turns` set to `none`. The
 reviewer runs `nx codex review-check` first and goes on only when it prints
-`TARGET_OK`: the path, the full HEAD and each pinned file's name and digest
+a `TARGET_OK` line: the path, the full HEAD and each pinned file's name and digest
 must equal the brief's and no changed or untracked file may be left unpinned
 (`--committed-only` reviews the committed tree alone), so a sibling checkout that
-shares the path as a prefix does not pass. The parent records each reviewer's
+shares the path as a prefix does not pass. The reviewer starts its final message with that line, as printed. The parent records each reviewer's
 final message, addressed by its `task_name` (the child id the parent holds), with
-`nx codex review-collect`, which says WAIT until both are in, HOLD on a
-`TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict or whose
+`nx codex review-collect --revision <the brief's revision>`, which says WAIT until both are in, HOLD on a
+`TARGET_MISMATCH` line or a message without the exact `TARGET_OK worktree=... head=<revision> pins=...`
+line (dispatch a new reviewer for that child only and resend the sibling's verdict), and FAILED for a child that ended with no verdict or whose
 message has no `## Verdict` block. The parent passes every message in one call on
 standard input and the command writes no file, so a read-only parent can run it
 (`--state FILE` keeps the collector in a file instead). The parent names each
