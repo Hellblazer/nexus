@@ -131,14 +131,9 @@ def test_t3_collections_census_via_service(tmp_path, monkeypatch) -> None:
     """RDR-155 P4a.2 (nexus-1k8s1): the collection census routes through the
     pgvector service handle (``make_t3()``). RDR-155 P4b: the legacy
     Chroma disk-size report died with the migration machinery — the census
-    is the pgvector service count only, even with a legacy dir on disk.
+    is the pgvector service count only.
     """
     from nexus.health import _check_t3_local
-
-    legacy = tmp_path / "chroma"
-    legacy.mkdir()
-    (legacy / "blob.bin").write_bytes(b"x" * 2048)
-    monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(legacy))
 
     class _StubServiceClient:
         def list_collections(self):
@@ -159,8 +154,6 @@ def test_t3_collections_census_degrades_when_service_unreachable(
     """An unreachable service degrades to an informational could-not-query
     line — doctor must not crash on a down service."""
     from nexus.health import _check_t3_local
-
-    monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
 
     def _boom(**kw):
         raise RuntimeError("service down")

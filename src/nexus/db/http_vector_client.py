@@ -3750,10 +3750,9 @@ class HttpVectorClient:
         batch, even ones whose chash already has a stored vector — the rare
         model-drift-within-a-collection recompute, and the escape for the
         (0%-hit) first-index path so it never pays for the server-side
-        existence SELECT with no offsetting benefit. This is now the ONLY
-        kwarg/env lever on this method that changes what is sent or how the
-        server treats existing chashes — ``skip_existing`` above no longer
-        does. Sending it is a no-op when ``embeddings`` is supplied (the
+        existence SELECT with no offsetting benefit. This is the only
+        lever on this method that changes how the server treats existing
+        chashes. Sending it is a no-op when ``embeddings`` is supplied (the
         migration passthrough already skips the server's existence check
         unconditionally).
         """

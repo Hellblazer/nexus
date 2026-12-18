@@ -187,9 +187,10 @@ report; never "unblock" the constraint.
 ## Installs that predate Postgres
 
 A box carrying unmigrated pre-PG data (`chroma.sqlite3`, `t2.db`, `memory.db`,
-`catalog/.catalog.db`) is not migrated by a current release, and nothing on a
-current release looks for it: `nx upgrade` here cannot migrate it, and the box
-reads as empty until the data is moved. The path is: install the pinned
+`catalog/.catalog.db`) is not migrated by a current release, and nothing treats
+the files as a migration signal (`nx doctor` may list them as relics):
+`nx upgrade` here cannot migrate it, and the box reads as empty until the data
+is moved. The path is: install the pinned
 `conexus==6.18.1` (`nx self install --version 6.18.1` on a generation install,
 `uv tool install conexus==6.18.1` on a legacy uv install), run `nx upgrade`
 there, then upgrade back to current. Three preconditions for the hop at the pin:

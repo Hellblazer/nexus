@@ -1,9 +1,10 @@
 # Installs that predate Postgres
 
 A current release does not migrate a pre-PG install, because the machinery
-that performed that migration no longer ships, and nothing on a current
-release looks for one. A box that holds the old files and no Postgres data
-reads as empty; the old files are untouched. The data moves in two hops
+that performed that migration no longer ships, and nothing treats leftover
+files as a migration signal. A box that holds the old files and no Postgres
+data reads as empty, and `nx doctor` may list the files as relics; they are
+untouched. The data moves in two hops
 through the last release that can migrate it:
 
 1. install the pinned last migration-capable release, `conexus==6.18.1`. The

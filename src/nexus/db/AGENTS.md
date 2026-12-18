@@ -53,7 +53,7 @@ writes. There is no path back to the Chroma/SQLite era. Do not add a migration h
 changeset in the engine, and a new DATA-convergence axis is an upgrade-ladder
 rung (`src/nexus/upgrade_ladder/rungs/`, registered in `registry.py`).
 Installs still carrying pre-PG local data migrate via the pinned last
-migration-capable 6.x release (`docs/migration-runbook.md`, "Installs that predate Postgres"). Nothing probes for leftover files: no detector, no banner.
+migration-capable 6.x release (`docs/migration-runbook.md`, "Installs that predate Postgres"). Nothing treats leftover files as a migration signal: no detector, no banner. `nx doctor` may list them as relics.
 
 ## Collection registration precedes chunk writes (RDR-156 P0.2, RDR-204, RDR-229)
 

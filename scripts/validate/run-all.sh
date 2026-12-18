@@ -35,7 +35,6 @@ echo "  sandbox: $SANDBOX"
 echo "  env:     NX_LOCAL=$NX_LOCAL"
 echo "           HOME=$HOME"
 echo "           NEXUS_CATALOG_PATH=$NEXUS_CATALOG_PATH"
-echo "           NX_LOCAL_CHROMA_PATH=$NX_LOCAL_CHROMA_PATH"
 echo "  LLM ops: ${NX_VALIDATE_WITH_LLM:-off}  (set NX_VALIDATE_WITH_LLM=1 to include)"
 echo "════════════════════════════════════════════════════════════════════════"
 

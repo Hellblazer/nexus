@@ -758,8 +758,8 @@ def _check_process_skew() -> list[HealthResult]:
         # nexus-bawvu: a bare `return []` here made the row VANISH on probe
         # failure — indistinguishable from "no stale processes found", which
         # is exactly the state the oyo2g stall diagnosis depends on this row
-        # NOT being in. Same no-silent-fallback posture as the stranded-
-        # install / legacy-catalog checks below: report "could not check"
+        # NOT being in. Same no-silent-fallback posture as the legacy-catalog
+        # check below: report "could not check"
         # loudly instead of disappearing.
         _log.warning("doctor_process_freshness_check_failed", error=str(exc))
         return [HealthResult(
@@ -3524,7 +3524,9 @@ def _check_t2_schema_applied() -> list[HealthResult]:
                 f"pre-migration SQLite file present at {db_path} — a relic: "
                 "nothing reads it and there is no path back to it; "
                 "T2 is Postgres in every mode. "
-                "Delete it when convenient."
+                "If this install was never migrated, do NOT delete it: see "
+                "'Installs that predate Postgres' in docs/migration-runbook.md. "
+                "On a migrated install, delete it when convenient."
             ),
         ))
 
@@ -5245,7 +5247,7 @@ _PROFILE_FAMILY_PREFIX = {"voyage": "voyage", "bge": "bge"}
 
 
 #: Per-attempt socket budget for the Embedding family row's ``GET /version`` (``_get`` defaults to 30 s,
-#: which would stall ``nx doctor`` on a hung engine; same order as config.py's ``_LADDER_PROBE_TIMEOUT_S``).
+#: which would stall ``nx doctor`` on a hung engine; same order as the other best-effort doctor probes).
 _EMBEDDING_FAMILY_PROBE_TIMEOUT_S = 3.0
 
 
@@ -13297,10 +13299,9 @@ def run_health_checks(
     # reports on disk remain as inert artifacts.
 
     # nexus-aoqnb (GH #1419 Issue 4): label any orphaned catalog SQLite file
-    # as a frozen migration source. Same WARN-on-failure posture as the
-    # stranded check above and for the same reason — the guarded failure is
-    # a human restoring from a stale-but-plausible store, so "could not
-    # check" must never render as "nothing to see".
+    # as a frozen migration source. WARN-on-failure posture, for the reason:
+    # the guarded failure is a human restoring from a stale-but-plausible
+    # store, so "could not check" must never render as "nothing to see".
     try:
         results.extend(_step("_check_catalog_legacy_file", lambda: _check_catalog_legacy_file()))
     except Exception as exc:  # noqa: BLE001 — must not crash `nx doctor`; degraded to WARN, never silent-ok

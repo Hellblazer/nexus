@@ -135,6 +135,11 @@ def test_sqlite_error_carries_the_runbook_pointer(
     assert "migration-capable" in msg
     assert "conexus==6.18.1" in msg
     assert "LOCAL engine" in msg
+    # The hop runs against a LOCAL engine: the message names the config key and
+    # the env var, not just the env var that tripped it (nexus-z0o2p.27 round 2).
+    assert "service_url" in msg
+    assert "export NX_LOCAL=1" in msg
+    assert "or export NX_LOCAL=1" not in msg
     assert "migration-runbook.md" in msg
     assert "Installs that predate Postgres" in msg
 

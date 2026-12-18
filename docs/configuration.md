@@ -110,7 +110,7 @@ Both are read from the same config directory the saved credential came from, and
 
 ### Removed keys
 
-`CHROMA_API_KEY`, `CHROMA_DATABASE`, `CHROMA_TENANT` and the `chroma_*` keys in `config.yml` do nothing. You can delete them from an old `config.yml` or shell profile. An install that still holds a pre-Postgres store is sent down the upgrade path in [Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres).
+`CHROMA_API_KEY`, `CHROMA_DATABASE`, `CHROMA_TENANT` and the `chroma_*` keys in `config.yml` do nothing. You can delete them from an old `config.yml` or shell profile. Nothing treats a leftover pre-Postgres store as a migration signal: a box that holds one reads as empty. To migrate it, follow [Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres).
 
 ## Bibliographic enrichment (`nx enrich bib`)
 
@@ -608,7 +608,7 @@ Expiry quarantines; it does not delete (RDR-207). `T2Database.expire(relevance_l
 |---|---|
 | `~/.config/nexus/config.yml` | Global config and credentials |
 | `~/.config/nexus/postgres/` | The nx-provisioned Postgres cluster the service serves T3 from (local `nx init`) |
-| `~/.local/share/nexus/chroma/`, `~/.config/nexus/memory.db`, `~/.config/nexus/catalog/.catalog.db` | Pre-Postgres stores. `nx` only checks whether they exist, to send that install down the upgrade path in [Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres). It never reads or deletes them. Live T2 and the catalog are Postgres tables served by the nexus-service. |
+| `~/.local/share/nexus/chroma/`, `~/.config/nexus/memory.db`, `~/.config/nexus/catalog/.catalog.db` | Pre-Postgres stores. Nothing treats them as a migration signal, so a box holding them reads as empty; `nx doctor` may list them as relics. To migrate them, see [Installs that predate Postgres](migration-runbook.md#installs-that-predate-postgres). `nx` never reads or deletes them. Live T2 and the catalog are Postgres tables served by the nexus-service. |
 | `~/.config/nexus/sessions/` | Legacy per-session records from the retired T1 server (session ID, `created_at`, `tmpdir`); T1 is now service-backed and nothing needs this directory |
 | `~/.config/nexus/index.log` | Background indexing log (written by git hooks) |
 | `~/.config/nexus/cli_lockstep_marker` | The last CLI version confirmed to match the plugin (`NX_LOCKSTEP_MARKER` replaces the path). The version-lockstep SessionStart hook writes it only after a confirmed upgrade. With a missing or stale value, the hook falls back to the CLI's own `nx --version`: a CLI at least as new as the plugin is in lockstep, and an older or unreadable one triggers a new nudge next session. |

@@ -178,6 +178,10 @@ class TestCheckT2SchemaApplied:
         assert advisory.ok is True  # purely informational — never gates
         assert "relic" in advisory.detail and "no path back" in advisory.detail
         assert str(db_path) in advisory.detail
+        # With no detector left, an unmigrated box sees only this row: it must
+        # point at the runbook and must not tell that box to delete its data.
+        assert "Installs that predate Postgres" in advisory.detail
+        assert "never migrated" in advisory.detail and "do NOT delete" in advisory.detail
 
     def test_legacy_file_present_does_not_flip_a_failing_verdict(self, tmp_path, monkeypatch):
         """The advisory is decoupled: a legacy file's presence must not

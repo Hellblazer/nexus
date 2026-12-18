@@ -46,7 +46,7 @@ reflexively — each one names its own remedy.
 
 ## Installs that predate Postgres
 
-A current release does not migrate an install from before the move to Postgres, because the machinery that migrated that data no longer ships, and nothing on a current release looks for one: a box with the old files and no Postgres data reads as empty. The data moves in two hops through the last release that can do it, `conexus==6.18.1`. Two conditions come first:
+A current release does not migrate an install from before the move to Postgres, because the machinery that migrated that data no longer ships, and nothing treats leftover files as a migration signal: a box with the old files and no Postgres data reads as empty (`nx doctor` may list them as relics). The data moves in two hops through the last release that can do it, `conexus==6.18.1`. Two conditions come first:
 
 - The pinned release must talk to a local engine only. Write down your `service_url` and `service_token` if you have them, because the cloud hop needs them again. Then run `nx config unset service_url` and `nx config unset service_token` with the current client (the pinned release has no `nx config unset`), unset `NX_SERVICE_URL`, `NX_SERVICE_TOKEN`, `NX_SERVICE_HOST` and `NX_SERVICE_PORT`, export `NX_LOCAL=1`, and stop any current local service.
 - If an engine of release 7.x or later has already run on this box, do not point the pinned release at that PostgreSQL data directory. Read the data-directory condition in the [runbook](runbooks/installs-that-predate-postgres.md) before step 2.

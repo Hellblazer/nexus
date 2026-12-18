@@ -457,7 +457,6 @@ class TestMakeT3Local:
         nexus-service — ``make_t3`` returns the HttpVectorClient
         singleton (the chroma-daemon leg is retired)."""
         monkeypatch.setenv("NX_LOCAL", "1")
-        monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.setenv("HOME", str(tmp_path))
 
         from nexus.db import make_t3
@@ -478,7 +477,6 @@ class TestMakeT3Local:
         passing ``_client`` short-circuits service dispatch and returns
         the T3Database facade."""
         monkeypatch.setenv("NX_LOCAL", "1")
-        monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.setenv("HOME", str(tmp_path))
         from nexus.db import make_t3
 
@@ -644,7 +642,6 @@ class TestFrecencyOnlyLocalMode:
     @pytest.mark.t2_tenant
     def test_frecency_only_no_crash(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NX_LOCAL", "1")
-        monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.delenv("VOYAGE_API_KEY", raising=False)
         monkeypatch.delenv("CHROMA_API_KEY", raising=False)
 
