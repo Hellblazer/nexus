@@ -62,7 +62,7 @@ _THREAD_ID = thread_session.THREAD_ID
 #: so another process that serves the thread takes the same identity up at once, and a thread that comes back to this process
 #: takes it up again (one ``started_at`` per session). The release runs on a worker of its own, never on the thread that
 #: serves a call (:class:`_Release`): the evicted lease keeps renewing until the release is settled, an attempt that cannot
-#: reach the engine, meets a 5xx or lacks a live token is tried again with back-off (:data:`RELEASE_RETRY_S`), and an answer
+#: reach the engine, meets a 5xx, 408 or 429, or lacks a live token is tried again with back-off (:data:`RELEASE_RETRY_S`), and an answer
 #: that no retry can change (an engine before the route, a promoted seat, another holder) leaves the identity open and held by
 #: this process, whose pid lives, so another process that serves the thread waits, with the held notice, until it exits. A
 #: process exit never releases: it stops the workers and leaves the identity open for the next process.
@@ -165,7 +165,7 @@ class _Release:
     * an attempt (:meth:`IdentityLease.release_identity`) that frees the identity settles it; one the engine refuses for
       good (an engine before the route, a promoted seat, another holder) leaves the identity open and held by this
       process, and settles it;
-    * an attempt that may succeed later (an engine that cannot be reached, a 5xx, a token a refresh cures) is tried again
+    * an attempt that may succeed later (an engine that cannot be reached, a 5xx, 408, 429, a token a refresh cures) is tried again
       after :data:`RELEASE_RETRY_S`, the lease ticking in between, until one of those ends it, or :meth:`cancel`;
     * :meth:`cancel` (the thread came back, or the process is leaving) stops further attempts: one on the wire finishes,
       the others never start. The caller :meth:`wait_settled`, so the lease it builds next never meets a late release.
@@ -180,7 +180,6 @@ class _Release:
         self._on_settled = on_settled
         self._cv = threading.Condition()
         self._cancelled = False
-        self._sending = False
         self._finishing = False
         self._settled = False
 
@@ -218,14 +217,12 @@ class _Release:
                     if self._cancelled:
                         self.outcome = "cancelled"
                         return
-                    self._sending = True
                 try:
                     outcome = self.lease.release_identity()
                 except Exception as exc:  # noqa: BLE001 — never raises by contract; an unforeseen failure is not retried for ever
                     _log.warning("thread_lease_release_failed", thread_id=self.thread_id, error=f"{type(exc).__name__}: {exc}")
                     outcome = identity_lease.REFUSED
                 with self._cv:
-                    self._sending = False
                     if outcome != identity_lease.RETRY:
                         self.outcome = outcome
                         return
