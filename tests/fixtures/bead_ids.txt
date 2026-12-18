@@ -6424,6 +6424,7 @@ nexus-o5q.1
 nexus-o5tc
 nexus-o5vbo
 nexus-o5x2c
+nexus-o5x5r
 nexus-o5xyx
 nexus-o5xyx.1
 nexus-o5xyx.2
