@@ -3,6 +3,7 @@
 package dev.nexus.service.vectors;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * nexus-00wsf residual, review round 2 (finding 4: {@code CrossEncoderReranker}
@@ -70,7 +71,11 @@ public final class AdmissionControlledReranker implements Reranker {
         }
     }
 
-    /** One permit, by the interactive (bounded wait) or the blocking policy; close the result to release it. */
+    /**
+     * One permit, by the interactive (bounded wait) or the blocking policy; close the result to release it.
+     * The close gives the permit back once: a second close is a no-op, because the semaphore counts every
+     * release and one extra would raise the cap on concurrent ONNX work for good (GH #1716).
+     */
     private PermitScopedReranker.Held acquire(String what) {
         try {
             if (interactive) {
@@ -85,6 +90,11 @@ public final class AdmissionControlledReranker implements Reranker {
             throw new PermitScopedReranker.AdmissionInterruptedException(
                     "interrupted awaiting local ONNX admission for " + what, ie);
         }
-        return admission::release;
+        AtomicBoolean released = new AtomicBoolean();
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                admission.release();
+            }
+        };
     }
 }
