@@ -6,6 +6,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [8.10.5] - 2026-12-18
+
+Engine pairing: engine-service-v0.1.213 (prep commit; the pin commit moves it to engine-service-v0.1.214). A client patch off v8.10.4 for GH #1716: the engine's rerank memory fix, partitioned search shipped off by default, and the client half of RDR-270's typed fan-out busy reason.
+
+### Added
+
+- **The client reads the engine's new 503 `search_fanout_exhausted` and raises `SearchFanoutExhausted`.** The partitioned search answers it when it runs out of arm permits or of its fan-out or request budget before every collection finishes. The error is a `VectorServiceError` (code 503) that carries `cut`, `bound_ms`, `collection_count`, `route` and `collections` when the engine sends them. Unlike `search_statement_timeout` a resend can succeed, so the client resends it once, at the response's `Retry-After`, and then raises; it records no machine-wide gateway hold. A combined search that gets it does not split into one call per collection, and a call in which every collection failed with either the statement timeout or the fan-out cut raises `SearchFanoutExhausted` (nexus-w47y6.17, nexus-w47y6.5, nexus-w47y6.10).
+
+### Changed
+
+- **Partitioned multi-collection search (RDR-270) ships off by default in engine-service-v0.1.214.** At the shipped default of 5 arm permits it missed its warm-latency bar (warm p50 about 3x the single walk on a 15-collection search), so `NX_SEARCH_PARTITION` defaults to `off` and every search runs the walk as in 0.1.213. This client still reads the engine's `search_fanout_exhausted` 503 as a typed busy reason (resent once at Retry-After, never refanned), so it is safe against an engine that turns partitioning on.
+
+### Fixed
+
+- **A local rerank no longer exhausts memory on a large lexical union (GH #1716).** The bundled cross-encoder scores in sub-batches of 32 pairs with the ONNX CPU arena off, and holds an admission permit for one sub-batch at a time, so a query embed waiting behind a long rerank is served between sub-batches. A refusal at the ONNX admission gate names the sub-batch and is a typed 503. Measured on 16 cores with 9 permits: at 14 concurrent 296-pair reranks the worst embed wait fell from 77 s (two would-be 503s) to 8.2 s (none); each rerank takes longer (119 s against 78 s) and the batch total is shorter (121 s against 136 s). A heavier storm still refuses embeds against the 10 s admission timeout, later than before. Engine half in engine-service-v0.1.214.
+
 ## [8.10.4] - 2026-12-17
 
 Engine pairing: engine-service-v0.1.213 (`REQUIRED_ENGINE_VERSION` unchanged from 8.10.3). A client and plugin patch off v8.10.3: the Codex Desktop wake change and the RDR-260 subagent git guard set.
