@@ -23,7 +23,7 @@ def codex_group() -> None:
 @click.option("--thread", required=True, type=click.UUID, help="Exact local Desktop thread UUID.")
 @click.option("--identity", required=True, help="Bound mailbox identity from tuple_subscriptions, e.g. i123.")
 @click.option("--once", is_flag=True, help="Stop after one accepted queue submission.")
-@click.option("--idle-only", is_flag=True, help="Check local Desktop rollout turn markers and defer while busy or unknown.")
+@click.option("--idle-only", is_flag=True, help="Required for continuous watching. Read local session log events and defer while busy or unknown.")
 @click.option("--timeout", type=click.IntRange(min=1), help="Stop watching after this many seconds.")
 @click.option("--check", is_flag=True, help="Check the installed hooks and the live thread without watching or queueing.")
 def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check: bool, idle_only: bool) -> None:
@@ -35,6 +35,11 @@ def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check
         raise click.BadParameter("Use the identity after mailbox/ in tuple_subscriptions.", param_hint="--identity")
     if check and (once or timeout is not None):
         raise click.UsageError("--check cannot be combined with --once or --timeout.")
+    if not (check or once or idle_only):
+        raise click.UsageError(
+            "Continuous watching requires --idle-only to prevent queued notices while Desktop is busy. "
+            "This reads the target thread's local session log. Use --once for a single signal without log access."
+        )
     try:
         if check:
             target = codex_wake.check(str(thread), identity)

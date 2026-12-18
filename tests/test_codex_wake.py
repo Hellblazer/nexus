@@ -82,11 +82,34 @@ def test_a_burst_behind_the_same_unhandled_head_cannot_stack_wakes() -> None:
 def test_new_write_after_a_release_can_wake_the_next_idle_turn_only_once() -> None:
     first = census(1)
     more = replace(census(2), available=2, total=2, oldest_claimable_created_at=first.newest_created_at)
-    h = Harness(census(0), first, first, *([first] * 6), *([more] * 12))
+    claimed = replace(first, available=0, claimed=1, oldest_claimable_created_at=None)
+    h = Harness(census(0), first, first, claimed, *([first] * 5), *([more] * 12))
     times = []
     assert h.run(seconds=81, idle_turn=lambda: int(h.now // 15),
                  enqueue=lambda _: times.append(h.now)) == 2
     assert times == [5, 40]
+
+
+@pytest.mark.parametrize("delayed", [True, False])
+@pytest.mark.parametrize("both_acked", [True, False])
+def test_temporarily_hidden_row_in_mixed_batch(delayed: bool, both_acked: bool) -> None:
+    # A is unavailable when the watcher signals B. Both share the same
+    # high-water mark even if A becomes available after B is consumed.
+    mixed = replace(census(2), total=2, available=1 + int(delayed), claimed=int(not delayed), delayed=int(delayed))
+    after = (replace(census(2, False), consumed=2) if both_acked else
+             replace(census(2), consumed=1, oldest_claimable_created_at=census(1).newest_created_at))
+    h = Harness(census(0), mixed, mixed, *([after] * 20))
+    times = []
+    h.run(seconds=81, idle_turn=lambda: int(h.now // 15), enqueue=lambda _: times.append(h.now))
+    assert times == ([5] if both_acked else [5, 35])
+
+
+def test_full_batch_with_a_purged_old_ack_does_not_maroon_the_sixth_row() -> None:
+    burst = replace(census(6), available=6, total=6, consumed=1, oldest_claimable_created_at=census(1).newest_created_at)
+    # Five live rows consumed, but the first retained tombstone expired.
+    rest = replace(census(6), consumed=5)
+    h = Harness(census(0), burst, burst, *([rest] * 10))
+    assert h.run(idle_turn=lambda: 1 if h.now < 10 else 2) == 2
 
 
 def test_new_writes_during_preflight_do_not_starve_the_same_waiting_head() -> None:
@@ -107,6 +130,24 @@ def test_idle_watcher_rechecks_counts_after_readiness_and_defers_to_a_later_turn
     h = Harness(census(0), census(1), census(1, False), census(2), census(2))
     assert h.run(once=True, idle_turn=lambda: 9) == 1
     assert h.now == 10
+
+
+def test_rebind_during_fresh_census_prevents_admission() -> None:
+    h = Harness(census(0), census(1), census(1))
+
+    calls = 0
+
+    def read() -> SubspaceCensus:
+        nonlocal calls
+        counts = next(h.counts)
+        calls += 1
+        if calls == 3:
+            h.owner = replace(OWNER, generation=9)
+        return counts
+
+    with pytest.raises(wake.WakeError, match="binding"):
+        h.run(once=True, idle_turn=lambda: 1, census=read)
+    assert not h.queued
 
 
 def test_new_turn_during_preflight_prevents_admission() -> None:
@@ -174,6 +215,49 @@ def test_idle_marker_is_thread_specific_and_ignores_message_text(tmp_path: Path)
     assert probe() is not None
     path.write_text(event("user_message", message="no lifecycle metadata"))
     assert probe() is None
+
+
+@pytest.mark.parametrize("extra", [[], ["--timeout", "86400"]])
+def test_regular_watcher_cannot_silently_stack_notices_or_read_a_session_log(
+    monkeypatch: pytest.MonkeyPatch, extra: list[str],
+) -> None:
+    monkeypatch.setattr(wake, "run", lambda *a, **kw: pytest.fail("should not arm"))
+    result = CliRunner().invoke(codex_group, ["wake", "--thread", THREAD, "--identity", IDENTITY, *extra])
+    assert result.exit_code == 2 and "--idle-only" in result.output
+
+
+def test_one_shot_can_still_run_without_session_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(wake, "run", lambda *a, **kw: calls.append(kw) or 1)
+    result = CliRunner().invoke(codex_group, ["wake", "--thread", THREAD, "--identity", IDENTITY, "--once"])
+    assert result.exit_code == 0 and len(calls) == 1
+    assert calls[0]["once"] and not calls[0]["idle_only"]
+
+
+def test_seven_busy_arrivals_drained_in_turn_then_one_real_idle_arrival() -> None:
+    # One new write per cooldown window. Each is acknowledged by the active turn.
+    snapshots = [census(0)]
+    for stamp in range(1, 8):
+        snapshots.extend([census(stamp)] * 3 + [census(stamp, False)] * 3)
+    h = Harness(*snapshots, census(8), census(8))
+    times = []
+    assert h.run(seconds=216, idle_turn=lambda: None if h.now <= 210 else 123,
+                 enqueue=lambda _: times.append(h.now)) == 1
+    assert times == [215]
+
+
+def test_unadmitted_claim_released_after_busy_turn_still_wakes() -> None:
+    claimed = replace(census(1), available=0, claimed=1, oldest_claimable_created_at=None)
+    h = Harness(census(0), claimed, census(1), census(1))
+    assert h.run(seconds=11, idle_turn=lambda: None if h.now < 10 else 7) == 1
+    assert h.queued == [OWNER]
+
+
+def test_claim_acked_before_idle_leaves_nothing_to_wake_for() -> None:
+    claimed = replace(census(1), available=0, claimed=1, oldest_claimable_created_at=None)
+    h = Harness(census(0), claimed, census(1, False), census(1, False))
+    assert h.run(seconds=16, idle_turn=lambda: 7) == 0
+    assert not h.queued
 
 
 def test_cli_idle_only_uses_the_requested_thread(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -568,8 +652,9 @@ def test_bound_thread_real_engine_wakes_only_current_recipient_without_consuming
             wake.HttpTupleStore(base_url=client.base_url, tenant=client.tenant)
         ) as store:
             ids = []
-            rollout = _rollout(home)
-            rollout.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n')
+            if idle_only:
+                rollout = _rollout(home)
+                rollout.write_text('{"type":"event_msg","payload":{"type":"task_started"}}\n')
             deferred = []
 
             def on_armed(line: str) -> None:
