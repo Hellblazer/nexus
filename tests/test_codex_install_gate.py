@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # owner: plugin
-# guards: nexus-hxa24; scripts/codex/install_gate.py
+# guards: nexus-hxa24, nexus-c6t9v.1.7; scripts/codex/install_gate.py
 # class: U
 """The Codex install gate (RDR-268): its measures as unit tests, and the gate itself against a real Codex CLI.
 
 ``scripts/codex/install_gate.py`` installs this tree's wheel and the rendered Codex packages into a throwaway
 ``CODEX_HOME`` with the Codex CLI, then checks what Codex shows the model and starts. The unit tests need no Codex. The
-integration test runs the whole gate and is the only test that needs the CLI: it runs whenever the CLI is found
+install and mail privacy integration tests need the CLI. They run whenever the CLI is found
 (``NX_CODEX_BIN``, ``codex`` on PATH, or the ChatGPT app's copy) and is skipped only where there is none. A leg that
 expects Codex sets ``NX_CODEX_GATE_REQUIRED=1``, and the same absence then fails the test. Run it with
 ``uv run pytest tests/test_codex_install_gate.py -m integration``.
@@ -16,18 +16,29 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import textwrap
 import time
+import tomllib
+from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import pytest
 
+from nexus.db.t2.http_tuple_store import HttpTupleStore
 from tests._module_seam import setattr_in
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import install_gate as gate  # noqa: E402
+from phase3_ctx import Ctx, TurnSession, nexus_server_config, plugin_hooks, trust_block  # noqa: E402
+from phase3_fixture import FixtureModel  # noqa: E402
+from phase3_home import Capabilities, Sandbox, detect_source  # noqa: E402
+from phase3_mcp import tool_text  # noqa: E402
+from phase3_runs import tool_call  # noqa: E402
 
 
 def _tool(name: str, description: str = "d", properties: dict | None = None, **extra) -> dict:
@@ -347,15 +358,20 @@ def test_the_gate_environment_carries_no_user_credentials_or_config(tmp_path, mo
 # -- the gate on a real Codex ------------------------------------------------------------------------------------------
 
 
-@pytest.mark.integration
-def test_the_install_gate_passes_on_a_real_codex(tmp_path) -> None:
+@pytest.fixture
+def required_codex() -> Path:
     codex = gate.locate_codex()
     if codex is None:
         message = f"no Codex CLI (set {gate.CODEX_BIN_ENV}, or put codex on PATH)"
         if os.environ.get(gate.REQUIRED_ENV) == "1":
             pytest.fail(f"{message}; {gate.REQUIRED_ENV}=1 says this leg expects one")
         pytest.skip(message)
-    report = gate.run_gate(tmp_path / "work", codex)
+    return codex
+
+
+@pytest.mark.integration
+def test_the_install_gate_passes_on_a_real_codex(tmp_path: Path, required_codex: Path) -> None:
+    report = gate.run_gate(tmp_path / "work", required_codex)
     assert report.ok, report.render()
     # a gate that examined nothing passes on nothing: every count below is what a full run looks at
     assert report.counts["plugins installed"] == 3
@@ -364,6 +380,81 @@ def test_the_install_gate_passes_on_a_real_codex(tmp_path) -> None:
     assert report.counts["servers started"] >= 6  # three servers in the plugin's form, three again at user level
     assert report.counts["tools measured"] >= 100
     assert len(report.checks) >= 40
+
+
+@pytest.mark.integration
+def test_mailbox_body_stays_out_of_parent_and_fork_model_input(
+    tmp_path: Path, required_codex: Path, t2_service_env: str,
+) -> None:
+    """nexus-c6t9v.1.7: a fork can inherit earlier hook output, but subsequent reads belong to the new mailbox."""
+    base = os.environ["NX_SERVICE_URL"]
+    endpoint = urlsplit(base)
+    assert endpoint.hostname == "127.0.0.1" and endpoint.port and endpoint.scheme == "http"
+    box = Sandbox(work=tmp_path / "profile", codex=required_codex, bin_dirs=[Path(sys.executable).parent])
+    market = tmp_path / "market"
+    subprocess.run([sys.executable, str(ROOT / "scripts/build_codex_plugins.py"), "--local", "--output", str(market)],
+                   check=True, cwd=ROOT, timeout=60)
+    roots = box.install(detect_source(market), plugins=["conexus"])
+    ctx = Ctx(box, Capabilities(), roots)
+    server = Path(sys.executable).with_name("nx-mcp-codex")
+    assert server.is_file()
+    token = os.environ["NX_SERVICE_TOKEN"]
+    env = box.env({"NX_SERVICE_HOST": endpoint.hostname, "NX_SERVICE_PORT": str(endpoint.port),
+                   "NX_SERVICE_TOKEN": token, "NX_STORAGE_BACKEND": "service", "NX_MCP_HOST": "codex",
+                   "NX_ALLOW_PROD_WRITE": "Codex fork privacy test writes only to the pytest loopback tenant"})
+    with FixtureModel() as model, closing(HttpTupleStore(base_url=base, tenant="default", _token=token)) as store:
+        box.write_config(model.config() + nexus_server_config(str(server), env))
+        cfg = tomllib.loads((box.codex_home / "config.toml").read_text())
+        assert cfg["model_provider"] == "fixture" and not box.has_auth
+        assert cfg["model_providers"]["fixture"]["base_url"] == f"http://127.0.0.1:{model.port}/v1"
+        with ctx.app() as app:
+            mail, = [h for h in plugin_hooks(app, box) if h.get("tool") == "mailbox_peek"]
+        box.write_config(trust_block([mail]))
+        with ctx.app() as app:
+            parent, _ = ctx.thread(app, box)
+
+            def address(thread: str) -> str:
+                result = tool_call(app, thread, "tuple_subscriptions")
+                assert not result.get("isError")
+                space = json.loads(tool_text(result))["subspace"]
+                assert space.startswith("mailbox/i")
+                return space
+
+            def prompt(thread: str, text: str) -> str:
+                before = len(model)
+                observed = TurnSession(ctx, box, app, model, thread, roots).prompt(text, timeout=45)
+                assert observed.hook_ran, observed.hook_status
+                captured = model.inputs_since(before)
+                assert text in captured
+                return captured
+
+            def queue(space: str, body: str) -> str:
+                keys = {"to": space.split("/")[1]}
+                ref = store.out(space, keys, {"from": "i1", "kind": "test"}, body, nonce=uuid4().hex)
+                # IDs exclude bodies. A dropped body would otherwise look like a successful privacy check.
+                assert any(row.id == ref and row.body == body for row in store.rd(space, keys, n=2))
+                return ref
+
+            mailbox = address(parent)
+            canary = "RDR268_PRIVATE_" + uuid4().hex
+            ref = queue(mailbox, canary)
+            parent_prompt = "parent-" + uuid4().hex
+            original = prompt(parent, parent_prompt)
+            assert f"Nexus mailbox reference {ref}" in original
+            assert canary not in original
+            fork = app.rpc("thread/fork", {"threadId": parent, "cwd": str(box.project), "sandbox": "read-only",
+                                           "approvalPolicy": "never"})["thread"]["id"]
+            child_mailbox = address(fork)
+            assert fork != parent and child_mailbox != mailbox
+            # The original reference can be in copied history. A later reference cannot be.
+            parent_only = queue(mailbox, canary)
+            child_body = "RDR268_CHILD_" + uuid4().hex
+            child_ref = queue(child_mailbox, child_body)
+            inherited = prompt(fork, "child-" + uuid4().hex)
+            assert parent_prompt in inherited, "the model saw no parent history"
+            assert f"Nexus mailbox reference {child_ref}" in inherited
+            assert parent_only not in inherited
+            assert canary not in inherited and child_body not in inherited
 
 
 def test_the_gates_stop_sample_is_an_input_the_hook_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
