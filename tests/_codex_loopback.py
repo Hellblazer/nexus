@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import queue
+import shutil
 import subprocess
 import threading
 import time
@@ -20,7 +21,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-BINARY = os.environ.get("RDR268_CODEX") or "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+# RDR268_CODEX, else a codex on PATH (a lab host), else the ChatGPT app's bundled CLI (the laptop).
+BINARY = (os.environ.get("RDR268_CODEX") or shutil.which("codex")
+          or "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
 GATE_ENV = "NX_CODEX_GATE_REQUIRED"
 
 
