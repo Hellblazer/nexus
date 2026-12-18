@@ -1055,7 +1055,9 @@ engine outage, a 5xx or a token the lease can mint again (1, 2, 5, 15, then ever
 lapsed, until the release lands. A thread that returns to the first process
 cancels a pending release and waits for one already sent; it then takes the
 identity up again (at the next generation if the release landed). Process exit
-never releases.
+cancels the workers and starts no release; a send already on the wire may still
+land, which only frees the identity for the next process. A transient failure is
+retried for as long as the process lives (every 30 seconds once backed off).
 
 The engine accepts the release from either credential only when the request
 names the holder's own process: the host must be the holder's (`other_host`
