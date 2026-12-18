@@ -58,32 +58,67 @@ public final class AdmissionControlledReranker implements Reranker {
      * A {@link PermitScopedReranker} (the local cross-encoder, the only reranker wrapped in production) takes
      * a permit for each sub-batch, so a wide rerank never holds one across the whole call (GH #1716). Any
      * other delegate keeps one permit for the whole call. The semaphore is fair, so a waiter queued while a
-     * sub-batch runs is served before the rerank's next acquire.
+     * sub-batch runs is served before the rerank's next acquire. The gate also takes the rerank's remaining
+     * time as a bound on the wait, so a rerank with a deadline does not queue past it.
      */
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK) {
         if (delegate instanceof PermitScopedReranker scoped) {
-            return scoped.rerank(query, documents, topK, (subBatch, subBatches) ->
-                    acquire("interactive rerank sub-batch " + subBatch + " of " + subBatches));
+            return scoped.rerank(query, documents, topK, new PermitScopedReranker.Gate() {
+                @Override
+                public PermitScopedReranker.Held acquire(int subBatch, int subBatches) {
+                    return AdmissionControlledReranker.this.acquire(what(subBatch, subBatches), UNBOUNDED);
+                }
+
+                @Override
+                public PermitScopedReranker.Held acquire(int subBatch, int subBatches, long maxWaitNanos) {
+                    return AdmissionControlledReranker.this.acquire(what(subBatch, subBatches), maxWaitNanos);
+                }
+
+                private String what(int subBatch, int subBatches) {
+                    return "interactive rerank sub-batch " + subBatch + " of " + subBatches;
+                }
+            });
         }
-        try (PermitScopedReranker.Held held = acquire("interactive rerank")) {
+        try (PermitScopedReranker.Held held = acquire("interactive rerank", UNBOUNDED)) {
             return delegate.rerank(query, documents, topK);
         }
     }
+
+    /** The {@code maxWaitNanos} of an acquire with no limit of its own. */
+    private static final long UNBOUNDED = Long.MAX_VALUE;
 
     /**
      * One permit, by the interactive (bounded wait) or the blocking policy; close the result to release it.
      * The close gives the permit back once: a second close is a no-op, because the semaphore counts every
      * release and one extra would raise the cap on concurrent ONNX work for good (GH #1716).
+     *
+     * @param maxWaitNanos the caller's own time limit on the wait, or {@link #UNBOUNDED}. When it is shorter
+     *                     than the interactive timeout it ends the wait, and the refusal is a
+     *                     {@link PermitScopedReranker.WaitBudgetExpiredException}, not an admission timeout.
      */
-    private PermitScopedReranker.Held acquire(String what) {
+    private PermitScopedReranker.Held acquire(String what, long maxWaitNanos) {
         try {
             if (interactive) {
-                if (!admission.tryAcquire(admission.queryTimeoutMs())) {
+                long waitMs = admission.queryTimeoutMs();
+                boolean limitedByCaller = false;
+                if (maxWaitNanos != UNBOUNDED) {
+                    long limitMs = ceilMillis(maxWaitNanos);
+                    if (limitMs < waitMs) {
+                        waitMs = limitMs;
+                        limitedByCaller = true;
+                    }
+                }
+                if (!admission.tryAcquire(waitMs)) {
+                    if (limitedByCaller) {
+                        throw new PermitScopedReranker.WaitBudgetExpiredException();
+                    }
                     throw LocalOnnxAdmission.admissionTimeoutException(what, admission.queryTimeoutMs());
                 }
-            } else {
+            } else if (maxWaitNanos == UNBOUNDED) {
                 admission.acquireInterruptible();
+            } else if (!admission.tryAcquire(ceilMillis(maxWaitNanos))) {
+                throw new PermitScopedReranker.WaitBudgetExpiredException();
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
@@ -96,5 +131,9 @@ public final class AdmissionControlledReranker implements Reranker {
                 admission.release();
             }
         };
+    }
+
+    private static long ceilMillis(long nanos) {
+        return nanos <= 0L ? 0L : (nanos + 999_999L) / 1_000_000L;
     }
 }

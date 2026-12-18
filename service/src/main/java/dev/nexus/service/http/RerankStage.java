@@ -3,6 +3,7 @@
 package dev.nexus.service.http;
 
 import dev.nexus.service.vectors.Reranker;
+import dev.nexus.service.vectors.RerankDeadlineExceededException;
 import dev.nexus.service.vectors.RerankUpstreamException;
 import dev.nexus.service.vectors.UpstreamAuthException;
 import dev.nexus.service.vectors.UpstreamRateLimitedException;
@@ -44,6 +45,13 @@ import java.util.Map;
  * one layer up). Caller errors ({@link IllegalArgumentException}, e.g. the
  * 1000-doc cap) propagate to the handler's 400 mapping — a bad request is not
  * a degrade.
+ *
+ * <p><strong>A local rerank that runs out of time degrades the same way</strong> (GH #1716): when the
+ * cross-encoder reports that the earlier of the request deadline and the rerank budget passed
+ * ({@link RerankDeadlineExceededException}), the result is the rows in the order they had before the rerank,
+ * {@code rerank_degraded=true}, no {@code rerank_score} on any row, one {@code event=rerank_deadline_exceeded}
+ * log line, and a 200, never a 503. {@link #applyUnion} stops its later calls and drops the scores of its
+ * earlier ones, so scored and unscored rows are never ranked together.
  *
  * <p>Rows whose {@code content} is null/blank (reference-only chunks, RDR-169
  * G4) cannot be scored: they are excluded from the scoring call and rank below
@@ -112,6 +120,15 @@ public final class RerankStage {
      */
     Map<String, Object> apply(String query, List<Map<String, Object>> rows, Integer topK,
                               Integer maxCandidates) {
+        return apply(query, rows, topK, maxCandidates, null);
+    }
+
+    /**
+     * @param deadlineHit when not null, {@code [0]} is set to true if this call degraded because the local
+     *                    rerank ran out of time (see {@link RerankDeadlineExceededException})
+     */
+    private Map<String, Object> apply(String query, List<Map<String, Object>> rows, Integer topK,
+                                      Integer maxCandidates, boolean[] deadlineHit) {
         if (maxCandidates != null && maxCandidates < 1) {
             throw new IllegalArgumentException(
                     "rerank_max_candidates must be at least 1, got " + maxCandidates);
@@ -168,6 +185,14 @@ public final class RerankStage {
                      e.retryAfterSeconds(), e.getMessage());
             return degrade(rows, topK, "Voyage AI is rate limiting the reranker (retry after ~"
                     + e.retryAfterSeconds() + "s): " + e.getMessage(), e.retryAfterSeconds());
+        } catch (RerankDeadlineExceededException e) {
+            // GH #1716: a local rerank that ran out of its time (the earlier of the request deadline and the
+            // rerank budget) is a degraded search, not a failed one: the rows return in the order they had
+            // before the rerank, no row carries a score from the sub-batches that finished, and nothing is a 503.
+            log.warn("event=rerank_deadline_exceeded sub_batches_done={} sub_batches={} elapsed_ms={} docs={}",
+                     e.subBatchesDone(), e.subBatches(), e.elapsedMs(), documents.size());
+            if (deadlineHit != null) deadlineHit[0] = true;
+            return degrade(rows, topK, e.getMessage());
         } catch (RerankUpstreamException | UpstreamAuthException e) {
             log.warn("event=rerank_degraded reason=upstream_failure error=\"{}\"", e.getMessage());
             return degrade(rows, topK, e.getMessage());
@@ -230,10 +255,21 @@ public final class RerankStage {
             return apply(query, primary, topK, maxCandidates);
         }
         List<Map<String, Object>> envelopes = new ArrayList<>();
-        envelopes.add(apply(query, primary, null, maxCandidates));
-        for (int from = 0; from < extras.size(); from += maxDocsPerCall) {
+        boolean[] deadlineHit = new boolean[1];
+        envelopes.add(apply(query, primary, null, maxCandidates, deadlineHit));
+        for (int from = 0; from < extras.size() && !deadlineHit[0]; from += maxDocsPerCall) {
             envelopes.add(apply(query, extras.subList(from, Math.min(extras.size(), from + maxDocsPerCall)),
-                                null, null));
+                                null, null, deadlineHit));
+        }
+        if (deadlineHit[0]) {
+            // GH #1716: one call ran out of time, so no call's scores are used (rows scored in an earlier call
+            // would otherwise rank above rows that were never scored) and no later call starts: every row
+            // returns in its input order, the vector rows then the lexical extras.
+            List<Map<String, Object>> input = new ArrayList<>(primary.size() + extras.size());
+            input.addAll(primary);
+            input.addAll(extras);
+            Map<String, Object> last = envelopes.get(envelopes.size() - 1);
+            return envelope(truncate(input, topK), true, null, (String) last.get("rerank_error"));
         }
         List<Map<String, Object>> scored = new ArrayList<>();
         List<Map<String, Object>> unscored = new ArrayList<>();
