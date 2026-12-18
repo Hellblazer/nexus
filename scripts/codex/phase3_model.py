@@ -36,6 +36,7 @@ class Status(enum.StrEnum):
     PASS = "pass"
     FAIL = "fail"
     SKIP = "skip"
+    INCONCLUSIVE = "inconclusive"  # the run could not exercise the scenario (a model turn ended first): never counted as a pass
 
 
 class Tier(enum.StrEnum):
@@ -80,7 +81,7 @@ def rollup(results: Sequence[Result], beads: Sequence[str]) -> dict[str, dict[st
     for bead in beads:
         mine = [r for r in results if r.bead == bead]
         core = [r for r in mine if r.tier == Tier.BEAD]
-        open_ = [r for r in core if r.status == Status.SKIP]
+        open_ = [r for r in core if r.status in (Status.SKIP, Status.INCONCLUSIVE)]  # an inconclusive run is not a pass
         if any(r.status == Status.FAIL for r in mine):
             verdict = "fail"
         elif core and not open_:

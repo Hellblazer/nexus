@@ -53,10 +53,11 @@ def identity_generation(engine: StubIdentityEngine, who: str) -> int:
 
 
 def reference_line(model_input: str, tuple_id: str) -> str:
-    """The notice text the prompt carried for *tuple_id* (``Nexus mailbox reference <id> <sender label>``), up to the end of its
-    JSON string, or ''. The fixture model's request is JSON, so the line break is an escape, not a newline."""
-    found = re.search(rf"Nexus mailbox reference {re.escape(tuple_id)}[^\"\\]*", model_input)
-    return found.group(0) if found else ""
+    """The line the prompt carried for *tuple_id* (``Nexus mailbox reference <id> <sender label>``), up to its end, or ''. The
+    line ends at a line break, a quote or a backslash (a JSON-escaped break in the fixture model's request); it never runs past
+    the line, so the label can be compared with the product's confirmed form for equality."""
+    found = re.search(rf"Nexus mailbox reference {re.escape(tuple_id)}[^\n\r\"\\]*", model_input)
+    return found.group(0).rstrip() if found else ""
 
 
 def nx_pids(app: Any) -> set[int]:
@@ -233,7 +234,7 @@ def check_mcp_reload(ctx: Ctx) -> None:
         if generation_before != generation_after:
             return Status.FAIL, (f"the identity's generation changed across the reload: {generation_before} before, "
                                  f"{generation_after} after")
-        if not sender or f"from {sender}" not in label or any(w in label for w in ("unverified", "unattested", "not shown", "no sender")):
+        if not sender or label != f"Nexus mailbox reference {second} from {sender}":  # the product's confirmed form, exactly
             return Status.FAIL, (f"after the reload the reference to {second[:12]} did not name a confirmed sender "
                                  f"(expected from {sender}); the prompt carried {label!r}; the engine's session index "
                                  f"{dict(engine.session_index)}")
@@ -243,7 +244,7 @@ def check_mcp_reload(ctx: Ctx) -> None:
                        f"after an unchanged-config reload {kept}/{len(pids)} servers were kept, {reads} mailbox read(s) carried the Codex "
                        f"thread's own identity {who}, and the next prompt showed a peer's message ({second[:12]}) that {taken}; "
                        f"the reference names a confirmed sender ({sender}), and the identity's generation matched before and after the "
-                       f"reload ({generation_before}); the thread ran under sandbox {s.policy['applied_sandbox']} with approval "
+                       f"reload ({generation_before}, the stand-in engine's holder record keyed on the stub process's host, pid and start); the thread ran under sandbox {s.policy['applied_sandbox']} with approval "
                        f"{s.policy['applied_approval']}, read back from thread/start; the input was observed through {s.observed_via}",
                        f"kept {kept}/{len(pids)}")
 
@@ -389,6 +390,7 @@ def check_resume(ctx: Ctx) -> None:
                     if mints(engine) != minted:
                         raise AssertionError(f"resume of a loaded thread minted a new identity (mints {minted} -> {mints(engine)}, "
                                              f"nx-mcp pids {sorted(pids)} -> {sorted(nx_pids(s.app))})")
+                    gen_before_unload = identity_generation(engine, who)
                     status = unload_thread(ctx, s)
                     resume_thread(s, "resume-unloaded")
                     window = ctx.clock()
@@ -409,12 +411,19 @@ def check_resume(ctx: Ctx) -> None:
                                              f"; hook {str(unloaded_hook(s))[:300]}") from None
                     if mints(engine) != minted:
                         raise AssertionError("resume of an unloaded thread minted a new identity instead of binding the thread's own")
+                    # the new App Server's stub binds on its first call (the prompt above), and the previous process is gone (the bind's
+                    # holder_gone verdict): the seat moves one generation. The rule is the stand-in engine's, not the product's engine.
+                    gen_after_resume = identity_generation(engine, who)
+                    if gen_after_resume != gen_before_unload + 1:
+                        raise AssertionError(f"the unloaded resume moved the generation {gen_before_unload} -> {gen_after_resume}, not "
+                                             f"{gen_before_unload + 1} (the stand-in's holder_gone rule)")
             finally:
                 if s.app is not first_app:  # the App Server started by unload_thread is this check's to end
                     s.app.__exit__(None, None, None)
         return ok(f"loaded: thread/resume in place, {loaded_reads} mailbox read(s) as {who}, a new message delivered; unloaded: "
                   f"{status}, then thread/resume on a new App Server, {unloaded_reads} read(s) as {who}, a new message delivered; no "
-                  "identity minted in either case (the generation is not compared in this part)")
+                  "identity minted in either case; the unloaded resume moved the generation by one (the stand-in's holder_gone rule, "
+                  "checked against the stand-in's rule, not the product's engine)")
 
     def denial() -> tuple[Status, str]:
         """A second thread and a fork get no access to the first thread's mailbox through the owner-only read: their reads carry
@@ -464,41 +473,60 @@ def check_resume(ctx: Ctx) -> None:
                   "and the parent still got it. The fork's history carries the parent's earlier references; only what the fork's own "
                   "read returned counts, and the prompt input holds only what that prompt added")
 
-    def stale() -> tuple[Status, str]:
-        """A read that passed its token check is held. While it is held the thread's binding is superseded, then the held read goes
-        to its final authorization check: the answer must be 401 and no row, and the mail stays pending."""
+    def stale(mode: str) -> tuple[Status, str]:
+        """A read that passed its token check is held, then its binding changes: ``superseded`` (another process takes the seat,
+        ``supersede``) or ``ended`` (the identity's seat ends, ``end_identity``). The engine's fence refuses the final check with
+        409 ``generation_superseded`` or 409 ``identity_not_held`` (IdentityFence.java 136-151: 401 is expiry only). The prompt shows
+        a notice and no data, the mail stays pending, and a process that takes the identity over reads it."""
         ctx.turn_gate()
-        with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session("stale", engine=engine) as s:
+        want = "generation_superseded" if mode == "superseded" else "identity_not_held"
+        with StubIdentityEngine(life_s=3600, clock=ctx.clock) as engine, ctx.turn_session(f"stale-{mode}", engine=engine) as s:
             s.prompt("warm: bind the thread")
             who = codex_identity(engine)
             with MailPeer(ctx, engine) as peer:
-                pending_mail = peer.send(who, "phase3 marker behind a superseded binding")
+                pending_mail = peer.send(who, "phase3 marker behind a changed binding")
                 engine.pause_reads(1)
-                superseded: list[int] = []
+                changed: list[int] = []
 
-                def supersede_once_held() -> None:
+                def change_once_held() -> None:
                     if engine.wait_paused(60):
-                        superseded.append(engine.supersede(who))
+                        if mode == "superseded":
+                            changed.append(engine.supersede(who))
+                        else:
+                            engine.end_identity(who)
+                            changed.append(1)
                     engine.release_read()
 
-                helper = threading.Thread(target=supersede_once_held, daemon=True)
+                helper = threading.Thread(target=change_once_held, daemon=True)
                 helper.start()
-                p = s.prompt("check mail behind a superseded binding")
+                p = s.prompt("check mail behind a changed binding")
                 helper.join(90)
-                if not superseded or superseded[0] < 1:
-                    raise AssertionError("no read was held after its token check, so nothing was superseded")
-                answers = [code for _, code in engine.finished]
-                if answers != [401]:
-                    raise AssertionError(f"the held read's final check answered {answers}, not 401")
+                if not changed or changed[0] < 1:
+                    raise AssertionError("no read was held after its token check, so the binding was never changed")
+                codes = [code for _, code in engine.finished]
+                if codes != [409]:
+                    raise AssertionError(f"the held read's final check answered {codes}, not 409")
+                if engine.finished_errors != [want]:
+                    raise AssertionError(f"the held read's final check refused with {engine.finished_errors}, not {want!r}")
                 if pending_mail in p.model_input:
-                    raise AssertionError("the held read with a superseded binding returned the mail")
+                    raise AssertionError("the held read with a changed binding returned the mail")
+                if p.notices < 1:
+                    raise AssertionError("the prompt showed no notice for the refused read")
                 if pending_mail not in [m.id for m in engine.pending(who)]:
                     raise AssertionError("the mail left the pending list although no read was answered with it")
-                healthy = s.prompt("healthy prompt after the superseded read")
-                recovered = pending_mail in healthy.model_input
-        return ok(f"the read passed its token check, the binding was superseded ({superseded[0]} token(s)), and its final check "
-                  f"answered 401 with no rows; the prompt showed {p.notices} notice(s) and no reference; the mail stayed pending. "
-                  f"The next prompt {'showed the mail again (a fresh bind under the same identity)' if recovered else 'did not show it'}")
+                # recoverable: a process takes the identity over and reads through it
+                gen = identity_generation(engine, who)
+                code, took = engine.handle("POST", f"/v1/identity/{who}/bind", None, {
+                    "event": "takeover", "expected_generation": gen, "host": "recovery-host", "pid": 1, "started_at": 1,
+                    "proc_start": "2026-12-18T00:00:00Z"})
+                if code != 200:
+                    raise AssertionError(f"the recovering process could not take {who} over: {code} {took}")
+                code, read = engine.handle("POST", "/v1/tuples/mailbox_peek", took["identity_token"], {})
+                if code != 200 or pending_mail not in [m["id"] for m in read.get("messages", [])]:
+                    raise AssertionError(f"after the takeover the identity's read answered {code} without the mail")
+        return ok(f"the held read passed its token check, the binding changed ({mode}), and its final check answered 409 {want} with no "
+                  f"rows; the prompt showed {p.notices} notice(s) and no reference; the mail stayed pending, and a takeover by another "
+                  f"process read it back under {who}")
 
     def interrupt() -> tuple[Status, str]:
         """An interrupt during a held read, and after the hook's output with the model's reply held: each leaves the mail pending and
@@ -540,34 +568,87 @@ def check_resume(ctx: Ctx) -> None:
                                          f"an unsince'd read by the identity shows the mail: {during_read in visible}; "
                                          f"hook run {str(healthy.hook)[:500]}") from None
                 notes.append("during the read: turn interrupted, the mail pending, and the next prompt delivered it")
-                # after the hook's output: the model's reply is held, the hook has run, then the turn is interrupted
+                # after the hook's output: the hook has run and reported the new reference, then the turn is interrupted. A fixture
+                # model holds its reply, so the gate is the model's request; a real model's request is not seen, so the gate is the
+                # hook's own completion carrying this reference, and the interrupt follows at once while the turn is still active.
                 after_hook = peer.send(who, "phase3 marker interrupted after the hook output")
+                real = ctx.real_model
                 s.model.hold()
-                model_before, since = len(s.model), ctx.clock()
-                turn_id = s.app.rpc("turn/start", {"threadId": s.thread, "input": [{"type": "text", "text": "interrupted after the hook"}]})["turn"]["id"]
-                end = since + 60
-                while (len(s.model) <= model_before or not any(
-                        e.get("method") == "hook/completed" and e["_at"] >= since for e in s.app.events)) and ctx.clock() < end:
-                    ctx.sleep(0.05)
-                if len(s.model) <= model_before:
+                try:
+                    model_before = len(s.model)
+                    since = ctx.clock()
+                    turn_id = s.app.rpc("turn/start", {"threadId": s.thread, "input": [{"type": "text", "text": "interrupted after the hook"}]})["turn"]["id"]
+                    end = since + 60
+
+                    def hooked() -> bool:
+                        return any(e.get("method") == "hook/completed" and e["_at"] >= since and after_hook in json.dumps(e) for e in s.app.events)
+
+                    def turn_ended() -> bool:
+                        return any(e.get("method") == "turn/completed" and e["_at"] >= since and e.get("params", {}).get("threadId") == s.thread
+                                   for e in s.app.events)
+
+                    def gate_open() -> bool:
+                        # real: the hook completed with this reference in its output. fixture: the fixture model holds its request,
+                        # which it took after the hook completed (the fixture's hook event does not carry the reference id)
+                        if real:
+                            return hooked()
+                        return len(s.model) > model_before
+
+                    while ctx.clock() < end and not turn_ended() and not gate_open():
+                        ctx.sleep(0.05)
+                    if turn_ended():
+                        if not real:
+                            raise AssertionError("the fixture turn ended before the interrupt was sent")
+                        ended = [e for e in s.app.events if e.get("method") == "turn/completed" and e["_at"] >= since]
+                        status_early = str(ended[0].get("params", {}).get("turn", {}).get("status"))
+                        return Status.INCONCLUSIVE, (f"the turn ended {status_early!r} before the interrupt was sent, so the interrupt "
+                                                     "after the hook was not exercised; the verdict is not a pass")
+                    if not gate_open() and real:
+                        s.app.rpc("turn/interrupt", {"threadId": s.thread, "turnId": turn_id})
+                        return Status.INCONCLUSIVE, ("a real model turn did not report the mail to the hook within 60 s, so there was no "
+                                                     "output to interrupt after; the verdict is not a pass")
+                    if not gate_open():
+                        raise AssertionError("the hook never reported the mail after the turn began, so there was no output to interrupt after; "
+                                             f"events since the turn: {[e.get('method') for e in s.app.events if e.get('_at', 0) >= since]}; "
+                                             f"model requests since: {len(s.model) - model_before}")
+                    s.app.rpc("turn/interrupt", {"threadId": s.thread, "turnId": turn_id})
+                    done = s.app.until(lambda m: m.get("method") == "turn/completed" and m.get("params", {}).get("threadId") == s.thread, 60)
+                finally:
                     s.model.release()
-                    raise AssertionError("the model never got the request, so there was no output to interrupt after")
-                s.app.rpc("turn/interrupt", {"threadId": s.thread, "turnId": turn_id})
-                done = s.app.until(lambda m: m.get("method") == "turn/completed" and m.get("params", {}).get("threadId") == s.thread, 60)
-                s.model.release()
                 status = str(done["params"].get("turn", {}).get("status"))
+                handling = who_handled(engine, s.tool_calls, since)
+                if any(m == after_hook for m, _t, _tool in handling.by_model):
+                    return Status.INCONCLUSIVE, (f"the turn ended {status!r} and a model tool call touched the mail after the hook; "
+                                                 "that is the model's own consumption, so the interrupt verdict is not a pass")
                 if status != "interrupted":
+                    if real:
+                        return Status.INCONCLUSIVE, (f"the turn ended {status!r} before the interrupt took effect; the verdict is not a pass")
                     raise AssertionError(f"the turn interrupted after the hook ended {status!r}, not 'interrupted'")
+                if any(m == after_hook for m, _t in handling.unexplained):
+                    raise AssertionError("a request that no model tool call explains took the mail sent after the hook")
+                if after_hook not in [m.id for m in engine.pending(who)]:
+                    raise AssertionError("the mail left the pending list after an interrupt that followed the hook")
                 token = [i.token for i in engine.issued if i.identity == who][-1]
                 code, read = engine.handle("POST", "/v1/tuples/mailbox_peek", token, {})
                 if code != 200 or after_hook not in [m["id"] for m in read.get("messages", [])]:
                     raise AssertionError("the mail sent before the interrupted prompt is not visible to a read by its identity")
-                if after_hook not in [m.id for m in engine.pending(who)]:
-                    left = [(m.state, m.claimant, [t.route for t in m.touches]) for m in engine.mail if m.id == after_hook]
-                    raise AssertionError(f"the mail left the pending list after an interrupt that followed the hook: {left}")
+                # The interrupted turn's hook already showed the reference (its read advanced the thread's cursor past it), so the
+                # next prompt may not repeat it. The contract is one of the two: the next prompt delivers it, or the interrupted
+                # turn's input carried it. In real mode the model's input is not seen, so the hook's completed output stands in.
+                shown_before = after_hook in s.model.inputs_since(model_before) if not real else hooked()
+                mark = len(engine.unrouted)
                 again = s.prompt("prompt after the interrupt after the hook")
-                notes.append("after the hook: turn interrupted, the mail still pending and visible to a read by its identity, "
-                             f"the next prompt {'showed it again' if after_hook in again.model_input else 'did not show it again (the hook output stayed in history)'}")
+                delivered = after_hook in again.model_input
+                if not delivered and not shown_before:
+                    raise AssertionError(f"after the interrupt that followed the hook, neither the interrupted turn nor the next prompt "
+                                         f"carried the reference {after_hook[:12]}")
+                if delivered:
+                    notes.append("after the hook: the turn was interrupted, the mail stayed pending and visible to a read by its identity, "
+                                 "and the next prompt delivered it")
+                else:
+                    notes.append("after the hook: the turn was interrupted, the mail stayed pending and visible to a read by its identity; "
+                                 "the interrupted turn's own input carried the reference, and the next prompt did not repeat it (the "
+                                 "thread's cursor is past it)")
         return ok("; ".join(notes))
 
     def child() -> tuple[Status, str]:
@@ -594,17 +675,18 @@ def check_resume(ctx: Ctx) -> None:
                 parent_mail = peer.send(parent_id, "phase3 marker for the read-only parent")
                 mark = len(engine.unrouted)
                 expect_delivery(engine, s.prompt("parent check"), parent_mail, "the read-only parent", unrouted_before=mark)
-        return ok(f"the child under a read-only parent read as its own identity {child_id} (the parent is {parent_id}); a message sent to "
-                  "the child reached its prompt, and the parent still got its own. This is a thread the harness starts under the parent's "
-                  "policy: a spawned child (Codex's spawn_agent) needs a model tool call the fixture model cannot make")
+        return ok(f"the harness-started thread under the read-only parent's policy read as its own identity {child_id} (the parent is "
+                  f"{parent_id}); a message sent to the child reached its prompt, and the parent still got its own. This is not a "
+                  "spawn_agent child: that needs a model tool call the fixture model cannot make")
 
     ctx.part("resume-compact-fork:thread-scope", bead, Tier.PARTIAL, thread_scope)
     ctx.part("resume-compact-fork:compaction", bead, Tier.BEAD, compaction)
     ctx.part("resume-compact-fork:resume", bead, Tier.BEAD, resume)
     ctx.part("resume-compact-fork:fork-second-thread", bead, Tier.BEAD, denial)
-    ctx.part("resume-compact-fork:stale-binding", bead, Tier.BEAD, stale)
+    ctx.part("resume-compact-fork:stale-binding", bead, Tier.BEAD, lambda: stale("superseded"))
+    ctx.part("resume-compact-fork:stale-revoked", bead, Tier.BEAD, lambda: stale("ended"))
     ctx.part("resume-compact-fork:interrupt", bead, Tier.BEAD, interrupt)
-    ctx.part("resume-compact-fork:child-read-only", bead, Tier.BEAD, child)
+    ctx.part("resume-compact-fork:child-read-only", bead, Tier.PARTIAL, child)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

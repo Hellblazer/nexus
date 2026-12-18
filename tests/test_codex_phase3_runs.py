@@ -287,7 +287,7 @@ class TestEngineModes:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
         first = engine.handle("POST", "/v1/identity", None, {})[1]
         second = engine.handle("POST", "/v1/identity", None, {})[1]
-        again = engine.handle("POST", "/v1/identity/i102/bind", None, {"event": "start"})[1]
+        again = engine.handle("POST", "/v1/identity/i102/bind", None, {"event": "start", "expected_generation": 1})[1]
         assert (first["id"], second["id"], again["id"]) == ("i101", "i102", "i102")
 
     def test_mail_a_peer_sends_is_held_for_its_recipient_and_a_peek_does_not_consume_it(self) -> None:
@@ -382,7 +382,7 @@ def _lapse_trace(*, recover: bool = True, down: bool = False, stale: bool = Fals
     if mint:
         engine.handle("POST", "/v1/identity", None, {"bind": {}})
     if recover and not down:
-        _, view = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
+        _, view = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "expected_generation": 1})
         engine.handle("POST", "/v1/tuples/out", old if stale else None if token_less else view["identity_token"], {})
     elif down:
         if stale:
@@ -398,7 +398,7 @@ class TestStubIdentityEngine:
         clock = FakeClock()
         engine = engine_mod.StubIdentityEngine(life_s=7.0, clock=clock)
         _, first = engine.handle("POST", "/v1/identity", None, {"thread": "T-life"})
-        _, again = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "thread": "T-life"})
+        _, again = engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "thread": "T-life", "expected_generation": 1})
         assert first["identity_token_expires_in_seconds"] == 7.0 and first["id"] == again["id"] == "i101"
         assert first["identity_token"] != again["identity_token"] and first["generation"] == again["generation"] == 1
 
@@ -443,7 +443,7 @@ class TestStubIdentityEngine:
 
     def test_requests_carry_the_bind_event_and_the_token(self) -> None:
         engine = engine_mod.StubIdentityEngine(life_s=LIFE, clock=FakeClock())
-        engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start"})
+        engine.handle("POST", "/v1/identity/i101/bind", None, {"event": "start", "expected_generation": 1})
         assert engine.requests[0].event == "start" and engine.requests[0].binds("i101") and not engine.requests[0].is_create
 
     def test_over_a_socket_the_header_reaches_the_engine_and_the_answer_is_json(self) -> None:

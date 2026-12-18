@@ -78,6 +78,28 @@ def _session_named(evidence: Mapping[str, Any] | None) -> str | None:
     return None
 
 
+#: The bind events the stand-in serves (``IdentityRepository.BIND_EVENTS``); the holder events fence a stale generation as superseded.
+BIND_EVENTS = frozenset({"start", "resume", "takeover", "clear", "fork", "refresh", "end", "release"})
+HOLDER_EVENTS = frozenset({"clear", "fork", "refresh", "end"})
+
+
+def _process_evidence(evidence: Any) -> dict[str, Any] | None:
+    """The process evidence a holder was bound with, as the session lookup reports it (``None`` when none was named)."""
+    if isinstance(evidence, Mapping) and isinstance(evidence.get("host"), str) and evidence.get("pid") is not None:
+        return {k: evidence.get(k) for k in ("host", "pid", "started_at", "proc_start")}
+    return None
+
+
+def _process_key(evidence: Any) -> str | None:
+    """The process that holds an identity: host, pid, started_at and proc_start from the evidence (``IdentityEvidence.Process``),
+    the session when the evidence names no process."""
+    if not isinstance(evidence, Mapping):
+        return None
+    if isinstance(evidence.get("host"), str) and evidence.get("pid") is not None:
+        return "|".join(str(evidence.get(k)) for k in ("host", "pid", "started_at", "proc_start"))
+    return _session_named(evidence)
+
+
 @dataclass
 class Mail:
     """One message a peer sent through ``tuples/out``: who to, who from, and whether a claim or an ack took it.
@@ -188,13 +210,14 @@ class StubIdentityEngine:
         self._paused: list[tuple[str | None, Mapping[str, Any]]] = []
         self._paused_evt = threading.Event()
         self._release_auth = threading.Event()
-        self._superseded: set[str] = set()  # tokens whose binding was superseded: refused from then on
+        self._token_gen: dict[str, int] = {}  # token -> the identity's generation when the token was issued (the engine's fence)
         self.finished: list[tuple[str | None, int]] = []  # (token, answer) of each paused read's final check
+        self.finished_errors: list[str | None] = []  # the error name of each final check's answer, in order
         self.session_index: dict[str, str] = {}  # session id -> identity, from a mint or bind that named the session
         self._session_gen: dict[str, int] = {}  # session id -> the identity's generation when the session was indexed
         #: identity -> its generation and holder (the process key that minted or last took it): the acquire rule of
         #: ``IdentityRepository.acquire``, so a supersede is another holder taking the identity over.
-        self._holders: dict[str, dict[str, Any]] = {}
+        self._holders: dict[str, dict[str, Any]] = {}  # identity -> {"generation", "holder" (process key), "state"}
 
     @property
     def mode(self) -> str:
@@ -254,7 +277,8 @@ class StubIdentityEngine:
                 named = body.get("bind") if isinstance(body, Mapping) else None
                 evidence = named if isinstance(named, Mapping) else body
                 identity = self.identity if self._mints == 1 else f"i{100 + self._mints}"
-                self._holders[identity] = {"generation": 1, "holder": _session_named(evidence)}
+                self._holders[identity] = {"generation": 1, "holder": _process_key(evidence), "state": "live",
+                                           "evidence": _process_evidence(evidence)}
                 made = self._view(now, identity)
                 self._index_session(made["id"], _session_named(evidence))
                 return 200, made
@@ -270,9 +294,9 @@ class StubIdentityEngine:
                     self._paused.append((token, dict(body or {})))
                     self._paused_evt.set()
                     return HELD_AUTH, {}
-                return self._peek(owner, body or {})
+                return self._token_fence(token, owner) or self._peek(owner, body or {})
             if method == "POST" and route in READ_ONLY_ROUTES + CLAIM_ROUTES + CLAIM_ID_ROUTES:
-                return self._tuple_verb(now, route, owner, body or {})
+                return self._token_fence(token, owner) or self._tuple_verb(now, route, owner, body or {})
             self.unrouted.append(f"{method} {route}")
             return 404, {"error": "unrouted"}
 
@@ -282,21 +306,50 @@ class StubIdentityEngine:
             self._session_gen[session] = self._holders.get(identity, {}).get("generation", 1)
 
     def _bind(self, now: float, identity: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
-        """``IdentityRepository.acquire`` for a start or resume: a stale ``expected_generation`` is ``generation_conflict``; the holder
-        process at the current generation reissues a token with no new generation; another holder is ``held``."""
-        rec = self._holders.setdefault(identity, {"generation": 1, "holder": None})
+        """``IdentityRepository.bind`` for the events this stand-in serves. A bind needs an ``event`` the engine knows and an
+        ``expected_generation`` (400 otherwise); an identity it never minted is 404 (no creation here). A stale expected generation
+        is ``generation_superseded`` for a holder event that is behind the seat, else ``generation_conflict``. The holder is the
+        process named by the evidence (host, pid, started_at, proc_start; the session when there is none). ``start`` and ``resume``
+        by the holder process are no-ops; by another process while held are ``held``, unless the evidence carries a ``holder_gone``
+        verdict naming the holder, which takes the seat at a new generation. ``end`` and ``release`` free the holder."""
+        rec = self._holders.get(identity)
+        if rec is None:
+            return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
+        event = body.get("event")
+        if event not in BIND_EVENTS:
+            return 400, {"error": "bad_event", "message": f"event must be one of {sorted(BIND_EVENTS)}"}
         expected = body.get("expected_generation")
-        if isinstance(expected, int) and not isinstance(expected, bool) and expected != rec["generation"]:
+        if expected is None:
+            return 400, {"error": "missing_generation", "message": "expected_generation is required"}
+        if expected != rec["generation"]:
+            if event in HOLDER_EVENTS and expected < rec["generation"]:
+                return 409, {"error": "generation_superseded", "message": f"{identity} is at generation {rec['generation']}"}
             return 409, {"error": "generation_conflict", "message": f"{identity} is at generation {rec['generation']}"}
-        key = _session_named(body) or None
-        if body.get("event") == "takeover" or (key is None or rec["holder"] != key) and rec["holder"] is None:
-            rec["generation"] += 1  # a takeover, or a take-up of an identity nobody holds: a new generation
-            rec["holder"] = key
-        elif key is None or rec["holder"] != key:
-            return 409, {"error": "held", "message": f"{identity} is held by another process"}
-        view = self._view(now, identity)
-        self._index_session(identity, _session_named(body))
-        return 200, view
+        key = _process_key(body)
+        held = rec.get("state", "live") == "live" and rec["holder"] is not None
+        if event in ("start", "resume", "takeover"):
+            gone = body.get("holder_gone")
+            if isinstance(gone, Mapping) and gone and held:
+                if _process_key(gone) != rec["holder"]:
+                    return 409, {"error": "holder_mismatch", "message": f"{identity} is held by another process than the verdict names"}
+                rec.update(generation=rec["generation"] + 1, holder=key, state="live", evidence=_process_evidence(body))
+            elif held and key == rec["holder"]:
+                rec["evidence"] = _process_evidence(body)  # the same process: a resume or a take-over of what it already holds, no new generation
+            elif held and event != "takeover":
+                return 409, {"error": "held", "message": f"{identity} is held by another process"}
+            else:
+                rec.update(generation=rec["generation"] + 1, holder=key, state="live", evidence=_process_evidence(body))
+            self._index_session(identity, _session_named(body))
+        elif event in ("clear", "fork", "refresh"):
+            if not held:
+                return 409, {"error": "identity_not_held", "message": f"{identity} is not held: no process holds it"}
+            if key != rec["holder"]:
+                return 409, {"error": "holder_mismatch", "message": f"the evidence does not name the holder of {identity}"}
+        elif event == "end":
+            rec.update(state="ended", holder=None, evidence=None)
+        else:  # release
+            rec.update(state="unheld", holder=None, evidence=None)
+        return 200, self._view(now, identity)
 
     def _session_lookup(self, method: str, route: str) -> tuple[int, dict[str, Any]]:
         """``GET /v1/identity/sessions/<id>``: the identity a mint or bind named that session for (``lookupSession``); 404 otherwise."""
@@ -306,9 +359,12 @@ class StubIdentityEngine:
         identity = self.session_index.get(session)
         if identity is None:
             return 404, {"error": "unknown_session", "message": f"no identity has held session {session}"}
-        current = self._holders.get(identity, {}).get("generation", 1)
-        return 200, {"session_id": session, "identity": identity, "generation": self._session_gen.get(session, current),
-                     "current_generation": current, "kind": "ephemeral", "state": "live", "liveness": "live"}
+        rec = self._holders.get(identity, {"generation": 1, "state": "live", "holder": None})
+        state = rec.get("state", "live")
+        liveness = "live" if state == "live" and rec["holder"] is not None else ("ended" if state == "ended" else "unheld")
+        return 200, {"session_id": session, "identity": identity, "generation": self._session_gen.get(session, rec["generation"]),
+                     "current_generation": rec["generation"], "kind": "ephemeral", "state": state, "liveness": liveness,
+                     "holder": rec.get("evidence")}
 
     def _show(self, identity: str) -> tuple[int, dict[str, Any]]:
         if identity not in {i.identity for i in self.issued}:
@@ -318,9 +374,22 @@ class StubIdentityEngine:
     def _live_owner(self, token: str, now: float) -> str | None:
         """The identity a token names while it is unexpired and its binding is not superseded; ``None`` otherwise."""
         known = next((i for i in self.issued if i.token == token), None)
-        if known is None or now >= known.expires_at_s or token in self._superseded:
+        if known is None or now >= known.expires_at_s:  # AuthFilter: only expiry and an unknown token are a 401
             return None
         return known.identity
+
+    def _token_fence(self, token: str | None, owner: str | None) -> tuple[int, dict[str, Any]] | None:
+        """``IdentityFence.owner`` for a token that passed its token check: a token issued at another generation is
+        ``generation_superseded``; an identity that ended or was released is ``identity_not_held``. ``None`` when it may proceed."""
+        if owner is None or token is None:
+            return None
+        rec = self._holders.get(owner, {})
+        if self._token_gen.get(token) != rec.get("generation", 1):
+            return 409, {"error": "generation_superseded", "identity": owner,
+                         "message": f"{owner} is at generation {rec.get('generation', 1)}; this token is for {self._token_gen.get(token)}"}
+        if rec.get("state", "live") != "live":
+            return 409, {"error": "identity_not_held", "identity": owner, "message": f"{owner} is {rec.get('state')}: no process holds it"}
+        return None
 
     def pause_reads(self, count: int = 1) -> None:
         """Hold the next ``count`` mailbox reads that pass their token check, after it and before the final check. A held read
@@ -346,20 +415,31 @@ class StubIdentityEngine:
         """Supersede the binding of ``identity``: every token it was given stops working now, and a bind mints a new one. Returns how
         many tokens were superseded."""
         with self._lock:
-            tokens = {i.token for i in self.issued if i.identity == identity} - self._superseded
-            self._superseded |= tokens
+            tokens = {i.token for i in self.issued if i.identity == identity}
             if identity in self._holders:  # another holder takes the identity over: a new generation, held by that holder
                 self._holders[identity]["generation"] += 1
                 self._holders[identity]["holder"] = f"superseded:{identity}"
             return len(tokens)
+
+    def end_identity(self, identity: str) -> None:
+        """The identity's seat is ended (a clean ``end`` by its holder): no process holds it, so its tokens fence nothing."""
+        with self._lock:
+            self._holders[identity].update(state="ended", holder=None, evidence=None)
+
+    def release_identity(self, identity: str) -> None:
+        """The identity's holder let go (``release``): unheld, the generation unchanged."""
+        with self._lock:
+            self._holders[identity].update(state="unheld", holder=None, evidence=None)
 
     def finish_read(self, token: str | None, body: Mapping[str, Any] | None) -> tuple[int, dict[str, Any]]:
         """The final authorization check of a mailbox read that was held after its token check: a token that is still live answers
         the rows of its identity; a superseded or expired token answers 401 and no rows."""
         with self._lock:
             owner = self._live_owner(token, self.clock()) if token is not None else None
-            answer = (401, {"error": "unauthorized"}) if owner is None else self._peek(owner, dict(body or {}))
+            answer = (401, {"error": "unauthorized"}) if owner is None else (
+                self._token_fence(token, owner) or self._peek(owner, dict(body or {})))
             self.finished.append((token, answer[0]))
+            self.finished_errors.append(answer[1].get("error") if isinstance(answer[1], Mapping) else None)
             return answer
 
     def release_read(self) -> None:
@@ -535,8 +615,9 @@ class StubIdentityEngine:
     def _view(self, now: float, identity: str) -> dict[str, Any]:
         token = f"tok-{len(self.issued) + 1}"
         self.issued.append(Issued(token, identity, now, now + self.life_s))
-        generation = self._holders.get(identity, {}).get("generation", 1)
-        return {"id": identity, "generation": generation, "state": "live", "kind": "ephemeral", "identity_token": token,
+        rec = self._holders.get(identity, {"generation": 1, "state": "live"})
+        self._token_gen[token] = rec["generation"]
+        return {"id": identity, "generation": rec["generation"], "state": rec.get("state", "live"), "kind": "ephemeral", "identity_token": token,
                 "identity_token_expires_in_seconds": self.life_s}
 
     def latest_expiry(self) -> float | None:

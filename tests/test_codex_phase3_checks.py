@@ -94,7 +94,13 @@ class TestAggregation:
 
     def test_the_summary_counts_by_tier(self) -> None:
         summary = model.summarize([_result(Status.PASS, "a", Tier.SETUP), _result(Status.SKIP, "b")], [BEAD])
-        assert summary["by_tier"]["setup"] == {"pass": 1, "fail": 0, "skip": 0} and summary["by_tier"]["bead"]["skip"] == 1
+        assert summary["by_tier"]["setup"] == {"pass": 1, "fail": 0, "skip": 0, "inconclusive": 0} and summary["by_tier"]["bead"]["skip"] == 1
+
+
+def test_an_inconclusive_bead_check_is_not_a_pass() -> None:
+    """A scenario a model turn ended before it could exercise is INCONCLUSIVE: the bead is open, never a pass."""
+    summary = model.summarize([_result(Status.PASS, "a"), _result(Status.INCONCLUSIVE, "b")], [BEAD])
+    assert summary["per_bead"][BEAD]["verdict"] == "incomplete", summary["per_bead"]
 
 
 # -- the part runner -----------------------------------------------------------------------------------------------------
