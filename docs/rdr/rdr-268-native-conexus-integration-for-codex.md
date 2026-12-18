@@ -951,7 +951,9 @@ Add the argument-free `mailbox_peek` tool to the production Nexus MCP server,
 and bundle the native `UserPromptSubmit` MCP hook that calls it, declared in
 the portable manifest. The tool returns a bounded MCP text result with fixed,
 attributed notices and message references, and keeps message bodies out of
-automatic context. The tool joins the nexus server's plugin-counted specs
+automatic context. A call that passes any argument is refused before the tool
+body runs, so it reads nothing and leaves the cursor alone (nexus-c6t9v.1.19). A
+call the model makes itself moves the same per-thread cursor as the hook's. The tool joins the nexus server's plugin-counted specs
 (8,000 bytes each, 64,000 shared; Tool budget) unless the user-level block is
 installed, and it needs a `readOnlyHint` entry in `CODEX_ANNOTATIONS`
 (`codex_profile.py`) or Codex prompts for it. The tool is in the source
@@ -1545,3 +1547,4 @@ New Dependencies.
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
+| 2026-12-18 | Amended to match the reviewed mailbox_peek fix (status stays accepted): Step 4 says a call that passes an argument is refused before any read, and that a model's own call moves the hook's cursor (nexus-c6t9v.1.19). |
