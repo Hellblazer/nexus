@@ -24,6 +24,11 @@ THREAD_B = "019e0000-bbbb-7000-8000-000000000002"
 THREAD_C = "019e0000-cccc-7000-8000-000000000003"
 
 
+#: The body the engine answers a refused token with, on every route but the bind ones: ``AuthFilter.reject`` sends
+#: ``{"error":"unauthorized"}`` (service/.../http/AuthFilter.java; IdentityFence.requireCaller names it too). A fake 401
+#: carries the same body, so a test cannot pass on a refusal shape the engine never sends.
+ENGINE_401_BODY: dict[str, str] = {"error": "unauthorized"}
+
 class FakeScratch:
     """A T1 store of one session: the session id it scopes by, its flagged rows, and whether it was closed."""
 
@@ -59,6 +64,7 @@ class Machine:
         self.refused_tokens: set[str] = set()
         self.mail: list[dict] = []
         self.read_tokens: list[str | None] = []
+        self.refusals: list[object] = []  # the body of each 401 the peek engine answered
         #: set when a ``peek_engine`` read is answered; ``peek_clock`` stands in for the prompt's monotonic clock when a test sets one
         self.answered = threading.Event()
         self.peek_clock = None
@@ -110,7 +116,7 @@ class Machine:
                 if kind == "value":
                     raise ValueError("unreadable")
                 request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
-                body = {"error": error} if error else None
+                body = {"error": error} if error else (ENGINE_401_BODY if status == 401 else None)
                 raise httpx.HTTPStatusError(str(status), request=request,
                                             response=httpx.Response(status, json=body, request=request))
 
@@ -133,7 +139,9 @@ class Machine:
                 self.read_tokens.append(sent)
                 if sent in self.refused_tokens:
                     request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
-                    raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+                    refusal = httpx.Response(401, json=ENGINE_401_BODY, request=request)
+                    self.refusals.append(refusal.json())
+                    raise httpx.HTTPStatusError("401", request=request, response=refusal)
                 since = (payload.get("since") or {}).get("id")
                 self.answered.set()
                 return {"messages": [m for m in self.mail if since is None or m["id"] > since]}
