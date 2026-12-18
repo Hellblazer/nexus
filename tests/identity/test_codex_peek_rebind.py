@@ -78,6 +78,7 @@ def test_the_prompt_that_meets_the_refusal_rebinds_and_delivers_the_waiting_mail
     after = _who(server)
     assert after["identity"] == before["identity"] and after["token"] != before["token"], "the same address, a new token"
     assert machine.read_tokens == [before["token"], after["token"]], "one refused read, one read with the new token"
+    assert machine.refusals == [{"error": "unauthorized"}], "the refusal carried the engine's own 401 body"
     assert _starts(machine) == 1 and len(machine.engine.ids_called("create_ephemeral")) == 1
     assert _peek(server) == "", "the reference was shown once: the cursor moved past it"
 
