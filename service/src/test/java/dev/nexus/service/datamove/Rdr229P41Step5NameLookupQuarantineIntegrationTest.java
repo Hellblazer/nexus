@@ -299,7 +299,9 @@ class Rdr229P41Step5NameLookupQuarantineIntegrationTest {
     }
 
     private String embeddingOf(long collectionId, byte[] chash) {
-        return env.ctx.fetchValue("select embedding_768::text from nexus.chunks where tenant_id = ? and collection_id = ? and chash = ?", TENANT, collectionId, chash) instanceof String s ? s : null;
+        var asText = CHUNKS.EMBEDDING_768.cast(org.jooq.impl.SQLDataType.CLOB);
+        return env.ctx.select(asText).from(CHUNKS)
+            .where(CHUNKS.TENANT_ID.eq(TENANT)).and(CHUNKS.COLLECTION_ID.eq(collectionId)).and(CHUNKS.CHASH.eq(chash)).fetchOne(asText);
     }
 
     // -- the restores ------------------------------------------------------------------------------------------------------

@@ -967,6 +967,7 @@ final class ChunkReaper {
         }
         store.drainPendingSweepFailOpen(tenant, name, STATEMENT_TIMEOUT_MS, LOCK_TIMEOUT_MS);   // shakedown-880-c
         String stage = PROBE_STAGE;
+        String sibling = QUARANTINE_PREFIX + name;
         try {
             ReaperRepository.Pass probe = store.probe(tenant, name, grace, STATEMENT_TIMEOUT_MS);
             timeoutStreaks.remove(base + PROBE_STAGE);   // the dry run completed
@@ -1059,7 +1060,7 @@ final class ChunkReaper {
             }
 
             stage = MOVE_STAGE;
-            ReaperRepository.Pass move = store.move(tenant, name, QUARANTINE_PREFIX + name,
+            ReaperRepository.Pass move = store.move(tenant, name, sibling,
                 quarantinedAt(), settings.batchSize(), grace, fraction,
                 settings.floorMinChunks(), STATEMENT_TIMEOUT_MS, LOCK_TIMEOUT_MS);
             timeoutStreaks.remove(base + MOVE_STAGE);   // the move completed (a floor refusal is still a completed statement)
@@ -1089,8 +1090,8 @@ final class ChunkReaper {
                 boolean chunksHoldIt = siblingRefusal.contains(dev.nexus.service.db.QuarantineOrigin.SIBLING_NAME_HELD_MARKER);
                 return refuse(tenant, name, Refusal.SIBLING_NOT_QUARANTINE, 0, 0,
                     (chunksHoldIt
-                        ? "chunks of another collection still carry the sibling name " + QUARANTINE_PREFIX + name + " of " + name
-                        : "the collection named " + QUARANTINE_PREFIX + name + " is not a quarantine collection but bears the sibling name of " + name)
+                        ? "chunks of another collection still carry the sibling name " + sibling + " of " + name
+                        : "the collection named " + sibling + " is not a quarantine collection but bears the sibling name of " + name)
                         + "; nothing was moved; " + dev.nexus.service.db.QuarantineOrigin.siblingRefusalRemedy(siblingRefusal),
                     List.of());
             }

@@ -609,16 +609,13 @@ class RdrO8dil7GlobalManifestAntiJoinTest {
         String orphanContent = "gate2-gc-orphan-content";
         String orphanChash = Chash.ofText(orphanContent).toHex();
 
-        // RDR-204 nexus-ft04v.7 retired upsertChunks's own auto-stub-on-write;
-        // both the source and quarantine collections must be registered explicitly.
+        // RDR-204 nexus-ft04v.7 retired upsertChunks's own auto-stub-on-write, so the source collection is
+        // registered explicitly. The quarantine sibling is not: the mover upserts it as a quarantine row carrying
+        // the origin's tuple, as in production. A pre-registered live row of that name is refused (nexus-p2m1x.39).
         try (Connection su = pg.createConnection("")) {
             su.setAutoCommit(true);
             var suCtx = DSL.using(su, SQLDialect.POSTGRES);
             PgContainerHelper.insertCollection(suCtx, TENANT, coll);
-            // RDR-225: a quarantine collection holds the origin's chunks, so it carries the origin's
-            // model; its non-conformant name would otherwise register the 768-wide fallback.
-            PgContainerHelper.insertCollection(suCtx, TENANT, quarantineColl,
-                PgContainerHelper.collectionModel(suCtx, TENANT, coll));
         }
         vectorRepo.upsertChunks(TENANT, coll, List.of(protectedChash, orphanChash),
             List.of(protectedContent, orphanContent),
