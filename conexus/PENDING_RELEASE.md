@@ -51,6 +51,7 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_board_reminder.py`: the stale needs_sam reminder the mail hook runs on user prompts (nexus-xmqr2)
 - `conexus/hooks/scripts/_interpreter.py`: reexec_if_needed takes needs_nexus for the reminder's guarded import (nexus-xmqr2)
 - `conexus/hooks/scripts/mailbox_drain.py`: the mail hook runs the board reminder after it writes mail (nexus-xmqr2)
+- `conexus/hooks/scripts/_tuple_sender.py`: the sender-lookup time budget is the named constant SENDER_LOOKUP_S, still 0.5 s (nexus-c6t9v.2.10)
 
 ## Deferred to the next client release
 
