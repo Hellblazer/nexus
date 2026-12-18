@@ -124,31 +124,31 @@ def _missing_block(out: str) -> str:
 
 @pytest.mark.parametrize(
     ("status", "what"),
-    [("blamed", "7.99.0-install-0123456789abcdef: the store's copy failed its tree digest"),
-     ("needs-bake", "7.99.0-install-0123456789abcdef: baked by uv 0.9, and chas has uv 0.8"),
-     ("failed", "7.99.0: this tree's Python cannot be read")],
+    [("blamed", "8.7.1-install-0123456789abcdef: the store's copy failed its tree digest"),
+     ("needs-bake", "8.7.1-install-0123456789abcdef: baked by uv 0.9, and chas has uv 0.8"),
+     ("failed", "8.7.1: this tree's Python cannot be read")],
 )
 def test_a_blamed_needs_bake_or_failed_install_is_listed_for_a_planned_start_and_quiet_for_a_relay(
     lab: dict, tmp_path: Path, status: str, what: str
 ) -> None:
     line = f"INSTALL FETCH: {status} {what}"
-    _stub_fetch(lab, tmp_path, {"chas": [line], "qwent": [line]})  # 7.99.0 is planned on chas and only relayed to qwent
+    _stub_fetch(lab, tmp_path, {"chas": [line], "qwent": [line]})  # 8.7.1 is planned on chas and only relayed to qwent
     _all(lab)
     cp = _script(lab)
     assert cp.returncode == 0 and _last(cp).startswith("UPGRADE REHEARSAL GATE: PASSED"), cp.stdout
     block = _missing_block(cp.stdout)
     assert f"host chas: {line}" in block, block
     assert "host qwent: INSTALL FETCH" not in block, block
-    assert "bake --install-only --from-version 7.99.0 " in block
+    assert "bake --install-only --from-version 8.7.1 " in block
 
 
 def test_a_plus_engine_first_start_is_listed_on_its_own_host_by_its_base_version(lab: dict, tmp_path: Path) -> None:
-    """With two slots each on chas and qwent, 8.2.0+engine-first is planned on qwent and 8.2.0 on chas: the line for 8.2.0
+    """With one slot on chas and two on qwent, 8.2.0+engine-first is planned on qwent and 8.2.0 on chas: the line for 8.2.0
     counts on both, and not on hellmini (no start is planned there)."""
     line = "INSTALL FETCH: none 8.2.0: the store holds no install cache for it"
     _stub_fetch(lab, tmp_path, {"qwent": [line], "hellmini": [line]})
     _all(lab)
-    block = _missing_block(_script(lab, "--slots", "chas=2,qwent=2").stdout)
+    block = _missing_block(_script(lab, "--slots", "chas=1,qwent=2").stdout)
     assert f"host qwent: {line}" in block, block
     assert "host hellmini:" not in block, block
     assert "bake --install-only --from-version 8.2.0 " in block
@@ -156,7 +156,7 @@ def test_a_plus_engine_first_start_is_listed_on_its_own_host_by_its_base_version
 
 def test_an_install_line_whose_version_is_not_x_y_z_is_listed_as_reported_and_not_dropped(lab: dict, tmp_path: Path) -> None:
     odd = ["INSTALL FETCH: failed 7.99: this tree's Python cannot be read", "INSTALL FETCH: none nightly-20261217: no entry"]
-    known = "INSTALL FETCH: none 7.99.0: the store holds no install cache for it"
+    known = "INSTALL FETCH: none 8.7.1: the store holds no install cache for it"
     _stub_fetch(lab, tmp_path, {"chas": [*odd, known]})
     _all(lab)
     cp = _script(lab)
@@ -164,7 +164,7 @@ def test_an_install_line_whose_version_is_not_x_y_z_is_listed_as_reported_and_no
     block = _missing_block(cp.stdout)
     for line in odd:
         assert f"host chas: {line}" in block, block
-    assert f"host chas: {known}" in block and "bake --install-only --from-version 7.99.0 " in block, "the readable line is listed as before"
+    assert f"host chas: {known}" in block and "bake --install-only --from-version 8.7.1 " in block, "the readable line is listed as before"
 
 
 def test_only_unreadable_install_lines_still_make_the_block_and_name_no_bake_start(lab: dict, tmp_path: Path) -> None:

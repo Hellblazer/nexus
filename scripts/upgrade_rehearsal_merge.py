@@ -82,7 +82,7 @@ _GATE_LINE = re.compile(
 )
 #: Relative cost of a start, for splitting them over hosts: the 7.76.0 start prepares five large
 #: collections and waits for every pci_ build, about twice the others (release skill, Step 6e). It is no longer a
-#: default start (nexus-uy54u) and only weighs a part someone names with ``--from-version 7.76.0``.
+#: default start (nexus-uy54u) and only weighs a part someone names with ``--from-version 7.76.0``; the last 7.x is not one either.
 PRE_PCI_WEIGHT, DEFAULT_WEIGHT = 2, 1
 
 

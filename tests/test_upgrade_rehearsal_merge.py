@@ -224,7 +224,7 @@ def test_the_cli_exit_code_and_last_line_are_the_gates(tmp_path: Path) -> None:
 # --- the parts: the driver records what the merge checks ---------------------------------------
 
 
-PUBLISHED = "7.76.0,7.99.0,8.0.0"
+PUBLISHED = "7.76.0,7.99.0,8.0.0,8.2.0"
 
 
 @pytest.fixture
@@ -252,15 +252,15 @@ def _part_run(driver, tmp_path: Path, name: str, spec: str, *extra: str) -> tupl
 
 
 def test_a_part_run_is_not_the_gate_and_records_its_provenance(driver, tmp_path: Path) -> None:
-    rc, out = _part_run(driver, tmp_path, "p1", "8.0.0,7.76.0")
+    rc, out = _part_run(driver, tmp_path, "p1", "8.2.0,7.76.0")
     data = json.loads(out.read_text())
     assert rc == 2 and data["result"] == "NOT THE RELEASE GATE"
-    assert [r["from_version"] for r in data["runs"]] == ["8.0.0", "7.76.0"], "a hand part may still name 7.76.0"
+    assert [r["from_version"] for r in data["runs"]] == ["8.2.0", "7.76.0"], "a hand part may still name 7.76.0"
     part = data["part"]
     assert part["candidate"] == "9.9.9" and part["target_kind"] == "release" and part["run_id"] == "RUN1"
     assert part["wheel_content_sha256"] is None
-    assert part["starts"] == ["8.0.0", "7.76.0"]
-    assert part["expected_starts"] == ["8.0.0", "7.99.0"], "7.76.0 is not in the default set (nexus-uy54u)"
+    assert part["starts"] == ["8.2.0", "7.76.0"]
+    assert part["expected_starts"] == ["8.2.0", "8.2.0+engine-first"], "neither 7.76.0 nor the last 7.x is in the default set (nexus-uy54u)"
     head = subprocess.run(
         ["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
     )
@@ -269,16 +269,16 @@ def test_a_part_run_is_not_the_gate_and_records_its_provenance(driver, tmp_path:
 
 
 def test_two_parts_of_a_real_driver_merge_to_the_release_gate(driver, tmp_path: Path) -> None:
-    _, a = _part_run(driver, tmp_path, "p1", "8.0.0")
-    _, b = _part_run(driver, tmp_path, "p2", "7.99.0")
+    _, a = _part_run(driver, tmp_path, "p1", "8.2.0")
+    _, b = _part_run(driver, tmp_path, "p2", "8.2.0+engine-first")
     res = mg.merge([a, b])
     assert res.code == 0, res.text
-    assert _last(res.text) == f"{GATE} PASSED: from 8.0.0, 7.99.0 to conexus 9.9.9"
+    assert _last(res.text) == f"{GATE} PASSED: from 8.2.0, 8.2.0+engine-first to conexus 9.9.9"
 
 
 def test_a_part_that_used_another_option_stays_non_default_in_the_merge(driver, tmp_path: Path) -> None:
-    _, a = _part_run(driver, tmp_path, "p1", "8.0.0", "--silence-limit", "99")
-    _, b = _part_run(driver, tmp_path, "p2", "7.99.0")
+    _, a = _part_run(driver, tmp_path, "p1", "8.2.0", "--silence-limit", "99")
+    _, b = _part_run(driver, tmp_path, "p2", "8.2.0+engine-first")
     res = mg.merge([a, b])
     assert res.code == 2 and "--silence-limit" in _last(res.text)
 
@@ -376,7 +376,7 @@ def test_plan_per_start_prints_a_host_index_a_start_and_its_weight_per_line_in_s
 def test_plan_per_start_says_so_on_one_comment_line_when_it_needs_a_second_round() -> None:
     cp = _plan_per_start("--hosts", "2", "--slots", "1,1")
     notes = [ln for ln in cp.stdout.splitlines() if ln.startswith("#")]
-    assert cp.returncode == 0 and len(notes) == 1 and "4 starts over 2 slots" in notes[0] and "second round" in notes[0]
+    assert cp.returncode == 0 and len(notes) == 1 and "3 starts over 2 slots" in notes[0] and "second round" in notes[0]
     assert "one after another" not in notes[0] and "wait" not in notes[0], "slots are placement only"
     assert [int(ln.split(" ")[0]) for ln in cp.stdout.splitlines() if not ln.startswith("#")] == mg.assign(DEFAULT_STARTS, [1, 1])
 

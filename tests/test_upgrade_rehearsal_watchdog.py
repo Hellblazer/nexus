@@ -306,11 +306,9 @@ def test_total_rows_accepts_the_real_seeder_shape() -> None:
 PUBLISHED = ["7.76.0", "7.98.0", "7.99.0", "8.0.0", "8.1.0rc1", "8.0.0.post1"]
 
 
-def test_both_is_newest_below_candidate_and_the_last_7x() -> None:
-    assert ur.resolve_from_versions("both", PUBLISHED, candidate="8.1.0") == [
-        "8.0.0.post1",
-        "7.99.0",
-    ]
+def test_both_is_the_newest_below_the_candidate_and_no_7x_start() -> None:
+    assert ur.resolve_from_versions("both", PUBLISHED, candidate="8.1.0") == ["8.0.0.post1"]
+    assert ur.resolve_from_versions("7.99.0", PUBLISHED, candidate="8.1.0") == ["7.99.0"], "the last 7.x still runs by name"
 
 
 def test_both_dedupes_when_the_previous_is_the_last_7x() -> None:
@@ -318,7 +316,7 @@ def test_both_dedupes_when_the_previous_is_the_last_7x() -> None:
         "both", ["7.76.0", "7.99.0"], candidate="8.0.0"
     ) == [
         "7.99.0",
-    ]
+    ]  # the newest below an 8.0.0 candidate is 7.99.0 itself, run once
 
 
 def test_explicit_version_is_used_as_given() -> None:

@@ -265,9 +265,9 @@ def test_the_dry_run_fetches_each_start_to_its_host_and_to_the_other_linux_hosts
     lab["env"] = {**lab["env"], "NEXUS_UPGRADE_REHEARSAL_SEED_FETCH": "1"}
     cp = _script(lab, "--dry-run")
     fetches = [ln for ln in cp.stdout.splitlines() if "upgrade_rehearsal_seed_store.py fetch" in ln]
-    assert len(fetches) == 2, "one fetch per host that has a start planned on it, not per part; hellmini has none"
+    assert len(fetches) == 2, "one fetch per Linux host a part can run on (chas plans them all, qwent takes a relay), not per part"
     got = {ln.split("--to ")[1].split()[0]: ln.split("--from-version ")[1].split()[0].split(",") for ln in fetches}
-    linux = ["8.7.1", "7.99.0", "8.2.0"]  # 8.2.0+engine-first folds into its base; every Linux host gets every start planned on one
+    linux = ["8.7.1", "8.2.0"]  # 8.2.0+engine-first folds into its base; every Linux host gets every start planned on one
     assert got == {"nxtest@chas": linux, "nxtest@qwent-test": linux}
     assert cp.stdout.index("seed_store.py fetch") < cp.stdout.index("DRY RUN: lab-remote")
 
@@ -285,22 +285,22 @@ def test_the_parts_are_dispatched_longest_first_and_keep_their_serial_numbers(la
     assert cp.returncode == 0, cp.stdout
     dispatched = [int(ln.split()[1]) for ln in cp.stdout.splitlines() if " on " in ln and ln.startswith("part ")]
     by_seconds = sorted(range(len(DEFAULT_STARTS)), key=lambda i: (-mg.plan_weight(DEFAULT_STARTS[i]), i))
-    assert dispatched == [i + 1 for i in by_seconds] == [2, 3, 4, 1]
+    assert dispatched == [i + 1 for i in by_seconds] == [2, 3, 1]
     ran = {c[2]: Path(c[3]) for c in _calls(lab)}
     assert ran == {s: lab["parts"] / f"part-{i}" for i, s in enumerate(DEFAULT_STARTS, start=1)}, "part N ran start N whatever its place in the dispatch"
     out = lab["repo"] / lab["out"]
     commands = (out / "commands.txt").read_text().splitlines()
-    assert [ln.split(":")[0] for ln in commands if ln.startswith("part ")] == [f"part {i}" for i in range(1, 5)]
+    assert [ln.split(":")[0] for ln in commands if ln.startswith("part ")] == [f"part {i}" for i in range(1, 4)]
 
 
 def test_hosts_name_the_hosts_in_order_of_preference(lab: dict) -> None:
     cp = _script(lab, "--hosts", "hellmini,chas", "--dry-run")
     got = {ln.split("--from-version ")[1].split()[0]: ln.split("--host ")[1].split()[0] for ln in _runs(cp)}
     names = ["hellmini", "chas"]
-    want = mg.assign(DEFAULT_STARTS, [1, 3])  # hellmini has one slot, chas three; four starts over four slots is one round
+    want = mg.assign(DEFAULT_STARTS, [1, 3])  # hellmini has one slot, chas three; three starts over four slots is one round
     assert got == {s: names[i] for s, i in zip(DEFAULT_STARTS, want, strict=True)}
-    assert got["7.99.0"] == "hellmini", "the longest start goes to the first host named"
-    assert PLANNED["7.99.0"] == "chas"
+    assert got["8.2.0"] == "hellmini", "the longest start goes to the first host named"
+    assert PLANNED["8.2.0"] == "chas"
 
 
 def test_another_registered_worktree_whose_directory_is_away_is_still_registered_after_the_parts_are_made(lab: dict, tmp_path: Path) -> None:
@@ -456,4 +456,4 @@ def test_the_collect_line_of_commands_txt_can_be_run_twice_without_nesting_the_e
     for _ in range(2):
         subprocess.run(["bash", "-c", line], check=True, cwd=lab["repo"])
     ev = out / "part-2" / "evidence"
-    assert (ev / "from-7.99.0" / "logs" / "upgrade.chunks.jsonl").is_file() and not (ev / "evidence").exists()
+    assert (ev / "from-8.2.0" / "logs" / "upgrade.chunks.jsonl").is_file() and not (ev / "evidence").exists()

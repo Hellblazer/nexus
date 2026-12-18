@@ -80,20 +80,21 @@ def test_the_numbering_note_lists_the_steps_in_the_order_tables_run_order() -> N
     assert [s.strip() for s in listed.group(1).split(",")] == from_table
 
 
-def test_the_step_states_the_four_starts_for_the_serial_run_and_the_parallel_form() -> None:
+def test_the_step_states_the_three_starts_for_the_serial_run_and_the_parallel_form() -> None:
     step = _step()
-    assert "The four starts" in step and "one after another in the serial run and split over hosts in the parallel form" in step
+    assert "The three starts" in step and "one after another in the serial run and split over hosts in the parallel form" in step
     assert "until the parallel form lands" not in step and "lands with the nexus-6e-parallel branch" not in step
-    for start in ("the newest published version below the candidate", "the last published 7.x",
+    for start in ("the newest published version below the candidate",
                   "8.2.0, the last release whose PostgreSQL bundle has no pg_background", "`8.2.0+engine-first`"):
         assert start in step, start
     assert "0.1.187" not in step, "the dead engine-version branch is gone"
-    four = step.split("**The four starts.**")[1].split("Each start whose old bundle")[0]
-    assert "7.76.0" not in four, "7.76.0 is not a default start (Sam 2026-12-17, nexus-uy54u)"
+    three = step.split("**The three starts.**")[1].split("Each start whose old bundle")[0]
+    assert "7.76.0" not in three and "7.99.0" not in three and "last published 7.x" not in three, (
+        "neither 7.76.0 nor the last 7.x is a default start (Sam 2026-12-17, nexus-uy54u)")
     ur0 = _driver()
     assert ur0.resolve_from_versions("both", ["7.76.0", "7.99.0", "8.2.0", "8.7.1"], candidate="8.8.0") == [
-        "8.7.1", "7.99.0", "8.2.0", "8.2.0+engine-first"], "the default set has no 7.76.0, which still resolves by name"
-    assert ur0.resolve_from_versions("7.76.0", ["7.76.0", "7.99.0"], candidate="8.8.0") == ["7.76.0"]
+        "8.7.1", "8.2.0", "8.2.0+engine-first"], "the default set has no 7.76.0 and no 7.x, which still resolve by name"
+    assert ur0.resolve_from_versions("7.76.0,7.99.0", ["7.76.0", "7.99.0"], candidate="8.8.0") == ["7.76.0", "7.99.0"]
     ur = _driver()
     assert ur.start_kind("8.2.0") == ur.start_kind("8.2.0+engine-first") == "newest-below"
 
@@ -369,7 +370,7 @@ def test_the_step_names_the_parallel_form_and_what_clears_it() -> None:
     assert "exit 75, 97, 98, 130 or 137, or with 255 (an ssh drop)" in step and "rerun that part" in step
     assert "a failed fetch shows as the part's exit 2 with no verdict file" in step
     assert "never rerun only the failed part, on any host, to turn the merge green" in step
-    assert "goes to Sam" not in step.split("The parallel form")[1].split("The four starts")[0]
+    assert "goes to Sam" not in step.split("The parallel form")[1].split("The three starts")[0]
     assert "commands.txt" in step and "keeps the run id" in step
     # the void rule is checked by the merge, which is given the worktree
     assert "the merge is given the worktree the script ran from" in step
@@ -377,8 +378,8 @@ def test_the_step_names_the_parallel_form_and_what_clears_it() -> None:
     assert "uncommitted bump" not in step and "Record the merge's last line and `merged.json` on the bead" in step
     assert "default `chas=3,qwent=1,hellmini=1`" in step and "each start to the first host with a free slot" in step
     assert "Slots are placement only" in step and "every part is dispatched at once, the longest first" in step
-    assert "chas gets 7.99.0, 8.2.0 and 8.2.0+engine-first, qwent the newest-below start, and hellmini none" in step
-    parallel = step.split("**The parallel form.**")[1].split("**The four starts.**")[0]
+    assert "chas gets all three starts (8.2.0, 8.2.0+engine-first and the newest-below start; three starts on five slots, so qwent and hellmini get none)" in step
+    parallel = step.split("**The parallel form.**")[1].split("**The three starts.**")[0]
     for stale in ("one after another", "would wait for the first", "longer than 7.76.0 alone"):
         assert stale not in parallel, stale
     assert "the rest are placed in a second round by the same rule and the script says so in one line" in step
@@ -441,7 +442,7 @@ def test_a_drift_label_is_a_finding_and_a_pass_that_carries_one_does_not_clear_6
 def test_the_first_use_of_the_store_has_its_exact_commands() -> None:
     step = _step()
     assert "**First use of the store, and after a bump.**" in step
-    assert "lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version 7.99.0," in step
+    assert "lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version <newest published below the candidate>,8.2.0 --platform linux-x86_64" in step
     assert "--platform linux-x86_64" in step and "--host hellmini! -c lab-mac-m" in step and "--platform darwin-arm64" in step
     assert "it ends with exit 3 (`SAVED ..., NOT PUBLISHED`)" in step
     assert "publish --from-version <start> --from hhildebrand@hellmini --to nxtest@chas" in step

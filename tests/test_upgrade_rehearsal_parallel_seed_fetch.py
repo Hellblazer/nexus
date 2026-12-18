@@ -48,7 +48,7 @@ def _alive(pid: int) -> bool:
     return True
 
 
-START = "7.99.0"  # a start whose entry the store holds: planned on chas, so relayed to chas and qwent and not to hellmini
+START = "8.2.0"  # a start whose entry the store holds: planned on chas, so relayed to chas and qwent and not to hellmini
 
 
 @pytest.fixture
@@ -105,18 +105,17 @@ def test_each_host_is_fetched_only_the_starts_it_can_run(pool: dict) -> None:
     assert not (out_dir / "fetch-hellmini.log").exists(), "no start is planned on hellmini"
     commands = (out_dir / "commands.txt").read_text().splitlines()
     got = {ln.split()[2].rstrip(":"): ln.split("--from-version ")[1].split()[0] for ln in commands if ln.startswith("seed fetch ")}
-    assert got == {"chas": "8.7.1,7.99.0,8.2.0", "qwent": "8.7.1,7.99.0,8.2.0"}, log
+    assert got == {"chas": "8.7.1,8.2.0", "qwent": "8.7.1,8.2.0"}, log
 
 
 def test_a_start_with_no_store_entry_for_its_planned_host_is_a_bake_line_and_a_relay_is_quiet(pool: dict) -> None:
-    """The store holds 7.99.0 only: every other start planned on a host is a bake line; a relay to a host that does not run it stays quiet."""
+    """The store holds 8.2.0 only: every other start planned on a host is a bake line; a relay to a host that does not run it stays quiet."""
     _all(pool)
     cp = _script(pool)
     plat = sc.platform_tag()
     block = cp.stdout[cp.stdout.index("SEEDS NEED A BAKE"):cp.stdout.index("part 1 on ")]
-    for host, start in (("chas", "8.2.0"), ("qwent", "8.7.1")):
-        assert f"host {host}: NEEDS BAKE: {start} {plat} (the shared store holds no entry for it)" in block, block
-    assert "host qwent: NEEDS BAKE: 8.2.0" not in block and "host qwent SEED FETCH: none 8.2.0" not in cp.stdout, "8.2.0 is not planned on qwent"
+    assert f"host chas: NEEDS BAKE: 8.7.1 {plat} (the shared store holds no entry for it)" in block, block
+    assert "host qwent: NEEDS BAKE" not in block and "host qwent SEED FETCH: none" not in cp.stdout, "no start is planned on qwent"
     assert "bake --from-version " in block and "8.7.1" in block
 
 
