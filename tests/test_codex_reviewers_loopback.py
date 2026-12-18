@@ -94,6 +94,9 @@ def profile_of(role: str) -> str:
 
 FINAL = re.compile(r"Message Type: FINAL_ANSWER\nTask name: /root\nSender: (/root/[\w]+)\nPayload:\n(.*)", re.S)
 RUNNING = re.compile(r"Process running with session ID (\d+)")
+#: The turn, the child's first yield on its check and each later poll, in seconds. The poll bound is derived from them, so a
+#: hung check trips the poll assert before the turn times out.
+TURN_S, CHECK_YIELD_S, POLL_S = 150, 20, 30
 TASK_NAME = re.compile(r"ends with the round number, `([^`]+)` for the first dispatch")
 
 
@@ -137,12 +140,13 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
             if before_children:
                 before_children()  # type: ignore[operator]
             return [lb.call("exec_command", {"cmd": fx.check_command(role), "workdir": str(fx.repo), "login": False,
-                                             "yield_time_ms": 20000}, None)]
+                                             "yield_time_ms": CHECK_YIELD_S * 1000}, None)]
         # the check can outlast the yield (on macOS each /usr/bin/git, the xcrun shim, takes about 10 s inside Codex's
         # sandbox): poll the session until the process exits, as a model would, so the verdict carries what the check printed
         if running := RUNNING.search(outputs[-1]):
-            assert len(outputs) < 8, f"{role}: the check never finished: {outputs[-1][-300:]}"
-            return [lb.call("write_stdin", {"session_id": int(running[1]), "chars": "", "yield_time_ms": 30000}, None)]
+            # the first yield plus every poll must fit inside the turn, or a hung check ends as a turn timeout, not this message
+            assert CHECK_YIELD_S + POLL_S * len(outputs) < TURN_S, f"{role}: the check never finished: {outputs[-1][-300:]}"
+            return [lb.call("write_stdin", {"session_id": int(running[1]), "chars": "", "yield_time_ms": POLL_S * 1000}, None)]
         return [lb.answer(f"## Verdict\n- **outcome**: justified\n- **ship_blockers**: 0\n\n{outputs[-1].split('Output:', 1)[-1].strip()}")]
 
     def script(request: dict) -> list[dict]:
@@ -157,7 +161,7 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
     with lb.Loopback(script) as model:
         (fx.home / "config.toml").write_text(lb.config(model.port, projects=(fx.work, fx.repo), features=lb.V2), encoding="utf-8")
         with lb.AppServer(fx.home, fx.work, path=fx.path, extra_env=fx.env) as app:
-            result = app.turn(PARENT + " Dispatch both independent reviewers.", sandbox=sandbox, seconds=150)
+            result = app.turn(PARENT + " Dispatch both independent reviewers.", sandbox=sandbox, seconds=TURN_S)
             stderr = app.stderr_text()
     assert not model.errors, model.errors
     assert result["status"] == "completed", result
