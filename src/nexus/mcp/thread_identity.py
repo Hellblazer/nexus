@@ -278,14 +278,17 @@ class _Release:
 def rebind_current(held: str | None) -> str | None:
     """Start the call's own process-owned lease again now, after the engine refused *held* (the lease was told with
     :func:`suspect_current`): the work the next call's ``ensure_live`` would do, done for the call that met the refusal. The new
-    token when the lease now holds one other than *held*, else None (it did not change: the retry window, a start the engine
-    refused, a lease that is not process-owned). Blocks on the engine, so a caller bounds it. A no-op outside a call."""
+    token when the lease now holds one other than *held* for the SAME identity, else None (it did not change: the retry window,
+    a start the engine refused, a lease that is not process-owned; or the start bound a new identity, whose mailbox is empty
+    and not the one the caller's cursor belongs to). Blocks on the engine, so a caller bounds it. A no-op outside a call."""
     lease = _call_lease()
     if lease is None:
         return None
+    identity = getattr(lease, "identity", None)
     lease.ensure_live()
     token = getattr(lease, "token", None)
-    return token if token and token != held and getattr(lease, "bound", False) else None
+    same = identity is not None and getattr(lease, "identity", None) == identity
+    return token if token and token != held and same and getattr(lease, "bound", False) else None
 
 
 class ThreadIdentities:

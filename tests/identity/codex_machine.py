@@ -59,6 +59,9 @@ class Machine:
         self.refused_tokens: set[str] = set()
         self.mail: list[dict] = []
         self.read_tokens: list[str | None] = []
+        #: set when a ``peek_engine`` read is answered; ``peek_clock`` stands in for the prompt's monotonic clock when a test sets one
+        self.answered = threading.Event()
+        self.peek_clock = None
 
     def process(self) -> MCPServer:
         self._pid += 1
@@ -132,11 +135,13 @@ class Machine:
                     request = httpx.Request("POST", "http://engine.test/v1/tuples/mailbox_peek")
                     raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
                 since = (payload.get("since") or {}).get("id")
+                self.answered.set()
                 return {"messages": [m for m in self.mail if since is None or m["id"] > since]}
 
             return mail_peek.peek(mail_peek.Deps(scope=lambda: "thread:t", token=token_header.verified_current,
                                                  capability=lambda timeout: True, read=read,
-                                                 identity_of=lambda: (lambda session: "")))
+                                                 identity_of=lambda: (lambda session: ""),
+                                                 **({"clock": self.peek_clock} if self.peek_clock else {})))
 
         thread_identity.install(server, host="codex", build=build, build_scratch=self.scratch, drain=self.drain)
         return server

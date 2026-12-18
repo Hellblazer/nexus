@@ -76,6 +76,7 @@ from nexus.collection_errors import (
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.engine_reasons import BOOT_FLOOR_REASON
 from nexus.db.t2.bearer_transport import bearer_httpx_kwargs as _bearer_httpx_kwargs
+from nexus.db.t2._remint_outcome import after_failed_retry, note_refusal_survived
 from nexus.identity.token_header import request_with_identity, superseded_from_response
 from nexus.db import gateway_hold
 from nexus.db.request_gate import before_request
@@ -1204,6 +1205,7 @@ class RefreshableHttpStoreMixin:
                 if exc.response.status_code != 401:
                     raise
                 if getattr(self, "_base_url_pinned", True) and getattr(self, "_token_pinned", True):
+                    note_refusal_survived(exc.response)   # nexus-c6t9v.3.10
                     raise  # fully pinned: nothing a re-resolve could change
                 # nexus-ig3qe: 401 = rejected by the auth layer BEFORE the
                 # handler ran — the operation provably did not apply, so one
@@ -1220,8 +1222,7 @@ class RefreshableHttpStoreMixin:
                 try:
                     return self._request_once(method, path, **kwargs)
                 except httpx.HTTPStatusError as retry_exc:
-                    if manager is not None and reminted and retry_exc.response.status_code == 401:
-                        manager.mark_remint_futile(key_base_url, key_tenant)
+                    after_failed_retry(retry_exc, manager, reminted, key_base_url, key_tenant)
                     raise
         try:
             return self._once_with_gateway_retry(method, path, **kwargs)
@@ -1277,8 +1278,7 @@ class RefreshableHttpStoreMixin:
             try:
                 return self._once_with_gateway_retry(method, path, **kwargs)
             except httpx.HTTPStatusError as retry_exc:
-                if manager is not None and reminted and retry_exc.response.status_code == 401:
-                    manager.mark_remint_futile(key_base_url, key_tenant)
+                after_failed_retry(retry_exc, manager, reminted, key_base_url, key_tenant)
                 raise
 
     def _once_with_gateway_retry(self, method: str, path: str, **kwargs: Any) -> Any:

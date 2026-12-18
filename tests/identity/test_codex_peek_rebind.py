@@ -112,7 +112,12 @@ def test_a_rebind_that_leaves_the_token_as_it_was_makes_no_second_read(machine: 
 
 def test_a_rebind_slower_than_the_deadline_shows_the_notice_loses_no_mail_and_the_next_prompt_delivers(
         machine: Machine, monkeypatch) -> None:
-    monkeypatch.setattr(mp, "READ_DEADLINE_S", 0.3)
+    """The prompt's clock is frozen (``Deps.clock``), so its deadline arithmetic cannot race the speed of the box: the only
+    thing that ends the wait is the worker being blocked in the engine's start, which it is until the test releases it. The
+    frozen clock also leaves the worker time for its second read once released, which a real clock would not (a rebind that
+    outlasted the deadline has no time left): the worker rebinds and reads, and its answer goes nowhere."""
+    monkeypatch.setattr(mp, "READ_DEADLINE_S", 0.05)
+    machine.peek_clock = lambda: 1000.0
     server = machine.process()
     before = _who(server)
     hold = threading.Event()
@@ -127,26 +132,100 @@ def test_a_rebind_slower_than_the_deadline_shows_the_notice_loses_no_mail_and_th
     machine.refused_tokens.add(before["token"])
     assert _peek(server) == mp.NOTICE_UNCHECKED, "the rebind did not fit the deadline"
     assert mp._STATE.cursors == {}, "the prompt moved no cursor"  # noqa: SLF001
+    assert _starts(machine) == 0 and machine.read_tokens == [before["token"]], "the worker is still inside the engine's start"
     hold.set()
-    after = _who(server)                       # waits on the lease's own lock for the worker's rebind to finish
-    assert after["identity"] == before["identity"] and after["token"] != before["token"], "the rebind completed in the worker"
-    assert machine.read_tokens == [before["token"]], "past its deadline the worker made no second read"
+    assert machine.answered.wait(5), "the worker finished the rebind and read again with the new token"
+    # before any later call could have done it for the worker: it rebound (a start was made) and read with the new token
+    assert _starts(machine) == 1 and len(machine.read_tokens) == 2 and machine.read_tokens[1] != before["token"]
+    assert not _lease()._suspect  # noqa: SLF001
+    assert mp._STATE.cursors == {}, "the worker's answer is dropped with the prompt: no cursor moved, no mail consumed"  # noqa: SLF001
+    after = _who(server)
+    assert after["identity"] == before["identity"] and after["token"] == machine.read_tokens[1]
     shown = _peek(server)
-    assert shown.count(mp.REFERENCE_PREFIX) == 1 and REF in shown, "the mail the late prompt could not read is there"
+    assert shown.count(mp.REFERENCE_PREFIX) == 1 and REF in shown, "the mail the late prompt could not show is shown now"
     assert machine.read_tokens[-1] == after["token"] and _starts(machine) == 1
 
 
-def test_a_call_that_names_no_thread_has_no_lease_to_rebind(machine: Machine) -> None:
-    """Outside a thread's call, and for a lease that is not process-owned, the rebind is a no-op that gives no token."""
+def test_a_start_that_binds_a_new_identity_gives_no_token_to_read_with(machine: Machine) -> None:
+    """Mail waits at the old address: a read of the new, empty mailbox with the old cursor would say nothing and move the
+    cursor off the old mail, so the rebind that changed the identity gives nothing and the notice stands."""
     server = machine.process()
-    _who(server)
+    before = _who(server)
+    real = machine.engine.bind
+
+    def refuse_start(identity, event, generation, evidence=None, **kwargs):
+        if event == "start":
+            raise IdentityApiError(404, "unknown_identity", "the engine has no such identity", {})
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = refuse_start  # type: ignore[method-assign]
+    lease = _lease()
+    real_bind_process = lease._bind_process  # noqa: SLF001
+
+    def new_identity() -> bool:
+        with lease._lock:  # noqa: SLF001
+            lease.identity, lease.generation, lease.token = "i999", 1, "tok-new-identity"
+            lease.token_expires_at = machine.now[0] + 3600
+        return True
+
+    lease._bind_process = new_identity  # type: ignore[method-assign]  # noqa: SLF001 — the 404 fallback binds another identity
+    machine.refused_tokens.add(before["token"])
+    assert _peek(server) == mp.NOTICE_UNCHECKED
+    assert lease.identity == "i999", "the lease did bind another identity"
+    assert machine.read_tokens == [before["token"]], "no read to the new identity's mailbox with the old cursor"
+    lease._bind_process = real_bind_process  # type: ignore[method-assign]  # noqa: SLF001
+
+
+class _StubLease:
+    """What ``rebind_current`` reads of a lease: ``ensure_live`` moves it to the identity and token a test names."""
+
+    def __init__(self, identity: str, token: str, *, after: tuple[str, str], bound: bool = True) -> None:
+        self.identity, self.token, self.bound, self._after = identity, token, bound, after
+        self.ensured = 0
+
+    def ensure_live(self) -> None:
+        self.ensured += 1
+        self.identity, self.token = self._after
+
+
+@pytest.mark.parametrize("after, bound, gives", [
+    (("i1", "tok-new"), True, "tok-new"),
+    (("i1", "tok-old"), True, None),          # the token did not change: the 5 s window, or a start the engine refused
+    (("i2", "tok-new"), True, None),          # another identity: not the mailbox the cursor belongs to
+    (("i1", "tok-new"), False, None),         # not bound after all
+], ids=["same-identity-new-token", "same-token", "new-identity", "unbound"])
+def test_rebind_current_gives_a_token_only_for_the_same_identity_with_a_new_one(monkeypatch, after, bound, gives) -> None:
+    lease = _StubLease("i1", "tok-old", after=after, bound=bound)
+    monkeypatch.setattr(thread_identity, "_call_lease", lambda: lease)
+    assert thread_identity.rebind_current("tok-old") == gives
+    assert lease.ensured == 1
+
+
+def test_a_call_with_no_lease_and_a_claude_owned_lease_have_nothing_to_rebind(machine: Machine, tmp_path: Path, monkeypatch) -> None:
+    """Outside a call the rebind is a no-op; for a Claude-owned lease (``process_session`` None) ``ensure_live`` returns at once,
+    so the token is the one held and no token comes back."""
+    from nexus.identity.token_file import TokenFile, token_path, write_token_file  # noqa: PLC0415
+
     assert thread_identity.rebind_current("tok") is None, "outside any call"
+    machine.procs.start(100, T0, started_at=100_000, session_id="sid-1")
+    identity = machine.engine.stage(kind="seat", name="alpha", state="live", generation=1,
+                                    holder={"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T0,
+                                            "session_id": "sid-1", "pane": None})
+    claude = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", claude_pid=100,
+                           procs=machine.procs, clock=lambda: machine.now[0], client_version="1", sleep=lambda s: None,
+                           monotonic=lambda: machine.now[0])
+    write_token_file(token_path(tmp_path / "config" / "identity", 100, 100_000),
+                     TokenFile(identity=identity, generation=1, token="tok-0", expires_at=machine.now[0] + 3_600,
+                               session_id="sid-1", pid=100, started_at=100_000, proc_start=T0))
+    assert claude.tick().adopted and claude.bound
+    claude.suspect("tok-0")
+    monkeypatch.setattr(thread_identity, "_call_lease", lambda: claude)
     before = len(machine.engine.calls)
-    mp._rebound_token("tok")  # noqa: SLF001
-    assert len(machine.engine.calls) == before
+    assert thread_identity.rebind_current("tok-0") is None
+    assert len(machine.engine.calls) == before, "a Claude-owned lease starts nothing"
 
 
-# ── a refused send or claim marks the lease too (token_header) ───────────────────────────────────────────────────────────
+# ── a refusal that outlives the data-credential re-mint marks the lease too (token_header) ──────────────────────────────
 
 
 def _refusing_tool(machine: Machine):
@@ -154,23 +233,25 @@ def _refusing_tool(machine: Machine):
 
     @server.tool()
     def refused(token: str) -> str:
-        """What a fenced request does when the engine answers it 401 with *token* attached."""
-        again = token_header.retry_headers_after_401({token_header.token_contract.IDENTITY_TOKEN_HEADER: token}, "/v1/tuples/in")
-        return json.dumps({"resend": again})
+        """What a store does when a 401 on a request that carried *token* outlived its one re-mint and retry."""
+        import httpx  # noqa: PLC0415
+
+        request = httpx.Request("POST", "http://engine.test/v1/tuples/in", headers={token_header.token_contract.IDENTITY_TOKEN_HEADER: token})
+        token_header.note_refusal_survived(httpx.Response(401, request=request))
+        return "{}"
 
     return server
 
 
-def _refuse(server: MCPServer, token: str) -> dict:
+def _refuse(server: MCPServer, token: str) -> None:
     result = call_tool(server, "refused", {"token": token}, meta={"threadId": THREAD_A, "sessionId": THREAD_A})
     assert not result.is_error, result.content
-    return json.loads(result.content[0].text)
 
 
-def test_a_401_on_a_claim_marks_the_calling_threads_lease_and_resends_nothing(machine: Machine) -> None:
+def test_a_surviving_401_on_a_claim_marks_the_calling_threads_lease(machine: Machine) -> None:
     server = _refusing_tool(machine)
     before = _who(server)
-    assert _refuse(server, before["token"]) == {"resend": None}, "mark only: a fenced request is never resent without its token"
+    _refuse(server, before["token"])
     assert _lease()._suspect  # noqa: SLF001
     assert _starts(machine) == 0, "the mark starts nothing; the next call's ensure_live does"
     after = _who(server)
@@ -184,39 +265,87 @@ def test_a_401_for_a_token_the_lease_no_longer_holds_marks_nothing(machine: Mach
     assert not _lease()._suspect  # noqa: SLF001
 
 
-def test_a_401_outside_an_mcp_call_marks_nothing_and_an_unowned_process_has_no_observer(machine: Machine) -> None:
+def test_a_surviving_401_outside_an_mcp_call_marks_nothing_and_an_unowned_process_has_no_observer(machine: Machine) -> None:
+    import httpx  # noqa: PLC0415
+
     server = _refusing_tool(machine)
     before = _who(server)
     header = token_header.token_contract.IDENTITY_TOKEN_HEADER
-    token_header.retry_headers_after_401({header: before["token"]}, "/v1/tuples/in")     # no call is being served here
+    survived = httpx.Response(401, request=httpx.Request("POST", "http://engine.test/x", headers={header: before["token"]}))
+    token_header.note_refusal_survived(survived)                                  # no call is being served here
     assert not _lease()._suspect  # noqa: SLF001
     release(machine)
     assert token_header._ON_REFUSED is None, "a process that is no lease owner (a Claude CLI client) holds no observer"  # noqa: SLF001
-    assert token_header.retry_headers_after_401({header: "tok"}, "/v1/tuples/in") is None
+    token_header.note_refusal_survived(survived)
     token_header.set_lease_owner(False, on_refused=lambda token: pytest.fail("a non-owner is never observed"))
     assert token_header._ON_REFUSED is None  # noqa: SLF001
-    assert token_header.retry_headers_after_401({header: "tok"}, "/v1/tuples/in") is None
+    token_header.note_refusal_survived(survived)
+
+
+def test_the_standalone_lease_start_after_the_thread_install_keeps_the_observer_and_a_start_before_it_gets_it(
+        machine: Machine) -> None:
+    """``identity_lease.start`` calls ``set_lease_owner(True, process_record=...)`` with no observer, before or after the
+    thread registry's install. In either order the observer is the registry's."""
+    server = machine.process()                                          # the install
+    _who(server)
+    assert token_header._ON_REFUSED is thread_identity.suspect_current  # noqa: SLF001
+    token_header.set_lease_owner(True, process_record=thread_identity.dispatch(None))        # what start() does afterwards
+    assert token_header._ON_REFUSED is thread_identity.suspect_current, "kept: not cleared by a later owner call"  # noqa: SLF001
+    release(machine)
+    assert token_header._ON_REFUSED is None
+    token_header.set_lease_owner(True, process_record=thread_identity.dispatch(None))        # start() first, with no observer
+    assert token_header._ON_REFUSED is None
+    token_header.set_lease_owner(True, process_record=thread_identity.dispatch(None), on_refused=thread_identity.suspect_current)
+    assert token_header._ON_REFUSED is thread_identity.suspect_current, "then the install gives it"  # noqa: SLF001
+    token_header.set_lease_owner(False)
+    assert token_header._ON_REFUSED is None
 
 
 # ── the wall clock stepped back ──────────────────────────────────────────────────────────────────────────────────────────
 
 
-def test_a_wall_clock_stepped_backwards_owes_the_token_a_refresh_at_the_next_tick(machine: Machine, tmp_path: Path) -> None:
+def _lease_at(machine: Machine, tmp_path: Path) -> IdentityLease:
     machine.procs.start(4501, T0, registry=False)
     facts = ProcessSession(session_id="16303603-01a6-4d9b-81ca-984bdd1d350a", name="example", host=HOST, pid=4501,
                            started_at=4_501_000, proc_start=T0, resumable=True)
-    lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", process_session=facts,
-                          procs=machine.procs, clock=lambda: machine.now[0], client_version="1", sleep=lambda s: None)
+    return IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", process_session=facts,
+                         procs=machine.procs, clock=lambda: machine.now[0], client_version="1", sleep=lambda s: None)
+
+
+def _refreshes(machine: Machine) -> int:
+    return len([c for c in machine.engine.ids_called("bind") if c[1] == "refresh"])
+
+
+def test_a_wall_clock_stepped_backwards_owes_a_process_owned_lease_a_refresh_at_the_next_tick(machine: Machine, tmp_path: Path) -> None:
+    lease = _lease_at(machine, tmp_path)
     lease.ensure_live()
     assert lease.bound
-
-    def refreshes() -> int:
-        return len([c for c in machine.engine.ids_called("bind") if c[1] == "refresh"])
-
     machine.now[0] += identity_lease.HEARTBEAT_S + 1
     lease.tick()
-    assert refreshes() == 0, "a forward step of one heartbeat owes no refresh: the token is young"
+    assert _refreshes(machine) == 0, "a forward step of one heartbeat owes no refresh: the token is young"
     machine.now[0] -= 500
     report = lease.tick()
-    assert report.renewed and refreshes() == 1, "the step back made the renewal and the refresh due on this tick"
+    assert report.renewed and _refreshes(machine) == 1, "the step back made the renewal and the refresh due on this tick"
     assert not lease._wake_pending  # noqa: SLF001 — done with it
+
+
+def test_a_wall_clock_stepped_backwards_leaves_a_claude_owned_lease_on_its_own_schedule(machine: Machine, tmp_path: Path) -> None:
+    from nexus.identity.token_file import TokenFile, token_path, write_token_file  # noqa: PLC0415
+
+    machine.procs.start(100, T0, started_at=100_000, session_id="sid-1")
+    identity = machine.engine.stage(kind="seat", name="alpha", state="live", generation=1,
+                                    holder={"host": HOST, "pid": 100, "started_at": 100_000, "proc_start": T0,
+                                            "session_id": "sid-1", "pane": None})
+    lease = IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config", claude_pid=100,
+                          procs=machine.procs, clock=lambda: machine.now[0], client_version="1", sleep=lambda s: None,
+                          monotonic=lambda: machine.now[0])
+    write_token_file(token_path(tmp_path / "config" / "identity", 100, 100_000),
+                     TokenFile(identity=identity, generation=1, token="tok-0", expires_at=machine.now[0] + 3_600,
+                               session_id="sid-1", pid=100, started_at=100_000, proc_start=T0))
+    assert lease.tick().adopted and lease.bound
+    machine.now[0] += identity_lease.HEARTBEAT_S + 1
+    lease.tick()
+    machine.now[0] -= 500
+    report = lease.tick()
+    assert report.renewed, "the renewal is due at once, as it always was"
+    assert not lease._wake_pending and _refreshes(machine) == 0, "but no refresh is owed: the Claude lease keeps its schedule"  # noqa: SLF001
