@@ -23,9 +23,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>This is the R4 verification that the official cross-encoder export runs on
  * onnxruntime-java (the bge lesson: fastembed's fused {@code SkipLayerNormalization}
- * export did NOT — RDR-160 CA-1). Skipped when the artifact is absent (CI has no
- * model; same gating idiom as {@code Bge768ParityTest}); provisioned installs and
- * dev boxes run it for real.
+ * export did NOT — RDR-160 CA-1). Skipped when the artifact is absent (a box that
+ * has not provisioned it; same gating idiom as {@code Bge768ParityTest}). Service CI primes the model
+ * ({@code .github/workflows/service-ci.yml}), so it runs for real there, on provisioned installs and on
+ * dev boxes.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CrossEncoderRerankerInferenceTest {
@@ -106,6 +107,9 @@ class CrossEncoderRerankerInferenceTest {
 
     // ── Sub-batching gives the one-shot scores (GH #1716) ────────────────────
 
+    /** Largest one-shot vs sub-batched logit difference accepted (observed 0.0 on arm64). */
+    private static final double TOLERANCE = 1e-5;
+
     /** Code-like text of about {@code targetWords} words, from a seeded generator. */
     private static String codeText(Random rnd, int targetWords) {
         String[] vocab = {"public", "static", "void", "return", "if", "else", "for", "while", "int", "String",
@@ -142,7 +146,8 @@ class CrossEncoderRerankerInferenceTest {
 
         // Sub-batch size 1000 (the request cap) is the old one-shot run: every pair in one tensor.
         var oneShot = new CrossEncoderReranker(modelPath, tokPath, CrossEncoderReranker.MAX_DOCS_PER_REQUEST, true);
-        var batched = new CrossEncoderReranker(modelPath, tokPath, CrossEncoderReranker.SUB_BATCH_SIZE, false);
+        // The PRODUCTION constructor: this is the path the engine takes, so its defaults are under test.
+        var batched = new CrossEncoderReranker(modelPath, tokPath);
         try {
             double[] ref = scoresByIndex(oneShot, query, docs);
             double[] got = scoresByIndex(batched, query, docs);
@@ -153,18 +158,22 @@ class CrossEncoderRerankerInferenceTest {
             }
             System.out.println("rerank sub-batch identity: n=" + ref.length + " maxAbsDelta=" + maxDelta);
 
-            assertThat(maxDelta).as("max |one-shot - sub-batched| logit").isLessThanOrEqualTo(1e-5);
-            assertThat(rankOf(got)).as("same ranking").containsExactly(rankOf(ref));
+            assertThat(oneShot.sessionRunCount()).as("one-shot reference is one run").isEqualTo(1);
+            assertThat(batched.sessionRunCount())
+                    .as("production path: 70 documents are 32 + 32 + 6, three session runs").isEqualTo(3);
+            assertThat(maxDelta).as("max |one-shot - sub-batched| logit").isLessThanOrEqualTo(TOLERANCE);
+            // Order is compared only where the one-shot scores are further apart than twice the tolerance:
+            // a near-tie may swap on another CPU without either run being wrong.
+            for (int i = 0; i < ref.length; i++) {
+                for (int j = 0; j < ref.length; j++) {
+                    if (ref[i] - ref[j] > 2 * TOLERANCE) {
+                        assertThat(got[i]).as("doc %d must still outscore doc %d", i, j).isGreaterThan(got[j]);
+                    }
+                }
+            }
         } finally {
             oneShot.close();
             batched.close();
         }
-    }
-
-    private static Integer[] rankOf(double[] scores) {
-        Integer[] idx = new Integer[scores.length];
-        for (int i = 0; i < idx.length; i++) idx[i] = i;
-        java.util.Arrays.sort(idx, (a, b) -> Double.compare(scores[b], scores[a]));
-        return idx;
     }
 }

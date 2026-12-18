@@ -87,6 +87,9 @@ public final class CrossEncoderReranker implements Reranker {
     /** GH #1716: false (production) turns the session's CPU arena allocator off; see {@link #ensureInitialized}. */
     private final boolean cpuArena;
 
+    /** Test observable (GH #1716): how many sub-batches, so how many {@code session.run} calls, have started. */
+    private int sessionRuns;
+
     private final Object initLock = new Object();
     private volatile boolean initialized;
     private OrtEnvironment       ortEnv;
@@ -119,6 +122,17 @@ public final class CrossEncoderReranker implements Reranker {
         this.subBatchSize = subBatchSize;
         this.cpuArena = cpuArena;
     }
+
+    /** Test observable (GH #1716): sub-batches started since construction (one {@code session.run} each). */
+    synchronized int sessionRunCount() { return sessionRuns; }
+
+    private synchronized void countSessionRun() { sessionRuns++; }
+
+    /** Test observable (GH #1716): the pairs per run this reranker was built with. */
+    int subBatchSize() { return subBatchSize; }
+
+    /** Test observable (GH #1716): whether the session keeps the CPU arena. */
+    boolean cpuArena() { return cpuArena; }
 
     @Override
     public String modelToken() {
@@ -190,8 +204,8 @@ public final class CrossEncoderReranker implements Reranker {
         } catch (RerankUpstreamException e) {
             throw e;
         } catch (OrtInitGate.ShutdownInProgressException e) {
-            // nexus-89lp5: a refused tokenize (the encode loop runs before the gated run) degrades
-            // exactly like a refused or cancelled run in scoreBatch.
+            // nexus-89lp5: a refused tokenize (each sub-batch's encode loop runs before its gated run)
+            // degrades exactly like a refused or cancelled run (nexus-o5xyx.3).
             throw new RerankUpstreamException(
                     "local cross-encoder unavailable: service is shutting down", e);
         } catch (Exception e) {
@@ -240,9 +254,20 @@ public final class CrossEncoderReranker implements Reranker {
                 if (intraOp.isPresent()) {
                     sessionOpts.setIntraOpNumThreads(intraOp.getAsInt());
                 }
-                // GH #1716: the default CPU arena grows to the peak of the concurrent runs and never gives
-                // the memory back, so one wide rerank pinned the process at tens of GB. Without it each
-                // run's tensors go back to the allocator when the run ends.
+                // GH #1716: the default CPU arena keeps the high-water mark of its runs and never gives it
+                // back, so one wide one-shot rerank pinned the process at tens of GB. Without it each run's
+                // tensors go back to the allocator when the run ends. Measured on 296 pairs at the 512-token
+                // cap in sub-batches of 32, two runs each, resident memory after the runs (JVM heap kept small):
+                //   one request, arena on:     2.3 GB held for good on Linux x86_64 and on macOS arm64.
+                //   one request, arena off:    Linux 0.33 GB (run peak 1.33 GB). macOS 2.6 GB at the end of
+                //                              the run, then about 0.24 GB after 40 s idle.
+                //   four concurrent, arena on: 5.2 GB held on both.
+                //   four concurrent, arena off: Linux 0.41 GB (run peak 4.2 GB). macOS 5.0 GB still held 63 s
+                //                              after the last run (2.8 GB after malloc_zone_pressure_relief),
+                //                              and a run peak of 8.6 GB against 5.2 GB with the arena on.
+                // So off frees the memory to the allocator, but macOS libmalloc keeps freed large blocks
+                // until pressure relief, and arena off costs time on Linux (one request 17.4 s against
+                // 12.4 s, four 39.6 s against 29.4 s; one run each); macOS showed no difference.
                 if (!cpuArena) {
                     sessionOpts.setCPUArenaAllocator(false);
                 }
@@ -301,20 +326,15 @@ public final class CrossEncoderReranker implements Reranker {
     }
 
     private float[] scoreBatch(String query, List<String> documents) throws Exception {
-        // nexus-o5xyx.3: the runs sit in the OrtInitGate from the first tensor to the last release, and
-        // shutdown cancels them (see GatedRun): the terminate flag stays set, so the sub-batches after a
-        // cancel end at once. Refused or cancelled, this request degrades loudly; rerank() rethrows
-        // RerankUpstreamException unchanged.
-        try (GatedRun run = GatedRun.open("cross-encoder-run")) {
-            return scoreInSubBatches(documents.size(), subBatchSize,
-                    (from, to) -> scoreSubBatch(query, documents.subList(from, to), run));
-        } catch (OrtInitGate.ShutdownInProgressException e) {
-            throw new RerankUpstreamException(
-                    "local cross-encoder unavailable: service is shutting down", e);
-        }
+        return scoreInSubBatches(documents.size(), subBatchSize,
+                (from, to) -> scoreSubBatch(query, documents.subList(from, to)));
     }
 
-    private float[] scoreSubBatch(String query, List<String> documents, GatedRun run) throws Exception {
+    /**
+     * One sub-batch: encode and pad it to its own longest pair, then run it. The encode loop runs before
+     * the gated run (it touches no native ORT), so a refused tokenize degrades without opening one.
+     */
+    private float[] scoreSubBatch(String query, List<String> documents) throws Exception {
         int batchSize = documents.size();
 
         Encoding[] encodings = new Encoding[batchSize];
@@ -347,30 +367,37 @@ public final class CrossEncoderReranker implements Reranker {
 
         long[] shape = {batchSize, maxLen};
 
-        OnnxTensor inputIdsTensor      = null;
-        OnnxTensor attentionMaskTensor = null;
-        OnnxTensor tokenTypeIdsTensor  = null;
-        try {
-            inputIdsTensor      = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(inputIdsFlat), shape);
-            attentionMaskTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(attentionMaskFlat), shape);
+        // nexus-o5xyx.3: each sub-batch's run sits in the OrtInitGate from tensor creation to tensor
+        // release, and shutdown cancels it (see GatedRun). A run cancelled or refused by shutdown throws
+        // ShutdownInProgressException, which ends the whole rerank (no later sub-batch starts) and
+        // rerank() turns into a loud RerankUpstreamException.
+        try (GatedRun run = GatedRun.open("cross-encoder-run")) {
+            OnnxTensor inputIdsTensor      = null;
+            OnnxTensor attentionMaskTensor = null;
+            OnnxTensor tokenTypeIdsTensor  = null;
+            try {
+                inputIdsTensor      = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(inputIdsFlat), shape);
+                attentionMaskTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(attentionMaskFlat), shape);
 
-            Map<String, OnnxTensor> inputs = new HashMap<>();
-            inputs.put("input_ids", inputIdsTensor);
-            inputs.put("attention_mask", attentionMaskTensor);
-            if (wantsTokenTypeIds) {
-                tokenTypeIdsTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(tokenTypeIdsFlat), shape);
-                inputs.put("token_type_ids", tokenTypeIdsTensor);
-            }
+                Map<String, OnnxTensor> inputs = new HashMap<>();
+                inputs.put("input_ids", inputIdsTensor);
+                inputs.put("attention_mask", attentionMaskTensor);
+                if (wantsTokenTypeIds) {
+                    tokenTypeIdsTensor = OnnxTensor.createTensor(ortEnv, LongBuffer.wrap(tokenTypeIdsFlat), shape);
+                    inputs.put("token_type_ids", tokenTypeIdsTensor);
+                }
 
-            try (OrtSession.Result result = session.run(inputs, run.options())) {
-                return flattenLogits(result.get(0).getValue(), batchSize);
-            } catch (OrtException e) {
-                throw run.cancelledOr(e);
+                countSessionRun();
+                try (OrtSession.Result result = session.run(inputs, run.options())) {
+                    return flattenLogits(result.get(0).getValue(), batchSize);
+                } catch (OrtException e) {
+                    throw run.cancelledOr(e);
+                }
+            } finally {
+                if (inputIdsTensor != null)      inputIdsTensor.close();
+                if (attentionMaskTensor != null) attentionMaskTensor.close();
+                if (tokenTypeIdsTensor != null)  tokenTypeIdsTensor.close();
             }
-        } finally {
-            if (inputIdsTensor != null)      inputIdsTensor.close();
-            if (attentionMaskTensor != null) attentionMaskTensor.close();
-            if (tokenTypeIdsTensor != null)  tokenTypeIdsTensor.close();
         }
     }
 

@@ -274,6 +274,13 @@ class CrossEncoderRerankerTest {
     }
 
     @Test
+    void theProductionConstructorSubBatchesAndTurnsTheCpuArenaOff() {
+        var production = new CrossEncoderReranker("m", "t");
+        assertThat(production.subBatchSize()).isEqualTo(CrossEncoderReranker.SUB_BATCH_SIZE);
+        assertThat(production.cpuArena()).as("CPU arena kept").isFalse();
+    }
+
+    @Test
     void aNonPositiveSubBatchSizeIsRefused() {
         assertThatThrownBy(() -> new CrossEncoderReranker("m", "t", 0, false))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -304,5 +311,6 @@ class CrossEncoderRerankerTest {
                 .hasMessageContaining("service is shutting down")
                 .hasMessageNotContaining("scoring failed")
                 .hasCauseInstanceOf(OrtInitGate.ShutdownInProgressException.class);
+        assertThat(reranker.sessionRunCount()).as("no run began").isZero();
     }
 }
