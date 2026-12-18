@@ -768,7 +768,9 @@ public final class PciReconciler {
                 }
             }
             boolean ranToEnd = pass.live() && !Thread.currentThread().isInterrupted();
-            if (ranToEnd) PciRequiredSetStore.publishPass(pass, tally.required, clock.instant());   // after the builds (nexus-w47y6.9)
+            if (ranToEnd) {
+                publishRequiredSets(pass, tally);   // after the builds (nexus-w47y6.9)
+            }
             // A pass whose every leaf was skipped (a count timeout, a failed read) did no reconciling: it is not the last completed pass.
             if (ranToEnd && tally.processedLeaves > 0) {
                 lastDdlPassAt = clock.instant();
@@ -799,6 +801,24 @@ public final class PciReconciler {
             if (work != null) {
                 work.endPass();
             }
+        }
+    }
+
+    /**
+     * The pass's required sets (nexus-w47y6.9), published after its builds. A write that landed refreshes this engine's own read half at once,
+     * as a build or a drop does: otherwise the planner serves the set it read at boot (none, on the first boot after an upgrade) until the
+     * sweep's next tick, up to a sweep period of {@code no_snapshot} decisions. A pass that publishes nothing says why: an empty set is
+     * legitimate (before gate 2 no leaf has an id half to require; after it, a leaf whose collections are all below the build threshold, or
+     * all hold a null-id row, has nothing to require), and an older row of such a leaf ages out rather than being deleted.
+     */
+    private void publishRequiredSets(PciBuilderSession.Pass pass, Tally tally) {
+        if (PciRequiredSetStore.publishPass(pass, tally.required, clock.instant())) {
+            refreshSweep("publish", false);
+        } else if (tally.required.isEmpty()) {
+            String reason = tally.processedLeaves == 0 ? "no_leaf_processed"
+                : !tally.gate2 ? "gate2_not_held" : "no_qualifying_collection";
+            log.info("event=pci_required_set_not_published reason={} leaves={} processed_leaves={}", reason, tally.leaves,
+                tally.processedLeaves);
         }
     }
 

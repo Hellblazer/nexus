@@ -93,10 +93,12 @@ final class PciRequiredSetStore {
      * nothing and the older rows age out; a leaf the pass skipped, or whose computed set is empty, gets no new row either, and its older
      * row ages out the same way ({@code 3 * period + readBound}), because this only upserts; a failed write is logged and never fails the
      * pass.
+     *
+     * @return true when the rows were written, so the caller refreshes the read half that serves them; false when nothing was written
      */
-    static void publishPass(PciBuilderSession.Pass pass, Map<PciCatalog.Leaf, LeafRequiredSet> sets, Instant now) {
+    static boolean publishPass(PciBuilderSession.Pass pass, Map<PciCatalog.Leaf, LeafRequiredSet> sets, Instant now) {
         if (sets.isEmpty() || !pass.live()) {
-            return;
+            return false;
         }
         try {
             pass.transaction(tx -> {
@@ -105,8 +107,10 @@ final class PciRequiredSetStore {
                 return null;
             });
             log.info("event=pci_required_set_published leaves={}", sets.size());
+            return true;
         } catch (RuntimeException e) {
             log.warn("event=pci_required_set_publish_failed leaves={} cause=\"{}\"", sets.size(), e.getMessage());
+            return false;
         }
     }
 

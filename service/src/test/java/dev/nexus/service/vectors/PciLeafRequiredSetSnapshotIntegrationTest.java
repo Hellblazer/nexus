@@ -39,8 +39,13 @@ class PciLeafRequiredSetSnapshotIntegrationTest extends PciIdIndexSupport {
     private static final Duration PERIOD = Duration.ofSeconds(600);
 
     private PciReconciler reconcilerAt(PciSettings s, Clock clock) {
+        return reconcilerWith(s, clock, PciIndexSweep.create(svcDs, s));
+    }
+
+    /** A reconciler over {@code sweep}, the one the test then reads: the engine's own read half, which the pass refreshes. */
+    private PciReconciler reconcilerWith(PciSettings s, Clock clock, PciIndexSweep sweep) {
         var builder = new PciBuilderSession(pg.getJdbcUrl(), ADMIN_ROLE, ADMIN_PASS, NONCE, s);
-        var r = new PciReconciler(catalog, builder, PciIndexSweep.create(svcDs, s), s, clock, PciReconciler.SET_LOCAL_TENANT,
+        var r = new PciReconciler(catalog, builder, sweep, s, clock, PciReconciler.SET_LOCAL_TENANT,
             PciReconciler.COUNT_TIMEOUT, Duration.ofSeconds(60));
         r.idBuildGate(() -> gate2);
         r.retireNameIndexesWhen(() -> gate3);
@@ -305,5 +310,32 @@ class PciLeafRequiredSetSnapshotIntegrationTest extends PciIdIndexSupport {
 
         assertThat(other.requiredSet(M384, tenant)).isPresent();
         assertThat(other.requiredSet(M384, tenant).get().collectionIds()).containsExactly(a);
+    }
+
+    /**
+     * nexus-w47y6.9: the engine that publishes serves its own snapshot at the pass's end, not at its sweep's next tick. The sweep read at
+     * boot found no row; the pass then builds and publishes. Without a refresh after the publish the planner's in-memory set stays at
+     * no_snapshot for up to a sweep period (the 18 no_snapshot decisions of the chas shakedown). The sweep is never refreshed by the test
+     * after the pass, and its clock does not move, so only the pass can have updated it.
+     */
+    @Test
+    void thePassRefreshesItsOwnSweepAfterPublishing_soTheSnapshotIsServedAtOnce() throws Exception {
+        String tenant = newTenant("ownsweep");
+        long a = collection(tenant, name("a"), B + 100);
+        gate2 = true;
+        PciSettings s = settings(16);
+        var clock = new PciReconcilerIntegrationTest.MutableClock();
+        PciIndexSweep own = otherEngine(s, clock);
+        assertThat(own.refresh()).as("the boot read").isTrue();
+        assertThat(own.requiredSet(M384, tenant)).as("the boot read found no snapshot").isEmpty();
+
+        var report = reconcilerWith(s, clock, own).reconcileOnce();
+
+        assertThat(report.ranToEnd()).isTrue();
+        assertThat(validIdIndexed(tenant)).as("non-vacuity: the pass built the index and so published a member").containsExactly(a);
+        var set = own.requiredSet(M384, tenant);
+        assertThat(set).as("the planner's set already holds the snapshot the pass published, with no read after it").isPresent();
+        assertThat(set.get().collectionIds()).containsExactly(a);
+        assertThat(set.get().computedAt()).isEqualTo(clock.instant());
     }
 }
