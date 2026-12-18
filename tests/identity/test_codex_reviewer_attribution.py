@@ -17,13 +17,16 @@ import json
 import re
 import sys
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.identity import token_contract, token_header
-from nexus.mcp import thread_identity
+from nexus.mcp import core, thread_identity
 from tests._mcp_inproc import call_tool
 from tests.identity.codex_machine import THREAD_A, THREAD_B, THREAD_C, Machine, release
 
@@ -104,6 +107,92 @@ def test_a_write_of_another_root_thread_is_not_attributed_to_this_trees_reviewer
     child = _write(server, THREAD_C, THREAD_A)["identity"]
     unrelated = _write(server, THREAD_B, THREAD_B)["identity"]
     assert child != unrelated
+
+
+# --- a real write tool, called from a child thread --------------------------------------------------------------------
+
+
+class _RecordingEngine:
+    """The engine's memory routes over ``httpx.MockTransport``: it keeps every request it is sent, and answers a put and the
+    read-back that follows it."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.rows: dict[tuple[str, str], str] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == "/v1/memory/put":
+            body = json.loads(request.content)
+            self.rows[body["project"], body["title"]] = body["content"]
+            return httpx.Response(200, json={"id": 7})
+        if request.url.path == "/v1/memory/resolve":
+            key = request.url.params["project"], request.url.params["title"]
+            return httpx.Response(200, json={"entry": {"id": 7, "content": self.rows[key]}, "candidates": []})
+        return httpx.Response(404, json={"error": request.url.path})
+
+    def puts(self) -> list[httpx.Request]:
+        return [r for r in self.requests if r.url.path == "/v1/memory/put"]
+
+
+@pytest.fixture
+def memory_write_server(machine: Machine, monkeypatch: pytest.MonkeyPatch):
+    """The Codex probe server with the real ``memory_put`` registered on it, writing through a real ``HttpMemoryStore``
+    whose transport is a recording engine; ``whoami`` is the identity each call carries."""
+    engine = _RecordingEngine()
+    store = HttpMemoryStore(base_url="http://engine.test", _token="data-token")
+    store._client = httpx.Client(transport=httpx.MockTransport(engine))  # noqa: SLF001
+
+    class _Db:
+        memory = store
+
+        def put(self, **kwargs):
+            return store.put(**kwargs)
+
+        def resolve_title(self, **kwargs):
+            return store.resolve_title(**kwargs)
+
+    @contextmanager
+    def t2_ctx():
+        yield _Db()
+
+    monkeypatch.setattr(core, "_t2_ctx", t2_ctx)
+    monkeypatch.setattr(core, "_record_tier_write", lambda **_: None)
+    server = machine.process()
+    server.tool()(core.memory_put)
+    return server, engine
+
+
+def _memory_put(server: MCPServer, thread: str, title: str) -> None:
+    result = call_tool(server, "memory_put", {"content": "a record", "project": "p", "title": title},
+                       meta={"threadId": thread, "sessionId": THREAD_A})
+    assert not result.is_error and result.content[0].text.startswith("Stored:"), result.content
+
+
+def _sent_token(request: httpx.Request) -> str | None:
+    return request.headers.get(token_contract.IDENTITY_TOKEN_HEADER)
+
+
+def test_a_memory_put_from_a_child_thread_reaches_the_engine_under_the_childs_token_and_the_parents_under_its_own(
+        machine: Machine, memory_write_server) -> None:
+    """The write tool itself, not a probe: the request ``memory_put`` sends carries the identity token of the thread that
+    called it, which the engine stamps on the row. A reviewer's stray write is therefore the reviewer's, never its parent's."""
+    server, engine = memory_write_server
+    parent, child = _whoami(server, THREAD_A), _whoami(server, THREAD_C)
+    assert parent["token"] and child["token"] and parent["token"] != child["token"]
+    _memory_put(server, THREAD_C, "stray")
+    _memory_put(server, THREAD_A, "parents")
+    _memory_put(server, THREAD_C, "stray again")
+    sent = [_sent_token(r) for r in engine.puts()]
+    assert sent == [child["token"], parent["token"], child["token"]]
+    assert child["identity"] in sent[0] and parent["identity"] in sent[1]
+
+
+def _whoami(server: MCPServer, thread: str) -> dict:
+    """The identity and token a call from *thread* carries, read by the probe's ``whoami`` on the same server."""
+    result = call_tool(server, "whoami", meta={"threadId": thread, "sessionId": THREAD_A})
+    assert not result.is_error, result.content
+    return json.loads(result.content[0].text)
 
 
 # --- the route is the rule in the profile (Open Question 6: advisory, attributable) --------------------------------------
