@@ -69,6 +69,8 @@ class _Codex:
         self.sender = world.seat("sender")
         self.leases: list[IdentityLease] = []
         self.client = _Flaky(world.data_client)
+        #: One thread a row: an identity left open by another row (held on that row's host) is not this row's to wait for
+        self.thread = f"{THREAD}-{world.tag}" if world.tag else THREAD
 
     def process(self, pid: int) -> MCPServer:
         world = self.world
@@ -76,7 +78,8 @@ class _Codex:
 
         def build(thread_id: str) -> IdentityLease:
             facts = ProcessSession(session_id=thread_identity.thread_session_id(thread_id), name=f"codex-{thread_id[:8]}",
-                                   host=world.host, pid=pid, started_at=pid * 1000, proc_start=T0, resumable=True)
+                                   host=world.host, pid=pid, proc_start=T0, resumable=True,
+                                   started_at=identity_lease.started_at_for(thread_identity.thread_session_id(thread_id)))
             lease = IdentityLease(client_factory=lambda: self.client, config_dir=world.config_dir,
                                   process_session=facts, procs=world.procs, clock=lambda: world.now, client_version=VERSION,
                                   sleep=lambda s: None)
@@ -86,7 +89,7 @@ class _Codex:
         deps = mp.Deps(scope=lambda: f"thread:{thread_identity.current_thread()}", token=token_header.verified_current,
                        capability=lambda timeout: True,
                        read=self._read,
-                       identity_of=lambda: (lambda session: ""))
+                       identity_of=lambda: (lambda session: ""), held_by=thread_identity.held_by)
         server = MCPServer("probe")
 
         @server.tool()
@@ -129,18 +132,18 @@ class _Codex:
                        nonce=f"{self.world.tag}-{nonce}")
 
     def who(self, server: MCPServer) -> dict:
-        result = call_tool(server, "whoami", meta={"threadId": THREAD, "sessionId": THREAD})
+        result = call_tool(server, "whoami", meta={"threadId": self.thread, "sessionId": self.thread})
         assert not result.is_error, result.content
         return json.loads(result.content[0].text)
 
     def claim(self, server: MCPServer, address: str) -> dict:
-        result = call_tool(server, "claim", {"address": address}, meta={"threadId": THREAD, "sessionId": THREAD})
+        result = call_tool(server, "claim", {"address": address}, meta={"threadId": self.thread, "sessionId": self.thread})
         assert not result.is_error, result.content
         return json.loads(result.content[0].text)
 
     def peek(self, server: MCPServer) -> str:
         """What the next prompt's hook is told: the references the owner-only read returned, or the fixed notice."""
-        result = call_tool(server, "mailbox_peek", meta={"threadId": THREAD, "sessionId": THREAD})
+        result = call_tool(server, "mailbox_peek", meta={"threadId": self.thread, "sessionId": self.thread})
         assert not result.is_error, result.content
         text = result.content[0].text if result.content else ""
         return json.loads(text)["hookSpecificOutput"]["additionalContext"] if text else ""
@@ -198,7 +201,7 @@ def row_mail_left_at_a_threads_address_before_a_restart_is_reached_after_the_reb
         assert sent in shown, f"the message the engine accepted ({sent}) is the one shown: {shown}"
         assert "resume" in world.events(before["identity"]) and world.events(before["identity"]).count("start") == 1, (
             "taken up again, not bound anew")
-        assert world.client.session(thread_identity.thread_session_id(THREAD))["identity"] == before["identity"]
+        assert world.client.session(thread_identity.thread_session_id(codex.thread))["identity"] == before["identity"]
 
 
 def row_mail_sent_between_the_old_process_and_the_new_one_is_delivered_after_the_rebind(world: World) -> None:

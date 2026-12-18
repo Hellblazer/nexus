@@ -75,7 +75,11 @@ def test_a_lapsed_thread_whose_identity_another_process_took_over_resumes_it_onl
     assert len(machine.engine.ids_called("create_ephemeral")) == 1
 
 
-def test_a_lapsed_thread_whose_identity_a_running_process_took_over_gets_an_identity_of_its_own(machine: Machine) -> None:
+def test_a_lapsed_thread_whose_identity_a_running_process_took_over_waits_unbound_and_takes_it_up_when_that_process_is_gone(
+        machine: Machine) -> None:
+    """RDR-268 Open Question 3, the two-process case (nexus-c6t9v.2.16, option C): a running holder keeps the identity. The
+    lease that meets the engine's 409 ``held`` names the holder, mints no second identity and asks again at the back-off; once
+    the holder is gone it takes the same identity up."""
     server = machine.process()
     before = _who(server, THREAD_A)
     machine.now[0] += 4000
@@ -83,11 +87,48 @@ def test_a_lapsed_thread_whose_identity_a_running_process_took_over_gets_an_iden
     record["generation"] += 1
     record["holder"] = _other_holder(9001, record["holder"]["session_id"])
     machine.procs.start(9001, T0, registry=False)  # the other process runs
-    after = _who(server, THREAD_A)
-    assert after["identity"] not in (None, before["identity"]), "a running holder keeps what it holds"
+    assert _who(server, THREAD_A) == {"identity": None}, "a running holder keeps what it holds"
     assert record["holder"]["pid"] == 9001 and record["state"] == "live"
     assert not [c for c in machine.engine.ids_called("bind") if c[1] == "resume" and c[3].get("holder_gone")]
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1, "no second identity beside the held one"
+    lease = thread_identity._IDENTITIES.lease(THREAD_A)  # noqa: SLF001
+    assert lease.held_by_text == "pid 9001", "the lease says who holds it"
+    asked = len(machine.engine.ids_called("bind"))
+    assert _who(server, THREAD_A) == {"identity": None} and len(machine.engine.ids_called("bind")) == asked, "one ask per back-off"
+    machine.procs.stop(9001)
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    after = _who(server, THREAD_A)
+    assert after["identity"] == before["identity"], "the holder is gone: the same identity, not a new one"
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1 and lease.held_by_text == ""
+
+
+def test_a_lapsed_thread_whose_identity_the_engine_has_no_index_entry_for_still_binds_a_new_one(machine: Machine) -> None:
+    """The wait is for a held identity only: an index with no entry for the session (a 404) binds as it always did."""
+    server = machine.process()
+    before = _who(server, THREAD_A)
+    machine.now[0] += 4000
+    real = machine.engine.bind
+
+    def refuse_start(identity, event, generation, evidence=None, **kwargs):
+        if event == "start":
+            raise IdentityApiError(404, "unknown_identity", "the engine has no such identity", {})
+        return real(identity, event, generation, evidence, **kwargs)
+
+    machine.engine.bind = refuse_start  # type: ignore[method-assign]
+    machine.engine.sessions.clear()
+    after = _who(server, THREAD_A)
+    assert after["identity"] not in (None, before["identity"]), "nothing holds the old identity and nothing indexes it"
     assert len(machine.engine.ids_called("create_ephemeral")) == 2
+
+
+def test_a_session_started_in_one_process_presents_one_started_at_for_every_lease_it_makes() -> None:
+    """The engine reads host, pid and ``started_at`` as one holder: a thread let go for the cap and let back in is this
+    process again, and a thread's own started_at differs from another thread's."""
+    first = identity_lease.process_session("codex", SESSION, name="a")
+    again = identity_lease.process_session("codex", SESSION, name="a")
+    other = identity_lease.process_session("codex", "26303603-01a6-4d9b-81ca-984bdd1d350a", name="b")
+    assert first is not None and again is not None and other is not None
+    assert first.started_at == again.started_at != other.started_at
 
 
 def test_a_resume_that_loses_a_generation_race_is_tried_once_more_with_the_new_generation(machine: Machine, tmp_path: Path) -> None:

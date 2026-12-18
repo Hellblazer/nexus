@@ -57,6 +57,8 @@ MAX_SCOPES: int = 64
 
 REFERENCE_PREFIX = "Nexus mailbox reference "
 NOTICE_UNCHECKED = "Nexus: mail could not be checked."
+NOTICE_HELD = ("Nexus: mail could not be checked: this thread's identity is held by {who}. It is taken up here when that "
+               "process ends.")
 NOTICE_ENGINE_OLD = "Nexus: this engine cannot list mailbox references, so mail could not be checked."
 HEADER = ("Nexus mailbox: {n} message reference{s} pending. Message bodies are not shown here: read and acknowledge "
           "them with tuple_in and tuple_ack.")
@@ -83,6 +85,9 @@ class Deps:
     #: ``session id -> identity id or ""``, as :func:`nexus.tuple_sender.sender_resolver` builds it.
     identity_of: Callable[[], Callable[[str], str]]
     clock: Callable[[], float] = time.monotonic
+    #: Who holds the identity this thread is waiting for (``pid 4101``), or ``""``: said in place of the fixed notice when
+    #: there is no token because a running process holds the thread's identity (RDR-268 Open Question 3).
+    held_by: Callable[[], str] = lambda: ""
 
 
 @dataclass
@@ -273,6 +278,14 @@ def peek(deps: Deps | None = None) -> str:
         return _failed(deps, type(exc).__name__)
 
 
+def _held_by(deps: Deps) -> str:
+    try:
+        who = deps.held_by()
+    except Exception:  # noqa: BLE001 -- the fixed notice stands when the holder cannot be named
+        return ""
+    return who if re.fullmatch(r"pid [0-9]{1,10}( on [A-Za-z0-9._-]{1,64})?", who or "") else ""
+
+
 def _peek(deps: Deps) -> str:
     started = deps.clock()
     deadline = _READ_DEADLINE.get()
@@ -285,7 +298,8 @@ def _peek(deps: Deps) -> str:
     except Exception:  # noqa: BLE001 -- a session conflict is "no token" here
         record = None
     if record is None:
-        return response(NOTICE_UNCHECKED)       # no token: no network call, and nothing for the breaker to count
+        who = _held_by(deps)
+        return response(NOTICE_HELD.format(who=who) if who else NOTICE_UNCHECKED)  # no token: no network call, nothing for the breaker
     held = getattr(record, "token", None)
     scope = deps.scope()
     supported = _STATE.capability
@@ -367,5 +381,11 @@ def _identity_of() -> Callable[[str], str]:
     return _sender_lookup()
 
 
+def _held_by_thread() -> str:
+    from nexus.mcp import thread_identity  # noqa: PLC0415
+
+    return thread_identity.held_by()
+
+
 def default_deps() -> Deps:
-    return Deps(scope=_scope, token=_token, capability=_capability, read=_read, identity_of=_identity_of)
+    return Deps(scope=_scope, token=_token, capability=_capability, read=_read, identity_of=_identity_of, held_by=_held_by_thread)

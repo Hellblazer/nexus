@@ -121,6 +121,14 @@ def call_identity() -> Any:
     return lease.identity if lease is not None and lease.bound else None
 
 
+def held_by() -> str:
+    """Who holds the identity the call's own thread is waiting for (``pid 4101``), else ``""``: the thread's lease found its
+    identity held by a running process, binds none in its place, and takes the identity up when that process is gone."""
+    thread_id, identities = _THREAD.get(), _IDENTITIES
+    lease = identities.lease(thread_id) if thread_id is not None and identities is not None else None
+    return lease.held_by_text if lease is not None and not lease.bound else ""
+
+
 def suspect_current(held: str | None = None) -> None:
     """The engine refused the token of the call being served: tell that call's own process-owned lease, the thread's or, for a
     call that names no thread, the launcher's. *held* is the token the refused call carried. A no-op outside a call and for any other lease."""

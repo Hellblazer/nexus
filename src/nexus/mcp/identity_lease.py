@@ -36,7 +36,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -93,6 +93,14 @@ class ProcessSession:
     #: The host session outlives this process (a Codex thread): its identity stays open at exit, and the next process
     #: for the same session id takes it up again (:meth:`IdentityLease._resume_process`).
     resumable: bool = False
+
+
+@dataclass(frozen=True)
+class Held:
+    """What :meth:`IdentityLease._resume_process` answers when a running process holds the identity (the engine's 409
+    ``held``): the identity is not taken, and no other is made in its place (RDR-268 Open Question 3, option C)."""
+
+    holder: Mapping[str, Any]
 
 
 @dataclass
@@ -200,6 +208,7 @@ class IdentityLease:
         self._token_lapsed = False
         self._suspect = False                     # the engine refused this token on a read while the lease held it live
         self._closed = False                      # shutdown ran: a process-owned lease neither binds nor recovers again
+        self._held_by: Mapping[str, Any] | None = None   # the holder that kept this lease from taking its thread's identity up
         self._last_wall: float | None = None      # the wall clock at the last tick, to see a step backwards
         self._fork_sid: str | None = None         # the session id of the fork row in flight, for a once-per-id warning
         self._unknown_sid: str | None = None      # an unknown registry session id seen once: it gets one renewal of grace
@@ -209,6 +218,19 @@ class IdentityLease:
         self._next_renew = 0.0
 
     # ── what the process is ─────────────────────────────────────────────────
+
+    @property
+    def held_by_text(self) -> str:
+        """Who holds the identity this lease is waiting for (``pid 4101``, with the host when it is not this one's), else
+        ``""``. Built from the engine's answer and shown to the model, so only a pid and a host name in a plain shape pass."""
+        holder, facts = self._held_by, self._process_session
+        if holder is None:
+            return ""
+        pid, host = holder.get("pid"), holder.get("host")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return ""
+        away = isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", host) and (facts is None or host != facts.host)
+        return f"pid {pid} on {host}" if away else f"pid {pid}"
 
     @property
     def bound(self) -> bool:
@@ -588,6 +610,12 @@ class IdentityLease:
         facts = self._process_session
         assert facts is not None
         view = self._resume_process(facts) if facts.resumable else None
+        if isinstance(view, Held):
+            if self._held_by is None:
+                _log.info("identity_held_elsewhere", holder=view.holder, consequence="no identity is bound until the holder is gone")
+            self._held_by = view.holder
+            return False
+        self._held_by = None
         if view is None:
             view = self._engine().create_ephemeral(
                 display_name=facts.name, created_by="session",
@@ -614,11 +642,12 @@ class IdentityLease:
         verdict = check_holder(holder, procs=self._procs, host=facts.host, identity_dir=self._idir)
         return holder_process(holder) if verdict.state == GONE else None
 
-    def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | None:
+    def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | Held | None:
         """Take up the identity this session id was last bound to, for a session that outlives its process. None when
         there is none to take: the id is in no index, its identity ended or is not an ephemeral one, or another live
-        process holds it (the caller then mints a new one). A holder on this host that the check finds gone is
-        taken over with that verdict, as the SessionStart hook does."""
+        process holds it with no verdict that it is gone (:class:`Held`: the caller waits and asks again; it mints no second
+        identity for a thread whose identity is held). A holder on this host that the check finds gone is taken over with
+        that verdict, as the SessionStart hook does."""
         client = self._engine()
         try:
             indexed = client.session(facts.session_id)
@@ -639,6 +668,9 @@ class IdentityLease:
                 if exc.status == 409 and exc.code == "generation_conflict" and attempt == 1:
                     view = client.show(target)
                     continue
+                if exc.status == 409 and exc.code == "held":
+                    holder = exc.body.get("holder") if isinstance(exc.body, Mapping) else None
+                    return Held(holder if isinstance(holder, Mapping) else {})
                 if exc.status in (404, 409):
                     return None
                 raise
@@ -830,6 +862,20 @@ def _session_uuid(value: str) -> bool:
 
 _STARTED_LAST: list[int] = [0]
 _STARTED_LOCK = threading.Lock()
+_STARTED_BY_SESSION: dict[str, int] = {}
+
+
+def started_at_for(session_id: str) -> int:
+    """The ``started_at`` this process presents as the holder of *session_id*: one no other session of the process shares,
+    and the same for every lease this process makes for the session. The engine reads host, pid and ``started_at`` as one
+    holder, so a thread let go for the cap and let back in is this process again, not a rival for its own identity."""
+    with _STARTED_LOCK:
+        if (known := _STARTED_BY_SESSION.get(session_id)) is not None:
+            return known
+        started = max(time.time_ns() // 1_000_000, _STARTED_LAST[0] + 1)
+        _STARTED_LAST[0] = started
+        _STARTED_BY_SESSION[session_id] = started
+    return started
 
 
 def process_session(host: str, session_id: str, *, name: str, resumable: bool = False) -> ProcessSession | None:
@@ -842,10 +888,7 @@ def process_session(host: str, session_id: str, *, name: str, resumable: bool = 
     if not start:
         _log.warning("identity_mcp_start_unknown")
         return None
-    with _STARTED_LOCK:
-        started = max(time.time_ns() // 1_000_000, _STARTED_LAST[0] + 1)
-        _STARTED_LAST[0] = started
-    return ProcessSession(session_id=session_id, host=procs.host, pid=pid, started_at=started, proc_start=start,
+    return ProcessSession(session_id=session_id, host=procs.host, pid=pid, started_at=started_at_for(session_id), proc_start=start,
                           name=name, resumable=resumable)
 
 
