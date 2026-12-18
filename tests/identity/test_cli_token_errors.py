@@ -383,3 +383,14 @@ def test_a_process_that_is_no_lease_owner_is_told_nothing(serve, token_path: Pat
     refused = serve([(401, {"error": "unauthorized"})] * 4)
     with pytest.raises(Exception):
         _store(refused.url)._post("/v1/memory/put", {})
+
+
+def test_a_pinned_stores_claim_that_is_refused_tells_the_lease_owner_too(serve, token_path: Path) -> None:
+    """A fully pinned store makes no retry (nothing a re-resolve could change), so its first 401 is the one that survives."""
+    _write(token_path, "tok-a")
+    told: list[str] = []
+    token_header.set_lease_owner(True, on_refused=told.append)
+    refused = serve([(401, {"error": "unauthorized"})] * 2)
+    with pytest.raises(Exception):
+        _store(refused.url)._post("/v1/tuples/in", {}, idempotent=False)
+    assert told == ["tok-a"] and refused.tokens_sent() == ["tok-a"], "one attempt, and the owner told of the token it carried"

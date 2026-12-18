@@ -1272,12 +1272,14 @@ decisions.
   same identity, reads once more with it, in the worker the read deadline
   bounds (`_read_noting_refusal`, `thread_identity.rebind_current`). If that
   fits, the refused prompt delivers the waiting mail and shows no notice. There
-  is no second retry. A 401 on another fenced request of the thread (a claim, a
-  write) marks the lease only when it outlives the store's own data-credential
-  re-mint and retry, and starts nothing by itself
-  (`token_header.note_refusal_survived`, called from
-  `_refreshable_client._request`); a send is resent once without its token as
-  before. A wall clock stepped back owes a process-owned lease a refresh at the
+  is no second retry. A 401 on another fenced request marks the lease only when
+  it outlives the store's own data-credential re-mint and retry, and starts
+  nothing by itself (`token_header.note_refusal_survived`, called from
+  `_refreshable_client._request`, so only the stores on
+  `RefreshableHttpStoreMixin`: the tuple, memory and other T2 stores; a fully
+  pinned store's first 401 counts, as it makes no retry). The T1 scratch store,
+  `groups.py` and sends, which are resent once without the token, do not mark
+  the lease. A wall clock stepped back owes a process-owned lease a refresh at the
   next tick (`identity_lease.py`, `_observe_wake`). A lapse that leaves no usable
   token makes the tool return the fixed line without a network call.
   Evidence for the fit, stated exactly: the fake engine runs the flow at the real
