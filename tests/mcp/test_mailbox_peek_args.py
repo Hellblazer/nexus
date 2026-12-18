@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 
 from nexus.mcp import core
 from nexus.mcp import mail_peek as mp
@@ -82,3 +83,12 @@ def test_a_call_with_no_arguments_still_reads_once_and_returns_the_references(mo
 def test_the_published_input_schema_still_has_no_properties() -> None:
     tool = {t.name: t for t in asyncio.run(core.mcp.list_tools())}["mailbox_peek"]
     assert tool.input_schema.get("properties", {}) == {}
+
+
+def test_only_this_tool_forbids_extra_arguments() -> None:
+    """The refusal is per tool: FastMCP's shared argument base and every other tool keep dropping unknown arguments."""
+    forbidding = sorted(
+        t.name for t in core.mcp._tool_manager.list_tools() if t.fn_metadata.arg_model.model_config.get("extra") == "forbid"
+    )
+    assert forbidding == ["mailbox_peek"]
+    assert ArgModelBase.model_config.get("extra") != "forbid"

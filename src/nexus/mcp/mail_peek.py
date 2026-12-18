@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``mailbox_peek``: the prompt-time look at this thread's own mail (RDR-268 Step 4, nexus-c6t9v.1.9).
 
-The tool takes no arguments and returns one bounded text, the Codex ``UserPromptSubmit`` hook response
+The tool takes no arguments (a call that passes one is refused, :func:`refuse_arguments`) and returns one bounded text, the Codex ``UserPromptSubmit`` hook response
 ``{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": <text>}}``, or empty text when there is
 nothing to say (no mail, an engine already reported too old). The text holds fixed
 sentences, one ``Nexus mailbox reference <64 hex>`` line per pending message with a sender label, and nothing a sender
@@ -108,6 +108,17 @@ def read_budget() -> Iterator[float]:
         yield deadline
     finally:
         _READ_DEADLINE.reset(token)
+
+
+def refuse_arguments(server: Any) -> None:
+    """Make *server*'s ``mailbox_peek`` refuse any argument (nexus-c6t9v.1.19). FastMCP drops an argument a tool does not
+    declare, so a call naming another mailbox would otherwise do one read of the caller's own and move its cursor. Setting
+    ``extra="forbid"`` on this one tool's argument model makes validation fail first, before the body runs: no token
+    lookup, no engine request, cursor untouched. Other tools keep FastMCP's default. Raises when the tool is absent, so a
+    rename fails at import."""
+    model = server._tool_manager.get_tool("mailbox_peek").fn_metadata.arg_model
+    model.model_config["extra"] = "forbid"
+    model.model_rebuild(force=True)
 
 
 def reset_for_tests() -> None:
