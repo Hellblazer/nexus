@@ -249,8 +249,8 @@ def _listed_roles(home: Path, work: Path) -> tuple[set[str], str]:
     return set(re.findall(r"^([\w-]+): \{$", description, re.M)), stderr
 
 
-@pytest.mark.skipif(not Path(BINARY).is_file(), reason="the Codex 0.177.4 binary is absent (RDR268_CODEX names one)")
 def test_every_generated_role_loads_in_codex_and_is_offered_to_the_model_and_a_bad_key_is_seen(tmp_path: Path) -> None:
+    lb.require_binary(BINARY, "the Codex 0.177.4 binary is absent (RDR268_CODEX names one)")
     home, work = tmp_path / "home", tmp_path / "work"
     (home / "agents").mkdir(parents=True)
     work.mkdir()
@@ -269,7 +269,10 @@ def test_every_generated_role_loads_in_codex_and_is_offered_to_the_model_and_a_b
 
 
 def test_the_only_declared_skip_is_the_binary_one() -> None:
+    import inspect  # noqa: PLC0415
+
     declared = [name for name, obj in sorted(globals().items()) if name.startswith("test_") and callable(obj)
-                and any(m.name == "skipif" for m in getattr(obj, "pytestmark", []))]
+                and ("require_binary(" in inspect.getsource(obj) or any(m.name == "skipif" for m in getattr(obj, "pytestmark", [])))
+                and name != "test_the_only_declared_skip_is_the_binary_one"]
     assert declared == ["test_every_generated_role_loads_in_codex_and_is_offered_to_the_model_and_a_bad_key_is_seen"]
     assert len(declared) == _MAX_SKIP

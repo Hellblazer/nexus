@@ -160,8 +160,7 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
 
 @pytest.fixture
 def binary() -> None:
-    if not Path(lb.BINARY).is_file():
-        pytest.skip("the Codex binary is absent (RDR268_CODEX names one)")
+    lb.require_binary(lb.BINARY, "the Codex binary is absent (RDR268_CODEX names one)")
 
 
 @pytest.fixture
