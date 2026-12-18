@@ -128,14 +128,22 @@ def test_the_same_thread_keeps_its_identity_and_mailbox_after_an_app_restart(mac
     assert len(machine.engine.ids_called("create_ephemeral")) == 1
 
 
-def test_a_thread_whose_old_process_still_runs_gets_a_new_identity(machine: Machine) -> None:
+def test_a_thread_whose_old_process_still_runs_waits_unbound_and_takes_its_identity_up_when_that_process_is_gone(
+        machine: Machine) -> None:
+    """RDR-268 Open Question 3, two processes on one thread (nexus-c6t9v.2.16, option C): the running holder keeps the
+    identity, the newcomer binds none (no second address) and takes the same one up once the holder is gone."""
     server = machine.process()
-    before = _who(server, THREAD_A)["identity"]
+    before = _who(server, THREAD_A)
     thread_identity._IDENTITIES = None  # the first process keeps running: it is not shut down, its pid stays alive
     second = machine.process()
-    after = _who(second, THREAD_A)["identity"]
-    assert after not in (None, before)
-    assert machine.engine.records[before]["state"] == "live"
+    assert _who(second, THREAD_A) == {"identity": None}, "the identity is held: nothing is bound in its place"
+    assert machine.engine.records[before["identity"]]["state"] == "live"
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
+    machine.procs.stop(4001)
+    machine.now[0] += identity_lease.ENSURE_RETRY_S + 1
+    after = _who(second, THREAD_A)
+    assert after["identity"] == before["identity"] and after["generation"] == before["generation"] + 1
+    assert len(machine.engine.ids_called("create_ephemeral")) == 1
 
 
 def test_a_thread_whose_identity_ended_binds_a_new_one(machine: Machine) -> None:
@@ -377,10 +385,11 @@ def _standalone(machine: Machine, *, client_factory=None) -> IdentityLease:
                          sleep=lambda s: None)
 
 
-def test_a_thread_let_go_at_the_cap_is_closed_and_binds_a_new_identity_when_it_returns(machine: Machine, monkeypatch) -> None:
+def test_a_thread_let_go_at_the_cap_is_closed_and_takes_its_own_identity_up_when_it_returns(machine: Machine, monkeypatch) -> None:
     """At MAX_THREADS the least recently used lease is shut down. Its identity stays open for a process that resumes it
-    later, but this process still holds it, so the same thread coming back here is given a new one. The calls that are
-    still served keep their own identities throughout."""
+    later, and this process is that process (one ``started_at`` per session), so the same thread coming back here takes the
+    identity up again: no second address (nexus-c6t9v.2.16). The calls that are still served keep their own identities
+    throughout."""
     monkeypatch.setattr(thread_identity, "MAX_THREADS", 2)
     server = machine.process()
     third = "019e0000-cccc-7000-8000-000000000003"
@@ -394,7 +403,8 @@ def test_a_thread_let_go_at_the_cap_is_closed_and_binds_a_new_identity_when_it_r
     assert machine.engine.records[a]["state"] == "live", "its identity is left open for a resume, not ended"
     assert len({a, b, c}) == 3
     again = _who(server, THREAD_A)["identity"]
-    assert again not in (a, b, c), "this process still holds the old identity, so the thread gets a new one"
+    assert again == a, "the same process: the thread's own identity, not a new one"
+    assert len(machine.engine.ids_called("create_ephemeral")) == 3, "one per thread, none for the return"
     assert _who(server, third)["identity"] == c, "a thread that stayed in the cap keeps its identity"
     assert identities.lease(THREAD_B) is None, "B became the least recently used when A returned"
 

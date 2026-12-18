@@ -13,7 +13,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 from nexus.identity import token_header
-from nexus.mcp import thread_identity
+from nexus.mcp import identity_lease, thread_identity
 from nexus.mcp.identity_lease import IdentityLease, ProcessSession
 from tests.identity.fake_engine import FakeEngine
 from tests.identity.fakes import HOST, FakeProcesses
@@ -60,13 +60,13 @@ class Machine:
         self._pid += 1
         pid = self._pid
         self.procs.start(pid, T0, started_at=pid * 1000, registry=False)
-        started = iter(range(pid * 1000, pid * 1000 + 100))
 
         def build(thread_id: str) -> IdentityLease | None:
             if thread_id in self.no_lease:
                 return None  # the engine cannot hold this thread's identity
             facts = ProcessSession(session_id=thread_identity.thread_session_id(thread_id), name=f"codex-{thread_id[:8]}",
-                                   host=HOST, pid=pid, started_at=next(started), proc_start=T0, resumable=True)
+                                   host=HOST, pid=pid, started_at=identity_lease.started_at_for(thread_identity.thread_session_id(thread_id)),
+                                   proc_start=T0, resumable=True)
             return IdentityLease(client_factory=lambda: self.engine, config_dir=self.tmp / "config", process_session=facts,
                                  procs=self.procs, clock=lambda: self.now[0], client_version="1", sleep=lambda s: None)
 

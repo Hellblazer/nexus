@@ -32,6 +32,7 @@ from nexus.identity import token_header
 #: pointer through the real opener, against this tenant's engine.
 REAL_RESUME_POINTER_STORE = True
 from tests.identity import (
+    test_codex_address_recheck_engine,
     test_codex_rebind_engine,
     test_group_journeys,
     test_identity_step4,
@@ -84,6 +85,9 @@ JOURNEYS = (
     # RDR-268 Open Questions 1 and 3 (nexus-c6t9v.2.20, .2.21): a Codex thread's mail across a restart and a lease lapse, with
     # the data credential. The rows send identity tokens and reset the same caches.
     _journey(test_codex_rebind_engine, "crb", cleanup=token_header.reset_for_tests),
+    # RDR-268 Step 8 (nexus-c6t9v.2.16): replies, the subscription and the prompt-time read use the active address after a rebind
+    # or after a thread binds a new identity.
+    _journey(test_codex_address_recheck_engine, "car", cleanup=token_header.reset_for_tests),
 )
 
 
