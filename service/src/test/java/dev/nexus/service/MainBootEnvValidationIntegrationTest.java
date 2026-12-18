@@ -193,14 +193,14 @@ class MainBootEnvValidationIntegrationTest {
         assertRefusedAtValidation(boot("NX_SEARCH_PARTITION", "disabled"), "NX_SEARCH_PARTITION must be on or off");
     }
 
-    /** The boot logs the switch in force: on when unset (the control's own line), off when set. */
+    /** The boot logs the switch in force: off when unset (the default since nexus-w47y6.16), off when set off, on only when set on. */
     @Test
     void theBootLogsTheValueOfTheNxSearchPartitionSwitch() throws Exception {
         Boot unset = boot(null, null);
         Boot off = boot("NX_SEARCH_PARTITION", "off");
         Boot on = boot("NX_SEARCH_PARTITION", "ON");
 
-        assertThat(unset.output()).contains("event=search_partition enabled=true env=NX_SEARCH_PARTITION");
+        assertThat(unset.output()).contains("event=search_partition enabled=false env=NX_SEARCH_PARTITION");
         assertThat(off.reachedMigration()).as(off.output()).isTrue();
         assertThat(off.output()).contains("event=search_partition enabled=false env=NX_SEARCH_PARTITION")
             .doesNotContain("event=pg_session_env_invalid");
