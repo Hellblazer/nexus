@@ -1526,6 +1526,7 @@ nexus-5p2ci.9
 nexus-5pdef
 nexus-5pdef.1
 nexus-5pv8d
+nexus-5pxwk
 nexus-5qcg0
 nexus-5qefg
 nexus-5qefg.1
@@ -1644,6 +1645,7 @@ nexus-66j
 nexus-66x74
 nexus-679v1
 nexus-67ljl
+nexus-67nxi
 nexus-67qsd
 nexus-67qsd.1
 nexus-67yp
@@ -2260,6 +2262,7 @@ nexus-8hy6
 nexus-8i79l
 nexus-8i79l.1
 nexus-8j1zx
+nexus-8j27o
 nexus-8jlsl
 nexus-8kbzu
 nexus-8klrn
@@ -4588,6 +4591,7 @@ nexus-h0krx.20
 nexus-h0krx.21
 nexus-h0krx.22
 nexus-h0krx.23
+nexus-h0krx.24
 nexus-h0krx.3
 nexus-h0krx.4
 nexus-h0krx.5
@@ -6958,6 +6962,7 @@ nexus-q1xvk
 nexus-q26w1
 nexus-q2ign
 nexus-q2jsa
+nexus-q2ppz
 nexus-q2t5t
 nexus-q2wif
 nexus-q3l98
@@ -7253,6 +7258,7 @@ nexus-r9c78
 nexus-r9c78.1
 nexus-r9esy
 nexus-r9hq0
+nexus-r9x97
 nexus-r9ze7
 nexus-ra2vj
 nexus-rb67a
@@ -8418,6 +8424,7 @@ nexus-uxkq5
 nexus-uxkq5.1
 nexus-uxyyt
 nexus-uy35j
+nexus-uy54u
 nexus-uy5du
 nexus-uybfq
 nexus-uybp6

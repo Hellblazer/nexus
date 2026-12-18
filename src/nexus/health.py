@@ -3525,7 +3525,7 @@ def _check_t2_schema_applied() -> list[HealthResult]:
                 "nothing reads it and there is no path back to it; "
                 "T2 is Postgres in every mode. "
                 "If this install was never migrated, do NOT delete it: see "
-                "'Installs that predate Postgres' in docs/migration-runbook.md. "
+                "'Installs that predate Postgres' in https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md . "
                 "On a migrated install, delete it when convenient."
             ),
         ))
@@ -7912,7 +7912,7 @@ def _check_catalog_legacy_file(*, config_dir: Path | None = None) -> list[Health
                 "Nothing to restore or recover from this file. Use `nx catalog "
                 "stats` for the real counts and delete the file when convenient. "
                 "If this install was never migrated, see 'Installs that predate "
-                "Postgres' in docs/migration-runbook.md.",
+                "Postgres' in https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md .",
             ],
         ))
 
