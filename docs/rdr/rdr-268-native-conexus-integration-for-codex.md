@@ -456,8 +456,9 @@ resume, and the sender gets no signal. The Claude SessionStart sweep records
 the server's process gone for all its thread identities, and runs only when a
 Claude session starts on that host. A closed thread inside a live server stays
 live while it is among the 16 most recent or has a call in flight. One evicted and returning to the
-same process binds a new identity, and two live processes for one thread mint a
-second. (`thread_identity.py` `MAX_THREADS`; `identity_lease.py:707-745`;
+same process takes its own identity up again, and a second live process for one
+thread waits for the holder instead of minting a second identity (Step 8, option
+C). (`thread_identity.py` `MAX_THREADS`; `identity_lease.py:707-745`;
 IdentityRepository liveness; engine row `lease_wiring::`.) The new address and
 stranded mail of 268-research-15, -17 and -22 were observed on the launcher
 that preceded this server. Restart continuity narrows to Open Question 3.
@@ -825,12 +826,15 @@ rebind fails under the managed data credential.
   recovers at the next tool call (Idle delivery). Open Question 1 decided that
   recovery (Sam, 2026-12-14, nexus-c6t9v.3.1) and Open Question 9 the notice.
 - **Risk**: A server process that exits leaves its identity open and its mail
-  queued. A thread evicted from a live server, or served by two live processes,
-  binds a second identity.
+  queued. A thread served by two live processes could bind a second identity.
   **Mitigation**: The resumable lease lets a later process take the identity up
-  again (Session context and mail). The two-process case is the part of Open Question 3
-  that Sam's ruling left undecided, and Open Question 1 cites RDR-253's lapse
-  recovery path as a precedent.
+  again (Session context and mail). A second live process for the thread waits
+  for the holder instead of minting a second identity, and a thread let go for
+  the cap returns to its own identity (Step 8, option C, nexus-c6t9v.2.16). A
+  same-host holder whose process lives keeps another process waiting until it
+  ends: routinely after an eviction (releasing needs an engine change), and
+  for a holder whose renewals stopped (no known path). The bound is open with
+  Sam.
 - **Risk**: A Claude-only key in a generated role makes Codex drop the whole
   role.
   **Mitigation**: Emit only the role-file keys Codex accepts, and test that
@@ -974,6 +978,13 @@ not be checked, without a network call. Sam's ruling on Open Question 9 (2026-12
 nexus-c6t9v.1.3) set the rule for the other paths: the same line covers a read that
 fails. The Technical Design applies it to a read past the deadline and an open breaker
 as failed reads, and the paths that fail before the tool runs get no tool notice.
+Step 8 extends the line by one variant, chosen by the RDR-268 lead (nexus-c6t9v.2.16):
+a thread whose identity another live process holds shows the same opening with
+the holder's pid (`...checked: this thread's identity is held by pid N. It is
+taken up here when that process ends.`). The pid and host are validated to a
+fixed shape, and anything else falls back to the plain line. It names no action
+to take, in keeping with Open Question 1's rejection of a notice that tells the
+user to restart.
 
 ### Phase 2: Session hooks, generated profiles and enforcement
 
@@ -999,12 +1010,61 @@ Verification; Open Question 2).
 
 #### Step 8: Address recheck after reconnect
 
-Recheck the address after a reconnect, so replies route to the active mailbox.
-This does not recover mail left at an old address (a thread evicted from a live
-server that returns binds a new identity). Open Question 3 is decided for the
-rebind (Sam, 2026-12-14, nexus-c6t9v.2.3), and this step waits on nexus-c6t9v.2.20,
-which is still open. It stays deferred for the two-process case, which that ruling
-did not decide.
+Recheck the address after a reconnect, so replies route to the active mailbox
+(built, nexus-c6t9v.2.16). After a rebind of the same identity, the default
+sender, a reply's `from`, the `from_address` check, `mailbox_send`, the
+`mailbox/<identity>` subscription and `mailbox_peek` all name the active
+identity with the new token. When the engine has ended the thread's identity, a
+new process binds a new address, replies come from it, the old id is refused as
+`from_address`, and mail left at the old address is not shown (it is not
+recovered). Rows: `tests/identity/test_codex_address_recheck_engine.py`, real
+engine.
+
+The two-process case, which the Open Question 3 ruling did not decide, was
+decided by the RDR-268 lead (colophon, 2026-12-18, nexus-c6t9v.2.16). Before the
+change, a second process for a thread met 409 `held` on its resume and minted a
+second ephemeral identity: the thread's mail split across two addresses, the
+session index followed whichever process started last, and the first address's
+mail was stranded once its process ended. A thread let go for the cap that
+returned split the same way, because each lease presented a new `started_at`.
+The options were:
+
+- A. The newest process takes the identity over and the older one goes inert.
+  This needs the engine to let the data credential displace a live same-host
+  holder, which loosens the RDR-253 holder fence (the session id is derived from
+  the thread id) and needs an engine release. Held for Sam if takeover is ever
+  wanted.
+- B. Each process keeps its own address. This pins the split.
+- C. The live holder keeps the identity (chosen). A process whose resume meets
+  409 `held` stays unbound, mints no second identity, shows `Nexus: mail could
+  not be checked: this thread's identity is held by pid N. It is taken up here
+  when that process ends.`, refuses sends as having no active identity, and
+  takes the same identity up at the back-off once the holder's process is gone.
+  One process presents one `started_at` per session, so a thread let go for the
+  cap returns to its own identity. Client only.
+
+Bound, open with Sam: a same-host holder whose process stays alive is never
+taken over, whether or not it still serves the thread. The engine frees a
+same-host holder only on a verdict that its process is gone, and a live pid gives
+none, so the waiting process has no mail until the holder's process ends. Two
+cases reach it:
+
+- Eviction, which is routine. A process that lets a thread go at the cap leaves
+  that thread's identity open and held by its own live pid. The same process
+  takes it up again when the thread returns, but another process that serves the
+  thread waits for the first process's whole lifetime. Releasing on eviction
+  needs an engine change: the data credential may not send `release`
+  (`IdentityHandler` `DATA_EVENTS`), and `release` frees only a seat
+  (`not_a_seat`); `end` would cost the thread its address.
+- A holder whose renewals have stopped while its pid lives. No path to it is
+  known: the lease renews on its own thread, so a blocked stdio read or event
+  loop keeps renewing, and only a stopped process or a native call that holds
+  the GIL would stop it.
+
+Rows pin both, the second past the 900 s reservation. Freeing the holder on a
+lapse was rejected by the RDR-268 lead: it needs an RDR-253 fence change, and
+after a laptop sleep or an engine outage it would let a newcomer take over while
+Codex still routes to the first process.
 
 #### Step 9: Generate profiles and install them (built, nexus-c6t9v.2.6)
 
@@ -1089,8 +1149,9 @@ the old process is gone, the resumed thread takes its identity up again with its
 mailbox, and mail queued during the gap is delivered (engine row
 `lease_wiring::`). The earlier launcher's new address and stranded mail
 (268-research-15, -22) is the contrast. The rebind is decided (Open Question 3,
-Sam, 2026-12-14, nexus-c6t9v.2.3) and this step waits on nexus-c6t9v.2.20, which is
-still open. The two-process case was not decided by that ruling and stays deferred.
+Sam, 2026-12-14, nexus-c6t9v.2.3) and run against a real engine (nexus-c6t9v.2.20).
+The two-process case is decided in Step 8 (option C, nexus-c6t9v.2.16): a restart
+that overlaps the old process waits for it to end, then takes the identity up.
 Parent mode: workspace-write, as in Step 14.
 
 #### Step 16: Resume, compaction and fork checks
@@ -1214,13 +1275,13 @@ decisions.
   launcher bound a new ephemeral address after a clean exit, and its client claimed
   nothing from the old one (268-research-15); a resume on the engine's bind route
   with the tenant credential reached the old mail (268-research-17). What stays
-  open is the data-credential precondition, not run against a real engine
-  (nexus-c6t9v.2.20 is open, with its red tests first), and the real-engine
-  two-process case, which the ruling did not decide: two live processes for one
-  thread mint a second identity (`test_codex_thread_identity.py:131`), and a thread
-  evicted from a live server that returns binds a new one. A send to an ended
-  ephemeral address returned success with no notice (268-research-17). Steps 8 and
-  15 wait on nexus-c6t9v.2.20 and stay deferred for the two-process case.
+  was the data-credential precondition, now run against a real engine
+  (nexus-c6t9v.2.20, `tests/identity/test_codex_rebind_engine.py`), and the
+  two-process case, which the ruling did not decide. The RDR-268 lead decided it
+  on 2026-12-18 (Step 8, option C, nexus-c6t9v.2.16): a second live process waits
+  for the holder and mints no second identity, and a thread let go for the cap
+  returns to its own identity. A send to an ended ephemeral address returned
+  success with no notice (268-research-17).
 - Closed: how does a pending reference leave the owner-only read window? Sam
   decided on 2026-12-14 (nexus-c6t9v.1.1): a per-thread cursor, acknowledged on
   read. The prompt hook shows only references newer than the last ones it showed for
@@ -1548,3 +1609,4 @@ New Dependencies.
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
 | 2026-12-18 | Amended to match the reviewed mailbox_peek fix (status stays accepted): Step 4 says a call that passes an argument is refused before any read, and that a model's own call moves the hook's cursor (nexus-c6t9v.1.19). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, routinely after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam. |
