@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * RDR-188 bead nexus-9o6y2.3 — REAL-inference gate for the local cross-encoder:
@@ -174,6 +175,100 @@ class CrossEncoderRerankerInferenceTest {
         } finally {
             oneShot.close();
             batched.close();
+        }
+    }
+
+    // ── One permit per sub-batch, on the real model (GH #1716) ───────────────
+
+    /** Records, for each acquire, how many session runs had started, and checks holds never overlap. */
+    private static final class RecordingGate implements PermitScopedReranker.Gate {
+        final CrossEncoderReranker reranker;
+        final java.util.List<String> events = new java.util.ArrayList<>();
+        final int refuseAt;
+        int acquires;
+        int open;
+        int maxOpen;
+
+        RecordingGate(CrossEncoderReranker reranker, int refuseAt) {
+            this.reranker = reranker;
+            this.refuseAt = refuseAt;
+        }
+
+        @Override
+        public PermitScopedReranker.Held acquire() {
+            acquires++;
+            if (acquires == refuseAt) {
+                events.add("refused-at-runs=" + reranker.sessionRunCount());
+                throw LocalOnnxAdmission.admissionTimeoutException("interactive rerank", 10_000);
+            }
+            events.add("acquire-at-runs=" + reranker.sessionRunCount());
+            open++;
+            maxOpen = Math.max(maxOpen, open);
+            return () -> {
+                events.add("release-at-runs=" + reranker.sessionRunCount());
+                open--;
+            };
+        }
+    }
+
+    private static java.util.List<String> documents(int n) {
+        Random rnd = new Random(1716);
+        java.util.ArrayList<String> docs = new java.util.ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            docs.add(codeText(rnd, 20 + rnd.nextInt(60)));
+        }
+        return docs;
+    }
+
+    @Test
+    void eachSubBatchTakesItsOwnPermitAndGivesItBackBeforeTheNextOne() {
+        var r = new CrossEncoderReranker(modelPath, tokPath);
+        try {
+            var gate = new RecordingGate(r, -1);
+            // 70 documents: sub-batches of 32, 32 and 6.
+            assertThat(r.rerank("where is the batch padded", documents(70), null, gate)).hasSize(70);
+
+            assertThat(gate.events).as("acquire, run, release, three times, never two at once").containsExactly(
+                    "acquire-at-runs=0", "release-at-runs=1",
+                    "acquire-at-runs=1", "release-at-runs=2",
+                    "acquire-at-runs=2", "release-at-runs=3");
+            assertThat(gate.maxOpen).isEqualTo(1);
+            assertThat(gate.open).isZero();
+        } finally {
+            r.close();
+        }
+    }
+
+    @Test
+    void aRefusedSecondPermitEndsTheRerankWithTheTypedExceptionAfterOneRun() {
+        var r = new CrossEncoderReranker(modelPath, tokPath);
+        try {
+            var gate = new RecordingGate(r, 2);
+
+            assertThatThrownBy(() -> r.rerank("where is the batch padded", documents(70), null, gate))
+                    .as("the typed admission exception, not a RerankUpstreamException the fused stage degrades on")
+                    .isInstanceOf(OnnxAdmissionTimeoutException.class);
+            assertThat(r.sessionRunCount()).as("only the first sub-batch ran").isEqualTo(1);
+            assertThat(gate.open).as("its permit was given back").isZero();
+        } finally {
+            r.close();
+        }
+    }
+
+    @Test
+    void throughTheAdmissionWrapperAWideRerankLeavesEveryPermitBack() {
+        var r = new CrossEncoderReranker(modelPath, tokPath);
+        try {
+            var admission = new LocalOnnxAdmission(1, 600_000);
+            var wrapped = new AdmissionControlledReranker(r, admission, true);
+
+            assertThat(wrapped.rerank("where is the batch padded", documents(70), null)).hasSize(70);
+
+            assertThat(r.sessionRunCount()).isEqualTo(3);
+            assertThat(admission.inFlightCount()).isZero();
+            assertThat(admission.queueLength()).isZero();
+        } finally {
+            r.close();
         }
     }
 }

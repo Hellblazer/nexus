@@ -313,4 +313,91 @@ class CrossEncoderRerankerTest {
                 .hasCauseInstanceOf(OrtInitGate.ShutdownInProgressException.class);
         assertThat(reranker.sessionRunCount()).as("no run began").isZero();
     }
+
+    // ── Permit per sub-batch (GH #1716) ─────────────────────────────────────
+
+    /** A gate that counts acquires and closes, and can refuse the Nth acquire. */
+    private static final class CountingGate implements PermitScopedReranker.Gate {
+        int acquires;
+        int closes;
+        final int refuseAt;
+        final RuntimeException refusal;
+
+        CountingGate(int refuseAt, RuntimeException refusal) {
+            this.refuseAt = refuseAt;
+            this.refusal = refusal;
+        }
+
+        @Override
+        public PermitScopedReranker.Held acquire() {
+            acquires++;
+            if (acquires == refuseAt) throw refusal;
+            return () -> closes++;
+        }
+    }
+
+    private static CrossEncoderReranker rerankerWithAnEncodeThatCountsCalls(int[] encodes) {
+        var tok = new GatedTokenizer(new OrtInitGate(), new GatedTokenizer.Codec() {
+            @Override public ai.djl.huggingface.tokenizers.Encoding encode(String text) { return null; }
+            @Override public ai.djl.huggingface.tokenizers.Encoding encode(String text, String pair) {
+                encodes[0]++;
+                throw new IllegalStateException("encode reached");
+            }
+            @Override public void close() { }
+        }, 100);
+        var reranker = new CrossEncoderReranker("unused-model", "unused-tokenizer");
+        reranker.adoptTokenizerForTest(tok);
+        return reranker;
+    }
+
+    @Test
+    void aRefusedAdmissionIsNotWrappedIntoAScoringFailureAndNothingIsTokenized() {
+        // RerankStage degrades on RerankUpstreamException; an admission refusal must reach the handler as the
+        // typed 503, so the reranker rethrows it as it came.
+        int[] encodes = {0};
+        var reranker = rerankerWithAnEncodeThatCountsCalls(encodes);
+        var refusal = LocalOnnxAdmission.admissionTimeoutException("interactive rerank", 10_000);
+        var gate = new CountingGate(1, refusal);
+
+        assertThatThrownBy(() -> reranker.rerank("q", List.of("a", "b"), null, gate))
+                .isSameAs(refusal)
+                .isNotInstanceOf(RerankUpstreamException.class);
+        assertThat(encodes[0]).as("a refused permit starts no work").isZero();
+        assertThat(gate.closes).isZero();
+    }
+
+    @Test
+    void anInterruptedAdmissionWaitIsNotWrappedEither() {
+        int[] encodes = {0};
+        var reranker = rerankerWithAnEncodeThatCountsCalls(encodes);
+        var interrupted = new PermitScopedReranker.AdmissionInterruptedException(
+                "interrupted awaiting local ONNX admission for rerank", new InterruptedException());
+        var gate = new CountingGate(1, interrupted);
+
+        assertThatThrownBy(() -> reranker.rerank("q", List.of("a"), null, gate)).isSameAs(interrupted);
+        assertThat(encodes[0]).isZero();
+    }
+
+    @Test
+    void aSubBatchThatFailsAfterItsPermitGivesThePermitBack() {
+        int[] encodes = {0};
+        var reranker = rerankerWithAnEncodeThatCountsCalls(encodes);
+        var gate = new CountingGate(Integer.MAX_VALUE, null);
+
+        assertThatThrownBy(() -> reranker.rerank("q", List.of("a", "b"), null, gate))
+                .isInstanceOf(RerankUpstreamException.class).hasMessageContaining("encode reached");
+        assertThat(encodes[0]).as("the first sub-batch got to its encode").isEqualTo(1);
+        assertThat(gate.acquires).as("one permit taken").isEqualTo(1);
+        assertThat(gate.closes).as("and given back").isEqualTo(1);
+    }
+
+    @Test
+    void theThreeArgumentRerankTakesNoPermit() {
+        int[] encodes = {0};
+        var reranker = rerankerWithAnEncodeThatCountsCalls(encodes);
+
+        assertThatThrownBy(() -> reranker.rerank("q", List.of("a"), null))
+                .isInstanceOf(RerankUpstreamException.class);
+        assertThat(encodes[0]).isEqualTo(1);
+    }
 }

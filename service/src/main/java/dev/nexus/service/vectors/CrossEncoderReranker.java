@@ -55,7 +55,7 @@ import java.util.Map;
  * <p>Thread-safe: {@link OrtSession} and {@link GatedTokenizer} are
  * documented thread-safe for inference/encode; init is double-checked-locked.
  */
-public final class CrossEncoderReranker implements Reranker {
+public final class CrossEncoderReranker implements PermitScopedReranker {
 
     private static final Logger log = LoggerFactory.getLogger(CrossEncoderReranker.class);
 
@@ -183,6 +183,17 @@ public final class CrossEncoderReranker implements Reranker {
 
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK) {
+        return rerank(query, documents, topK, Gate.UNGATED);
+    }
+
+    /**
+     * Takes one permit from {@code gate} for each sub-batch and gives it back before the next (GH #1716), so a
+     * waiter queued at the gate is served after at most one sub-batch. A refused or interrupted acquire ends the
+     * whole rerank with the gate's own exception (never wrapped into a {@link RerankUpstreamException}, which
+     * the fused stage would degrade on), and no partial scores return.
+     */
+    @Override
+    public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("rerank query must be non-blank");
         }
@@ -199,9 +210,9 @@ public final class CrossEncoderReranker implements Reranker {
         }
         ensureInitialized();
         try {
-            float[] logits = scoreBatch(query, documents);
+            float[] logits = scoreBatch(query, documents, gate);
             return toScored(logits, topK);
-        } catch (RerankUpstreamException e) {
+        } catch (RerankUpstreamException | OnnxAdmissionTimeoutException | AdmissionInterruptedException e) {
             throw e;
         } catch (OrtInitGate.ShutdownInProgressException e) {
             // nexus-89lp5: a refused tokenize (each sub-batch's encode loop runs before its gated run)
@@ -325,9 +336,13 @@ public final class CrossEncoderReranker implements Reranker {
         return out;
     }
 
-    private float[] scoreBatch(String query, List<String> documents) throws Exception {
-        return scoreInSubBatches(documents.size(), subBatchSize,
-                (from, to) -> scoreSubBatch(query, documents.subList(from, to)));
+    /** Each sub-batch holds a permit from {@code gate} while it encodes and runs, and no longer. */
+    private float[] scoreBatch(String query, List<String> documents, Gate gate) throws Exception {
+        return scoreInSubBatches(documents.size(), subBatchSize, (from, to) -> {
+            try (Held permit = gate.acquire()) {
+                return scoreSubBatch(query, documents.subList(from, to));
+            }
+        });
     }
 
     /**

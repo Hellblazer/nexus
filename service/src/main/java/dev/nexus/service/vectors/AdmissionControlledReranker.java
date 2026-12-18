@@ -48,8 +48,24 @@ public final class AdmissionControlledReranker implements Reranker {
         return delegate.sendsTextOffMachine();
     }
 
+    /**
+     * A {@link PermitScopedReranker} (the local cross-encoder) takes a permit for each sub-batch, so a wide
+     * rerank never holds one across the whole call (GH #1716). Any other delegate keeps one permit for the
+     * whole call. The semaphore is fair, so a waiter queued while a sub-batch runs is served before the
+     * rerank's next acquire.
+     */
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK) {
+        if (delegate instanceof PermitScopedReranker scoped) {
+            return scoped.rerank(query, documents, topK, this::acquire);
+        }
+        try (PermitScopedReranker.Held held = acquire()) {
+            return delegate.rerank(query, documents, topK);
+        }
+    }
+
+    /** One permit, by the interactive (bounded wait) or the blocking policy; close the result to release it. */
+    private PermitScopedReranker.Held acquire() {
         try {
             if (interactive) {
                 if (!admission.tryAcquire(admission.queryTimeoutMs())) {
@@ -61,12 +77,19 @@ public final class AdmissionControlledReranker implements Reranker {
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
-            throw new RuntimeException("interrupted awaiting local ONNX admission for rerank", ie);
+            throw new PermitScopedReranker.AdmissionInterruptedException(
+                    "interrupted awaiting local ONNX admission for rerank", ie);
         }
-        try {
-            return delegate.rerank(query, documents, topK);
-        } finally {
-            admission.release();
-        }
+        return new PermitScopedReranker.Held() {
+            /** Owner-thread only: a hold is taken, used and closed on one thread. */
+            private boolean released;
+
+            @Override
+            public void close() {
+                if (released) return;
+                released = true;
+                admission.release();
+            }
+        };
     }
 }
