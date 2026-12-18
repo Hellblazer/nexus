@@ -208,8 +208,9 @@ def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tupl
                        failed: str | None) -> None:
     """Say what the parent does next, given the reviewers' final messages.
 
-    The first word printed is the instruction: HOLD (a child printed TARGET_MISMATCH:
-    triage nothing, fix the target and dispatch again), FAILED (a child ended with no
+    The first word printed is the instruction: HOLD (a child printed TARGET_MISMATCH, or its
+    message has neither that nor a TARGET_OK line because its check never finished: triage
+    nothing; fix the target or rerun the check, and dispatch again), FAILED (a child ended with no
     verdict, or its message has no '## Verdict' block), WAIT (call wait_agent again for
     the children named) or DONE (every verdict is in; they follow). Exit status 0 is
     DONE and 1 is anything else.
@@ -252,9 +253,13 @@ def review_collect_cmd(state: Path | None, children: tuple[str, ...], sent: tupl
     if kind == "done":
         click.echo("DONE")
         for child, verdict in detail.items():  # type: ignore[union-attr]
-            click.echo(f"{child}: {next((line.strip() for line in verdict.splitlines() if line.strip()), '(empty)')[:160]}")
+            click.echo(f"{child}: {next((line.strip() for line in verdict.splitlines() if line.strip() and not line.lstrip().startswith(codex_review.OK)), '(empty)')[:160]}")
         return
     click.echo(f"{kind.upper()} {' '.join(detail)}")  # type: ignore[arg-type]
+    if unchecked := collector.unchecked():
+        click.echo(f"{' '.join(unchecked)}: the final message has no {codex_review.OK} or {codex_review.MISMATCH} line, so its target "
+                   f"check never finished and the review is not a clean pass. Rerun `nx codex review-check` for the brief's target "
+                   f"(read all of its output), then have the reviewer return its verdict with that line first.")
     raise SystemExit(1)
 
 

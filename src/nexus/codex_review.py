@@ -27,7 +27,9 @@ from nexus.util.nx_argv import nx_argv
 ROLES = ("code-review-expert", "substantive-critic")
 #: The handback every brief asks for (the generated profile's read-only rule says the same from the child's side).
 EXPECTED_VERDICT = ("your final message ends with a `## Verdict` block (outcome: justified, partial or not-justified; "
-                    "ship_blockers: a count) and then a `## Gate record` section. You write no record; your parent stores it.")
+                    "ship_blockers: a count) and then a `## Gate record` section. You write no record; your parent stores it. Start your final "
+                    "message with the line your target check printed (`TARGET_OK ...`), copied as it printed; a verdict without that line "
+                    "is held as unchecked.")
 MISMATCH = "TARGET_MISMATCH"
 OK = "TARGET_OK"
 #: The pinned digest of a tracked file that the work tree no longer has: a deletion is part of the target like any other change.
@@ -210,6 +212,9 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
 #: A line that opens with the marker is the child's check output (possibly in a code fence or a quote); the marker inside a
 #: sentence ("it printed TARGET_MISMATCH earlier") is not.
 _MARK = re.compile(r"(?m)^[ \t`>*_-]*" + MISMATCH + r"\b")
+#: The line the check prints when the target is right. The child's final message carries it (the brief asks for it); a
+#: verdict without it, or with a mismatch line, was not checked, however clean its findings read.
+_CHECKED = re.compile(r"(?m)^[ \t`>*_-]*" + OK + r"\b")
 #: The verdict block every brief asks for. A final message with neither this nor a mismatch line is not a verdict (an empty
 #: message, "nx: command not found", a refusal): the child failed.
 _VERDICT = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*Verdict\b")
@@ -289,9 +294,11 @@ class Collector:
         self._failed[child] = reason
 
     def next_step(self) -> tuple[str, list[str] | dict[str, str]]:
-        """``("hold", ids)`` on a target mismatch, ``("failed", ids)`` for a child that ended with no verdict, ``("wait", ids)`` for
-        the children still outstanding, else ``("done", verdicts)``. A mismatch outranks the rest: the target is wrong."""
-        blocked = [c for c in self._children if _MARK.search(self._verdicts.get(c, ""))]
+        """``("hold", ids)`` on a target mismatch or a verdict whose check never finished, ``("failed", ids)`` for a child that ended
+        with no verdict, ``("wait", ids)`` for the children still outstanding, else ``("done", verdicts)``. A hold outranks the
+        rest: the target is wrong, or nobody saw it checked. Failing closed is deliberate (RDR-268): a review whose
+        ``review-check`` outlasted its yield, or never ran, must not count as a clean pass."""
+        blocked = [c for c in self._children if _MARK.search(self._verdicts.get(c, "")) or c in self.unchecked()]
         if blocked:
             return "hold", blocked
         dead = [c for c in self._children if c in self._failed]
@@ -301,6 +308,11 @@ class Collector:
         if missing:
             return "wait", missing
         return "done", dict(self._verdicts)
+
+    def unchecked(self) -> list[str]:
+        """Children whose verdict carries neither a ``TARGET_OK`` nor a ``TARGET_MISMATCH`` line: the check did not finish."""
+        return [c for c in self._children
+                if c in self._verdicts and not _MARK.search(self._verdicts[c]) and not _CHECKED.search(self._verdicts[c])]
 
     def dump(self) -> str:
         return json.dumps({"children": self._children, "verdicts": self._verdicts, "failed": self._failed}, indent=1)
