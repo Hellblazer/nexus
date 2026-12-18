@@ -9770,7 +9770,8 @@ def mailbox_peek() -> str:
 
     Returns one `Nexus mailbox reference <id> <sender label>` line per new message (inside the UserPromptSubmit hook
     response), or empty text when there is nothing new. Read and acknowledge a message with `tuple_in` and `tuple_ack`;
-    reading it there is what takes it off the list. The logic is `nexus.mcp.mail_peek`.
+    reading it there is what takes it off the list. The prompt hook calls this; a call from you moves the same cursor,
+    so the next prompt will not list references you saw here. The logic is `nexus.mcp.mail_peek`.
     """
     from nexus.mcp import mail_peek as _mail_peek  # noqa: PLC0415 -- the module reads identity and the engine only when called
 
