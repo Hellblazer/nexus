@@ -132,14 +132,18 @@ public final class MemoryRepository {
     }
 
     public Optional<MemoryRecord> findByTitle(String tenant, String project, String title, boolean trackAccess) {
+        return findByTitle(tenant, project, title, trackAccess, false);
+    }
+
+    /** RDR-271: {@code chosen} also counts the read as a chosen read; it applies only when {@code trackAccess} is true. */
+    public Optional<MemoryRecord> findByTitle(String tenant, String project, String title, boolean trackAccess,
+                                              boolean chosen) {
         return tenantScope.withTenant(tenant, ctx -> {
             var opt = ctx.selectFrom(MEMORY)
                          .where(MEMORY.PROJECT.eq(project).and(MEMORY.TITLE.eq(title)).and(NOT_QUARANTINED))
                          .fetchOptional();
             if (trackAccess) opt.ifPresent(row -> {
-                trackAccess(ctx, row.getId());
-                row.setAccessCount(row.getAccessCount() + 1);
-                row.setLastAccessed(OffsetDateTime.now(ZoneOffset.UTC));
+                bumpAccess(ctx, row, chosen);
             });
             return opt;
         });
@@ -154,15 +158,18 @@ public final class MemoryRepository {
      * @return the entry with updated access tracking, or empty if absent / RLS-filtered
      */
     public Optional<MemoryRecord> findById(String tenant, long id) {
+        return findById(tenant, id, false);
+    }
+
+    /** RDR-271: {@code chosen} also counts the read as a chosen read (chosen_count + 1, chosen_at = now). */
+    public Optional<MemoryRecord> findById(String tenant, long id, boolean chosen) {
         return tenantScope.withTenant(tenant, ctx -> {
             var opt = ctx.selectFrom(MEMORY)
                          .where(MEMORY.ID.eq(id)
                              .and(NOT_QUARANTINED))
                          .fetchOptional();
             opt.ifPresent(row -> {
-                trackAccess(ctx, row.getId());
-                row.setAccessCount(row.getAccessCount() + 1);
-                row.setLastAccessed(OffsetDateTime.now(ZoneOffset.UTC));
+                bumpAccess(ctx, row, chosen);
             });
             return opt;
         });
@@ -181,6 +188,11 @@ public final class MemoryRepository {
      * unique results and {@code get()} always tracks.
      */
     public ResolveResult resolveTitle(String tenant, String project, String title) {
+        return resolveTitle(tenant, project, title, false);
+    }
+
+    /** RDR-271: {@code chosen} also counts a unique result (exact or unique prefix) as a chosen read; candidates count nothing. */
+    public ResolveResult resolveTitle(String tenant, String project, String title, boolean chosen) {
         return tenantScope.withTenant(tenant, ctx -> {
             // 1. Exact match — track access
             var exact = ctx.selectFrom(MEMORY)
@@ -189,9 +201,7 @@ public final class MemoryRepository {
                            .fetchOptional();
             if (exact.isPresent()) {
                 MemoryRecord row = exact.get();
-                trackAccess(ctx, row.getId());
-                row.setAccessCount(row.getAccessCount() + 1);
-                row.setLastAccessed(OffsetDateTime.now(ZoneOffset.UTC));
+                bumpAccess(ctx, row, chosen);
                 return new ResolveResult(row, List.of());
             }
             // 2. Prefix match — escape LIKE metacharacters
@@ -206,9 +216,7 @@ public final class MemoryRepository {
                                 .fetch();
             if (candidates.size() == 1) {
                 MemoryRecord row = candidates.get(0);
-                trackAccess(ctx, row.getId());
-                row.setAccessCount(row.getAccessCount() + 1);
-                row.setLastAccessed(OffsetDateTime.now(ZoneOffset.UTC));
+                bumpAccess(ctx, row, chosen);
                 return new ResolveResult(row, List.of());
             }
             return new ResolveResult(null, candidates);
@@ -1277,18 +1285,33 @@ public final class MemoryRepository {
     }
 
     /**
-     * Increment access_count and set last_accessed for a single row.
+     * Increment access_count and set last_accessed for a single row, and when {@code chosen} also chosen_count
+     * and chosen_at (RDR-271), in one UPDATE with one {@code now}.
      * Best-effort: does NOT throw on failure (mirrors Python's SQLITE_BUSY skip).
      */
-    private void trackAccess(DSLContext ctx, long id) {
+    private void trackAccess(DSLContext ctx, long id, boolean chosen, OffsetDateTime now) {
         try {
-            ctx.update(MEMORY)
-               .set(MEMORY.ACCESS_COUNT, MEMORY.ACCESS_COUNT.add(1))
-               .set(MEMORY.LAST_ACCESSED, OffsetDateTime.now(ZoneOffset.UTC))
-               .where(MEMORY.ID.eq(id))
-               .execute();
+            var upd = ctx.update(MEMORY)
+                         .set(MEMORY.ACCESS_COUNT, MEMORY.ACCESS_COUNT.add(1))
+                         .set(MEMORY.LAST_ACCESSED, now);
+            if (chosen) {
+                upd = upd.set(MEMORY.CHOSEN_COUNT, MEMORY.CHOSEN_COUNT.add(1)).set(MEMORY.CHOSEN_AT, now);
+            }
+            upd.where(MEMORY.ID.eq(id)).execute();
         } catch (Exception e) {
             log.debug("event=access_tracking_skipped id={} reason={}", id, e.getMessage());
+        }
+    }
+
+    /** Track the read in the table and on the returned row, so the row a route returns equals the stored row. */
+    private void bumpAccess(DSLContext ctx, MemoryRecord row, boolean chosen) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        trackAccess(ctx, row.getId(), chosen, now);
+        row.setAccessCount(row.getAccessCount() + 1);
+        row.setLastAccessed(now);
+        if (chosen) {
+            row.setChosenCount(row.getChosenCount() + 1);
+            row.setChosenAt(now);
         }
     }
 

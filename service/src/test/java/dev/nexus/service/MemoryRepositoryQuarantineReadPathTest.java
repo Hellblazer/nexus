@@ -182,8 +182,15 @@ class MemoryRepositoryQuarantineReadPathTest {
                 calls(new Object[] {T, QP, QT, true}, new Object[] {T, QP, QT, false})),
             Map.entry("findById[class java.lang.String, long]",
                 calls(new Object[] {T, qid})),
+            // RDR-271: the chosen overloads share each WHERE with the plain ones; both flag values walked.
+            Map.entry("findById[class java.lang.String, long, boolean]",
+                calls(new Object[] {T, qid, true}, new Object[] {T, qid, false})),
+            Map.entry("findByTitle[class java.lang.String, class java.lang.String, class java.lang.String, boolean, boolean]",
+                calls(new Object[] {T, QP, QT, true, true}, new Object[] {T, QP, QT, false, true})),
             Map.entry("resolveTitle[class java.lang.String, class java.lang.String, class java.lang.String]",
                 calls(new Object[] {T, QP, QT})),
+            Map.entry("resolveTitle[class java.lang.String, class java.lang.String, class java.lang.String, boolean]",
+                calls(new Object[] {T, QP, QT, true})),
             // Both SQL branches of the four-argument search: project set, project null.
             Map.entry("search[class java.lang.String, class java.lang.String, class java.lang.String, boolean]",
                 calls(new Object[] {T, Q, QP, true}, new Object[] {T, Q, null, true})),

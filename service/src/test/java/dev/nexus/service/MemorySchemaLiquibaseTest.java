@@ -60,7 +60,9 @@ class MemorySchemaLiquibaseTest {
         // RDR-207 / memory-004-1 (nexus-l3yuc.1): the quarantine stamps.
         "quarantined_at", "rolled_up_at",
         // RDR-253 Step 2 / memory-006-1 (nexus-hczdo.1.2): the identity of the token a row was last written with.
-        "identity"
+        "identity",
+        // RDR-271 / memory-007-1 (nexus-1gdv0.4.1): the chosen-read counter and its last time.
+        "chosen_count", "chosen_at"
     );
 
     // Service role created by @BeforeAll — plain LOGIN, no superuser, no bypassrls.

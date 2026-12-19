@@ -5,6 +5,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static dev.nexus.service.jooq.nexus.Tables.MEMORY;
@@ -69,9 +71,31 @@ public final class MemoryImports {
                           OffsetDateTime timestamp,
                           int accessCount,
                           OffsetDateTime lastAccessed) {
+        return importRow(tenant, project, title, content, tags, session, agent, ttlDays, timestamp,
+                accessCount, lastAccessed, null, null);
+    }
+
+    /**
+     * RDR-271: {@code chosenCount} null means the row did not carry the chosen pair; the insert then stores the
+     * defaults (0, NULL) and a conflict leaves the stored pair as it is. Non-null writes both
+     * {@code chosenCount} and {@code chosenAt} (null stores NULL) on insert and on conflict.
+     */
+    public long importRow(String tenant,
+                          String project,
+                          String title,
+                          String content,
+                          String tags,
+                          String session,
+                          String agent,
+                          Integer ttlDays,
+                          OffsetDateTime timestamp,
+                          int accessCount,
+                          OffsetDateTime lastAccessed,
+                          Integer chosenCount,
+                          OffsetDateTime chosenAt) {
         return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> doImport(
                 ctx, changes, tenant, project, title, content, tags, session, agent,
-                ttlDays, timestamp, accessCount, lastAccessed));
+                ttlDays, timestamp, accessCount, lastAccessed, chosenCount, chosenAt));
     }
 
     /**
@@ -82,7 +106,16 @@ public final class MemoryImports {
     public record ImportRow(String project, String title, String content, String tags,
                             String session, String agent, Integer ttlDays,
                             OffsetDateTime timestamp, int accessCount,
-                            OffsetDateTime lastAccessed) {}
+                            OffsetDateTime lastAccessed,
+                            Integer chosenCount, OffsetDateTime chosenAt) {
+        /** A row that carries no chosen pair (RDR-271): a conflict keeps the stored one. */
+        public ImportRow(String project, String title, String content, String tags,
+                         String session, String agent, Integer ttlDays,
+                         OffsetDateTime timestamp, int accessCount, OffsetDateTime lastAccessed) {
+            this(project, title, content, tags, session, agent, ttlDays, timestamp, accessCount,
+                 lastAccessed, null, null);
+        }
+    }
 
     /**
      * RDR-176 P3 (Gap 1, bead nexus-t9rmg.18): fidelity-preserving BULK import.
@@ -104,38 +137,53 @@ public final class MemoryImports {
     public int importBatch(String tenant, List<ImportRow> rows) {
         if (rows == null || rows.isEmpty()) return 0;
         return notices.inTransaction(tenantScope, tenant, (ctx, changes) -> {
-            var insert = ctx.insertInto(MEMORY,
+            // RDR-271: one multi-row statement cannot omit columns for some rows only, so the rows that carry the
+            // chosen pair and the rows that do not each get one statement, in this one transaction.
+            for (boolean withPair : new boolean[] {false, true}) {
+                List<ImportRow> group = rows.stream().filter(r -> (r.chosenCount() != null) == withPair).toList();
+                if (group.isEmpty()) continue;
+                List<org.jooq.Field<?>> columns = new ArrayList<>(List.of(
                     MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE, MEMORY.CONTENT,
                     MEMORY.TAGS, MEMORY.SESSION, MEMORY.AGENT, MEMORY.TIMESTAMP,
-                    MEMORY.TTL_DAYS, MEMORY.ACCESS_COUNT, MEMORY.LAST_ACCESSED);
-            var step = insert.values(
-                    tenant, rows.get(0).project(), rows.get(0).title(), rows.get(0).content(),
-                    rows.get(0).tags() != null ? rows.get(0).tags() : "", rows.get(0).session(),
-                    rows.get(0).agent(), rows.get(0).timestamp(), rows.get(0).ttlDays(),
-                    rows.get(0).accessCount(), rows.get(0).lastAccessed());
-            for (int i = 1; i < rows.size(); i++) {
-                ImportRow r = rows.get(i);
-                step = step.values(
+                    MEMORY.TTL_DAYS, MEMORY.ACCESS_COUNT, MEMORY.LAST_ACCESSED));
+                if (withPair) {
+                    columns.add(MEMORY.CHOSEN_COUNT);
+                    columns.add(MEMORY.CHOSEN_AT);
+                }
+                var step = ctx.insertInto(MEMORY, columns);
+                for (ImportRow r : group) {
+                    List<Object> values = new ArrayList<>(Arrays.asList(
                         tenant, r.project(), r.title(), r.content(),
                         r.tags() != null ? r.tags() : "", r.session(), r.agent(),
-                        r.timestamp(), r.ttlDays(), r.accessCount(), r.lastAccessed());
+                        r.timestamp(), r.ttlDays(), r.accessCount(), r.lastAccessed()));
+                    if (withPair) {
+                        values.add(r.chosenCount());
+                        values.add(r.chosenAt());
+                    }
+                    step = step.values(values);
+                }
+                var conflict = step.onConflict(MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE)
+                    .doUpdate()
+                    .set(MEMORY.CONTENT,       excluded(MEMORY.CONTENT))
+                    .set(MEMORY.TAGS,          excluded(MEMORY.TAGS))
+                    .set(MEMORY.SESSION,       excluded(MEMORY.SESSION))
+                    .set(MEMORY.AGENT,         excluded(MEMORY.AGENT))
+                    .set(MEMORY.TTL_DAYS,           excluded(MEMORY.TTL_DAYS))
+                    .set(MEMORY.TIMESTAMP,     excluded(MEMORY.TIMESTAMP))
+                    .set(MEMORY.ACCESS_COUNT,  excluded(MEMORY.ACCESS_COUNT))
+                    .set(MEMORY.LAST_ACCESSED, excluded(MEMORY.LAST_ACCESSED))
+                    // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
+                    // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
+                    .set(IdentityLine.overwriteClears());
+                // RDR-271: only a row group that carried the chosen pair overwrites the stored one.
+                if (withPair) {
+                    conflict = conflict.set(MEMORY.CHOSEN_COUNT, excluded(MEMORY.CHOSEN_COUNT))
+                                       .set(MEMORY.CHOSEN_AT, excluded(MEMORY.CHOSEN_AT));
+                }
+                conflict.returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
+                    .fetch().forEach(r -> changes.add(new MemoryNotices.Change(
+                        r.get(MEMORY.PROJECT), r.get(MEMORY.TITLE), MemoryNotices.Op.UPSERT, r.get(MEMORY.TIMESTAMP))));
             }
-            step.onConflict(MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE)
-                .doUpdate()
-                .set(MEMORY.CONTENT,       excluded(MEMORY.CONTENT))
-                .set(MEMORY.TAGS,          excluded(MEMORY.TAGS))
-                .set(MEMORY.SESSION,       excluded(MEMORY.SESSION))
-                .set(MEMORY.AGENT,         excluded(MEMORY.AGENT))
-                .set(MEMORY.TTL_DAYS,           excluded(MEMORY.TTL_DAYS))
-                .set(MEMORY.TIMESTAMP,     excluded(MEMORY.TIMESTAMP))
-                .set(MEMORY.ACCESS_COUNT,  excluded(MEMORY.ACCESS_COUNT))
-                .set(MEMORY.LAST_ACCESSED, excluded(MEMORY.LAST_ACCESSED))
-                // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
-                // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
-                .set(IdentityLine.overwriteClears())
-                .returning(MEMORY.PROJECT, MEMORY.TITLE, MEMORY.TIMESTAMP)
-                .fetch().forEach(r -> changes.add(new MemoryNotices.Change(
-                    r.get(MEMORY.PROJECT), r.get(MEMORY.TITLE), MemoryNotices.Op.UPSERT, r.get(MEMORY.TIMESTAMP))));
             log.debug("event=memory_import_batch tenant={} rows={}", tenant, rows.size());
             return rows.size();
         });
@@ -153,10 +201,13 @@ public final class MemoryImports {
                           Integer ttlDays,
                           OffsetDateTime timestamp,
                           int accessCount,
-                          OffsetDateTime lastAccessed) {
+                          OffsetDateTime lastAccessed,
+                          Integer chosenCount,
+                          OffsetDateTime chosenAt) {
         String normalizedTags = tags != null ? tags : "";
+        boolean withPair = chosenCount != null;
 
-        var result = ctx.insertInto(MEMORY)
+        var insert = ctx.insertInto(MEMORY)
                         .set(MEMORY.TENANT_ID,    tenant)
                         .set(MEMORY.PROJECT,      project)
                         .set(MEMORY.TITLE,        title)
@@ -167,7 +218,13 @@ public final class MemoryImports {
                         .set(MEMORY.TIMESTAMP,    timestamp)
                         .set(MEMORY.TTL_DAYS,          ttlDays)
                         .set(MEMORY.ACCESS_COUNT, accessCount)
-                        .set(MEMORY.LAST_ACCESSED, lastAccessed)
+                        .set(MEMORY.LAST_ACCESSED, lastAccessed);
+        // RDR-271: the chosen pair is written only when the row carried it; an omitting row inserts the
+        // defaults (0, NULL) and leaves a stored pair alone on conflict.
+        if (withPair) {
+            insert = insert.set(MEMORY.CHOSEN_COUNT, chosenCount).set(MEMORY.CHOSEN_AT, chosenAt);
+        }
+        var conflict = insert
                         .onConflict(MEMORY.TENANT_ID, MEMORY.PROJECT, MEMORY.TITLE)
                         .doUpdate()
                         // Content fields: propagate source values (idempotent on same data,
@@ -183,9 +240,12 @@ public final class MemoryImports {
                         .set(MEMORY.LAST_ACCESSED, excluded(MEMORY.LAST_ACCESSED))
                         // RDR-207 (bead .4): a write naming an existing title is a decision to keep it, so the
                         // conflict branch clears both quarantine stamps (and, RDR-253, the identity stamp).
-                        .set(IdentityLine.overwriteClears())
-                        .returning(MEMORY.ID, MEMORY.TIMESTAMP)
-                        .fetchOne();
+                        .set(IdentityLine.overwriteClears());
+        if (withPair) {
+            conflict = conflict.set(MEMORY.CHOSEN_COUNT, excluded(MEMORY.CHOSEN_COUNT))
+                               .set(MEMORY.CHOSEN_AT, excluded(MEMORY.CHOSEN_AT));
+        }
+        var result = conflict.returning(MEMORY.ID, MEMORY.TIMESTAMP).fetchOne();
 
         long id = result != null ? result.getId() : -1L;
         if (result != null) {

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Bead nexus-1gdv0.4.1 (RDR-271 Technical Design 1): opt-in read counting for memory heat.
+
+    nexus.memory.chosen_count: how many times a caller said "I chose this row" on /get or /resolve (the
+    chosen=true query parameter). It counts what access_count cannot: access_count is raised by every read,
+    search hits included. chosen_at: the time of the latest such read, NULL until the first.
+
+    ADD COLUMN with a constant default is catalog-only on PG 17 (the floor, Main.java), so the column of an
+    existing row reads 0 without a table rewrite. chosen_at is nullable with no default: metadata only too.
+
+    DDL only: two ADD COLUMNs. No data mutation of any existing row, so no DATA EFFECT line applies per
+    scripts/data_effect_lint.py's own scope. Nothing is backfilled and nothing runs at boot. Placed after
+    vectors-099 and before the grants-nexus-svc.xml runAlways block.
+-->
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.4.xsd">
+
+    <changeSet id="memory-007-1" author="nexus-1gdv0.4.1">
+        <comment>nexus.memory.chosen_count / chosen_at (RDR-271): the count and latest time of reads a caller marked chosen=true. 0 and NULL until a first chosen read.</comment>
+        <sql splitStatements="true" stripComments="false">
+ALTER TABLE nexus.memory ADD COLUMN chosen_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE nexus.memory ADD COLUMN chosen_at TIMESTAMPTZ;
+        </sql>
+        <rollback>
+ALTER TABLE nexus.memory DROP COLUMN IF EXISTS chosen_at;
+ALTER TABLE nexus.memory DROP COLUMN IF EXISTS chosen_count;
+        </rollback>
+    </changeSet>
+</databaseChangeLog>
