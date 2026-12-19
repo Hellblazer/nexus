@@ -61,6 +61,16 @@ def _ctx(monkeypatch, entries: dict[str, str], *, prompt: str = "", task: str = 
     return json.loads(r.stdout or "{}")["hookSpecificOutput"]["additionalContext"], scratch
 
 
+def _index_ctx(monkeypatch, tags: str) -> str:
+    monkeypatch.setattr(subagent_start, "_run_captured", lambda argv, **k: _map_listing(tags) if "list" in argv else "")
+    monkeypatch.setattr(subagent_start, "_t2_memory_section", lambda _root: "")
+    monkeypatch.setattr(subagent_start, "_linked_rdrs_section", lambda *_a: "")
+    monkeypatch.setattr(subagent_start, "_knowledge_map_section", lambda _root: "")
+    setattr_in(monkeypatch, subagent_start, "shutil.which", lambda _c: "/usr/bin/nx")
+    r = subagent_start.run({"agent_type": "conexus:developer", "agent_id": AGENT, "session_id": SESSION, "cwd": "/tmp"})
+    return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
 def _section(ctx: str) -> str:
     assert HEADING in ctx, "the named-entries section is missing"
     return ctx.split(HEADING, 1)[1].split("\n## ", 1)[0]
@@ -209,12 +219,12 @@ def test_one_large_entry_is_cut_at_the_total_cap_with_a_pointer_to_the_rest(monk
     sec = _section(ctx)
     assert len(sec.encode("utf-8")) < subagent_start._T1_NAMED_TOTAL_BYTES + 600
     assert sec.count("x") <= subagent_start._T1_NAMED_TOTAL_BYTES
-    assert f"get {LISTING_ID}" in sec and "for the rest" in sec
+    assert f"... (cut; scratch get {LISTING_ID} for the rest)" in sec
 
 
 def test_a_short_entry_carries_no_truncation_marker(monkeypatch) -> None:
     ctx, _ = _ctx(monkeypatch, {LISTING_ID: "short"}, prompt=LISTING_ID)
-    assert "for the rest" not in _section(ctx)
+    assert "... (cut;" not in _section(ctx)
 
 
 def test_several_large_entries_share_the_cap_and_each_keeps_a_share(monkeypatch) -> None:
@@ -225,7 +235,7 @@ def test_several_large_entries_share_the_cap_and_each_keeps_a_share(monkeypatch)
     assert len(sec.encode("utf-8")) < subagent_start._T1_NAMED_TOTAL_BYTES + 6 * 300
     for i in ids:
         assert f"BODY-{i}-" in sec, "an entry listed late lost its whole share"
-        assert f"get {i}" in sec
+        assert f"... (cut; scratch get {i} for the rest)" in sec
 
 
 def test_a_short_entry_hands_its_unused_share_to_a_later_large_one(monkeypatch) -> None:
@@ -259,22 +269,36 @@ def test_an_empty_t1_adds_no_section(monkeypatch) -> None:
     assert HEADING not in ctx and scratch.gets == []
 
 
-def test_the_contract_tells_the_agent_what_was_copied(monkeypatch) -> None:
-    ctx, _ = _ctx(monkeypatch, {}, prompt="")
-    contract = ctx.split("\n\n", 1)[0]
-    assert "names by id" in contract and "copied below" in contract
+def test_the_heading_tells_the_agent_not_to_get_what_was_copied(monkeypatch) -> None:
+    ctx, _ = _ctx(monkeypatch, {LISTING_ID: "body"}, prompt=LISTING_ID)
+    heading = ctx.split(HEADING, 1)[1].split("\n", 1)[0]
+    assert "do not get a copied one again" in heading
 
 
 # --- the guidance lines (items 6 and 8) ----------------------------------------------------------------------------------
 
 
-def test_every_agent_is_told_to_read_the_map_entry_before_it_greps(monkeypatch) -> None:
-    for agent_type in ("conexus:developer", "conexus:code-review-expert", "general-purpose"):
-        ctx, _ = _ctx(monkeypatch, {}, agent_type=agent_type)
-        contract = ctx.split("\n\n", 1)[0]
-        assert "tagged `map`" in contract
-        assert contract.index("tagged `map`") < contract.index("Interim findings")
-        assert "read it before you grep" in contract and "under the same tag" in contract
+def _map_listing(tags: str) -> str:
+    return f"[feedc0de] {tags}  flagged=False\n  file:line sites"
+
+
+def test_a_map_entry_in_t1_adds_the_read_it_first_note_to_the_index(monkeypatch) -> None:
+    ctx = _index_ctx(monkeypatch, "task,map")
+    index = ctx.split("## T1 index", 1)[1]
+    assert "A `map` entry holds this session's discovery map" in index
+    assert "read it before you grep or read files" in index and "under the same tag" in index
+    assert index.index("A `map` entry") < index.index("[feedc0de]")
+
+
+@pytest.mark.parametrize("tags", ["task,roadmap", "mapping", "task,map-v2", "task", ""])
+def test_a_tag_that_only_contains_the_word_map_adds_no_note(monkeypatch, tags) -> None:
+    assert subagent_start._T1_MAP_NOTE not in _index_ctx(monkeypatch, tags)
+
+
+def test_with_no_map_entry_the_contract_and_index_carry_no_map_text(monkeypatch) -> None:
+    """The SubagentStart text has a byte budget that does not rise: the map guidance costs bytes only where a map exists."""
+    ctx, _ = _ctx(monkeypatch, {LISTING_ID: "x"})
+    assert "`map`" not in ctx
 
 
 def test_the_session_protocol_names_the_map_the_shared_brief_and_the_review_hand_back() -> None:

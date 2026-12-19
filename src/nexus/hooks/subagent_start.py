@@ -341,11 +341,8 @@ _NX_T1 = (
     "Your scratch IS your parent session's T1, shared with every sibling agent; the "
     "parent can read it while you run.\n"
     "- If your brief says you are an independent reviewer, read only its T1 ids and search nothing. "
-    "Otherwise the entries your brief names by id are copied below, capped; "
-    "mcp__plugin_conexus_nexus__scratch"
-    '(action="get", entry_id=...) returns the rest. Then search T1 for your task.\n'
-    "- If T1 holds an entry tagged `map` (the file:line sites and key search results an earlier agent found), "
-    "read it before you grep or read files for the same thing, and put what you add under the same tag.\n"
+    "Otherwise get the id it names, mcp__plugin_conexus_nexus__scratch"
+    '(action="get", entry_id=...), then search T1 for your task.\n'
     "- Interim findings and working notes go to T1: scratch put, with the tags your "
     'brief names (for example tags="my-task,review-r1") and agent="<your role>".\n'
     "- T2 memory_put only for a record your brief or your agent definition requires "
@@ -723,9 +720,17 @@ _BRIEF_READ_BYTES: int = 262_144
 _BRIEF_ENTRY_LINES: int = 5
 
 _T1_NAMED_HEADING = (
-    "\n## T1 entries your brief names (copied here, at most 6 KB in all; "
-    "scratch get <id> returns a cut one in full)\n"
+    "\n## T1 entries your brief names (copied here, at most 6 KB in all; do not get a copied one again, "
+    "get the id of a cut one for the rest)\n"
 )
+
+#: Printed in the T1 index section only when an entry tagged ``map`` exists: the guidance costs bytes on every dispatch
+#: otherwise, and the SubagentStart text has a byte budget that does not rise (``test_subagent_start_byte_budget``).
+_T1_MAP_NOTE = (
+    "A `map` entry holds this session's discovery map (file:line sites, key search results): read it before you grep or "
+    "read files, and put what you add under the same tag.\n"
+)
+_MAP_TAG = "map"
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 _HEX_TOKEN = re.compile(r"\b[0-9a-f]{6,8}\b")
@@ -738,6 +743,12 @@ def _clamp_index_line(line: str) -> str:
         return line
     ellipsis = "…".encode("utf-8")
     return (raw[: _T1_INDEX_LINE_MAX - len(ellipsis)] + ellipsis).decode("utf-8", errors="ignore")
+
+
+def _index_tags(line: str) -> list[str]:
+    """The tags of a ``nx scratch list`` entry line, ``[id] tag,tag  flagged=False``."""
+    head = line.split("  flagged=", 1)[0]
+    return head.split("] ", 1)[1].split(",") if "] " in head else []
 
 
 def _agent_transcript(session_id: str, agent_id: str) -> Path | None:
@@ -876,12 +887,13 @@ def _t1_scratch_section(env: dict[str, str], data: dict | None = None) -> str:
     if not index:
         return ""
     named = _t1_named_section(env, full, data or {})
+    note = _T1_MAP_NOTE if any(_MAP_TAG in _index_tags(ln) for ln in full) else ""
     shown = index[:_T1_INDEX_MAX]
     more = len(index) - len(shown)
     body = "\n".join(shown) + (f"\n... ({more} more)" if more else "")
     return named + (
         "\n## T1 index (ids and tags; search T1 unless an independent reviewer)\n"
-        f"{body}\n\n"
+        f"{note}{body}\n\n"
     )
 
 
