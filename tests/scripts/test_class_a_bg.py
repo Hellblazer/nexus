@@ -811,19 +811,3 @@ def test_a_launch_killed_after_it_started_the_job_does_not_say_not_started(kit_p
     assert not [ln for ln in proc.stderr.splitlines() if "was not started" in ln], proc.stderr
     (note,) = [ln for ln in proc.stderr.splitlines() if ln.startswith("PUSH_CLASS_A_BACKGROUND_NOTE")]
     assert "the job was started" in note and ".class-a.start.json" in note
-
-
-def test_a_class_a_job_that_starts_in_a_probes_instant_of_holding_its_lock_still_runs(tmp_path: Path, nx, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The job's own lock take (no fd handed over) rides out a status probe's instant (stage0_meta_bg.PROBE_RETRIES): a probe holds the lock, lets go
-    on the job's first pause, and the job runs instead of leaving with EXIT_LOCKED."""
-    nx_path, _log = nx
-    repo, base, tip, tree = _job_repo(tmp_path, {"tests/test_probe_a.py": PROBE_CLEAN})
-    files = meta.files_for(_private(tmp_path), tree, base, cb.KIND)
-    code = ("import os, sys; from pathlib import Path; import class_a_bg as cb; import stage0_meta_bg as meta; a = sys.argv\n"
-            "fd = meta._open_lock(Path(a[7])); assert meta._try_lock(fd)\n"
-            "meta._pause = lambda gap: os.close(fd)\n"
-            "sys.exit(cb.run_job(Path(a[1]), a[2], a[3], a[4], Path(a[5]), Path(a[6]), Path(a[7]), None, a[8], 'i7'))")
-    done = subprocess.run([sys.executable, "-c", code, str(repo), base, tip, tree, str(files.verdict), str(files.log), str(files.lock), nx_path],
-                          env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "scripts")}, capture_output=True, text=True, timeout=240, check=False)
-    assert done.returncode == 0 and files.verdict.exists(), (done.returncode, done.stderr[-800:], _log_tail(files))
-    assert json.loads(files.verdict.read_text())["result"] in ("clean", "findings"), _log_tail(files)

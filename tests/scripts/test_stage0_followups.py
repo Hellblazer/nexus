@@ -186,6 +186,24 @@ def test_a_worktree_remove_that_hangs_does_not_hold_the_cleanup(tmp_path: Path, 
     assert not path.exists() and not tree.path.parent.exists(), "the directory goes even when git could not remove the worktree"
 
 
+def test_a_class_a_job_that_starts_in_a_probes_instant_of_holding_its_lock_takes_it(scratch: Scratch, tmp_path: Path) -> None:
+    """class_a_bg's own lock take (no fd handed over) rides out a probe too. The repo is not a git repository, so the job ends fast with an error
+    verdict once it holds the lock; a job that left with EXIT_LOCKED would write none."""
+    notrepo = tmp_path / "notrepo"
+    notrepo.mkdir()
+    files = mb.files_for(scratch.directory, scratch.tree, scratch.base, "class-a")
+    scratch.directory.mkdir(mode=0o700)
+    code = ("import os, sys; from pathlib import Path; import class_a_bg as cb; import stage0_meta_bg as meta; a = sys.argv\n"
+            "fd = meta._open_lock(Path(a[5])); assert meta._try_lock(fd)\n"
+            "meta._pause = lambda gap: os.close(fd)\n"
+            "sys.exit(cb.run_job(Path(a[1]), a[2], a[2], a[3], Path(a[4]), Path(a[6]), Path(a[5]), None, '', ''))")
+    with open(files.log, "wb") as fh:
+        done = subprocess.run([sys.executable, "-c", code, str(notrepo), scratch.base, scratch.tree, str(files.verdict), str(files.lock), str(files.log)],
+                              stdin=subprocess.DEVNULL, stdout=fh, stderr=fh, env={**scratch.env(), "PYTHONPATH": str(SCRIPTS)}, timeout=120, check=False)
+    assert done.returncode != mb.EXIT_LOCKED and files.verdict.exists(), (done.returncode, files.log.read_text()[-600:])
+    assert "is held" not in files.log.read_text()
+
+
 def test_starts_never_mistake_a_concurrent_status_probe_for_a_running_job(tmp_path: Path) -> None:
     """The real probe on another thread, hard: every start that rides it out gets the lock (a started lock is released again to go on)."""
     lock = tmp_path / "y.lock"
