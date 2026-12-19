@@ -70,7 +70,7 @@ HARD_STOPS: dict[str, tuple[str, ...]] = {
     "code-review-expert": ("Make no Nexus write",), "substantive-critic": ("Make no Nexus write",),
     "asks": ("Never answer an ask on your own judgment", "never the user's", "Echo back and get the user's confirmation",
              "nothing is sent"),
-    "upgrade": ("The user restarts the engine, never you", "Never accept a `retire_keys_sweep` residue"),
+    "upgrade": ("The user restarts the engine, never you", "residue: a standing one defers the sweep"),
     "cli-controller": ("only in a pane you started", "Never send keys to another session's pane"),
     "git-worktrees": ("Remove no worktree", "in a checkout another session uses"),
     "rdr-close": ("nx rdr set-status", "explicit override reason", "never the whole-corpus form"),
