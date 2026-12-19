@@ -129,19 +129,26 @@ was unknown.
 - **✅ Verified** (source search): the engine requires PostgreSQL 17, so two
   `ADD COLUMN` statements with constant defaults write no rows; the data-move
   gate does not cover `ADD COLUMN`; the DDL count rises by two and only
-  reports below Sam's alarm line; `MemorySchemaLiquibaseTest` and
-  `MemoryWriterCensusTest` are exact lists that must name the change.
+  reports below Sam's alarm line; `MemorySchemaLiquibaseTest` is an exact
+  column list that must name the change.
   *Source: 271-research-3*
 - **✅ Verified** (source search): MCP `memory_get` reads through
   `/resolve` and MCP `memory_search` through the paged search; `nx memory
   get` uses `/get` by id or `/resolve`, and `nx memory search` the unpaged
-  search. The two census bugs are real: `memory_put`'s read-back is a
-  counting `resolve_title` of its own row, and the continuation command asks
-  for an empty title, which the CLI refuses, so its block is always empty.
+  search. `memory_put`'s read-back is a counting `resolve_title` of its own
+  row (kept, Technical Design 7), and the continuation command asks for an
+  empty title, which the CLI refuses, so its block always shows only a
+  placeholder.
   The tmux board script reads each live session's entry with captured
   output on every pass; that it is the source of the board rows' counts is
   still inferred, not measured.
   *Source: 271-research-4*
+- **✅ Verified** (source search): `/list` returns a summary without
+  counters; the board-read guard admits only `project` and `title` on `/get`;
+  the import conflict branch overwrites columns from the request, and the
+  gate TTL write rewrites rows through import; no memory route reads the
+  client-version header; the data-move gate does not cover `ADD COLUMN`.
+  *Source: 271-research-7*
 - **❓ Assumed** (source search): the CLI terminal rule classes each case
   as intended (captured output and pipes not chosen, a person at a terminal
   chosen, an automation-driven terminal chosen unless it passes
@@ -188,18 +195,26 @@ names from that day, a re-census of `chosen_count` sets the threshold.
    from counting (`/get` by title only) is never counted as chosen.
    `/search` takes no `chosen`: a search hit reflects a chosen query, not a
    chosen note. Import reads and writes both new columns as it does
-   `access_count`, and rows returned by `/all` and `/list` carry them.
+   `access_count`, and rows returned by `/all` carry them (`/list` returns a
+   summary without counters and stays so). A board-read credential that
+   sends `chosen` is refused 403 by its parameter allowlist
+   (`BoardReadGuard`), which stays as it is: the board reads it serves are
+   automation.
 3. **Client:** `HttpMemoryStore.get` and `resolve_title`, and the facade's
    two passthroughs, take `chosen: bool = False` and send it only when true.
    No capability check: an engine older than the parameter reads only `id`,
    `project` and `title` and ignores it, the convention the memory client
    already follows for `limit` and `title_kinds` (271-research-6). The
    client import parameters and `_normalize` carry the two new columns
-   beside `access_count` and `last_accessed`.
+   beside `access_count` and `last_accessed`, and the gate TTL write
+   (`memory_curate/gate_ttl.py` `write_ttl`, which rewrites rows through
+   import) passes them and lists them in `KEPT_FIELDS`, so a TTL write
+   leaves `chosen_count` and `chosen_at` as they were (271-research-7).
 4. **Chosen sites:** MCP `memory_get` (`mcp/core.py`) passes `chosen=True`.
 5. **CLI:** `nx memory get` passes `chosen=True` when standard input and
    standard output are both a terminal, which is a person typing.
-   `--chosen` and `--not-chosen` override. An agent or hook runs the CLI
+   `--chosen` and `--not-chosen` override, and giving both is a usage
+   error. An agent or hook runs the CLI
    with captured output, so its reads are not chosen without `--chosen`;
    skills keep their CLI reads uncounted. `nx memory search` is unchanged.
 6. **Unclear sites** (Lua `memory.get`, `nx brief me`, `nx ask show`,
@@ -208,9 +223,10 @@ names from that day, a re-census of `chosen_count` sets the threshold.
    project-memory block, documented as listing the `<repo>_active` titles,
    lists them with `nx memory list --project <repo>_active`
    (`commands/command_context.py:891` asks `nx memory get --title ""`, which
-   the CLI refuses, so the block always prints nothing). The `memory_put`
-   read-back stays as it is: it sends no `chosen`, and silencing it would
-   shorten RDR-057 expiry for every fresh row (271-research-6).
+   the CLI refuses, so the block always shows only its placeholder). The
+   `memory_put` read-back stays as it is: it sends no `chosen`, and
+   silencing it would shorten RDR-057 expiry for every MCP-written row that
+   has a TTL (271-research-7).
 
 ### Existing Infrastructure Audit
 
@@ -259,7 +275,8 @@ script pollutes the signal until someone notices.
   sends `chosen`, which the old engine ignores.
 - Two counters to explain: `access_count` means received by any caller,
   `chosen_count` means a single note a person or agent asked for.
-- Agent CLI reads and search results never count as chosen.
+- Search results never count as chosen; agent CLI reads count only with
+  `--chosen`.
 - An engine release with a schema changeset, then a client release.
 
 ### Risks and Mitigations
@@ -280,9 +297,9 @@ script pollutes the signal until someone notices.
 - The chosen increment shares `trackAccess`'s UPDATE, which is best effort
   today: a failed stamp is logged and the read still answers, so a lost
   chosen increment undercounts.
-- Rolling the engine back to a version without the columns is not
-  supported after the changeset runs, as for any schema changeset; clients
-  keep working because an older engine ignores `chosen`.
+- Redeploying an older engine binary does not drop the two columns; the
+  older engine ignores them and ignores `chosen`, so clients keep working
+  and chosen counting pauses until the newer engine returns.
 
 ## Implementation Plan
 
@@ -300,12 +317,13 @@ row's `access_count` rises by two and its `chosen_count` by one.
 #### Step 1: Schema changeset and engine parameter
 
 The changeset, `chosen=true` on `/get` and `/resolve`, the import and
-listing columns; Java tests for each route.
+`/all` columns; Java tests for each route.
 
 #### Step 2: Client parameter, chosen sites, CLI terminal rule, continuation fix
 
-Behaviour tests for MCP `memory_get`, the CLI terminal rule and its
-overrides, and the continuation block.
+The client parameter, import columns and gate TTL write; behaviour tests
+for MCP `memory_get`, the CLI terminal rule and its overrides, and the
+continuation block.
 
 #### Step 3: Wire-contract ledger entry
 
@@ -317,14 +335,16 @@ overrides, and the continuation block.
 
 Record on the bead the engine deploy date and the date the last client
 surface (the installed `nx`, the MCP servers of live sessions, the plugin)
-is confirmed on the new client version; the second date is the baseline.
-`min(chosen_at)` over the table shows counting has started; the
-`X-Nexus-Client-Version` header, on the clients that send it, shows how
-many old ones still read; the hooks send none, so it is a lower bound.
+is confirmed on the new client version, by inventory of those surfaces;
+the second date is the baseline. On that date take a snapshot of
+`chosen_count` per row, so the re-census reads the change since the
+baseline and not reads by early clients. `min(chosen_at)` shows counting
+has started. Both reads of the hosted store need a window from Sam.
 
 #### Activation Step 2: Re-census and threshold
 
-After the interval Sam names, read the `chosen_count` buckets (p50, p90,
+After the interval Sam names, read the per-row change in `chosen_count`
+since the baseline snapshot in buckets (p50, p90,
 p99 and the share held by the top 1% of rows, the shape of
 209-research-12) with queries over `chosen_count` and `chosen_at`; Sam picks
 the threshold for RDR-209 Phase 1. A cloud read needs a window from Sam.
@@ -342,10 +362,12 @@ None.
 
 - Engine: `/get` by id, `/get` by title and `/resolve` count chosen only with
   `chosen=true`; `access_count` counts as today; a board-credential read
-  counts neither; a bad `chosen` value is 400; `/search` ignores `chosen`;
-  import round-trips both columns and `/all` returns them.
-- Exact lists updated with the change: `MemorySchemaLiquibaseTest`
-  `EXPECTED_COLUMNS` and `MemoryWriterCensusTest`; the DDL fan-in reports
+  counts neither, and one that sends `chosen` is refused 403; a bad
+  `chosen` value is 400; `/search` ignores `chosen`; import round-trips
+  both columns and `/all` returns them.
+- Exact list updated with the change: `MemorySchemaLiquibaseTest`
+  `EXPECTED_COLUMNS` (`MemoryWriterCensusTest` already lists `trackAccess`);
+  the DDL fan-in reports
   the two new statements (no ceiling edit below Sam's alarm line).
 - Client: `get` and `resolve_title` omit the parameter by default; against
   an engine that ignores it the read answers as today.
@@ -355,7 +377,11 @@ None.
   output is captured; `--chosen` and `--not-chosen` override.
 - The continuation command's project-memory block lists the project's
   titles.
-- Upgrade: the changeset writes no rows (the data-move changeset gate).
+- A gate TTL write leaves `chosen_count` and `chosen_at` unchanged.
+- `nx memory get --chosen --not-chosen` is a usage error.
+- Upgrade: the changeset writes no rows, measured by the boot-write
+  harness (`scripts/upgrade_boot_writes.py`); the data-move changeset gate
+  does not cover `ADD COLUMN`.
 
 ## Validation
 
@@ -371,21 +397,25 @@ One more column write on chosen reads only; no new reads.
 
 ### Contradiction Check
 
-Each mechanism is stated once in Technical Design and paraphrased in the
-Implementation Plan and Test Plan: chosen on `/get` and `/resolve` only,
-no capability flag, the `memory_put` read-back unchanged, the baseline at
-client install. The 2026-12-19 gate round 1 findings (critique
-`nexus_rdr/271-gate-critique-2026-12-19-r1`) changed each of those, and
-every section that named the old form was rewritten with it.
+Gate round 1 (critique `nexus_rdr/271-gate-critique-2026-12-19-r1`) and
+its fix check (`nexus_rdr/271-fix-check-e36813ed6ecb`) changed four
+mechanisms: chosen on `/get` and `/resolve` only, no capability flag, the
+`memory_put` read-back unchanged, and the baseline at client install with
+a snapshot. The first three are stated in Technical Design and the
+baseline in Approach and Activation Step 1; the Implementation Plan and
+Test Plan follow them. Research summaries keep what was found at the
+time.
 
 ### Assumption Verification
 
-A1 (the chosen sites are complete) rests on the census in
-209-research-13, re-read in 271-research-1 and 271-research-4: five engine
-reads, five route branches, and every client and caller site, the 8
-unclear ones included. A2 (undercounting is safe) is inferred, not read.
-The CLI terminal rule is the one open assumption (271-research-5,
-assumed); the Test Plan pins each case before the rule ships.
+A1 defines a chosen read as a single note asked for by id or title; the
+census in 209-research-13, re-read in 271-research-1 and 271-research-4,
+shows which reads that covers, the 8 unclear ones included. That agent
+CLI reads run with captured output is shown for every in-repo caller
+(271-research-6) but not for the agent host's shell, which the repo does
+not contain. A2 (undercounting is safe) is inferred, not read. The CLI
+terminal rule is assumed (271-research-5); the Test Plan pins each case
+before the rule ships.
 
 #### API Verification
 
@@ -418,8 +448,8 @@ cloud read, which needs a window from Sam.
 
 ### Proportionality
 
-Two columns, one boolean query parameter on two routes, and two caller
-changes, against a signal Sam called important that the current counter
+Two columns, one boolean query parameter on two routes, and three
+caller changes, against a signal Sam called important that the current counter
 cannot give. The alternatives were cheaper in schema but either changed
 the meaning every current reader depends on or failed open.
 
@@ -434,7 +464,7 @@ the meaning every current reader depends on or failed open.
 |---|---|
 | 2026-12-19 | Created from the RDR-209 re-census and the counter census, after Sam revived Phases 1 and 2. |
 | 2026-12-19 | Sam chose one counter (ask `rdr271-second-counter`, option 1), then changed to two counters the same day after reading the trade-offs; design rewritten around `chosen_count`. |
-| 2026-12-19 | Gate round 1 fixes on Sam's option 1 (research 271-6): no capability flag; chosen only on `/get` and `/resolve`; `memory_put` read-back and `/search` unchanged; baseline at client install; behaviour tests in place of the lint and census; continuation block lists titles. |
+| 2026-12-19 | Gate round 1 fixes, Sam's choice to fix all seven findings (2026-12-19, in session; research 271-6 and 271-7): no capability flag; chosen only on `/get` and `/resolve`; `memory_put` read-back and `/search` unchanged; baseline at client install; behaviour tests in place of the lint and census; continuation block lists titles. |
 | 2026-12-19 | Research 271-1..5 (tamsin): capability gating moved to a `/version` flag; `trackAccess` widened in place; unpaged chosen search refused; `/resolve` gains `access=silent` for the `memory_put` read-back; board credential scoped to `/get` by title; exact-list tests added to the Test Plan. |
 
 - 2026-12-19: Gate round 1 — PASSED (0 Critical, 7 Significant, 0 ship-blocker(s)); blob `f9188a3c06f1`; critique `nexus_rdr/271-gate-critique-2026-12-19-r1`.
