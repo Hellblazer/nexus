@@ -13,7 +13,7 @@ from phase3_lapse import ToolCall, verify_lapse_trace
 from phase3_mcp import McpStdio, tool_text
 from phase3_model import (NOTICE_RE, READ_MARGIN_S, NotImplementedPart, PromptObservation, Skip, Status, Tier,
                           verify_breaker_trace)
-from phase3_requests import PEEK_TOOL, ModelCall, Split, split_after_hook
+from phase3_requests import PEEK_TOOL, ModelCall, Split, hook_route, split_after_hook
 
 #: Past the end of the third failing prompt's hook (when the breaker opened), plus the skip window, wait this long before the
 #: prompt that must find the window over: Codex's scheduling and the harness clock are not exact.
@@ -35,7 +35,16 @@ def observe(ctx: Ctx, engine: StubIdentityEngine, session: Any, text: str, origi
         notice=hook_warned(prompt.hook), mail_pending=pending is not None,
         delivered=pending is not None and pending in prompt.model_input,
         late_what=f"in the hook's window: {Split(late, []).describe(start)}" if late else "",
-        model_reached=sum(1 for c in prompt.tool_calls if c.tool == PEEK_TOOL and c.asked_the_engine)), prompt
+        model_reached=model_peek_reads(engine, prompt, start, end)), prompt
+
+
+def model_peek_reads(engine: Any, prompt: Prompt, start: float, end: float) -> int:
+    """How many of the model's own ``mailbox_peek`` calls the server actually read for: an attributed ``read`` request on the engine,
+    explained by that call's span. A call whose span shows no engine request (a fast notice, or a span alone) reached nothing, and
+    the server's breaker never saw it."""
+    until = max([end] + [c.completed_s for c in prompt.tool_calls]) + 0.05
+    split = split_after_hook([r for r in engine.attempts_since(start - 0.05, until) if not is_renewal(r)], prompt.tool_calls)
+    return sum(1 for _request, tool in split.model if tool == PEEK_TOOL and hook_route(_request.path) == "read")
 
 
 def hook_warned(run: Mapping[str, Any] | None) -> bool:

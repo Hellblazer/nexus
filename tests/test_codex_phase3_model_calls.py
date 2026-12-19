@@ -27,6 +27,7 @@ from tests.test_codex_phase3_fixture import STUB, _codex, run_checks  # noqa: E4
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "codex"))
 import phase3_ctx as ctxm  # noqa: E402
 import phase3_engine as engine_mod  # noqa: E402
+from phase3_runs_hook import BREAKER_INSTRUCTION  # noqa: E402
 import phase3_fixture as fixture  # noqa: E402
 import phase3_runs as runs  # noqa: E402
 import phase3_runs_hook as hook_runs  # noqa: E402
@@ -73,6 +74,11 @@ def _claim_loop(session: Any, out: Any, engine: Any) -> Any:
     return out
 
 
+def _bare(text: str) -> str:
+    """The prompt text without the breaker scenario's no-tool-call instruction, which the breaker check puts in front of each prompt."""
+    return text.removeprefix(BREAKER_INSTRUCTION)
+
+
 @pytest.mark.parametrize("explained", [True, False])
 def test_a_request_after_a_hung_hook_is_the_models_only_when_a_tool_call_explains_it(tmp_path: Path, peek_market: Path,
                                                                                     monkeypatch: pytest.MonkeyPatch, explained: bool) -> None:
@@ -83,7 +89,7 @@ def test_a_request_after_a_hung_hook_is_the_models_only_when_a_tool_call_explain
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
-        if text == "hung read 1":
+        if _bare(text) == "hung read 1":
             past = self.ctx.clock() + 0.2  # past the hook's window and its 0.05 s edge
             settle(lambda: self.ctx.clock() < past, what="the harness clock past the hook's window")
             send = lambda: engines[-1].handle("POST", "/v1/tuples/in", engines[-1].issued[0].token, BOX)  # noqa: E731
@@ -117,7 +123,7 @@ def test_two_tuple_rd_calls_codex_marked_failed_against_the_hung_engine_explain_
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
-        if text == "hung read 1":
+        if _bare(text) == "hung read 1":
             past = self.ctx.clock() + 0.2  # past the hook's window and its 0.05 s edge
             settle(lambda: self.ctx.clock() < past, what="the harness clock past the hook's window")
             engine = engines[-1]
@@ -144,6 +150,7 @@ def test_a_request_the_hook_makes_after_its_deadline_still_fails_beside_the_mode
     """The straggler fixture retries a mailbox read after the deadline. A ``tuple_in`` call explains no mailbox read, and neither does a
     model ``mailbox_peek`` that sent nothing (the server skips the read while its breaker is open) or ran at another time (defect SB3)."""
     engines: list[Any] = []
+    injected: list[str] = []
     real_prompt = ctxm.TurnSession.prompt
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
@@ -151,15 +158,18 @@ def test_a_request_the_hook_makes_after_its_deadline_still_fails_beside_the_mode
         if other == "tuple_in":
             _, out = _act(self, out, "tuple_in", lambda: engines[-1].handle("POST", "/v1/tuples/in", engines[-1].issued[0].token, BOX),
                           claimant="i101")
-        elif other == "peek_while_the_breaker_is_open" and text == "hung read 1":
+        elif other == "peek_while_the_breaker_is_open" and _bare(text) == "hung read 1":
+            injected.append(other)
             _, out = _act(self, out, "mailbox_peek", unchecked=True)  # the skipped read: the fixed notice, no request went out
-        elif other == "peek_at_another_time" and text == "hung read 1":
+        elif other == "peek_at_another_time" and _bare(text) == "hung read 1":
+            injected.append(other)
             _, out = _act(self, out, "mailbox_peek")  # a peek whose span ends before the straggler read of this hung prompt begins
         return out
 
     monkeypatch.setattr(hook_runs, "StubIdentityEngine", _recording(engines))
     monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
     result = run_checks(tmp_path, peek_market, (hook_runs.check_hook_timeout,), STUB_STRAGGLER="1")["results"]["hook-timeout:breaker"]
+    assert other == "tuple_in" or injected, f"the {other} call never ran, so the case proves nothing"
     assert result.status == Status.FAIL and "began after the 1.5 s read deadline" in result.reason, result.reason
     assert "POST /v1/tuples/mailbox_peek at +" in result.reason and "no model tool call explains it" in result.reason
 
@@ -172,7 +182,7 @@ def test_mail_the_model_claims_after_the_outage_is_no_failure_for_the_unavailabl
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
-        if text == "healthy prompt after the outage":
+        if _bare(text) == "healthy prompt after the outage":
             out = _claim_loop(self, _claim_loop(self, out, engines[-1]), engines[-1])
         return out
 
@@ -192,7 +202,7 @@ def test_a_hook_that_delivers_nothing_after_the_outage_fails_even_when_the_model
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
-        if text == "healthy prompt after the outage":
+        if _bare(text) == "healthy prompt after the outage":
             out = dataclasses.replace(_claim_loop(self, _claim_loop(self, out, engines[-1]), engines[-1]), model_input="nothing from the hook")
         return out
 
@@ -212,7 +222,7 @@ def test_a_claim_the_hook_made_is_not_excused_by_the_models_own_claim_loop_after
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
-        return _claim_loop(self, out, engines[-1]) if text == "check mail after the reload" else out
+        return _claim_loop(self, out, engines[-1]) if _bare(text) == "check mail after the reload" else out
 
     monkeypatch.setattr(runs, "StubIdentityEngine", _recording(engines))
     monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
@@ -229,7 +239,7 @@ def test_the_breaker_part_still_judges_the_breaker_when_the_model_took_the_mail_
 
     def prompt(self: Any, text: str, **kw: Any) -> Any:
         out = real_prompt(self, text, **kw)
-        return _claim_loop(self, out, engines[-1]) if text == "inside the window, engine back" else out
+        return _claim_loop(self, out, engines[-1]) if _bare(text) == "inside the window, engine back" else out
 
     monkeypatch.setattr(hook_runs, "StubIdentityEngine", _recording(engines))
     monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
