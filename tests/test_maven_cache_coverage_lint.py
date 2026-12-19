@@ -25,6 +25,8 @@ _ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOWS = _ROOT / ".github" / "workflows"
 _ACTION = _ROOT / ".github" / "actions" / "maven-cache" / "action.yml"
 _USES = "./.github/actions/maven-cache"
+# Step conditions true on every job that succeeds, the only job whose cache step saves.
+_RUNS_ON_SUCCESS: tuple[str, ...] = ("${{ always() }}", "always()", "${{ !cancelled() }}", "!cancelled()")
 
 #: A run line that starts Maven, directly or through a script that does. A script counts only as a command at the
 #: start of a line: ci.yml's carve-out step reads constants out of local-service-gate.sh with sed and runs no Maven.
@@ -227,7 +229,8 @@ def test_a_saving_cache_step_runs_only_when_maven_does(workflow: str, job: str, 
             later_if = str(later.get("if", "")).strip()
             if own_hit and later_if.startswith(own_hit):
                 continue
-            if _MAVEN_RUN.search(str(later.get("run", ""))) and later_if not in ("", cache_if):
+            # A step that runs whenever the job succeeds (always(), !cancelled()) cannot be skipped on a run that saves.
+            if _MAVEN_RUN.search(str(later.get("run", ""))) and later_if not in ("", cache_if, *_RUNS_ON_SUCCESS):
                 assert False, (
                     f"{workflow} job {job}: Maven step {later.get('name')!r} runs only if {later.get('if')!r}, "
                     f"but the saving {_USES} step runs if {cache_if or 'always'!r}"
