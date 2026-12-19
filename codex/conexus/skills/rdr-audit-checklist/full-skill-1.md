@@ -1,3 +1,6 @@
+Part 1 of 2 of rdr-audit-checklist
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: rdr-audit-checklist
 description: "Use when auditing a project's RDR lifecycle for silent-scope-reduction frequency, or when inspecting or managing scheduled periodic audits"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -164,3 +167,6 @@ Do NOT inline the canonical prompt text into this skill file — the shipped res
 
 Three management subcommands let users and agents inspect scheduled audits from inside Codex without shelling out to OS primitives manually. They read triggers a user installed by hand (a launchd job named `com.nexus.rdr-audit.<project>.90d` or a cron line containing `rdr-audit`);  nothing in the plugin or the CLI creates one, so on most machines `list` prints `No audits scheduled`. Invoked as the first positional argument: `$conexus:rdr-audit list`, `$conexus:rdr-audit status <project>`, etc. If the first token is not one of the reserved subcommand words, the argument is treated as a project name and the skill routes to the default audit-dispatch flow instead.
 
+
+
+Next: full-skill-2.md

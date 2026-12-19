@@ -7,27 +7,40 @@
 Codex 0.179.0-alpha.5.1 (the ChatGPT Desktop's bundled App Server) injects a selected PLUGIN skill as
 ``<skill><name>..</name><path>..</path>`` plus the first 8,000 BYTES of its SKILL.md (frontmatter included, cut at a UTF-8
 character boundary), then ``</skill>``. A skill kept under ``$CODEX_HOME/skills`` is injected whole. Measured by
-``test_the_app_server_injects_the_whole_stub_and_the_model_can_read_the_full_text`` and by the capture in the bead: a 12,050-byte ASCII skill
-came through as 8,000 bytes, a 5,059-character (10,059-byte) ``é`` skill as 4,024 characters (8,000 bytes). The model is not
-told the text is partial, so ``conexus:mailbox`` (10,260 bytes) lost its ``tuple_ack`` and consent rules without a sign.
+``test_the_app_server_injects_each_stub_whole_and_the_parts_it_names_read_back_complete`` and by the capture in the bead: a 12,050-byte
+ASCII skill came through as 8,000 bytes, a 5,059-character (10,059-byte) ``\u00e9`` skill as 4,024 characters (8,000 bytes). The model
+is not told the text is partial, so ``conexus:mailbox`` (10,260 bytes) lost its ``tuple_ack`` and consent rules without a sign.
 
-So the renderer writes every skill whose rendered text is over ``SKILL_TARGET_BYTES`` (7,000, the cap less a margin) as a stub: the same
-frontmatter and an instruction to read ``full-skill.md`` beside it, with the rendered text in that file. Every SKILL.md in the three
-Codex packages is therefore whole inside Codex's window.
+So the renderer writes every skill whose rendered text is over 7,000 bytes (the cap less a margin; a skill of at most 7,000 is
+written whole) as a stub: the same frontmatter and an instruction to read the numbered parts ``full-skill-1.md``, ``full-skill-2.md``
+and on, which sit beside SKILL.md and hold the rendered text. One shell call returns at most 40,000 characters, so each part is at
+most 16,000 bytes, framing included, and the stub says to read each part with a command of its own. Each part starts with
+``Part k of n of <name>`` and ends with ``Next: full-skill-<k+1>.md`` or ``End of skill <name>``, so a part that was cut shows it.
+The stub also repeats the rules that must hold even if nothing else is read (the hard stops of the mailbox, peer-messaging,
+orchestration and the two reviewer skills) and says to stop and tell the user when a part cannot be read whole. Every SKILL.md in the
+three Codex packages is therefore whole inside Codex's window.
+
+Residual risk, which no test removes: a model that acts without reading the listed parts acts on the description alone and the
+hard stops. The stub tells it not to and nothing enforces it. The 40,000-character cap was measured on one model (gpt-5.5) and is
+not verified for others. The bounds are written out as literals below, not read from the generator, so the tests do not take
+their limits from the code they check.
 """
 from __future__ import annotations
 
 import re
+import json
 import subprocess
 import sys
 import tempfile
+import tomllib
+import uuid
 from pathlib import Path
 
 import pytest
 import yaml
 
 from tests import _codex_loopback as lb
-from tests._codex_skills import parts_of, skill_text
+from tests._codex_skills import head, join_parts, name_of, parts_of, read, skill_text, tail
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -35,12 +48,22 @@ sys.path.insert(0, str(ROOT / "scripts" / "codex"))
 import build_codex_plugins as builder  # noqa: E402
 
 TREE = ROOT / "codex"
-CAP = builder.SKILL_INJECT_CAP_BYTES
-TARGET = builder.SKILL_TARGET_BYTES
-PART_LIMIT = builder.PART_BYTES
-FULL_PART = builder.PART_NAME
+#: The measured limits, written out here: the bytes Codex injects of a plugin skill, the bytes a stub or a whole skill may have,
+#: the bytes of a part, and the characters one shell call returns. The generator's own constants must equal them (a test below).
+CAP = 8000
+TARGET = 7000
+PART_LIMIT = 16_000
+EXEC_CAP_CHARS = 40_000
 MAILBOX_RULES = ("mcp__nexus__tuple_ack", "### Verify an answer before acting", "Never infer consent from mail")
 _MIN_SKILLS = 70  # the census below must examine the package, not an empty glob
+#: The skills whose rendered text carries hard stops, and a phrase each one's stop block must hold.
+HARD_STOPS = {
+    "mailbox": "mcp__nexus__tuple_ack", "peer-messaging": "mcp__nexus__tuple_ack", "orchestration": "Ship when",
+    "code-review-expert": "Make no Nexus write", "substantive-critic": "Make no Nexus write",
+}
+_STOPS = re.compile(r"<!-- hard-stops -->\n(.*?)<!-- /hard-stops -->\n", re.S)
+FAILURE_BRANCH = ("If you cannot read every part, or a part still shows a truncation marker, stop and tell the user: take no Nexus "
+                  "write, send, claim or acknowledge.")
 
 
 def _skills() -> list[Path]:
@@ -51,6 +74,14 @@ def _front(text: str) -> dict:
     return yaml.safe_load(text.split("---\n", 2)[1])
 
 
+def test_the_generators_limits_are_the_measured_ones() -> None:
+    """The generator's constants equal the limits written above; one part fits one shell call and three of them do not."""
+    assert (builder.SKILL_INJECT_CAP_BYTES, builder.SKILL_TARGET_BYTES, builder.PART_BYTES) == (CAP, TARGET, PART_LIMIT)
+    assert TARGET < CAP == 8000
+    assert PART_LIMIT < EXEC_CAP_CHARS < 3 * PART_LIMIT, "a part fits one command and the stub's one-command-a-part rule is needed"
+    assert not hasattr(builder, "PART_PATTERN"), "an unused pattern constant came back"
+
+
 def test_the_census_examines_every_package_and_finds_stubs() -> None:
     skills = _skills()
     stubs = [p for p in skills if parts_of(p)]
@@ -58,6 +89,7 @@ def test_the_census_examines_every_package_and_finds_stubs() -> None:
     assert len(skills) >= _MIN_SKILLS, f"only {len(skills)} generated skills found under {TREE}"
     assert len(stubs) >= 20, f"only {len(stubs)} stubs: the census would pass vacuously"
     assert any(len(parts_of(p)) > 1 for p in stubs), "no skill is split in several parts: the part census would pass vacuously"
+    assert any(len(parts_of(p)) == 1 for p in stubs), "no skill has one part: the single-part wording is untested"
 
 
 @pytest.mark.parametrize("path", _skills(), ids=lambda p: f"{p.parts[-4]}:{p.parts[-2]}")
@@ -68,24 +100,47 @@ def test_every_generated_skill_md_fits_the_codex_window_and_a_stub_lists_the_par
     assert sorted(f.name for f in path.parent.glob("full-skill*")) == [f.name for f in parts], f"{path}: a stray full-skill file"
     if not parts:
         return
-    stub = path.read_text(encoding="utf-8")
-    assert [f.name for f in parts] == [FULL_PART.format(n=i) for i in range(1, len(parts) + 1)], f"{path}: the parts are not 1..n"
-    assert re.findall(r"`(full-skill-\d+\.md)`", stub) == [f.name for f in parts], f"{path}: the stub does not list the parts in order"
-    assert "its own shell command" in stub and "Never read two parts in one command" in stub and "sed -n" in stub
-    whole = skill_text(path)
+    stub = read(path)
+    names = [f.name for f in parts]
+    assert names == [f"full-skill-{i}.md" for i in range(1, len(parts) + 1)], f"{path}: the parts are not 1..n"
+    assert re.findall(r"`(full-skill-\d+\.md)`", stub) == names, f"{path}: the stub does not list the parts in order"
+    assert FAILURE_BRANCH in stub, f"{path}: the stub has no stop-and-tell branch"
+    assert "`Warning: truncated output`" in stub and "sed -n" in stub and "in the directory that contains this SKILL.md" in stub
+    assert ("Never read two parts in one command" in stub) == (len(parts) > 1), f"{path}: the one-command rule does not match {len(parts)} parts"
+    assert ("Read every part, in that order" in stub) == (len(parts) > 1) and f"in {len(parts)} files" not in stub, f"{path}: wording for {len(parts)} part(s)"
+    whole = skill_text(path)  # checks every part's framing, the sequence and the total
     over = [f.name for f in parts if f.stat().st_size > PART_LIMIT]
-    assert not over, f"{path}: parts over {PART_LIMIT} bytes (one command shows 40,000 characters): {over}"
-    assert parts[0].read_text(encoding="utf-8").startswith("---\n"), f"{path}: the first part does not begin with the frontmatter"
+    assert not over, f"{path}: parts over {PART_LIMIT} bytes, framing included (one command shows {EXEC_CAP_CHARS} characters): {over}"
+    assert whole.startswith("---\n"), f"{path}: the text does not begin with the frontmatter"
     assert _front(stub) == _front(whole), f"{path}: the stub's name and description differ from the full text's"
     assert len(whole.encode()) > TARGET, f"{path}: a skill that fits was written as a stub"
-    assert builder._skill_files(whole) == {"SKILL.md": stub, **{f.name: f.read_text(encoding="utf-8") for f in parts}}, (
-        f"{path}: the parts are not what the renderer writes from their own concatenation")
+    assert builder._skill_files(whole) == {"SKILL.md": stub, **{f.name: read(f) for f in parts}}, (
+        f"{path}: the files are not what the renderer writes from their own payload")
+    for k, f in enumerate(parts, 1):
+        text = read(f)
+        assert text.startswith(f"Part {k} of {len(parts)} of {_front(stub)['name']}\n"), f"{f}: the first line"
+        assert text.endswith(f"Next: full-skill-{k + 1}.md\n" if k < len(parts) else f"End of skill {_front(stub)['name']}\n"), f"{f}: the last line"
+    stops = _STOPS.findall(whole)
+    assert all(block.strip() in stub for block in stops), f"{path}: a hard-stop block is missing from the stub"
 
 
 def test_a_skill_that_fits_is_written_whole_and_has_no_second_file() -> None:
     whole = [p for p in _skills() if not parts_of(p)]
     assert len(whole) >= 10, "too few whole skills to check"
-    assert not [p for p in whole if "Read every one of them" in p.read_text(encoding="utf-8")]
+    assert not [p for p in whole if "Warning: truncated output" in read(p)]
+    assert not [p for p in whole if _STOPS.search(read(p)) and not (p.parent.name in HARD_STOPS)]
+
+
+@pytest.mark.parametrize("extra,written_whole", [(0, True), (1, False)], ids=["7000-bytes", "7001-bytes"])
+def test_the_split_happens_at_7001_bytes_not_7000(extra: int, written_whole: bool) -> None:
+    front = "---\nname: x\ndescription: d\n---\n"
+    text = front + "a" * (TARGET - len(front.encode()) + extra)
+    assert len(text.encode()) == TARGET + extra
+    assert (set(builder._skill_files(text)) == {"SKILL.md"}) is written_whole
+    # the same in bytes, not characters: 3,500 two-byte characters fill 7,000 bytes
+    multi = front + "\u00e9" * ((TARGET - len(front.encode())) // 2) + "a" * (extra + (TARGET - len(front.encode())) % 2)
+    assert len(multi.encode()) == TARGET + extra and len(multi) < TARGET
+    assert (set(builder._skill_files(multi)) == {"SKILL.md"}) is written_whole
 
 
 def test_the_renderer_splits_only_what_would_not_fit() -> None:
@@ -93,8 +148,46 @@ def test_the_renderer_splits_only_what_would_not_fit() -> None:
     assert builder._skill_files(front + "\n" + "a\n" * 100) == {"SKILL.md": front + "\n" + "a\n" * 100}
     big = front + "\n" + "line\n" * 4000
     files = builder._skill_files(big)
-    assert "".join(v for k, v in files.items() if k != "SKILL.md") == big and len(files["SKILL.md"]) < 1_200
+    assert join_parts("x", [v for k, v in files.items() if k != "SKILL.md"]) == big and len(files["SKILL.md"]) < 1_800
     assert [k for k in files] == ["SKILL.md", "full-skill-1.md", "full-skill-2.md"]
+    assert files["full-skill-1.md"].startswith(head("x", 1, 2)) and files["full-skill-2.md"].endswith(tail("x", 2, 2))
+    assert all(len(v.encode()) <= PART_LIMIT for v in files.values())
+    assert files["full-skill-1.md"].rstrip().endswith("Next: full-skill-2.md") and files["full-skill-2.md"].rstrip().endswith("End of skill x")
+
+
+@pytest.mark.parametrize("payload", [
+    "line  \n\ttabbed\r\nwindows line\r\n\n\n" * 900 + "last line with trailing spaces   ",
+    "  leading space\n" * 1500 + "\n\n\n",
+    "\x0cform feed and \u2028 separator\n" * 800,
+], ids=["trailing-whitespace-crlf", "blank-tail", "unusual-line-ends"])
+def test_the_parts_rejoin_to_the_rendered_text_byte_for_byte_whitespace_included(payload: str) -> None:
+    front = "---\nname: ws\ndescription: d\n---\n"
+    text = front + payload
+    assert len(text.encode()) > PART_LIMIT, "the payload must need several parts"
+    files = builder._skill_files(text)
+    parts = [v for k, v in files.items() if k != "SKILL.md"]
+    assert len(parts) >= 2
+    assert join_parts("ws", parts).encode() == text.encode()
+    assert name_of(files["SKILL.md"]) == "ws"
+
+
+def test_the_join_refuses_a_part_whose_framing_is_not_exactly_what_the_renderer_writes() -> None:
+    front = "---\nname: j\ndescription: d\n---\n"
+    files = builder._skill_files(front + "line\n" * 9000)
+    parts = [v for k, v in files.items() if k != "SKILL.md"]
+    assert len(parts) == 3 and join_parts("j", parts)
+    for broken, why in (
+        ([parts[0], parts[2]], "a part is missing"),
+        ([parts[1], parts[0], parts[2]], "the parts are out of order"),
+        ([*parts, parts[0]], "an extra part"),
+        ([parts[0], parts[1], parts[2].replace("End of skill j", "End of skill k")], "a changed last line"),
+        ([parts[0], parts[1].replace("Part 2 of 3", "Part 2 of 4"), parts[2]], "a changed total"),
+        ([parts[0], parts[1].rstrip("\n"), parts[2]], "a changed final newline"),
+        ([parts[0], parts[1].replace("\n\n", "\n", 1), parts[2]], "a changed head"),
+    ):
+        with pytest.raises(AssertionError):
+            join_parts("j", broken)
+        assert why
 
 
 @pytest.mark.parametrize("text", [
@@ -119,14 +212,49 @@ def test_the_splitter_prefers_a_heading_to_a_blank_line_to_any_line() -> None:
 
 def test_the_full_text_resolves_its_relative_links_as_the_skill_did() -> None:
     """The parts sit beside SKILL.md, so a link to a sibling file or an ancestor resolves as it did in SKILL.md."""
-    broken = []
+    broken, examined = [], 0
     for skill in _skills():
         if not parts_of(skill):
             continue
         for target in re.findall(r"\]\(((?:\.\./|\./)?[\w][^)#\s:]*)(?:#[^)]*)?\)", skill_text(skill)):
+            examined += 1
             if not (skill.parent / target).resolve().exists():
                 broken.append(f"{skill.relative_to(TREE)} -> {target}")
+    assert examined >= 5, f"only {examined} relative links examined: the check would pass vacuously"
     assert not broken, broken
+
+
+@pytest.mark.parametrize("skill,phrase", sorted(HARD_STOPS.items()))
+def test_a_hard_stop_block_sits_in_the_stub_and_in_the_parts_and_the_stub_stays_small(skill: str, phrase: str) -> None:
+    """The rules that must hold when nothing else is read are marked in the generator's input (the Codex-side messaging.md and
+    orchestration-hard-stops.md, and the reviewer rule's own text) and copied from there into the stub."""
+    path = TREE / "conexus/skills" / skill / "SKILL.md"
+    stub, whole = read(path), skill_text(path)
+    blocks = _STOPS.findall(whole)
+    assert blocks and all(b.strip() for b in blocks), f"{skill}: no hard-stop region in the full text"
+    assert any(phrase in b for b in blocks), f"{skill}: the region lacks {phrase!r}"
+    for block in blocks:
+        assert block.strip("\n") in stub, f"{skill}: a hard-stop block is not in the stub"
+    assert len(read(path).encode()) <= TARGET, f"{skill}: the stub with its hard stops is over {TARGET} bytes"
+    assert "Hard stops" in stub and FAILURE_BRANCH in stub
+
+
+def test_the_reviewer_rule_keeps_its_markers_out_of_the_agent_profiles_and_the_hard_stops_are_exactly_the_five_skills() -> None:
+    for toml in (TREE / "conexus/agents").glob("*.toml"):
+        assert "hard-stops" not in toml.read_text(encoding="utf-8"), f"{toml.name}: a marker reached a profile"
+    marked = {p.parent.name for p in _skills() if _STOPS.search(skill_text(p))}
+    assert marked == set(HARD_STOPS), marked ^ set(HARD_STOPS)
+
+
+def test_the_dispatch_text_tells_a_child_to_read_the_skill_and_every_part_it_lists() -> None:
+    """A stub's SKILL.md is not the skill: a child told to read only SKILL.md would act on the stub."""
+    phrase = "every `full-skill-N.md` it lists"
+    spawned = builder.translate("Dispatch the **code-review-expert** agent (Agent tool, `subagent_type: conexus:code-review-expert`) "
+                                "with the following relay.", builder._roles(ROOT))
+    assert phrase in spawned and "have the child read it)" not in spawned
+    assert phrase in (ROOT / "scripts/codex/guidance.md").read_text(encoding="utf-8")
+    shipped = [p for p in _skills() if phrase in skill_text(p).replace("\n", " ")]
+    assert len(shipped) >= _MIN_SKILLS, f"only {len(shipped)} skills carry the dispatch wording"
 
 
 def test_the_build_leaves_the_claude_sources_alone(tmp_path: Path) -> None:
@@ -212,22 +340,66 @@ def test_the_app_server_injects_each_stub_whole_and_the_parts_it_names_read_back
     probes = {"capprobe-ascii": "---\nname: capprobe-ascii\ndescription: probe\n---\n" + "word " * 2400 + "\nEND\n",
               "capprobe-eacute": "---\nname: capprobe-eacute\ndescription: probe\n---\n" + "\u00e9" * 5000 + "\nEND\n"}
     injected, reads, counts = _selected_skills(tmp_path, probes)
-    assert counts["conexus"] >= 69 and counts["conexus-prose-edit"] == 3, counts
+    # the 69 conexus skills and 3 conexus-prose-edit skills of the tree, and the two probes added to conexus
+    assert counts == {"conexus": 69 + len(probes), "conexus-prose-edit": 3}, counts
     for name, text in probes.items():
         shipped, got = text.encode(), injected[f"conexus:{name}"].rstrip("\n").encode()
         assert len(shipped) > CAP and len(got) <= CAP and shipped.startswith(got), (name, len(shipped), len(got))
     for name in SELECTED:
         plugin, skill = name.split(":")
         directory = tmp_path / "market/codex" / plugin / "skills" / skill
-        stub = (directory / "SKILL.md").read_text(encoding="utf-8")
+        stub = read(directory / "SKILL.md")
         assert injected[name].rstrip("\n") == stub.rstrip("\n"), f"{name}: Codex did not inject the whole SKILL.md"
+        blocks = _STOPS.findall(skill_text(directory / "SKILL.md"))
+        assert FAILURE_BRANCH in injected[name] and bool(blocks) == (skill in HARD_STOPS), f"{name}: stop branch or hard stops"
+        assert all(b.strip("\n") in injected[name] for b in blocks), f"{name}: Codex did not inject the hard stops"
         parts = parts_of(directory / "SKILL.md")
         assert len(reads[name]) == len(parts) >= 1, f"{name}: the model read {len(reads[name])} of {len(parts)} parts"
         for part, printed in zip(parts, reads[name], strict=True):
-            body = printed.split("Output:\n", 1)[-1]
-            assert body.rstrip("\n") == part.read_text(encoding="utf-8").rstrip("\n"), f"{name}: {part.name} did not come back whole"
-            assert "truncated" not in printed.split("Output:\n", 1)[0]
-        assert "".join(p.read_text(encoding="utf-8") for p in parts).startswith("---\n")
+            assert "Output:\n" in printed, printed[:300]
+            body = printed.split("Output:\n", 1)[1]
+            assert not body.startswith("Warning: truncated output"), f"{name}: {part.name} came back cut"
+            assert body == read(part), f"{name}: {part.name} did not come back whole"
+        assert skill_text(directory / "SKILL.md").startswith("---\n")
     assert len(parts_of(tmp_path / "market/codex/conexus-prose-edit/skills/prose-edit/SKILL.md")) >= 3, "the long control is not split"
     mailbox = skill_text(tmp_path / "market/codex/conexus/skills/mailbox/SKILL.md")
     assert all(rule in mailbox for rule in MAILBOX_RULES)
+
+
+@pytest.mark.slow
+def test_a_role_profile_over_16_kb_reaches_the_child_whole(tmp_path: Path) -> None:
+    """A profile is not a skill, so Codex's 8,000-byte skill window does not apply to it: the largest generated profile (the
+    critic's, over 21 KB) is the child's ``developer_instructions`` in full, through the same App Server and scripted model."""
+    lb.require_binary(lb.BINARY, "the Codex binary is absent (RDR268_CODEX names one)")
+    profile = TREE / "conexus/agents/nexus-substantive-critic.toml"
+    instructions = tomllib.loads(read(profile))["developer_instructions"]
+    assert len(profile.read_bytes()) > 16_000 and len(instructions.encode()) > 16_000, "the profile under test is not over 16 KB"
+    home, work = tmp_path / "home", tmp_path / "work"
+    (home / "agents").mkdir(parents=True)
+    work.mkdir()
+    (home / "agents" / profile.name).write_bytes(profile.read_bytes())
+    marker, brief = "PARENT_" + uuid.uuid4().hex[:8], "CHILD_BRIEF_" + uuid.uuid4().hex[:8]
+    child_requests: list[dict] = []
+
+    def script(request: dict) -> list[dict]:
+        text = json.dumps(request["input"])
+        calls = [x for x in request["input"] if x.get("type") == "function_call"]
+        if marker in text:
+            if not calls:
+                return [lb.call("spawn_agent", {"task_name": "critic_r1", "agent_type": "nexus-substantive-critic",
+                                                "fork_turns": "none", "message": brief}, "collaboration")]
+            if "FINAL_ANSWER" not in text:
+                return [lb.call("wait_agent", {"timeout_ms": 20000}, "collaboration")]
+            return [lb.answer("done")]
+        assert brief in text, "a request that is neither the parent's nor the child's"
+        child_requests.append(request)
+        return [lb.answer("ok")]
+
+    with lb.Loopback(script) as model:
+        (home / "config.toml").write_text(lb.config(model.port, projects=(work,), features=lb.V2), encoding="utf-8")
+        with lb.AppServer(home, work) as app:
+            assert app.turn(marker + " go", seconds=120)["status"] == "completed"
+    assert not model.errors, model.errors
+    assert child_requests, "the child never made a request: the profile was not dispatched"
+    seen = json.dumps(child_requests[0]["input"])
+    assert json.dumps(instructions)[1:-1] in seen, "the child did not receive the whole profile"

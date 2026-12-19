@@ -1,3 +1,6 @@
+Part 1 of 1 of writing-nx-skills
+This part ends with the line `End of skill writing-nx-skills`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: writing-nx-skills
 description: "Use when creating new conexus plugin skills, editing existing skills, verifying skill quality before committing, or promoting a memory file into a skill, script or hook"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -166,3 +169,6 @@ Before committing, run your project's plugin-structure checks: whatever validate
 ## Testing Skills
 
 Run your project's plugin-structure checks for structural validation. For behavioral testing, follow TDD-for-documentation — create pressure scenarios, test baseline without skill, verify compliance with skill.
+
+
+End of skill writing-nx-skills

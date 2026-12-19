@@ -1,3 +1,6 @@
+Part 1 of 1 of strategic-planning
+This part ends with the line `End of skill strategic-planning`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: strategic-planning
 description: "Use when facing multi-step development work that needs decomposition into tasks, before writing any implementation code"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -91,7 +94,7 @@ Before dispatching the strategic-planner agent, seed T1 scratch with link target
 
 ## Agent Invocation
 
-Invoke **strategic-planner**: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `strategic_planner_` and ends with the round number, `strategic_planner_r1` for the first dispatch and `strategic_planner_r2` for a confirmation pass (never reuse a name), `reasoning_effort` set to `high` when the tool lists that property (the role's effort; the profile leaves it to this call; a `spawn_agent` that does not list it keeps the child on your effort, so omit it there), and a `message` as follows. When `spawn_agent` lists the `nexus-strategic-planner` agent type (the profile is installed with `nx codex install-agents`; the tool says to omit `agent_type` unless asked, and this is the ask), pass `agent_type` set to `nexus-strategic-planner`: the profile is already the child's whole role, so the message carries the brief alone and does not name a role skill. When `spawn_agent` does not list it, omit `agent_type` and have the message tell the child to open and follow the `conexus:strategic-planner` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), then carry the brief. Either way the message states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`); do not call the Context7 tools (`mcp__context7__*`)), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again):
+Invoke **strategic-planner**: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `strategic_planner_` and ends with the round number, `strategic_planner_r1` for the first dispatch and `strategic_planner_r2` for a confirmation pass (never reuse a name), `reasoning_effort` set to `high` when the tool lists that property (the role's effort; the profile leaves it to this call; a `spawn_agent` that does not list it keeps the child on your effort, so omit it there), and a `message` as follows. When `spawn_agent` lists the `nexus-strategic-planner` agent type (the profile is installed with `nx codex install-agents`; the tool says to omit `agent_type` unless asked, and this is the ask), pass `agent_type` set to `nexus-strategic-planner`: the profile is already the child's whole role, so the message carries the brief alone and does not name a role skill. When `spawn_agent` does not list it, omit `agent_type` and have the message tell the child to open and follow the `conexus:strategic-planner` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), then carry the brief. Either way the message states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`); do not call the Context7 tools (`mcp__context7__*`)), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again):
 
 ```markdown
 ## Relay: strategic-planner
@@ -146,3 +149,6 @@ Outputs generated by the strategic-planner agent:
 - **Beads**: Where `.beads/` exists, epic and task beads with context links, success criteria, and file paths
 
 **Session Scratch (T1)**: Agent uses scratch tool for ephemeral working notes during the session. Flagged items auto-promote to T2 at session end.
+
+
+End of skill strategic-planning

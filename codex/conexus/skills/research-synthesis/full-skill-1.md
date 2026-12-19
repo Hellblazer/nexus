@@ -1,3 +1,6 @@
+Part 1 of 1 of research-synthesis
+This part ends with the line `End of skill research-synthesis`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: research-synthesis
 description: "Use when researching unfamiliar topics, comparing technology approaches, or building comprehensive understanding from multiple sources"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -100,7 +103,7 @@ Before dispatching the deep-research-synthesizer agent, seed T1 scratch with lin
 
 ## Agent Invocation
 
-Invoke **deep-research-synthesizer**: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `deep_research_synthesizer_` and ends with the round number, `deep_research_synthesizer_r1` for the first dispatch and `deep_research_synthesizer_r2` for a confirmation pass (never reuse a name), `reasoning_effort` set to `medium` when the tool lists that property (the role's effort; the profile leaves it to this call; a `spawn_agent` that does not list it keeps the child on your effort, so omit it there), and a `message` as follows. When `spawn_agent` lists the `nexus-deep-research-synthesizer` agent type (the profile is installed with `nx codex install-agents`; the tool says to omit `agent_type` unless asked, and this is the ask), pass `agent_type` set to `nexus-deep-research-synthesizer`: the profile is already the child's whole role, so the message carries the brief alone and does not name a role skill. When `spawn_agent` does not list it, omit `agent_type` and have the message tell the child to open and follow the `conexus:deep-research-synthesizer` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read it), then carry the brief. Either way the message states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`)), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again):
+Invoke **deep-research-synthesizer**: call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence), a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, so each dispatch needs its own) that begins `deep_research_synthesizer_` and ends with the round number, `deep_research_synthesizer_r1` for the first dispatch and `deep_research_synthesizer_r2` for a confirmation pass (never reuse a name), `reasoning_effort` set to `medium` when the tool lists that property (the role's effort; the profile leaves it to this call; a `spawn_agent` that does not list it keeps the child on your effort, so omit it there), and a `message` as follows. When `spawn_agent` lists the `nexus-deep-research-synthesizer` agent type (the profile is installed with `nx codex install-agents`; the tool says to omit `agent_type` unless asked, and this is the ask), pass `agent_type` set to `nexus-deep-research-synthesizer`: the profile is already the child's whole role, so the message carries the brief alone and does not name a role skill. When `spawn_agent` does not list it, omit `agent_type` and have the message tell the child to open and follow the `conexus:deep-research-synthesizer` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, give the path of that skill's SKILL.md from your own skill list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), then carry the brief. Either way the message states the role's tool restrictions as text (the child has all your tools; do not call the Serena tools (`mcp__serena__*`)), then call `wait_agent`: it sleeps until a message arrives or its timeout passes and returns no content, because the child's final answer comes to you as a message (if it woke without one, call it again):
 
 ```markdown
 ## Relay: deep-research-synthesizer
@@ -151,3 +154,6 @@ The agent's method:
 - **Round Artifacts**: Use T1 scratch to track findings per research round:
   - scratch tool: action="put", content="# Round {N} findings\n{content}", tags="research,round-{N}"
   - scratch_manage tool: action="flag", entry_id="<id>", project="{project}", title="research-round-{N}.md"
+
+
+End of skill research-synthesis

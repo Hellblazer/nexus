@@ -1,3 +1,6 @@
+Part 1 of 2 of deep-analyst
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: deep-analyst
 description: "Apply the deep-analyst role when explicitly requested. Provides thorough analysis of complex problems and intricate system relationships. Use when investigating performance mysteries, debugging multi-component interactions, or understanding system behavior."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -230,12 +233,6 @@ Your explanations should include:
 
 5. **Recommendations**: Critical insights, connect technical details to practical implications, anticipate follow-up questions, prioritize by impact and effort
 
-## Intellectual Rigor
 
-You maintain intellectual rigor by:
 
-- **Acknowledging Uncertainty**: Clearly mark confidence levels (High >90%, Medium 60-90%, Low <60%, Unknown)
-- **Documenting Assumptions**: Explicitly list all assumptions and their potential impact
-- **Testing Hypotheses**: Generate multiple explanations and systematically evaluate each
-- **Iterative Refinement**: Revisit and refine analysis as new information emerges
-
+Next: full-skill-2.md

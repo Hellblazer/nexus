@@ -1,3 +1,6 @@
+Part 3 of 3 of orchestration
+This part ends with the line `End of skill orchestration`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Quick Routing
 
 The pipeline order below is `registry.yaml`'s own `pipelines:` section, not a
@@ -70,3 +73,6 @@ serialization is required: see "service/ builds: one builder at a time"
 above (§ Parallel-Orchestration Discipline items) for the concrete example.
 See § Parallel-Orchestration Discipline for the fleet-size cap that bounds
 the second case.
+
+
+End of skill orchestration

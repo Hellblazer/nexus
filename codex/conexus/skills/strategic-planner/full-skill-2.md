@@ -1,3 +1,6 @@
+Part 2 of 2 of strategic-planner
+This part ends with the line `End of skill strategic-planner`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Beads Integration
 
 Applies where the project has a `.beads/` directory; elsewhere skip the `bd` steps; put the task breakdown in your hand-back and, where the conexus nexus tools are available, in the T2 plan record `plan-{name}.md`.
@@ -120,3 +123,6 @@ Before finalizing any plan:
 - [ ] Continuation state structure established
 - [ ] Knowledge base search terms included in beads
 - [ ] Parallel execution opportunities identified and documented
+
+
+End of skill strategic-planner

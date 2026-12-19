@@ -1,3 +1,6 @@
+Part 1 of 1 of setup
+This part ends with the line `End of skill setup`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: setup
 description: "Set up Nexus on this machine. Shows what is missing, asks, then installs the CLI and a service in the background."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -133,3 +136,6 @@ Codex shows the model an agent plugin's tools only up to a shared budget, and ti
 1. Run `nx codex install-servers --dry-run` and show the user what it says.
 2. Ask the user whether to write it. The command writes only between two marker lines, backs the file up first, and refuses a file that does not parse. `nx upgrade` keeps the block current afterwards.
 3. On yes, run `nx codex install-servers`, then tell the user to start a new Codex session. On no, say that the plugin's own servers keep working and that `nx codex install-servers` does it later.
+
+
+End of skill setup

@@ -1,3 +1,6 @@
+Part 1 of 1 of cli-controller
+This part ends with the line `End of skill cli-controller`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: cli-controller
 description: "Use when controlling interactive CLI applications, debugging with pdb/gdb/jshell, spawning Codex instances, or working with REPLs and long-running processes"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -306,3 +309,6 @@ tmux kill-pane -t "$PANE"
 8. Quote pane targets: `tmux send-keys -t "$PANE"` (targets contain colons/dots)
 
 **Session Scratch (T1)**: mcp__nexus__scratch(action="put", content="..." to note interactive session findings (pane IDs, interim output, working hypotheses). Flagged items auto-promote to T2 at session end.
+
+
+End of skill cli-controller

@@ -1,3 +1,6 @@
+Part 2 of 2 of code-review-expert
+This part ends with the line `End of skill code-review-expert`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Test Falsifiability (MANDATORY section in your output)
 
 For every test ADDED or MODIFIED by the change under review, state whether it
@@ -137,3 +140,6 @@ When finishing a review:
 4. If no blocking issues, confirm code is approved for merge
 
 Remember to be thorough but pragmatic, focusing on the most impactful improvements while acknowledging time and resource constraints. Your goal is to help developers write better, more maintainable code while learning from the review process.
+
+
+End of skill code-review-expert

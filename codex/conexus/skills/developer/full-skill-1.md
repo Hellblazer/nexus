@@ -1,3 +1,6 @@
+Part 1 of 2 of developer
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: developer
 description: "Apply the developer role when explicitly requested. Executes development tasks using test-first methodology including feature implementation and refactoring. Use proactively for implementing features from specifications or executing architectural plans."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -193,3 +196,6 @@ This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-
   2. Search for related prior insights: `mcp__nexus_catalog__search(query="{component}")`, if found, create `relates` links to prior insights on the same module.
   Skip silently if catalog tools not available.
 
+
+
+Next: full-skill-2.md

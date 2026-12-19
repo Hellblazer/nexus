@@ -1,3 +1,6 @@
+Part 1 of 2 of codebase-deep-analyzer
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: codebase-deep-analyzer
 description: "Apply the codebase-deep-analyzer role when explicitly requested. Performs comprehensive codebase analysis including architecture patterns, dependencies, and technical debt. Use when onboarding to projects, before major refactoring, or for system-wide understanding."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -199,3 +202,6 @@ When your analysis reveals work that needs to be planned (e.g., refactoring, new
 
 This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md).
 
+
+
+Next: full-skill-2.md

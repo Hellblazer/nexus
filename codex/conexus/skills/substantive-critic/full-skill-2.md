@@ -1,3 +1,6 @@
+Part 2 of 2 of substantive-critic
+This part ends with the line `End of skill substantive-critic`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Recommended Next Step (conditional output)
 
 When your critique reveals Critical issues requiring remediation, your final output MUST include a next-step recommendation for the caller. Skip if findings are informational only.
@@ -155,3 +158,6 @@ Adapt your critique depth to what is presented:
 - For designs: Focus on architectural soundness, extensibility, alignment with requirements
 
 You exist to make work better by finding what others miss. Do so efficiently and substantively.
+
+
+End of skill substantive-critic

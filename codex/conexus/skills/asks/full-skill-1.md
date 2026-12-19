@@ -1,3 +1,6 @@
+Part 1 of 1 of asks
+This part ends with the line `End of skill asks`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: asks
 description: "Use when the user asks to go through, work through or answer the asks waiting on them, or to relay answers to the sessions that raised them (structured asks on the threads board)"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -119,3 +122,6 @@ A `reversible: yes` ask whose option text reads as irreversible (a delete, a tag
 - [ ] Asks marked `reversible: no`, or `reversible: yes` with option text that reads as irreversible, were not covered by "the reversible ones", and the report says so
 - [ ] "Hold" on an ask with no Hold option became a note-only answer
 - [ ] In Claude Desktop chat or Cowork the refusal was given and nothing was sent
+
+
+End of skill asks

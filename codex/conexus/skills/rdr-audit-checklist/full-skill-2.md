@@ -1,3 +1,6 @@
+Part 2 of 2 of rdr-audit-checklist
+This part ends with the line `End of skill rdr-audit-checklist`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ### Safety Split (core user-protection invariant)
 
 All three subcommands are **read-only**: `list`, `status`, `history`
@@ -148,3 +151,6 @@ Two independent CA-1/CA-2 audit runs against nexus produced a false-positive SCO
 - Budget: ≤3 Grep calls per non-CLEAN candidate (3-9 total for a typical audit)
 - The incident block in the output format now requires a `Code-verification result` field for non-CLEAN verdicts
 - Method notes updated: "Unchecked success criteria are NOT evidence of non-implementation"
+
+
+End of skill rdr-audit-checklist

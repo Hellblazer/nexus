@@ -1,3 +1,6 @@
+Part 2 of 2 of tutorial
+This part ends with the line `End of skill tutorial`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Progress Note
 
 One T2 note, project `tutorial` (project `rdr-tutorial` under `rdr`, which adds the `rdr:` line), no expiry. Plain lines, one fact each:
@@ -76,3 +79,6 @@ Lessons 3 and 7 start subagents with `spawn_agent`, after the learner's yes to t
 - Every start runs the loop in order and writes nothing before step (f).
 - Each lesson writes a `created:` line for everything its Do made, before the result is reported, and a `lesson_done:` line after the Check result is shown.
 - `cleanup` removes only what the guards allow and reports the rest.
+
+
+End of skill tutorial

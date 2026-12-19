@@ -1,3 +1,12 @@
+Part 3 of 3 of rdr-close
+This part ends with the line `End of skill rdr-close`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
+## Agent Invocation
+
+**Only one agent is dispatched by this skill:** `substantive-critic` (Step 1.75, implemented close only). All other operations use MCP tools directly.
+
+Post-mortem archival calls `mcp__nexus__store_put` directly (no agent spawn), as Step 6 shows: the bare subject `{repo}-rdr-research` (never the owner-id-shaped `nx catalog collection-name --content-type knowledge` resolution), `category="rdr_postmortem"`, with link-context seeded first.
+
 ## Success Criteria
 
 - [ ] RDR directory resolved from `.nexus.yml` `indexing.rdr_paths[0]` (default `docs/rdr`)
@@ -28,3 +37,6 @@ Outputs produced by this skill directly:
 - Force close if gate hasn't passed (warns, allows override)
 - Delete the markdown file (it stays in the repo permanently)
 - Auto-commit (user decides when to commit)
+
+
+End of skill rdr-close

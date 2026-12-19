@@ -1,3 +1,6 @@
+Part 3 of 3 of rdr-gate-checklist
+This part ends with the line `End of skill rdr-gate-checklist`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ### On Pass
 
 1. Store the critique in T2 FIRST, under the exact title the preamble printed (`Write this round's critique as ...`, the shape `{id}-gate-critique-{date}-r{N}` with N the round): mcp__nexus__memory_put(content="{critique}", project="{repo}_rdr", title="{id}-gate-critique-{date}-r{N}", tags="rdr,gate,critique") — omit `ttl` (memory_put's ttl is int|None; permanent by omission). The round in the title is what keeps two rounds on one day from upserting over each other. `{repo}_rdr` is the only home a gate critique has: the critic agent may also write its report under T2 project `{repo}`, and nothing reads it there; the copy under this title is the record. A T3 copy (collection="<subject>", title="gate-rdr-NNN-{date}") is optional and never the only copy.
@@ -77,3 +80,6 @@ The substantive-critic agent writes nothing to Nexus in Codex; it returns these 
 ## Known Limitations
 
 **T2 retrieval is O(N):** Layer 2's memory_get tool with project="{repo}_rdr", title="" returns all records. Client-side filtering by title pattern (`NNN-research-*`) is required. Validate that parsed records have `rdr_id` and `seq` fields before using them.
+
+
+End of skill rdr-gate-checklist

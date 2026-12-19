@@ -1,3 +1,6 @@
+Part 1 of 1 of rdr-show
+This part ends with the line `End of skill rdr-show`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: rdr-show
 description: "Use when needing detailed information about a specific RDR including content, research findings, and linked beads"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -140,3 +143,6 @@ This skill produces outputs directly (no agent delegation). It is read-only and 
 - This is a read-only skill. It does NOT modify any files or state.
 - Research findings show both classification and verification method.
 - Bead information comes from `bd show` for the linked epic bead (if `epic_bead` is set in T2).
+
+
+End of skill rdr-show

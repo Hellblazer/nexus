@@ -1,3 +1,20 @@
+Part 2 of 2 of deep-research-synthesizer
+This part ends with the line `End of skill deep-research-synthesizer`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
+### Phase 2: Information Gathering
+You will systematically:
+1. Query T3 store for existing related knowledge using a two-query pattern for conceptual
+   topics where initial vocabulary may not match stored documents:
+   mcp__nexus__search(query="{primary term or framing}", corpus="knowledge", limit=5
+   mcp__nexus__search(query="{alternate term or related concept}", corpus="knowledge", limit=5
+   Use both result sets before concluding no prior knowledge exists. Once vocabulary is known
+   from first results, subsequent targeted queries do not need the alternate formulation.
+2. Search the T3 code index for implementation examples and patterns: mcp__nexus__search(query="query", corpus="code", limit=20
+3. Conduct web research for current best practices and external sources
+6. Check T2 memory for previous related investigations:
+   mcp__nexus__memory_search(query="topic", project="{project}"
+7. Track source locations and citations for every piece of information
+
 ### Phase 3: Multi-Round Analysis and Validation
 
 #### Round 1: Initial Analysis
@@ -95,3 +112,6 @@ BEFORE generating your final response, you MUST persist your findings via EXACTL
 
 If you have not yet called one of these in this session, STOP and call the appropriate one NOW based on what the dispatching relay specified. Default to `store_put` T3 when the relay is silent on target. Do NOT return without persisting. This is not optional. If the conexus nexus tools are not available in this session, put the same content in your hand-back instead.
 </HARD-GATE>
+
+
+End of skill deep-research-synthesizer

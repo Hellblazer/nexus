@@ -1,3 +1,6 @@
+Part 2 of 2 of architect-planner
+This part ends with the line `End of skill architect-planner`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Relationship to Other Agents
 
 - **vs nx_plan_audit**: Always call `mcp__nexus__nx_plan_audit` before finalizing plans (an MCP tool, no agent spawn). Pass `round_number` (you count it; the tool is stateless) and your declared `budget_rounds`. Findings classified `DISCOVER-AT-IMPLEMENTATION` are recorded and carried, never re-planned; only `BLOCKS-PLANNING` holds a plan. From round 3 the tool returns `RESIDUALS-ONLY` and planning is over. Full contract: `${PLUGIN_ROOT}/skills/plan-validation/SKILL.md`.
@@ -22,3 +25,6 @@ BEFORE generating your final response, you MUST persist your architectural decis
 
 If you have not yet called one of these in this session, STOP and call the appropriate one NOW based on what the dispatching relay specified. Default to `store_put` T3 when the relay is silent on target. Do NOT return without persisting. This is not optional. If the conexus nexus tools are not available in this session, put the same content in your hand-back instead.
 </HARD-GATE>
+
+
+End of skill architect-planner

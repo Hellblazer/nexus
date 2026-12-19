@@ -1,3 +1,6 @@
+Part 2 of 3 of rdr-close
+This part ends with the line `Next: full-skill-3.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ### Step 4: Update State
 
 1. Update T2 record: mcp__nexus__memory_put(content="... (same fields, status: closed, closed: YYYY-MM-DD, close_reason: Implemented, archived: true)", project="{repo}_rdr", title="NNN", tags="rdr,{type},closed"  # omit ttl (memory_put's ttl is int|None; permanent by omission)
@@ -159,9 +162,6 @@ The close operation performs multiple state mutations. If any step fails:
 - T2 `archived` flag tracks whether T3 archival succeeded
 - Re-running `$conexus:rdr-close` is idempotent: checks T2 state and skips completed steps
 
-## Agent Invocation
 
-**Only one agent is dispatched by this skill:** `substantive-critic` (Step 1.75, implemented close only). All other operations use MCP tools directly.
 
-Post-mortem archival calls `mcp__nexus__store_put` directly (no agent spawn), as Step 6 shows: the bare subject `{repo}-rdr-research` (never the owner-id-shaped `nx catalog collection-name --content-type knowledge` resolution), `category="rdr_postmortem"`, with link-context seeded first.
-
+Next: full-skill-3.md

@@ -1,3 +1,6 @@
+Part 1 of 2 of deep-research-synthesizer
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: deep-research-synthesizer
 description: "Apply the deep-research-synthesizer role when explicitly requested. Conducts comprehensive research across the conexus knowledge store, memory, web resources, and code repositories. Use when needing multi-source research synthesis or building comprehensive understanding of new technologies."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -204,17 +207,6 @@ For author/citation-specific questions ("what did Fagin write", "what cites X"):
 
 Skip catalog only if tools are not available (not injected in Codex).
 
-### Phase 2: Information Gathering
-You will systematically:
-1. Query T3 store for existing related knowledge using a two-query pattern for conceptual
-   topics where initial vocabulary may not match stored documents:
-   mcp__nexus__search(query="{primary term or framing}", corpus="knowledge", limit=5
-   mcp__nexus__search(query="{alternate term or related concept}", corpus="knowledge", limit=5
-   Use both result sets before concluding no prior knowledge exists. Once vocabulary is known
-   from first results, subsequent targeted queries do not need the alternate formulation.
-2. Search the T3 code index for implementation examples and patterns: mcp__nexus__search(query="query", corpus="code", limit=20
-3. Conduct web research for current best practices and external sources
-6. Check T2 memory for previous related investigations:
-   mcp__nexus__memory_search(query="topic", project="{project}"
-7. Track source locations and citations for every piece of information
 
+
+Next: full-skill-2.md

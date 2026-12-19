@@ -1,3 +1,6 @@
+Part 2 of 3 of orchestration
+This part ends with the line `Next: full-skill-3.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Review Gate (caller side, MANDATORY on every implementation)
 
 The reviewers do not dispatch each other and the developer does not commit unless its brief tells it to, so you drive the gate. Do not stop at the developer's return.
@@ -116,3 +119,6 @@ dispatch below.
 - Commit order: arcs commit pathspec-limited in dependency order (lib contract before doc text referencing it), one arc per commit.
 - service/ builds: one builder at a time. Share a mutable build-output directory across agents and serialize around it, the way you would a database migration or a generated-code directory — parallelizing it corrupts the build mid-way, it doesn't just race harmlessly. If your project has its own build mechanics (a build-lease script, required env vars, a lint that checks coverage), its own rules or contributing docs carry them; follow those.
 
+
+
+Next: full-skill-3.md

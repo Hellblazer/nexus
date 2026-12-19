@@ -1,3 +1,6 @@
+Part 2 of 2 of upgrade
+This part ends with the line `End of skill upgrade`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Installs that predate Postgres
 
 A box carrying unmigrated pre-PG data (`chroma.sqlite3`, `t2.db`, `memory.db`,
@@ -82,3 +85,6 @@ nx upgrade
 Record any upgrade outcome the next session should know via `nx scratch put`
 (session-local) or `nx memory put` (cross-session): a blocked verdict, a
 deferred decision awaiting the user, or a clean converge.
+
+
+End of skill upgrade

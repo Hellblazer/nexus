@@ -1,3 +1,6 @@
+Part 1 of 1 of git-worktrees
+This part ends with the line `End of skill git-worktrees`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: git-worktrees
 description: "Use when starting feature work that needs isolation from current workspace, before executing implementation plans, or when MORE THAN ONE SESSION is working on one checkout - creates isolated git worktrees with smart directory selection and safety verification"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -198,3 +201,6 @@ project-specific rule drifts from the first until the stale one wins.
 | Verifying a change | Run it from the worktree holding the edits, not from the reference checkout |
 
 **Pairs with:** `$conexus:finishing-branch` for merge/PR/cleanup after work is done.
+
+
+End of skill git-worktrees

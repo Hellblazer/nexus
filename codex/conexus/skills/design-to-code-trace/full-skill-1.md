@@ -1,3 +1,6 @@
+Part 1 of 1 of design-to-code-trace
+This part ends with the line `End of skill design-to-code-trace`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: design-to-code-trace
 description: "Use when doing design / architecture / planning work that walks from prose (RDRs, docs, knowledge) into the modules implementing a concept — not for open-ended topic research, that's $conexus:research-synthesis"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -128,3 +131,6 @@ history walking through typed catalog links.
 See [`$conexus:plan-first`](../plan-first/SKILL.md) for the gate discipline
 across all retrieval, and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md) for how the
 research plan template is authored.
+
+
+End of skill design-to-code-trace

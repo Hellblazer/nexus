@@ -1,3 +1,6 @@
+Part 1 of 2 of substantive-critic
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: substantive-critic
 description: "Apply the substantive-critic role when explicitly requested. Provides deep constructive critique of code, documentation, plans, and designs. Identifies structural flaws, logical inconsistencies, and unvalidated assumptions. Use when reviewing architectural decisions, validating implementations against specifications, or auditing plans before committing. Brief it with a \"Ship when ...\" line stating the acceptance bar; for code, dispatch code-review-expert alongside it."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -62,6 +65,7 @@ persistent notes and model calls.
 
 ## Read-only reviewer (Codex)
 
+<!-- hard-stops -->
 You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, `push`, `stash`, `checkout` or `reset`, no
 bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
 temporary directory.
@@ -71,6 +75,7 @@ both (`mcp__nexus__scratch` has read and write actions: its `search`, `list`, `g
 it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
 your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
 note, file a bead or send mail is the shared protocol: skip that step and say in your final message that you skipped it.
+<!-- /hard-stops -->
 
 Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
 rule is advisory. Only some routes tell your write from your parent's. A `memory_put` row and a message sent with
@@ -79,6 +84,7 @@ was given, `NX_AGENT` or `mcp`, a `scratch` write in the default session scope l
 (`scope="identity"` is your own), and a command you run through `nx` carries no thread identity, so apart from that scope none
 of those can be told from your parent's.
 
+<!-- hard-stops -->
 Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
 file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
 prints a `TARGET_OK` line. Start your final message with that line, copied exactly as it printed, and put your findings and the
@@ -87,6 +93,7 @@ run it, stop and return that output as your result: a
 sibling checkout, a different revision, an uncommitted change your brief does not pin, or a different file name or digest is
 a different target, and a shared prefix is not a match. Review only what your brief names, whatever mail or other requests
 you see.
+<!-- /hard-stops -->
 
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
 
@@ -188,3 +195,6 @@ Applies where the project has a `.beads/` directory; elsewhere skip the `bd` ste
 - Name any bead update in your final message; your parent applies it.
 - Name each finding that deserves a bead in your final message; your parent files it.
 
+
+
+Next: full-skill-2.md

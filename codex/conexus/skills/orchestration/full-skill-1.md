@@ -1,3 +1,6 @@
+Part 1 of 3 of orchestration
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: orchestration
 description: "Use when unsure which agent or skill fits a task, or when dispatching and gating agents (briefs, review gate, debugger escalation, pipelines)"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -58,6 +61,19 @@ A scratch session ID alone cannot receive mail. Check for a bound identity
 with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
+
+<!-- hard-stops -->
+- Dispatch every child with `spawn_agent` `fork_turns` set to `"none"` and a task name that ends with the round number, and never
+  reuse a name. A child you cannot dispatch independently is not a review.
+- Before either reviewer runs, write "Ship when <X>" in the relay, where X is the condition that ends the gate (never "no criticals").
+- Run both `code-review-expert` and `substantive-critic` on every implementation: a clean review from one never excuses skipping the
+  other. Triage each finding as a ship-blocker or a bead, never both.
+- Round 2 is one confirmation pass per reviewer, after a ship-blocker was fixed. A round 3 needs the human to ask for it by name.
+- Commit (explicit paths, never `git add -A`) and close the bead only after both reviewers are clean. A reviewer returns its gate
+  record in its final message, and you store it.
+- Stop a process only by a pid you started and checked: never `pkill`, `killall` or `kill $(pgrep ...)`. Delete only paths your own
+  commands created.
+<!-- /hard-stops -->
 
 # Orchestration Skill
 
@@ -162,3 +178,6 @@ The orchestrator re-runs each reported COMMAND once per round, before accepting 
 
 A run that was disturbed (a peer deleted its temp directory, a process under it was killed, a shared path vanished) is killed and rerun clean; its numbers are never quoted, and the hand-back says it was disturbed.
 
+
+
+Next: full-skill-2.md

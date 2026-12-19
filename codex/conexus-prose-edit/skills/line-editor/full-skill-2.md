@@ -1,3 +1,6 @@
+Part 2 of 2 of line-editor
+This part ends with the line `End of skill line-editor`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Output
 
 Reply with exactly one fenced json block and nothing else, before or after it.
@@ -27,3 +30,6 @@ Reply with exactly one fenced json block and nothing else, before or after it.
   ]
 }
 ```
+
+
+End of skill line-editor

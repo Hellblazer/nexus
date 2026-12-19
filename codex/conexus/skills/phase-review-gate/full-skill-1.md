@@ -1,3 +1,6 @@
+Part 1 of 1 of phase-review-gate
+This part ends with the line `End of skill phase-review-gate`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: phase-review-gate
 description: "Use when a phase boundary is being closed — cross-walk RDR §Approach against closing beads to catch silent scope reduction before it is discovered mid-implementation"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -93,3 +96,6 @@ Nothing enforces this. No command checks the list and nothing blocks the close. 
 | `$conexus:rdr-gate` | Whole RDR structure, assumptions, AI critique | Before RDR acceptance |
 | `$conexus:rdr-close` | Status flip, post-mortem, T3 archival | At RDR close |
 | this checklist | Phase items against closing beads | At each phase boundary |
+
+
+End of skill phase-review-gate

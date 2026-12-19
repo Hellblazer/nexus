@@ -1,3 +1,6 @@
+Part 2 of 2 of composition-probe
+This part ends with the line `End of skill composition-probe`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## MVV Re-Scope Note
 
 The original MVV in the RDR (Phase 3 target: a dialog-input failure in the ART codebase,
@@ -22,3 +25,6 @@ introduced and the probe's catch is verified end-to-end against a controlled tar
 - Run the full project test suite (the probe is targeted, ~30-120 seconds)
 - Use Serena for symbol resolution (Read-only tool budget per Phase 1a CA-1 finding)
 - Auto-attribute failures when the subagent cannot confidently identify the failing dependency
+
+
+End of skill composition-probe

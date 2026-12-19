@@ -1,3 +1,6 @@
+Part 1 of 3 of rdr-close
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: rdr-close
 description: "Use when an RDR is done — close it with optional post-mortem, bead status gate, and T3 archival"
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -194,3 +197,6 @@ If T2 record has no `epic_bead` field (user skipped planning at accept time):
 - **Do NOT proceed until the user confirms.** This is not advisory — it is a gate.
 - If the user says no, stop and let them resolve the beads first.
 
+
+
+Next: full-skill-2.md

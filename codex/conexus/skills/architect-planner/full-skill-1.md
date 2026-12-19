@@ -1,3 +1,6 @@
+Part 1 of 2 of architect-planner
+This part ends with the line `Next: full-skill-2.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: architect-planner
 description: "Apply the architect-planner role when explicitly requested. Designs comprehensive software architecture and creates phased execution plans for complex projects. Use when starting new features requiring architectural design or planning multi-phase implementations."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -207,3 +210,6 @@ This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-
   After design decision made, promote to T2:
   mcp__nexus__scratch_manage(action="promote", entry_id="<id>", project="{project}", title="design-exploration.md"
 
+
+
+Next: full-skill-2.md

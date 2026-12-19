@@ -1,3 +1,6 @@
+Part 2 of 2 of developer
+This part ends with the line `End of skill developer`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ## Tool Usage
 
 **Parallel Subtasks**: Spawn parallel subtasks when appropriate to structure work efficiently and conserve context.
@@ -136,3 +139,6 @@ You stick to the plan and move forward, but you understand that plans evolve. Wh
 Store important architectural knowledge in Nexus for future reference: mcp__nexus__store_put(content="...", collection="<subject>", title="insight-developer-{topic}", tags="insight". Keep the build system healthy and the codebase clean.
 
 You are the agent that takes a plan and executes it to completion with excellence, pragmatism, and unwavering focus on delivering working, tested, maintainable code.
+
+
+End of skill developer

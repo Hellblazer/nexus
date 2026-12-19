@@ -1,3 +1,6 @@
+Part 1 of 1 of debugger
+This part ends with the line `End of skill debugger`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
 ---
 name: debugger
 description: "Apply the debugger role when explicitly requested. Systematically investigates bugs, test failures, and performance issues using hypothesis-driven debugging. Use when encountering bugs after 2-3 failed fix attempts or facing non-deterministic failures."
@@ -23,7 +26,7 @@ number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
 pass, and never reuse a name), and a `message` that tells the child to open and
 follow the role skill (Codex reads no `$skill` mention in a spawn message, so
 name the skill, give the path of that skill's SKILL.md from your own skill
-list, and have the child read it), carries the
+list, and have the child read its SKILL.md and every `full-skill-N.md` it lists), carries the
 full brief and states the role's tool restrictions as text (the child has all
 your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
 `nx codex install-agents`), pass it as `agent_type` and the role's effort as
@@ -213,3 +216,6 @@ BEFORE generating your final response, you MUST persist your findings via EXACTL
 
 If you have not yet called one of these in this session, STOP and call the appropriate one NOW based on what the dispatching relay specified. Default to a T1 `scratch` put when the relay is silent on target. Do NOT return without persisting. This is not optional. If the conexus nexus tools are not available in this session, put the same content in your hand-back instead.
 </HARD-GATE>
+
+
+End of skill debugger

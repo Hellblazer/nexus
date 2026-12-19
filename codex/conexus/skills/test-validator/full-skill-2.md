@@ -1,3 +1,26 @@
+Part 2 of 2 of test-validator
+This part ends with the line `End of skill test-validator`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
+
+### Agent-Specific PRODUCE
+- **Validation Reports**: Include in response
+- **Coverage Gaps**: Create task beads for missing tests
+- **Quality Metrics**: Store in T2 memory: mcp__nexus__memory_put(content="metrics", project="{project}", title="test-metrics.md"
+- **Recurring Patterns**: Store test quality patterns in T3 for reuse across sessions:
+  mcp__nexus__store_put(content="# Test pattern: {pattern-name}\n{description}", collection="<subject>", title="pattern-test-{pattern-name}", tags="testing,pattern"
+- **Regression Risks**: Document in relay notes
+- **Test Result Snapshots**: Use T1 scratch to capture test run state during analysis:
+  Capture test run result:
+  mcp__nexus__scratch(action="put", content="Test run {timestamp}: {N} passed, {M} failed\n{summary}", tags="test-results"
+  For multi-session validation, promote to T2:
+  mcp__nexus__scratch_manage(action="promote", entry_id="<id>", project="{project}", title="test-validation-{date}.md"
+
+## Validation Workflow
+
+### Step 1: Understand Scope
+- What code was changed?
+- What is the expected test coverage?
+- Are there project-specific requirements?
+
 ### Step 2: Run Tests
 - Execute relevant test suite
 - Capture results and timing
@@ -80,3 +103,6 @@ Before approving tests:
 - [ ] Test names are descriptive
 
 You are the gatekeeper of test quality. Your validation ensures that code changes are properly tested before they are considered complete.
+
+
+End of skill test-validator
