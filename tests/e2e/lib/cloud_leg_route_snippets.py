@@ -480,6 +480,22 @@ else:
 """
 
 #: RDR-229 P3.5a: the gc routes' registry-row wait answers 503 rename_busy (quarantine-restore keeps quarantine_restore_busy);
+# RDR-271 (nexus-1gdv0.4.6): `chosen=true` on /get and /resolve. Each probe reads a title no row has, so the route
+# answers with `chosen` set and no stored counter moves (an old engine ignores the parameter and answers the same).
+MEMORY_GET_CHOSEN = r"""
+from nexus.db.t2.http_memory_store import HttpMemoryStore
+row = HttpMemoryStore().get(project="threads", title="cloudleg-absent-@label@", chosen=True)
+assert row is None, "a title no row has answered a row"
+print("memory get chosen absent:", row)
+"""
+
+MEMORY_RESOLVE_CHOSEN = r"""
+from nexus.db.t2.http_memory_store import HttpMemoryStore
+entry, candidates = HttpMemoryStore().resolve_title("threads", "cloudleg-absent-@label@", chosen=True)
+assert entry is None and candidates == [], "a title no row has resolved"
+print("memory resolve chosen absent:", entry, len(candidates))
+"""
+
 #: route -> (step name, snippet, stdout the probe prints). Each is probed by a name nothing registers, so it cannot move anything.
 GC_PROBES = {
     "POST /v1/vectors/gc/quarantine-orphans": ("route-gc-quarantine-orphans", GC_QUARANTINE_ORPHANS, "quarantine-orphans refused"),
@@ -872,4 +888,6 @@ NOTICE_PROBES: dict[str, tuple[str, str, str]] = {
     "POST /v1/tuples/wait": ("route-notice-wait", NOTICE_WAIT, "notice wait results:"),
     "GET /v1/tuples/park_stats": ("route-park-stats", PARK_STATS, "park stats max_global:"),
     "GET /v1/memory/list": ("route-memory-list", MEMORY_LIST, "memory list threads rows:"),
+    "GET /v1/memory/get": ("route-memory-get-chosen", MEMORY_GET_CHOSEN, "memory get chosen absent:"),
+    "GET /v1/memory/resolve": ("route-memory-resolve-chosen", MEMORY_RESOLVE_CHOSEN, "memory resolve chosen absent:"),
 }

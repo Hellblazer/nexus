@@ -185,7 +185,7 @@ def _both_streams_are_terminals() -> bool:
               help="Work in this identity's own project, identity/<id>: keyed by id, so a rename moves nothing.")
 @click.option("--title", "-t", default=None, help="Entry title (exact match, or unique prefix)")
 @click.option("--chosen", "force_chosen", is_flag=True, default=False,
-              help="Count this read as a chosen one (RDR-271), whatever the terminal.")
+              help="Count this read as a chosen one, whatever the terminal.")
 @click.option("--not-chosen", "force_not_chosen", is_flag=True, default=False,
               help="Do not count this read as a chosen one, even at a terminal.")
 def get_cmd(
@@ -198,7 +198,7 @@ def get_cmd(
     --title exactly, a unique prefix match is returned. Ambiguous prefixes
     list the candidates and fail rather than picking silently.
 
-    A read counts as a chosen one (the memory heat signal, RDR-271) when
+    A read counts as a chosen one (the memory heat signal) when
     standard input and output are both a terminal and the shell is not a
     Codex tool call (CODEX_TOOL_CALL_ID is unset); --chosen and --not-chosen
     override that.
