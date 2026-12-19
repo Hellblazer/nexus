@@ -155,6 +155,11 @@ was unknown.
   chosen, an automation-driven terminal chosen unless it passes
   `--not-chosen`). Untested until the Test Plan pins it.
   *Source: 271-research-5*
+- **✅ Verified** (spike): on a Codex host, a tool call runs without a
+  terminal by default, but one that asks for a terminal gets both streams
+  as terminals; its shell carries `CODEX_TOOL_CALL_ID`, which a person's
+  terminal does not.
+  *Source: 271-research-8*
 
 ### Critical Assumptions
 
@@ -209,15 +214,23 @@ names from that day, a re-census of `chosen_count` sets the threshold.
    client import parameters and `_normalize` carry the two new columns
    beside `access_count` and `last_accessed`, and the gate TTL write
    (`memory_curate/gate_ttl.py` `write_ttl`, which rewrites rows through
-   import) passes them and lists them in `KEPT_FIELDS`, so a TTL write
-   leaves `chosen_count` and `chosen_at` as they were (271-research-7).
+   import) does not send them: the engine keeps the stored pair when an
+   import omits `chosen_count`, so a TTL write leaves `chosen_count` and
+   `chosen_at` as they were and does not undo a chosen read that lands
+   between its read and its import. `KEPT_FIELDS` lists the pair, and the
+   read-back accepts a pair that rose and reports one that fell
+   (271-research-7).
 4. **Chosen sites:** MCP `memory_get` (`mcp/core.py`) passes `chosen=True`.
 5. **CLI:** `nx memory get` passes `chosen=True` when standard input and
-   standard output are both a terminal, which is a person typing.
-   `--chosen` and `--not-chosen` override, and giving both is a usage
-   error. An agent or hook runs the CLI
+   standard output are both a terminal, which is a person typing, and
+   `CODEX_TOOL_CALL_ID` is unset. A stream that is missing or closed is
+   not a terminal. `--chosen` and `--not-chosen` override, and giving both
+   is a usage error. An agent or hook runs the CLI
    with captured output, so its reads are not chosen without `--chosen`;
-   skills keep their CLI reads uncounted. `nx memory search` is unchanged.
+   skills keep their CLI reads uncounted. A Codex tool call can ask for a
+   terminal, and then both streams are one; its shell carries
+   `CODEX_TOOL_CALL_ID`, which a person's terminal does not
+   (271-research-8). `nx memory search` is unchanged.
 6. **Unclear sites** (Lua `memory.get`, `nx brief me`, `nx ask show`,
    promote, the delete pre-reads, `memory_consolidate`): not chosen.
 7. **Small fix found by the census:** the continuation command's
@@ -471,3 +484,4 @@ the meaning every current reader depends on or failed open.
 - 2026-12-19: Gate round 1 — PASSED (0 Critical, 7 Significant, 0 ship-blocker(s)); blob `f9188a3c06f1`; critique `nexus_rdr/271-gate-critique-2026-12-19-r1`.
 - 2026-12-19: Gate round 2 — PASSED (0 Critical, 2 Significant, 0 ship-blocker(s)); blob `c9523c40df17`; critique `nexus_rdr/271-gate-critique-2026-12-19-r2`.
 - 2026-12-19: Accepted by Sam (ask `rdr271-accept`, option 1); the two round-2 findings are required items of the implementation beads.
+- 2026-12-19: Technical Design 3 and 5 amended to match the reviewed code (grant 3): the gate TTL write does not send the chosen pair and relies on the engine keeping it; the CLI rule also requires `CODEX_TOOL_CALL_ID` unset (271-research-8).
