@@ -168,6 +168,8 @@ class TestFixtureModelHold:
             assert got == [200]
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(_codex() is None, reason="needs a codex binary")
 class TestReloadSenderAndGeneration:
     """RDR-268 Step 14 (nexus-c6t9v.3.5): the reference that reaches the prompt after an unchanged-config reload names a confirmed
     sender (no ``unverified`` or ``unattested`` suffix), and the identity's generation is the same before and after the reload."""
@@ -212,6 +214,8 @@ class TestReloadSenderAndGeneration:
             f"{result.status.value}: {result.reason[:300]}")
 
 
+@pytest.mark.slow
+@pytest.mark.skipif(_codex() is None, reason="needs a codex binary")
 class TestReMintAfterTheReload:
     def test_a_server_that_loses_its_identity_after_the_reload_fails_the_reload_part_with_the_reason(self, tmp_path: Path,
                                                                                                     peek_market: Path) -> None:
