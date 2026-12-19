@@ -42,7 +42,10 @@ return carries) does not count; a put with no result yet does, because
 absence of a result is not positive evidence of failure. Text an agent merely
 read, inside a ``tool_result``, never counts.
 
-**Settings.** Every agent type is nudged unless the user's ``t1_nudge`` setting is false (default true). The dispatch record
+**Review roles.** A reviewer, critic or test validator (:data:`REVIEW_ROLES`, ``nexus-`` copies included) is never nudged:
+its hand-back is its record, and the caller reads that. Its dispatch is still recorded.
+
+**Settings.** Every other agent type is nudged unless the user's ``t1_nudge`` setting is false (default true). The dispatch record
 (:func:`record_dispatch`) sends the agent type and put count to the user's engine, so it is sent only when the user's
 ``telemetry`` setting is true (default false).
 
@@ -58,7 +61,7 @@ from typing import Any
 
 from nexus._hook_runtime._io import HookResult, additional_context, never_fail
 
-__all__ = ["NUDGE", "record_dispatch", "run", "t1_put_count"]
+__all__ = ["NUDGE", "REVIEW_ROLES", "record_dispatch", "run", "t1_put_count"]
 
 # User settings (stdlib only). The nudge adds a reminder, so a helper that cannot be imported leaves it on; the dispatch record
 # sends data, so an import failure leaves it off.
@@ -100,6 +103,18 @@ NO_T1_AGENTS: frozenset[str] = frozenset({
     "plugin-validator",
     "line-editor",
 })
+
+#: Roles whose hand-back is their record (nexus-k5dzn). A reviewer or test validator returns its report to its caller; over nine
+#: sessions 7-20% of such agents wrote a T1 entry and most of what they did write no other agent read, so the nudge cost them a
+#: turn and a repeated report for an entry nobody used. Named by role, matched on the part after any ``plugin:`` prefix and
+#: without a ``nexus-`` copy prefix. Their dispatch is still recorded when the user has telemetry on.
+REVIEW_ROLES: frozenset[str] = frozenset({"code-review-expert", "substantive-critic", "test-validator"})
+
+
+def _is_review_role(agent_type: str) -> bool:
+    role = agent_type.rsplit(":", 1)[-1]
+    return role.removeprefix("nexus-") in REVIEW_ROLES
+
 
 _ERROR_PREFIX = "Error:"
 #: ``nx scratch put`` as a command, at the start of the command line or after
@@ -229,7 +244,7 @@ def _decide(payload: dict | None) -> HookResult:
             record_dispatch(_field(data, "session_id"), _field(data, "agent_id"), agent_type, puts)
         except Exception:  # noqa: BLE001 — a counter must never cost the nudge or the stop
             pass
-    if not nudge or puts > 0 or bool(data.get("stop_hook_active")):
+    if not nudge or puts > 0 or bool(data.get("stop_hook_active")) or _is_review_role(agent_type):
         return HookResult()
     return HookResult(stdout=additional_context("SubagentStop", NUDGE))
 
