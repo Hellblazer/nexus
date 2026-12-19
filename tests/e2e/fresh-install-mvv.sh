@@ -486,6 +486,10 @@ fi
 
 # Gate-only opt-in (emergency patch release): NX_ENGINE_FROM_DRAFT + NX_ENGINE_DRAFT_DIR, see lib/engine_draft.sh.
 engine_draft_check || exit 2
+if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ] && [ "$PUBLISHED_MODE" = 1 ]; then
+    echo "--published installs the PUBLISHED artifact: NX_ENGINE_FROM_DRAFT does not apply to it" >&2
+    exit 2
+fi
 
 # nexus-tr1rj.20: the formula-PDF check is default-on. FORMULA_PDF_CHECK_ON is the one switch
 # every later site reads (1 = run it). Turning it off takes NX_MVV_FORMULA_PDF_CHECK=0 AND a
@@ -540,6 +544,7 @@ else
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+engine_draft_check_pin "$REPO_ROOT" "$E2E_PYTHON" || exit 2
 # nexus-0tqr7: the bulky work tree (venv, wheel, model cache, PG cluster:
 # ~2.5 GB) goes under the operator's TMPDIR, not a hardcoded /tmp (hellmini
 # points TMPDIR at /Volumes/Bulk to keep this off the internal SSD). A

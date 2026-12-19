@@ -133,8 +133,13 @@ def stage_asset(url: str, dest: Path) -> bool:
         raise DraftEngineError(
             f"draft release {tag} has no {name} in {directory}: the draft has not got it attached yet, "
             f"or the directory was fetched before it was. Present: {', '.join(present) or 'nothing'}. "
-            "Fetch the draft again once the engine release workflow's job that uploads it has finished."
+            "If those are another platform's files, fetch the platform this host runs (the fetch step takes "
+            "--platform more than once); if the draft has not got it attached yet, fetch again once the engine "
+            "release workflow's job that uploads it has finished."
         )
     _announce(tag, directory)
-    shutil.copyfile(src, dest)
+    try:
+        shutil.copyfile(src, dest)
+    except OSError as exc:
+        raise DraftEngineError(f"cannot read {src} (a container's user needs a world-readable mount): {exc}") from exc
     return True

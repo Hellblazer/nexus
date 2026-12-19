@@ -3978,6 +3978,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "REQUIRED_ENGINE_VERSION in the tree first (engine-release Step 5b.1)"
                 )
             expected_engine = want
+        if (draft := os.environ.get("NX_ENGINE_FROM_DRAFT")) and draft != f"engine-service-v{expected_engine}":
+            raise RehearsalError(  # a draft of any other tag goes unused, and the line would still name it
+                f"NX_ENGINE_FROM_DRAFT names {draft}, but the candidate wheel pins "
+                f"{'engine v' + expected_engine if expected_engine else 'no engine this run can read (give --target-wheel)'}"
+            )
     except RehearsalError as exc:
         say(f"{GATE_MARK} NOT RUN: {exc}", err=True)
         return EXIT_NOT_RUN

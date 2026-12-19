@@ -5,12 +5,15 @@
 # class: U
 """Fetch the assets of a DRAFT engine release for the gate legs of an emergency patch release.
 
-    uv run python scripts/fetch_draft_engine.py engine-service-vX.Y.Z [--platform linux-amd64] [--dest DIR]
+    uv run python scripts/fetch_draft_engine.py engine-service-vX.Y.Z [--platform P]... [--dest DIR]
 
 A draft has no public download URL, so this runs the operator's own authenticated ``gh`` once and leaves
-the engine archive and the PostgreSQL bundle of one platform, with their sha256 and sigstore sidecars,
-in ``.engine-draft/<tag>/`` of the worktree (never ``git add`` it: stage by path). It prints the two
-variables that make the legs use it:
+the engine archive and the PostgreSQL bundle of each named platform, with their sha256 and sigstore
+sidecars, in ``.engine-draft/<tag>/`` of the worktree (never ``git add`` it: stage by path). ``--platform``
+repeats and defaults to linux-amd64, the pool hosts' (chas and qwent); a leg needs the platform of the host
+whose ``nx`` installs the engine: linux-arm64 for a docker container on an Apple-silicon laptop, mac-arm64
+for a run on that laptop (its job finishes after the linux ones). A second run for another platform adds
+to the directory. It prints the two variables that make the legs use it:
 
     NX_ENGINE_FROM_DRAFT=<tag>   NX_ENGINE_DRAFT_DIR=<that directory>
 
@@ -43,7 +46,6 @@ from nexus.daemon.draft_engine import (  # noqa: E402
     ENGINE_FROM_DRAFT_ENV,
     required_assets,
 )
-from nexus.db.pg_bundle import current_platform_tag  # noqa: E402
 
 
 class FetchError(Exception):
@@ -62,30 +64,43 @@ def _gh(gh: str, *args: str) -> str:
     return done.stdout
 
 
-def fetch(tag: str, dest: Path, platform_tag: str, *, gh: str = "gh", repo: str = REPO) -> list[str]:
-    """Fetch *tag*'s draft assets for *platform_tag* into a fresh *dest*; return the names fetched."""
-    if not tag.startswith("engine-service-v"):
+def fetch(tag: str, dest: Path, platforms: list[str], *, gh: str = "gh", repo: str = REPO) -> list[str]:
+    """Fetch *tag*'s draft assets for *platforms* into *dest*; return the names fetched.
+
+    Nothing is downloaded until every platform's assets are attached. A *dest* that already holds a
+    fetch of this tag keeps its other platforms; one that holds anything else is refused."""
+    if not tag.startswith("engine-service-v") or "/" in tag or ".." in tag:
         raise FetchError(f"{tag!r} is not an engine-service-v* tag")
     info = json.loads(_gh(gh, "release", "view", tag, "--repo", repo, "--json", "isDraft,assets"))
-    if not info.get("isDraft"):
+    if "isDraft" not in info:
+        raise FetchError(f"gh did not say whether {tag} is a draft; refusing to guess.")
+    if not info["isDraft"]:
         raise FetchError(
             f"{tag} is published: no draft opt-in is needed, run the legs without {ENGINE_FROM_DRAFT_ENV}.", 3
         )
     attached = {a["name"] for a in info.get("assets", []) if a.get("state", "uploaded") == "uploaded"}
-    needed = required_assets(platform_tag)
+    needed = [n for p in platforms for n in required_assets(p)]
     absent = [n for n in needed if n not in attached]
     if absent:
         raise FetchError(
-            f"draft {tag} does not carry every {platform_tag} asset yet. Missing: {', '.join(absent)}. "
+            f"draft {tag} does not carry every {', '.join(platforms)} asset yet. Missing: {', '.join(absent)}. "
             f"Attached: {', '.join(sorted(attached)) or 'nothing'}. Run this again when the engine "
             "release workflow's uploading jobs have finished.",
             2,
         )
+    marker = dest / DRAFT_MARKER
     if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
+        held = marker.read_text().strip() if marker.is_file() else None
+        if held == tag:
+            marker.unlink()  # restored once the files verify: a half-written directory carries no marker
+        elif held is not None or any(dest.iterdir()):
+            raise FetchError(
+                f"{dest} exists and is not a fetched copy of {tag} (marker: {held or 'absent'}); "
+                "name an empty or new --dest, or remove it.",
+            )
+    dest.mkdir(parents=True, exist_ok=True)
     patterns = [arg for n in needed for arg in ("--pattern", n)]
-    _gh(gh, "release", "download", tag, "--repo", repo, "--dir", str(dest), *patterns)
+    _gh(gh, "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", *patterns)
     gone = [n for n in needed if not (dest / n).is_file()]
     if gone:
         raise FetchError(f"gh did not write {', '.join(gone)} into {dest}")
@@ -94,26 +109,29 @@ def fetch(tag: str, dest: Path, platform_tag: str, *, gh: str = "gh", repo: str 
             verify_sha256(dest / base, dest / f"{base}.sha256")
         except Exception as exc:
             raise FetchError(f"{base}: {exc}") from exc
-    (dest / DRAFT_MARKER).write_text(tag + "\n")
-    return list(needed)
+    marker.write_text(tag + "\n")
+    dest.chmod(0o755)  # a container's user reads a bind mount of it
+    for p in dest.iterdir():
+        p.chmod(0o644)
+    return needed
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tag", help="the draft's engine tag, engine-service-vX.Y.Z")
-    ap.add_argument("--platform", default=None, help="platform tag (default: this host's, e.g. linux-amd64)")
+    ap.add_argument("--platform", action="append", default=None, help="platform tag, repeatable (default: linux-amd64)")
     ap.add_argument("--dest", type=Path, default=None, help="directory (default: .engine-draft/<tag> in the worktree)")
     ap.add_argument("--gh", default="gh", help="the GitHub CLI to run")
     ap.add_argument("--repo", default=REPO)
     args = ap.parse_args(argv)
-    platform_tag = args.platform or current_platform_tag()
+    platforms = args.platform or ["linux-amd64"]
     dest = (args.dest or ROOT / ".engine-draft" / args.tag).resolve()
     try:
-        names = fetch(args.tag, dest, platform_tag, gh=args.gh, repo=args.repo)
+        names = fetch(args.tag, dest, platforms, gh=args.gh, repo=args.repo)
     except FetchError as exc:
         sys.stderr.write(f"fetch_draft_engine: {exc}\n")
         return exc.code
-    print(f"fetched {len(names)} assets of DRAFT release {args.tag} ({platform_tag}) into {dest}:")
+    print(f"fetched {len(names)} assets of DRAFT release {args.tag} ({', '.join(platforms)}) into {dest}:")
     for n in names:
         print(f"  {n}")
     print("\nGate-only. Run the legs with:")

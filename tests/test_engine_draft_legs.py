@@ -86,8 +86,8 @@ class _Github:
         self._states = getattr(self, "_states", {})
         self._states[name] = state
 
-    def attach_all(self, payload: bytes = b"DRAFT-ENGINE\n") -> None:
-        for base, data in ((b.archive_asset_name(PLATFORM), _txz(payload)), (b.pg_bundle_asset_name(PLATFORM), b"pg")):
+    def attach_all(self, payload: bytes = b"DRAFT-ENGINE\n", platform_tag: str = PLATFORM) -> None:
+        for base, data in ((b.archive_asset_name(platform_tag), _txz(payload)), (b.pg_bundle_asset_name(platform_tag), b"pg")):
             self.attach(base, data)
             self.attach(f"{base}.sha256", f"{hashlib.sha256(data).hexdigest()}  {base}\n".encode())
             self.attach(f"{base}.sigstore.json", b"{}")
@@ -96,11 +96,14 @@ class _Github:
         assets = [{"name": n, "state": self._states[n]} for n in self.names]
         (self.dir / "view.json").write_text(json.dumps({"isDraft": draft, "assets": assets}))
 
-    def run(self, dest: Path, *, tag: str = TAG) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, dest: Path, *, tag: str = TAG, platforms: tuple[str, ...] | None = (PLATFORM,)
+    ) -> subprocess.CompletedProcess[str]:
         self.publish_view(draft=getattr(self, "draft", True))
         env = {**os.environ, "FAKE_GH_DIR": str(self.dir)}
+        flags = [a for p in platforms or () for a in ("--platform", p)]
         return subprocess.run(
-            [sys.executable, str(FETCH), tag, "--platform", PLATFORM, "--dest", str(dest), "--gh", str(self.gh)],
+            [sys.executable, str(FETCH), tag, *flags, "--dest", str(dest), "--gh", str(self.gh)],
             capture_output=True, text=True, env=env, check=False,
         )
 
@@ -201,6 +204,85 @@ def test_a_tag_outside_the_engine_namespace_is_refused(tmp_path, github):
     r = github.run(tmp_path / "fetched", tag="v8.10.7")
 
     assert r.returncode == 1 and "engine-service-v" in r.stderr
+
+
+def test_the_default_platform_is_the_pool_hosts_not_the_machine_the_fetch_runs_on(tmp_path, github):
+    github.attach_all()  # linux-amd64 only
+    dest = tmp_path / "fetched"
+
+    r = github.run(dest, platforms=None)
+
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in dest.iterdir()) == sorted([*de.required_assets("linux-amd64"), de.DRAFT_MARKER])
+
+
+def test_a_second_platform_adds_to_the_directory_and_keeps_the_first(tmp_path, github):
+    github.attach_all(platform_tag="linux-amd64")
+    github.attach_all(b"ARM\n", platform_tag="linux-arm64")
+    dest = tmp_path / "fetched"
+    assert github.run(dest, platforms=("linux-amd64",)).returncode == 0
+
+    r = github.run(dest, platforms=("linux-arm64",))
+
+    assert r.returncode == 0, r.stderr
+    assert de.missing_assets(dest, "linux-amd64") == [] and de.missing_assets(dest, "linux-arm64") == []
+
+
+def test_two_platforms_in_one_call_need_both_attached_before_anything_is_downloaded(tmp_path, github):
+    github.attach_all(platform_tag="linux-amd64")  # mac-arm64 is still building
+    dest = tmp_path / "fetched"
+
+    r = github.run(dest, platforms=("linux-amd64", "mac-arm64"))
+
+    assert r.returncode == 2 and b.archive_asset_name("mac-arm64") in r.stderr
+    assert not dest.exists()
+
+
+def test_a_directory_that_is_not_a_fetch_of_this_tag_is_never_wiped(tmp_path, github):
+    github.attach_all()
+    dest = tmp_path / "Downloads"
+    dest.mkdir()
+    (dest / "precious.txt").write_text("keep")
+
+    r = github.run(dest)
+
+    assert r.returncode == 1 and "not a fetched copy" in r.stderr
+    assert (dest / "precious.txt").read_text() == "keep"
+
+
+def test_a_fetched_directory_is_readable_by_a_container_user_whatever_the_umask(tmp_path, github):
+    github.attach_all()
+    dest = tmp_path / "fetched"
+    old = os.umask(0o077)
+    try:
+        assert github.run(dest).returncode == 0
+    finally:
+        os.umask(old)
+
+    assert (dest.stat().st_mode & 0o755) == 0o755
+    assert all((p.stat().st_mode & 0o444) == 0o444 for p in dest.iterdir())
+
+
+def test_a_tag_that_climbs_out_of_the_directory_is_refused(tmp_path, github):
+    github.attach_all()
+
+    r = github.run(tmp_path / "fetched", tag="engine-service-v1/../../x")
+
+    assert r.returncode == 1 and "engine-service-v" in r.stderr
+
+
+def test_a_release_view_that_does_not_say_draft_is_not_taken_for_published(tmp_path, github):
+    github.attach_all()
+    github.publish_view()
+    (github.dir / "view.json").write_text(json.dumps({"assets": []}))
+    env = {**os.environ, "FAKE_GH_DIR": str(github.dir)}
+
+    r = subprocess.run(
+        [sys.executable, str(FETCH), TAG, "--dest", str(tmp_path / "f"), "--gh", str(github.gh)],
+        capture_output=True, text=True, env=env, check=False,
+    )
+
+    assert r.returncode == 1 and "did not say" in r.stderr
 
 
 # ── the legs' shell check ─────────────────────────────────────────────────
@@ -323,9 +405,55 @@ def test_each_leg_carries_the_opt_in_to_where_the_product_runs_and_labels_its_ve
     assert mvv.count("$ENGINE_DRAFT_NOTE") == 2
     # package-upgrade: the fetched files go into the container read-only, a token never does, --acquire refuses it
     assert '-v "$NX_ENGINE_DRAFT_DIR:/draft-engine:ro"' in run
-    assert "TOKEN" not in run.split("NX_ENGINE_FROM_DRAFT")[1][:1500]
+    assert not [ln for ln in run.splitlines() if "-e " in ln and "TOKEN" in ln], "no token is passed into the container"
     assert '--acquire exercises the PUBLISHED artifact: NX_ENGINE_FROM_DRAFT does not apply' in run
     assert "${ENGINE_DRAFT_NOTE:-}" in rehearse
     # 6e: each part gets its own copy, and the wrapper turns the flag into the pair
     assert 'cp -R "$REPO_ROOT/.engine-draft/$DRAFT_TAG"' in parallel
     assert 'NX_ENGINE_DRAFT_DIR="$REPO_ROOT/.engine-draft/$DRAFT_TAG"' in wrapper
+
+
+# ── the label must be earned: the draft is the engine the tree pins ───────
+
+
+def _pin_check(draft_tag: str | None) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NX_ENGINE_")}
+    if draft_tag:
+        env["NX_ENGINE_FROM_DRAFT"] = draft_tag
+    return subprocess.run(
+        ["bash", "-c", f'source "{LIB}"; engine_draft_check_pin "{ROOT}" "{sys.executable}"'],
+        capture_output=True, text=True, env=env, check=False,
+    )
+
+
+def test_a_draft_of_another_tag_than_the_trees_pin_is_refused_before_a_leg_can_label_itself():
+    from nexus.engine_version import REQUIRED_ENGINE_VERSION
+
+    pin = "engine-service-v" + ".".join(str(n) for n in REQUIRED_ENGINE_VERSION)
+
+    assert _pin_check(pin).returncode == 0
+    assert _pin_check(None).returncode == 0, "unset: nothing to check"
+    r = _pin_check("engine-service-v0.0.1")
+    assert r.returncode == 2 and "would go unused" in r.stderr and pin in r.stderr
+
+
+def test_the_driver_refuses_a_draft_that_is_not_the_candidates_pin(tmp_path, monkeypatch, capsys):
+    ur = _driver()
+    wheel = tmp_path / "w.whl"
+    import zipfile
+
+    with zipfile.ZipFile(wheel, "w") as z:
+        z.writestr("nexus/engine_version.py", "REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 187)\n")
+    monkeypatch.delenv("NEXUS_SERVICE_JAR", raising=False)
+    monkeypatch.setattr(ur, "install_exit_handlers", lambda: None)
+    monkeypatch.setattr(ur, "_wheel_version", lambda _w: "9.9.9")
+    monkeypatch.setattr(ur, "fetch_published_versions", lambda: ["7.76.0", "8.0.0"])
+    seen: list[object] = []
+    monkeypatch.setattr(ur, "rehearse", lambda v, cfg: seen.append(v))
+
+    monkeypatch.setenv("NX_ENGINE_FROM_DRAFT", "engine-service-v0.0.1")
+    rc = ur.main(["--work", str(tmp_path / "w"), "--target-wheel", str(wheel), "--json-out", str(tmp_path / "v.json")])
+
+    err = capsys.readouterr().err
+    assert rc == ur.EXIT_NOT_RUN and seen == []
+    assert "NX_ENGINE_FROM_DRAFT names engine-service-v0.0.1" in err and "v0.1.187" in err, err

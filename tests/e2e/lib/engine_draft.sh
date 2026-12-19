@@ -31,3 +31,20 @@ engine_draft_check() {
     ENGINE_DRAFT_NOTE=" [engine from DRAFT release $tag, gate-only]"
     echo "== ENGINE FROM DRAFT RELEASE $tag (gate-only; the --acquire gate on the published bytes is still required before the client tag) ==" >&2
 }
+
+# engine_draft_check_pin REPO_ROOT PYTHON: the draft must be the engine this tree's wheel pins. A draft of any other
+# tag would go unused (the pinned, published one installs) and the verdict line would still say DRAFT.
+engine_draft_check_pin() {
+    [ -n "${NX_ENGINE_FROM_DRAFT:-}" ] || return 0
+    local want
+    want="$("$2" - "$1" <<'PY'
+import pathlib, re, sys
+src = pathlib.Path(sys.argv[1], "src/nexus/engine_version.py").read_text()
+m = re.search(r"REQUIRED_ENGINE_VERSION[^=]*=\s*\((\d+),\s*(\d+),\s*(\d+)\)", src)
+print(".".join(m.groups()) if m else "")
+PY
+)"
+    [ -n "$want" ] || { echo "cannot read REQUIRED_ENGINE_VERSION from $1/src/nexus/engine_version.py" >&2; return 2; }
+    [ "engine-service-v$want" = "$NX_ENGINE_FROM_DRAFT" ] ||
+        { echo "NX_ENGINE_FROM_DRAFT=$NX_ENGINE_FROM_DRAFT is not the engine this tree pins (engine-service-v$want): it would go unused" >&2; return 2; }
+}
