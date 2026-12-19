@@ -1,0 +1,3 @@
+### Fixed
+
+- **A Codex skill is no longer cut off at 8,000 bytes without a sign.** Codex 0.179 gives the model only the first 8,000 bytes of a plugin skill's SKILL.md and does not say it stopped, so 48 of the 73 skills in the three Codex plugins reached the model partial (`conexus:mailbox` lost its `tuple_ack`, answer-verification and consent rules). The generator now writes a skill whose rendered text is over 7,000 bytes as a short SKILL.md (same name and description, plus an instruction to read `full-skill.md` beside it) and puts the rendered text, unchanged, in `full-skill.md`. A skill under 7,000 bytes is written as before, and the Claude plugins are not touched.

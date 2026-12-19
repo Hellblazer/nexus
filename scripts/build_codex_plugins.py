@@ -455,6 +455,74 @@ def _board_lesson(body: str) -> str:
         "mail alone if it was not acknowledged.")
 
 
+#: Codex 0.179.0-alpha.5.1 injects a selected plugin skill as its first 8,000 BYTES (frontmatter included) and says nothing when it
+#: cuts, and one shell tool call returns at most 40,000 characters of output (measured on this build: a 32 KB file comes back whole,
+#: a 48 KB one is cut to 40,000 with a short "truncated" marker; nexus-kw1qs, tests/test_codex_skill_window.py). ``PART_BYTES`` is
+#: 16,000 because three parts of that size in one command would pass the cap, so the stub says to read each part on its own. So a skill whose rendered text is over
+#: ``SKILL_TARGET_BYTES`` (the first cap less a margin) is written as a stub SKILL.md, the same frontmatter and an instruction to
+#: read its parts in order, and the rendered text goes unchanged into parts of at most ``PART_BYTES`` each, split at a heading, else a
+#: blank line, else a line end. The parts sit beside SKILL.md, not under ``references/``, so every relative link in the text still
+#: resolves; Codex lists a skill only by its SKILL.md.
+SKILL_INJECT_CAP_BYTES: int = 8000
+SKILL_TARGET_BYTES: int = 7000
+PART_BYTES: int = 16000
+PART_NAME: str = "full-skill-{n}.md"
+PART_PATTERN: str = r"full-skill-(\d+)\.md"
+
+
+def _split_parts(text: str, limit: int = PART_BYTES) -> list[str]:
+    """``text`` as consecutive pieces of at most ``limit`` UTF-8 bytes whose concatenation is ``text``. A piece ends before a heading
+    line when one falls in its second half, else after a blank line, else after any line end, else at a character boundary."""
+    lines = text.splitlines(keepends=True)
+    parts: list[str] = []
+    piece: list[str] = []
+    size = 0
+
+    def flush(upto: int) -> None:
+        nonlocal piece, size
+        parts.append("".join(piece[:upto]))
+        piece = piece[upto:]
+        size = sum(len(x.encode("utf-8")) for x in piece)
+
+    for line in lines:
+        while len(line.encode("utf-8")) > limit:  # a single line longer than a part: cut it at a character boundary
+            room = limit - size
+            cut = len(line.encode("utf-8")[:max(room, 0)].decode("utf-8", "ignore")) if room > 0 else 0
+            if cut == 0:
+                flush(len(piece))
+                continue
+            piece.append(line[:cut])
+            flush(len(piece))
+            line = line[cut:]
+        n = len(line.encode("utf-8"))
+        while piece and size + n > limit:
+            sizes = [len(x.encode("utf-8")) for x in piece]
+            heads = [i for i, x in enumerate(piece) if i and x.startswith("#") and sum(sizes[:i]) * 2 >= limit]
+            blanks = [i + 1 for i, x in enumerate(piece) if x.strip() == "" and i + 1 < len(piece) and sum(sizes[:i + 1]) * 2 >= limit]
+            flush(heads[-1] if heads else blanks[-1] if blanks else len(piece))
+        piece.append(line)
+        size += n
+    if piece:
+        flush(len(piece))
+    return [x for x in parts if x]
+
+
+def _skill_files(text: str) -> dict[str, str]:
+    """The files of one rendered skill, by name: SKILL.md alone when it fits, else its stub and the numbered parts."""
+    if len(text.encode("utf-8")) <= SKILL_TARGET_BYTES:
+        return {"SKILL.md": text}
+    front = "---\n" + text.split("---\n", 2)[1] + "---\n"
+    parts = {PART_NAME.format(n=i): part for i, part in enumerate(_split_parts(text), 1)}
+    listed = ", ".join(f"`{name}`" for name in parts)
+    stub = (f"This skill is long, and Codex shows only the start of a long skill file, so its full text is in {len(parts)} files in the "
+            "same directory as this SKILL.md (the path in the `<path>` line above this text, or the path the skills list gives, with "
+            f"`SKILL.md` replaced by the file name): {listed}. Read every one of them, in that order, from the first line to the last, "
+            "with its own shell command such as `cat`, before you act on this skill. Never read two parts in one command: the tool "
+            "cuts a long output. If a part's output looks cut (a `truncated` marker, or it ends mid-sentence), read that part again in "
+            "line ranges, such as `sed -n '1,100p' <file>`, then 101 to 200, and so on. Do not act on the description alone.\n")
+    return {"SKILL.md": front + "\n" + stub, **parts}
+
+
 def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]]) -> str:
     _, raw, body = path.read_text(encoding="utf-8").split("---\n", 2)
     # Command argument hints follow Claude syntax and can be invalid YAML.
@@ -794,7 +862,8 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                 raise ValueError(f"expected a regular source file at {path}")
             if path.name == "SKILL.md" or path.parent.name in {"commands", "agents"}:
                 skill = path.parent.name if path.name == "SKILL.md" else path.stem
-                write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents", roles))
+                for file, text in _skill_files(_skill(path, skill, path.parent.name == "agents", roles)).items():
+                    write(package / "skills" / skill / file, text)
                 if path.parent.name == "agents":
                     write(package / "agents" / f"{ROLE_PREFIX}{skill}.toml", _role_toml(path, skill, roles, f"{source['path']}/{rel}"))
                 # Claude keeps a user-only skill out of the model's list; Codex does that through this policy file.

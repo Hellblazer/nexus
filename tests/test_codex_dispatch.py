@@ -10,6 +10,7 @@ import re
 import sys
 
 import pytest
+from tests._codex_skills import skill_text
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -44,7 +45,7 @@ def test_a_dispatch_with_no_role_still_forks_nothing() -> None:
 
 
 def _skill_text(plugin: str, skill: str) -> str:
-    return (TREE / plugin / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    return skill_text(TREE / plugin / "skills" / skill / "SKILL.md")
 
 
 @pytest.mark.parametrize(("skill", "role"), [
@@ -96,7 +97,7 @@ def test_the_task_name_a_dispatch_suggests_is_one_codex_accepts_and_is_not_the_r
 def test_every_rendered_task_name_example_is_valid() -> None:
     found = 0
     for path in TREE.rglob("SKILL.md"):
-        for example in EXAMPLE.findall(path.read_text(encoding="utf-8")):
+        for example in EXAMPLE.findall(skill_text(path)):
             found += 1
             assert TASK_NAME.fullmatch(example), (path, example)
     assert found >= 11
@@ -220,7 +221,7 @@ def test_a_dispatch_with_no_role_names_no_profile() -> None:
 def test_every_profile_a_rendered_skill_names_is_a_generated_profile() -> None:
     named: set[str] = set()
     for path in TREE.glob("*/skills/*/SKILL.md"):
-        named.update(AGENT_TYPE.findall(path.read_text(encoding="utf-8")))
+        named.update(AGENT_TYPE.findall(skill_text(path)))
     generated = {p.stem for p in TREE.glob("*/agents/*.toml")}
     assert len(named) >= 5, "the scan examined real dispatches"
     assert named <= generated, named - generated

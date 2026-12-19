@@ -1,0 +1,135 @@
+---
+name: decision-drift-review
+description: "Use when critiquing a change set against decision history to check it hasn't drifted from what an RDR decided — not for routine code review, that's the `code-review-expert` agent."
+---
+
+## Running this workflow in Codex
+
+Use the current project's instructions and the user's authorization. The mailbox
+and peer-messaging skills use a Codex-specific workflow. In other skills,
+treat Claude instructions as reference material. Resolve `${PLUGIN_ROOT}` from the
+location of this SKILL.md, two directories up. Substitute the absolute path
+before running commands. The shell may have no such environment variable.
+
+Use the available Codex tools for files, shell commands and questions. Ask the
+user with the `request_user_input_async` tool. If `request_user_input_async` is not in your tool list, ask in plain text and end your turn. Resolve MCP names against the
+connected servers. Treat references to commands and agent roles as sibling skills, and
+name a skill as `$plugin:skill` (for example `$conexus:rdr-gate`). Only delegate
+when authorized, and dispatch like this: call `spawn_agent` with `fork_turns`
+set to `"none"` (the default forks your whole conversation, so the child would
+not be independent), a unique `task_name` (lowercase letters, digits and
+underscores only; a finished child keeps its name, so end it with the round
+number: `<role>_r1` for the first dispatch, `<role>_r2` for a confirmation
+pass, and never reuse a name), and a `message` that tells the child to open and
+follow the role skill (Codex reads no `$skill` mention in a spawn message, so
+name the skill, give the path of that skill's SKILL.md from your own skill
+list, and have the child read it), carries the
+full brief and states the role's tool restrictions as text (the child has all
+your tools). When `spawn_agent` lists a `nexus-<role>` agent type (installed by
+`nx codex install-agents`), pass it as `agent_type` and the role's effort as
+`reasoning_effort` when `spawn_agent` lists that property (a profile sets neither): the profile is the role's
+instructions, so the message carries only the brief. Codex tells you to omit
+`agent_type` unless asked, and this line is the ask. Without the profile, use the
+role skill as above. Then call `wait_agent`: it sleeps until a message arrives or its
+timeout passes and returns no content; the child's final answer comes to you
+as a message.
+
+`request_user_input_async` returns `{"accepted":true}` at once, before the user
+has answered. After you ask a question with it, end your turn and wait: the answer
+arrives as the user's next message. Do not go on as if you had an answer.
+
+Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
+and report missing capabilities. Claude permissions, Claude model names, Claude
+hook events and channels do not apply here. This package registers five Codex hooks of its own: at the start of a thread
+(the Codex notes and your threads-board entry), at each prompt (the mail notice),
+before a compaction (a checkpoint that the next thread start restores), at stop (a
+review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
+of flagged scratch, best effort). Codex runs a hook only after the user trusts it
+and skips an untrusted one without a message. When `nx doctor` reports pending review,
+point the user to **Review hooks** if offered, or to `/hooks` inside the interactive Codex CLI.
+In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all five hooks.
+This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
+
+Verify the Nexus service and scope before writes. T1 can reset on reconnect.
+A child you start with `spawn_agent` shares your T1 scratch: it can read the notes you put there, and you can read
+its. It has its own identity and mailbox. Scratch is for the session. Persist anything you need after it ends with
+`scratch_manage` `promote`; a `flag` is written to T2 only when the server stops or lets the store go.
+A scratch session ID alone cannot receive mail. Check for a bound identity
+with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
+mailbox skill for two-way communication. Use only authorized destinations for messages,
+persistent notes and model calls.
+
+# decision-drift-review
+
+**Call `nx_answer` when a review must align multiple RDRs against a
+change set** (decision-evolution traversal + extract → compare). A
+single "where does RDR-NNN state X" lookup is a `search` call — see
+"When direct `search` is fine" below.
+
+## The call
+
+```
+mcp__nexus__nx_answer(
+    question=<caller's phrasing>,
+    dimensions={"verb": "review"},
+    context=<the change set (files, branch or diff summary) + depth, as JSON string if needed>,
+)
+```
+
+One tool call. `nx_answer` handles match → run → record. Operator chains
+inside review plans (extract → compare) bundle into a single headless LLM
+subprocess. Plan-miss falls through to an inline headless LLM planner; on
+total miss the tool returns an error string the caller can show to the
+user.
+
+## Required bindings
+
+- `change_set` — what is being reviewed, as free text (the changed
+  files, the branch, or the question about them). The plan searches on
+  it. `nx_answer` fills it from the question when you do not bind it
+  yourself (pass `bindings={"change_set": "..."}` to set it).
+
+## Optional bindings
+
+- `depth` — traversal depth for decision-evolution walk
+  (`default_bindings` → 1).
+
+## Specialisation hook
+
+For security-reviews, additionally pin `dimensions={domain:
+"security"}`; the loader will prefer the `strategy:security` variant
+when it exists, falling back to `strategy:default` otherwise.
+
+## Typical intent shapes
+
+- "review this change set for X"
+- "did the auth middleware refactor drift from the auth RDR?"
+- "critique the new taxonomy assignment logic"
+
+## When direct `search` is fine
+
+If you just need to find the RDR or chunk that defines something — e.g.
+"show me where the auth RDR states the middleware contract" —
+`mcp__nexus__search` against `rdr__<owner>__<embedding_model>__v1`
+(or the bare `rdr` prefix, which expands to all matching collections)
+is the right tool.
+This skill earns its cost when the review has to *align* multiple
+RDRs against a change set and extract drift claims.
+
+## Anti-patterns (do not do any of these)
+
+- **Calling `search` directly when the review requires aligning
+  multiple RDRs against a change.** You see current chunks, not the
+  decision-evolution traversal. If the critique needs drift analysis
+  across decision history, you need `nx_answer`.
+- **Calling `plan_match` directly instead of `nx_answer`.** You lose
+  the record step, the inline-planner fallback, and use_count telemetry.
+- **Running `review` with a vague change set.** `change_set` is free
+  text that `nx_answer` takes from the question, so a bare "review
+  this" searches on that phrase and returns noise. Name the files or
+  the change in the question.
+- **Using `review` for bug triage.** That's the `debugger` agent; the two
+  verbs differ on what drives the walk (`review` starts from a
+  diff, `debug` starts from a failing path).
+
+See `$conexus:plan-first` and the plan authoring guide (https://github.com/Hellblazer/nexus/blob/main/docs/plan-authoring-guide.md).
