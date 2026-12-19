@@ -1,3 +1,0 @@
-### Fixed
-
-- **A Codex thread that comes back while its old identity lease is still shutting down keeps following its mailbox (nexus-hxa24).** A returning thread waits for its evicted lease's release only up to a bound. Past that bound the new lease binds while the old one is still closing, and the old lease's "no identity" notice used to reach the thread's subscriptions, which then stopped following the thread's identity mailbox until its identity next changed. A thread's subscriptions now take identity notices from the newest of its leases that has bound; a lease built before it is no longer heard.

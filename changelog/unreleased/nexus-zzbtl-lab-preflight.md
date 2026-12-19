@@ -1,3 +1,0 @@
-### Changed
-
-- **`scripts/lab-preflight` now refuses an engine run on a stale gate jar and judges the pytest inside a `bash -c` script.** It refuses (exit 75, naming `scripts/build-gate-jar.sh --lab-run lab-m`) only where the session start would: the jar is absent, or STALE by the same test as `_service_fixture.jar_freshness_skip_reason` (mirrored, pinned by tests). A `bash -c` script is split into its commands and its pytest judged with the `NX_TEST_T2_SUBSTRATE` the script sets; one that sources a file or `eval`s is not judged. A docker daemon that does not answer is a warning, never a refusal (nexus-zzbtl).
