@@ -23,6 +23,7 @@ import phase3_engine as engine_mod  # noqa: E402
 import phase3_fixture as fixture  # noqa: E402
 import phase3_runs as runs  # noqa: E402
 from phase3_model import Status  # noqa: E402
+from tests._settle import settle  # noqa: E402
 from tests.test_codex_phase3_fixture import STUB, _codex, run_checks  # noqa: E402
 
 CREATED_AT = re.compile(r"[0-9T:.+\-Z]{10,40}")
@@ -159,11 +160,9 @@ class TestFixtureModelHold:
 
             thread = threading.Thread(target=call)
             thread.start()
-            end = time.monotonic() + 10
-            while len(model) == 0 and time.monotonic() < end:
-                time.sleep(0.02)
-            time.sleep(0.2)
-            assert len(model) == 1 and not got, "the request is recorded when it arrives and not answered while held"
+            settle(lambda: len(model) == 0, what="the held request recorded by the fixture model")
+            thread.join(0.2)  # the held call must still be blocked: a reply would end the thread
+            assert thread.is_alive() and len(model) == 1 and not got, "the request is recorded when it arrives and not answered while held"
             model.release()
             thread.join(10)
             assert got == [200]
