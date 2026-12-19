@@ -355,6 +355,20 @@ _NX_T1 = (
     "and on a move to a new id.\n\n"
 )
 
+#: The two lines of :data:`_NX_T1` that ask an agent to write to T1. A review role (:func:`nexus.hooks.subagent_stop_t1_nudge.is_review_role`)
+#: hands back its report as the record, so its contract leaves them out; it still gets every entry copied for it.
+_T1_WRITE_LINE_STARTS = ("- If no `map` entry is copied below", "- Interim findings and working notes")
+
+
+def _nx_t1(agent_type: str) -> str:
+    """The T1 contract for *agent_type*: all of it, or without the write-to-T1 lines for a review role (nexus-k5dzn)."""
+    from nexus.hooks.subagent_stop_t1_nudge import is_review_role  # noqa: PLC0415 — stdlib-only module; kept off the import path
+
+    if not is_review_role(agent_type):
+        return _NX_T1
+    return "".join(ln for ln in _NX_T1.splitlines(keepends=True) if not ln.startswith(_T1_WRITE_LINE_STARTS))
+
+
 _NX_TIERS = (
     "\n## Nexus storage (call as mcp__plugin_conexus_nexus__<tool>; paged: footer shows "
     "offset=N)\n\n"
@@ -873,6 +887,7 @@ def _copied_section(env: dict[str, str], lines: list[str], data: dict) -> str:
     brief = " ".join([str(data.get("task") or ""), str(data.get("prompt") or "")])
     brief += " " + _transcript_brief(str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
     named = _named_ids(brief, listed)
+    # ``nx scratch list`` is newest first (ts desc), so the entry cap keeps the latest map entries.
     maps = [i for i, ln in zip(listed, lines) if _MAP_TAG in _index_tags(ln) and i not in named]
     wanted = named + maps
     if not wanted:
@@ -948,7 +963,7 @@ def run(payload: dict | None) -> HookResult:
     # nexus-mtheb: first, and for every agent type (reviewers included). A real
     # payload always carries agent_id, so the claimant line goes AFTER the
     # contract or it would open the injection instead.
-    parts.append(_NX_T1)
+    parts.append(_nx_t1(agent_type))
 
     if agent_id:
         parts.append(f"Claimant id: {agent_id} — mailbox: mailbox/{agent_id}\n")

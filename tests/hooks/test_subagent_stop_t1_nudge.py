@@ -192,10 +192,8 @@ def test_an_agent_with_the_t1_tool_is_still_nudged(tmp_path: Path, agent_type: s
 _REVIEW_ROLES = [
     "conexus:code-review-expert",
     "conexus:substantive-critic",
-    "conexus:test-validator",
     "nexus-code-review-expert",
     "nexus-substantive-critic",
-    "nexus-test-validator",
     "code-review-expert",
     "plugin:substantive-critic",
 ]
@@ -208,13 +206,13 @@ def test_a_review_role_whose_handback_is_the_record_is_not_nudged(tmp_path: Path
 
 @pytest.mark.parametrize("agent_type", ["conexus:developer", "conexus:debugger", "conexus:deep-analyst", "nexus-deep-analyst",
                                         "general-purpose", "worktree-developer", "conexus:architect-planner",
-                                        "reviewer-helper", "code-review-expert-extra"])
+                                        "reviewer-helper", "code-review-expert-extra", "conexus:test-validator", "nexus-test-validator"])
 def test_the_review_exemption_names_roles_and_does_not_silence_other_types(tmp_path: Path, agent_type: str) -> None:
     """Non-vacuity: only the named roles are exempt, whatever their name resembles."""
     assert nudge.run(_payload(_no_put_transcript(tmp_path), agent_type=agent_type)).stdout is not None
 
 
-@pytest.mark.parametrize("agent_type", ["conexus:substantive-critic", "nexus-code-review-expert", "conexus:test-validator"])
+@pytest.mark.parametrize("agent_type", ["conexus:substantive-critic", "nexus-code-review-expert"])
 def test_a_review_role_is_still_recorded_when_telemetry_is_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, src_user_settings, agent_type: str
 ) -> None:

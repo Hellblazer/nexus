@@ -1090,7 +1090,7 @@ rules:
   module: nexus.hooks.subagent_stop_t1_nudge
   audience: SETTING:t1_nudge
   gate: setting
-  evidence: 'The SubagentStop reminder to write findings to T1: every agent type but the review roles (reviewer, critic, test validator), whose hand-back is their record; on by default, off with t1_nudge false'
+  evidence: 'The SubagentStop reminder to write findings to T1: every agent type but the review roles (code reviewer, critic), whose hand-back is their record; on by default, off with t1_nudge false'
   target_state: as is
   phase: '3'
 - id: dispatch-record

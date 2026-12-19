@@ -28,7 +28,8 @@ AGENT = "a461159bceb01e4cf"
 
 
 def _listing(entries: dict[str, str], tags: dict[str, str]) -> str:
-    """What ``nx scratch list`` prints: ``[id8] tags  flagged=False``, then the first 120 characters of the content on one line."""
+    """What ``nx scratch list`` prints for each entry: ``[id8] tags  flagged=False``, then the first 120 characters of the content
+    on one indented line. The hook keeps only the lines that start with ``[``, so the content line never reaches the injection."""
     return "\n".join(
         f"[{i[:8]}] {tags.get(i) or '-'}  flagged=False\n  {c[:120].replace(chr(10), ' ')}" for i, c in entries.items()
     )
@@ -198,6 +199,20 @@ def test_a_map_entry_the_brief_also_names_is_copied_once_after_the_design(monkey
     sec = _section(ctx)
     assert sec.index("DESIGN") < sec.index("MAP-BODY") and sec.count("MAP-BODY") == 1
     assert sorted(scratch.gets) == ["11111111", "feedc0d3"]
+
+
+def test_when_several_map_entries_exist_the_newest_are_copied_and_the_cap_keeps_the_latest(monkeypatch) -> None:
+    """``nx scratch list`` is newest first (ts desc, ``ScratchRepository.listEntries``): the first six map entries listed are copied,
+    the older ones are marked not copied."""
+    ids = [f"2000000{n}" for n in range(1, 9)]  # listed newest first
+    ctx, scratch = _ctx(monkeypatch, {i: f"MAP-{i}" for i in ids}, tags={i: "map" for i in ids})
+    sec = _section(ctx)
+    assert sorted(scratch.gets) == sorted(ids[:6])
+    for i in ids[:6]:
+        assert f"MAP-{i}" in sec
+    for i in ids[6:]:
+        assert f"[{i}] not copied, get it" in sec and f"MAP-{i}" not in sec
+    assert [sec.index(f"MAP-{i}") for i in ids[:6]] == sorted(sec.index(f"MAP-{i}") for i in ids[:6]), "newest first in the output"
 
 
 def test_map_entries_share_the_cap_with_named_ones(monkeypatch) -> None:
@@ -394,12 +409,41 @@ def test_the_copied_section_comes_right_after_the_contract_before_the_long_block
 
 
 def test_every_agent_is_told_to_create_and_use_the_map_entry(monkeypatch) -> None:
-    for agent_type in ("conexus:developer", "conexus:code-review-expert", "general-purpose"):
+    for agent_type in ("conexus:developer", "conexus:debugger", "conexus:test-validator", "general-purpose"):
         ctx, _ = _ctx(monkeypatch, {}, agent_type=agent_type)
         contract = ctx.split("\n\n", 1)[0]
         assert "If no `map` entry is copied below, create one first" in contract
         assert "file:line sites" in contract and "under tag `map`" in contract and "recheck sites after edits" in contract
         assert contract.index("`map`") < contract.index("Interim findings")
+
+
+@pytest.mark.parametrize("agent_type", ["conexus:code-review-expert", "conexus:substantive-critic", "nexus-code-review-expert", "nexus-substantive-critic"])
+def test_a_review_role_is_not_asked_to_write_to_t1_but_still_gets_the_copied_entries(monkeypatch, agent_type) -> None:
+    """Its hand-back is the record: the contract drops the create-a-map and interim-findings lines, keeps the rest, and the copy
+    still carries the named and the map entries."""
+    entries = {LISTING_ID: "THE-DESIGN", "feedc0d3": "THE-MAP"}
+    ctx, _ = _ctx(monkeypatch, entries, prompt=LISTING_ID, agent_type=agent_type, tags={"feedc0d3": "map"})
+    contract = ctx.split("\n\n", 1)[0]
+    assert "create one first" not in contract and "`map`" not in contract
+    assert "Interim findings" not in contract and 'agent="<your role>"' not in contract
+    assert contract.startswith("## T1: this session's working layer") and "independent reviewer" in contract
+    assert "T2 memory_put only for a record" in contract and "T1 survives compaction" in contract
+    assert "THE-DESIGN" in _section(ctx) and "THE-MAP" in _section(ctx)
+
+
+def test_a_test_validator_keeps_the_write_lines(monkeypatch) -> None:
+    """Its entries are read (85-90% of its dispatches put, and nexus-test-validator's 14 entries were fetched 13 times)."""
+    for agent_type in ("conexus:test-validator", "nexus-test-validator"):
+        contract = _ctx(monkeypatch, {}, agent_type=agent_type)[0].split("\n\n", 1)[0]
+        assert "create one first" in contract and "Interim findings" in contract
+
+
+def test_the_review_contract_is_the_full_one_minus_exactly_the_two_write_lines() -> None:
+    full = subagent_start._NX_T1.splitlines(keepends=True)
+    review = subagent_start._nx_t1("conexus:substantive-critic").splitlines(keepends=True)
+    dropped = [ln for ln in full if ln not in review]
+    assert len(dropped) == 2 and all(ln.startswith(subagent_start._T1_WRITE_LINE_STARTS) for ln in dropped)
+    assert subagent_start._nx_t1("conexus:developer") == subagent_start._NX_T1
 
 
 def test_the_session_protocol_names_the_shared_brief_the_map_and_who_writes_findings() -> None:
