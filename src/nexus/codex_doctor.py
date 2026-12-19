@@ -198,6 +198,8 @@ class HookTrust:
 def _installed_root(home: Path, plugin_id: str, *, require_unique: bool = False) -> Path | None:
     """Return a unique cached plugin. The newest copy need not be the active one."""
     name, _, marketplace = plugin_id.partition("@")
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", marketplace):
+        raise _AmbiguousHooks
     versions = [p for p in (home / "plugins" / "cache" / marketplace / name).glob("*") if p.is_dir()]
     if len(versions) > 1:
         if require_unique:
@@ -215,8 +217,9 @@ def hook_trust(home: Path, deadline: float, *, require_unique: bool = False) -> 
 
     Raises ``OSError``, ``ValueError`` or ``TimeoutError`` when the home cannot be read in time."""
     config = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")) if (home / "config.toml").is_file() else {}
-    plugins = config.get("plugins") if isinstance(config.get("plugins"), dict) else {}
-    ids = sorted(k for k, v in plugins.items() if k.startswith(PLUGIN + "@") and isinstance(v, dict) and v.get("enabled", True))
+    from nexus.codex_installation import enabled_packages  # noqa: PLC0415
+
+    ids = [key for key in enabled_packages(config) if key.startswith(PLUGIN + "@")]
     if not require_unique and len(ids) > 1:
         raise _AmbiguousHooks
     if not ids or (require_unique and len(ids) != 1):
@@ -282,6 +285,10 @@ def _review_steps(plugin_id: str) -> str:
 
 def _hook_rows(home: Path, deadline: float) -> list[Row]:
     try:
+        from nexus.codex_installation import warnings  # noqa: PLC0415
+
+        if issues := warnings(home, deadline):
+            return [Row("warn", issue, review_pending=True) for issue in issues]
         found = hook_trust(home, deadline)
     except _AmbiguousHooks:
         return [Row("warn", "Codex hooks: multiple enabled Conexus plugins or cached versions. Keep one enabled "
@@ -320,7 +327,7 @@ def _hook_rows(home: Path, deadline: float) -> list[Row]:
 
 
 def review_notice(home: Path) -> str | None:
-    """Only actionable hook approvals after installation or refresh. Never launch Codex or change trust."""
+    """Installation problems first, then actionable hook approvals. Never launch Codex or change trust."""
     return render(check(codex=None, home=home)) or None
 
 

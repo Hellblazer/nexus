@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -951,6 +952,13 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
         _assert_parent_stores_applied()
     if {e["name"] for e in entries} != DESCRIPTIONS.keys():
         raise ValueError("missing Claude marketplace entry for a Codex package")
+    # Hash only the generated entry points and parts, never stale files from a previous render.
+    for name in DESCRIPTIONS:
+        package = output / "codex" / name
+        files = {p.relative_to(package).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in sorted(written) if p.is_relative_to(package / "skills")
+                 and (p.name == "SKILL.md" or p.match("full-skill-*.md"))}
+        write(package / "skill-files.json", _json(files))
     title = ("nexus-local", "Nexus Local") if local else (market["name"], "Nexus Plugins")
     write(output / CATALOG, _json({"name": title[0], "interface": {"displayName": title[1]},
                                   "plugins": entries}))

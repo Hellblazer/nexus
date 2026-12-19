@@ -17,3 +17,7 @@ service/src/test/resources/fixtures/** -text
 # Vendored ddl_utils and dml_utils files are byte-exact: their manifests hold git blob ids, and an end-of-line
 # conversion on a Windows checkout would change every one (nexus-f3yqd.2.10).
 service/src/main/resources/db/vendor/** -text
+
+# Skill checksums and the Codex delivery test compare exact bytes on every platform.
+codex/*/skills/*/SKILL.md text eol=lf
+codex/*/skills/*/full-skill-*.md text eol=lf

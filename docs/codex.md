@@ -166,6 +166,21 @@ checks each plugin's installed version. It also refreshes the server
 block in your Codex config. Do not update with `uv tool install conexus`: it
 builds a second copy that Nexus does not use.
 
+Run `nx doctor` before reviewing hooks. If a plugin is ahead of the client,
+align the client with `nx self install` and rerun `nx upgrade`. The updater
+leaves newer plugins in place. A trusted hook alone cannot verify every
+skill in a separate package.
+
+Starting with the split-skill packages, `nx doctor` checks the installed skill
+files against checksums bundled with each plugin. These detect file damage.
+They do not authenticate the publisher. For an enabled, unpinned upstream
+Git install at the client version, `nx upgrade` can re-add just the affected
+package and check its files again. A marketplace refresh alone may leave a
+missing part missing. If the warning remains, confirm the source and version
+before reinstalling the named plugin (for example,
+`codex plugin add conexus-prose-edit@nexus-plugins`). For a local or pinned
+marketplace, restore from that source. Rerun `nx doctor` before approving hooks.
+
 If `nx upgrade` reports that it could not verify the Codex plugins, run
 `codex plugin marketplace upgrade nexus-plugins` in a terminal. If `codex` is
 missing from your `PATH`, use the bundled Codex executable from the Desktop app.

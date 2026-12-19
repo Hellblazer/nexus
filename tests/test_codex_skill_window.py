@@ -28,6 +28,7 @@ their limits from the code they check.
 from __future__ import annotations
 
 import re
+import shlex
 import json
 import subprocess
 import sys
@@ -328,8 +329,8 @@ def test_the_build_leaves_the_claude_sources_alone(tmp_path: Path) -> None:
 
 # -- the bundled App Server (slow) -------------------------------------------------------------------------------------------
 
-#: The skills the App Server run selects: a stub with a few parts and the longest, which needs several.
-SELECTED = ("conexus:mailbox", "conexus:orchestration", "conexus-prose-edit:prose-edit")
+# Use the release tree as the independent list and byte oracle for the new local install.
+SELECTED = {f"{p.parents[2].name}:{p.parent.name}": p for p in _skills()}
 
 
 def _selected_skills(tmp_path: Path, extra: dict[str, str]) -> tuple[dict[str, str], dict[str, list[str]], dict[str, int]]:
@@ -363,16 +364,18 @@ def _selected_skills(tmp_path: Path, extra: dict[str, str]) -> tuple[dict[str, s
                 names = re.findall(r"`(full-skill-\d+\.md)`", m[3])
                 if len(outputs) < len(names):
                     path = m[2].removesuffix("SKILL.md") + names[len(outputs)]
-                    return [lb.call("exec_command", {"cmd": f"cat {path}", "workdir": str(sb.project), "login": False,
+                    return [lb.call("exec_command", {"cmd": f"cat {shlex.quote(path)}", "workdir": str(sb.project), "login": False,
                                                      "yield_time_ms": 10000}, None)]
             elif m and m[1].split(":")[-1].startswith("capprobe"):
                 injected[m[1]] = m[3]
         return [lb.answer("ok")]
 
     try:
-        sb.install(home.BuildSource("marketplace", market), plugins=["conexus", "conexus-prose-edit"])
+        sb.install(home.BuildSource("marketplace", market), plugins=["conexus", "conexus-prose-edit", "sn"])
         with lb.Loopback(script) as model:
-            sb.write_config(lb.config(model.port).replace("plugins = false\n", ""))
+            disabled = "".join(f'\n[mcp_servers.{name}]\nenabled=false\ncommand="false"\n'
+                               for name in ("nexus", "nexus-catalog", "sequential-thinking", "serena", "context7"))
+            sb.write_config(lb.config(model.port).replace("plugins = false\n", "") + disabled)
             with AppServer(Path(lb.BINARY), sb.env(), sb.project, sb.logs / "app.log", extra_args=("--disable", "hooks")) as app:
                 listed = {s["name"]: s["path"] for g in app.rpc("skills/list", {"cwds": [str(sb.project)]})["data"]
                           for s in g["skills"]}
@@ -380,9 +383,11 @@ def _selected_skills(tmp_path: Path, extra: dict[str, str]) -> tuple[dict[str, s
                     thread = app.rpc("thread/start", {"cwd": str(sb.project), "sandbox": "read-only", "approvalPolicy": "never"})["thread"]["id"]
                     app.rpc("turn/start", {"threadId": thread, "input": [
                         {"type": "text", "text": f"${name}"}, {"type": "skill", "name": name, "path": listed[name]}]})
-                    app.until(lambda e, t=thread: e.get("method") == "turn/completed" and e["params"]["threadId"] == t, 120)
+                    done = app.until(lambda e, t=thread: e.get("method") == "turn/completed" and e["params"]["threadId"] == t, 120)
+                    assert done["params"]["turn"]["status"] == "completed" and name in injected, (name, model.errors)
+                    app.rpc("thread/unsubscribe", {"threadId": thread})
         assert not model.errors, model.errors
-        counts = {p: sum(1 for n in listed if n.startswith(p + ":")) for p in ("conexus", "conexus-prose-edit")}
+        counts = {p: sum(1 for n in listed if n.startswith(p + ":")) for p in ("conexus", "conexus-prose-edit", "sn")}
     finally:
         sb.cleanup()
     return injected, reads, counts
@@ -391,27 +396,29 @@ def _selected_skills(tmp_path: Path, extra: dict[str, str]) -> tuple[dict[str, s
 @pytest.mark.slow
 def test_the_app_server_injects_each_stub_whole_and_the_parts_it_names_read_back_complete(tmp_path: Path) -> None:
     """The cap itself (8,000 bytes, cut at a character boundary, whatever the characters) on two probes; then, for the real
-    ``mailbox``, ``orchestration`` and ``prose-edit`` skills (the last is 43 KB, past what one shell call returns), that what
+    skills in all three plugins (including the 43 KB prose-edit skill, past what one shell call returns), that what
     reaches the model is the whole SKILL.md, and that reading each listed part with its own command returns that part complete."""
     lb.require_binary(lb.BINARY, "the Codex binary is absent (RDR268_CODEX names one)")
     probes = {"capprobe-ascii": "---\nname: capprobe-ascii\ndescription: probe\n---\n" + "word " * 2400 + "\nEND\n",
               "capprobe-eacute": "---\nname: capprobe-eacute\ndescription: probe\n---\n" + "\u00e9" * 5000 + "\nEND\n"}
     injected, reads, counts = _selected_skills(tmp_path, probes)
-    # the 69 conexus skills and 3 conexus-prose-edit skills of the tree, and the two probes added to conexus
-    assert counts == {"conexus": 69 + len(probes), "conexus-prose-edit": 3}, counts
+    assert len(SELECTED) >= _MIN_SKILLS and set(injected) == SELECTED.keys() | {f"conexus:{p}" for p in probes}
+    assert counts == {"conexus": 69 + len(probes), "conexus-prose-edit": 3, "sn": 1}, counts
     for name, text in probes.items():
         shipped, got = text.encode(), injected[f"conexus:{name}"].rstrip("\n").encode()
         assert len(shipped) > CAP and len(got) <= CAP and shipped.startswith(got), (name, len(shipped), len(got))
-    for name in SELECTED:
-        plugin, skill = name.split(":")
-        directory = tmp_path / "market/codex" / plugin / "skills" / skill
+    for name, entry in SELECTED.items():
+        directory, skill = entry.parent, entry.parent.name
         stub = read(directory / "SKILL.md")
-        assert injected[name].rstrip("\n") == stub.rstrip("\n"), f"{name}: Codex did not inject the whole SKILL.md"
-        blocks = _STOPS.findall(skill_text(directory / "SKILL.md"))
+        assert injected[name].removesuffix("\n") == stub, f"{name}: Codex did not inject the whole SKILL.md"
+        parts = parts_of(entry)
+        assert len(reads[name]) == len(parts), f"{name}: the model read {len(reads[name])} of {len(parts)} parts"
+        if not parts:
+            assert skill not in HARD_STOPS and FAILURE_BRANCH not in stub
+            continue
+        blocks = _STOPS.findall(skill_text(entry))
         assert FAILURE_BRANCH in injected[name] and bool(blocks) == (skill in HARD_STOPS), f"{name}: stop branch or hard stops"
         assert all(b.strip("\n") in injected[name] for b in blocks), f"{name}: Codex did not inject the hard stops"
-        parts = parts_of(directory / "SKILL.md")
-        assert len(reads[name]) == len(parts) >= 1, f"{name}: the model read {len(reads[name])} of {len(parts)} parts"
         for part, printed in zip(parts, reads[name], strict=True):
             assert "Output:\n" in printed, printed[:300]
             body = printed.split("Output:\n", 1)[1]
@@ -421,6 +428,7 @@ def test_the_app_server_injects_each_stub_whole_and_the_parts_it_names_read_back
     assert len(parts_of(tmp_path / "market/codex/conexus-prose-edit/skills/prose-edit/SKILL.md")) >= 3, "the long control is not split"
     mailbox = skill_text(tmp_path / "market/codex/conexus/skills/mailbox/SKILL.md")
     assert all(rule in mailbox for rule in MAILBOX_RULES)
+    print(f"Codex skills selected: {len(SELECTED)}, parts read: {sum(map(len, reads.values()))}")  # noqa: T201 — release evidence under pytest -s
 
 
 @pytest.mark.slow

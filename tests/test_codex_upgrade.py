@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The upgrade step only touches an installed, upstream Git marketplace."""
+import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tomllib
 
@@ -13,8 +15,18 @@ from nexus import plugin_lockstep as plugins
 from nexus.commands import upgrade as upgrade_command
 
 
+def _install_skills(home: Path, name: str = "conexus") -> Path:
+    """Exercise current-release fixtures with the actual generated files, even after the next version bump."""
+    root = home / "plugins/cache/nexus-plugins" / name / plugins.wheel_version()
+    package = Path(__file__).parents[1] / "codex" / name
+    shutil.copytree(package / "skills", root / "skills")
+    shutil.copyfile(package / "skill-files.json", root / "skill-files.json")
+    return root
+
+
 @pytest.mark.parametrize("source", ["./snapshot", "https://example.org/other.git"])
 def test_unrelated_or_local_marketplace_is_left_alone(tmp_path: Path, source: str) -> None:
+    _install_skills(tmp_path)
     (tmp_path / "config.toml").write_text(
         f'[marketplaces.nexus-plugins]\nsource_type="git"\nsource="{source}"\n'
         '[plugins."conexus@nexus-plugins"]\nenabled=true\n'
@@ -23,6 +35,8 @@ def test_unrelated_or_local_marketplace_is_left_alone(tmp_path: Path, source: st
 
 
 def test_codex_refreshes_once_and_checks_the_installed_version(tmp_path: Path) -> None:
+    _install_skills(tmp_path)
+    _install_skills(tmp_path, "sn")
     (tmp_path / "config.toml").write_text(
         '[marketplaces.nexus-plugins]\nsource_type="git"\nsource="https://github.com/Hellblazer/nexus.git"\n'
         '[plugins."conexus@nexus-plugins"]\nenabled=true\n'
@@ -113,6 +127,7 @@ def converge(home: Path, run, **kw):
 
 
 def test_a_lagging_plugin_that_the_refresh_brings_current_reports_the_update(tmp_path: Path) -> None:
+    _install_skills(tmp_path)
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     run = FakeCodex(tmp_path, versions=["0.1.0", plugins.wheel_version()])
     assert converge(tmp_path, run) == (
@@ -125,7 +140,9 @@ def test_a_lagging_plugin_that_the_refresh_brings_current_reports_the_update(tmp
     assert [c[2] for c in run.calls] == ["list", "marketplace", "list"]
 
 
-def test_a_current_plugin_is_not_refreshed(tmp_path: Path) -> None:
+def test_a_current_plugin_is_not_refreshed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(plugins, "wheel_version", lambda: "8.10.7")
+    _install_skills(tmp_path)
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     run = FakeCodex(tmp_path, versions=[plugins.wheel_version()])
     assert converge(tmp_path, run) is None
@@ -133,6 +150,7 @@ def test_a_current_plugin_is_not_refreshed(tmp_path: Path) -> None:
 
 
 def test_a_missing_codex_cli_names_the_command_to_run_by_hand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_skills(tmp_path)
     monkeypatch.setattr(codex_doctor, "MAC_APP_CODEX", ())
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     asked: list[tuple[str, bool]] = []
@@ -156,6 +174,7 @@ def _bundle_runner(expected: Path):
 
 
 def test_the_desktop_bundle_runs_the_update_when_no_codex_is_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_skills(tmp_path)
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     bundle = tmp_path / "codex"
     bundle.touch(mode=0o755)
@@ -168,6 +187,7 @@ def test_the_desktop_bundle_runs_the_update_when_no_codex_is_on_path(tmp_path: P
 
 
 def test_the_desktop_bundle_wins_over_a_codex_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_skills(tmp_path)
     """Desktop reads the plugin cache the bundled CLI maintains, so the update runs with that binary even when `codex` is on PATH."""
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     bundle = tmp_path / "codex"
@@ -181,6 +201,7 @@ def test_the_desktop_bundle_wins_over_a_codex_on_path(tmp_path: Path, monkeypatc
 
 
 def test_a_wheel_version_that_does_not_parse_leaves_the_marketplace_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_skills(tmp_path)
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     monkeypatch.setattr(plugins, "wheel_version", lambda: "unknown")
     assert converge(tmp_path, pytest.fail) is None
@@ -193,6 +214,7 @@ def test_a_wheel_version_that_does_not_parse_leaves_the_marketplace_alone(tmp_pa
     pytest.param(dict(garbage=True), id="list-is-not-json"),
 ])
 def test_a_runner_failure_is_reported_as_unverified(tmp_path: Path, failure: dict) -> None:
+    _install_skills(tmp_path)
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     run = FakeCodex(tmp_path, **failure)
     assert converge(tmp_path, run) == "Codex plugin update could not be verified. Check with codex plugin marketplace upgrade nexus-plugins"
@@ -225,8 +247,9 @@ BIN = {"nx-mcp-codex": "/opt/nx/bin/nx-mcp-codex", "nx-mcp-catalog": "/opt/nx/bi
 def with_block(tmp_path: Path, config: str = GIT_MARKET) -> Path:
     home = tmp_path / "home"
     tmp_path.mkdir(exist_ok=True)
-    (home / "plugins/cache/nexus-plugins/conexus/8.8.0/mcp").mkdir(parents=True)
-    (home / "plugins/cache/nexus-plugins/conexus/8.8.0/mcp/sequential_thinking.py").write_text("# stub\n")
+    mcp = _install_skills(home) / "mcp"
+    mcp.mkdir()
+    (mcp / "sequential_thinking.py").write_text("# stub\n")
     (home / "config.toml").write_text(config)
     servers.sync_servers(home, which=BIN.get)
     return home
@@ -254,6 +277,7 @@ def test_upgrade_refreshes_the_block_even_when_the_marketplace_is_a_local_snapsh
 def test_upgrade_never_creates_the_block_and_stays_quiet_when_it_is_current(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
+    _install_skills(home)
     (home / "config.toml").write_text(GIT_MARKET.replace("https://github.com/Hellblazer/nexus.git", "./snapshot"))
     before = (home / "config.toml").read_bytes()
     assert converge(home, pytest.fail, which=BIN.get) is None and (home / "config.toml").read_bytes() == before
@@ -277,3 +301,140 @@ def test_a_block_that_cannot_be_refreshed_is_reported_and_the_file_is_left_alone
     notice = converge(home, pytest.fail, which=BIN.get)
     assert notice and "were not refreshed" in notice and "marker" in notice
     assert (home / "config.toml").read_text(encoding="utf-8") == broken
+
+
+@pytest.mark.parametrize("before", [[], ["0.1.0"]], ids=["already-ahead", "overshoot"])
+def test_newer_plugin_warns_without_a_downgrade(tmp_path: Path, before: list[str]) -> None:
+    (tmp_path / "config.toml").write_text(GIT_MARKET)
+    run = FakeCodex(tmp_path, versions=[*before, "999.0.1"])
+    notice = converge(tmp_path, run)
+    assert notice and all(s in notice for s in ("conexus@nexus-plugins", "999.0.1", plugins.wheel_version(), "nx self install"))
+    assert [c[2] for c in run.calls] == (["list", "marketplace", "list"] if before else ["list"])
+    assert "Review the hooks" not in notice
+
+
+def _cached(home: Path, name: str, version: str) -> Path:
+    target = home / "plugins/cache/nexus-plugins" / name / version
+    shutil.copytree(Path(__file__).parents[1] / "codex" / name, target)
+    (home / "config.toml").write_text(GIT_MARKET.replace("conexus@", f"{name}@"))
+    return target
+
+
+def test_doctor_warns_when_a_hookless_plugin_is_ahead(tmp_path: Path) -> None:
+    _cached(tmp_path, "sn", "999.0.1")
+    notice = codex_doctor.review_notice(tmp_path)
+    assert notice and all(s in notice for s in ("sn@nexus-plugins", "999.0.1", plugins.wheel_version(), "nx self install"))
+
+
+@pytest.mark.parametrize(("name", "skill"), [("conexus", "peer-messaging"), ("conexus-prose-edit", "prose-edit")])
+@pytest.mark.parametrize("defect", ["missing", "corrupt", "no-op", "pinned", "wrong-ref", "linked", "lost-index", "pruned-index", "changed-digest"])
+def test_check_and_repair_only_the_damaged_package(tmp_path: Path, name: str, skill: str, defect: str) -> None:
+    version = plugins.wheel_version()
+    key = name + "@nexus-plugins"
+    root = _cached(tmp_path, name, version)
+    part = root / "skills" / skill / "full-skill-1.md"
+    good = part.read_bytes()
+    config = tmp_path / "config.toml"
+    if defect == "pinned":
+        config.write_text(config.read_text().replace("source_type", 'ref="keep"\nsource_type'))
+    if defect == "corrupt":
+        part.write_bytes(good.replace(b"Codex", b"C0dex"))
+    else:
+        part.unlink()
+    if defect == "linked":
+        other = tmp_path / "unrelated.md"
+        other.write_bytes(good)
+        part.symlink_to(other)
+    before = config.read_bytes()
+    notice = codex_doctor.review_notice(tmp_path)
+    assert notice and key in notice and part.name in notice and "Review hooks" not in notice
+    converge(tmp_path, pytest.fail, dry_run=True)
+    assert not part.is_file() or defect in ("corrupt", "linked")
+    verbs = []
+
+    def run(argv, **kwargs):
+        verbs.append(argv[2])
+        if argv[2] == "list":
+            source = dict(source="git-subdir", url="https://github.com/Hellblazer/nexus.git",
+                          path=f"codex/{name}", ref="main" if defect == "wrong-ref" else "v" + version)
+            row = dict(pluginId=key, version=version, source=source, enabled=True)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"installed": [row]}))
+        assert argv[2:] == ["add", key]
+        assert defect in ("missing", "no-op", "corrupt", "lost-index", "pruned-index", "changed-digest")
+        if defect == "lost-index":
+            (root / "skill-files.json").unlink()
+        elif defect == "changed-digest":
+            # All expected files still exist and match the replacement index, but the original bytes were lost.
+            part.write_bytes(good + b"changed")
+            index = root / "skill-files.json"
+            rows = json.loads(index.read_text())
+            rows[part.relative_to(root).as_posix()] = hashlib.sha256(part.read_bytes()).hexdigest()
+            index.write_text(json.dumps(rows))
+        elif defect == "pruned-index":
+            index = root / "skill-files.json"
+            keep = {k: v for k, v in json.loads(index.read_text()).items() if not k.startswith(f"skills/{skill}/")}
+            assert keep
+            index.write_text(json.dumps(keep))
+        elif defect != "no-op":
+            part.write_bytes(good)
+        return subprocess.CompletedProcess(argv, 0, "")
+
+    result = converge(tmp_path, run)
+    assert config.read_bytes() == before
+    if defect in ("missing", "corrupt"):
+        assert result and "repaired" in result and key in result and part.read_bytes() == good
+        assert verbs == ["list", "add", "list"]
+        assert part.name not in (codex_doctor.review_notice(tmp_path) or "")
+    elif defect == "changed-digest":
+        assert result and "skill-files.json" in result and "repaired" not in result and "Review hooks" not in result
+    elif defect in ("lost-index", "pruned-index"):
+        assert result and "skill-files.json" in result and "repaired" not in result
+        assert "Review hooks" not in result and "Review the hooks" not in result
+        assert "skill-files.json" in (codex_doctor.review_notice(tmp_path) or "")
+    else:
+        assert result and part.name in result and "repaired" not in result and "Review hooks" not in result
+        assert verbs.count("add") == int(defect == "no-op")
+
+
+@pytest.mark.parametrize("market", ["nexus-local", "nexus-plugins"])
+def test_local_damage_and_implicit_enablement_precede_trust(tmp_path: Path, market: str) -> None:
+    root = _cached(tmp_path, "conexus", "8.10.7")
+    if market != "nexus-plugins":
+        base = root.parents[1]
+        base.rename(base.with_name(market))
+        root = base.with_name(market) / "conexus" / "8.10.7"
+    (tmp_path / "config.toml").write_text(f'[plugins."conexus@{market}"]\n')
+    (root / "skills/mailbox/full-skill-1.md").unlink()
+    notice = codex_doctor.review_notice(tmp_path)
+    assert notice and "full-skill-1.md" in notice and "Review hooks" not in notice
+
+
+def test_unrecognized_version_never_prompts_for_trust(tmp_path: Path) -> None:
+    _cached(tmp_path, "conexus", "unrecognized")
+    notice = codex_doctor.review_notice(tmp_path)
+    assert notice and "unrecognized" in notice and "Review hooks" not in notice
+
+
+def test_an_index_cannot_omit_a_referenced_part(tmp_path: Path) -> None:
+    root = _cached(tmp_path, "conexus-prose-edit", plugins.wheel_version())
+    index = root / "skill-files.json"
+    rows = json.loads(index.read_text())
+    del rows["skills/prose-edit/full-skill-1.md"]
+    index.write_text(json.dumps(rows))
+    assert "skill-files.json" in (codex_doctor.review_notice(tmp_path) or "")
+
+
+def test_a_missing_enabled_companion_blocks_approval(tmp_path: Path) -> None:
+    _cached(tmp_path, "conexus", plugins.wheel_version())
+    with (tmp_path / "config.toml").open("a") as f:
+        f.write('[plugins."sn@nexus-plugins"]\nenabled=true\n')
+    notice = codex_doctor.review_notice(tmp_path)
+    assert notice and "sn@nexus-plugins" in notice and "no installed copy" in notice and "Review hooks" not in notice
+
+
+def test_whole_legacy_skills_without_an_index_are_accepted(tmp_path: Path) -> None:
+    root = _cached(tmp_path, "sn", "8.10.6")
+    (root / "skill-files.json").unlink()
+    assert codex_doctor.review_notice(tmp_path) is None
+    root.rename(root.with_name("8.10.7"))
+    assert "skill-files.json" in (codex_doctor.review_notice(tmp_path) or "")
