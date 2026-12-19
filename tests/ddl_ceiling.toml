@@ -338,7 +338,10 @@ migration_wal_bytes_per_worker = 13999204
 # on develop 2d33a7232c (gate jar rebuilt): ddl: migration=3160. Moved with Sam's word in baton's session (2026-12-09, "we should be raising the ddl").
 # engine-service-v0.1.212 (conexus 8.9.0): the bundle-canary job of release run 49582892935 measured 3166 on both bundles
 # (same PostgreSQL, pgvector 0.8.7); the same job measured the previously pinned 0.1.211 at 3166 too, against this line's old 3160.
-migration_ddl_per_worker = 3166
+# engine-service-v0.1.214 (conexus 8.10.5): the bundle-canary job of release run 50412542876 (job 155576281498) measured
+# ddl: migration=3172 on both the pinned v0.1.213 bundle and the new v0.1.214 bundle, so the +6 comes from changesets
+# (0.1.214 adds vectors-098-1/-2 and vectors-099-1/-2/-3), not a bundle change. Carried per the release skill's Step 0.
+migration_ddl_per_worker = 3172
 migration_ddl_per_worker_tolerance = 0.0
 # Sam's alarm lines (2026-11-28, RDR-258 Phase 3; T2 nexus/sam-ruling-rdr258-phase3-alarm-lines-2026-11-28): the baselines
 # above are where the migration stood (2961 DDL; 13999204 WAL bytes, both measured on CI 46123695176); a run fails only above

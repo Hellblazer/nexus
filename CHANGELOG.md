@@ -8,7 +8,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [8.10.5] - 2026-12-18
 
-Engine pairing: engine-service-v0.1.213 (prep commit; the pin commit moves it to engine-service-v0.1.214). A client patch off v8.10.4 for GH #1716: the engine's rerank memory fix, partitioned search shipped off by default, and the client half of RDR-270's typed fan-out busy reason.
+Engine pairing: engine-service-v0.1.214 (`REQUIRED_ENGINE_VERSION`, was engine-service-v0.1.213; not additive, so it deploys at this client tag). A client patch off v8.10.4 for GH #1716: the engine's rerank memory fix, partitioned search shipped off by default, and the client half of RDR-270's typed fan-out busy reason.
 
 ### Added
 
