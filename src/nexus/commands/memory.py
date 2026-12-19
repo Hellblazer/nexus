@@ -159,9 +159,23 @@ def put_cmd(
     click.echo(f"{verb}: {project}/{title} (id={row_id})")
 
 
+def _is_terminal(stream: object) -> bool:
+    """Whether *stream* is a terminal; a stream that is None, closed or has no ``isatty`` is not one."""
+    try:
+        return bool(stream.isatty())  # type: ignore[attr-defined]
+    except (AttributeError, ValueError):
+        return False
+
+
 def _both_streams_are_terminals() -> bool:
-    """True when standard input and output are both a terminal, read at call time (a test sets this)."""
-    return sys.stdin.isatty() and sys.stdout.isatty()
+    """True when standard input and output are both a terminal, read at call time (a test sets this).
+
+    A Codex tool call can hold a pseudo-terminal on both streams (a probe on 2026-12-19: ``exec_command`` with
+    ``tty=true`` reported a terminal on each), so it is not a person; its shell carries ``CODEX_TOOL_CALL_ID`` and a
+    person's own terminal does not."""
+    if os.environ.get("CODEX_TOOL_CALL_ID"):
+        return False
+    return _is_terminal(sys.stdin) and _is_terminal(sys.stdout)
 
 
 @memory.command("get")
@@ -185,7 +199,8 @@ def get_cmd(
     list the candidates and fail rather than picking silently.
 
     A read counts as a chosen one (the memory heat signal, RDR-271) when
-    standard input and output are both a terminal; --chosen and --not-chosen
+    standard input and output are both a terminal and the shell is not a
+    Codex tool call (CODEX_TOOL_CALL_ID is unset); --chosen and --not-chosen
     override that.
     """
     if force_chosen and force_not_chosen:

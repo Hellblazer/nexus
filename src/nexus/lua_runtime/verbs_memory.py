@@ -31,7 +31,9 @@ Decisions the RDR leaves open (T2 nexus/rdr242-interfaces):
   ``"track"``, increments ``access_count``. ``memory.get`` counts one access
   (``access_count``, ``last_accessed``) on an exact or unique-prefix hit, as
   MCP ``memory_get`` does, because the engine's resolve endpoint has no
-  silent read; it counts none on a miss or an ambiguous prefix.
+  silent read; it counts none on a miss or an ambiguous prefix. It never
+  counts a chosen read (``chosen_count``, ``chosen_at``): MCP ``memory_get``
+  with a title does, and this verb does not.
   ``memory.list`` counts none.
 * An ambiguous prefix names at most 20 candidate titles, then "and N more".
 * A result over ``VERB_RESULT_CAP_BYTES`` is refused (``encode_result``),
