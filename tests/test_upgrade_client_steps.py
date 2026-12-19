@@ -172,10 +172,17 @@ def _spawn_dummy_service() -> subprocess.Popen:
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
 
 
+#: Outlives the subprocess test's 180 s timeout. Nothing heartbeats this lease, and its endpoint (port 1) never answers
+#: /health, so once the TTL passes any reader reaps it as an orphan. At the 3 s default a `nx upgrade` child that took
+#: longer than that to reach discover() on a loaded CI shard deleted the record, and the test reported "the
+#: service's lease record changed" (develop run 50073038962, shard 2/6).
+_STALE_LEASE_TTL_S = 600.0
+
+
 def _register_stale_service(cfg: Path, pid: int):
     """A live lease for the storage service whose version is behind this client: the exact state in which
     `nx upgrade` cycles it (`_cycle_storage_service_to_current`)."""
-    registry = ServiceRegistry(dir=cfg, tier="storage_service")
+    registry = ServiceRegistry(dir=cfg, tier="storage_service", ttl=_STALE_LEASE_TTL_S)
     scope = service_identity()
     record = registry.publish(
         scope, endpoint={"host": "127.0.0.1", "port": 1}, version="0.0.1-stale",

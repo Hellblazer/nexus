@@ -390,9 +390,12 @@ class TestTheBootstrapBuild:
         removed by ``uv cache prune``, so its survival above says something."""
         marker = world.uv_cache / "MARKER"
         marker.write_text("x")
-        subprocess.run(  # noqa: S603 — fixed argv
-            ["uv", "cache", "prune"], env=world.env(), capture_output=True, check=True, timeout=120,
+        # uv 0.14 refuses to prune a directory without the cache tag every real uv cache carries.
+        (world.uv_cache / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        proc = subprocess.run(  # noqa: S603 — fixed argv
+            ["uv", "cache", "prune"], env=world.env(), capture_output=True, text=True, timeout=120,
         )
+        assert proc.returncode == 0, f"uv cache prune exited {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"
         assert not marker.exists()
 
 
