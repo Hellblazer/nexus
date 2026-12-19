@@ -1,8 +1,0 @@
-### Added
-
-- `scripts/check_release_picks_green.py` is a refusing gate (exit 1, not report mode: it is a gate, not an accounting check). The release skill runs it at Step 7 after any cherry-pick or merge and before every push to the release branch (rules 4 and 7), and the plugin-only lane runs it after its picks. On 8.10.2 picks went into the release branch before develop CI had run on them, release-PR CI went red and the preflight and battery reran (0.7 to 1.2 h).
-- The cut point (`git merge-base <release-ref> <develop>`) is judged once, and the commits behind it print as one line. It needs a develop CI run of its own with `pytest-gate` green. A cut point with none refuses: cut at a commit that has one.
-- Java is read the way the engine skill reads it: a green Service CI run on an earlier commit with the same `service/` tree counts, because Service CI runs only on pushes that touch `service/`.
-- Each commit after the cut point is mapped to its develop twin (an ancestor of develop, the `-x` trailer, or a patch-id match). No twin and no trailer means release-only. A trailer naming a commit not on develop refuses. A trailer sha the clone lacks exits 2: fetch origin develop first.
-- A pick needs a green run on the first develop commit from its twin on, by ancestry, that has a verdict, and the release must carry nothing CI at that commit did not test: a line the pick adds that the release has and CI lacks, a deleted line CI has back, a binary or a file that differs. A develop revert refuses. A series of picks where a later one rewrites an earlier one's lines passes. The reason names the first line and counts (`N of M`).
-- Exit 2 means gh or git could not be read, which is never a pass (nexus-zzbtl).
