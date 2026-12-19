@@ -301,17 +301,18 @@ def test_with_no_map_entry_the_contract_and_index_carry_no_map_text(monkeypatch)
     assert "`map`" not in ctx
 
 
-def test_the_session_protocol_names_the_map_the_shared_brief_and_the_review_hand_back() -> None:
+def test_the_session_protocol_names_the_map_the_shared_brief_and_reading_the_round() -> None:
+    """One line, and no longer than it was: the SessionStart budget tests hold the always-on context to a ceiling that does not rise."""
     from nexus.hooks import session_context  # noqa: PLC0415
 
     line = session_context._T1_DISPATCH_PROTOCOL
     assert "\n" not in line, "the session context's first lines are the heading, this line and the lifetime line"
     assert "name its id in each brief" in line and "Before a dispatch" in line
-    assert "several dispatches share" in line and ") once, and name its id" in line, "brief text several dispatches share goes in one entry"
-    assert "copies the entries a brief names" in line
+    assert "shared brief text once" in line, "brief text several dispatches share goes in one entry"
+    assert "the hook copies it in" in line
     assert "tagged `map`" in line and "file:line" in line
-    assert "read the round's entries before acting on a hand-back" in line
-    assert "hand back their report" in line and "no T1 entry" in line
+    assert "read them before acting on a hand-back" in line
+    assert len(line.encode("utf-8")) <= 279
 
 
 def test_the_plugin_text_names_no_nexus_specific_thing() -> None:
