@@ -428,4 +428,71 @@ class PciReconcilePlannerIdTest {
         // The name-only entry point drops it too (it is the name family's rule, applied to the id kind).
         assertThat(plan(l, Map.of("c", B), rows)).contains(new Drop(leftover.name(), null, DropReason.REINDEX_LEFTOVER));
     }
+
+    // ---- nexus-zzbtl: once gate 2 holds (and the engine holds the singleton lock) no name index is built ----
+
+    /** Gate 2 held, gate 3 not, the flag as {@code Main} wires it. */
+    private static PciReconcilePlanner.IdPlanInputs stopNames(boolean gate2, Set<String> nullIds) {
+        return new PciReconcilePlanner.IdPlanInputs(gate2, nullIds, false, true);
+    }
+
+    @Test
+    void stopNames_gate2HeldGate3NotHeld_plansOnlyIdBuilds_forTheStampedCollections() {
+        var rows = List.of(liveWithId("a", 1), liveWithId("b", 2), liveWithId("c", 3));
+        var counts = Map.of("a", B, "b", B, "c", B);
+
+        var plan = planIds(leaf(), counts, rows, stopNames(true, Set.of("c")));
+
+        assertThat(plan.actions()).as("c is unstamped: no id build and, with the name family stopped, no name build either")
+            .containsExactly(buildById("a", 1), buildById("b", 2));
+        assertThat(plan.actions()).noneMatch(a -> a instanceof Build b && !b.byId());
+    }
+
+    @Test
+    void stopNames_off_isTodaysPlan_nameBuildsThenIdBuilds() {
+        var rows = List.of(liveWithId("a", 1), liveWithId("b", 2), liveWithId("c", 3));
+        var counts = Map.of("a", B, "b", B, "c", B);
+
+        var plan = planIds(leaf(), counts, rows, new PciReconcilePlanner.IdPlanInputs(true, Set.of("c"), false, false));
+
+        assertThat(plan.actions()).containsExactly(build("a"), build("b"), build("c"), buildById("a", 1), buildById("b", 2));
+        assertThat(planIds(leaf(), counts, rows, new PciReconcilePlanner.IdPlanInputs(true, Set.of("c"))).actions())
+            .as("the three-argument forms leave the flag off").isEqualTo(plan.actions());
+    }
+
+    @Test
+    void stopNames_gate2NotHeld_nameBuildsAreUnchanged() {
+        var rows = List.of(liveWithId("a", 1), liveWithId("b", 2));
+        var counts = Map.of("a", B, "b", B);
+
+        var plan = planIds(leaf(), counts, rows, stopNames(false, Set.of()));
+
+        assertThat(plan.actions()).as("before the stamp the name index is the only index a collection can get")
+            .containsExactly(build("a"), build("b"));
+    }
+
+    @Test
+    void stopNames_keepsEveryNameDropAndEveryExistingNameIndex_andRebuildsAFailedNameIndexByIdOnly() {
+        // a: valid name index, kept; small: below half, dropped by its own rule; f: a killed name build, dropped, not rebuilt by name.
+        var l = leaf(valid("a"), valid("small"), invalid("f"));
+        var rows = List.of(liveWithId("a", 1), liveWithId("small", 2), liveWithId("f", 3));
+        var counts = Map.of("a", B, "small", B / 2 - 1, "f", B);
+
+        var plan = planIds(l, counts, rows, stopNames(true, Set.of()));
+
+        assertThat(plan.actions()).contains(drop("small", DropReason.BELOW_HALF_BUILD_THRESHOLD), drop("f", DropReason.FAILED_BUILD));
+        assertThat(plan.actions()).as("the valid name index is neither dropped (gate 3 has not latched) nor rebuilt")
+            .noneMatch(a -> a instanceof Drop d && d.name().equals(name("a")))
+            .noneMatch(a -> a instanceof Build b && !b.byId());
+        assertThat(plan.actions()).contains(buildById("a", 1), buildById("f", 3));
+    }
+
+    @Test
+    void stopNames_gate3Held_stillRetiresTheNameFamily_asBefore() {
+        var l = leaf(valid("a"), validId(1));
+
+        var plan = planIds(l, Map.of("a", B), List.of(liveWithId("a", 1)), new PciReconcilePlanner.IdPlanInputs(true, Set.of(), true, true));
+
+        assertThat(plan.actions()).containsExactly(replaced("a"));
+    }
 }

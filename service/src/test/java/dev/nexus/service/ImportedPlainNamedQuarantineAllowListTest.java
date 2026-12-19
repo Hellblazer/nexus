@@ -24,7 +24,7 @@ import java.util.Map;
  * RDR-229 P2.5 (bead nexus-p2m1x.10), ruling of the RDR author 2026-11-20: an ETL import can land a collection with a
  * PLAIN name (no {@code quarantine-} prefix), content_type {@code quarantine-knowledge} and no lifecycle_state, as
  * lifecycle_state {@code quarantine}. The {@code chunks_allow_list} CHECK exempts a collection by NAME prefix
- * ({@code quarantine-}, {@code taxonomy__}) and reads no lifecycle column, so a chunk in that row is NOT exempt: it
+ * ({@code quarantine-}, the one bypass prefix since RDR-229 P4.3) and reads no lifecycle column, so a chunk in that row is NOT exempt: it
  * must satisfy the allow-list, and a retired document key on it is refused. This test pins that behaviour, and the
  * control that the same chunk in a {@code quarantine-} named collection is admitted. It is acceptable because no
  * engine path moves chunks into a plain-named quarantine row (the reaper mints only {@code quarantine-} siblings), and

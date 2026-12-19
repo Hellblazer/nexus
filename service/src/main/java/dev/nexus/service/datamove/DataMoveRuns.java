@@ -37,6 +37,7 @@ public final class DataMoveRuns {
     private static final Field<OffsetDateTime> CANCELLED_AT =
         DSL.field(DSL.name("cancelled_at"), SQLDataType.TIMESTAMPWITHTIMEZONE);
     private static final Field<Integer> SLEEP_MS = DSL.field(DSL.name("sleep_ms"), Integer.class);
+    private static final Field<Integer> THREADS = DSL.field(DSL.name("threads"), Integer.class);
     private static final Field<Boolean> PARTITION_WISE = DSL.field(DSL.name("partition_wise"), Boolean.class);
     private static final Field<Long> TOTAL = DSL.field(DSL.name("total_chunks"), Long.class);
     private static final Field<Long> DONE = DSL.field(DSL.name("total_chunks_completed"), Long.class);
@@ -44,9 +45,9 @@ public final class DataMoveRuns {
     /** What a move's active runs add up to. {@code total} grows as each run is created, so the fraction can fall. */
     public record Progress(long done, long total) { }
 
-    /** The active run of one run label. */
+    /** The active run of one run label; {@code threads} is the worker count it stores, which a resumed CALL uses. */
     public record ActiveRun(long runId, int sleepMs, OffsetDateTime completedAt, OffsetDateTime cancelledAt,
-                            boolean partitionWise, long done, long total) {
+                            boolean partitionWise, long done, long total, int threads) {
         public boolean finished() {
             return completedAt != null || cancelledAt != null;
         }
@@ -77,10 +78,10 @@ public final class DataMoveRuns {
 
     /** The active run of {@code runLabel}, or null when it has none yet (the first CALL creates it). */
     static ActiveRun activeRun(DSLContext admin, String runLabel) {
-        var r = admin.select(RUN_ID, SLEEP_MS, COMPLETED_AT, CANCELLED_AT, PARTITION_WISE, DONE, TOTAL)
+        var r = admin.select(RUN_ID, SLEEP_MS, COMPLETED_AT, CANCELLED_AT, PARTITION_WISE, DONE, TOTAL, THREADS)
             .from(RUN).where(LABEL.eq(runLabel)).and(ARCHIVED_AT.isNull()).fetchOne();
         return r == null ? null
-            : new ActiveRun(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(), r.value6(), r.value7());
+            : new ActiveRun(r.value1(), r.value2(), r.value3(), r.value4(), r.value5(), r.value6(), r.value7(), r.value8());
     }
 
     /**
@@ -120,6 +121,15 @@ public final class DataMoveRuns {
     static void setSleepMs(DSLContext admin, String runLabel, int sleepMs) {
         admin.select(DSL.function(DSL.name("dml_utils", "set_migration_run_sleep_ms"), Object.class,
             DSL.val(runLabel), DSL.val(sleepMs))).fetch();
+    }
+
+    /**
+     * {@code dml_utils.set_migration_run_threads}: the worker count an unfinished run stores, for its next CALL (a CALL's own
+     * {@code i_threads} is ignored for a run that exists). It rejects a count above {@code max_worker_processes}.
+     */
+    static void setThreads(DSLContext admin, String runLabel, int threads) {
+        admin.select(DSL.function(DSL.name("dml_utils", "set_migration_run_threads"), Object.class,
+            DSL.val(runLabel), DSL.val(threads))).fetch();
     }
 
     /** {@code dml_utils.archive_migration_run}: ends the active run of the label (cancelling it first) and frees the label. */

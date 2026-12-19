@@ -46,7 +46,8 @@ abstract class ChunkKeysTestBase extends AtomicWriteTestBase {
     static final String MODEL = "minilm-l6-v2-384";
     static final List<String> ROW_KEYS =
         List.of("origin_collection", "quarantined_at", "quarantined_by", "reaper_quarantined_at");
-    static final String TAXONOMY_PREFIX = "taxonomy" + "_".repeat(2);
+    /** A retired taxonomy collection's name prefix, for seeding one. It is no bypass prefix (RDR-229 P4.3). */
+    static final String TAXONOMY_NAME_PREFIX = "taxonomy" + "_".repeat(2);
 
     /** Gate 3 for the engine under test: false unless a test latches it (the sweep then continues by collection id). */
     protected final java.util.concurrent.atomic.AtomicBoolean latched = new java.util.concurrent.atomic.AtomicBoolean();
@@ -121,7 +122,7 @@ abstract class ChunkKeysTestBase extends AtomicWriteTestBase {
         allowed.addAll(ROW_KEYS);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("allowed_keys", allowed);
-        m.put("bypass_prefixes", List.of(TAXONOMY_PREFIX, "quarantine-"));
+        m.put("bypass_prefixes", List.of("quarantine-"));
         m.put("quarantine_implies", List.of("quarantined_by", "quarantined_at"));
         return m;
     }

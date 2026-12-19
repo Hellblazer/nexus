@@ -10,8 +10,9 @@ import java.util.regex.Pattern;
  * Whether a move is over the chunk family (RDR-246, Finishing a move): {@code nexus.chunks}, its leaves
  * ({@code chunks_m...}), the partition helpers ({@code partition_...}), the index builder ({@code pci_...}) and every table
  * with a foreign key into {@code nexus.chunks}. A DROP or ALTER on one takes ACCESS EXCLUSIVE on every chunk leaf, where it
- * queues behind a {@code CREATE INDEX CONCURRENTLY}, so a move that finishes there ends the index builders first. A move
- * counts as chunk-family when its driving table is in the family (schema {@code nexus}) or {@code on_complete} names a
+ * queues behind a {@code CREATE INDEX CONCURRENTLY}, so a move that finishes there ends the index builders first, unless its
+ * completion only validates a constraint of one foreign-key table ({@link #validatesWithoutConflict}: that locks no leaf, so
+ * it ends none). A move counts as chunk-family when its driving table is in the family (schema {@code nexus}) or {@code on_complete} names a
  * table or routine that is.
  *
  * <p>The family is the one {@code tests/test_changelog_continue_precondition_chunks_lint.py} keeps (its {@code _FK_TABLES}
@@ -70,17 +71,36 @@ final class ChunkFamily {
         "rdr229-p41-idnn-chunk_orphaned_at", "rdr229-p41-idnn-catalog_document_chunks", "rdr229-p41-idnn-topic_assignments");
 
     /**
-     * True for the P4.1 id NOT NULL moves: chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at},
-     * {@code topic_assignments}), but their completion is the validation of a CHECK of that one table. the validating statement takes SHARE UPDATE
-     * EXCLUSIVE on it, the mode {@code CREATE INDEX CONCURRENTLY} takes on the table it indexes, and that mode conflicts with itself. So the validation
-     * conflicts with no build on a chunk leaf ({@code pci_...} indexes a leaf, a different relation) and has nothing to end there or wait for (A1 fix
-     * round, review S5; Sam 2026-11-23: do not end a build that is not in the way). It does conflict with the builds of {@link IdUniqueIndexPass}
-     * on its own table, which indexes {@code topic_assignments}, {@code catalog_document_chunks} and {@code chunk_orphaned_at} themselves: the two queue
-     * behind each other and the later one waits and retries. Nothing is lost.
+     * True for the P4.1 id NOT NULL moves and for the first runs of the foreign-key tables' stamp and validation moves ({@link #FK_TABLE_NO_CONFLICT_LABELS}):
+     * chunk-family by their driving table ({@code catalog_document_chunks}, {@code chunk_orphaned_at}, {@code topic_assignments}), but their completion
+     * is the validation of a constraint of that one table. The validating statement takes SHARE UPDATE EXCLUSIVE on it, the mode
+     * {@code CREATE INDEX CONCURRENTLY} takes on the table it indexes, and that mode conflicts with itself. So the validation conflicts with no build on
+     * a chunk leaf ({@code pci_...} indexes a leaf, a different relation) and has nothing to end there or wait for (A1 fix round, review S5; Sam
+     * 2026-11-23: do not end a build that is not in the way).
+     *
+     * <p>A build on the move's own table is a different matter: an {@link IdUniqueIndexPass} build indexes {@code topic_assignments},
+     * {@code catalog_document_chunks} and {@code chunk_orphaned_at} themselves, so the validation's SHARE UPDATE EXCLUSIVE conflicts with it, and with the
+     * build's old-snapshot wait that can be a lock cycle (40P01) or three 55P03 strikes. The first runs of the four stamp moves cannot meet it: gate 2 holds that
+     * pass until the stamps have completed. A re-run ({@code <label>-rerun-N}, {@code nexus.rdr229_restamp}) registers after gate 2, when the pass can be
+     * building on its table, so that build IS in the way and a re-run ends builders like any other chunk-family move: the exemption is by exact label.
+     * (The P4.1 id NOT NULL moves are the A1 precedent's and are not re-argued here.)
      */
     static boolean validatesWithoutConflict(DataMove move) {
-        return ID_NOT_NULL_LABELS.contains(move.label());
+        return ID_NOT_NULL_LABELS.contains(move.label()) || FK_TABLE_NO_CONFLICT_LABELS.contains(move.label());
     }
+
+    /**
+     * The labels of the stamp and validation moves of the foreign-key tables, named one by one for the same reason: {@code rdr229-stamp-catalog_document_chunks},
+     * {@code rdr229-stamp-topic_assignments}, {@code rdr229-stamp-chunk_orphaned_at} (vectors-070) and {@code rdr229-fkvalidate-topic_assignments}
+     * (vectors-072). Their {@code on_complete} only VALIDATEs a constraint of the move's own table (a CHECK, or the id foreign key to
+     * {@code catalog_collections}): SHARE UPDATE EXCLUSIVE on that table, never a lock on a chunk leaf, so it conflicts with no {@code pci_...} build and ending
+     * the builders for it threw a build in flight away for nothing (nexus-zzbtl: the 8.10.4 rehearsal's PCI restart check). {@code rdr229-stamp-chunks} is
+     * not here: it validates on {@code nexus.chunks}, which reaches every leaf, and it ends the builders. A {@code -rerun-N} of one of these is not here
+     * either (see {@link #validatesWithoutConflict}).
+     */
+    static final java.util.Set<String> FK_TABLE_NO_CONFLICT_LABELS = java.util.Set.of(
+        "rdr229-stamp-catalog_document_chunks", "rdr229-stamp-topic_assignments", "rdr229-stamp-chunk_orphaned_at",
+        "rdr229-fkvalidate-topic_assignments");
 
     /** The label prefixes of the stamp moves ({@code rdr229-stamp-<table>}) and the id-twin validation moves ({@code rdr229-fkvalidate-<...>}); a re-run adds {@code -rerun-N}. */
     static final List<String> STAMP_AND_VALIDATION_LABEL_PREFIXES = List.of("rdr229-stamp-", "rdr229-fkvalidate-");

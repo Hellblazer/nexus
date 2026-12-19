@@ -6,8 +6,9 @@ import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
 
 /**
- * nexus-o5xyx.3 — one {@code session.run()} held inside the {@link OrtInitGate},
- * cancellable when shutdown begins.
+ * nexus-o5xyx.3 — a {@code session.run()} held inside the {@link OrtInitGate},
+ * cancellable when shutdown begins. A caller that makes several runs for one request (the
+ * cross-encoder opens one per sub-batch, GH #1716) opens one {@code GatedRun} for each.
  *
  * <p>Open it BEFORE the first tensor is created and let it close AFTER the last
  * tensor is released (declare it as the outermost resource), then pass

@@ -578,6 +578,26 @@ class MainPciWiringTest {
     }
 
     /**
+     * nexus-zzbtl: the name-predicate builds stop once gate 2 holds, and only for an engine that took the singleton lock (with
+     * {@code NX_ENGINE_SINGLETON_LOCK=off} or a pooler a peer may still serve names). Wired once, beside the retire, from the same inputs.
+     */
+    @Test
+    void theNameBuildsStopOnlyWithTheSingletonLockHeld_andOnceGate2HoldsOrHasLatched() throws Exception {
+        String src = code(main());
+
+        int stop = src.indexOf("pciReconciler.stopNameBuildsWhen(");
+        assertThat(stop).as("the stop is wired").isPositive();
+        assertThat(src.indexOf("pciReconciler.stopNameBuildsWhen(", stop + 1)).as("wired once").isNegative();
+        String call = src.substring(stop, src.indexOf(");", stop) + 2);
+        assertThat(call.length()).as("bounded to the call").isLessThan(200);
+        assertThat(call).as("only an engine that took the singleton lock stops: a peer may serve names under NX_ENGINE_SINGLETON_LOCK=off")
+            .contains("singletonLock != null &&");
+        assertThat(call).as("gate 2 holds now, or gate 3 has latched, from the check; no check, no stop")
+            .contains("completionCheck != null").contains("completionCheck.gate2HoldsOrLatched()").doesNotContain(".gate3()");
+        assertThat(src.indexOf("var completionCheck = startCompletionBootWork(")).as("after the check exists").isLessThan(stop);
+    }
+
+    /**
      * RDR-229 P3.5a (nexus-p2m1x.23), review SB1 (linda 2026-11-23): the ONE {@code Gate3} Main hands the service, which hands it on to
      * the rename guard, the route boundary and the repositories, is the LATCHED signal: the boot latch (read before the service is
      * built, so the signal has no unset state) until the completion check exists, then the check's {@code gate3Latched()}, which never

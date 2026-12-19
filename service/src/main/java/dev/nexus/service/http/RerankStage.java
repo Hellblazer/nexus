@@ -71,13 +71,13 @@ import java.util.Map;
  * the scorer unchanged: held rows only take slots, so the scorer is never asked for fewer
  * rows than the final cut needs.
  */
-final class RerankStage {
+public final class RerankStage {
 
     private static final Logger log = LoggerFactory.getLogger(RerankStage.class);
 
     private final Reranker reranker;   // null = no reranker configured (degrade loud)
 
-    RerankStage(Reranker reranker) {
+    public RerankStage(Reranker reranker) {
         this.reranker = reranker;
     }
 
@@ -223,7 +223,7 @@ final class RerankStage {
      * row in its input order, then {@code topK}. A degrade in any call degrades the whole result, with the
      * first error and the largest retry-after.
      */
-    Map<String, Object> applyUnion(String query, List<Map<String, Object>> primary,
+    public Map<String, Object> applyUnion(String query, List<Map<String, Object>> primary,
                                    List<Map<String, Object>> extras, Integer topK, Integer maxCandidates,
                                    int maxDocsPerCall) {
         if (extras.isEmpty()) {

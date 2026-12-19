@@ -86,12 +86,14 @@
 #    ALLOWED_TOP_LEVEL, which is the list Phase 4 shrinks. The table records
 #    them as DOCUMENT keys with on_row = unvalidated; the engine check's log
 #    mode (Phase 4) sees the enrich writer, and 6pfgb.28/.12 remove it.
-# 2. The bypass collections (taxonomy__*, quarantine-*) are exempt from
+# 2. The bypass collections were taxonomy__* and quarantine-*, exempt from
 #    normalize (db/t3._BYPASS_SCHEMA_PREFIXES). Settled: the prefixes are
-#    named once, here, under [chunk_metadata]; a test pins them equal to
+#    named once, here, under [chunk_metadata]; a test pins them against
 #    _BYPASS_SCHEMA_PREFIXES; the Java check and the CHECK exempt them;
 #    whether the sweep strips quarantine rows is settled by 6pfgb.40 (they stay
-#    unswept until it lands); taxonomy__* is never swept.
+#    unswept until it lands). RDR-229 P4.3 (nexus-p2m1x.39) took taxonomy__
+#    out: the install census read zero, so the engine no longer exempts it,
+#    and its sweep reports such a collection as blocked and never rewrites it.
 # And the question Phase 0 owes: does normalize strip doc_id and the git
 # keys on the repo PDF path? normalize does (the git_* keys are popped, doc_id
 # is cargo), but no production writer on that path calls it: HttpVectorClient
@@ -107,9 +109,10 @@ kind = "state-machine"
 version = 1
 
 [chunk_metadata]
-# Collections whose writes bypass the canonical chunk schema. Equal to
-# nexus.db.t3._BYPASS_SCHEMA_PREFIXES (pinned by a test).
-bypass_prefixes = ["taxonomy__", "quarantine-"]
+# Collections the engine's allow-list leaves alone: the quarantine prefix
+# alone (RDR-229 P4.3). A subset of nexus.db.t3._BYPASS_SCHEMA_PREFIXES, which
+# still carries the client's taxonomy__ migration-source skip (pinned by a test).
+bypass_prefixes = ["quarantine-"]
 
 [dimensions.key]
 domain = [

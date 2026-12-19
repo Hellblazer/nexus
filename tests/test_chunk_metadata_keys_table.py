@@ -18,6 +18,7 @@ from importlib import resources
 
 import pytest
 
+from nexus.db.rows.lifecycle import TAXONOMY_BYPASS_PREFIXES
 from nexus.db.t3 import _BYPASS_SCHEMA_PREFIXES
 from nexus.metadata_schema import ALLOWED_TOP_LEVEL, make_chunk_metadata, normalize
 from nexus.tables import chunk_metadata_keys as ckm
@@ -107,10 +108,20 @@ def test_normalize_strips_the_legacy_keys_when_it_is_called(key: str):
     assert key not in out
 
 
-def test_bypass_prefixes_equal_the_write_path_exemption():
-    """Inconsistency 2: one named copy, pinned to the code that applies it."""
-    assert ckm.BYPASS_PREFIXES == tuple(_BYPASS_SCHEMA_PREFIXES)
+def test_bypass_prefixes_are_the_engines_exemption_and_the_write_path_exempts_them_too():
+    """Inconsistency 2: one named copy, pinned to the code that applies it. The engine's allow-list exempts
+    ``quarantine-`` only (RDR-229 P4.3, nexus-p2m1x.39: the ``taxonomy__`` census read zero). The client's
+    write-path skip (``_BYPASS_SCHEMA_PREFIXES``) still carries ``taxonomy__`` as a migration source, so a
+    ``taxonomy__`` write is left un-normalised and the engine, not the client, refuses an off-list key."""
+    assert ckm.BYPASS_PREFIXES == ("quarantine-",)
+    assert set(ckm.BYPASS_PREFIXES) <= set(_BYPASS_SCHEMA_PREFIXES)
+    assert set(_BYPASS_SCHEMA_PREFIXES) - set(ckm.BYPASS_PREFIXES) == {"taxonomy__"}
     assert ckm.BYPASS_PREFIXES, "an empty prefix list would exempt nothing and pass"
+    assert "taxonomy__" not in ckm.BYPASS_PREFIXES
+    # The plan still names it, for an engine that predates the removal (docs/wire-contract-pending.md); the current
+    # engine accepts and ignores it. The two lists agree with the client's own copy of the retired prefix.
+    assert ckm.SENT_FOR_OLD_ENGINES == TAXONOMY_BYPASS_PREFIXES == ("taxonomy__",)
+    assert ckm.engine_plan()["bypass_prefixes"] == ["quarantine-", "taxonomy__"]
 
 
 def test_row_keys_are_the_engine_written_quarantine_keys():

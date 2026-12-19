@@ -1569,19 +1569,22 @@ public final class PgVectorRepository {
         if (chashAllow != null && chashAllow.length == 0) {
             return new Tokened<>(List.of(), 0L);
         }
-        // nexus-tko2w: section_title / section_type / page_number are answered per manifest occurrence.
-        var labelSplit = ManifestLabelStage.split(where);
-        if (!labelSplit.active()) {
-            return searchWithTokensUnlabelled(tenant, queryText, collectionNames, nResults, where, includeSourceUri,
-                                              false, null, chashAllow, excludeSensitive);
-        }
-        // nexus-p89h4: the positive part of the predicate also runs inside the search, so a rare label is found.
-        var wide = searchWithTokensUnlabelled(tenant, queryText, collectionNames,
-                                              ManifestLabelStage.widen(nResults), labelSplit.rest(), includeSourceUri,
-                                              true, ManifestPushdown.of(labelSplit.labels()), chashAllow,
-                                              excludeSensitive);
-        return new Tokened<>(labelStage().apply(tenant, wide.value(), labelSplit.labels(), nResults),
-                             wide.tokens(), wide.skippedCollections(), wide.queryVector());
+        // RDR-270: the partition's one decision line is written however the search ends.
+        return SearchPartitionDecision.around(decision -> {
+            // nexus-tko2w: section_title / section_type / page_number are answered per manifest occurrence.
+            var labelSplit = ManifestLabelStage.split(where);
+            if (!labelSplit.active()) {
+                return searchWithTokensUnlabelled(tenant, queryText, collectionNames, nResults, where, includeSourceUri,
+                                                  false, null, chashAllow, excludeSensitive, decision);
+            }
+            // nexus-p89h4: the positive part of the predicate also runs inside the search, so a rare label is found.
+            var wide = searchWithTokensUnlabelled(tenant, queryText, collectionNames,
+                                                  ManifestLabelStage.widen(nResults), labelSplit.rest(), includeSourceUri,
+                                                  true, ManifestPushdown.of(labelSplit.labels()), chashAllow,
+                                                  excludeSensitive, decision);
+            return new Tokened<>(labelStage().apply(tenant, wide.value(), labelSplit.labels(), nResults),
+                                 wide.tokens(), wide.skippedCollections(), wide.queryVector());
+        });
     }
 
     /** nexus-tko2w: stateless; answers the section_title / section_type / page_number where-keys from the manifest. */
@@ -1598,7 +1601,8 @@ public final class PgVectorRepository {
                                                                           boolean labelStageFollows,
                                                                           ManifestPushdown.Plan manifest,
                                                                           byte[][] chashAllow,
-                                                                          boolean excludeSensitive) {
+                                                                          boolean excludeSensitive,
+                                                                          SearchPartitionDecision decision) {
         if (collectionNames == null || collectionNames.isEmpty()) {
             return new Tokened<>(List.of(), 0L);
         }
@@ -1646,18 +1650,34 @@ public final class PgVectorRepository {
         final var phases = new ArmPhases();
         final boolean chashAllowed = chashAllow != null;
         final WherePlan manifestPlan = chashAllow == null && wherePlan.manifest() != null ? wherePlan : null;
+        // RDR-270: the partition may take the search once the router has sent it to the walk (not for one collection or chash_allow).
+        final var divert = chashAllow == null && collectionNames.size() > 1
+            ? new PartitionedSearch.Divert(pciIndexes, model, tenant, sel, collectionNames, decision) : null;
         Result<? extends Record> result = SearchStatementTimeoutException.<Result<? extends Record>>mapping(
             tenant, nResults, boundMs, collectionNames,
             () -> phases.route + (budget.repairStarted() ? "+exact" : ""),
             () -> runPlainSearchStatement(tenant, model, fn, dim, sel, nResults, budget, true, phases, chashAllowed,
-                                          manifestPlan));
+                                          manifestPlan, null, false, divert));
 
-        List<Map<String, Object>> rows = plainSearchRows(result);
-        // nexus-4lnn1.1.3: the vector for the recall canary's query ring. One collection: admitted to it. Several (one
-        // model, one statement): to the collection of the nearest row; none when the statement returned no row.
-        QueryVector ringVector = collectionNames.size() == 1
-            ? QueryVector.alone(model, embedResult.embeddings().get(0), collectionNames.get(0))
-            : new QueryVector(model, embedResult.embeddings().get(0), nearestCollection(result));
+        List<Map<String, Object>> rows;
+        QueryVector ringVector;
+        if (result == null) {
+            final Semaphore armGate = tenantScope.fanoutArmGate(fanoutArmPermits(System.getenv(FANOUT_ARM_PERMITS_ENV), tenantScope.poolSize()));
+            var page = PartitionedSearch.run(tenant, nResults, collectionNames, divert.plan(), defaultFanoutParallelism(),
+                RequestDeadlineProbe.currentDeadlineNanos(), defaultFanoutBudgetMs(), boundMs,
+                (arm, route, run, requestDeadlineNanos, fanoutDeadlineNanos) -> runArm(tenant, model, arm.collection(),
+                    sel.only(arm.collection()), dim, queryVec, wherePlan, nResults, requestDeadlineNanos, fanoutDeadlineNanos, boundMs,
+                    armGate, run, null, route));
+            rows = rowsOf(page);
+            ringVector = new QueryVector(model, embedResult.embeddings().get(0), page.isEmpty() ? null : page.get(0).collection());
+        } else {
+            rows = plainSearchRows(result);
+            // nexus-4lnn1.1.3: the vector for the recall canary's query ring. One collection: admitted to it. Several (one
+            // model, one statement): to the collection of the nearest row; none when the statement returned no row.
+            ringVector = collectionNames.size() == 1
+                ? QueryVector.alone(model, embedResult.embeddings().get(0), collectionNames.get(0))
+                : new QueryVector(model, embedResult.embeddings().get(0), nearestCollection(result));
+        }
         // RDR-169 G5: surface address triple additively (chash + span always; source_uri opt-in)
         enrichSearchRows(tenant, rows, includeSourceUri, labelStageFollows, excludeSensitive);
         return new Tokened<>(rows, embedResult.tokens(), skippedCollections, ringVector);
@@ -1712,7 +1732,7 @@ public final class PgVectorRepository {
                                                              boolean forceExact,
                                                              WherePlan manifestWhere) {
         return runPlainSearchStatement(tenant, model, fn, dim, sel, nResults, statementTimeoutMs,
-                                       rebindBeforeExactRerun, phases, forceExact, manifestWhere, null);
+                                       rebindBeforeExactRerun, phases, forceExact, manifestWhere, null, false, null);
     }
 
     /**
@@ -1721,6 +1741,10 @@ public final class PgVectorRepository {
      * statement (a forced EXPLAIN of this very statement under this transaction's settings).
      * The plan check's sample is skipped, and the nexus-bq06h empty-page repair is not taken, so a walk that returns
      * nothing is read as nothing rather than as the exact answer.
+     *
+     * <p>RDR-270: {@code forceHnsw} skips the router probe and walks (a PCI arm; the walk is still wide when the arm-time check finds no
+     * valid index). {@code divert}, when not null, is asked once the probe has sent the statement to the walk: true means the partition
+     * runs instead, so the statement returns {@code null} unrun and its transaction closes; false lets it go on in this transaction.
      */
     private Result<? extends Record> runPlainSearchStatement(String tenant, String model, org.jooq.Table<?> fn,
                                                              int dim, CollectionSelector sel,
@@ -1730,7 +1754,9 @@ public final class PgVectorRepository {
                                                              ArmPhases phases,
                                                              boolean forceExact,
                                                              WherePlan manifestWhere,
-                                                             CanaryHook canary) {
+                                                             CanaryHook canary,
+                                                             boolean forceHnsw,
+                                                             java.util.function.BooleanSupplier divert) {
         final long setupStartNanos = System.nanoTime();
         // RDR-227 Step 1: a statement over exactly one collection that has no valid per-collection index walks
         // the shared leaf index, filtered down to that collection, and stops at the first rows the filter
@@ -1785,7 +1811,7 @@ public final class PgVectorRepository {
                 phases.setupNanos = startNanos - setupStartNanos;
                 phases.efSearch = efSearch;
             }
-            int exactMaxRows = Math.max(PgSession.searchExactMaxRows(), routeBound);
+            int exactMaxRows = forceHnsw ? 0 : Math.max(PgSession.searchExactMaxRows(), routeBound);
             int probedRows = -1;
             boolean exact = false;
             boolean completed = false;
@@ -1798,6 +1824,10 @@ public final class PgVectorRepository {
                 } else if (exactMaxRows > 0) {
                     probedRows = probeSelectedRows(ctx, dim, sel, model, tenant, exactMaxRows);
                     exact = probedRows <= exactMaxRows;
+                    if (!exact && divert != null && divert.getAsBoolean()) {
+                        completed = true;
+                        return null;   // RDR-270: the partition runs, outside this transaction
+                    }
                 }
                 statementStartNanos = System.nanoTime();
                 statementStarted = true;
@@ -2010,7 +2040,7 @@ public final class PgVectorRepository {
         org.jooq.Table<?> fn = plainSearchFn(entry.dimension(), Vector.of(query), sel, planWhere(null), k,
             entry.embeddingModel(), target.tenant());
         return runPlainSearchStatement(target.tenant(), entry.embeddingModel(), fn, entry.dimension(), sel, k,
-            PciCanaryPolicy.statementTimeoutMs(exact), false, phases, exact, null, hook);
+            PciCanaryPolicy.statementTimeoutMs(exact), false, phases, exact, null, hook, false, null);
     }
 
     private static List<PciCanary.Hit> canaryHits(Result<? extends Record> result) {
@@ -3350,79 +3380,66 @@ public final class PgVectorRepository {
         int workers = Math.max(1, Math.min(Math.min(parallelism, tenantScope.poolSize()), tasks.size()));
         Semaphore armGate = tenantScope.fanoutArmGate(
             fanoutArmPermits(System.getenv(FANOUT_ARM_PERMITS_ENV), tenantScope.poolSize()));
-        AtomicInteger cursor = new AtomicInteger();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         long[] armNanos = new long[n];
         long[] lexicalArmNanos = new long[n];
         ArmPhases[] armPhases = new ArmPhases[n];
         if (!tasks.isEmpty()) {
-            try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-                for (int w = 0; w < workers; w++) {
-                    pool.submit(() -> {
-                        // Stop launching new arms after a whole-request failure AND once the
-                        // fan-out budget is spent.
-                        while (failure.get() == null && fanoutDeadlineNanos - System.nanoTime() > 0L) {
-                            int slot = cursor.getAndIncrement();
-                            if (slot >= tasks.size()) {
-                                return;
-                            }
-                            ArmTask task = tasks.get(slot);
-                            if (task.probe()) {
-                                LexicalGateProbe.runShared(tenantScope, share, tenant, model, dims[runnable.get(0)], gateText,
-                                    allSel.restrictedTo(runnable.stream().map(cols::get).toList()), wherePlan,
-                                    settings.selectiveGateMax(), settings.probeWorkers(), requestDeadlineNanos,
-                                    fanoutDeadlineNanos, searchBoundMs, armGate);
-                                continue;
-                            }
-                            int i = task.slot();
-                            String col = cols.get(i);
-                            ArmRun run = new ArmRun();
-                            long armStart = System.nanoTime();
-                            if (task.lexical()) {
-                                try {
-                                    lexicalLeg.accept(i, runLexicalArm(tenant, model, col, allSel.only(col), dims[i], queryVec,
-                                        gateText, wherePlan, perCollectionK, requestDeadlineNanos,
-                                        fanoutDeadlineNanos, searchBoundMs, armGate, run, chashAllow,
-                                        settings.selectiveGateMax(), share));
-                                } catch (Throwable t) {
-                                    settleArmFailure(t, col, run, fanoutBudgetMs,
-                                                     (kind, text) -> lexicalLeg.error(i, kind, text), failure);
-                                } finally {
-                                    lexicalArmNanos[i] = System.nanoTime() - armStart;
-                                }
-                                continue;
-                            }
-                            try {
-                                List<Candidate> rows = null;
-                                if (topicArm != null) {
-                                    if (topicRoute.routes(col) && !isCodeCollection(tenant, col)) {
-                                        var attempt = topicArm.attempt(tenant, model, col, dims[i], qv, queryVec,
-                                            perCollectionK, excludeSensitive, topicRoute, requestDeadlineNanos,
-                                            fanoutDeadlineNanos, searchBoundMs, armGate, run);
-                                        merger.route(i, attempt);
-                                        rows = attempt.rows();
-                                    } else {
-                                        merger.route(i, TopicRouteArm.Attempt.SKIPPED);
-                                    }
-                                }
-                                if (rows == null) {
-                                    rows = runArm(tenant, model, col, allSel.only(col), dims[i], queryVec, wherePlan,
-                                                  perCollectionK, requestDeadlineNanos,
-                                                  fanoutDeadlineNanos, searchBoundMs, armGate, run,
-                                                  chashAllow);
-                                }
-                                merger.accept(i, col, thresholdMap.get(col), rows);
-                            } catch (Throwable t) {
-                                settleArmFailure(t, col, run, fanoutBudgetMs,
-                                                 (kind, text) -> merger.error(i, col, kind, text), failure);
-                            } finally {
-                                armNanos[i] = System.nanoTime() - armStart;
-                                armPhases[i] = run.phases;
-                            }
-                        }
-                    });
+            ArmWorkerLoop.run(workers, tasks.size(), fanoutDeadlineNanos, failure, slot -> {
+                ArmTask task = tasks.get(slot);
+                if (task.probe()) {
+                    LexicalGateProbe.runShared(tenantScope, share, tenant, model, dims[runnable.get(0)], gateText,
+                        allSel.restrictedTo(runnable.stream().map(cols::get).toList()), wherePlan,
+                        settings.selectiveGateMax(), settings.probeWorkers(), requestDeadlineNanos,
+                        fanoutDeadlineNanos, searchBoundMs, armGate);
+                    return;
                 }
-            }  // close() joins every worker: no arm outlives the request
+                int i = task.slot();
+                String col = cols.get(i);
+                ArmRun run = new ArmRun();
+                long armStart = System.nanoTime();
+                if (task.lexical()) {
+                    try {
+                        lexicalLeg.accept(i, runLexicalArm(tenant, model, col, allSel.only(col), dims[i], queryVec,
+                            gateText, wherePlan, perCollectionK, requestDeadlineNanos,
+                            fanoutDeadlineNanos, searchBoundMs, armGate, run, chashAllow,
+                            settings.selectiveGateMax(), share));
+                    } catch (Throwable t) {
+                        settleArmFailure(t, col, run, fanoutBudgetMs,
+                                         (kind, text) -> lexicalLeg.error(i, kind, text), failure);
+                    } finally {
+                        lexicalArmNanos[i] = System.nanoTime() - armStart;
+                    }
+                    return;
+                }
+                try {
+                    List<Candidate> rows = null;
+                    if (topicArm != null) {
+                        if (topicRoute.routes(col) && !isCodeCollection(tenant, col)) {
+                            var attempt = topicArm.attempt(tenant, model, col, dims[i], qv, queryVec,
+                                perCollectionK, excludeSensitive, topicRoute, requestDeadlineNanos,
+                                fanoutDeadlineNanos, searchBoundMs, armGate, run);
+                            merger.route(i, attempt);
+                            rows = attempt.rows();
+                        } else {
+                            merger.route(i, TopicRouteArm.Attempt.SKIPPED);
+                        }
+                    }
+                    if (rows == null) {
+                        rows = runArm(tenant, model, col, allSel.only(col), dims[i], queryVec, wherePlan,
+                                      perCollectionK, requestDeadlineNanos,
+                                      fanoutDeadlineNanos, searchBoundMs, armGate, run,
+                                      chashAllow, PartitionedSearch.Route.ROUTER);
+                    }
+                    merger.accept(i, col, thresholdMap.get(col), rows);
+                } catch (Throwable t) {
+                    settleArmFailure(t, col, run, fanoutBudgetMs,
+                                     (kind, text) -> merger.error(i, col, kind, text), failure);
+                } finally {
+                    armNanos[i] = System.nanoTime() - armStart;
+                    armPhases[i] = run.phases;
+                }
+            });
         }
         Throwable failed = failure.get();
         if (failed != null) {
@@ -3726,7 +3743,7 @@ public final class PgVectorRepository {
                                    Vector queryVec,
                                    WherePlan wherePlan, int k, long requestDeadlineNanos,
                                    long fanoutDeadlineNanos, int searchBoundMs, Semaphore armGate,
-                                   ArmRun run, byte[][] chashAllow) {
+                                   ArmRun run, byte[][] chashAllow, PartitionedSearch.Route route) {
         org.jooq.Table<?> fn = chashAllow == null
             ? plainSearchFn(dim, queryVec, sel, wherePlan, k, model, tenant)
             : chashAllowedSearchFn(dim, queryVec, chashAllow, sel, wherePlan, k, model, tenant);
@@ -3740,8 +3757,9 @@ public final class PgVectorRepository {
                 run.limiter = bound.limiter();
                 run.boundMs = bound.timeoutMs();
                 return bound.timeoutMs();
-            }, true, run.phases, chashAllow != null,
-                chashAllow == null && wherePlan.manifest() != null ? wherePlan : null));
+            }, true, run.phases, chashAllow != null || route == PartitionedSearch.Route.EXACT,
+                chashAllow == null && wherePlan.manifest() != null ? wherePlan : null, null,
+                route == PartitionedSearch.Route.HNSW, null));
         } finally {
             armGate.release();
         }

@@ -19,8 +19,9 @@ import pytest
 
 import nexus.search_engine as se
 from nexus.db import http_vector_client as hvc
-from nexus.db.engine_errors.vector_errors import search_statement_timeout_from_body
+from nexus.db.engine_errors.vector_errors import search_fanout_exhausted_from_body, search_statement_timeout_from_body
 from nexus.mcp.core import _grouped_combined_query
+from nexus.retry import _is_retryable_vector_error
 from nexus.search_engine import search_cross_corpus
 
 pytestmark = pytest.mark.usefixtures("cloud_mode", "named_collection_rows")  # RDR-229 P2.9: prefix-named fixtures get a catalog row, so no tenant
@@ -237,3 +238,168 @@ def test_any_other_service_error_keeps_the_per_collection_fallback(monkeypatch) 
 
     assert len(engine.search_calls) == 1 + len(cols), "one combined call, then one per collection"
     assert {r.id for r in results} == {f"{c}-0" for c in cols[1:]}
+
+
+# ── search_fanout_exhausted: the same sites decide for the sibling class (RDR-270 Step 5) ───────────────────────────
+
+_FANOUT = {
+    "error": "the search ran out of fan-out before every collection finished; no partial page is served, retry",
+    "reason": "search_fanout_exhausted", "collection_count": 3, "route": "partitioned:3",
+    "collections": ["knowledge__c0__voyage-context-3__v1"], "cut": "fanout_budget", "bound_ms": 20000,
+}
+
+
+def _fanout_error():
+    return _http_error("/v1/vectors/search", 503, _FANOUT)
+
+
+def test_the_fanout_factory_reads_the_body_and_none_for_anything_else() -> None:
+    exc = search_fanout_exhausted_from_body("/v1/vectors/search", 503, _FANOUT)
+    assert isinstance(exc, hvc.SearchFanoutExhausted) and isinstance(exc, hvc.VectorServiceError)
+    assert (exc.code, exc.reason, exc.cut, exc.bound_ms, exc.collection_count, exc.route) == (
+        503, "search_fanout_exhausted", "fanout_budget", 20000, 3, "partitioned:3",
+    )
+    assert exc.collections == ("knowledge__c0__voyage-context-3__v1",)
+    assert exc.engine_body == _FANOUT
+    assert "Engine: the search ran out of fan-out" in str(exc)
+    assert "dim" not in str(exc).lower()
+    assert search_fanout_exhausted_from_body("/v1/vectors/search", 500, _FANOUT) is None
+    assert search_fanout_exhausted_from_body("/v1/vectors/search", 503, {"reason": "search_statement_timeout"}) is None
+    assert search_fanout_exhausted_from_body("/v1/vectors/search", 503, {"error": "edge"}) is None
+    assert search_fanout_exhausted_from_body("/v1/vectors/search", 503, ["search_fanout_exhausted"]) is None
+    assert search_statement_timeout_from_body("/v1/vectors/search", 503, _FANOUT) is None, "each factory reads only its own reason"
+
+
+def test_a_fanout_body_with_detail_fields_of_the_wrong_type_reads_them_as_absent() -> None:
+    body = {
+        "reason": "search_fanout_exhausted", "cut": 7, "bound_ms": "20000", "collection_count": True,
+        "route": ["x"], "collections": "knowledge__c0",
+    }
+    exc = search_fanout_exhausted_from_body("/v1/vectors/search", 503, body)
+    assert exc is not None
+    assert (exc.cut, exc.bound_ms, exc.collection_count, exc.route, exc.collections) == (None, None, None, None, None)
+    mixed = search_fanout_exhausted_from_body("/v1/vectors/search", 503, {"reason": "search_fanout_exhausted", "collections": ["a", 3, "b"]})
+    assert mixed is not None and mixed.collections == ("a", "b")
+
+
+def test_a_fanout_cut_batch_is_one_request_and_every_collection_in_it_is_failed(monkeypatch) -> None:
+    """The refan exemption (nexus-w47y6.5): a per-collection call is another statement over the same tables, and the
+    engine is already out of fan-out. One combined request, no eight-at-a-time reissue."""
+    slow = [f"knowledge__c{i}__voyage-context-3__v1" for i in range(3)]
+    healthy = [f"code__c{i}__voyage-code-3__v1" for i in range(2)]
+    engine = _Engine(monkeypatch, slow=set(slow), slow_error=_fanout_error)
+    diagnostics: list = []
+
+    results = _run(engine, slow + healthy, diagnostics)
+
+    assert [c for c in engine.search_calls if set(c) & set(slow)] == [slow], "no per-collection reissue"
+    assert len(engine.search_calls) == 2
+    assert {r.id for r in results} == {f"{c}-0" for c in healthy}
+    assert sorted(diagnostics[0].failed_collections) == sorted(slow)
+
+
+def test_every_collection_fanout_cut_raises_one_typed_error_with_the_sentence_once(monkeypatch) -> None:
+    cols = [f"knowledge__c{i}__voyage-context-3__v1" for i in range(41)]
+    engine = _Engine(monkeypatch, slow=set(cols), slow_error=_fanout_error)
+
+    with pytest.raises(hvc.SearchFanoutExhausted) as caught:
+        _run(engine, cols)
+
+    exc = caught.value
+    assert isinstance(exc, hvc.VectorServiceError)
+    assert not isinstance(exc, hvc.SearchStatementTimeout)
+    assert (exc.code, exc.reason, exc.cut, exc.bound_ms, exc.route) == (503, "search_fanout_exhausted", "fanout_budget", 20000, "partitioned:3")
+    assert exc.collection_count == 41, "the call's count of failed collections, not one statement's figure"
+    assert str(exc).startswith("all 41 collections failed: ")
+    assert str(exc).count("Try again shortly") == 1, "the sentence is stated once, not once per collection"
+    assert str(exc).count(_FANOUT["error"]) == 1, "the engine's text too"
+    assert len(str(exc)) < 600
+    assert engine.search_calls == [cols]
+
+
+def test_a_mix_of_statement_timeout_and_fanout_cut_raises_the_retryable_class(monkeypatch) -> None:
+    """Settled by this test (nexus-w47y6.17): a statement timeout is not resent and a fan-out cut is, so a call in which
+    every collection failed one way or the other is reported as the retryable class, with the fan-out figures."""
+    timed = "knowledge__c0__voyage-context-3__v1"
+    cut = "code__c1__voyage-code-3__v1"
+    engine = _Engine(monkeypatch, slow={timed})
+    real = hvc._request
+
+    def _mixed(method, path, *, tenant, timeout, body):
+        if method == "POST" and path == "/v1/vectors/search" and cut in body["collections"]:
+            raise _fanout_error()
+        return real(method, path, tenant=tenant, timeout=timeout, body=body)
+
+    monkeypatch.setattr(hvc, "_request", _mixed)
+
+    with pytest.raises(hvc.SearchFanoutExhausted) as caught:
+        _run(engine, [timed, cut])
+
+    exc = caught.value
+    assert str(exc).startswith("all 2 collections failed: ")
+    assert exc.collection_count == 2
+    assert (exc.cut, exc.bound_ms, exc.route) == ("fanout_budget", 20000, "partitioned:3")
+    assert "statement bound" in str(exc) and "ran out of fan-out" in str(exc), "both causes are named"
+
+
+def test_a_mix_of_fanout_cut_and_other_failures_stays_a_generic_all_failed_error(monkeypatch) -> None:
+    cut = "knowledge__c0__voyage-context-3__v1"
+    bad = "code__c1__voyage-code-3__v1"
+    engine = _Engine(monkeypatch, slow={cut}, slow_error=_fanout_error)
+    real = hvc._request
+
+    def _mixed(method, path, *, tenant, timeout, body):
+        if method == "POST" and path == "/v1/vectors/search" and bad in body["collections"]:
+            raise _http_error(path, 400, {"error": "boom"})
+        return real(method, path, tenant=tenant, timeout=timeout, body=body)
+
+    monkeypatch.setattr(hvc, "_request", _mixed)
+
+    with pytest.raises(hvc.VectorServiceError, match="all 2 collections failed") as caught:
+        _run(engine, [cut, bad])
+
+    assert not isinstance(caught.value, (hvc.SearchFanoutExhausted, hvc.SearchStatementTimeout))
+
+
+def test_a_fanout_cut_does_not_poison_a_collection_whatever_its_text_says(monkeypatch) -> None:
+    col = "knowledge__dim-notes__voyage-context-3__v1"
+    engine = _Engine(
+        monkeypatch, slow={col},
+        slow_error=lambda: _http_error("/v1/vectors/search", 503, {**_FANOUT, "error": "the 768-dim query vector was cut"}),
+    )
+    with pytest.raises(hvc.SearchFanoutExhausted) as caught:
+        _run(engine, [col])
+    assert "dim" in str(caught.value).lower(), "the text would read as a dimension mismatch"
+    assert col not in se._poisoned_collections
+    exc = hvc.SearchFanoutExhausted("the embedder compared a 768-dim query vector over dim-notes")
+    assert se._is_permanent_poisoning_error(exc) is False
+
+
+def test_a_fanout_cut_on_the_per_collection_route_is_one_request(monkeypatch) -> None:
+    monkeypatch.setenv("NX_SEARCH_PER_COLLECTION", "1")
+    cols = [f"knowledge__c{i}__voyage-context-3__v1" for i in range(3)]
+    paths: list[str] = []
+    client = hvc.HttpVectorClient()
+
+    def _fake_request(method, path, *, tenant, timeout, body):
+        paths.append(path)
+        raise _fanout_error()
+
+    monkeypatch.setattr(hvc, "_request", _fake_request)
+    engine = type("E", (), {"client": client})()
+
+    with pytest.raises(hvc.SearchFanoutExhausted):
+        _run(engine, cols)
+
+    assert paths == ["/v1/vectors/search-per-collection"], paths
+    assert client._per_collection_written_off() is False
+
+
+def test_the_retry_classifier_is_unchanged_the_timeout_is_final_and_the_fanout_cut_is_retryable() -> None:
+    """retry.py does not change in RDR-270 Step 5: only ``search_statement_timeout`` is non-retryable. The resend cap for
+    ``search_fanout_exhausted`` lives in the gateway ladder, the one place a search is resent."""
+    cut = search_fanout_exhausted_from_body("/v1/vectors/search", 503, _FANOUT)
+    timed_out = search_statement_timeout_from_body("/v1/vectors/search", 503, _TIMEOUT)
+    assert cut is not None and timed_out is not None
+    assert _is_retryable_vector_error(cut) is True
+    assert _is_retryable_vector_error(timed_out) is False

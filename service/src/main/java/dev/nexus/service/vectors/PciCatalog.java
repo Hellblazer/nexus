@@ -760,6 +760,9 @@ public final class PciCatalog {
         private final int validIdCount;
         private final Set<String> validIds;
         private final Set<String> invalidIds;
+        /** RDR-270: the leaves' published required sets, by {@link PciCatalog#leafKey}; attached once by {@link #read()} before the snapshot is shared. */
+        private volatile Map<String, LeafRequiredSet> requiredSets = Map.of();
+        private volatile boolean requiredSetsUnread;
 
         Snapshot(List<Leaf> leaves) {
             this.leaves = List.copyOf(leaves);
@@ -816,6 +819,30 @@ public final class PciCatalog {
             this.validIdCount = validIdIndexes;
             this.validIds = Collections.unmodifiableSet(validIdKeys);
             this.invalidIds = Collections.unmodifiableSet(invalidIdKeys);
+        }
+
+        /** The leaf's required set as the read saw it, with no age check (the sweep's read half judges the age); empty when the read saw none. */
+        @Override
+        public Optional<LeafRequiredSet> requiredSet(String model, String tenant) {
+            return Optional.ofNullable(requiredSets.get(leafKey(model, tenant)));
+        }
+
+        void attachRequiredSets(Map<String, LeafRequiredSet> sets) {
+            this.requiredSets = Map.copyOf(sets);
+        }
+
+        /** The required sets this snapshot carries, by {@link PciCatalog#leafKey}. */
+        Map<String, LeafRequiredSet> requiredSets() {
+            return requiredSets;
+        }
+
+        /** The required-set table could not be read with this snapshot: {@link PciIndexSweep} carries its previous sets over. */
+        void markRequiredSetsUnread() {
+            this.requiredSetsUnread = true;
+        }
+
+        boolean requiredSetsUnread() {
+            return requiredSetsUnread;
         }
 
         /** True when a valid id-predicate index exists for exactly this (model, tenant, collection id). */
@@ -1032,6 +1059,11 @@ public final class PciCatalog {
         return PREFIX + HexFormat.of().formatHex(sha256.digest()).substring(0, HASH_HEX_DIGITS);
     }
 
+    /** The key of a leaf's published required set (RDR-270): its model and tenant, as {@link #idKey} keys an id index. */
+    static String leafKey(String model, String tenant) {
+        return model + '\u0000' + tenant;
+    }
+
     /**
      * The key gate 3 compares: {@code model NUL tenant NUL id}. Keeps one tenant's collection from another's, and an id
      * index apart from a name index of the same collection (which has no key here).
@@ -1205,6 +1237,12 @@ public final class PciCatalog {
                 DSLContext ctx = DSL.using(conn, SQLDialect.POSTGRES);
                 SweepBounds.applyStatementTimeout(ctx, readBound);
                 Snapshot snapshot = read(ctx);
+                Map<String, LeafRequiredSet> sets = PciRequiredSetStore.read(ctx);   // RDR-270: after the index read, which it never fails
+                if (sets == null) {
+                    snapshot.markRequiredSetsUnread();
+                } else {
+                    snapshot.attachRequiredSets(sets);
+                }
                 conn.commit();
                 return snapshot;
             } catch (RuntimeException e) {

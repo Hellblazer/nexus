@@ -267,6 +267,58 @@ class HttpUtilTest {
             .contains("\"error\":\"the label 'knowledge__x__m__v1' is held by a retired collection that still has content (chunks)");
     }
 
+    // ── sendTypedDbError: ONNX admission timeout is not a database pool timeout (GH #1716) ──
+
+    @Test
+    void sendTypedDbError_onnxAdmissionTimeout_is503WithItsOwnEventAndBody() throws Exception {
+        CapturingExchange ex = new CapturingExchange();
+        var events = new java.util.ArrayList<String>();
+        org.slf4j.Logger recording = recordingLogger(events);
+        Throwable timeout = new dev.nexus.service.vectors.OnnxAdmissionTimeoutException(
+            "interactive embedWithUsage", 10000);
+
+        boolean handled = HttpUtil.sendTypedDbError(ex, timeout, recording, "vector_handler", "op=/search");
+
+        assertThat(handled).isTrue();
+        assertThat(ex.status).isEqualTo(503);
+        assertThat(ex.bodyString()).contains("ONNX admission").doesNotContain("database connection pool");
+        assertThat(events).hasSize(1);
+        assertThat(events.get(0))
+            .startsWith("event=vector_handler_onnx_admission_timeout")
+            .contains("local ONNX admission queue full for interactive embedWithUsage after 10000ms")
+            .doesNotContain("_pool_exhausted");
+        // Still retryable everywhere isPoolExhausted decides that.
+        assertThat(HttpUtil.isPoolExhausted(timeout)).isTrue();
+    }
+
+    @Test
+    void sendTypedDbError_aRealDatabasePoolTimeoutKeepsItsPoolEventAndBody() throws Exception {
+        CapturingExchange ex = new CapturingExchange();
+        var events = new java.util.ArrayList<String>();
+        Throwable pool = new RuntimeException("jOOQ",
+            new java.sql.SQLTransientConnectionException("HikariPool-1 - Connection is not available"));
+
+        boolean handled = HttpUtil.sendTypedDbError(ex, pool, recordingLogger(events), "vector_handler", "op=/search");
+
+        assertThat(handled).isTrue();
+        assertThat(ex.status).isEqualTo(503);
+        assertThat(ex.bodyString()).contains("database connection pool exhausted, retry");
+        assertThat(events.get(0)).startsWith("event=vector_handler_pool_exhausted");
+    }
+
+    /** A Logger that records the formatted message of each warn(format, args...) call. */
+    private static org.slf4j.Logger recordingLogger(java.util.List<String> sink) {
+        return (org.slf4j.Logger) java.lang.reflect.Proxy.newProxyInstance(
+            HttpUtilTest.class.getClassLoader(), new Class<?>[]{org.slf4j.Logger.class},
+            (proxy, method, args) -> {
+                if (method.getName().equals("warn") && args != null && args.length == 2
+                        && args[0] instanceof String fmt && args[1] instanceof Object[] values) {
+                    sink.add(org.slf4j.helpers.MessageFormatter.arrayFormat(fmt, values).getMessage());
+                }
+                return null;
+            });
+    }
+
     // ── minimal capturing HttpExchange (mirrors AspectHandlerEnqueueErrorTest) ─
 
     private static final class CapturingExchange extends HttpExchange {

@@ -158,6 +158,17 @@ class LocalOnnxAdmissionTest {
         assertThat(e.getMessage()).contains("interactive embed").contains("250");
     }
 
+    @Test
+    void admissionTimeoutException_hasItsOwnTypeSoTheLogCanNameOnnxAdmission() {
+        RuntimeException e = LocalOnnxAdmission.admissionTimeoutException("interactive rerank", 250);
+        assertThat(e).isInstanceOf(OnnxAdmissionTimeoutException.class);
+        assertThat(OnnxAdmissionTimeoutException.isCausedBy(e)).isTrue();
+        assertThat(OnnxAdmissionTimeoutException.isCausedBy(new RuntimeException("wrapped", e))).isTrue();
+        assertThat(OnnxAdmissionTimeoutException.isCausedBy(
+                new RuntimeException("db", new SQLTransientConnectionException("pool")))).isFalse();
+        assertThat(OnnxAdmissionTimeoutException.isCausedBy(null)).isFalse();
+    }
+
     // ── real entry points ────────────────────────────────────────────────
 
     @Test

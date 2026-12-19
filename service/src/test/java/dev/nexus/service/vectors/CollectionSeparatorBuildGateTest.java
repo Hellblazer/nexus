@@ -21,7 +21,7 @@ import java.util.stream.Stream;
  *
  * <p>{@link CollectionParseGateTest#countDunderLiterals} counts string literals that hold two underscores.
  * {@code ChunkKeyPlan} declares {@code COLLECTION_SEPARATOR = "_".repeat(2)} so that its source holds no such literal, and
- * then builds {@code TAXONOMY_PREFIX} and {@code PREFIX_SHAPE} from the constant. The literal census saw none of the three,
+ * then builds {@code RETIRED_TAXONOMY_PREFIX} and {@code PREFIX_SHAPE} from the constant. The literal census saw none of the three,
  * so a prefix rule could live there with the gate at its pinned count. This census counts the build ({@code "_".repeat(2)})
  * and each use of the constant (its declaration is the build, not a use), comment-blanked, per file, reduce-only in both
  * directions like the literal census (a file at zero carries no entry).
@@ -36,7 +36,8 @@ class CollectionSeparatorBuildGateTest {
 
     /**
      * Per-file declared count, measured at develop {@code 118701321}: {@code ChunkKeyPlan.java} 3, the {@code "_".repeat(2)}
-     * build at its declaration, the {@code TAXONOMY_PREFIX} use and the {@code PREFIX_SHAPE} use.
+     * build at its declaration, the {@code RETIRED_TAXONOMY_PREFIX} use (the recogniser the sweep refuses by, no longer a
+     * bypass prefix: RDR-229 P4.3, nexus-p2m1x.39; the count is unchanged) and the {@code PREFIX_SHAPE} use.
      */
     private static final Map<String, Integer> BUILT_SEPARATOR_CENSUS =
         Map.of("dev/nexus/service/vectors/ChunkKeyPlan.java", 3);

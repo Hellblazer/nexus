@@ -82,6 +82,72 @@ class OwnerStamperBranchOutcomeTest {
         assertThat(kinds(t)).endsWith("clear");
     }
 
+    /**
+     * The incident of 2026-12-16 through the real hook: D's green posted with {@code carried: null} while the gated run was
+     * still in flight on B, and B settles as a cancelled row (no verdict of its own). The hook still re-decides on that row,
+     * and the clear at D lands once.
+     */
+    @Test
+    void aCancelledIntermediateRowClearsTheRedThroughTheHookOnceTheCarriedRunIsKnownGreen() {
+        String t = se.tenant();
+        String l = se.env.seat(t, "lead");
+        String a = se.env.seat(t, "alpha");
+        String c = se.env.seat(t, "carol");
+        se.form(t, l, a, c);
+        String green = "\"carried\":[[\"Service CI\",1,\"success\",\"G\"]]";
+        se.push(t, StamperEnv.BASE, "G", "G0", "sess-alpha");
+        se.doneRow(t, StamperEnv.BASE, "G", "success", "success", runs("G", "[1,1,\"CI\",\"success\"],[2,1,\"Service CI\",\"success\"]", null));
+        se.push(t, StamperEnv.BASE, "A", "G", "sess-alpha");
+        se.doneRow(t, StamperEnv.BASE, "A", "failure", "failure", runs("A", "[3,1,\"CI\",\"failure\"]", green));
+        assertThat(kinds(t)).containsExactly("owner");
+        se.push(t, StamperEnv.BASE, "B", "A", "sess-carol");
+        se.push(t, StamperEnv.BASE, "D", "B", "sess-carol");
+
+        se.doneRow(t, StamperEnv.BASE, "D", "success", null, runs("D", "[5,1,\"CI\",\"success\"]", "\"carried\":null"));
+        assertThat(kinds(t)).as("B has not settled: Service CI's result is unknown").containsExactly("owner");
+
+        se.doneRow(t, StamperEnv.BASE, "B", "cancelled", null, runs("B", "[4,1,\"CI\",\"cancelled\"],[6,1,\"Service CI\",\"success\"]", null));
+        assertThat(kinds(t)).as("B's cancelled row is no verdict, and the hook still re-decides on it").endsWith("clear");
+        assertThat(se.ownerRows(t, StamperEnv.BASE).getLast().sha()).isEqualTo("D");
+
+        se.doneRow(t, StamperEnv.BASE, "B", "cancelled", null, runs("B", "[4,1,\"CI\",\"cancelled\"],[6,1,\"Service CI\",\"success\"]", null));
+        assertThat(kinds(t).stream().filter("clear"::equals).count()).as("a second no-verdict row posts no second clear").isEqualTo(1);
+    }
+
+    /**
+     * The same incident when B settles red on CI with Service CI green: B's row is a counted red verdict, not a no-verdict
+     * row, and the hook's evaluation on it finds D's green read again from B's and A's rows and clears at D.
+     */
+    @Test
+    void aRedIntermediateRowWithTheGatedWorkflowGreenClearsTheRedAtTheDescendantThroughTheHook() {
+        String t = se.tenant();
+        String l = se.env.seat(t, "lead");
+        String a = se.env.seat(t, "alpha");
+        String c = se.env.seat(t, "carol");
+        se.form(t, l, a, c);
+        String green = "\"carried\":[[\"Service CI\",1,\"success\",\"G\"]]";
+        se.push(t, StamperEnv.BASE, "G", "G0", "sess-alpha");
+        se.doneRow(t, StamperEnv.BASE, "G", "success", "success", runs("G", "[1,1,\"CI\",\"success\"],[2,1,\"Service CI\",\"success\"]", null));
+        se.push(t, StamperEnv.BASE, "A", "G", "sess-alpha");
+        se.doneRow(t, StamperEnv.BASE, "A", "failure", "failure", runs("A", "[3,1,\"CI\",\"failure\"]", green));
+        se.push(t, StamperEnv.BASE, "B", "A", "sess-carol");
+        se.push(t, StamperEnv.BASE, "D", "B", "sess-carol");
+        se.doneRow(t, StamperEnv.BASE, "D", "success", null, runs("D", "[5,1,\"CI\",\"success\"]", "\"carried\":null"));
+        assertThat(kinds(t)).as("B has not settled").doesNotContain("clear");
+
+        se.doneRow(t, StamperEnv.BASE, "B", "failure", "failure", runs("B", "[4,1,\"CI\",\"failure\"],[6,1,\"Service CI\",\"success\"]", null));
+
+        assertThat(kinds(t)).as("B's red row is a verdict of its own; D's green still closes the red").endsWith("clear");
+        assertThat(se.ownerRows(t, StamperEnv.BASE).getLast().sha()).isEqualTo("D");
+        assertThat(kinds(t).stream().filter("clear"::equals).count()).isEqualTo(1);
+    }
+
+    /** A done body with {@code runs} (the entries as JSON) and an optional extra member such as {@code "carried":null}. */
+    private static String runs(String sha, String entries, String extra) {
+        return "{\"state\":\"concluded\",\"sha\":\"" + sha + "\",\"n\":" + (entries.split("\\],\\[").length)
+            + ",\"runs\":[" + entries + "]" + (extra == null ? "" : "," + extra) + "}";
+    }
+
     /** The hook says why a sha row left no verdict: one info line per such row, the reason an operator greps for. */
     @Test
     void aShaRowWithNoCountingVerdictLogsOneLineNamingTheReason() {

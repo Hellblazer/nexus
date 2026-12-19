@@ -714,7 +714,7 @@ class PciBuilderTerminationIntegrationTest {
         if (!dev.nexus.service.Rdr229CompleteStamps.formAApplied()) {
             ids.add("db/changelog/aspects-006-doc-id-unique-index.xml::aspects-006-2");
             for (String id : dev.nexus.service.P35bContinueChangesets.P41_VALIDATE_WAITS) {   // RDR-229 P4.1 A1: vectors-088's stamp-waiting validations
-                if (!id.startsWith(STEP4_PREFIX) && !id.startsWith(STEP5_PREFIX)) {
+                if (!id.startsWith(STEP4_PREFIX) && !id.startsWith(STEP5_PREFIX) && !id.startsWith(P4G_PREFIX)) {
                     ids.add("db/changelog/vectors-088-rdr229-p41-id-not-null.xml::" + id);
                 }
             }
@@ -733,11 +733,15 @@ class PciBuilderTerminationIntegrationTest {
                     ? "db/changelog/vectors-095-rdr229-p41-step5-name-lookup-functions.xml::"
                     : "db/changelog/vectors-095-rdr229-p41-step5-registry.xml::") + id);
             }
+            if (id.startsWith(P4G_PREFIX)) {   // P4.G (nexus-p2m1x.39, vectors-099): the post-drop mover rewrite waits for the same drop move
+                ids.add("db/changelog/vectors-099-rdr229-p4g-quarantine-mover-refuse.xml::" + id);
+            }
         }
         return java.util.Set.copyOf(ids);
     }
 
     private static final String STEP4_PREFIX = "rdr229-p41-step4-";
+    private static final String P4G_PREFIX = "rdr229-p4g-";
     private static final String STEP5_PREFIX = "rdr229-p41-step5-";
 
     /** The ids the boot named in its {@code event=pci_build_kept_for_retrying} lines. */

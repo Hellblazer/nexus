@@ -346,7 +346,7 @@ public final class HttpUtil {
 
     /**
      * Terminal typed-DB-error mapper for handler catch-alls (wave review, Java-tree
-     * audit High-2): pool exhaustion → retryable 503; class-23 integrity violation →
+     * audit High-2): pool exhaustion → retryable 503 (ONNX admission timeout: GH #1716); class-23 integrity violation →
      * typed 409. Returns {@code true} when a typed response was sent; the caller's
      * catch block falls through to its own opaque-500 branch on {@code false}.
      *
@@ -457,6 +457,7 @@ public final class HttpUtil {
      *       carries {@code retry_after_seconds}, {@code nothing_moved} (false when an earlier sibling had already
      *       committed), {@code audit_ids} and {@code moved_chashes} (what those earlier siblings committed).
      *       Retryable.</li>
+     *   <li>{@code quarantine_sibling_not_quarantine} (409): a SQL quarantine mover refused a non-quarantine row bearing the sibling's name, or (pre-drop) chunks of another collection that still carry it ({@link QuarantineSiblingRefusalBody#REASON}).</li>
      *   <li>The tenant export routes ({@code /v1/tenant/export}, nexus-csayy.2, RDR-248) answer their own typed
      *       bodies from {@code TenantExportHandler}, whose class javadoc is the contract: {@code
      *       export_scope_forbidden} (403), {@code no_such_session} (404), {@code unknown_table} and {@code
@@ -483,8 +484,8 @@ public final class HttpUtil {
                                            org.slf4j.Logger log, String event,
                                            String context) throws IOException {
         if (isPoolExhausted(e)) {
-            // Bead nexus-h8rf6.2: HikariCP pool exhaustion is retryable — a typed 503
-            // lets the client's retry ladder back off instead of failing hard.
+            if (OnnxAdmissionReply.sendIfOnnxTimeout(exchange, e, log, event, context)) return true;
+            // Bead nexus-h8rf6.2: HikariCP pool exhaustion is retryable; a typed 503 lets the client back off.
             log.warn("event={}_pool_exhausted {} error={}", event, context, e.getMessage());
             send(exchange, 503, "{\"error\":\"database connection pool exhausted, retry\"}");
             return true;
@@ -604,6 +605,12 @@ public final class HttpUtil {
                 "{\"error\":\"doc_count posture tripwire\",\"sqlstate\":\""
                 + SQLSTATE_RAISE_EXCEPTION + "\",\"detail\":" + jsonString(tripwireDetail) + "}");
             return true;
+        }
+        // nexus-p2m1x.39: a SQL quarantine mover's sibling refusal (22023, matched with its message marker) is a typed 409 with the remedy, ahead of the class-22 arm.
+        String siblingNotQuarantine = dev.nexus.service.db.QuarantineOrigin.siblingRefusalMessage(e);
+        if (siblingNotQuarantine != null) {
+            log.warn("event={}_quarantine_sibling_not_quarantine {} error={}", event, context, siblingNotQuarantine);
+            send(exchange, 409, QuarantineSiblingRefusalBody.of(siblingNotQuarantine)); return true;
         }
         // nexus-mp8ys: an implicit chunk write to a retired (superseded) collection name. 409, and
         // deliberately NOT the "not registered" 422 above: a client's register-and-retry recognises

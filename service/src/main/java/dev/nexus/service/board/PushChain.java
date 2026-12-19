@@ -43,7 +43,7 @@ public final class PushChain {
      * The tips in commit order.
      *
      * @param pushes        the rows of the {@code --push} subspace
-     * @param verdictTimes  for each sha with a success or failure verdict, the time of its newest verdict post
+     * @param verdictTimes  for each sha with a success or failure verdict, the time of its earliest verdict post (it keys a tip no push record names)
      */
     public static List<Node> order(List<BoardRow> pushes, Map<String, Instant> verdictTimes) {
         Map<String, BoardRow> recorded = new LinkedHashMap<>();

@@ -486,6 +486,28 @@ class ChunkKeyEnforceTest extends AtomicWriteTestBase {
         assertThat(ChunkKeyAllowlistActivity.checkedTotal()).as("bypass collections are not examined").isEqualTo(2);
     }
 
+    /**
+     * RDR-229 P4.3 (nexus-p2m1x.39): a collection named {@code taxonomy__...} was exempt and is now an ordinary one to the
+     * route, so a write that carries a key outside the allow-list gets the typed 422 every other collection gets.
+     */
+    @Test
+    void aTaxonomyNamedCollectionIsNoLongerExempt_itsOffendingWriteGetsTheTyped422() throws Exception {
+        String taxonomy = "taxonomy" + "_".repeat(2) + "code" + "_".repeat(2) + "ckretired" + "_".repeat(2)
+            + "minilm-l6-v2-384" + "_".repeat(2) + "v1";
+        registerCollection(taxonomy);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("collection", taxonomy);
+        body.put("ids", List.of(ch("cke-retired")));
+        body.put("metadatas", List.of(offendingMetadata(ch("cke-retired"))));
+
+        Resp r = send(vectors, "/v1/vectors/update-metadata", body);
+
+        assertThat(r.status()).as("body: %s", r.body()).isEqualTo(422);
+        assertThat(r.json().get("reason").asText()).isEqualTo("chunk_metadata_key_refused");
+        assertThat(r.json().get("collection").asText()).isEqualTo(taxonomy);
+        assertThat(ChunkKeyAllowlistActivity.refusedTotal()).isEqualTo(1);
+    }
+
     @Test
     void theLogLineSaysItWasRefusedOnlyInEnforce_andTheLogOnlyLineIsUnchanged() throws Exception {
         Fx f = fixture("cke-logfield");

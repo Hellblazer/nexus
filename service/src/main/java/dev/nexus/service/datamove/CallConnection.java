@@ -141,18 +141,19 @@ final class CallConnection implements AutoCloseable {
     }
 
     /**
-     * CALLs the installed entry point ({@link EntryPoint#installed}) for one run, threads 1, and returns when the run has done every chunk (or
+     * CALLs the installed entry point ({@link EntryPoint#installed}) for one run on {@code threads} chunk workers (a run dml_utils
+     * already holds keeps the count it stored, {@link DataMoveRuns#setThreads}), and returns when the run has done every chunk (or
      * was cancelled in dml_utils, which returns without raising).
      *
      * @throws SQLException what the CALL raised; the caller classifies it. SQLSTATE 57014 when the connection was
      *                      cancelled or closed before the CALL started
      */
-    void call(String sqlText, String drivingSchema, String drivingTable, String runLabel, int chunkSize, int sleepMs)
-            throws SQLException {
+    void call(String sqlText, String drivingSchema, String drivingTable, String runLabel, int chunkSize, int sleepMs,
+              int threads) throws SQLException {
         try {
             EntryPoint entryPoint = EntryPoint.installed(ctx, "dml_utils").orElseThrow(() -> new SQLException(
                 MovePreflight.missingEntryPointReason(Optional.empty()), "42883"));
-            new CommittingProcedure(entryPoint, sqlText, drivingSchema, drivingTable, runLabel, chunkSize, sleepMs)
+            new CommittingProcedure(entryPoint, sqlText, drivingSchema, drivingTable, runLabel, chunkSize, sleepMs, threads)
                 .execute(callConfiguration);
         } catch (DataAccessException e) {
             SQLException cause = e.getCause(SQLException.class);

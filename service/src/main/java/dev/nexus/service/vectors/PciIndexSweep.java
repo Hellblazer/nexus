@@ -287,6 +287,23 @@ public final class PciIndexSweep implements PciIndexSet {
         return s.set().anchorById(model, tenant, collectionId);
     }
 
+    /**
+     * From memory, like {@link #anchor}: the leaf's required set of the last successful read, or empty when none was published, the set
+     * has expired, or the row is older than {@code 3 * period + readBound} by its own clock reading (nexus-w47y6.8). That is the age bound of the
+     * index set, so a holder that stopped publishing cannot keep the search gate open on a set no pass vouches for. The row's clock is the
+     * publishing pass's and the comparison uses this engine's, so skew between engines moves the bound by the skew.
+     */
+    @Override
+    public Optional<LeafRequiredSet> requiredSet(String model, String tenant) {
+        State s = state.get();
+        if (expired(s)) {
+            noteExpired(s);
+            return Optional.empty();
+        }
+        return s.set().requiredSet(model, tenant)
+            .filter(r -> Duration.between(r.computedAt(), clock.instant()).compareTo(expiryAfter) <= 0);
+    }
+
     /** The anchor of the index the canary target measures: the id-predicate index for an id target, the name-predicate one before. */
     Optional<PciCatalog.Anchor> anchorOf(PciCanary.Target t) {
         return t.collectionId() != null ? anchorById(t.model(), t.tenant(), t.collectionId()) : anchor(t.model(), t.tenant(), t.collection());
@@ -351,6 +368,9 @@ public final class PciIndexSweep implements PciIndexSet {
                 return failed("no_partition_leaves", null);
             }
             State previous = state.get();
+            if (snapshot.requiredSetsUnread() && previous.set() instanceof PciCatalog.Snapshot known) {
+                snapshot.attachRequiredSets(known.requiredSets());   // RDR-270: a failed required-set read keeps what was known
+            }
             Instant now = clock.instant();
             Status status = new Status(true, snapshot.validCount(), snapshot.invalidCount(),
                 snapshot.unparsedCount(), snapshot.reindexLeftoverCount(), now, previous.status().lastFailureAt(), 0,

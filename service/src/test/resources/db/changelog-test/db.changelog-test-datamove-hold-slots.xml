@@ -13,7 +13,7 @@
     <changeSet id="test-datamove-hold-slots-1" author="nexus-f3yqd.2.13" runAlways="true">
         <sql splitStatements="false" stripComments="false">
 DO $$
-DECLARE free integer;
+DECLARE free integer; h public.pg_background_handle;
 BEGIN
     SELECT current_setting('max_worker_processes')::int - count(*) INTO free
       FROM pg_stat_activity
@@ -21,7 +21,9 @@ BEGIN
                                 'checkpointer', 'archiver', 'startup', 'walreceiver', 'walsender', 'walwriter',
                                 'standalone backend', 'walsummarizer', 'io worker');
     FOR i IN 1..free LOOP
-        PERFORM pg_background_launch('SELECT pg_sleep(600) /* nexus-datamove-slot-holder */');
+        -- detached at once: the session's table of live handles holds 16, and holds that follow one another in a session fill it
+        h := public.pg_background_launch('SELECT pg_sleep(600) /* nexus-datamove-slot-holder */', 0, 'nexus-datamove-slot-holder');
+        PERFORM public.pg_background_detach(h.pid, h.cookie);
     END LOOP;
 END $$;
         </sql>

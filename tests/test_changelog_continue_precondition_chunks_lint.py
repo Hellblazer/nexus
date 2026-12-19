@@ -245,6 +245,9 @@ _CONTINUE_ALLOWLIST: dict[tuple[str, str], str] = {
     # into nexus.chunks (the keys run the other way, onto the id UNIQUEs this changeset leaves alone), and a CREATE INDEX CONCURRENTLY on a chunk leaf holds no lock on the registry. The precondition reads nexus.data_moves, public.databasechangelog, pg_constraint, pg_attribute and
     # the registry's duplicate counter (ACCESS SHARE) and names no chunk table, leaf, partition helper or builder object: the chunk family's four name columns are covered by rdr229-p41-drop, which drops them in its on_complete.
     ("vectors-095-rdr229-p41-step5-registry.xml", "rdr229-p41-step5-catalog_collections"): "registry id-only indexes, column, key and name-path functions (RDR-229 P4.1 step 5)",
+    # RDR-229 P4.G (nexus-p2m1x.39): SET LOCAL lock_timeout = '5s', then three CREATE OR REPLACE FUNCTION statements (gc_quarantine_orphans, gc_quarantine_orphans_bounded, reaper_quarantine_chunks). Each takes a lock on that function's own pg_proc row and none on any table: the
+    # bodies name chunk-family tables but a body is stored text, not run, so the lint exempts the dollar-quoted body of a CREATE OR REPLACE FUNCTION (_EXEMPT_FUNCTION_BODY) and scans the header and everything outside it. The precondition reads nexus.data_moves and public.databasechangelog only.
+    ("vectors-099-rdr229-p4g-quarantine-mover-refuse.xml", "rdr229-p4g-quarantine-mover-refuse-non-quarantine"): "SQL quarantine movers refresh only a quarantine row (RDR-229 P4.G)",
 }
 
 # The one statement shape exempt from the foreign-key-table rule (see the module docstring), matched on the NORMALISED text.

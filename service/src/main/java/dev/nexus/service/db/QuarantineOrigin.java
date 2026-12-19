@@ -59,6 +59,95 @@ public final class QuarantineOrigin {
     public static final String PREFIX = "quarantine-";
 
     /**
+     * The text of the SQL movers' refusal ({@code gc_quarantine_orphans}, its bounded twin and {@code reaper_quarantine_chunks}, vectors-099, nexus-p2m1x.39, RDR-229 P4.G): a row that is
+     * not a quarantine collection bears the {@code quarantine-<origin>} name, so the move refuses it with SQLSTATE 22023 and moves nothing. The SQL carries the same words; the HTTP layer
+     * and the reaper recognise the refusal by this marker together with the SQLSTATE, because 22023 is also what other functions raise for a bad argument.
+     */
+    public static final String SIBLING_NOT_QUARANTINE_MARKER = "is not a quarantine collection (it bears the quarantine sibling name of origin";
+
+    /**
+     * Words the three PRE-DROP bodies add to the first refusal and the post-drop bodies do not (round 7, R3): after a rename the move can still refuse with the held-name message, because the renamed row's
+     * chunks still carry the name until the RDR-229 P4.1 name-column drop. The refusal's own text says which era raised it, so {@link #siblingRefusalRemedy} reads the era from the message and the caller needs
+     * no state. Free of an apostrophe.
+     */
+    public static final String SIBLING_NOT_QUARANTINE_PRE_DROP_MARKER = "its chunks still carry the name until the RDR-229 P4.1 name-column drop";
+
+    /**
+     * What an operator does about {@link #SIBLING_NOT_QUARANTINE_MARKER} on a store the RDR-229 P4.1 name-column drop has run on (the post-drop bodies), for a response body or an audit row: the
+     * refusal's own message names the row and the origin. A rename frees the name for good there. A row with no chunks cannot be renamed through the CLI (it reports it not found: rename probes T3,
+     * which lists only collections that hold a chunk); deleting it removes no vectors. No command here counts a row's documents (nx collection info cannot see a chunkless row), so the remedy says
+     * what delete removes and names no check.
+     */
+    public static final String SIBLING_NOT_QUARANTINE_REMEDY =
+        "free the name: `nx collection rename --force-prefix-change <name> <new name>` (the flag is needed because a quarantine- label reads as another type prefix); "
+        + "if the rename reports the collection not found, the row holds no chunks, and `nx collection delete <name>` removes no vectors; "
+        + "delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); then retry";
+
+    /**
+     * What an operator does about {@link #SIBLING_NOT_QUARANTINE_MARKER} on a store the RDR-229 P4.1 name-column drop has NOT run on (the pre-drop bodies, the shape of every install today). The
+     * name-column drop is held and not yet released; it has no date. The rename is offered first: a row with no chunks is not found by the CLI rename (delete then removes no vectors); a row with chunks keeps
+     * the old name on those chunks through a rename, so the move can refuse again with the held-name message, whose remedy waits for the drop or deletes the renamed row (by its new name). A rename the engine
+     * refuses (rename_refused: gate3_latch, or name_key_drop_move) leaves delete as the only way to free the name before the drop. No command here counts a row's documents, so the remedy says what delete removes.
+     */
+    public static final String SIBLING_NOT_QUARANTINE_PRE_DROP_REMEDY =
+        "free the name: rename it away (`nx collection rename --force-prefix-change <name> <new name>`); if the move then refuses with the held-name message, "
+        + "its chunks still carry the name until the RDR-229 P4.1 name-column drop (held, not yet released, no date), so quarantine for that origin waits for that drop, or you delete it by its new name (`nx collection delete <new name>`); "
+        + "if the rename reports the collection not found, the row holds no chunks, and `nx collection delete <name>` removes no vectors; "
+        + "if the rename is refused (gate3_latch or name_key_drop_move), delete is the only way to free the name before the drop; "
+        + "delete removes the row's chunks (if any), catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); then retry";
+
+    /**
+     * The text of the pre-drop movers' second refusal (vectors-099-1, -2, -3, nexus-p2m1x.39 round 4): the sibling's name is still the {@code collection} name column of chunks that belong to another
+     * collection. A one-row rename keeps a chunk's name column at the old label, and the pre-drop chunk upsert arbitrates on that name, so moving the origin's orphans would re-point such a chunk to the
+     * new sibling. The move refuses with SQLSTATE 22023, before any chunk write, and moves nothing. Post-drop a chunk has no name column, so only the pre-drop bodies carry this text. Free of an apostrophe so
+     * the SQL's doubled quote cannot split it from the Java constant.
+     */
+    public static final String SIBLING_NAME_HELD_MARKER = "quarantine sibling name is still carried by chunks of another collection";
+
+    /**
+     * What an operator does about {@link #SIBLING_NAME_HELD_MARKER}. A rename cannot free the name here (it leaves the chunks' name column alone) and is not offered; the name is free once the
+     * RDR-229 P4.1 name-column drop has run (held, not yet released, no date), or once the collection that holds the chunks is deleted, which also deletes its catalog documents, aspects, highlights and topics
+     * and its own quarantined copies.
+     */
+    public static final String SIBLING_NAME_HELD_REMEDY =
+        "a collection that was renamed away from that name still has chunks that carry it until the RDR-229 P4.1 name-column drop (held, not yet released, no date), and a rename does not change that, "
+        + "so quarantine for this origin waits for that drop; to free the name now, delete the collection that holds those chunks (`nx collection delete <its name>`), "
+        + "which deletes its chunks, catalog documents, aspects, highlights and topics, and its own quarantined copies (its quarantine- rows); then retry";
+
+    private static final String SQLSTATE_INVALID_PARAMETER_VALUE = "22023";
+
+    /**
+     * The message of either of the SQL movers' sibling refusals ({@link #SIBLING_NOT_QUARANTINE_MARKER} or {@link #SIBLING_NAME_HELD_MARKER}) when {@code t} (or a cause) is one, with SQLSTATE 22023;
+     * null otherwise. Both are answered the same way (nothing moved, a remedy to apply, retry), so the HTTP layer and the reaper ask this one.
+     */
+    public static String siblingRefusalMessage(Throwable t) {
+        Throwable c = t;
+        for (int depth = 0; c != null && depth < 32; depth++, c = c.getCause()) {
+            if (c instanceof java.sql.SQLException se
+                    && SQLSTATE_INVALID_PARAMETER_VALUE.equals(se.getSQLState())
+                    && se.getMessage() != null
+                    && (se.getMessage().contains(SIBLING_NOT_QUARANTINE_MARKER) || se.getMessage().contains(SIBLING_NAME_HELD_MARKER))) {
+                return se.getMessage();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The remedy that is true for {@code refusalMessage}, a message {@link #siblingRefusalMessage} returned: the held-name refusal has its own; the first refusal is answered by the era its message
+     * names ({@link #SIBLING_NOT_QUARANTINE_PRE_DROP_MARKER}), so a pre-drop store is told the pre-drop remedy and a post-drop store the rename remedy, never both.
+     */
+    public static String siblingRefusalRemedy(String refusalMessage) {
+        if (refusalMessage == null) {
+            return SIBLING_NOT_QUARANTINE_REMEDY;
+        }
+        if (refusalMessage.contains(SIBLING_NAME_HELD_MARKER)) {
+            return SIBLING_NAME_HELD_REMEDY;
+        }
+        return refusalMessage.contains(SIBLING_NOT_QUARANTINE_PRE_DROP_MARKER) ? SIBLING_NOT_QUARANTINE_PRE_DROP_REMEDY : SIBLING_NOT_QUARANTINE_REMEDY;
+    }
+
+    /**
      * The metadata key beside {@code origin_collection} that holds the origin's registry {@code collection_id}
      * (RDR-229 P3.1). A JSONB key, not a column; the SQL move (nexus.gc_quarantine_orphans, vectors-069/077) writes both tags, and a retag
      * writes both. A dangling tag is marked by the key present with JSON null (the backfill), never absent: gate 3 does not hold while a
