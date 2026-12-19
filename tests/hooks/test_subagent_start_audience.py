@@ -222,6 +222,7 @@ def test_the_whole_injection_carries_no_internal_name_under_every_agent_shape(tm
     monkeypatch.setattr(subagent_start, "_linked_rdrs_section", lambda *_a: "")
     monkeypatch.setattr(subagent_start, "_knowledge_map_section", lambda _root: "")
     monkeypatch.setattr(subagent_start, "_t1_scratch_section", lambda _env, *_a, **_k: "")
+    monkeypatch.setattr(subagent_start, "_t1_list_lines", lambda *_a, **_k: [])
     monkeypatch.setattr(subagent_start.subagent_work, "register_start", lambda _payload: None)
     monkeypatch.setattr(subagent_start, "_repo_root", lambda _env: "")
 

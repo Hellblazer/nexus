@@ -104,10 +104,14 @@ NO_T1_AGENTS: frozenset[str] = frozenset({
     "line-editor",
 })
 
-#: Roles whose hand-back is their record (nexus-k5dzn). A reviewer or test validator returns its report to its caller; over nine
-#: sessions 7-20% of such agents wrote a T1 entry and most of what they did write no other agent read, so the nudge cost them a
-#: turn and a repeated report for an entry nobody used. Named by role, matched on the part after any ``plugin:`` prefix and
-#: without a ``nexus-`` copy prefix. Their dispatch is still recorded when the user has telemetry on.
+#: Roles whose hand-back is their record (nexus-k5dzn). A reviewer, critic or test validator returns its report to its caller,
+#: and what it writes to T1 is mostly not read. Counts over nine sessions (2026-11-02..12-19), from the per-session tool-call
+#: extracts of T2 ``nexus/t1-leverage-review-2026-12-19`` by the script ``k5_a7.py``, both in T2
+#: ``nexus/k5dzn-review-role-t1-counts-2026-12-19``: entries written, and of those entries fetched or seen by another agent,
+#: by agent type: conexus:substantive-critic 138 and 47; conexus:code-review-expert 152 and 56; nexus-substantive-critic 26
+#: and 16; nexus-code-review-expert 33 and 20; conexus:test-validator 30 and 8; nexus-test-validator 14 and 14. Developer
+#: (665 and 387) and debugger (185 and 74) wrote more and stay nudged. Named by role, matched on the part after any ``plugin:``
+#: prefix and without a ``nexus-`` copy prefix. Their dispatch is still recorded when the user has telemetry on.
 REVIEW_ROLES: frozenset[str] = frozenset({"code-review-expert", "substantive-critic", "test-validator"})
 
 

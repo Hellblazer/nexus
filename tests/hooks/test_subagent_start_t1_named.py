@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
-"""nexus-k5dzn: SubagentStart copies the T1 entries a brief names into the agent's context.
+"""nexus-k5dzn: SubagentStart copies the T1 entries a brief names, and the ``map`` entries, into the agent's context.
 
 Over nine sessions the share of briefs that named a T1 id fell from 61% to 6-16% in six weeks, and agents made 2,078 ``get``
 calls to read what the brief pointed at. The hook now reads the brief, finds the ids in it that match entries of this
-session's T1, and injects those entries' content under a byte cap. Unnamed entries stay ids and tags only (nexus-mtheb): an
-independent reviewer is not handed sibling findings its brief did not name.
+session's T1, and injects those entries' content under a byte cap; entries tagged ``map`` (file:line sites an earlier agent
+found) come with them. Any other entry stays id and tags only (nexus-mtheb): an independent reviewer is not handed sibling
+findings its brief did not name.
 
 The real SubagentStart payload carries no brief text (``session_id``, ``agent_id``, ``agent_type``, ``task``, ``cwd``), so the
 brief is read from the first user entry of the agent's own transcript as well.
@@ -26,34 +27,42 @@ SESSION = "70143923-485c-43dc-8505-bdd863368f17"
 AGENT = "a461159bceb01e4cf"
 
 
-def _listing(entries: dict[str, str]) -> str:
-    return "\n".join(f"[{i}] tags-{n}  flagged=False\n  {c[:40]!r}" for n, (i, c) in enumerate(entries.items()))
+def _listing(entries: dict[str, str], tags: dict[str, str]) -> str:
+    """What ``nx scratch list`` prints: ``[id8] tags  flagged=False``, then the first 120 characters of the content on one line."""
+    return "\n".join(
+        f"[{i[:8]}] {tags.get(i) or '-'}  flagged=False\n  {c[:120].replace(chr(10), ' ')}" for i, c in entries.items()
+    )
 
 
 class _Scratch:
     """A stand-in for ``nx scratch list`` / ``nx scratch get <id>``, recording which ids were fetched."""
 
-    def __init__(self, entries: dict[str, str]) -> None:
+    def __init__(self, entries: dict[str, str], tags: dict[str, str] | None = None) -> None:
         self.entries = entries
+        self.tags = tags or {}
         self.gets: list[str] = []
 
     def __call__(self, argv, **_kw) -> str:
         if "list" in argv:
-            return _listing(self.entries)
+            return _listing(self.entries, self.tags)
         if "get" in argv:
             self.gets.append(argv[-1])
             return self.entries.get(argv[-1], "")
         return ""
 
 
-def _ctx(monkeypatch, entries: dict[str, str], *, prompt: str = "", task: str = "", agent_type: str = "conexus:developer",
-         session_id: str = SESSION, agent_id: str = AGENT) -> tuple[str, _Scratch]:
-    scratch = _Scratch(entries)
+def _stub(monkeypatch, scratch) -> None:
     monkeypatch.setattr(subagent_start, "_t2_memory_section", lambda _root: "")
     monkeypatch.setattr(subagent_start, "_linked_rdrs_section", lambda *_a: "")
     monkeypatch.setattr(subagent_start, "_knowledge_map_section", lambda _root: "")
     monkeypatch.setattr(subagent_start, "_run_captured", scratch)
     setattr_in(monkeypatch, subagent_start, "shutil.which", lambda _c: "/usr/bin/nx")
+
+
+def _ctx(monkeypatch, entries: dict[str, str], *, prompt: str = "", task: str = "", agent_type: str = "conexus:developer",
+         session_id: str = SESSION, agent_id: str = AGENT, tags: dict[str, str] | None = None) -> tuple[str, _Scratch]:
+    scratch = _Scratch(entries, tags)
+    _stub(monkeypatch, scratch)
     r = subagent_start.run({
         "agent_type": agent_type, "agent_id": agent_id, "session_id": session_id,
         "prompt": prompt, "task": task, "cwd": "/tmp",
@@ -61,19 +70,17 @@ def _ctx(monkeypatch, entries: dict[str, str], *, prompt: str = "", task: str = 
     return json.loads(r.stdout or "{}")["hookSpecificOutput"]["additionalContext"], scratch
 
 
-def _index_ctx(monkeypatch, tags: str) -> str:
-    monkeypatch.setattr(subagent_start, "_run_captured", lambda argv, **k: _map_listing(tags) if "list" in argv else "")
-    monkeypatch.setattr(subagent_start, "_t2_memory_section", lambda _root: "")
-    monkeypatch.setattr(subagent_start, "_linked_rdrs_section", lambda *_a: "")
-    monkeypatch.setattr(subagent_start, "_knowledge_map_section", lambda _root: "")
-    setattr_in(monkeypatch, subagent_start, "shutil.which", lambda _c: "/usr/bin/nx")
-    r = subagent_start.run({"agent_type": "conexus:developer", "agent_id": AGENT, "session_id": SESSION, "cwd": "/tmp"})
-    return json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
-
-
 def _section(ctx: str) -> str:
-    assert HEADING in ctx, "the named-entries section is missing"
+    assert HEADING in ctx, "the copied-entries section is missing"
     return ctx.split(HEADING, 1)[1].split("\n## ", 1)[0]
+
+
+def _of(sec: str, entry_id: str, ch: str) -> int:
+    """How many *ch* the section holds for one entry: from its ``[id]`` line to the next entry or marker."""
+    body = sec.split(f"[{entry_id}]", 1)[1]
+    for stop in ("\n[", "\n..."):
+        body = body.split(stop, 1)[0]
+    return body.count(ch)
 
 
 # --- what a brief names is copied --------------------------------------------------------------------------------------
@@ -89,9 +96,9 @@ def test_an_entry_the_brief_names_is_copied_in_full(monkeypatch) -> None:
 def test_an_entry_the_brief_does_not_name_stays_an_id_and_tags_only(monkeypatch) -> None:
     """The nexus-mtheb bar: an independent reviewer briefed with one id is not handed the sibling's findings."""
     entries = {LISTING_ID: "the named design", "deadbeef": "SIBLING-FINDING-TEXT"}
-    ctx, scratch = _ctx(monkeypatch, entries, prompt=f"Review the diff against {LISTING_ID}.")
+    ctx, scratch = _ctx(monkeypatch, entries, prompt=f"Review the diff against {LISTING_ID}.", tags={"deadbeef": "review-r1"})
     assert "SIBLING-FINDING-TEXT" not in ctx
-    assert "[deadbeef] tags-1" in ctx, "the ids-and-tags index must still list the unnamed entry"
+    assert "[deadbeef] review-r1" in ctx, "the ids-and-tags index must still list the unnamed entry"
     assert "deadbeef" not in scratch.gets
 
 
@@ -106,6 +113,22 @@ def test_a_hex_looking_word_that_is_not_an_entry_is_never_fetched(monkeypatch) -
     ctx, scratch = _ctx(monkeypatch, {LISTING_ID: "content"}, prompt="The decade-old facade, deadbeef and cafe1234 are not entries.")
     assert HEADING not in ctx
     assert scratch.gets == []
+
+
+def test_an_id_of_letters_only_is_not_copied_even_when_the_brief_names_it(monkeypatch) -> None:
+    """The digit rule: 6-8 hex letters with no digit read as a word ("decade", "facade"), so an entry whose id is all letters is
+    not copied by name. The index still lists it, and ``get`` still reads it."""
+    ctx, scratch = _ctx(monkeypatch, {"deadbeef": "LETTERS-ONLY-BODY", LISTING_ID: "other"}, prompt="Read deadbeef first.")
+    assert HEADING not in ctx
+    assert "LETTERS-ONLY-BODY" not in ctx
+    assert scratch.gets == []
+    assert "[deadbeef]" in ctx
+
+
+def test_the_same_brief_with_a_digit_in_the_id_copies_it(monkeypatch) -> None:
+    """Non-vacuity for the test above: the entry is copied once its id carries a digit."""
+    ctx, scratch = _ctx(monkeypatch, {"deadbee1": "DIGIT-BODY"}, prompt="Read deadbee1 first.")
+    assert "DIGIT-BODY" in _section(ctx) and scratch.gets == ["deadbee1"]
 
 
 def test_a_prefix_of_six_hex_characters_names_its_entry(monkeypatch) -> None:
@@ -134,14 +157,53 @@ def test_an_id_named_twice_is_copied_once_and_the_order_is_the_briefs(monkeypatc
 
 
 def test_the_section_names_the_entry_and_its_tags(monkeypatch) -> None:
-    ctx, _ = _ctx(monkeypatch, {LISTING_ID: "body"}, prompt=LISTING_ID)
-    assert f"[{LISTING_ID}] tags-0" in _section(ctx)
+    ctx, _ = _ctx(monkeypatch, {LISTING_ID: "body"}, prompt=LISTING_ID, tags={LISTING_ID: "design,round-1"})
+    assert f"[{LISTING_ID}] design,round-1\nbody" in _section(ctx)
 
 
-def test_an_entry_that_cannot_be_read_is_left_out_without_a_section(monkeypatch) -> None:
-    entries = {LISTING_ID: ""}  # listed, but `get` answers nothing (swept, or the engine is down)
-    ctx, _ = _ctx(monkeypatch, entries, prompt=LISTING_ID)
-    assert HEADING not in ctx
+def test_an_entry_that_cannot_be_read_is_marked_not_copied_never_dropped_silently(monkeypatch) -> None:
+    """``get`` answers nothing (a timeout, a swept entry, the engine down): the agent is told to get it itself."""
+    entries = {LISTING_ID: "", "22222222": "SECOND-BODY"}
+    ctx, _ = _ctx(monkeypatch, entries, prompt=f"{LISTING_ID} 22222222")
+    sec = _section(ctx)
+    assert f"[{LISTING_ID}] not copied, get it" in sec
+    assert "SECOND-BODY" in sec
+
+
+def test_when_every_read_fails_the_agent_still_gets_the_not_copied_lines(monkeypatch) -> None:
+    ctx, _ = _ctx(monkeypatch, {LISTING_ID: ""}, prompt=LISTING_ID)
+    assert f"[{LISTING_ID}] not copied, get it" in _section(ctx)
+
+
+# --- the map entries ---------------------------------------------------------------------------------------------------
+
+
+def test_a_map_entry_is_copied_although_the_brief_names_nothing(monkeypatch) -> None:
+    entries = {"feedc0d3": "a.py:12 is where X is decided", "deadbeef": "SIBLING-FINDING"}
+    ctx, scratch = _ctx(monkeypatch, entries, prompt="Fix the bug in parser.py.", tags={"feedc0d3": "task,map"})
+    assert "a.py:12 is where X is decided" in _section(ctx)
+    assert "SIBLING-FINDING" not in ctx
+    assert scratch.gets == ["feedc0d3"]
+
+
+@pytest.mark.parametrize("tags", ["task,roadmap", "mapping", "task,map-v2", "task", ""])
+def test_a_tag_that_only_contains_the_word_map_copies_nothing(monkeypatch, tags) -> None:
+    ctx, scratch = _ctx(monkeypatch, {"feedc0d3": "x"}, tags={"feedc0d3": tags})
+    assert HEADING not in ctx and scratch.gets == []
+
+
+def test_a_map_entry_the_brief_also_names_is_copied_once_after_the_design(monkeypatch) -> None:
+    entries = {"feedc0d3": "MAP-BODY", "11111111": "DESIGN"}
+    ctx, scratch = _ctx(monkeypatch, entries, prompt="design 11111111", tags={"feedc0d3": "map", "11111111": "design"})
+    sec = _section(ctx)
+    assert sec.index("DESIGN") < sec.index("MAP-BODY") and sec.count("MAP-BODY") == 1
+    assert sorted(scratch.gets) == ["11111111", "feedc0d3"]
+
+
+def test_map_entries_share_the_cap_with_named_ones(monkeypatch) -> None:
+    entries = {"11111111": "d" * 20_000, "feedc0d3": "MAP-" + "m" * 20_000}
+    ctx, _ = _ctx(monkeypatch, entries, prompt="11111111", tags={"feedc0d3": "map"})
+    assert len(_section(ctx).encode("utf-8")) < subagent_start._T1_NAMED_TOTAL_BYTES + 600
 
 
 # --- where the brief comes from ----------------------------------------------------------------------------------------
@@ -205,6 +267,33 @@ def test_a_missing_or_garbled_transcript_is_no_brief_not_a_crash(monkeypatch, tm
     assert HEADING not in ctx and "## T1 index" in ctx
 
 
+def test_a_home_directory_that_cannot_be_resolved_leaves_the_ids_only_injection(monkeypatch) -> None:
+    """``Path.home()`` raises when no home is set (a service account, a stripped environment). The brief is then unknown, the
+    entries named only in it are not copied, and the rest of the injection (the index, the tiers) is still produced."""
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+    def _no_home(_cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", classmethod(_no_home))
+    ctx, scratch = _ctx(monkeypatch, {LISTING_ID: "BODY"})
+    assert HEADING not in ctx and scratch.gets == []
+    assert "## T1 index" in ctx and f"[{LISTING_ID}]" in ctx
+    assert "## Nexus storage" in ctx, "the rest of the injection was dropped"
+
+
+def test_a_failing_copy_leaves_the_rest_of_the_injection(monkeypatch) -> None:
+    _stub(monkeypatch, _Scratch({LISTING_ID: "BODY"}))
+
+    def _boom(*_a):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(subagent_start, "_copied_section", _boom)
+    r = subagent_start.run({"agent_type": "conexus:developer", "agent_id": AGENT, "session_id": SESSION, "prompt": LISTING_ID, "cwd": "/tmp"})
+    ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert HEADING not in ctx and "## T1 index" in ctx and "## Nexus storage" in ctx
+
+
 def test_the_payload_task_text_names_an_entry_too(monkeypatch) -> None:
     ctx, _ = _ctx(monkeypatch, {LISTING_ID: "TASK-BODY"}, task=f"do the thing in {LISTING_ID}")
     assert "TASK-BODY" in _section(ctx)
@@ -214,8 +303,7 @@ def test_the_payload_task_text_names_an_entry_too(monkeypatch) -> None:
 
 
 def test_one_large_entry_is_cut_at_the_total_cap_with_a_pointer_to_the_rest(monkeypatch) -> None:
-    body = "x" * 20_000
-    ctx, _ = _ctx(monkeypatch, {LISTING_ID: body}, prompt=LISTING_ID)
+    ctx, _ = _ctx(monkeypatch, {LISTING_ID: "x" * 20_000}, prompt=LISTING_ID)
     sec = _section(ctx)
     assert len(sec.encode("utf-8")) < subagent_start._T1_NAMED_TOTAL_BYTES + 600
     assert sec.count("x") <= subagent_start._T1_NAMED_TOTAL_BYTES
@@ -227,30 +315,43 @@ def test_a_short_entry_carries_no_truncation_marker(monkeypatch) -> None:
     assert "... (cut;" not in _section(ctx)
 
 
-def test_several_large_entries_share_the_cap_and_each_keeps_a_share(monkeypatch) -> None:
-    ids = [f"{n}{n}{n}{n}{n}{n}{n}{n}" for n in range(1, 5)]
-    entries = {i: f"BODY-{i}-" + "y" * 20_000 for i in ids}
-    ctx, _ = _ctx(monkeypatch, entries, prompt=" ".join(ids))
+def test_the_first_named_entry_keeps_its_full_size_before_the_others_share_the_rest(monkeypatch) -> None:
+    """A 3.4 KB design of record named first, a 20 KB note named second: the design is whole, the note gets what is left."""
+    design = "D" * 3400
+    ctx, _ = _ctx(monkeypatch, {"11111111": design, "22222222": "n" * 20_000}, prompt="11111111 22222222")
     sec = _section(ctx)
-    assert len(sec.encode("utf-8")) < subagent_start._T1_NAMED_TOTAL_BYTES + 6 * 300
-    for i in ids:
-        assert f"BODY-{i}-" in sec, "an entry listed late lost its whole share"
-        assert f"... (cut; scratch get {i} for the rest)" in sec
+    assert design in sec, "the design of record was cut"
+    assert _of(sec, "22222222", "n") == subagent_start._T1_NAMED_TOTAL_BYTES - 3400
+    assert "... (cut; scratch get 22222222 for the rest)" in sec and "scratch get 11111111" not in sec
 
 
-def test_a_short_entry_hands_its_unused_share_to_a_later_large_one(monkeypatch) -> None:
-    entries = {"11111111": "tiny", "22222222": "z" * 20_000}
-    ctx, _ = _ctx(monkeypatch, entries, prompt="11111111 22222222")
-    assert _section(ctx).count("z") > subagent_start._T1_NAMED_TOTAL_BYTES // 2
+def test_the_rest_are_filled_smallest_first_so_a_short_one_keeps_all_of_itself(monkeypatch) -> None:
+    entries = {"11111111": "FIRST", "22222222": "b" * 20_000, "33333333": "SHORT-ONE", "44444444": "c" * 20_000}
+    ctx, _ = _ctx(monkeypatch, entries, prompt="11111111 22222222 33333333 44444444")
+    sec = _section(ctx)
+    assert "FIRST" in sec and "SHORT-ONE" in sec and "scratch get 33333333" not in sec
+    b, c = _of(sec, "22222222", "b"), _of(sec, "44444444", "c")
+    assert b == c and b > 2000, (b, c)
+    assert b + c + len("FIRST") + len("SHORT-ONE") <= subagent_start._T1_NAMED_TOTAL_BYTES
 
 
-def test_the_entry_count_is_capped_and_the_overflow_is_named(monkeypatch) -> None:
+def test_allocate_gives_the_first_its_size_then_smallest_first() -> None:
+    alloc = subagent_start._allocate
+    assert alloc([100, 100, 100], 6144, first_full=True) == [100, 100, 100]
+    assert alloc([5000, 3000, 100], 6144, first_full=True) == [5000, 1044, 100]
+    assert alloc([9000, 100], 6144, first_full=True) == [6144, 0]
+    assert alloc([4000, 4000], 6144, first_full=False) == [3072, 3072]
+    assert alloc([100, 9000, 9000], 6144, first_full=False) == [100, 3022, 3022]
+    assert alloc([], 6144, first_full=True) == []
+
+
+def test_the_entry_count_is_capped_and_the_overflow_is_named_not_copied(monkeypatch) -> None:
     ids = [f"{n:08x}" for n in range(0x10000001, 0x10000001 + 9)]
     ctx, scratch = _ctx(monkeypatch, {i: f"b-{i}" for i in ids}, prompt=" ".join(ids))
     assert len(scratch.gets) == subagent_start._T1_NAMED_MAX_ENTRIES
     sec = _section(ctx)
     for i in ids[subagent_start._T1_NAMED_MAX_ENTRIES:]:
-        assert i in sec and f"b-{i}" not in sec
+        assert f"[{i}] not copied, get it" in sec and f"b-{i}" not in sec
 
 
 def test_the_cut_never_splits_a_multibyte_character(monkeypatch) -> None:
@@ -259,7 +360,7 @@ def test_the_cut_never_splits_a_multibyte_character(monkeypatch) -> None:
     ctx.encode("utf-8")  # a split character would be replaced or raise
 
 
-def test_the_named_content_is_not_copied_into_the_ids_only_index(monkeypatch) -> None:
+def test_the_copied_content_is_not_repeated_in_the_index(monkeypatch) -> None:
     ctx, _ = _ctx(monkeypatch, {LISTING_ID: "BODY-ONCE"}, prompt=LISTING_ID)
     assert ctx.count("BODY-ONCE") == 1
 
@@ -275,44 +376,45 @@ def test_the_heading_tells_the_agent_not_to_get_what_was_copied(monkeypatch) -> 
     assert "do not get a copied one again" in heading
 
 
-# --- the guidance lines (items 6 and 8) ----------------------------------------------------------------------------------
+def test_the_heading_states_the_cap_the_code_enforces() -> None:
+    assert f"at most {subagent_start._T1_NAMED_TOTAL_BYTES // 1024} KB" in subagent_start._T1_NAMED_HEADING
 
 
-def _map_listing(tags: str) -> str:
-    return f"[feedc0de] {tags}  flagged=False\n  file:line sites"
+# --- where the section sits --------------------------------------------------------------------------------------------
 
 
-def test_a_map_entry_in_t1_adds_the_read_it_first_note_to_the_index(monkeypatch) -> None:
-    ctx = _index_ctx(monkeypatch, "task,map")
-    index = ctx.split("## T1 index", 1)[1]
-    assert "A `map` entry holds this session's discovery map" in index
-    assert "read it before you grep or read files" in index and "under the same tag" in index
-    assert index.index("A `map` entry") < index.index("[feedc0de]")
+def test_the_copied_section_comes_right_after_the_contract_before_the_long_blocks(monkeypatch) -> None:
+    ctx, _ = _ctx(monkeypatch, {LISTING_ID: "BODY"}, prompt=LISTING_ID)
+    assert ctx.index("## T1: this session's working layer") < ctx.index(HEADING) < ctx.index("## Nexus storage")
+    assert ctx.index(HEADING) < ctx.index("## T1 index"), "the entries precede the index at the tail"
+    assert ctx.index(HEADING) < ctx.index("AUTO-LINK RECIPE")
 
 
-@pytest.mark.parametrize("tags", ["task,roadmap", "mapping", "task,map-v2", "task", ""])
-def test_a_tag_that_only_contains_the_word_map_adds_no_note(monkeypatch, tags) -> None:
-    assert subagent_start._T1_MAP_NOTE not in _index_ctx(monkeypatch, tags)
+# --- the guidance lines --------------------------------------------------------------------------------------------------
 
 
-def test_with_no_map_entry_the_contract_and_index_carry_no_map_text(monkeypatch) -> None:
-    """The SubagentStart text has a byte budget that does not rise: the map guidance costs bytes only where a map exists."""
-    ctx, _ = _ctx(monkeypatch, {LISTING_ID: "x"})
-    assert "`map`" not in ctx
+def test_every_agent_is_told_to_create_and_use_the_map_entry(monkeypatch) -> None:
+    for agent_type in ("conexus:developer", "conexus:code-review-expert", "general-purpose"):
+        ctx, _ = _ctx(monkeypatch, {}, agent_type=agent_type)
+        contract = ctx.split("\n\n", 1)[0]
+        assert "If no `map` entry is copied below, create one first" in contract
+        assert "file:line sites" in contract and "under tag `map`" in contract and "recheck sites after edits" in contract
+        assert contract.index("`map`") < contract.index("Interim findings")
 
 
-def test_the_session_protocol_names_the_map_the_shared_brief_and_reading_the_round() -> None:
-    """One line, and no longer than it was: the SessionStart budget tests hold the always-on context to a ceiling that does not rise."""
+def test_the_session_protocol_names_the_shared_brief_the_map_and_who_writes_findings() -> None:
+    """One line: the session context's first three lines are the heading, this line and the lifetime line. Its length is held by
+    the SessionStart byte-ceiling tests (test_session_start_combined_budget)."""
     from nexus.hooks import session_context  # noqa: PLC0415
 
     line = session_context._T1_DISPATCH_PROTOCOL
-    assert "\n" not in line, "the session context's first lines are the heading, this line and the lifetime line"
+    assert "\n" not in line
     assert "name its id in each brief" in line and "Before a dispatch" in line
     assert "shared brief text once" in line, "brief text several dispatches share goes in one entry"
     assert "the hook copies it in" in line
-    assert "tagged `map`" in line and "file:line" in line
+    assert "under `map`" in line and "file:line" in line
+    assert "Agents other than reviewers put findings in T1" in line, "reviewers hand back their report and write no entry"
     assert "read them before acting on a hand-back" in line
-    assert len(line.encode("utf-8")) <= 279
 
 
 def test_the_plugin_text_names_no_nexus_specific_thing() -> None:
@@ -321,7 +423,3 @@ def test_the_plugin_text_names_no_nexus_specific_thing() -> None:
     for text in (session_context._T1_DISPATCH_PROTOCOL, subagent_start._NX_T1, subagent_start._T1_NAMED_HEADING):
         for word in ("nexus-", "RDR", "bead", "Sam", "develop"):
             assert word not in text.replace("mcp__plugin_conexus_nexus__scratch", ""), (word, text)
-
-
-def test_the_heading_states_the_cap_the_code_enforces() -> None:
-    assert f"at most {subagent_start._T1_NAMED_TOTAL_BYTES // 1024} KB" in subagent_start._T1_NAMED_HEADING

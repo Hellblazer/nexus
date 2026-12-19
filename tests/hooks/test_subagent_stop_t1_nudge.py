@@ -188,8 +188,7 @@ def test_an_agent_with_the_t1_tool_is_still_nudged(tmp_path: Path, agent_type: s
     assert result.stdout is not None
 
 
-#: Roles whose hand-back is their record (nexus-k5dzn): measured over nine sessions, 7-20% of these agents wrote a T1 entry
-#: and most of what they wrote was never read by another agent, so the nudge cost a turn and a repeated report.
+#: The roles whose hand-back is their record (nexus-k5dzn); the put and read counts behind the choice are on ``REVIEW_ROLES``.
 _REVIEW_ROLES = [
     "conexus:code-review-expert",
     "conexus:substantive-critic",
