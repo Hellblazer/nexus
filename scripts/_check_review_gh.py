@@ -25,6 +25,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from _check_review_java import JAVA_ARTIFACT_PREFIX, JAVA_RUNS_FILE
+
 Row = dict[str, Any]
 ESCAPE_FLAG = "--allow-escape-sequences"
 RUN_LIST_CAP = 1000
@@ -170,6 +172,55 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                      f"{len(ledger['dropped'])} dropped, {len(ledger['no_gate_job'])} run(s) with artifacts and no {log_job}, "
                      f"{len(ledger['jobs_truncated'])} job list(s) cut off at {JOB_PAGES} pages\n")
     return info
+
+
+def fetch_java_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh, workflow: str = "service-ci.yml") -> Row:
+    """Download the ``class-a-items-java*`` artifacts of develop's Service CI push runs in the window into ``out/<head sha>/`` (beside the
+    pytest ones) and write ``_runs_java.json``, every such run's id, head sha and creation time: Service CI runs only when ``service/``
+    changes, so a Java gate's evidence is owed only on those days. An expired artifact goes to ``_fetch.json``'s ``java_expired`` (a hole for
+    the Java checks only, as ``expired`` is for the pytest ones), and a run list at the API cap sets ``java_capped``; the rest of that file is kept.
+    No job log is read. Returns ``{"java_runs": n, "java_with_data": m, "capped": bool}``."""
+    rows: list[Row] = []
+    with_data = 0
+    expired: list[Row] = []
+    capped = False
+    page = 1
+    while True:
+        data = gh(f"repos/{slug}/actions/workflows/{workflow}/runs?branch=develop&event=push&status=completed"
+                  f"&created={since.isoformat()}..{until.isoformat()}&per_page=100&page={page}")
+        runs = data.get("workflow_runs", [])
+        for run in runs:
+            rows.append({"id": run["id"], "head_sha": run["head_sha"], "created_at": run.get("created_at", "")})
+            listing = gh(f"repos/{slug}/actions/runs/{run['id']}/artifacts?per_page=100")
+            wrote = False
+            for art in (a for a in listing.get("artifacts", []) if a["name"].startswith(JAVA_ARTIFACT_PREFIX)):
+                if art.get("expired"):
+                    expired.append({**rows[-1], "name": art["name"]})
+                    continue
+                with zipfile.ZipFile(io.BytesIO(gh(f"repos/{slug}/actions/artifacts/{art['id']}/zip", binary=True))) as z:
+                    for member in z.namelist():
+                        if member.endswith(".json"):
+                            (out / run["head_sha"]).mkdir(parents=True, exist_ok=True)
+                            (out / run["head_sha"] / Path(member).name).write_bytes(z.read(member))
+                            wrote = True
+            with_data += wrote
+        if len(runs) < 100:
+            break
+        if page * 100 >= RUN_LIST_CAP:
+            capped = int(data.get("total_count", 0) or 0) > RUN_LIST_CAP
+            break
+        page += 1
+    out.mkdir(parents=True, exist_ok=True)
+    (out / JAVA_RUNS_FILE).write_text(json.dumps(rows), encoding="utf-8")
+    try:
+        info = json.loads((out / "_fetch.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        info = {}
+    info["java_expired"] = expired
+    info["java_capped"] = capped   # its own key: a capped Service CI list is no evidence gap for a pytest check
+    (out / "_fetch.json").write_text(json.dumps(info), encoding="utf-8")
+    sys.stderr.write(f"fetched {len(rows)} Service CI run(s): {with_data} with a {JAVA_ARTIFACT_PREFIX} artifact, {len(expired)} expired\n")
+    return {"java_runs": len(rows), "java_with_data": with_data, "capped": capped}
 
 
 def _inside(row: Row, since: date, until: date) -> bool:

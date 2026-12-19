@@ -50,6 +50,9 @@ first, each with its alarm line (numeric checks only, from ``--values``: a PROPO
 changes its consumers need, stopping when the projected accounting share falls under ``--target`` (exact integer
 arithmetic). A check with no ``class:`` header is listed as unclassified and never batched.
 
+A Java gate tagged ``@Tag("class_a")`` is clocked, evaluated and planned like a pytest check (``scripts/_check_review_java.py``): its
+items come from the ``class-a-items-java`` artifact of Service CI, its coverage is over the days Service CI ran (``_runs_java.json``).
+
 The header is read by ``scripts/check_headers.py``.
 
 Keeps no state: every output is recomputed from git, the artifacts and the baseline. Standard library and git only;
@@ -81,9 +84,12 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # the sibling red_run_report, as that script finds its own
 import red_run_report as rr  # noqa: E402
 import check_headers  # noqa: E402
-from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, fetch_findings, lost_detail,  # noqa: E402
-                              lost_logs, strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
-from _check_review_java_gates import JAVA_GATE_MODULES, JAVA_GATE_WHY  # noqa: E402
+from _check_review_gh import (RUN_LIST_CAP, VALUE_RE, ReviewError, fetch_artifacts, fetch_findings, fetch_java_artifacts,  # noqa: E402
+                              lost_detail, lost_logs, strip_ansi)   # the gh fetch and its ledger live there (the file size cap)
+from _check_review_java import (JAVA_RUNS_FILE, JAVA_TEST_ROOT, SERVICE_PUSH_PATHS, applies_java_class_a,  # noqa: E402
+                                is_java_module, item_path as java_item_path, java_changes, java_class_a_tests, java_coverage, java_fqcn,
+                                java_tag_findings, java_test_methods)   # a Java gate in report mode
+from _check_review_java_gates import JAVA_GATE_MODULES  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # the repo root, for the quarantine registry module (stdlib only)
 from tests import _quarantine_registry as quarantine_registry  # noqa: E402
@@ -187,7 +193,7 @@ RETIRED_CHECKS = frozenset({"commit coverage audit"})   # job and files gone, no
 NOT_A_CHECK_WHYS = ("module deleted", "product test: no header by rule", "retired")
 #: Where a blocking path to a check can hide besides its own module (the files a demotion has to change).
 CONSUMER_FILES = ("scripts/push_check_gate.py", "scripts/select_docs_reader_tests.py", "scripts/meta_tests.py",
-                  ".nexus/procedures/preflight.lua", "scripts/lab-entry-conditions.toml")
+                  ".nexus/procedures/preflight.lua", "scripts/lab-entry-conditions.toml", "scripts/stage0_checks.py")
 _LINE_NO = re.compile(r":\d+(?=:|$)")
 #: The exclusion, allowlist, ceiling and exception sets a check module names (a conftest's ``_X_EXCLUDE_FILES``): what it reads from a conftest.
 _EXCLUSION_NAME = re.compile(r"\b_[A-Z0-9_]*(?:EXCLUDE|ALLOWLIST|CEILING|EXCEPT)[A-Z0-9_]*\b")
@@ -279,9 +285,10 @@ def _parse(text: str) -> ast.Module | None:
 
 
 def applies_class_a(text: str) -> bool:
-    """True when the module applies ``pytest.mark.class_a`` (a decorator or ``pytestmark``), not when it only names it."""
+    """True when the module applies ``pytest.mark.class_a`` (a decorator or ``pytestmark``), not when it only names it; for a Java source
+    (it does not parse as Python), when it carries ``@Tag("class_a")`` as code."""
     tree = _parse(text)
-    return tree is not None and _mentions_class_a(tree)
+    return applies_java_class_a(text) if tree is None else _mentions_class_a(tree)
 
 
 def _module_marks(tree: ast.Module) -> list[ast.expr]:
@@ -311,6 +318,11 @@ def class_a_tests(text: str) -> tuple[list[str], list[str]]:
                 if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name.startswith("test"):
                     add(f"{node.name}::{sub.name}", sub, class_marked)
     return marked, unmarked
+
+
+def class_a_tests_of(path: str, text: str) -> tuple[list[str], list[str]]:
+    """:func:`class_a_tests` for a pytest module, :func:`java_class_a_tests` for a Java gate."""
+    return java_class_a_tests(text) if path.endswith(".java") else class_a_tests(text)
 
 
 def module_level_lint(text: str) -> bool:
@@ -368,6 +380,11 @@ def discover(repo: Path, rev: str, numeric: Iterable[str] = NUMERIC_MODULES) -> 
         text = _show(repo, rev, path)
         if text and applies_class_a(text):
             found.append(Module(path))
+    for line in _git(repo, "grep", "-l", "-F", "class_a", rev, "--", JAVA_TEST_ROOT, ok=(0, 1)).splitlines():   # a Java gate in report mode, any tag spelling
+        path = line.partition(":")[2]
+        text = _show(repo, rev, path)
+        if text and is_java_module(path) and applies_java_class_a(text):
+            found.append(Module(path))
     for path in numeric:
         text = _show(repo, rev, path)
         if text and has_alarm_line(path, text):
@@ -402,7 +419,7 @@ def first_commit(repo: Path, rev: str, path: str) -> str:
 
 def class_a_inventory(repo: Path, rev: str) -> list[str]:
     """Modules whose header says ``class: A``: the inventory a clock should exist for once demoted."""
-    out = _git(repo, "grep", "-l", "-E", r"^(#|//) *class: *A *$", rev, "--", "tests", "scripts", ok=(0, 1))
+    out = _git(repo, "grep", "-l", "-E", r"^(#|//) *class: *A *$", rev, "--", "tests", "scripts", JAVA_TEST_ROOT, ok=(0, 1))
     return sorted(line.partition(":")[2] for line in out.splitlines())
 
 
@@ -424,8 +441,8 @@ class Snap:
     values: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     def examined(self, module: str) -> int:
-        stem = module.removesuffix(".py")
-        return sum(n for p, n in self.required.items() if p == stem or p.startswith(stem + "::"))
+        stem = java_fqcn(module) if module.endswith(".java") else module.removesuffix(".py")   # a Java floor is a class name, a pytest one a path
+        return sum(n for p, n in self.required.items() if p == stem or p.startswith((stem + "::", stem + "$")))
 
 
 def load_snapshots(repo: Path, art: Path, rev: str, until: date) -> tuple[list[Snap], list[str]]:
@@ -480,6 +497,7 @@ class Ctx:
     runs: list[Row]
     fetch: Row
     cache: dict[Any, Any] = field(default_factory=dict)
+    java_runs: list[Row] | None = None   # _runs_java.json: the Service CI push runs; None when the fetch did not list them
 
 
 def _norm(item_id: str) -> str:
@@ -495,7 +513,7 @@ def _resolved(fa: Sequence[str], fb: Sequence[str]) -> list[str]:
 
 
 def _item_path(item_id: str) -> str:
-    return item_id.split("::", 1)[0].split(":", 1)[0]
+    return java_item_path(item_id) or item_id.split("::", 1)[0].split(":", 1)[0]
 
 
 def _files_between(ctx: Ctx, a: str, b: str) -> list[str]:
@@ -531,6 +549,24 @@ def _conftest_ledgers(repo: Path, a: str, b: str, names: Sequence[str]) -> set[s
     pattern = "(" + "|".join(map(re.escape, names)) + ")"
     out = _git(repo, "log", "--no-renames", "-G", pattern, "--name-only", "--format=", f"{a}..{b}", "--", "conftest.py", "**/conftest.py")
     return {ln for ln in out.splitlines() if ln}
+
+
+def _java_owed_days(ctx: Ctx, clock: date) -> set[date]:
+    """The days Service CI was owed a run, from ``clock`` to the review's end: the days of the runs in the fetch (each by its head commit's date,
+    the day a snapshot of it is dated) and every day with a develop commit under the paths that start the workflow, run or not (an outage or a
+    skipped run is a hole, and git still has the days the fetch window no longer reaches). Both walks: the all-commits walk holds the
+    day of a commit a work branch merged develop into (the first-parent line follows the work branch there, and missed 13 of 46 run days
+    from 2026-10-31), the first-parent walk holds the day of a --no-ff merge the all-commits walk can simplify away. A side branch's own
+    commit day is then owed with no run: a false hole, which keeps a gate from retiring and never makes one due."""
+    days: set[date] = set()
+    for r in ctx.java_runs or []:
+        if _git_ok(ctx.repo, "cat-file", "-e", f"{r['head_sha']}^{{commit}}"):
+            days.add(commit_date(ctx.repo, r["head_sha"]))
+    window = (f"--since={clock.isoformat()}T00:00:00Z", f"--until={ctx.until.isoformat()}T23:59:59Z")
+    for walk in ((), ("--first-parent",)):
+        out = _git(ctx.repo, "log", *walk, ctx.rev, "--format=%cI", *window, "--", *SERVICE_PUSH_PATHS)
+        days |= {_utc_date(ln) for ln in out.split()}
+    return {d for d in days if clock <= d <= ctx.until}
 
 
 def _prior_checks(ctx: Ctx, name: str) -> list[Row]:
@@ -631,9 +667,13 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
     all_catches = [*catches, *carried]
     total = sum(1 for c in all_catches if not c.get("non_substantive"))
     dates = {s.date for s in live} | {date.fromisoformat(d) for pc in prior for d in pc.get("usable_dates", [])}
-    cov = coverage(dates, clock, until)
-    holes = [e for e in ctx.fetch.get("expired", []) if since <= _utc_date(e["created_at"]) <= until] if ctx.fetch else []
-    capped = bool(ctx.fetch.get("capped"))
+    owed: set[date] = set()
+    if is_java_module(mod.path) and ctx.java_runs is not None:
+        owed = _java_owed_days(ctx, clock) | {date.fromisoformat(d) for pc in prior for d in pc.get("owed_dates", [])}
+    cov = java_coverage(dates, owed, clock, until) if is_java_module(mod.path) and ctx.java_runs is not None else coverage(dates, clock, until)
+    expired = ctx.fetch.get("java_expired" if is_java_module(mod.path) else "expired", []) if ctx.fetch else []   # each kind's artifacts hole its own checks
+    holes = [e for e in expired if since <= _utc_date(e["created_at"]) <= until]
+    capped = bool(ctx.fetch.get("java_capped" if is_java_module(mod.path) else "capped"))
     evidence_gap = True
     if days < RETIRE_AFTER_DAYS:
         due, reason, evidence_gap = False, f"{days} days since the clock started, under {RETIRE_AFTER_DAYS}", False
@@ -658,7 +698,7 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
         due, evidence_gap, reason = False, True, f"{reason}; evidence gap: {lost_detail(lost)}"
     counts = [s.values[name_key][0] for s in series] if mod.numeric else [len(failing(s)) for s in series]
     rose = len(counts) >= 2 and counts[-1] > counts[0]
-    marked, unmarked = ([], []) if mod.numeric else class_a_tests(tip_text)
+    marked, unmarked = ([], []) if mod.numeric else class_a_tests_of(mod.path, tip_text)
     opportunity = int(_git(repo, "rev-list", "--count", f"--since={since.isoformat()}T00:00:00Z", f"--until={until.isoformat()}T23:59:59Z",
                            rev, "--", *guards).strip() or 0) if guards else 0
     entry: Row = {
@@ -668,7 +708,8 @@ def evaluate(ctx: Ctx, mod: Module) -> tuple[Row, list[Row]]:
         "demotion_sha": sha, "demotion_date": clock.isoformat(), "clock_source": source, "days_since_demotion": days,
         "catches": all_catches, "catches_window": len(catches), "catches_total": total, "mixed_fixes": mixed,
         "coverage": {**cov, "min_pct": COVERAGE_MIN_PCT, "max_gap_allowed_days": GAP_MAX_DAYS},
-        "usable_dates": sorted(d.isoformat() for d in dates), "opportunity": opportunity,
+        "usable_dates": sorted(d.isoformat() for d in dates), **({"owed_dates": sorted(d.isoformat() for d in owed)} if is_java_module(mod.path) else {}),
+        "opportunity": opportunity,
         "due": due, "due_reason": reason, "evidence_gap": evidence_gap, "rose": rose,
         "rose_from": _num(counts[0]) if rose else None, "rose_to": _num(counts[-1]) if rose else None,
     }
@@ -726,19 +767,25 @@ def build_record(repo: Path, rev: str, since: date, until: date, art: Path, prio
             return json.loads((art / name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return default
-    ctx = Ctx(repo, rev, snaps, since, until, priors, side("_runs.json", []), side("_fetch.json", {}))
+    ctx = Ctx(repo, rev, snaps, since, until, priors, side("_runs.json", []), side("_fetch.json", {}), java_runs=side(JAVA_RUNS_FILE, None))
     checks: list[Row] = []
     findings: list[Row] = [{"module": "", "kind": "artifact", "detail": n} for n in notes]
     if ctx.fetch.get("capped"):
         findings.append({"module": "", "kind": "artifact", "detail": f"the run list hit the API cap of {RUN_LIST_CAP}: the window is incomplete"})
     if ctx.fetch.get("expired"):
         findings.append({"module": "", "kind": "artifact", "detail": f"{len(ctx.fetch['expired'])} class-a-items artifact(s) expired: coverage holes"})
+    if ctx.fetch.get("java_capped"):
+        findings.append({"module": "", "kind": "artifact", "detail": f"the Service CI run list hit the API cap of {RUN_LIST_CAP}: the Java window is incomplete"})
+    if ctx.fetch.get("java_expired"):
+        findings.append({"module": "", "kind": "artifact", "detail": f"{len(ctx.fetch['java_expired'])} class-a-items-java artifact(s) expired: coverage holes"})
     findings += fetch_findings(ctx.fetch, since, until)
     modules = discover(repo, rev, numeric)
     for mod in modules:
         entry, found = evaluate(ctx, mod)
         checks.append(entry)
         findings += found
+    for line in _git(repo, "grep", "-l", "-F", "class_a", rev, "--", JAVA_TEST_ROOT, ok=(0, 1)).splitlines():   # report-mode findings on a Java source's tags
+        findings += java_tag_findings([(line.partition(":")[2], _show(repo, rev, line.partition(":")[2]) or "")])
     keeps = {e["check"]: e["keep_reason"] for p in priors for e in p.get("due_for_deletion", [])
              if e.get("disposition") == "keep" and str(e.get("keep_reason", "")).strip()}
     due = []
@@ -941,11 +988,12 @@ def plan_entry(repo: Path, e: Row) -> tuple[list[str], list[str]]:
         return [], [f"{module} is not in the tree (already deleted?)"]
     text = path.read_text(encoding="utf-8")
     numeric = e.get("kind") == "numeric"
-    marked, unmarked = ([], []) if numeric else class_a_tests(text)
+    marked, unmarked = ([], []) if numeric else class_a_tests_of(module, text)
     if not numeric and not marked:
         return [], [f"{module} has no class_a-marked test: nothing for this entry to remove"]
     whole = numeric or not unmarked or bool(e.get("module_whole"))
-    names = list(dict.fromkeys(n for n in [module, Path(module).stem, e["check"], *e.get("names", [])] if len(n) >= 4))
+    names = list(dict.fromkeys(n for n in [module, Path(module).stem, e["check"], *([java_fqcn(module)] if is_java_module(module) else []),
+                                           *e.get("names", [])] if len(n) >= 4))
     hits = consumers(repo, module, names)
     if not hits:
         return [], [f"vacuous plan: no file other than {module} names {', '.join(names)}: check the names or the entry"]
@@ -1197,6 +1245,8 @@ def _changes(repo: Path, cand: Row, check_tests: Sequence[str], values: dict[str
                                    + (f"; more than one class defines {', '.join(sorted(set(shared)))}: every match is listed, keep the one the baseline failed" if shared else ""))
                 else:
                     changes.append(f"{path}: not every test in this module is the check and the baseline names no failing test: choose the tests to mark; none is chosen here")
+        elif is_java_module(path):
+            changes += java_changes(repo, path, check_tests)
         else:
             changes.append(f"{path}: not a pytest module: needs its own report mode (the --advisory pattern of scripts/ddl_ratchet.py)")
         changes += _consumer_changes(repo, path)
@@ -1260,8 +1310,6 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
             excluded.append({**row, "why": "class U"})
         elif check in FLOORS_OF_U_GATES:
             excluded.append({**row, "why": "floor of a class U gate"})
-        elif modules[check] and all(p.endswith(".java") for p in modules[check]):
-            excluded.append({**row, "why": JAVA_GATE_WHY})   # a class A Java gate: the class_a mark cannot demote it, so no report mode is proposed
         elif any(in_windows_set(p, *windows()) for p in modules[check]):
             excluded.append({**row, "why": WINDOWS_SET_WHY})
         else:
@@ -1291,7 +1339,7 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
                 break
     everything = set(already) | {c["check"] for c in candidates}
     leftover = {r: cs for r, cs in base.runs.items() if any(c not in everything for c in cs)}
-    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0, "java_gate": 0}
+    floor: dict[str, int] = {"unclassified": 0, "class_u": 0, "phase_2": 0, "phase_3": 0, "phase_4": 0, "not_a_check": 0, "u_gate_floor": 0, "windows_set": 0}
     cls = {c["check"]: c["why"] for c in excluded}
     unc = {c["check"] for c in unclassified}
     for cs in leftover.values():
@@ -1301,7 +1349,6 @@ def build_batch(base: Baseline, repo: Path, *, size: int = 8, demoted: Iterable[
         floor["not_a_check"] += any(cls.get(c) in NOT_A_CHECK_WHYS for c in blocking)
         floor["u_gate_floor"] += any(cls.get(c) == "floor of a class U gate" for c in blocking)
         floor["windows_set"] += any(cls.get(c) == WINDOWS_SET_WHY for c in blocking)
-        floor["java_gate"] += any(cls.get(c) == JAVA_GATE_WHY for c in blocking)
         for key, label in (("phase_2", "Phase 2"), ("phase_3", "Phase 3"), ("phase_4", "Phase 4")):
             floor[key] += any(cls.get(c, "").startswith(f"owned by {label}") for c in blocking)
     return {
@@ -1333,7 +1380,7 @@ def render_batch_markdown(b: Row) -> str:
            f"Target reached by this batch: {'yes' if b['target_reached'] else 'no'}. "
            + (f"the first {b['checks_to_target']} candidate(s) in this order reach it. " if b["checks_to_target"] else "") + b["unmet"], "",
            "Runs that stay blocking whatever is batched, by what holds them (a run can be in several): "
-           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}, not a check or retired {fl['not_a_check']}, floor of a class U gate {fl['u_gate_floor']}, Windows set {fl['windows_set']}, Java gate {fl['java_gate']}.", "",
+           f"unclassified {fl['unclassified']}, class U {fl['class_u']}, Phase 2 {fl['phase_2']}, Phase 3 {fl['phase_3']}, Phase 4 {fl['phase_4']}, not a check or retired {fl['not_a_check']}, floor of a class U gate {fl['u_gate_floor']}, Windows set {fl['windows_set']}.", "",
            "## Batch (one decision; it lands as one change and starts each 60-day clock)", ""]
     for c in b["batch"]:
         out.append(f"### `{c['check']}`: {c['red_runs']} baseline red runs")
@@ -1370,6 +1417,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
         if art is None:
             art = Path(tmp)
             logs = fetch_artifacts(args.slug, args.since - timedelta(days=7), args.until, art)["logs"]
+            fetch_java_artifacts(args.slug, args.since - timedelta(days=7), args.until, art)   # the Service CI artifact of a demoted Java gate
         rec = build_record(args.repo, args.rev, args.since, args.until, art, priors, [*NUMERIC_MODULES, *args.numeric])
     _say(json.dumps(rec, indent=1, sort_keys=True) if args.format == "json" else render_markdown(rec))
     if logs.get("attempted") and not logs.get("read"):   # the record is written, and says so; the exit status says it too

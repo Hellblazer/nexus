@@ -3,7 +3,7 @@
 """Run a pass/fail pytest check in report mode (RDR-258 Phase 1, nexus-2jomg.2).
 
     python3 scripts/class_a_report.py --name <check> --min-tests <n> [--require PREFIX=N ...] [--items-out FILE]
-        [--summary FILE] -- <pytest command...>
+        [--summary FILE] [--surefire DIR] -- <pytest command...>
 
 A class-A check with no value and no alarm line (the docs-reference-rot test, module_seam) never fails develop. This wraps
 the pytest command that runs it: the command's output streams as usual, then every failing test is listed with its node id
@@ -31,6 +31,12 @@ floor of one check, so a check that vanishes cannot hide behind another's tests.
 report (the nexus-moht0 doctrine); a skipped test and a test that errored at setup examined nothing, so neither
 counts. The first line of the report always says how many tests passed, failed and skipped (and errored).
 
+Java gates. ``--surefire DIR`` reads a JUnit run the same way: the command (``./mvnw -q test -Dgroups=class_a ...``) runs as given, with no
+``--junitxml`` added, then every ``TEST-*.xml`` surefire wrote into DIR is read (a directory with none is a crash, not a report). A test's node id
+is ``<fully qualified class>::<method>``, so a ``--require`` PREFIX is a class name (``dev.nexus.service.db.TenantKeyedStateGateTest=4``), and the
+check an item belongs to is the class's simple name. Everything else, the listing, the summary and the exit codes, is as for pytest; the run's
+own exit code is mvn's (1 for a red test or a build failure).
+
 The summary goes to ``--summary``, else to ``$GITHUB_STEP_SUMMARY`` when set, else nowhere.
 
 STANDARD LIBRARY ONLY, python3 >= 3.11: it runs before any project environment exists.
@@ -45,6 +51,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -106,8 +113,14 @@ def node_id(classname: str, name: str) -> str:
     return f"{classname}::{name}"
 
 
-def parse_junit(path: Path) -> tuple[Counts, list[Item], list[str]]:
+def java_node_id(classname: str, name: str) -> str:
+    """A surefire test's node id: ``<fully qualified class>::<method>``."""
+    return f"{classname}::{name}" if classname else name
+
+
+def parse_junit(path: Path, node=node_id) -> tuple[Counts, list[Item], list[str]]:
     """The counts, the failing or erroring items, and the node ids of the tests that were examined (passed or failed).
+    *node* turns a ``classname`` and a ``name`` into a node id (:func:`node_id` for pytest, :func:`java_node_id` for surefire).
 
     A test that errored (at setup, in a fixture, at teardown) is an item and is not examined. Raises ``ValueError`` (or
     ``OSError``) when the file cannot be read. Streamed, one test case at a time: the census job's file holds about
@@ -119,7 +132,7 @@ def parse_junit(path: Path) -> tuple[Counts, list[Item], list[str]]:
         for _event, case in ET.iterparse(path, events=("end",)):
             if case.tag != "testcase":
                 continue
-            nodeid = node_id(case.get("classname", ""), case.get("name", ""))
+            nodeid = node(case.get("classname", ""), case.get("name", ""))
             bad = next((child for child in case if child.tag in ("failure", "error")), None)
             if bad is not None:
                 if bad.tag == "failure":
@@ -144,9 +157,32 @@ def parse_junit(path: Path) -> tuple[Counts, list[Item], list[str]]:
     return Counts(passed, failed, skipped, errored), items, examined
 
 
+def parse_surefire(directory: Path) -> tuple[Counts, list[Item], list[str]]:
+    """:func:`parse_junit` over every ``TEST-*.xml`` in *directory*, summed. Raises ``ValueError`` when there is none or one cannot be parsed."""
+    files = sorted(directory.glob("TEST-*.xml")) if directory.is_dir() else []
+    if not files:
+        raise ValueError(f"no TEST-*.xml in {directory}")
+    totals = [0, 0, 0, 0]
+    items: list[Item] = []
+    examined: list[str] = []
+    for path in files:
+        counts, more, seen = parse_junit(path, java_node_id)
+        totals = [a + b for a, b in zip(totals, (counts.passed, counts.failed, counts.skipped, counts.errored))]
+        items += more
+        examined += seen
+    return Counts(*totals), items, examined
+
+
+#: A Java class name used as a node id head (``pkg.Class``, ``pkg.Outer$Inner``): lower-case package segments, an upper-case class.
+_JAVA_HEAD = re.compile(r"[a-z]\w*(?:\.[a-z]\w*)*\.([A-Z][\w$]*)")
+
+
 def check_of(nodeid: str) -> str:
-    """The check a node id belongs to: its test file's stem."""
-    return Path(nodeid.split("::", 1)[0]).stem
+    """The check a node id belongs to: its test file's stem; for a Java test (``pkg.Class::method``, ``pkg.Outer$Inner::method``) the outer
+    class's simple name."""
+    head = nodeid.split("::", 1)[0]
+    java = _JAVA_HEAD.fullmatch(head)
+    return java.group(1).split("$", 1)[0] if java else Path(head).stem
 
 
 def item_rows(item: Item) -> list[tuple[str, str]]:
@@ -212,6 +248,13 @@ def item_lines(items: list[Item]) -> list[str]:
     return out
 
 
+def _under(item: str, prefix: str) -> bool:
+    """For a Java floor (``--surefire``): True when *item* is *prefix* or goes on from it at a boundary, a method (``::``), a nested class (``$``)
+    or a parameter id (``[``). A class whose name only starts with the prefix (``FooGateTestHelper`` under ``FooGateTest``) is not under it.
+    A pytest floor stays a plain prefix (``test_x::test_alpha`` counts ``test_alpha_one``): its checks name tests that way."""
+    return item == prefix or (item.startswith(prefix) and item[len(prefix):].startswith(("::", "$", "[")))
+
+
 def parse_require(text: str) -> tuple[str, int]:
     prefix, sep, number = text.rpartition("=")
     if not sep or not prefix or not number.isdigit() or int(number) < 1:
@@ -220,19 +263,21 @@ def parse_require(text: str) -> tuple[str, int]:
 
 
 def run_report(name: str, min_tests: int, command: list[str], summary: Path | None,
-               require: list[tuple[str, int]] = (), items_out: Path | None = None) -> int:
+               require: Sequence[tuple[str, int]] = (), items_out: Path | None = None, surefire: Path | None = None) -> int:
+    tool = "pytest" if surefire is None else "the surefire run"
     with tempfile.TemporaryDirectory(prefix="class-a-report.") as tmp:
         junit = Path(tmp) / "junit.xml"
         try:
-            returncode = subprocess.run([*command, f"--junitxml={junit}"], check=False).returncode
+            returncode = subprocess.run(command if surefire else [*command, f"--junitxml={junit}"], check=False).returncode
         except OSError as exc:
             _say(f"::error title=class-A {name}::the check could not start ({type(exc).__name__}: {exc})")
             _say(f"class-A report [{name}]: could not start {command[0]}: {exc}")
             return 1
         try:
-            counts, items, examined_ids = parse_junit(junit)
+            counts, items, examined_ids = parse_surefire(surefire) if surefire else parse_junit(junit)
         except (OSError, ValueError) as exc:
-            _say(f"::error title=class-A {name}::no readable junit file after the run (pytest exit {returncode}): {exc}")
+            what = "no readable surefire report" if surefire else "no readable junit file"
+            _say(f"::error title=class-A {name}::{what} after the run ({tool} exit {returncode}): {exc}")
             return 1
     log, md = render(name, counts, items)
     lines = item_lines(items)
@@ -253,7 +298,7 @@ def run_report(name: str, min_tests: int, command: list[str], summary: Path | No
         except OSError as exc:
             _say(f"class-A report [{name}]: could not write the summary {summary}: {exc}")
     plain = [i.replace(".py::", "::", 1) if ".py::" in i else (i[:-3] if i.endswith(".py") else i) for i in examined_ids]
-    required = [{"prefix": p, "min": n, "examined": sum(1 for i in plain if i.startswith(p))} for p, n in require]
+    required = [{"prefix": p, "min": n, "examined": sum(1 for i in plain if (_under(i, p) if surefire else i.startswith(p)))} for p, n in require]
     if items_out is not None:
         rows = [{"check": check_of(it.nodeid), "test": it.nodeid, "kind": it.kind, "id": i, "detail": d}
                 for it in items for i, d in item_rows(it)]
@@ -265,13 +310,13 @@ def run_report(name: str, min_tests: int, command: list[str], summary: Path | No
             _say(f"class-A report [{name}]: could not write the items file {items_out}: {exc}")
     examined = counts.passed + counts.failed
     if examined == 0:
-        _say(f"::error title=class-A {name}::examined 0 tests ({counts.skipped} skipped, {counts.errored} errored, pytest exit {returncode}): a report over nothing is not a report")
+        _say(f"::error title=class-A {name}::examined 0 tests ({counts.skipped} skipped, {counts.errored} errored, {tool} exit {returncode}): a report over nothing is not a report")
         return 1
     if returncode not in (0, 1):
-        _say(f"::error title=class-A {name}::pytest exited {returncode} (not a pass or a test failure): the check did not run to the end, so this report is partial")
+        _say(f"::error title=class-A {name}::{tool} exited {returncode} (not a pass or a test failure): the check did not run to the end, so this report is partial")
         return 1
     if returncode == 1 and counts.failed + counts.errored == 0:
-        _say(f"::error title=class-A {name}::pytest exited 1 although no test failed or errored: a session-level failure of the run (a plugin's verdict, a fence), and a crash is not a report")
+        _say(f"::error title=class-A {name}::{tool} exited 1 although no test failed or errored: a session-level failure of the run (a plugin's verdict, a fence), and a crash is not a report")
         return 1
     if examined < min_tests:
         _say(f"::error title=class-A {name}::examined {examined} tests, under the floor of {min_tests}: the selection or the tests moved")
@@ -284,20 +329,22 @@ def run_report(name: str, min_tests: int, command: list[str], summary: Path | No
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0],
-                                     usage="%(prog)s --name NAME --min-tests N [--require PREFIX=N ...] [--items-out FILE] [--summary FILE] -- COMMAND...")
+                                     usage="%(prog)s --name NAME --min-tests N [--require PREFIX=N ...] [--items-out FILE] [--summary FILE] [--surefire DIR] -- COMMAND...")
     parser.add_argument("--name", required=True, help="the report's name, as the log and the annotations print it")
     parser.add_argument("--min-tests", required=True, type=int, help="fewer tests than this passing or failing is a failed report, not a pass")
     parser.add_argument("--require", action="append", default=[], type=parse_require, metavar="PREFIX=N",
                         help="at least N examined tests whose node id starts with PREFIX (one check's floor; repeatable)")
     parser.add_argument("--items-out", type=Path, default=None, help="write the failing items, counts and floors as JSON here")
     parser.add_argument("--summary", type=Path, default=None, help="append the markdown summary here (default: $GITHUB_STEP_SUMMARY)")
-    parser.add_argument("command", nargs=argparse.REMAINDER, help="the pytest command, after --; --junitxml is added to it")
+    parser.add_argument("--surefire", type=Path, default=None, metavar="DIR",
+                        help="a JUnit run: run the command as given and read DIR/TEST-*.xml (no --junitxml is added)")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="the pytest command, after --; --junitxml is added to it (with --surefire, the mvn command, as given)")
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("no pytest command after --")
     summary = args.summary or (Path(os.environ["GITHUB_STEP_SUMMARY"]) if os.environ.get("GITHUB_STEP_SUMMARY") else None)
-    return run_report(args.name, args.min_tests, command, summary, args.require, args.items_out)
+    return run_report(args.name, args.min_tests, command, summary, args.require, args.items_out, args.surefire)
 
 
 if __name__ == "__main__":

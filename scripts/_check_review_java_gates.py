@@ -9,9 +9,6 @@ from __future__ import annotations
 
 _ROOT = "service/src/test/java/dev/nexus/service/"
 
-#: Why a class A Java gate is not proposed for a report mode: the pytest class_a mark cannot demote a JUnit test.
-JAVA_GATE_WHY = "Java gate: no report mode yet"
-
 #: Class name to repo-relative path, under ``_ROOT``.
 JAVA_GATE_MODULES: dict[str, str] = {
     name: f"{_ROOT}{rel}.java" for name, rel in (

@@ -191,7 +191,7 @@ local CLASSES = {
           .. " db.changelog-test-objects.xml) runs the whole suite plus the integration group: every class that"
           .. " installs test objects reads it, so no name filter finds them. SQL-looking literals or fixtures added to"
           .. " a Java test can trip a *ConformanceTest, so they run"
-          .. " -Dtest='*GateTest,*WiringTest,*ConformanceTest,*ScanTest,<touched>' or the whole suite. `grep -rl Main.java service/src/test tests` finds the source-scan pins on Main.java",
+          .. " -Dtest.excluded.groups=integration,measurement -Dtest='*GateTest,*WiringTest,*ConformanceTest,*ScanTest,<touched>' or the whole suite. `grep -rl Main.java service/src/test tests` finds the source-scan pins on Main.java",
           "scripts/mvnw-leased.sh --lab-run lab-m -q test -Dnexus.ddl.suite=main", true),
         step("the engine integration group (on a pool host)",
           "scripts/mvnw-leased.sh --lab-run lab-m -q test -Dnexus.ddl.suite=integration"

@@ -101,8 +101,26 @@ A Windows-set test is never in a demotion batch: the Windows leg runs with the d
 re-marking a check to `class_a` silently stops it running there (RDR-258 Phase 1 step 7). `check_review.py batch`
 reads the set from the "Windows test set" step of `windows-pg-bundle-rehearsal.yml` (its paths, less its `--ignore`
 entries) and lists any class-A check with a module in it as excluded, "Windows set".
-A class-A Java gate has no pytest mark to change, so `batch` lists it under Excluded as "Java gate: no report mode yet" and
-tallies its runs as `java_gate`.
+A class-A Java gate is demoted by `@Tag("class_a")` (on the class, or on only the methods that are the check; any spelling JUnit
+reads counts, `@Tags({...})` and the qualified name included, and one detector in `scripts/_check_review_java.py` serves the review,
+the batch text and a lint over `service/src/test/java`). The tag is in `test.excluded.groups` in `service/pom.xml`, so the blocking
+main run skips it, and the "Report the class-A Java gates" step of `service-ci.yml` runs it afterwards in the same job
+(`-Dgroups=class_a`, bounded to 15 minutes, `continue-on-error`) behind `scripts/class_a_report.py --surefire`: each failing test
+is a `::warning::` and a job-summary entry, and the step fails (tolerated) only when it examined too little or a
+`--require <class>=N` floor is unmet. A Java gate's report item is its failing test method, unless the gate prints
+`CLASS_A_ITEM <id>` lines in its failure message. Tagging a gate is its demotion: Sam's decision per check, and it touches more
+than the tag: the `--require` floor line in `service-ci.yml`, and every consumer that names the class (`stage0_checks.py`,
+`meta_tests.py` and `select_affected_tests.py` run a class by `-Dtest`, with the `class_a` group allowed so a demoted gate still
+runs there; `batch` finds a consumer by the class name, so a suffix-glob `-Dtest` line such as `*GateTest` is not listed). An edit under `service/` moves the gate jar's mtime and starts engine CI. `batch` proposes a Java gate like any
+class-A check and prints these edits; a class tagged both `class_a` and `integration` is not proposed. The step also uploads
+`class-a-items-java` (30 days, push runs) from `service-ci.yml`; `check_review.py record` fetches it beside the pytest artifacts
+(`fetch_java_artifacts`, from develop's Service CI push runs) and lists those runs in `_runs_java.json`. A tagged Java class
+or method is a clocked check like a pytest one: the clock starts at the commit that added the tag, its items are the artifact's
+(a check is its outer class's simple name, a `--require` floor its fully qualified name), and `deletion-plan` removes the `.java`
+file or only the tagged methods and lists the floor line in `service-ci.yml`. Service CI runs on a push only when `service/**`,
+`service-ci.yml` or the maven-cache action change, so a Java gate's coverage counts the days it was owed a run: the days of the
+listed runs, and every develop commit day under those paths whether or not a run is listed (a run with no items file, or no run
+at all, is a hole). The owed days are kept in each record and chained through `--prior`.
 
 The vacuity floor of the write-seam gate, `scripts/assert_write_seam_ran.py`, is class A like every other vacuity floor
 (RDR-258 table: apparatus). A vacuity floor whose floored gate is class U is kept out of the Phase 1 step 7 demotion

@@ -593,6 +593,53 @@ jobs:
             service/target/surefire-reports/TEST-dev.nexus.service.Bge768ParityTest.xml \
             service/target/surefire-reports/TEST-dev.nexus.service.vectors.Bge768BatchCompositionTest.xml
 
+      # RDR-258 Phase 1 (nexus-2jomg.2, Sam 2026-11-27): REPORT MODE for a class-A Java gate, the counterpart of ci.yml's
+      # test-class-a-report job. A test tagged @Tag("class_a") is in service/pom.xml's default excluded groups, so the blocking
+      # main run above never runs it, and this step does. It sits in this job (mvn test here reuses the classes the main run
+      # compiled; the jOOQ codegen re-runs, a few seconds) and cannot fail it (continue-on-error): scripts/class_a_report.py lists each
+      # failing test as a ::warning:: and in the job summary and fails the STEP only when it examined too little (no report, a
+      # build failure, fewer tests than --min-tests) or a --require floor is unmet. The reporter reads only this step's own
+      # reports directory (the pom's nexus.surefire.reports.dir), never the main run's TEST-*.xml. A demotion adds its floor here,
+      # one line per gate, e.g.   --require dev.nexus.service.db.SomeGateTest=4   (the number of that class's
+      # tests the tag leaves in this run; a class tagged on some methods counts those). With no tagged test the step is one grep.
+      # It takes no host jOOQ cache (NX_JOOQ_CACHE stays the job's `off`): the codegen re-runs for a few seconds, and the cache
+      # override stays on the two suite steps tests/test_service_jooq_codegen_skip_lint.py names.
+      # The grep is loose on purpose: any file that says class_a starts the run, whatever the tag's spelling (@Tag(value = "class_a"),
+      # @Tags({...}), the qualified name), and --min-tests 1 turns a run that found nothing into a red step instead of a silent pass.
+      - name: Report the class-A Java gates (report mode, never fails the job)
+        # !cancelled(): a red main run still leaves the gate's evidence (the 2-week review counts a run with no items file as a hole).
+        if: ${{ !cancelled() }}
+        working-directory: service
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          if ! grep -rq 'class_a' src/test/java; then
+            echo 'no test source mentions class_a: no Java gate is in report mode, nothing to report'
+            exit 0
+          fi
+          rm -rf target/surefire-reports-class-a target/class-a-items-java.json
+          excl="$(python3 ../scripts/quarantine_report.py select --kind java --format surefire-exclude)"
+          python3 ../scripts/class_a_report.py \
+            --name "class-A Java gates" \
+            --min-tests 1 \
+            --surefire target/surefire-reports-class-a \
+            --items-out target/class-a-items-java.json \
+            -- ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dtest.excluded.groups=integration,measurement -Dgroups=class_a -Dnexus.surefire.reports.dir=target/surefire-reports-class-a -Dnexus.test.forks=1 -Dnexus.test.fork.timeout=900
+
+      # The failing items of the step above, the Java counterpart of ci.yml's class-a-items upload: `check_review.py record` fetches
+      # `class-a-items-java*` from develop's Service CI push runs (30 days, as that artifact), so the 2-week review counts a Java gate's
+      # items and clocks it like a pytest one. No file (no tagged test, or the step stopped before writing it) is not an error here;
+      # the review reads a run with no file as a coverage hole.
+      - name: Upload the Java failing items (kept 30 days)
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: class-a-items-java
+          path: service/target/class-a-items-java.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       # nexus-km7ma: the evidence line for the host cache. A main/test entry that appeared
       # during the two suites means that kind missed and was generated and published; none means
       # both restored (or the publish was refused, which the pom warns about in the log).

@@ -849,7 +849,8 @@ def _service(
         sel.notes.append(
             "service/ changed: run the touched engine classes (never a heavy run unwrapped): "
             "scripts/mvnw-leased.sh --lab-run lab-m -q test -Dsurefire.failIfNoSpecifiedTests=false "
-            f"-Dsurefire.skipAfterFailureCount=5 -Dtest={shlex.quote(','.join(classes))}"
+            "-Dsurefire.skipAfterFailureCount=5 -Dtest.excluded.groups=integration,measurement "
+            f"-Dtest={shlex.quote(','.join(classes))}"
         )
     else:
         sel.notes.append(

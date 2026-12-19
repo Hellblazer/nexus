@@ -116,6 +116,8 @@ CENSUSES = (
 JAVA_WALKERS = ("TenantKeyedStateGateTest", "CollectionRouteCensusTest", "EgressGuardCensusTest", "RawSqlGateTest",
                 "SqlStringLiteralGateTest", "KeyedRoutesCensusTest", "ChildRowLockerCensusTest")
 JAVA_TEST_ROOT = "service/src/test/java"
+#: The pom's default excluded groups without ``class_a``: a walker demoted by ``@Tag("class_a")`` (RDR-258) is named by -Dtest here and must still run.
+JAVA_EXCLUDED_GROUPS = "-Dtest.excluded.groups=integration,measurement"
 #: Hand Maven lines stop scheduling after about this many failures (surefire's count is not exact across forks); never CI (no pom change).
 SUREFIRE_SKIP_AFTER = 5
 #: One surefire per-class line: ``Tests run: 12, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 1.2 s -- in dev.nexus.service.db.RawSqlGateTest``
@@ -326,7 +328,7 @@ def java_command(classes: list[str], *, hand: bool, lab_class: str) -> list[str]
     argv = ["scripts/mvnw-leased.sh"]
     if lab_class:
         argv += ["--lab-run", lab_class]
-    argv += ["test", "-Dnexus.ddl.suite=main", "-Dsurefire.failIfNoSpecifiedTests=false", f"-Dtest={','.join(classes)}"]
+    argv += ["test", "-Dnexus.ddl.suite=main", "-Dsurefire.failIfNoSpecifiedTests=false", JAVA_EXCLUDED_GROUPS, f"-Dtest={','.join(classes)}"]
     if hand:
         argv.append(f"-Dsurefire.skipAfterFailureCount={SUREFIRE_SKIP_AFTER}")
     return argv
@@ -366,7 +368,7 @@ DEFAULT_LAB_CLASS = "lab-m"
 
 
 def _java_reproduce(lab_class: str = DEFAULT_LAB_CLASS) -> str:
-    tail = "test -Dnexus.ddl.suite=main -Dtest=<the seven walker classes>"
+    tail = f"test -Dnexus.ddl.suite=main {JAVA_EXCLUDED_GROUPS} -Dtest=<the seven walker classes>"
     return (f"on a lab host: scripts/mvnw-leased.sh --lab-run {lab_class} {tail}; from the laptop: lab-remote -c {lab_class} -- scripts/mvnw-leased.sh {tail} "
             "(NX_LOCAL_HEAVY=1 runs it here)")
 
