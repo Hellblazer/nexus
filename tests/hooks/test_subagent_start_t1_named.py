@@ -296,3 +296,7 @@ def test_the_plugin_text_names_no_nexus_specific_thing() -> None:
     for text in (session_context._T1_DISPATCH_PROTOCOL, subagent_start._NX_T1, subagent_start._T1_NAMED_HEADING):
         for word in ("nexus-", "RDR", "bead", "Sam", "develop"):
             assert word not in text.replace("mcp__plugin_conexus_nexus__scratch", ""), (word, text)
+
+
+def test_the_heading_states_the_cap_the_code_enforces() -> None:
+    assert f"at most {subagent_start._T1_NAMED_TOTAL_BYTES // 1024} KB" in subagent_start._T1_NAMED_HEADING
