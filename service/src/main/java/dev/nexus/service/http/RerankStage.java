@@ -85,7 +85,10 @@ public final class RerankStage {
 
     private static final Logger log = LoggerFactory.getLogger(RerankStage.class);
 
-    /** Env var: how many lexical-only extras one {@link #applyUnion} scores on a local reranker (GH #1716). */
+    /**
+     * Env var: how many lexical-only extras one rerank scores on a local reranker (GH #1716): {@link #applyUnion}'s
+     * extras, and the rows of {@link #applySkipping} left after the skip.
+     */
     static final String MAX_LEXICAL_EXTRAS_ENV = "NX_RERANK_MAX_LEXICAL_EXTRAS";
 
     /**
@@ -253,6 +256,11 @@ public final class RerankStage {
                 return degrade(rows, topK, "no rerank performed: every rerankable row is sensitive and is "
                         + "withheld from the Voyage reranker (" + heldWithText + " of " + rows.size()
                         + " rows); results are in vector order");
+            }
+            if (skipIds != null && unskipped(rows, skipIds).isEmpty()) {
+                // GH #1716: nothing is left to score because the client already holds every row, which is the
+                // skip working, not a rerank that failed: the rows return in input order and the call is not a degrade.
+                return envelope(truncate(rows, topK), false, null, null);
             }
             return degrade(rows, topK, "no rerankable content in result rows (all "
                     + rows.size() + " rows are reference-only/textless)");

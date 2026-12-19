@@ -396,6 +396,33 @@ class RerankStageLexicalCapTest {
     }
 
     @Test
+    void aCallWhoseRowsAreAllSkippedIsNotADegradeAndScoresNothing() {
+        for (boolean local : new boolean[]{true, false}) {
+            var scorer = new CountingReranker(local);
+
+            Map<String, Object> env = new RerankStage(scorer, 150)
+                    .applySkipping("q", hybridRows(5, 0), null, null, ids("v", 5));
+
+            assertThat(env.get("rerank_degraded")).as("local=" + local).isEqualTo(false);
+            assertThat(env).doesNotContainKey("rerank_error");
+            assertThat(ids(results(env))).containsExactly("v0", "v1", "v2", "v3", "v4");
+            assertThat(scorer.calls).isEmpty();
+        }
+    }
+
+    @Test
+    void textlessRowsLeftAfterTheSkipStillDegradeButSkippedRowsAloneDoNot() {
+        var scorer = new CountingReranker(true);
+        List<Map<String, Object>> input = hybridRows(2, 1);
+        input.get(2).put("content", null);   // the one row left after the skip has no text
+
+        Map<String, Object> env = new RerankStage(scorer, 150).applySkipping("q", input, null, null, ids("v", 2));
+
+        assertThat(env.get("rerank_degraded")).isEqualTo(true);
+        assertThat(env.get("rerank_error")).asString().contains("textless");
+    }
+
+    @Test
     void aDegradeOfASkippingRerankReturnsEveryRowInInputOrder() {
         Reranker failing = new Reranker() {
             @Override public String modelToken() { return "failing"; }

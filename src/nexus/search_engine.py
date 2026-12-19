@@ -1748,7 +1748,10 @@ def search_cross_corpus(
     # RDR-188: only a capability-marked backend is asked to rerank.
     server_rerank = rerank and getattr(t3, "supports_server_rerank", False)
     # The vector legs' rerank scores at most this many rows (None: all). The
-    # lexical leg is deliberately not capped: see ``_lexical_rows``.
+    # lexical leg is not capped by this: a lexical-only hit can sit deep in the
+    # distance order. It sends rerank_skip_ids instead, and the local engine
+    # scores at most NX_RERANK_MAX_LEXICAL_EXTRAS of the rows left: see
+    # ``_lexical_rows``.
     rerank_cap = (
         _rerank_candidate_cap(n_results, cfg, deep_candidates=deep_candidates)
         if server_rerank else None
@@ -1958,6 +1961,9 @@ def search_cross_corpus(
                 # outcome the whole design forbids. What changes is that the
                 # failure now names the lexical leg as the cause and never
                 # poisons the collection.
+                # Every id the vector leg returned for this batch, threshold-dropped copies included: the merge
+                # below dedupes by id across the whole batch, so a lexical row among them is dropped whichever
+                # collection it came from. The per-collection retry names the intersection instead.
                 lex_raw = _lexical_rows(cols, per_k, rerank_meta, [r["id"] for r in raw if r.get("id")])
                 # Provenance is tracked in a SET, never stamped on the row
                 # (review IMPORTANT 3 and 4). Stamping had two defects: a row
@@ -2381,9 +2387,13 @@ def search_cross_corpus(
             def _lex_batch(cols: list[str]) -> tuple[list[str], list[dict]]:
                 per_k = min(_desired_candidate_count(cols, n_results, deep=True, content_type_of=content_type_of),
                             QUOTAS.MAX_QUERY_RESULTS)
-                # The ids kept for these collections: the merge below skips a lexical row among them, so the
-                # engine need not score it. A vector copy the threshold dropped is not among them.
-                held = [x.id for p in parts if p["col"] in cols and p["error"] is None for x in p["results"]]
+                # The merge below is per collection: a lexical row is dropped only when ITS collection kept the
+                # id. The engine skips by id across the whole call, so name only the ids every collection of
+                # this batch kept (their intersection; one collection is its own set): then a row the engine
+                # skips is one the merge drops. The batched merge dedupes by id across the batch instead, so
+                # that path (``_lexical_rows`` in the batched search) names every vector id.
+                kept_sets = [{x.id for x in p["results"]} for p in parts if p["col"] in cols and p["error"] is None]
+                held = sorted(set.intersection(*kept_sets)) if kept_sets else []
                 return cols, _lexical_rows(cols, per_k, rerank_meta, held)
 
             lex_workers = min(8, len(lex_batches))

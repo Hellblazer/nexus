@@ -372,6 +372,21 @@ class RerankStageIntegrationTest {
     }
 
     @Test
+    void hybridSearchWithEveryRowInRerankSkipIdsIsNotADegrade() throws Exception {
+        // GH #1716: the caller holds every row, so nothing is scored and the scripted Voyage reply is never used.
+        scriptVoyage(200, voyageScores("{\"index\": 0, \"relevance_score\": 0.9}"));
+
+        Map<String, Object> env = postOk(svcVoyage, "/v1/vectors/hybrid-search",
+                searchBody("rerank", true, "rerank_skip_ids", List.of(C1, C2, C3)));
+
+        assertThat(env.get("rerank_degraded")).isEqualTo(false);
+        assertThat(env).doesNotContainKey("rerank_error");
+        assertThat(results(env)).extracting(r -> r.get("id")).containsExactlyInAnyOrder(C1, C2, C3);
+        assertThat(results(env)).noneMatch(r -> r.containsKey("rerank_score"));
+        assertThat(voyageResponses).as("no scorer call consumed the scripted reply").hasSize(1);
+    }
+
+    @Test
     void rerankSkipIdsWithoutRerankOrNotAListOfStringsIsA400() throws Exception {
         var noRerank = post(svcVoyage, "/v1/vectors/hybrid-search", searchBody("rerank_skip_ids", List.of(C1)));
         assertThat(noRerank.statusCode()).isEqualTo(400);
