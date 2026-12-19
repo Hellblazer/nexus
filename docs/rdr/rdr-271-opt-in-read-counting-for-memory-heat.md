@@ -176,8 +176,9 @@ pollutes the signal until someone notices.
 reports.
 **Cons:** a Liquibase changeset and an engine release; two counters to
 explain.
-**Rejection reason:** open for Sam. Choose it if the idle and cold readers
-must keep counting automated reads.
+**Rejection reason:** Sam chose one counter (2026-12-19, board ask
+`rdr271-second-counter`, option 1). The idle and cold readers follow the new
+meaning.
 
 ### Briefly Rejected
 
@@ -209,7 +210,8 @@ must keep counting automated reads.
 
 ### Prerequisites
 
-Sam answers Alternative 2.
+None. Sam chose one counter for chosen reads only (Alternative 2 rejected,
+2026-12-19).
 
 ### Minimum Viable Validation
 
@@ -302,3 +304,4 @@ To be completed at gate.
 | Date | Change |
 |---|---|
 | 2026-12-19 | Created from the RDR-209 re-census and the counter census, after Sam revived Phases 1 and 2. |
+| 2026-12-19 | Sam chose one counter (ask `rdr271-second-counter`, option 1); Alternative 2 rejected. |
