@@ -79,7 +79,7 @@ final class PciAnchorReads {
     }
 
     /** What a fresh anchor of a built or REINDEXed index records: the rows its predicate selects and its size. */
-    record Figures(long rows, long bytes) { }
+    record Figures(long rows, long bytes, PciCatalog.BuildParams build) { }
 
     /**
      * The figures of the index {@code build} names, in the counting transaction ({@code lockTimeout} bounds a lock on the index),
@@ -93,7 +93,7 @@ final class PciAnchorReads {
         }
         long rows = build.byId() ? countRowsById(tx, leaf.model(), leaf.tenant(), build.collectionId())
             : countRows(tx, dim, leaf.model(), leaf.tenant(), build.collection());
-        return new Figures(rows, facts.bytes());
+        return new Figures(rows, facts.bytes(), facts.build());
     }
 
     /** The anchor text and size of {@code schema.indexName}, or {@code null} when no such index exists (it went away). */

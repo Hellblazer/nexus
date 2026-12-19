@@ -434,6 +434,20 @@ class PciIdIndexIntegrationTest extends PciIdIndexSupport {
     }
 
     @Test
+    void aNameBuildGetsItsAnchorWithTheNewBuildsPair() throws Exception {
+        String tenant = newTenant("namepair");
+        collection(tenant, name("namepair"), 300);
+        PciReconciler r = reconciler(reindexSettings());
+
+        r.reconcileOnce();                                       // gate 2 not held: the name index is built
+
+        PciCatalog.Index index = leaf(tenant).indexes().stream().filter(PciCatalog.Index::parsed).findFirst().orElseThrow();
+        assertThat(index.anchor()).as("the name index is anchored").isPresent();
+        assertThat(index.anchor().orElseThrow().buildParams()).as("a name build records the new pair (nexus-w47y6.1)")
+            .isEqualTo(PciRedRemedy.NEW_BUILD);
+    }
+
+    @Test
     void aReindexOfAnIdIndex_runs_keepsItValid_andWritesAFreshAnchor() throws Exception {
         String tenant = newTenant("reindex");
         long id = collection(tenant, name("reindex"), 300);

@@ -489,6 +489,10 @@ class PciRedRemedyTest {
         assertThat(PciRedRemedy.recordable(PciRedRemedy.NEW_BUILD)).isEqualTo(PciRedRemedy.NEW_BUILD);
         assertThat(PciRedRemedy.recordable(PciRedRemedy.LEGACY_BUILD)).as("legacy is no field").isNull();
         assertThat(PciRedRemedy.recordable(new PciCatalog.BuildParams(4, 8))).as("weaker than legacy: the defaults").isNull();
+        for (var other : List.of(new PciCatalog.BuildParams(16, 100), new PciCatalog.BuildParams(16, 200), new PciCatalog.BuildParams(32, 64),
+            new PciCatalog.BuildParams(32, 200))) {
+            assertThat(PciRedRemedy.recordable(other)).as("not a pair the engine builds: " + other).isNull();
+        }
         assertThat(PciRedRemedy.recordable(null)).isNull();
     }
 
@@ -500,6 +504,22 @@ class PciRedRemedyTest {
         assertThat(a.withRelfilenode(9L).withRedUnfixed(null).priorBuild()).isEqualTo(PciRedRemedy.NEW_BUILD);
         assertThat(new PciAnchorLedger(java.time.Clock.systemUTC(), d -> OptionalDouble.empty(), n -> false).carry(a, BUILT).priorBuild())
             .as("a REINDEX carries it").isEqualTo(PciRedRemedy.NEW_BUILD);
+    }
+
+    /** The classification is a table of the pairs a build has ever recorded, so a later bump of {@code NEW_BUILD} cannot reclassify 16/128 anchors. */
+    @Test
+    void theBuildPairs_areATable_thatHoldsTheNewBuild_andNoRebuildTarget() {
+        assertThat(PciRedRemedy.isBuildPair(PciRedRemedy.NEW_BUILD)).as("NEW_BUILD must be in the table").isTrue();
+        assertThat(PciRedRemedy.isBuildPair(new PciCatalog.BuildParams(16, 128))).as("16/128 stays a build's pair whatever NEW_BUILD is").isTrue();
+        assertThat(PciRedRemedy.isBuildPair(PciRedRemedy.LEGACY_BUILD)).isTrue();
+        assertThat(PciRedRemedy.isBuildPair(new PciCatalog.BuildParams(8, 32))).as("at or below 16/64").isTrue();
+        assertThat(PciRedRemedy.isBuildPair(new PciCatalog.BuildParams(16, 100))).isFalse();
+        assertThat(PciRedRemedy.isBuildPair(new PciCatalog.BuildParams(32, 64))).isFalse();
+        assertThat(PciRedRemedyPolicy.current().rebuildAt()).isNotNull();
+        assertThat(PciRedRemedy.isBuildPair(PciRedRemedyPolicy.current().rebuildAt())).as("no rebuild target is a build's pair").isFalse();
+        for (var pair : PciRedRemedy.BUILT_PAIRS) {
+            assertThatThrownBy(() -> new Choice(Remedy.REBUILD, pair, 1000)).as("a Choice at " + pair).isInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     // -- the router ----------------------------------------------------------------------------------------------

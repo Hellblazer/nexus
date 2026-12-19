@@ -326,14 +326,9 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
 
     /**
      * The remedy rebuilt the index at {@code params}: the engine's anchor for it says so before the fresh anchor is written (or
-     * retried, when it is owed), so the {@link #carry} reads it. Nothing happens when the engine holds no anchor for it.
+     * retried, when it is owed), so the {@link #carry} reads it, with the pair the rebuild replaced ({@code null}: legacy, or none to
+     * keep), which a retried rollback restores. Nothing happens when the engine holds no anchor for it.
      */
-    @Override
-    public void noteBuild(Leaf leaf, String indexName, PciCatalog.BuildParams params) {
-        noteBuild(leaf, indexName, params, null);
-    }
-
-    /** As above, and the pair the rebuild replaced ({@code null}: legacy, or none to keep), which a retried rollback restores. */
     @Override
     public void noteBuild(Leaf leaf, String indexName, PciCatalog.BuildParams params, PciCatalog.BuildParams prior) {
         readings.computeIfPresent(new Key(PciReconciler.leafId(leaf), indexName),

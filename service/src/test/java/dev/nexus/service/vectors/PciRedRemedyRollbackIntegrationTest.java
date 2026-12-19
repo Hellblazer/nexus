@@ -295,24 +295,48 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
     }
 
     /**
-     * Adoption reads the index's own reloptions (nexus-w47y6.1): an index built WITH (m=16, ef_construction=128) and found with no
-     * anchor is anchored {16,128}, and a 16/64 index is anchored as legacy (no build field), as the weaker-than-legacy fixture index is.
+     * Adoption reads the index's own reloptions (nexus-w47y6.1) and records only the pair the engine itself builds: an index built WITH
+     * (m=16, ef_construction=128) and found with no anchor is anchored {16,128}. Every other pair records nothing (legacy 16/64, weaker,
+     * or an operator's 32/64, 16/100, 16/200): such an index is not the remedy's, so it is owed no rollback and a retried rollback never
+     * rewrites it to 16/64.
      */
     @Test
-    void adoptingAnIndexReadsItsBuildFromItsReloptions() throws Exception {
-        var new128 = new Fixture("adopt128");
-        new128.buildIndex(16, 128);
-        new128.reconciler.reconcileOnce();
-        new128.reconciler.reconcileOnce();
-        assertThat(new128.anchor().origin()).isEqualTo(PciCatalog.ORIGIN_ADOPTED);
-        assertThat(new128.anchor().buildParams()).as("adopted at 128: anchored 128").isEqualTo(PciRedRemedy.NEW_BUILD);
+    void adoptingAnIndexRecordsOnlyTheNewBuildsPair() throws Exception {
+        record Case(String tag, int m, int ef, PciCatalog.BuildParams recorded) { }
+        for (var c : java.util.List.of(
+            new Case("adopt128", 16, 128, PciRedRemedy.NEW_BUILD),
+            new Case("adopt64", 16, 64, null),
+            new Case("adopt200", 16, 200, null),
+            new Case("adopt32x64", 32, 64, null),
+            new Case("adopt100", 16, 100, null))) {
+            var fx = new Fixture(c.tag());
+            fx.buildIndex(c.m(), c.ef());
+            fx.reconciler.reconcileOnce();
+            fx.reconciler.reconcileOnce();
+            var anchor = fx.anchor();
+            assertThat(anchor.origin()).as(c.tag()).isEqualTo(PciCatalog.ORIGIN_ADOPTED);
+            assertThat(anchor.buildParams()).as(c.tag()).isEqualTo(c.recorded());
+            assertThat(PciRedRemedy.remedied(anchor)).as(c.tag() + " is not the remedy's").isFalse();
+        }
+    }
 
-        var legacy = new Fixture("adopt64");
-        legacy.buildIndex(16, 64);
-        legacy.reconciler.reconcileOnce();
-        legacy.reconciler.reconcileOnce();
-        assertThat(legacy.anchor().origin()).isEqualTo(PciCatalog.ORIGIN_ADOPTED);
-        assertThat(legacy.anchor().buildParams()).as("adopted at 64: legacy, no build field").isNull();
+    /**
+     * A build's anchor records what the built index has, through the same rule as adoption: a {@code CREATE INDEX IF NOT EXISTS} that
+     * found an old 16/64 index (or an operator's 16/200) and built nothing must not stamp it as a new build.
+     */
+    @Test
+    void aBuildsAnchorRecordsWhatTheIndexActuallyHas() throws Exception {
+        for (var c : java.util.List.of(new int[] {16, 128}, new int[] {16, 64}, new int[] {16, 200})) {
+            var fx = new Fixture("buildanchor" + c[1]);
+            fx.buildIndex(c[0], c[1]);
+            try (var pass = fx.openPass()) {
+                assertThat(fx.reconciler.writeAnchor(pass, fx.pciLeaf(), DIM,
+                    new PciReconcilePlanner.Build(fx.index, null, fx.collectionId), false)).isTrue();
+            }
+            assertThat(fx.anchor().origin()).isEqualTo(PciCatalog.ORIGIN_BUILT);
+            assertThat(fx.anchor().buildParams()).as("ef_construction " + c[1])
+                .isEqualTo(c[1] == 128 ? PciRedRemedy.NEW_BUILD : null);
+        }
     }
 
     /**

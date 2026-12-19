@@ -78,21 +78,29 @@ final class PciRedRemedy {
         new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.NEW_BUILD_EF_CONSTRUCTION);
 
     /**
-     * Whether {@code params} is one of the build's own pairs, not a remedy's: {@link #NEW_BUILD}, or {@link #LEGACY_BUILD} or
-     * weaker. A new build records its pair in the anchor (so the anchor is truthful and a rollback restores it), which makes a
-     * {@code build} field no longer a mark of the remedy by itself.
+     * The pairs a build has ever recorded in an anchor, besides {@link #LEGACY_BUILD} and weaker (which is every index with no field): 16/128,
+     * the new build of nexus-w47y6.1. A literal, not {@link #NEW_BUILD}, so a later change of {@code NEW_BUILD} adds a row here and never
+     * reclassifies the 16/128 anchors already written as the remedy's. No rebuild target is in it ({@link PciRedRemedyPolicy.Choice}).
+     */
+    static final java.util.Set<PciCatalog.BuildParams> BUILT_PAIRS =
+        java.util.Set.of(new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, 128));
+
+    /**
+     * Whether {@code params} is a pair a build recorded, not a remedy's: {@link #LEGACY_BUILD} or weaker, or a row of {@link #BUILT_PAIRS}. A
+     * new build records its pair in the anchor (so the anchor is truthful and a rollback restores it), which makes a {@code build} field no
+     * longer a mark of the remedy by itself.
      */
     static boolean isBuildPair(PciCatalog.BuildParams params) {
-        return params.atOrBelow(LEGACY_BUILD) || params.equals(NEW_BUILD);
+        return params.atOrBelow(LEGACY_BUILD) || BUILT_PAIRS.contains(params);
     }
 
     /**
-     * What an adoption writes as {@code build} for an index whose reloptions read {@code read}: the pair when it is stronger than the
-     * legacy one (a 16/128 build whose anchor write failed, or a remedy's rebuild), else {@code null}. A legacy pair is "no field", and a
-     * pair weaker than legacy (an operator's weak index) stays the defaults, which a rollback repairs it to.
+     * What an adoption or a build's anchor writes as {@code build} for an index whose reloptions read {@code read}: the pair when it is
+     * {@link #NEW_BUILD} (what the engine builds), else {@code null}. Any other pair, stronger or weaker than legacy, is no mark: an operator's
+     * 32/64 or 16/100 is not the remedy's, so it is owed no rollback that would rewrite it, and one adopted at the legacy pair is "no field".
      */
     static PciCatalog.BuildParams recordable(PciCatalog.BuildParams read) {
-        return read != null && read.atLeast(LEGACY_BUILD) && !read.equals(LEGACY_BUILD) ? read : null;
+        return NEW_BUILD.equals(read) ? read : null;
     }
 
     /**

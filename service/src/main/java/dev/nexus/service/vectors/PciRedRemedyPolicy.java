@@ -122,7 +122,7 @@ final class PciRedRemedyPolicy {
         Choice {
             java.util.Objects.requireNonNull(remedy, "remedy");
             java.util.Objects.requireNonNull(rebuildAt, "rebuildAt");
-            if (rebuildAt.atOrBelow(PciRedRemedy.NEW_BUILD)) {
+            if (rebuildAt.atOrBelow(PciRedRemedy.NEW_BUILD) || PciRedRemedy.isBuildPair(rebuildAt)) {
                 throw new IllegalArgumentException("a rebuild target must be stronger than the new build's (m "
                     + PciBuilderSession.BUILD_M + ", ef_construction " + PciBuilderSession.NEW_BUILD_EF_CONSTRUCTION + "), got " + rebuildAt);
             }

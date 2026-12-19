@@ -286,8 +286,8 @@ public final class PciCatalog {
      * the pair it rebuilt at (nexus-enew7). An anchor with no such field describes an index built before the field existed, at
      * {@link PciBuilderSession#BUILD_M} and {@link PciBuilderSession#LEGACY_BUILD_EF_CONSTRUCTION}. pgvector keeps the numbers as the
      * index's reloptions, which a {@code REINDEX} carries, so the engine carries the field across the REINDEXes that follow. An index
-     * found with no anchor is adopted at the pair its reloptions say when that is stronger than the legacy pair; at the legacy pair, or
-     * weaker, the field is left out and the index is taken to have the legacy pair.
+     * found with no anchor is adopted with the field only when its reloptions say {@link PciRedRemedy#NEW_BUILD}; any other pair
+     * (the legacy pair, weaker, or an operator's own) leaves it out and the index is taken to have the legacy pair.
      */
     public record BuildParams(int m, int efConstruction) {
         public BuildParams {

@@ -74,13 +74,11 @@ final class PciReindexPhase {
             return unfixed(pass, leaf, index, at, queries, reason);
         }
 
-        /** The remedy rebuilt the index at {@code params}: the engine's anchor for it records them before its fresh anchor is written. */
-        void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params);
-
-        /** As above with the pair the rebuild replaced, which the anchor keeps for a rollback that does not land. */
-        default void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params, PciCatalog.BuildParams prior) {
-            noteBuild(leaf, index, params);
-        }
+        /**
+         * The remedy rebuilt the index at {@code params}: the engine's anchor for it records them, and {@code prior} (the pair it replaced, which a
+         * rollback that does not land restores; null: legacy or none), before its fresh anchor is written.
+         */
+        void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params, PciCatalog.BuildParams prior);
 
         /** Records the {@code exact_route}; @return whether the field is written */
         boolean route(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, int maxRows);
@@ -101,7 +99,7 @@ final class PciReindexPhase {
             return false;
         }
 
-        @Override public void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params) { }
+        @Override public void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params, PciCatalog.BuildParams prior) { }
     };
 
     private final PciReindexState state;
