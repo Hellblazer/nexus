@@ -399,6 +399,12 @@ class TestLiveSessionStateIsIgnoredButConfigIsNot:
         "auras/loaded-8275.1795782918870.json",
         "auras/loaded-8275.1795782918870.json.8275.0123456789abcdef0123456789abcdef.tmp",
         "deferred_labeling.pid",
+        "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.md",
+        "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.injected",
+        "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.gnone.md",
+        "codex-compact-checkpoints/.019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.k3_9xq0a.tmp",
+        "codex-mail-wake-context/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01",
+        "codex-mail-wake-context/tmpa1b2_c3d",
     )
 
     def test_an_add_a_modify_and_a_remove_are_ignored(self) -> None:
@@ -458,6 +464,33 @@ class TestLiveSessionStateIsIgnoredButConfigIsNot:
             "logs/deferred_labeling.pid",
             "sub/deferred_labeling.pid",
             "xdeferred_labeling.pid",
+            # nexus-m8fak: the Codex checkpoint and wake receipt, by their writers' exact shapes
+            "codex-compact-checkpoints/",
+            "codex-compact-checkpoints/config.yml",
+            "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.md",
+            "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.md.bak",
+            "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.txt",
+            "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.gabc.md",
+            "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g.md",
+            "codex-compact-checkpoints/../019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.md",
+            "codex-compact-checkpoints/sub/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.md",
+            "codex-compact-checkpoints/zz019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.md",
+            "codex-compact-checkpoints/abc.g12.md",
+            "codex-compact-checkpoints/.019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.k3_9xq0.tmp",
+            "codex-compact-checkpoints/.019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.K3_9XQ0A.tmp",
+            "codex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.k3_9xq0a.tmp",
+            "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.md",
+            "xcodex-compact-checkpoints/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.g12.md",
+            "codex-mail-wake-context/",
+            "codex-mail-wake-context/019B7C2E-4A10-7C11-8D3E-5F6A7B8C9D01",
+            "codex-mail-wake-context/019b7c2e4a107c118d3e5f6a7b8c9d01",
+            "codex-mail-wake-context/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01.json",
+            "codex-mail-wake-context/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01/x",
+            "codex-mail-wake-context/tmpa1b2_c3",
+            "codex-mail-wake-context/tmpA1B2_C3D",
+            "codex-mail-wake-context/config.yml",
+            "codex-mail-wake-context-x/019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01",
+            "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01",
         ):
             assert not _is_allowlisted_config_dir_path(rel), rel
 
@@ -488,6 +521,8 @@ class TestLiveSessionStateIsIgnoredButConfigIsNot:
         from nexus import config
         from nexus.auras.loaded_state import state_dir
         from nexus.daemon.installer import DEFERRED_LABELING_PID_NAME
+        from nexus.codex_wake_context import _receipt_path
+        from nexus.hooks.codex_checkpoint import checkpoint_dir
         from nexus.identity.work import OWNER_DIR_NAME, default_owner_dir
 
         isolated = Path(os.environ["NEXUS_CONFIG_DIR"]).resolve()
@@ -499,6 +534,8 @@ class TestLiveSessionStateIsIgnoredButConfigIsNot:
             default_owner_dir() / OWNER_DIR_NAME,
             state_dir(config.nexus_config_dir()),
             config.nexus_config_dir() / DEFERRED_LABELING_PID_NAME,
+            checkpoint_dir(),
+            _receipt_path("019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"),
         ):
             p = p.resolve()
             assert isolated in (p, *p.parents), p
@@ -515,3 +552,52 @@ class TestLiveSessionStateIsIgnoredButConfigIsNot:
             assert home in EXEMPTION_HOMES, home
         conftest_src = (Path(__file__).parent / "conftest.py").read_text(encoding="utf-8")
         assert "in {EXEMPTION_HOMES}" in conftest_src, "the guard's FAIL text prints the homes"
+
+
+class TestLiveCodexWritersCoexistWithTheGuard:
+    """nexus-m8fak: a live Codex thread that compacts or restores during a run writes its checkpoint, the restore
+    sidecar and the wake receipt into the real config dir. Run the real writers into a stand-in home, scan it the
+    way the guard scans the real one, and the guard reports nothing; a config.yml write in the same run still trips."""
+
+    THREAD = "019b7c2e-4a10-7c11-8d3e-5f6a7b8c9d01"
+
+    def _live_writes(self, cfg: Path, hours_later: int = 0) -> None:
+        """One compaction and restore of the thread; a later call is a later compaction, whose restore injects again."""
+        from datetime import datetime, timedelta, timezone
+
+        from nexus import codex_wake_context
+        from nexus.hooks import codex_binding, codex_checkpoint
+
+        now = datetime.now(timezone.utc) + timedelta(hours=hours_later)
+        binding = codex_binding.Binding("bound", identity="i9", generation="12")
+        path = codex_checkpoint.write(
+            {"session_id": self.THREAD, "trigger": "auto", "cwd": str(cfg)},
+            now=now, probe=lambda argv, cwd, timeout: None, binding=binding,
+        )
+        assert path == cfg / "codex-compact-checkpoints" / f"{self.THREAD}.g12.md", path
+        assert codex_checkpoint.inject_text(self.THREAD, now=now + timedelta(minutes=1), binding=binding) is not None
+        assert (cfg / "codex-compact-checkpoints" / f"{self.THREAD}.g12.injected").is_file()
+        codex_wake_context.record(self.THREAD, "a" * 64 + "." + "b" * 64 + "." + "c" * 64)
+        assert (cfg / "codex-mail-wake-context" / self.THREAD).is_file()
+
+    def test_the_real_writers_leave_nothing_for_the_guard_to_report(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        cfg = tmp_path / ".config" / "nexus"
+        cfg.mkdir(parents=True)
+        (cfg / "config.yml").write_text("a: 1\n")
+        monkeypatch.setenv("NEXUS_CONFIG_DIR", str(cfg))
+        with patch.object(Path, "home", return_value=tmp_path):
+            before = _snapshot_real_config_dir()
+            self._live_writes(cfg)
+            after = _snapshot_real_config_dir()
+            assert {rel for rel in after if rel.startswith("codex-")} == {
+                f"codex-compact-checkpoints/{self.THREAD}.g12.md",
+                f"codex-compact-checkpoints/{self.THREAD}.g12.injected",
+                f"codex-mail-wake-context/{self.THREAD}",
+            }, "the scan saw the writers' files (control: it is not blind to them)"
+            assert _diff_config_dir_snapshots(before, after) == []
+
+            (cfg / "config.yml").write_text("a: 2, changed\n")
+            self._live_writes(cfg, hours_later=1)
+            assert _diff_config_dir_snapshots(before, _snapshot_real_config_dir()) == [("MODIFIED", "config.yml")]
