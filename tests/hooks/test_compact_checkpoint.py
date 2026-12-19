@@ -1434,7 +1434,7 @@ class TestScript:
             assert done.returncode == 0 and done.stdout == "", (mode, done.stderr)
             assert "ModuleNotFoundError" in done.stderr or "ImportError" in done.stderr, done.stderr
 
-    @pytest.mark.parametrize("prefix", ["nexus-3lqxv", "nexus-6pfgb.27", "labrun-56v", "labrun-56v.1", "proj_x-0abcd"])
+    @pytest.mark.parametrize("prefix", ["nexus-3lqxv", "nexus-6pfgb.27", "labrun-56v", "labrun-56v.1", "proj_x-0abcd", "Luciferase-rfxk9.3"])
     def test_an_in_flight_bead_id_of_any_prefix_is_recognised(self, mod, prefix) -> None:
         """nexus-sby49: the pointer list no longer depends on the ``nexus-`` prefix: a bd row of the in-progress section
         and a board ``ref:`` line give ids of any repo."""

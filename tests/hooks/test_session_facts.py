@@ -195,6 +195,15 @@ class TestCheckpointShowsEachSlip:
         assert "- checked 1 ref/waiting_on line(s) against a bead, tag, CI run or PR; 1 line(s) name none" in text
         assert "stale" not in text
 
+    def test_a_ref_whose_bead_prefix_has_a_capital_is_checked(self, world) -> None:
+        """bd takes the prefix from the directory name, so a repository called Luciferase has ``Luciferase-`` ids (nexus-kekjy)."""
+        world["board"] = "## Ghost layer\nref: parent bead Luciferase-rfxk9; open step beads rfxk9.3, .4\nwaiting_on: CI on PR 366\n"
+        world["beads"] = {"Luciferase-rfxk9": ("closed", "task", 0)}
+        text = _section(world["write"](), "Board checked against the facts")
+        assert "ref: Luciferase-rfxk9 is closed" in text
+        assert "- checked 1 ref/waiting_on line(s)" in text
+        assert "1 line(s) name none it can look up" in text and "a PR without owner/repo#N" in text
+
     def test_a_due_thread(self, world) -> None:
         world["board"] = "## Reminder\nref: nexus-ct74m\ndue: 2026-01-01\n"
         assert "due 2026-01-01: due now" in world["write"]()
@@ -396,6 +405,7 @@ class TestParsing:
     @pytest.mark.parametrize(("text", "beads", "engine", "client", "runs", "prs"), [
         ("nexus-f3yqd.2 and nexus-ct74m.", {"nexus-f3yqd.2", "nexus-ct74m"}, set(), set(), set(), set()),
         ("feature/nexus-scmcs.3-markup-standin", set(), set(), set(), set(), set()),
+        ("parent bead Luciferase-rfxk9; step Luciferase-rfxk9.3", {"Luciferase-rfxk9", "Luciferase-rfxk9.3"}, set(), set(), set(), set()),
         ("bob's 0.1.190 cut", set(), {"engine-service-v0.1.190"}, set(), set(), set()),
         ("engine 0.1.191 and engine-service-v0.1.192", set(), {"engine-service-v0.1.191", "engine-service-v0.1.192"}, set(), set(), set()),
         ("conexus 8.2.2, tag v8.3.0; a bare v2.8.0 is anyone's", set(), set(), {"v8.2.2", "v8.3.0"}, set(), set()),
@@ -514,6 +524,8 @@ class TestParsing:
         assert sf.unboarded([w], "## T\nref: nexus-abcde\n") == ([], [])
         assert sf.unboarded([w], "## T\nstate: in nexus-wt/tamsin-x\n") == ([], [])
         assert sf.unboarded([w], "## T\nref: nexus-zzzzz\n")[0][0].startswith("- no board thread names /w/tamsin-x")
+        capital = sf.WorktreeWork("/w/ghost", "feature/Luciferase-rfxk9.3-ghost", 1, 0)
+        assert sf.unboarded([capital], "## T\nref: Luciferase-rfxk9\n") == ([], [])
         assert sf.unboarded([w], "## T\nstate: in /w/tamsin-x\n") == ([], [])
         # A longer sibling's path does not name this one (/w/tamsin-x-old is not /w/tamsin-x).
         assert sf.unboarded([w], "## T\nstate: in /w/tamsin-x-old\n")[0]

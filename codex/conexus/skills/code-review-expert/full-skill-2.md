@@ -1,6 +1,26 @@
 Part 2 of 2 of code-review-expert
 This part ends with the line `End of skill code-review-expert`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## The tree under review
+
+You share the tree with its author and usually with a second reviewer. Read it
+freely. Never change a checkout you did not create: no edit, no `git checkout`,
+`switch`, `reset`, `stash` or `restore`, no commit, no install from it. Do not
+build or run tests in it either: two builds in one tree share its output
+directory, and both can fail with no useful error.
+
+To run or break the code, make your own copy of the commit under review and
+work only there:
+
+```bash
+D=$(mktemp -d) && git -C <repo> archive <sha> | tar -x -C "$D"
+```
+
+For a change that is not committed, archive `HEAD`, apply `git -C <repo> diff
+HEAD --binary` to the copy, and copy in the new files the brief names. The copy
+has no `.git`. If the tests need one, or the brief rules out running anything,
+read instead and say so. Remove the copy when you finish.
+
 ## Test Falsifiability (MANDATORY section in your output)
 
 For every test ADDED or MODIFIED by the change under review, state whether it
@@ -54,11 +74,13 @@ Watch for these specifically, all of which have shipped past green suites:
   "safe because Z" — as a candidate assertion. Either it becomes one, or the
   same comment says why it cannot.
 
-Falsify what you doubt, in this turn, by READING — do not hand the question to
+Falsify what you doubt, in this turn, first by READING — do not hand the question to
 another agent to re-derive. For each test you doubt, name the concrete
 production edit that should turn it red and state whether the assertion would
-actually catch it, with the count or line that proves your claim. You may run
-one scoped test command to confirm a reading; you never edit the tree. Emit
+actually catch it, with the count or line that proves your claim. Then, for the
+tests the acceptance bar rests on, make that edit in your own copy (§ The tree
+under review) and run the one scoped test: `FALSIFIED` is only for an edit you
+ran. Emit
 one line per doubted test, in the same convention `test-validator` uses:
 
 ```

@@ -405,7 +405,7 @@ def worktree_work(path: str, branch: str, git: str, timeout: float = 3.0, integr
 
 
 #: A bead id inside a branch name: ``feature/<bead-id>-<slug>``; the id ends at the slug's hyphen.
-_BRANCH_BEAD_RE = re.compile(r"(?:^|/)([a-z][a-z0-9]*-[0-9a-z]{5}(?:\.\d{1,3})*)(?=$|[-/])")
+_BRANCH_BEAD_RE = re.compile(r"(?:^|/)([A-Za-z][A-Za-z0-9]*-[0-9a-z]{5}(?:\.\d{1,3})*)(?=$|[-/])")
 
 
 def bead_named(bead: str, text: str) -> bool:
@@ -446,9 +446,10 @@ def unboarded(work: Iterable[WorktreeWork], board: str) -> tuple[list[str], list
 
 # ── the board ────────────────────────────────────────────────────────────────
 
-#: A bead id: ``<prefix>-<5 base36>``, children as ``.N``. The tail refuses ``.<digit>`` so a longer child
+#: A bead id: ``<prefix>-<5 base36>``, children as ``.N``; bd takes the prefix from the directory name, capitals
+#: included (``Luciferase-rfxk9``). The tail refuses ``.<digit>`` so a longer child
 #: id is never read as its parent. Ids bd does not know are dropped after lookup.
-BEAD_RE = re.compile(r"(?<![\w./-])([a-z][a-z0-9]*-[0-9a-z]{5}(?:\.\d{1,3})*)(?![\w-]|\.\d)")
+BEAD_RE = re.compile(r"(?<![\w./-])([A-Za-z][A-Za-z0-9]*-[0-9a-z]{5}(?:\.\d{1,3})*)(?![\w-]|\.\d)")
 #: Engine tags: the tag itself, "engine 0.1.190", "0.1.190 cut", or a bare 0.1.N (the engine's own series).
 _ENGINE_TAG_RE = re.compile(r"\bengine-service-v(\d+\.\d+\.\d+)\b")
 _ENGINE_WORDS_RE = re.compile(r"\bengine(?:-service)?\s+v?(\d+\.\d+\.\d+)(?![\d.])|(?<![\d.])(\d+\.\d+\.\d+)\s+(?:engine\s+)?cut\b"
