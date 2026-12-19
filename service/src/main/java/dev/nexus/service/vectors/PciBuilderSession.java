@@ -80,9 +80,22 @@ public final class PciBuilderSession {
         return APPLICATION_NAME_PREFIX + bootNonce;
     }
 
-    /** HNSW {@code m} and {@code ef_construction}: must equal the leaf index's own (vectors-004, vectors-030). */
+    /** HNSW {@code m} of every per-collection build, new and legacy. */
     public static final int BUILD_M = 16;
-    public static final int BUILD_EF_CONSTRUCTION = 64;
+
+    /**
+     * The {@code ef_construction} of a build made before nexus-w47y6.1, and so what an anchor with no {@code build} field
+     * means. The leaf's own index is still built at it (vectors-004, vectors-030); nothing compares the two.
+     */
+    public static final int LEGACY_BUILD_EF_CONSTRUCTION = 64;
+
+    /**
+     * The {@code ef_construction} a new build is made at (nexus-w47y6.1): a bench of 192 builds found about 28% of m=16,
+     * ef_construction=64 builds produced a graph that missed near-orthogonal queries, and none of 48 at 128, for +5-12% build
+     * time and the same bytes. Existing indexes are never rewritten to it; a new build records it in its anchor's
+     * {@code build} field ({@link PciCatalog.Anchor#buildParams()}) so the anchor is truthful.
+     */
+    public static final int NEW_BUILD_EF_CONSTRUCTION = 128;
 
     /**
      * {@code statement_timeout} of a {@code CREATE INDEX CONCURRENTLY}: long enough that a build of a very large
@@ -125,7 +138,7 @@ public final class PciBuilderSession {
 
     private static final String BUILD_TEMPLATE =
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON %I.%I USING hnsw (%I " + OPERATOR_CLASS
-            + ") WITH (m = " + BUILD_M + ", ef_construction = " + BUILD_EF_CONSTRUCTION
+            + ") WITH (m = " + BUILD_M + ", ef_construction = " + NEW_BUILD_EF_CONSTRUCTION
             + ") WHERE collection = %L";
 
     /**
@@ -134,7 +147,7 @@ public final class PciBuilderSession {
      */
     private static final String BUILD_BY_ID_TEMPLATE =
         "CREATE INDEX CONCURRENTLY IF NOT EXISTS %I ON %I.%I USING hnsw (%I " + OPERATOR_CLASS
-            + ") WITH (m = " + BUILD_M + ", ef_construction = " + BUILD_EF_CONSTRUCTION
+            + ") WITH (m = " + BUILD_M + ", ef_construction = " + NEW_BUILD_EF_CONSTRUCTION
             + ") WHERE collection_id = %L";
 
     private static final String DROP_TEMPLATE = "DROP INDEX CONCURRENTLY IF EXISTS %I.%I";

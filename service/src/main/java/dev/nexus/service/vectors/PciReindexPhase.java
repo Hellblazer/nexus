@@ -275,8 +275,9 @@ final class PciReindexPhase {
 
     /**
      * An earlier rollback did not land: the index stands at the remedy's rebuild, which the planner does not use
-     * ({@link PciReindexPolicy#rollbackOwed}). No REINDEX first: put it back at the build's own numbers
-     * ({@link PciRedRemedy#DEFAULTS}; the anchor holds no earlier {@code build} to restore, since the rebuild's anchor replaced it) and
+     * ({@link PciReindexPolicy#rollbackOwed}). No REINDEX first: put it back at the legacy build's numbers
+     * ({@link PciRedRemedy#LEGACY_BUILD}; the anchor holds no earlier {@code build} to restore, since the rebuild's anchor replaced it, so an
+     * index a new build made at 128 comes back at 64 here, never the other way: nothing raises an index to 128) and
      * re-measure. Green is cured; red is held as the first rollback would have held it; anything else records nothing, and the index
      * is no longer at the remedy's numbers, so this trigger does not fire again.
      * The hold's reason names the pair the anchor records (the one the planner skipped), which may be a pair the policy has left.
@@ -491,7 +492,7 @@ final class PciReindexPhase {
     /**
      * The planner does not use the index the remedy just built ({@code index_not_used} on the re-measure), so every search over
      * the collection would scan: put the index back at what it had, the anchor's earlier {@code build} or, when the anchor held
-     * none, the build's own parameters ({@link PciRedRemedy#DEFAULTS}), with the same {@code ALTER INDEX} and
+     * none, a legacy build's parameters ({@link PciRedRemedy#LEGACY_BUILD}; a new build's anchor records its 128, so it is restored to that), with the same {@code ALTER INDEX} and
      * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure. The engine does not read reloptions, so "what it had" is what
      * the anchor says; an index someone built at other parameters comes back at the defaults. The retry after a rollback that did not land
      * ({@link #retryRollback}) passes no prior build, because the rebuild's anchor replaced it, so it always restores the defaults, (16,64).
@@ -508,7 +509,7 @@ final class PciReindexPhase {
                              String label, List<float[]> sample, Long id, PciCatalog.BuildParams tried, PciCatalog.BuildParams priorBuild) {
         Leaf leaf = subject.leaf();
         String name = r.name();
-        PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.DEFAULTS;
+        PciCatalog.BuildParams back = priorBuild != null ? priorBuild : PciRedRemedy.LEGACY_BUILD;
         String reason = PciRedRemedy.rolledBackReason(tried);
         log.warn("event=pci_red_remedy_rollback index={} leaf={} collection={} tried_m={} tried_ef_construction={} m={} "
             + "ef_construction={} detail=\"the planner does not use the rebuilt index; restoring the earlier parameters\"", name,

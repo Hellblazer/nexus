@@ -70,8 +70,11 @@ final class PciBuiltAnchor {
             return false;
         }
         PciCatalog.Anchor previous = afterReindex ? ledger.anchor(leaf, build.name()) : null;   // nexus-enew7: the remedy's marks carry across
+        PciCatalog.Anchor fresh = new PciCatalog.Anchor(builtAt, figures.rows(), figures.bytes(), PciCatalog.ORIGIN_BUILT);
+        // nexus-w47y6.1: a build records the parameters it made the index at, so the anchor is truthful; a REINDEX keeps the index's
+        // own reloptions, and the previous anchor's (if any) are carried instead.
         var written = pass.write(leaf, index,
-            ledger.carry(previous, new PciCatalog.Anchor(builtAt, figures.rows(), figures.bytes(), PciCatalog.ORIGIN_BUILT)));
+            afterReindex ? ledger.carry(previous, fresh) : fresh.withBuildParams(PciRedRemedy.NEW_BUILD));
         DdlOutcome outcome = written.outcome();
         if (outcome == DdlOutcome.DONE) {
             ledger.put(PciReconciler.leafId(leaf), build.name(), new IndexReading(written.anchor(), figures.bytes(), figures.rows(), 0, builtAt));

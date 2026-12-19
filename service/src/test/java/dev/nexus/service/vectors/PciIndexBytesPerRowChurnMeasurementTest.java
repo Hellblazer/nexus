@@ -421,7 +421,7 @@ class PciIndexBytesPerRowChurnMeasurementTest {
         long collectionId = collectionId(tenantOf(collection), collection);
         try (Connection su = pg.createConnection("")) {
             PgContainerHelper.createBuilderHnswIdIndexConcurrently(su, "nexus", leaf, index, COLUMN, collectionId,
-                PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION);
+                PciBuilderSession.BUILD_M, PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION);
         }
     }
 
@@ -559,7 +559,7 @@ class PciIndexBytesPerRowChurnMeasurementTest {
         out.append("# RDR-230 P1.5 (nexus-4lnn1.1.6) A3 measurement\n\n");
         out.append(String.format(Locale.ROOT, "N %d (2N %d), seed %d, dimension %d, model %s, m %d, ef_construction %d,"
                 + " autovacuum off on the leaf, tolerance %.0f%% of the predicted ratio, total %.0f s%n%n", N, 2 * N, SEED,
-            DIM, MODEL, PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION, TOLERANCE * 100,
+            DIM, MODEL, PciBuilderSession.BUILD_M, PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION, TOLERANCE * 100,
             totalSeconds));
         for (String note : notes) {
             out.append("- ").append(note).append('\n');

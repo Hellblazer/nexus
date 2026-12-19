@@ -70,8 +70,8 @@ class PciRedRemedyTest {
     void thePolicysNumbers_areInPgvectorsRange_andAboveTheBuildsOwn() {
         var p = Choice.of(Remedy.REBUILD).rebuildAt();   // the constructor refuses what pgvector refuses
         assertThat(p.m()).as("m stays at the build's: the planner skips a partial index at a higher m").isGreaterThanOrEqualTo(PciBuilderSession.BUILD_M);
-        assertThat(p.efConstruction()).isGreaterThan(PciBuilderSession.BUILD_EF_CONSTRUCTION);
-        assertThat(p.atOrBelow(PciRedRemedy.DEFAULTS)).as("stronger than the build's own on ef_construction").isFalse();
+        assertThat(p.efConstruction()).isGreaterThan(PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION);
+        assertThat(p.atOrBelow(PciRedRemedy.LEGACY_BUILD)).as("stronger than the build's own on ef_construction").isFalse();
         assertThat(p.efConstruction()).isGreaterThanOrEqualTo(2 * p.m());
     }
 
@@ -184,13 +184,13 @@ class PciRedRemedyTest {
     void aRebuildTarget_atOrBelowTheBuildsOwn_isRefused() {
         var none = Choice.of(Remedy.NONE).rebuildAt();
         for (var weak : List.of(new PciCatalog.BuildParams(16, 64), new PciCatalog.BuildParams(8, 64), new PciCatalog.BuildParams(4, 8),
-            new PciCatalog.BuildParams(16, 40))) {
+            new PciCatalog.BuildParams(16, 40), new PciCatalog.BuildParams(16, 100), new PciCatalog.BuildParams(16, 128))) {
             assertThatThrownBy(() -> new Choice(Remedy.REBUILD, weak, 1000)).as(weak.toString())
                 .isInstanceOf(IllegalArgumentException.class);
         }
-        assertThat(new Choice(Remedy.REBUILD, new PciCatalog.BuildParams(16, 100), 1000).rebuildAt().efConstruction()).isEqualTo(100);
+        assertThat(new Choice(Remedy.REBUILD, new PciCatalog.BuildParams(16, 150), 1000).rebuildAt().efConstruction()).isEqualTo(150);
         assertThat(new Choice(Remedy.REBUILD, new PciCatalog.BuildParams(17, 64), 1000).rebuildAt().m()).isEqualTo(17);
-        assertThat(none.atOrBelow(PciRedRemedy.DEFAULTS)).isFalse();
+        assertThat(none.atOrBelow(PciRedRemedy.LEGACY_BUILD)).isFalse();
     }
 
     @Test
@@ -300,7 +300,7 @@ class PciRedRemedyTest {
         assertThat(PciReindexPolicy.trigger(unused(rebuilt, null, null), due)).as("no reason").isEmpty();
         assertThat(PciReindexPolicy.trigger(unused(BUILT, null, PciCanary.INDEX_NOT_USED), due))
             .as("never rebuilt by the remedy: a default build is not this rule's").isEmpty();
-        assertThat(PciReindexPolicy.trigger(unused(BUILT.withBuildParams(PciRedRemedy.DEFAULTS), null,
+        assertThat(PciReindexPolicy.trigger(unused(BUILT.withBuildParams(PciRedRemedy.LEGACY_BUILD), null,
             PciCanary.INDEX_NOT_USED), due)).as("an index at the build's own numbers has no rebuild to roll back").isEmpty();
         assertThat(PciReindexPolicy.trigger(unused(BUILT.withBuildParams(new PciCatalog.BuildParams(16, 100)), null,
             PciCanary.INDEX_NOT_USED), due)).as("any build above the build's own numbers is a remedy's, whatever the policy says now")
@@ -400,10 +400,83 @@ class PciRedRemedyTest {
         assertThat(PciReindexPolicy.rollbackOwed(unused(left, null, PciCanary.INDEX_NOT_USED), AT.plus(java.time.Duration.ofHours(23))))
             .as("the day floor still applies").isFalse();
         assertThat(PciReindexPolicy.rollbackOwed(unused(BUILT, null, PciCanary.INDEX_NOT_USED), due)).as("no build recorded").isFalse();
-        assertThat(PciReindexPolicy.rollbackOwed(unused(BUILT.withBuildParams(PciRedRemedy.DEFAULTS), null, PciCanary.INDEX_NOT_USED), due))
+        assertThat(PciReindexPolicy.rollbackOwed(unused(BUILT.withBuildParams(PciRedRemedy.LEGACY_BUILD), null, PciCanary.INDEX_NOT_USED), due))
             .as("the build's own pair").isFalse();
         PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));
         assertThat(PciReindexPolicy.rollbackOwed(unused(left, null, PciCanary.INDEX_NOT_USED), due)).as("no remedy in force").isFalse();
+    }
+
+    // -- a new build's own pair (nexus-w47y6.1) ---------------------------------------------------------------------
+
+    private static final PciCatalog.Anchor NEW_BUILT = BUILT.withBuildParams(PciRedRemedy.NEW_BUILD);
+
+    @Test
+    void aNewBuildIsAt16And128_theLegacyMeaningStays16And64_andNeitherIsTheRemedys() {
+        assertThat(PciRedRemedy.NEW_BUILD).isEqualTo(new PciCatalog.BuildParams(16, 128));
+        assertThat(PciRedRemedy.LEGACY_BUILD).as("an anchor with no build field still means this").isEqualTo(new PciCatalog.BuildParams(16, 64));
+        assertThat(PciBuilderSession.NEW_BUILD_EF_CONSTRUCTION).isEqualTo(128);
+        assertThat(PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION).isEqualTo(64);
+
+        assertThat(PciRedRemedy.remedied(BUILT)).as("no build field").isFalse();
+        assertThat(PciRedRemedy.remedied(NEW_BUILT)).as("a new build").isFalse();
+        assertThat(PciRedRemedy.remedied(BUILT.withBuildParams(PciRedRemedy.LEGACY_BUILD))).isFalse();
+        assertThat(PciRedRemedy.remedied(BUILT.withBuildParams(new PciCatalog.BuildParams(16, 200)))).isTrue();
+        assertThat(PciRedRemedy.remedied(BUILT.withBuildParams(new PciCatalog.BuildParams(16, 100)))).as("an earlier policy's pair").isTrue();
+        assertThat(PciRedRemedy.remedied(BUILT.withBuildParams(new PciCatalog.BuildParams(32, 200)))).isTrue();
+    }
+
+    @Test
+    void aNewBuildsAnchor_roundTripsItsBuildField() {
+        String text = NEW_BUILT.toJson();
+        assertThat(text).contains("\"build\":{\"m\":16,\"ef_construction\":128}");
+        assertThat(PciCatalog.parseAnchor(text)).hasValueSatisfying(a -> assertThat(a.buildParams()).isEqualTo(PciRedRemedy.NEW_BUILD));
+    }
+
+    /** It still gets its first remedy: the rebuild at the policy's 16/200, which is stronger than the 128 it has. */
+    @Test
+    void aNewBuild_stillGetsItsFirstRemedy_atThePolicysPair() {
+        Decision d = PciRedRemedy.decide(PciRedRemedyPolicy.current(), NEW_BUILT);
+        assertThat(d.kind()).isEqualTo(Decision.Kind.REBUILD);
+        assertThat(d.params()).isEqualTo(new PciCatalog.BuildParams(16, 200));
+        assertThat(PciRedRemedy.decide(PciRedRemedyPolicy.current(), NEW_BUILT.withBuildParams(new PciCatalog.BuildParams(16, 200))).reason())
+            .as("a second remedy would not be stronger").startsWith("rebuild_exhausted");
+    }
+
+    @Test
+    void aNewBuild_isOwedNoRollback_butARemedyRebuildIs() {
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
+        var due = AT.plus(java.time.Duration.ofHours(25));
+        assertThat(PciReindexPolicy.rollbackOwed(unused(NEW_BUILT, null, PciCanary.INDEX_NOT_USED), due)).isFalse();
+        assertThat(PciReindexPolicy.trigger(unused(NEW_BUILT, null, PciCanary.INDEX_NOT_USED), due)).isEmpty();
+        assertThat(PciReindexPolicy.rollbackOwed(unused(NEW_BUILT.withBuildParams(new PciCatalog.BuildParams(16, 200)), null,
+            PciCanary.INDEX_NOT_USED), due)).as("the remedy's own rebuild").isTrue();
+    }
+
+    /** A hold written before a remedy was configured lifts for a new build as for a legacy one: its anchor records no remedy outcome. */
+    @Test
+    void aNewBuildsRedHold_liftsWhenARemedyIsDue_asALegacyOneDoes() {
+        var hold = new PciCatalog.RedUnfixed(AT, 4242L, 110_000, List.of(QID), null);
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.NONE));
+        assertThat(PciReindexPolicy.redUnfixedHolds(NEW_BUILT.withRedUnfixed(hold), List.of(QID), 110_000)).as("no remedy: today's hold").isTrue();
+        PciRedRemedyPolicy.overrideForTests(Choice.of(Remedy.REBUILD));
+        assertThat(PciReindexPolicy.redUnfixedHolds(NEW_BUILT.withRedUnfixed(hold), List.of(QID), 110_000)).as("a remedy is due").isFalse();
+        assertThat(PciReindexPolicy.redUnfixedHolds(BUILT.withRedUnfixed(hold), List.of(QID), 110_000)).as("as a legacy build").isFalse();
+        assertThat(PciReindexPolicy.redUnfixedHolds(
+            NEW_BUILT.withBuildParams(new PciCatalog.BuildParams(16, 200)).withRedUnfixed(hold), List.of(QID), 110_000))
+            .as("the remedy already ran").isTrue();
+    }
+
+    @Test
+    void theInstallReference_countsANewBuild_atTheSameBytesPerRow() {
+        var legacy = new PciCatalog.Anchor(AT, 1000, 8_200_000L, PciCatalog.ORIGIN_BUILT, 1L);
+        var fresh = new PciCatalog.Anchor(AT, 1000, 8_200_000L, PciCatalog.ORIGIN_BUILT, 2L).withBuildParams(PciRedRemedy.NEW_BUILD);
+        var rebuilt = new PciCatalog.Anchor(AT, 1000, 16_400_000L, PciCatalog.ORIGIN_BUILT, 3L).withBuildParams(new PciCatalog.BuildParams(16, 200));
+
+        assertThat(PciReindexPolicy.installReference(1024, List.of(fresh))).as("a new build alone is the reference, not the fallback")
+            .hasValue(8_200.0);
+        assertThat(PciReindexPolicy.installReference(384, List.of(fresh))).as("so it exists at a dimension with no fallback").hasValue(8_200.0);
+        assertThat(PciReindexPolicy.installReference(1024, List.of(legacy, fresh, rebuilt))).hasValue(8_200.0);
+        assertThat(PciReindexPolicy.installReference(384, List.of(rebuilt))).as("a remedy's rebuild is not").isEmpty();
     }
 
     // -- the router ----------------------------------------------------------------------------------------------

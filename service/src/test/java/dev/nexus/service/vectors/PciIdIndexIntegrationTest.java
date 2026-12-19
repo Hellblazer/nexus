@@ -429,6 +429,8 @@ class PciIdIndexIntegrationTest extends PciIdIndexSupport {
         assertThat(anchor.rows()).as("the rows its predicate selects").isEqualTo(300);
         assertThat(anchor.bytes()).isPositive();
         assertThat(anchor.relfilenode()).as("stamped with the storage it was written against").isNotNull();
+        assertThat(anchor.buildParams()).as("a new build records the pair it was made at (nexus-w47y6.1)").isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(PciRedRemedy.remedied(anchor)).as("a new build is not the remedy's").isFalse();
     }
 
     @Test
@@ -456,6 +458,9 @@ class PciIdIndexIntegrationTest extends PciIdIndexSupport {
         assertThat(after.anchor().orElseThrow().rows()).as("a fresh anchor counts the rows now").isEqualTo(220);
         assertThat(after.anchor().orElseThrow().builtAt()).isAfter(before.builtAt());
         assertThat(after.anchor().orElseThrow().relfilenode()).as("new storage").isNotEqualTo(before.relfilenode());
+        assertThat(before.buildParams()).isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(after.anchor().orElseThrow().buildParams()).as("the REINDEX keeps the index's options, and the anchor says so")
+            .isEqualTo(PciRedRemedy.NEW_BUILD);
     }
 
     // -- S4: the null-id scan -------------------------------------------------------------------------------------

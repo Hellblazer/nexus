@@ -71,11 +71,11 @@ abstract class PciRedRemedyFixtureSupport extends PciIdIndexSupport {
 
     /**
      * The rebuild tests' target, set through the policy seam. Probed at this fixture's size (8000 rows, 384 dimensions, 10
-     * off-manifold queries) at ef 40, the floor before nexus-p2m1x.35: (16,100) reads green; (16,64) is pgvector's default, which the
+     * off-manifold queries) at ef 40, the floor before nexus-p2m1x.35: (16,100) reads green (STRONG is (16,150) now: a rebuild target must be above a new build's 128); (16,64) is pgvector's default, which the
      * anchor records as no build; and (20,80), (24,100) and (32,200) read {@code unmeasured index_not_used}, the planner pricing
      * those graphs above a scan at this size.
      */
-    static final PciCatalog.BuildParams STRONG = new PciCatalog.BuildParams(16, 100);
+    static final PciCatalog.BuildParams STRONG = new PciCatalog.BuildParams(16, 150);
 
     /** The no-remedy choice. The shipped default is REBUILD (nexus-enew7), so a test of the unremedied path says so. */
     static final Choice NO_REMEDY = Choice.of(Remedy.NONE);

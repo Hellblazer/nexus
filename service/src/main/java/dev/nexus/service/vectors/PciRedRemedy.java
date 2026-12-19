@@ -66,9 +66,34 @@ final class PciRedRemedy {
     /** The reason of a rollback that could not run, followed by the outcome (for example {@code busy}). */
     static final String ROLLBACK_FAILED = "rebuild_unused_rollback_";
 
-    /** The build's own parameters: what an index with no {@code build} in its anchor is taken to have. */
-    static final PciCatalog.BuildParams DEFAULTS =
-        new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION);
+    /**
+     * The parameters of a build made before nexus-w47y6.1: what an index with no {@code build} in its anchor is taken to have, and
+     * what a rollback restores such an index to. Never raised: an existing index is not rewritten to {@link #NEW_BUILD}.
+     */
+    static final PciCatalog.BuildParams LEGACY_BUILD =
+        new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION);
+
+    /** The parameters a new build is made at and records in its anchor (nexus-w47y6.1). */
+    static final PciCatalog.BuildParams NEW_BUILD =
+        new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.NEW_BUILD_EF_CONSTRUCTION);
+
+    /**
+     * Whether {@code params} is one of the build's own pairs, not a remedy's: {@link #NEW_BUILD}, or {@link #LEGACY_BUILD} or
+     * weaker. A new build records its pair in the anchor (so the anchor is truthful and a rollback restores it), which makes a
+     * {@code build} field no longer a mark of the remedy by itself.
+     */
+    static boolean isBuildPair(PciCatalog.BuildParams params) {
+        return params.atOrBelow(LEGACY_BUILD) || params.equals(NEW_BUILD);
+    }
+
+    /**
+     * Whether the engine's remedy rebuilt the index: its anchor records a {@code build} that is not a build's own pair
+     * ({@link #isBuildPair}). A new build's anchor records {@link #NEW_BUILD} and is not remedied, so it is owed no rollback and
+     * still gets its first remedy when its canary reads red.
+     */
+    static boolean remedied(PciCatalog.Anchor anchor) {
+        return anchor.buildParams() != null && !isBuildPair(anchor.buildParams());
+    }
 
     /**
      * Whether a failed rebuild says nothing about the index: the statement lost to a lock or a deadlock, or the pass ended. Such a
@@ -96,7 +121,7 @@ final class PciRedRemedy {
                 // Never weaker than what the index already has on either number: a rebuild at the target's m with a lower
                 // ef_construction (or the reverse) would make part of the graph worse.
                 PciCatalog.BuildParams has = anchor.buildParams();
-                PciCatalog.BuildParams target = (has == null ? DEFAULTS : has).max(choice.rebuildAt());
+                PciCatalog.BuildParams target = (has == null ? LEGACY_BUILD : has).max(choice.rebuildAt());
                 yield target.equals(has)
                     ? Decision.unfixable("rebuild_exhausted m=" + has.m() + " ef_construction=" + has.efConstruction())
                     : new Decision(Decision.Kind.REBUILD, target, 0, null);

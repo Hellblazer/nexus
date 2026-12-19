@@ -95,7 +95,7 @@ final class PciRedRemedyPolicy {
     static final Remedy REMEDY = Remedy.REBUILD;
 
     /**
-     * The HNSW {@code m} of the rebuild (the build's is {@link PciBuilderSession#BUILD_M}), so the rebuild raises only
+     * The HNSW {@code m} of the rebuild (a build's is {@link PciBuilderSession#BUILD_M}), so the rebuild raises only
      * {@code ef_construction}. The planner used every m=16 pair measured on a partial index (see the class comment) and skipped
      * (32,200) in both cells and (24,200) in one, so 16/200 is the strongest of the three m=16 pairs run (16/64, 16/100, 16/200),
      * not the strongest pair the planner could use. Whether a higher {@code ef_construction} helps production's ring is unmeasured:
@@ -105,7 +105,7 @@ final class PciRedRemedyPolicy {
      */
     static final int REBUILD_M = 16;
 
-    /** The HNSW {@code ef_construction} of the rebuild (the build's is {@link PciBuilderSession#BUILD_EF_CONSTRUCTION}). */
+    /** The HNSW {@code ef_construction} of the rebuild (a new build's is {@link PciBuilderSession#NEW_BUILD_EF_CONSTRUCTION}, a legacy one's {@link PciBuilderSession#LEGACY_BUILD_EF_CONSTRUCTION}). */
     static final int REBUILD_EF_CONSTRUCTION = 200;
 
     /**
@@ -122,9 +122,9 @@ final class PciRedRemedyPolicy {
         Choice {
             java.util.Objects.requireNonNull(remedy, "remedy");
             java.util.Objects.requireNonNull(rebuildAt, "rebuildAt");
-            if (rebuildAt.atOrBelow(new PciCatalog.BuildParams(PciBuilderSession.BUILD_M, PciBuilderSession.BUILD_EF_CONSTRUCTION))) {
-                throw new IllegalArgumentException("a rebuild target must be stronger than the build's own (m "
-                    + PciBuilderSession.BUILD_M + ", ef_construction " + PciBuilderSession.BUILD_EF_CONSTRUCTION + "), got " + rebuildAt);
+            if (rebuildAt.atOrBelow(PciRedRemedy.NEW_BUILD)) {
+                throw new IllegalArgumentException("a rebuild target must be stronger than the new build's (m "
+                    + PciBuilderSession.BUILD_M + ", ef_construction " + PciBuilderSession.NEW_BUILD_EF_CONSTRUCTION + "), got " + rebuildAt);
             }
             if (exactMaxRows < 1 || exactMaxRows > PgSession.SEARCH_EXACT_MAX_ROWS_MAX) {
                 throw new IllegalArgumentException("exactMaxRows must be in 1.." + PgSession.SEARCH_EXACT_MAX_ROWS_MAX);

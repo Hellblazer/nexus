@@ -62,8 +62,9 @@ final class PciReindexPolicy {
     /**
      * The install reference for {@code dimension}: the median bytes per row over the anchors in
      * {@code anchorsAtDimension} whose origin is {@code built} (an adopted anchor is a snapshot of an index of unknown
-     * age, not a build figure) and that has no {@code build} parameters (an index rebuilt at stronger ones is bigger per row at
-     * some dimensions, and is not the default build the reference stands for). The caller passes the anchors of this install's indexes at that dimension; an anchor
+     * age, not a build figure) and that the remedy did not rebuild (an index rebuilt at stronger parameters is bigger per row at
+     * some dimensions, and is not the build the reference stands for; a new build at {@code ef_construction} 128 is the same bytes per
+     * row as a legacy one, nexus-w47y6.1, and counts). The caller passes the anchors of this install's indexes at that dimension; an anchor
      * with no rows or no bytes carries no ratio and is skipped. With none left, {@link #FALLBACK_BYTES_PER_ROW} at
      * {@link #FALLBACK_DIMENSION}, and empty at any other dimension (the rule that needs it is then inactive).
      *
@@ -73,8 +74,8 @@ final class PciReindexPolicy {
     static OptionalDouble installReference(int dimension, Collection<PciCatalog.Anchor> anchorsAtDimension) {
         List<Double> perRow = new ArrayList<>();
         for (PciCatalog.Anchor a : anchorsAtDimension) {
-            // A graph the engine rebuilt at other parameters (nexus-enew7) is not a default build's size.
-            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0 && a.buildParams() == null) {
+            // A graph the remedy rebuilt at other parameters (nexus-enew7) is not a build's size.
+            if (PciCatalog.ORIGIN_BUILT.equals(a.origin()) && a.rows() > 0 && a.bytes() > 0 && !PciRedRemedy.remedied(a)) {
                 perRow.add((double) a.bytes() / a.rows());
             }
         }
@@ -207,7 +208,7 @@ final class PciReindexPolicy {
     }
 
     /**
-     * The remedy's rebuild stands (the anchor records a {@code build} above the build's own pair, {@link PciRedRemedy#DEFAULTS}: the
+     * The remedy's rebuild stands (the anchor records a {@code build} above a build's own pairs, {@link PciRedRemedy#remedied}: the
      * policy's pair, or one an earlier policy rebuilt at and a rollback that did not land left) and the canary reads the index unused
      * ({@code unmeasured index_not_used}): the rollback the remedy ran after that rebuild did not land (a lock timeout, a lost
      * connection, an ended pass, or the engine restarted between the two), so every search over the collection scans. The
@@ -223,7 +224,7 @@ final class PciReindexPolicy {
         if (choice.remedy() != PciRedRemedyPolicy.Remedy.REBUILD || c.canary() != PciCanary.State.UNMEASURED
             || !PciCanary.INDEX_NOT_USED.equals(c.canaryReason()) || PciCanary.ROUTED_EXACT.equals(c.canaryDetail())
             || c.anchor().exactRoute() != null
-            || c.anchor().buildParams() == null || c.anchor().buildParams().atOrBelow(PciRedRemedy.DEFAULTS)) {
+            || !PciRedRemedy.remedied(c.anchor())) {
             return false;
         }
         if (now.isBefore(c.anchor().builtAt().plus(RED_REINDEX_MIN_INTERVAL))) {
@@ -283,7 +284,7 @@ final class PciReindexPolicy {
         // the pair the remedy would try for this index (PciRedRemedy.decide): never weaker than what the anchor records, so an index
         // already above the policy's pair is not judged stale by a pair it can never be rebuilt to
         PciCatalog.BuildParams has = anchor.buildParams();
-        PciCatalog.BuildParams target = (has == null ? PciRedRemedy.DEFAULTS : has).max(choice.rebuildAt());
+        PciCatalog.BuildParams target = (has == null ? PciRedRemedy.LEGACY_BUILD : has).max(choice.rebuildAt());
         return PciRedRemedy.triedPair(red.reason()).filter(tried -> !tried.equals(target)).isPresent();
     }
 
@@ -295,7 +296,7 @@ final class PciReindexPolicy {
      */
     private static boolean remedyDue(PciCatalog.Anchor anchor, PciCatalog.RedUnfixed red) {
         return red != null && PciRedRemedyPolicy.current().remedy() != PciRedRemedyPolicy.Remedy.NONE
-            && anchor.buildParams() == null && anchor.exactRoute() == null && red.reason() == null;
+            && !PciRedRemedy.remedied(anchor) && anchor.exactRoute() == null && red.reason() == null;
     }
 
     /** {@code max(0, anchor.rows + written_since - rows_now)} is at least {@link #DELETES_SINCE_BUILD_FRACTION} of the rows. */

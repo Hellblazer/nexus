@@ -161,8 +161,9 @@ public final class PciCatalog {
      * @param redUnfixed  the optional {@code red_unfixed} field: a red recall canary that a REINDEX did not cure, or
      *                    {@code null}
      * @param buildParams the optional {@code build} field: the HNSW {@code m} and {@code ef_construction} of an index the
-     *                    engine rebuilt at other than {@link PciBuilderSession#BUILD_M} and
-     *                    {@link PciBuilderSession#BUILD_EF_CONSTRUCTION} (nexus-enew7), or {@code null} for the defaults
+     *                    engine built or rebuilt the index at: a new build's
+     *                    {@link PciRedRemedy#NEW_BUILD} (nexus-w47y6.1) or the remedy's rebuild (nexus-enew7), or {@code null} for an index
+     *                    with no record, which is taken to have {@link PciRedRemedy#LEGACY_BUILD}
      * @param exactRoute  the optional {@code exact_route} field: the serving path walks no graph for this collection while it
      *                    is small enough (nexus-enew7), or {@code null}
      */
@@ -266,12 +267,13 @@ public final class PciCatalog {
     }
 
     /**
-     * The HNSW build parameters of an index the engine rebuilt at other than the defaults (nexus-enew7), kept in the anchor:
-     * {@code "build":{"m":32,"ef_construction":200}}. An anchor with no such field describes an index at
-     * {@link PciBuilderSession#BUILD_M} and {@link PciBuilderSession#BUILD_EF_CONSTRUCTION}. pgvector keeps the numbers as the
-     * index's reloptions, which a {@code REINDEX} carries, so the engine writes the field only when its own remedy rebuilt the
-     * index, and carries it across the REINDEXes that follow. An index built or adopted at other parameters by someone else
-     * has no such field: the engine does not read reloptions into the anchor, so the default mode records nothing new.
+     * The HNSW build parameters of an index the engine built or rebuilt, kept in the anchor:
+     * {@code "build":{"m":16,"ef_construction":128}}. A new build records its own pair (nexus-w47y6.1) and the remedy's rebuild records
+     * the pair it rebuilt at (nexus-enew7). An anchor with no such field describes an index built before the field existed, at
+     * {@link PciBuilderSession#BUILD_M} and {@link PciBuilderSession#LEGACY_BUILD_EF_CONSTRUCTION}. pgvector keeps the numbers as the
+     * index's reloptions, which a {@code REINDEX} carries, so the engine carries the field across the REINDEXes that follow. An index
+     * adopted, or built by someone else, has no such field: the engine does not read reloptions into the anchor, so it is taken
+     * to have the legacy pair.
      */
     public record BuildParams(int m, int efConstruction) {
         public BuildParams {

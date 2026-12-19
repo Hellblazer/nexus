@@ -170,7 +170,7 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
 
         assertThat(logged("event=pci_red_remedy_rollback_retry index=" + fx.index)).isEqualTo(1);
         assertThat(seen).as("one more rebuild: the rollback").hasSize(3);
-        assertThat(seen.get(2)).as("at the build's own numbers").isEqualTo(PciRedRemedy.DEFAULTS);
+        assertThat(seen.get(2)).as("at the build's own numbers").isEqualTo(PciRedRemedy.LEGACY_BUILD);
         assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=16", "ef_construction=64");
         assertThat(fx.anchor().buildParams()).as("the anchor records no build again").isNull();
         assertRolledBackAndMeasured(fx);   // the planner uses it now; a green read ends the failed rollback's hold
@@ -237,7 +237,7 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
 
     /**
      * The rollback restores what the anchor says the index had before the rebuild, not the build's own numbers: an index an earlier
-     * remedy run had put at (16,100) goes back to (16,100), and the anchor keeps recording it.
+     * remedy run had put at (16,150) goes back to (16,150), and the anchor keeps recording it.
      */
     @Test
     void aRollback_restoresTheAnchorsEarlierBuild_notTheDefaults() throws Exception {
@@ -259,8 +259,38 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
 
         assertThat(seen).as("the rebuild at the target, then the rollback").containsExactly(new PciCatalog.BuildParams(32, 200), STRONG);
         assertThat(logged("event=pci_red_remedy_rollback index=" + fx.index)).isEqualTo(1);
-        assertThat(optionSet(fx.reloptions())).as("not (16,64)").containsExactlyInAnyOrder("m=16", "ef_construction=100");
+        assertThat(optionSet(fx.reloptions())).as("not (16,64)").containsExactlyInAnyOrder("m=16", "ef_construction=150");
         assertThat(fx.anchor().buildParams()).as("the earlier build is recorded again").isEqualTo(STRONG);
+        assertRolledBackAndMeasured(fx);
+    }
+
+    /**
+     * A new build records its own pair (nexus-w47y6.1), so a rollback after the remedy's rebuild puts the index back at that pair,
+     * (16,128), and the anchor keeps recording it. The legacy case is {@link #theRollback_rebuildsOnceAtThePinnedPair_andRollsBackWhenThePlannerSkipsIt}:
+     * an index with no build in its anchor goes back to (16,64), never to the new build's 128.
+     */
+    @Test
+    void aRollback_restoresANewBuildsOwn128() throws Exception {
+        var fx = new Fixture("rollbacknewbuild");
+        PciRedRemedyPolicy.overrideForTests(SKIPPED_PAIR);
+        var seen = fx.scriptRebuilds(PciBuilderSession.DdlOutcome.BUSY, Set.of());
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+        var adopted = fx.anchor();
+        try (var pass = fx.openPass()) {
+            assertThat(pass.write(fx.pciLeaf(), fx.pciIndex(), adopted.withBuildParams(PciRedRemedy.NEW_BUILD), adopted.relfilenode()).outcome())
+                .isEqualTo(PciBuilderSession.DdlOutcome.DONE);
+        }
+        assertThat(fx.anchor().buildParams()).as("the anchor records a new build's pair").isEqualTo(PciRedRemedy.NEW_BUILD);
+
+        fx.clock.advance(Duration.ofHours(25));
+        fx.reconciler.reconcileOnce();
+
+        assertThat(seen).as("the first remedy at the target, then the rollback to the new build's pair")
+            .containsExactly(new PciCatalog.BuildParams(32, 200), PciRedRemedy.NEW_BUILD);
+        assertThat(optionSet(fx.reloptions())).as("not (16,64)").containsExactlyInAnyOrder("m=16", "ef_construction=128");
+        assertThat(fx.anchor().buildParams()).as("the new build is recorded again").isEqualTo(PciRedRemedy.NEW_BUILD);
         assertRolledBackAndMeasured(fx);
     }
 
@@ -326,7 +356,7 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
 
         assertThat(logged("event=pci_red_remedy_rollback_retry index=" + fx.index)).as("the owed rollback ran").isEqualTo(1);
         assertThat(seen).hasSize(3);
-        assertThat(seen.get(2)).isEqualTo(PciRedRemedy.DEFAULTS);
+        assertThat(seen.get(2)).isEqualTo(PciRedRemedy.LEGACY_BUILD);
         var held = fx.anchor().redUnfixed();
         assertThat(held).as("red after the rollback: held").isNotNull();
         assertThat(held.reason()).as("names the pair the planner skipped, not the policy's").isEqualTo("rebuild_unused_rolled_back m=32 ef_construction=200");
