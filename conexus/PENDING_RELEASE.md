@@ -43,12 +43,9 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.10.5)
+## Awaiting the next release (pinned: v8.10.6)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-- `codex/conexus/skills/mailbox/SKILL.md` documents idle-only wake delivery and checking for pending mail after a restart (nexus-5pxwk).
-- `codex/conexus/skills/peer-messaging/SKILL.md` explains how to rearm with catch-up and verify a reply after an upgrade (nexus-5pxwk).
-- `conexus/hooks/scripts/_tuple_sender.py`: the sender-lookup time budget is the named constant SENDER_LOOKUP_S, still 0.5 s (nexus-c6t9v.2.10)
 
 ## Deferred to the next client release
