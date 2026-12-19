@@ -241,6 +241,13 @@ def test_read_back_names_a_pair_that_fell_or_disappeared(after_over, field):
     assert any(f"field {field}:" in m for m in bad), bad
 
 
+def test_read_back_names_a_chosen_at_it_cannot_order_instead_of_crashing():
+    # A naive and an aware time cannot be ordered; the read-back names the field rather than raising TypeError.
+    was = _row(chosen_count=2, chosen_at="2026-12-05T08:30:00Z")
+    bad = _read_back(was, _kept(chosen_at="2026-12-05 09:30:00"))
+    assert any("field chosen_at:" in m for m in bad), bad
+
+
 def test_read_back_still_compares_every_other_kept_field_strictly():
     was = _row(chosen_count=2, chosen_at=CHOSEN_AT)
     bad = _read_back(was, _kept(access_count=3))
