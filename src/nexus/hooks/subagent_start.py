@@ -68,6 +68,7 @@ the legitimate simplification the RDR exists for.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -340,8 +341,11 @@ _NX_T1 = (
     "Your scratch IS your parent session's T1, shared with every sibling agent; the "
     "parent can read it while you run.\n"
     "- If your brief says you are an independent reviewer, read only its T1 ids and search nothing. "
-    "Otherwise get the id it names, mcp__plugin_conexus_nexus__scratch"
-    '(action="get", entry_id=...), then search T1 for your task.\n'
+    "Otherwise the entries your brief names by id are copied below, capped; "
+    "mcp__plugin_conexus_nexus__scratch"
+    '(action="get", entry_id=...) returns the rest. Then search T1 for your task.\n'
+    "- If T1 holds an entry tagged `map` (the file:line sites and key search results an earlier agent found), "
+    "read it before you grep or read files for the same thing, and put what you add under the same tag.\n"
     "- Interim findings and working notes go to T1: scratch put, with the tags your "
     'brief names (for example tags="my-task,review-r1") and agent="<your role>".\n'
     "- T2 memory_put only for a record your brief or your agent definition requires "
@@ -707,6 +711,26 @@ _T1_INDEX_MAX: int = 8
 #: non-ASCII tag is up to 4 B a character.
 _T1_INDEX_LINE_MAX: int = 100
 
+#: The T1 entries a brief names are copied into the injection (nexus-k5dzn): at most this many, at most this many content
+#: bytes in all (each entry's share is what is left over its later siblings' equal shares, so a short entry hands its unused
+#: bytes on), and a seconds bound on the reads, which run side by side.
+_T1_NAMED_MAX_ENTRIES: int = 6
+_T1_NAMED_TOTAL_BYTES: int = 6144
+_T1_NAMED_READ_TIMEOUT_S: float = 4.0
+
+#: Bytes read from the head of the agent's transcript to find its brief (the first user entry is the brief).
+_BRIEF_READ_BYTES: int = 262_144
+_BRIEF_ENTRY_LINES: int = 5
+
+_T1_NAMED_HEADING = (
+    "\n## T1 entries your brief names (copied here, at most 6 KB in all; "
+    "scratch get <id> returns a cut one in full)\n"
+)
+
+_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
+_HEX_TOKEN = re.compile(r"\b[0-9a-f]{6,8}\b")
+_INDEX_ID = re.compile(r"\[([0-9a-f]+)\]")
+
 
 def _clamp_index_line(line: str) -> str:
     raw = line.encode("utf-8")
@@ -716,15 +740,125 @@ def _clamp_index_line(line: str) -> str:
     return (raw[: _T1_INDEX_LINE_MAX - len(ellipsis)] + ellipsis).decode("utf-8", errors="ignore")
 
 
-def _t1_scratch_section(env: dict[str, str]) -> str:
-    """The "## T1 index" section, or "" (subagent-start.sh:390-399).
+def _agent_transcript(session_id: str, agent_id: str) -> Path | None:
+    """The agent's own transcript, ``<projects>/<project>/<session>/subagents/agent-<id>.jsonl``, or ``None``.
 
-    nexus-mtheb: ids and tags only, never contents. The section used to dump
+    The SubagentStart payload carries no brief text, but the harness has written the brief as the first entry of this file by
+    the time the hook runs. Both ids go into a glob, so each must be a plain token."""
+    if not (_SAFE_ID.match(session_id) and _SAFE_ID.match(agent_id)):
+        return None
+    config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    base = Path(config) if config else Path.home() / ".claude"
+    for found in (base / "projects").glob(f"*/{session_id}/subagents/agent-{agent_id}.jsonl"):
+        return found
+    return None
+
+
+def _entry_text(entry: object) -> str:
+    message = entry.get("message") if isinstance(entry, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+    return ""
+
+
+def _transcript_brief(session_id: str, agent_id: str) -> str:
+    """The first user entry of the agent's transcript, or "" when it cannot be read."""
+    path = _agent_transcript(session_id, agent_id)
+    if path is None:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            head = fh.read(_BRIEF_READ_BYTES)
+        for line in head.split("\n")[:_BRIEF_ENTRY_LINES]:
+            if not line.startswith("{"):
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and entry.get("type") == "user":
+                return _entry_text(entry)
+    except OSError:
+        return ""
+    return ""
+
+
+def _named_ids(brief: str, listed: list[str]) -> list[str]:
+    """Entry ids from *listed* that *brief* names, in the brief's order, each once.
+
+    A token of 6-8 hex characters with a digit in it names the one entry whose id starts with it; a token that starts two
+    entries, or none, names nothing. Matching against the listed ids is what keeps a hex-looking word or a commit sha from
+    being fetched."""
+    named: list[str] = []
+    for token in _HEX_TOKEN.findall(brief):
+        if not any(c.isdigit() for c in token):
+            continue
+        hits = [i for i in listed if i.startswith(token)]
+        if len(hits) == 1 and hits[0] not in named:
+            named.append(hits[0])
+    return named
+
+
+def _cut(text: str, limit: int) -> tuple[str, bool]:
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text, False
+    return raw[:limit].decode("utf-8", errors="ignore"), True
+
+
+def _t1_named_section(env: dict[str, str], index: list[str], data: dict) -> str:
+    """The "## T1 entries your brief names" section: the content of the listed entries the brief names, or "".
+
+    nexus-k5dzn: briefs that named a T1 id fell from 61% to 6-16% in six weeks and agents spent about 2,000 ``get`` calls on
+    what a brief pointed at, so the hook delivers the named entries. The index stays ids and tags only: an entry the brief
+    did not name is never copied (nexus-mtheb; an independent reviewer reads only the ids it is given)."""
+    brief = " ".join([str(data.get("task") or ""), str(data.get("prompt") or "")])
+    listed = [m.group(1) for ln in index if (m := _INDEX_ID.match(ln))]
+    if not listed:
+        return ""
+    brief += " " + _transcript_brief(str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+    named = _named_ids(brief, listed)
+    if not named:
+        return ""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415 — only a dispatch that names an entry pays for it
+    from nexus.util.nx_argv import nx_argv  # noqa: PLC0415 — stdlib-only; kept off the hook's import path
+
+    read, over = named[:_T1_NAMED_MAX_ENTRIES], named[_T1_NAMED_MAX_ENTRIES:]
+    with ThreadPoolExecutor(max_workers=len(read)) as pool:
+        bodies = list(pool.map(
+            lambda i: _run_captured(nx_argv("scratch", "get", i), env=env, timeout=_T1_NAMED_READ_TIMEOUT_S), read,
+        ))
+    entries = [(i, body) for i, body in zip(read, bodies) if body.strip()]
+    if not entries:
+        return ""
+    lines_by_id = {m.group(1): ln for ln in index if (m := _INDEX_ID.match(ln))}
+    out = [_T1_NAMED_HEADING]
+    remaining = _T1_NAMED_TOTAL_BYTES
+    for pos, (entry_id, body) in enumerate(entries):
+        share = remaining // (len(entries) - pos)
+        text, cut = _cut(body, share)
+        remaining -= len(text.encode("utf-8"))
+        out.append(_clamp_index_line(lines_by_id[entry_id]).split("  flagged=")[0] + "\n" + text.rstrip("\n") + "\n")
+        if cut:
+            out.append(f"... (cut; scratch get {entry_id} for the rest)\n")
+    if over:
+        out.append("Also named, not copied: " + ", ".join(f"[{i}]" for i in over) + "\n")
+    return "".join(out) + "\n"
+
+
+def _t1_scratch_section(env: dict[str, str], data: dict | None = None) -> str:
+    """The T1 entries the brief names, then the "## T1 index" section, or "" (subagent-start.sh:390-399).
+
+    nexus-mtheb: the index is ids and tags only, never contents. The section used to dump
     every entry's first 120 characters into every subagent, which is noise
     once T1 is in use and breaks independent review: a fix-check critic briefed
     to read no sibling findings was handed them anyway. An agent reads the
     entries its brief names, by id or tag, then searches T1 for its task, unless its brief says it is an independent reviewer, who
-    reads only the ids named and searches nothing.
+    reads only the ids named and searches nothing. The entries the brief names by id are copied above the index
+    (:func:`_t1_named_section`, nexus-k5dzn): naming is the one thing that lets content through.
     """
     if shutil.which("nx") is None:
         return ""
@@ -737,17 +871,15 @@ def _t1_scratch_section(env: dict[str, str]) -> str:
     # \x1c-\x1e, \x85 and U+2028/9, so a content line holding one of them followed
     # by "[" would surface as an index line and leak the contents this section
     # exists to keep out.
-    index = [
-        _clamp_index_line(ln.rstrip("\r"))
-        for ln in t1_entries.split("\n")
-        if ln.startswith("[")
-    ]
+    full = [ln.rstrip("\r") for ln in t1_entries.split("\n") if ln.startswith("[")]
+    index = [_clamp_index_line(ln) for ln in full]
     if not index:
         return ""
+    named = _t1_named_section(env, full, data or {})
     shown = index[:_T1_INDEX_MAX]
     more = len(index) - len(shown)
     body = "\n".join(shown) + (f"\n... ({more} more)" if more else "")
-    return (
+    return named + (
         "\n## T1 index (ids and tags; search T1 unless an independent reviewer)\n"
         f"{body}\n\n"
     )
@@ -814,7 +946,7 @@ def run(payload: dict | None) -> HookResult:
             parts.append(_CATALOG_TOOLS)
             parts.append(_CATALOG_LINKING)
 
-    parts.append(_t1_scratch_section(env))
+    parts.append(_t1_scratch_section(env, data))
 
     body = "".join(parts)
     return HookResult(stdout=additional_context_utf8("SubagentStart", body))

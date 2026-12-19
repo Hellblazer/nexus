@@ -738,6 +738,12 @@ constants:
   evidence: 'I3: the T1 contract, the storage tiers and the operators are product; no bead or RDR id in the text'
   target_state: as is
   phase: '2'
+- id: nexus.hooks.subagent_start:_T1_NAMED_HEADING
+  audience: EVERY-USER
+  gate: none
+  evidence: 'The heading over the T1 entries a brief names is product: every dispatch whose brief names an entry gets them; no tracker id in the text'
+  target_state: as is
+  phase: '3'
 - id: nexus.hooks.subagent_start:_NX_TIERS
   audience: EVERY-USER
   gate: none
@@ -1084,7 +1090,7 @@ rules:
   module: nexus.hooks.subagent_stop_t1_nudge
   audience: SETTING:t1_nudge
   gate: setting
-  evidence: 'The SubagentStop reminder to write findings to T1: every agent type, on by default, off with t1_nudge false'
+  evidence: 'The SubagentStop reminder to write findings to T1: every agent type but the review roles (reviewer, critic, test validator), whose hand-back is their record; on by default, off with t1_nudge false'
   target_state: as is
   phase: '3'
 - id: dispatch-record

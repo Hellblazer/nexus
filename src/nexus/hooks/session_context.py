@@ -269,10 +269,13 @@ def _render_ready_beads(
 #: dispatch protocol sentence and the lifetime line.
 _T1_HEADING: str = "## T1: the working layer this session shares with its subagents"
 _T1_DISPATCH_PROTOCOL: str = (
-    "Before a dispatch, `scratch put` the design-of-record and the shared brief context "
-    "(ship-when, inputs, prior findings) and name its id in each brief; have agents put "
-    "interim findings in T1 under the round tags you give them; read their entries "
-    "before acting on a hand-back."
+    "Before a dispatch, `scratch put` the design-of-record and any brief text several dispatches share "
+    "(ship-when, inputs, prior findings) once, and name its id in each brief: the dispatch hook copies the entries a brief "
+    "names into the agent's context, so the text arrives and is not pasted again. The first agent on a piece of work, or "
+    "you, puts the file:line sites and key search results it found in an entry tagged `map` and later briefs name it; "
+    "agents read it before they grep and add what they find under the same tag. Have agents put interim findings in T1 "
+    "under the round tags you give them, and read the round's entries before acting on a hand-back. Reviewers, critics and "
+    "test validators hand back their report as the record and write no T1 entry."
 )
 _T1_LIFETIME: str = (
     "T1 survives compaction; a `/clear`, `/resume` or fresh restart starts a new scope, "
