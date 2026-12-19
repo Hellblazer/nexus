@@ -198,6 +198,10 @@ class PromptObservation:
     delivered: bool = False
     #: The late attempts in words (method, route, seconds, and that no model tool call explains them), for a failure's text.
     late_what: str = ""
+    #: The model's own ``mailbox_peek`` calls in this prompt that asked the engine. They run after the hook and share the server's
+    #: breaker (``mail_peek._STATE``, one per server process), so each one records like a hook read: a failure on a hung engine,
+    #: a success on a healthy one, and none while the breaker is open.
+    model_reached: int = 0
 
 
 class _Stepper:
@@ -255,6 +259,11 @@ def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float, pin_withi
                 return False, f"{tag}: a skipped read returned no 'mail could not be checked' notice"
             if obs.delivered:
                 return False, f"{tag}: the breaker is open but pending mail was delivered (it must wait for a later healthy read)"
+        for _ in range(obs.model_reached):  # the model's own reads, after the hook, through the same breaker
+            if not breaker.allow():
+                return False, (f"{tag}: the breaker is open, yet the model's own mailbox_peek reached the engine (an open breaker "
+                               "skips every read, the model's included)")
+            breaker.record(obs.engine != "hang")
     if not breaker.opened:
         return False, f"the breaker never opened in {len(trace)} prompts ({reads} reads); expected {breaker.failures} failures then a skip"
     if skips == 0:

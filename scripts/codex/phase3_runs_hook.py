@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -32,9 +32,16 @@ def observe(ctx: Ctx, engine: StubIdentityEngine, session: Any, text: str, origi
     return PromptObservation(
         at_s=prompt.at_s - origin, latency_s=prompt.latency_s, hook_status=prompt.hook_status, engine=mode,
         ran=prompt.hook is not None, attempts=len(attempts), late_attempts=len(late),
-        notice=prompt.notices >= 1, mail_pending=pending is not None,
+        notice=hook_warned(prompt.hook), mail_pending=pending is not None,
         delivered=pending is not None and pending in prompt.model_input,
-        late_what=f"in the hook's window: {Split(late, []).describe(start)}" if late else ""), prompt
+        late_what=f"in the hook's window: {Split(late, []).describe(start)}" if late else "",
+        model_reached=sum(1 for c in prompt.tool_calls if c.tool == PEEK_TOOL and c.asked_the_engine)), prompt
+
+
+def hook_warned(run: Mapping[str, Any] | None) -> bool:
+    """Whether this prompt's own hook output carries the notice: its ``context`` entries, not the model's history (an earlier
+    prompt's notice stays in the model's input, so counting that would credit a prompt the hook did not warn)."""
+    return any(NOTICE_RE.search(str(e.get("text", ""))) for e in ((run or {}).get("entries") or []) if e.get("kind") == "context")
 
 
 def is_renewal(request: Any) -> bool:
@@ -45,6 +52,8 @@ def is_renewal(request: Any) -> bool:
 #: The only ``nexus`` tool the breaker check's model may call. The breaker's hook reads the mail through the engine, and a model tuple call
 #: in that session would reach the engine outside any hook window: the restriction keeps every read there the hook's own.
 BREAKER_ENABLED_TOOLS = ("mailbox_peek",)
+#: Prepended to every breaker prompt: the model answers in fixed words and makes no tool call, so its peeks are few.
+BREAKER_INSTRUCTION = "Answer with exactly the word ok and make no tool calls. "
 
 
 def breaker_server_config(cmd: list[str] | str, env: dict[str, str]) -> str:
@@ -113,7 +122,9 @@ def check_hook_timeout(ctx: Ctx) -> None:
             def step(text: str, mode: str, pending: str | None = None) -> Prompt:
                 settle()
                 engine.mode = mode
-                obs, prompt = observe(ctx, engine, s, text, origin, pending=pending)
+                # The model answers in fixed words and calls no tool: its own peeks would reach the breaker too. The oracle still counts
+                # any that do (attributed), and an unattributed or late read fails whatever the model does.
+                obs, prompt = observe(ctx, engine, s, BREAKER_INSTRUCTION + text, origin, pending=pending)
                 trace.append(obs)
                 ends.append(prompt.window[1])
                 calls.append(prompt.tool_calls)
