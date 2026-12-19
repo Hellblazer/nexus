@@ -1,6 +1,16 @@
 Part 3 of 3 of orchestration
 This part ends with the line `End of skill orchestration`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## Scope Discipline (cross-reference)
+
+See [${PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md](../../resources/agent-shared/CONTEXT_PROTOCOL.md) § Scope.
+Deliver at the scope intended: a plan or bead graph is a record of intended
+work, not a standing order; goal-met is a stop, not a license to continue; a
+blast radius exploding mid-flight (more than about 20 tests broken by one
+change, or a repair fleet forming) is a stop-and-surface point; narrowing
+without a DEVIATION line is still silent scope reduction. Applies to every
+dispatch below.
+
 ## Parallel-Orchestration Discipline (MANDATORY, multi-arc sessions)
 
 - Fleet size: more than 3 concurrent agents on one bead is a

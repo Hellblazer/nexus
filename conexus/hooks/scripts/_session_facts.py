@@ -447,7 +447,8 @@ def unboarded(work: Iterable[WorktreeWork], board: str) -> tuple[list[str], list
 # ── the board ────────────────────────────────────────────────────────────────
 
 #: A bead id: ``<prefix>-<5 base36>``, children as ``.N``; bd takes the prefix from the directory name, capitals
-#: included (``Luciferase-rfxk9``). The tail refuses ``.<digit>`` so a longer child
+#: included (``Luciferase-rfxk9``). A word such as ``Re-check`` matches as ``re-check`` always has, and costs a
+#: lookup. The tail refuses ``.<digit>`` so a longer child
 #: id is never read as its parent. Ids bd does not know are dropped after lookup.
 BEAD_RE = re.compile(r"(?<![\w./-])([A-Za-z][A-Za-z0-9]*-[0-9a-z]{5}(?:\.\d{1,3})*)(?![\w-]|\.\d)")
 #: Engine tags: the tag itself, "engine 0.1.190", "0.1.190 cut", or a bare 0.1.N (the engine's own series).
@@ -462,6 +463,9 @@ _RUN_RE = re.compile(r"(?:github\.com/([\w.-]+/[\w.-]+)/actions/runs/|\bruns?\s+
 #: PRs only with their repository: a URL or ``owner/repo#N``. A bare "PR #12" is not looked up, because the
 #: same number in the cwd's repository is a different PR (conexus #703 vs nexus #703, review of 448ad2e1c).
 _PR_RE = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,6})\b|(?<![\w/.-])([\w.-]+/[\w.-]+)#(\d{1,6})\b")
+#: Looks like a fact but cannot be looked up as written: a PR with no repository, or a bead id with no prefix (a letter and a
+#: digit are both required, so a word or a number is not one).
+_UNREAD_RE = re.compile(r"\bPRs? #?\d{1,6}\b|(?<![\w./#-])(?=[a-z]*\d)(?=\d*[a-z])[0-9a-z]{5}(?:\.\d{1,3})*(?![\w/-]|\.\w)")
 #: Thread fields this module reads. Keys match as the board parser reads them (marlowe, src/nexus/console/
 #: threads.py): case-insensitive, with ``-``, a space and ``_`` alike (``Waiting-on :``).
 _FIELD_RE = re.compile(r"^\s*(ref|waiting[-_ ]on|due|worktree)\s*:\s*(.*)$", re.IGNORECASE)
@@ -567,6 +571,7 @@ class Verdict:
     checked: int  # ref and waiting_on lines where at least one named fact was found
     opaque: int  # ref and waiting_on lines naming no bead, tag, run or PR at all (a person, a branch, a deploy)
     unresolved: int = 0  # lines naming one, where no lookup answered (it failed, timed out, or bd knows no such id)
+    unread: tuple[str, ...] = ()  # what the opaque lines name that looks like a bead or PR but cannot be looked up as written
 
 
 #: Words a ref or waiting_on line uses around the facts it names, which name no other wait themselves.
@@ -629,6 +634,7 @@ def verify(board: str, facts: Facts, now: datetime) -> Verdict:
     """Per thread, the lines whose claim the facts settle, as markdown, with how many lines could be
     checked at all. Lines that still hold are not listed."""
     out: list[str] = []
+    unread: list[str] = []
     checked = opaque = unresolved = 0
     for t in threads(board):
         notes: list[str] = []
@@ -646,6 +652,7 @@ def verify(board: str, facts: Facts, now: datetime) -> Verdict:
                     unresolved += 1
                 elif value.lower() not in _UNSET:
                     opaque += 1
+                    unread.extend(m.group(0) for m in _UNREAD_RE.finditer(value))
             elif key == "due" and i == dues[-1]:  # given twice, the last due: line counts
                 when = parse_date(value)
                 if when is not None and when <= now:
@@ -657,7 +664,7 @@ def verify(board: str, facts: Facts, now: datetime) -> Verdict:
         if notes:
             out.append(f"- {t.title}")
             out.extend(f"  - {n}" for n in dict.fromkeys(notes))
-    return Verdict(out, checked, opaque, unresolved)
+    return Verdict(out, checked, opaque, unresolved, tuple(dict.fromkeys(unread)))
 
 
 _TRAILING_NOTE = re.compile(r"\s+\([^()]*\)\s*$")

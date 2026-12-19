@@ -112,9 +112,10 @@ class TestContent:
         board = "## Work\nref: nexus-mine1.5\n"
         assert "bead:" not in rp.compose(board, ["◐ nexus-mine1 ● P2 parent"], None, now=NOW)
 
-    def test_a_bead_whose_prefix_has_a_capital_is_named(self, rp) -> None:
-        line = rp.compose("## Work\nref: Luciferase-rfxk9\n", ["◐ Luciferase-rfxk9 ● P2 ghost layer"], None, now=NOW)
-        assert "bead: ◐ Luciferase-rfxk9" in line
+    @pytest.mark.parametrize("bead", ["Luciferase-rfxk9", "My-LabRun-56vab"])
+    def test_a_bead_whose_prefix_has_a_capital_is_named(self, rp, bead) -> None:
+        line = rp.compose(f"## Work\nref: {bead}\n", [f"◐ {bead} ● P2 ghost layer"], None, now=NOW)
+        assert f"bead: ◐ {bead}" in line
 
     def test_nothing_to_point_at_writes_nothing(self, rp) -> None:
         assert rp.compose("", [], None) is None

@@ -202,7 +202,12 @@ class TestCheckpointShowsEachSlip:
         text = _section(world["write"](), "Board checked against the facts")
         assert "ref: Luciferase-rfxk9 is closed" in text
         assert "- checked 1 ref/waiting_on line(s)" in text
-        assert "1 line(s) name none it can look up" in text and "a PR without owner/repo#N" in text
+        assert "1 line(s) name none" in text and "not readable as written: PR 366 (a bead id needs its prefix" in text
+
+    def test_a_short_bead_id_is_named_as_unreadable_and_a_word_or_number_is_not(self, world) -> None:
+        world["board"] = "## T\nref: fy4fu, bz225.3 and 0b0e3\nwaiting_on: three other people by 12345\n"
+        text = _section(world["write"](), "Board checked against the facts")
+        assert "not readable as written: fy4fu, bz225.3, 0b0e3 (" in text
 
     def test_a_due_thread(self, world) -> None:
         world["board"] = "## Reminder\nref: nexus-ct74m\ndue: 2026-01-01\n"
@@ -406,6 +411,7 @@ class TestParsing:
         ("nexus-f3yqd.2 and nexus-ct74m.", {"nexus-f3yqd.2", "nexus-ct74m"}, set(), set(), set(), set()),
         ("feature/nexus-scmcs.3-markup-standin", set(), set(), set(), set(), set()),
         ("parent bead Luciferase-rfxk9; step Luciferase-rfxk9.3", {"Luciferase-rfxk9", "Luciferase-rfxk9.3"}, set(), set(), set(), set()),
+        ("ref LabRun-56vab", {"LabRun-56vab"}, set(), set(), set(), set()),
         ("bob's 0.1.190 cut", set(), {"engine-service-v0.1.190"}, set(), set(), set()),
         ("engine 0.1.191 and engine-service-v0.1.192", set(), {"engine-service-v0.1.191", "engine-service-v0.1.192"}, set(), set(), set()),
         ("conexus 8.2.2, tag v8.3.0; a bare v2.8.0 is anyone's", set(), set(), {"v8.2.2", "v8.3.0"}, set(), set()),
@@ -526,6 +532,8 @@ class TestParsing:
         assert sf.unboarded([w], "## T\nref: nexus-zzzzz\n")[0][0].startswith("- no board thread names /w/tamsin-x")
         capital = sf.WorktreeWork("/w/ghost", "feature/Luciferase-rfxk9.3-ghost", 1, 0)
         assert sf.unboarded([capital], "## T\nref: Luciferase-rfxk9\n") == ([], [])
+        inner = sf.WorktreeWork("/w/lab", "feature/LabRun-56vab-x", 1, 0)
+        assert sf.unboarded([inner], "## T\nref: LabRun-56vab\n") == ([], [])
         assert sf.unboarded([w], "## T\nstate: in /w/tamsin-x\n") == ([], [])
         # A longer sibling's path does not name this one (/w/tamsin-x-old is not /w/tamsin-x).
         assert sf.unboarded([w], "## T\nstate: in /w/tamsin-x-old\n")[0]
