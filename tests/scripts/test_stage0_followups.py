@@ -143,7 +143,6 @@ def test_launch_rides_out_a_probes_hold_and_starts_the_job(scratch: Scratch, mon
     scratch.directory.mkdir(mode=0o700)
     monkeypatch.setenv("STUB_REC", str(scratch.rec))
     monkeypatch.setenv("NX_LOCAL_HEAVY", "1")
-    monkeypatch.setenv("TMPDIR", str(scratch.tmp))
     _hold_a_probe_until_the_first_pause(scratch.files.lock, monkeypatch)
     started = mb.launch(scratch.work, sys.executable, scratch.base, scratch.tip, scratch.tree, scratch.directory)
     assert started.pid is not None and "already running" not in started.line, started.line
