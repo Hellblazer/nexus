@@ -18,6 +18,7 @@ engine_draft_check() {
     [ -n "${NX_ENGINE_FROM_DRAFT:-}" ] || return 0
     local tag="$NX_ENGINE_FROM_DRAFT" dir="${NX_ENGINE_DRAFT_DIR:-}"
     case "$tag" in
+        */* | *..*) echo "NX_ENGINE_FROM_DRAFT=$tag is not an engine-service-vX.Y.Z tag (no / or ..)" >&2; return 2 ;;
         engine-service-v[0-9]*) ;;
         *) echo "NX_ENGINE_FROM_DRAFT=$tag is not an engine-service-vX.Y.Z tag" >&2; return 2 ;;
     esac

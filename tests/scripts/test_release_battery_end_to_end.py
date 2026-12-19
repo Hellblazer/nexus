@@ -512,3 +512,29 @@ def test_the_plugins_leg_reports_a_static_only_pass_in_the_table(battery: _Batte
     battery.set_leg("plugins", "PLUGIN OUT-OF-REPO GATE PASSED (static pass only) -- all: 2 passed, 2 not applicable, 1s\n", 0)
     r = battery.run()
     assert "PASSED (static pass only)" in _row(r.stdout, "plugins"), r.stdout
+
+
+def test_a_battery_whose_mvv_leg_ran_on_a_draft_engine_says_so_on_its_closing_line(battery: _Battery) -> None:
+    """Emergency patch release (Sam, 2026-12-19): the mvv leg may install the engine from the draft release. The
+    table row carries the leg's own label; the LAST line is what a reader keeps, so it names the draft too.
+    Mutation (drop the draft mode from battery_verdict): the draft pass closes on a bare PASSED."""
+    note = "mvv leg on the DRAFT engine release"
+    battery.set_leg(
+        "mvv", "FRESH-INSTALL MVV PASSED [engine from DRAFT release engine-service-v0.1.9, gate-only]\n", 0
+    )
+    r = battery.run()
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    closing = r.stdout.rstrip().splitlines()[-1]
+    assert closing.startswith("RELEASE BATTERY PASSED (") and note in closing and "--acquire" in closing, closing
+    r = battery.run("--only", "mvv")
+    assert "PARTIAL" in r.stdout.rstrip().splitlines()[-1] and note in r.stdout.rstrip().splitlines()[-1]
+    # the variable alone (a leg that lost its label) also names it
+    battery.set_leg("mvv", "FRESH-INSTALL MVV PASSED\n", 0)
+    r = battery.run(env={"NX_ENGINE_FROM_DRAFT": "engine-service-v0.1.9"})
+    assert note in r.stdout.rstrip().splitlines()[-1], r.stdout
+    # and the default closing line is still bare
+    r = battery.run()
+    assert r.stdout.rstrip().splitlines()[-1] == "RELEASE BATTERY PASSED", r.stdout
+    battery.set_leg("mvv", "FRESH-INSTALL MVV FAILED [engine from DRAFT release engine-service-v0.1.9, gate-only]\n", 1)
+    r = battery.run()
+    assert r.stdout.rstrip().splitlines()[-1] == "RELEASE BATTERY FAILED: 1 red leg(s)"

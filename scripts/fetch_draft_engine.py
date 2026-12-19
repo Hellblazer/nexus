@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = "Hellblazer/nexus"
@@ -91,28 +93,36 @@ def fetch(tag: str, dest: Path, platforms: list[str], *, gh: str = "gh", repo: s
     marker = dest / DRAFT_MARKER
     if dest.exists():
         held = marker.read_text(encoding="utf-8").strip() if marker.is_file() else None
-        if held == tag:
-            marker.unlink()  # restored once the files verify: a half-written directory carries no marker
-        elif held is not None or any(dest.iterdir()):
+        if held != tag and (held is not None or any(dest.iterdir())):
             raise FetchError(
                 f"{dest} exists and is not a fetched copy of {tag} (marker: {held or 'absent'}); "
                 "name an empty or new --dest, or remove it.",
             )
-    dest.mkdir(parents=True, exist_ok=True)
-    patterns = [arg for n in needed for arg in ("--pattern", n)]
-    _gh(gh, "release", "download", tag, "--repo", repo, "--dir", str(dest), "--clobber", *patterns)
-    gone = [n for n in needed if not (dest / n).is_file()]
-    if gone:
-        raise FetchError(f"gh did not write {', '.join(gone)} into {dest}")
-    for base in (n for n in needed if not n.endswith((".sha256", ".sigstore.json"))):
-        try:
-            verify_sha256(dest / base, dest / f"{base}.sha256")
-        except Exception as exc:
-            raise FetchError(f"{base}: {exc}") from exc
-    marker.write_text(tag + "\n", encoding="utf-8")
-    dest.chmod(0o755)  # a container's user reads a bind mount of it
-    for p in dest.iterdir():
-        p.chmod(0o644)
+    # Download and verify beside the directory, then move each file in: a leg reading the directory meanwhile
+    # sees whole files and an unchanged marker, and a failed fetch leaves the directory as it was.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".fetch-", dir=dest.parent))
+    try:
+        patterns = [arg for n in needed for arg in ("--pattern", n)]
+        _gh(gh, "release", "download", tag, "--repo", repo, "--dir", str(stage), *patterns)
+        gone = [n for n in needed if not (stage / n).is_file()]
+        if gone:
+            raise FetchError(f"gh did not write {', '.join(gone)} into {stage}")
+        for base in (n for n in needed if not n.endswith((".sha256", ".sigstore.json"))):
+            try:
+                verify_sha256(stage / base, stage / f"{base}.sha256")
+            except Exception as exc:
+                raise FetchError(f"{base}: {exc}") from exc
+        dest.mkdir(exist_ok=True)
+        dest.chmod(0o755)  # a container's user reads a bind mount of it
+        for n in needed:
+            (stage / n).chmod(0o644)
+            os.replace(stage / n, dest / n)
+        if not marker.is_file():
+            marker.write_text(tag + "\n", encoding="utf-8")
+            marker.chmod(0o644)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     return needed
 
 

@@ -184,6 +184,7 @@ fi
 engine_draft_check || exit 2
 if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ]; then
   [ "$ACQUIRE" = 1 ] && { echo "--acquire exercises the PUBLISHED artifact: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
+  [ -z "$NEXUS_TARGET_RELEASE" ] || { echo "NEXUS_TARGET_RELEASE installs the PUBLISHED wheel: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
   [ "$NX_ENGINE_FROM_DRAFT" = "$NEW_ENGINE_TAG" ] || { echo "NX_ENGINE_FROM_DRAFT=$NX_ENGINE_FROM_DRAFT is not the engine this upgrade acquires ($NEW_ENGINE_TAG): it would go unused" >&2; exit 2; }
 fi
 

@@ -310,6 +310,11 @@ battery_verdict() {  # battery_verdict <red-count>
   if [ "${PLUGINS_STATIC_ONLY:-0}" = 1 ] && [ "${LEG_STATUS[plugins]:-}" = PASSED ]; then
     mode="${mode:+$mode; }plugins leg static pass only: the canary did not run, run it where claude is"
   fi
+  # The mvv leg installed the engine from a DRAFT release (emergency patch release, gate-only): the table row
+  # carries the label, and the closing line says it too, so a bare PASSED is never read as a published-bytes pass.
+  if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ] || [[ "${LEG_LINE[mvv]:-}" == *"engine from DRAFT release"* ]]; then
+    mode="${mode:+$mode; }mvv leg on the DRAFT engine release${NX_ENGINE_FROM_DRAFT:+ $NX_ENGINE_FROM_DRAFT}, gate-only: the published bytes still need the --acquire gate"
+  fi
   if [ "$red" -eq 0 ]; then
     if [ "${#why[@]}" -gt 0 ]; then
       joined="$(printf '%s; ' "${why[@]}")"

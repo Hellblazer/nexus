@@ -17,6 +17,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -43,6 +44,10 @@ dir="" ; names=()
 while [ $# -gt 0 ]; do
   case "$1" in --dir) dir="$2"; shift 2 ;; --pattern) names+=("$2"); shift 2 ;; *) shift ;; esac
 done
+# a leg reading FAKE_GH_WATCH while this download runs must find its marker
+if [ -n "${FAKE_GH_WATCH:-}" ]; then
+  if [ -f "$FAKE_GH_WATCH/DRAFT-RELEASE" ]; then echo present >> "$FAKE_GH_DIR/watch.log"; else echo absent >> "$FAKE_GH_DIR/watch.log"; fi
+fi
 for n in "${names[@]}"; do cp "$FAKE_GH_DIR/assets/$n" "$dir/$n"; done
 """
 
@@ -238,6 +243,51 @@ def test_two_platforms_in_one_call_need_both_attached_before_anything_is_downloa
     assert not dest.exists()
 
 
+def test_a_second_fetch_never_takes_the_marker_away_from_a_leg_reading_the_directory(tmp_path, github):
+    github.attach_all(platform_tag="linux-amd64")
+    github.attach_all(b"ARM\n", platform_tag="linux-arm64")
+    dest = tmp_path / "fetched"
+    assert github.run(dest, platforms=("linux-amd64",)).returncode == 0
+    github.publish_view()
+    env = {**os.environ, "FAKE_GH_DIR": str(github.dir), "FAKE_GH_WATCH": str(dest)}
+
+    r = subprocess.run(
+        [sys.executable, str(FETCH), TAG, "--platform", "linux-arm64", "--dest", str(dest), "--gh", str(github.gh)],
+        capture_output=True, text=True, env=env, check=False,
+    )
+
+    assert r.returncode == 0, r.stderr
+    assert (github.dir / "watch.log").read_text().split() == ["present"], "the marker was there while gh downloaded"
+    assert (dest / de.DRAFT_MARKER).read_text(encoding="utf-8").strip() == TAG
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".fetch-")], "the staging directory is removed"
+
+
+def test_a_second_fetch_that_fails_leaves_the_first_platform_usable(tmp_path, github):
+    github.attach_all(platform_tag="linux-amd64")
+    github.attach_all(b"ARM\n", platform_tag="linux-arm64")
+    dest = tmp_path / "fetched"
+    assert github.run(dest, platforms=("linux-amd64",)).returncode == 0
+    before = {p.name: p.read_bytes() for p in dest.iterdir()}
+    (github.dir / "assets" / b.pg_bundle_asset_name("linux-arm64")).write_bytes(b"changed after it was hashed")
+
+    r = github.run(dest, platforms=("linux-arm64",))
+
+    assert r.returncode == 1 and "sha256 mismatch" in r.stderr
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == before, "nothing moved in, the marker included"
+    assert de.missing_assets(dest, "linux-amd64") == []
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".fetch-")]
+
+
+def test_a_first_fetch_that_fails_leaves_no_directory_behind(tmp_path, github):
+    github.attach_all()
+    (github.dir / "assets" / b.pg_bundle_asset_name(PLATFORM)).write_bytes(b"changed after it was hashed")
+    dest = tmp_path / "fetched"
+
+    r = github.run(dest)
+
+    assert r.returncode == 1 and not dest.exists()
+
+
 def test_a_directory_that_is_not_a_fetch_of_this_tag_is_never_wiped(tmp_path, github):
     github.attach_all()
     dest = tmp_path / "Downloads"
@@ -322,6 +372,8 @@ def test_set_with_a_fetched_directory_the_note_and_banner_name_the_draft(tmp_pat
         pytest.param({"NX_ENGINE_FROM_DRAFT": TAG}, "NX_ENGINE_DRAFT_DIR is not", id="no-directory"),
         pytest.param({"NX_ENGINE_FROM_DRAFT": "v8.10.7", "NX_ENGINE_DRAFT_DIR": "/"}, "not an engine-service", id="not-an-engine-tag"),
         pytest.param({"NX_ENGINE_FROM_DRAFT": TAG, "NX_ENGINE_DRAFT_DIR": "/nonexistent-draft"}, "not a directory", id="no-such-dir"),
+        pytest.param({"NX_ENGINE_FROM_DRAFT": "engine-service-v1/../x", "NX_ENGINE_DRAFT_DIR": "/"}, "not an engine-service", id="slash-and-dots"),
+        pytest.param({"NX_ENGINE_FROM_DRAFT": "engine-service-v1..2", "NX_ENGINE_DRAFT_DIR": "/"}, "not an engine-service", id="dots"),
     ],
 )
 def test_a_bad_opt_in_returns_2_and_says_why(extra, why):
@@ -392,6 +444,122 @@ def test_the_step_environment_carries_the_tag_and_directory_only_when_opted_in_a
 
 
 # ── the legs forward the opt-in and label the verdict ─────────────────────
+
+
+def _draft_dir(parent: Path, tag: str = TAG) -> Path:
+    d = parent / "draft"
+    d.mkdir()
+    (d / de.DRAFT_MARKER).write_text(tag + "\n", encoding="utf-8")
+    return d
+
+
+def _scrubbed_env(extra: dict[str, str]) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("NX_ENGINE_", "NEXUS_", "GH_", "GITHUB_"))}
+    env["NX_E2E_PYTHON"] = sys.executable
+    env.update(extra)
+    return env
+
+
+def test_mvv_hands_the_opt_in_through_its_env_i_allowlist_and_never_a_token(tmp_path):
+    """Behaviour of the real `_nx()` from fresh-install-mvv.sh: a fake `nx` prints the environment it was given."""
+    src = (ROOT / "tests/e2e/fresh-install-mvv.sh").read_text(encoding="utf-8")
+    start = src.index("_nx() {\n")
+    fn = src[start : src.index("\n}\n", start) + 3]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "nx"
+    fake.write_text("#!/bin/bash\n/usr/bin/env\n", encoding="utf-8")
+    fake.chmod(0o755)
+    base = {"HOME_DIR": str(tmp_path), "BIN_DIR": str(bin_dir), "GH_TOKEN": "ghs_secret", "GITHUB_TOKEN": "ghs_secret"}
+
+    def seen(extra: dict[str, str]) -> dict[str, str]:
+        r = subprocess.run(
+            ["bash", "-c", f"{fn}\n_nx x"], capture_output=True, text=True, check=False,
+            env={"PATH": os.environ["PATH"], **base, **extra},
+        )
+        assert r.returncode == 0, r.stderr
+        return dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+
+    off = seen({})
+    on = seen({"NX_ENGINE_FROM_DRAFT": TAG, "NX_ENGINE_DRAFT_DIR": "/the/dir"})
+    assert not any(k.startswith("NX_ENGINE_") for k in off), off
+    assert on["NX_ENGINE_FROM_DRAFT"] == TAG and on["NX_ENGINE_DRAFT_DIR"] == "/the/dir"
+    assert "ghs_secret" not in "".join(off.values()) + "".join(on.values())
+
+
+def _wrapper(tmp_path: Path, *args: str, extra_env: dict[str, str] | None = None, stage_dir: bool = True):
+    """The real upgrade-rehearsal.sh in a throwaway tree whose driver prints what the wrapper hands it."""
+    tree = tmp_path / "tree"
+    (tree / "tests" / "e2e" / "lib").mkdir(parents=True)
+    (tree / "scripts").mkdir()
+    shutil.copy(ROOT / "tests/e2e/upgrade-rehearsal.sh", tree / "tests/e2e/upgrade-rehearsal.sh")
+    for lib in ("python.sh", "engine_draft.sh"):
+        shutil.copy(ROOT / "tests/e2e/lib" / lib, tree / "tests/e2e/lib" / lib)
+    (tree / "scripts" / "upgrade_rehearsal.py").write_text(
+        "import os\n"
+        "print('SEEN', os.environ.get('NX_ENGINE_FROM_DRAFT'), os.environ.get('NX_ENGINE_DRAFT_DIR'))\n"
+        "print('UPGRADE REHEARSAL GATE: PASSED: from 8.0.0 to x')\n",
+        encoding="utf-8",
+    )
+    if stage_dir:
+        d = tree / ".engine-draft" / TAG
+        d.mkdir(parents=True)
+        (d / de.DRAFT_MARKER).write_text(TAG + "\n", encoding="utf-8")
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    env = _scrubbed_env({"HOME": str(tmp_path / "home"), "NEXUS_TARGET_RELEASE": "9.9.9", "TMPDIR": str(tmpdir),
+                         "GH_TOKEN": "ghs_secret", **(extra_env or {})})
+    return tree, subprocess.run(
+        ["bash", str(tree / "tests/e2e/upgrade-rehearsal.sh"), *args],
+        capture_output=True, text=True, env=env, check=False, timeout=120,
+    )
+
+
+def test_the_6e_wrapper_turns_the_flag_into_the_pair_for_the_driver_and_nothing_else(tmp_path):
+    tree, r = _wrapper(tmp_path, "--engine-from-draft", TAG)
+
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert f"SEEN {TAG} {tree / '.engine-draft' / TAG}" in r.stdout
+    assert "ghs_secret" not in r.stdout + r.stderr
+
+
+def test_the_6e_wrapper_refuses_a_flag_with_no_fetched_directory_as_not_run(tmp_path):
+    _, r = _wrapper(tmp_path, "--engine-from-draft", TAG, stage_dir=False)
+
+    assert r.returncode == 2 and "NOT RUN" in r.stdout, (r.stdout, r.stderr)
+    assert "SEEN" not in r.stdout
+
+
+def test_the_6e_wrapper_without_the_flag_hands_the_driver_no_opt_in(tmp_path):
+    _, r = _wrapper(tmp_path)
+
+    assert r.returncode == 0 and "SEEN None None" in r.stdout, (r.stdout, r.stderr)
+
+
+def _run_sh(tmp_path: Path, args: list[str], extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(ROOT / "tests/e2e/migration-rehearsal/run.sh"), *args],
+        capture_output=True, text=True, timeout=120, check=False, cwd=ROOT,
+        env=_scrubbed_env({"HOME": str(tmp_path), **extra}),
+    )
+
+
+def test_pkgup_refuses_the_opt_in_for_the_published_forms_and_for_a_tag_it_would_not_install(tmp_path):
+    from nexus.engine_version import REQUIRED_ENGINE_VERSION
+
+    pin = "engine-service-v" + ".".join(str(n) for n in REQUIRED_ENGINE_VERSION)
+    d = _draft_dir(tmp_path, pin)
+    opt_in = {"NX_ENGINE_FROM_DRAFT": pin, "NX_ENGINE_DRAFT_DIR": str(d)}
+
+    published_wheel = _run_sh(tmp_path, ["--package-upgrade"], {**opt_in, "NEXUS_TARGET_RELEASE": "8.0.0"})
+    acquire = _run_sh(tmp_path, ["--acquire"], {**opt_in, "NEXUS_SERVICE_TAG": pin})
+    (d / de.DRAFT_MARKER).write_text("engine-service-v0.0.1\n", encoding="utf-8")
+    other_tag = _run_sh(tmp_path, ["--package-upgrade"], {
+        "NX_ENGINE_FROM_DRAFT": "engine-service-v0.0.1", "NX_ENGINE_DRAFT_DIR": str(d)})
+
+    assert published_wheel.returncode == 2 and "PUBLISHED wheel" in published_wheel.stderr, published_wheel.stderr
+    assert acquire.returncode == 2 and "PUBLISHED artifact" in acquire.stderr, acquire.stderr
+    assert other_tag.returncode == 2 and "would go unused" in other_tag.stderr, other_tag.stderr
 
 
 def test_each_leg_carries_the_opt_in_to_where_the_product_runs_and_labels_its_verdict():
