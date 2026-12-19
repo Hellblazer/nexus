@@ -156,6 +156,11 @@ public final class VectorHandler implements HttpHandler {
     private final EmbedderRouter      embedderRouter;
     private final PgVectorRepository  pgRepo;
     private final RerankStage         rerankStage;
+
+    /** Test seam (GH #1716): the stage this handler's constructor built, so a wiring test can see its cap. */
+    RerankStage rerankStage() {
+        return rerankStage;
+    }
     private final OwnerlessWritePolicy ownerlessWritePolicy;
     /** RDR-236 Step 2a (nexus-6pfgb.66): the log-mode chunk-metadata allow-list the two metadata-writing routes ask. */
     private final ChunkKeyAllowlistCheck chunkKeyCheck;

@@ -10,6 +10,7 @@ import dev.nexus.service.http.RerankStage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
@@ -18,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -123,24 +125,28 @@ class RerankDeadlineTest {
         assertThat(heldInsideSubBatch).as("one permit inside each sub-batch that ran").containsExactly(1, 1, 1);
         assertThat(admission.inFlightCount()).as("permits are balanced: none held").isZero();
         assertThat(envelope.get("rerank_degraded")).isEqualTo(true);
-        assertThat((String) envelope.get("rerank_error")).contains("after 3 of 5 sub-batches");
+        assertThat((String) envelope.get("rerank_error")).contains("limit=budget", "finished 3 of 5 sub-batches");
         assertThat(results(envelope)).as("the fused order, unchanged").extracting(r -> r.get("id"))
                 .containsExactlyElementsOf(primary.stream().map(r -> r.get("id")).toList());
         assertThat(results(envelope)).as("no row carries a score of the finished sub-batches")
                 .noneMatch(r -> r.containsKey("rerank_score"));
         assertThat(deadlineEvents()).hasSize(1);
-        assertThat(deadlineEvents().get(0)).contains("sub_batches_done=3", "sub_batches=5", "elapsed_ms=30");
+        assertThat(deadlineEvents().get(0)).contains("limit=budget", "call_sub_batches_done=3", "call_sub_batches=5", "elapsed_ms=30");
     }
 
     @Test
-    void theDeadlineCheckAndTheClockReadsBehindItHoldNoPermit() {
+    void theCheckThatDecidesWhetherToTakeAPermitHoldsNoneAndOnlyTheRecheckAfterAGrantHoldsOne() {
         var wrapped = new AdmissionControlledReranker(reranker(25, NO_REQUEST_DEADLINE), admission, true);
 
         assertThatThrownBy(() -> wrapped.rerank("q", docs(10), null))
                 .isInstanceOf(RerankDeadlineExceededException.class);
 
-        assertThat(heldWhenClockRead).as("every clock read (start, each check, the wait bound) was permit-free")
-                .isNotEmpty().containsOnly(0);
+        // Reads: the start, each pre-acquire check, each wait bound, the elapsed time of the refusal: all
+        // permit-free. The one read that holds a permit is the re-check made right after a grant (it gives the
+        // permit back if the deadline passed during the wait), once for each of the three sub-batches run.
+        assertThat(heldWhenClockRead).isNotEmpty().containsOnly(0, 1);
+        assertThat(heldWhenClockRead.stream().filter(h -> h == 1).count()).isEqualTo(3);
+        assertThat(heldWhenClockRead.get(heldWhenClockRead.size() - 1)).as("the refusal itself holds none").isZero();
     }
 
     @Test
@@ -197,7 +203,7 @@ class RerankDeadlineTest {
         assertThat(scored).as("one vector sub-batch and two extras sub-batches").hasSize(3);
         assertThat(results(envelope)).noneMatch(r -> r.containsKey("rerank_score"));
         assertThat(deadlineEvents()).hasSize(1);
-        assertThat(deadlineEvents().get(0)).contains("sub_batches_done=2", "sub_batches=3", "elapsed_ms=30");
+        assertThat(deadlineEvents().get(0)).contains("limit=budget", "call_sub_batches_done=2", "call_sub_batches=3", "elapsed_ms=30");
         assertThat(admission.inFlightCount()).isZero();
     }
 
@@ -228,6 +234,7 @@ class RerankDeadlineTest {
                 .isInstanceOfSatisfying(RerankDeadlineExceededException.class, e -> {
                     assertThat(e.subBatchesDone()).isEqualTo(2);
                     assertThat(e.subBatches()).isEqualTo(5);
+                    assertThat(e.limit()).as("the request deadline tripped, not the budget").isEqualTo("request_deadline");
                 });
         assertThat(scored).hasSize(2);
     }
@@ -235,14 +242,16 @@ class RerankDeadlineTest {
     @Test
     void aBudgetEarlierThanTheRequestDeadlineWins() {
         assertThatThrownBy(() -> reranker(25, T0 + ns(1_000_000)).rerank("q", docs(10), null))
-                .isInstanceOfSatisfying(RerankDeadlineExceededException.class,
-                        e -> assertThat(e.subBatchesDone()).isEqualTo(3));
+                .isInstanceOfSatisfying(RerankDeadlineExceededException.class, e -> {
+                    assertThat(e.subBatchesDone()).isEqualTo(3);
+                    assertThat(e.limit()).isEqualTo("budget");
+                });
     }
 
     // ── (c) a budget of zero or less disables only the budget ──
 
     @Test
-    void aBudgetOfZeroOrLessLetsARerankWithNoRequestDeadlineRunToTheEnd() {
+    void aBudgetOfZeroOrLessInTheConstructorLetsARerankWithNoRequestDeadlineRunToTheEnd() {
         for (long budget : new long[]{0, -1}) {
             scored.clear();
             clock.set(T0);
@@ -289,6 +298,7 @@ class RerankDeadlineTest {
     // ── the wait for a permit is bounded by the deadline ──
 
     @Test
+    @Timeout(5)
     void aWaitForAPermitThatTheDeadlineCutsShortIsADeadlineRefusalNotAnAdmissionTimeout() throws Exception {
         admission.acquireInterruptible();
         admission.acquireInterruptible();   // another caller holds both permits; the interactive wait is 10 minutes
@@ -308,6 +318,7 @@ class RerankDeadlineTest {
     }
 
     @Test
+    @Timeout(5)
     void aWaitThatTheInteractiveTimeoutEndsBeforeTheDeadlineIsStillAnAdmissionTimeout() throws Exception {
         admission = new LocalOnnxAdmission(1, 30);
         admission.acquireInterruptible();
@@ -320,19 +331,62 @@ class RerankDeadlineTest {
         assertThat(admission.inFlightCount()).isZero();
     }
 
+    @Test
+    @Timeout(5)
+    void aWaitLimitEqualToTheInteractiveTimeoutIsClassifiedAsTheDeadlineNotAnAdmissionTimeout() throws Exception {
+        admission = new LocalOnnxAdmission(1, 20);   // the interactive wait is 20 ms
+        admission.acquireInterruptible();
+        // A 20 ms budget on a clock that does not move leaves exactly 20 ms: the deadline bounds the wait, and
+        // the interactive timeout ends at the same moment. The deadline is what the caller must be told.
+        var wrapped = new AdmissionControlledReranker(reranker(20, NO_REQUEST_DEADLINE), admission, true);
+
+        assertThatThrownBy(() -> wrapped.rerank("q", docs(10), null))
+                .isInstanceOfSatisfying(RerankDeadlineExceededException.class,
+                        e -> assertThat(e.subBatchesDone()).isZero());
+        admission.release();
+        assertThat(admission.inFlightCount()).isZero();
+    }
+
+    @Test
+    void aDeadlineThatPassedWhileTheWaitedForPermitWasGrantedGivesThePermitBackAndScoresNothing() {
+        AtomicInteger acquired = new AtomicInteger();
+        AtomicInteger closed = new AtomicInteger();
+        // The permit comes, but only after the whole budget (25 ms) has gone by.
+        PermitScopedReranker.Gate slowGate = (subBatch, subBatches) -> {
+            acquired.incrementAndGet();
+            clock.addAndGet(ns(100));
+            return closed::incrementAndGet;
+        };
+
+        assertThatThrownBy(() -> reranker(25, NO_REQUEST_DEADLINE).rerank("q", docs(10), null, slowGate))
+                .isInstanceOfSatisfying(RerankDeadlineExceededException.class, e -> {
+                    assertThat(e.subBatchesDone()).isZero();
+                    assertThat(e.limit()).isEqualTo("budget");
+                });
+        assertThat(scored).as("no sub-batch started past the deadline").isEmpty();
+        assertThat(acquired.get()).isEqualTo(1);
+        assertThat(closed.get()).as("the permit that was granted is given back").isEqualTo(1);
+    }
+
     // ── the budget knob ──
 
     @Test
-    void theBudgetKnobDefaultsToThirtySecondsAndZeroOrLessTurnsItOff() {
+    void theBudgetKnobDefaultsToThirtySecondsAndZeroTurnsItOff() {
         assertThat(CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> null)).isEqualTo(30_000L);
         assertThat(CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> "  ")).isEqualTo(30_000L);
         assertThat(CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> " 1500 ")).isEqualTo(1500L);
-        assertThat(CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> "0")).isLessThanOrEqualTo(0L);
-        assertThat(CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> "-1")).isLessThanOrEqualTo(0L);
+        assertThat(CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> "0")).as("zero is the explicit off value").isZero();
         assertThat(CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> {
             assertThat(k).isEqualTo("NX_RERANK_DEADLINE_MS");
             return "7";
         })).isEqualTo(7L);
+    }
+
+    @Test
+    void aNegativeBudgetIsRefusedAtBootNamingTheVariable() {
+        assertThatThrownBy(() -> CrossEncoderReranker.deadlineBudgetMsFromEnv(k -> "-1"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("NX_RERANK_DEADLINE_MS")
+                .hasMessageContaining("-1");
     }
 
     @Test

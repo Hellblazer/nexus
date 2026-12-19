@@ -1847,7 +1847,14 @@ def search_cross_corpus(
             #
             # NOT capped by rerank_max_candidates (the vector legs are): a
             # lexical-only hit can sit deep in the fused order, and capping
-            # would leave it unscored, in the tail the CLI drops.
+            # would leave it unscored, in the tail the CLI drops. The
+            # engine does cap them itself when it reranks locally
+            # (NX_RERANK_MAX_LEXICAL_EXTRAS, default 150, GH #1716): only
+            # the nearest by vector distance among the text-gate matches
+            # are scored, and the rest come back unscored, behind every
+            # scored row, so they fall behind the page here. The engine
+            # counts them in rerank_lexical_extras_unscored; this client
+            # does not read that field.
             if server_rerank:
                 lex_meta: dict = {}
                 lex_raw = t3.hybrid_search(

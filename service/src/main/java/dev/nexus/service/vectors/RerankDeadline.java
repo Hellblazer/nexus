@@ -23,6 +23,11 @@ import java.util.function.LongSupplier;
  */
 public final class RerankDeadline {
 
+    /** {@link #limit()} when the configured budget is the earlier limit. */
+    static final String LIMIT_BUDGET = "budget";
+    /** {@link #limit()} when the request's deadline is the earlier limit. */
+    static final String LIMIT_REQUEST_DEADLINE = "request_deadline";
+
     private final LongSupplier clock;
     private final long budgetMs;
     private final LongSupplier requestDeadline;
@@ -32,6 +37,7 @@ public final class RerankDeadline {
     private long startNanos;
     private boolean bounded;
     private long deadlineNanos;
+    private String limit = LIMIT_BUDGET;
 
     /**
      * @param budgetMs        milliseconds from {@link #begin()}; zero or negative means no budget
@@ -55,9 +61,9 @@ public final class RerankDeadline {
             long budgetDeadline = hasBudget ? now + TimeUnit.MILLISECONDS.toNanos(budgetMs) : 0L;
             startNanos = now;
             bounded = hasBudget || hasRequest;
-            deadlineNanos = hasBudget && hasRequest
-                    ? (request - budgetDeadline < 0L ? request : budgetDeadline)
-                    : hasBudget ? budgetDeadline : request;
+            boolean requestFirst = hasRequest && (!hasBudget || request - budgetDeadline < 0L);
+            deadlineNanos = requestFirst ? request : budgetDeadline;
+            limit = requestFirst ? LIMIT_REQUEST_DEADLINE : LIMIT_BUDGET;
             begun = true;
         }
     }
@@ -75,6 +81,11 @@ public final class RerankDeadline {
     /** Nanoseconds left, never negative; meaningful only when {@link #bounded()}. */
     long remainingNanos() {
         return Math.max(0L, deadlineNanos - clock.getAsLong());
+    }
+
+    /** Which limit applies, {@code budget} or {@code request_deadline}: the earlier of the two. Call after {@link #begin()}. */
+    String limit() {
+        return limit;
     }
 
     /** Milliseconds since {@link #begin()}. */

@@ -115,19 +115,25 @@ public final class RerankStage {
 
     /**
      * Env-injectable resolver for {@link #MAX_LEXICAL_EXTRAS_ENV}: unset or blank is
-     * {@link #DEFAULT_MAX_LEXICAL_EXTRAS}; zero or negative means uncapped (returned as zero); a value that is
-     * not an integer is refused loudly, never coerced to the default.
+     * {@link #DEFAULT_MAX_LEXICAL_EXTRAS}; zero means uncapped; a negative value or one that is not an integer
+     * is refused loudly, never coerced to a default.
      */
     static int maxLexicalExtrasFromEnv(Function<String, String> env) {
         String raw = env.apply(MAX_LEXICAL_EXTRAS_ENV);
         if (raw == null || raw.isBlank()) {
             return DEFAULT_MAX_LEXICAL_EXTRAS;
         }
+        int parsed;
         try {
-            return Math.max(0, Integer.parseInt(raw.trim()));
+            parsed = Integer.parseInt(raw.trim());
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(MAX_LEXICAL_EXTRAS_ENV + " must be an integer, got: " + raw, e);
         }
+        if (parsed < 0) {
+            throw new IllegalArgumentException(
+                    MAX_LEXICAL_EXTRAS_ENV + " must be zero (uncapped) or positive, got: " + parsed);
+        }
+        return parsed;
     }
 
     /**
@@ -234,8 +240,11 @@ public final class RerankStage {
             // GH #1716: a local rerank that ran out of its time (the earlier of the request deadline and the
             // rerank budget) is a degraded search, not a failed one: the rows return in the order they had
             // before the rerank, no row carries a score from the sub-batches that finished, and nothing is a 503.
-            log.warn("event=rerank_deadline_exceeded sub_batches_done={} sub_batches={} elapsed_ms={} docs={}",
-                     e.subBatchesDone(), e.subBatches(), e.elapsedMs(), documents.size());
+            // The sub-batch counts are those of the call that ran out; elapsed_ms is from the start of the
+            // search's scoring, and limit says whether the configured budget or the request deadline tripped.
+            log.warn("event=rerank_deadline_exceeded limit={} call_sub_batches_done={} call_sub_batches={} "
+                     + "elapsed_ms={} call_docs={}",
+                     e.limit(), e.subBatchesDone(), e.subBatches(), e.elapsedMs(), documents.size());
             if (deadlineHit != null) deadlineHit[0] = true;
             return degrade(rows, topK, e.getMessage());
         } catch (RerankUpstreamException | UpstreamAuthException e) {
@@ -289,9 +298,11 @@ public final class RerankStage {
      * their own calls of at most {@code maxDocsPerCall} rows and are NOT capped by {@code maxCandidates}:
      * a lexical-only hit can sit deep in distance order, and an unscored row lands in the tail a client
      * drops. They have their own cap (GH #1716, {@link #MAX_LEXICAL_EXTRAS_ENV}), applied on a local reranker
-     * only: the first {@code maxLexicalExtras} scorable extras, which arrive best first, are scored, and the
+     * only: the first {@code maxLexicalExtras} scorable extras, which arrive nearest first by vector distance
+     * among the text-gate matches (the lexical arm has no text score), are scored, and the
      * rest follow every scored row unscored in their input order, as an overflow row of
-     * {@code maxCandidates} does. Both legs' scores come from one scorer for one query, so they are ordered against each other:
+     * {@code maxCandidates} does, and are counted in the envelope's {@code rerank_lexical_extras_unscored} and in
+     * one {@code event=rerank_lexical_extras_capped} log line. Both legs' scores come from one scorer for one query, so they are ordered against each other:
      * every scored row by {@code rerank_score} descending (ties keep the input order), then every unscored
      * row in its input order, then {@code topK}. A degrade in any call degrades the whole result, with the
      * first error and the largest retry-after.
@@ -304,7 +315,8 @@ public final class RerankStage {
         }
         List<Map<String, Object>> envelopes = new ArrayList<>();
         boolean[] deadlineHit = new boolean[1];
-        // GH #1716: on a local reranker only the first maxLexicalExtras scorable extras (they arrive best first)
+        // GH #1716: on a local reranker only the first maxLexicalExtras scorable extras (they arrive nearest first by
+        // vector distance among the text-gate matches: the lexical arm has no text score)
         // reach the scorer. The rest are never sent: they take the place rerank_max_candidates gives an
         // overflow row, after every scored row and in their input order (see the unscored list below).
         int scoredExtras = extras.size();
@@ -362,7 +374,12 @@ public final class RerankStage {
         List<Map<String, Object>> input = new ArrayList<>(primary.size() + extras.size());
         input.addAll(primary);
         input.addAll(extras);
-        return envelope(truncate(mergeHeld(input, holdSensitive, ordered), topK), degraded, model, error, retryAfter);
+        if (!overflow.isEmpty()) {
+            log.info("event=rerank_lexical_extras_capped scored={} overflow={} cap={}",
+                     scorableCount(extras.subList(0, scoredExtras)), overflow.size(), maxLexicalExtras);
+        }
+        return envelope(truncate(mergeHeld(input, holdSensitive, ordered), topK), degraded, model, error,
+                        retryAfter, overflow.size());
     }
 
     /**
@@ -370,6 +387,14 @@ public final class RerankStage {
      * rule {@code rerank_max_candidates} applies in {@link #apply(String, List, Integer, Integer)}, where a row
      * without text uses no slot and the rows from the first one past the cap on are not sent to the scorer.
      */
+    private static int scorableCount(List<Map<String, Object>> rows) {
+        int n = 0;
+        for (Map<String, Object> row : rows) {
+            if (row.get("content") instanceof String s && !s.isBlank()) n++;
+        }
+        return n;
+    }
+
     private static int scorableCutoff(List<Map<String, Object>> rows, int max) {
         int scorable = 0;
         for (int i = 0; i < rows.size(); i++) {
@@ -424,9 +449,22 @@ public final class RerankStage {
     private static Map<String, Object> envelope(List<Map<String, Object>> results,
                                                 boolean degraded, String model, String error,
                                                 Long retryAfterSeconds) {
+        return envelope(results, degraded, model, error, retryAfterSeconds, 0);
+    }
+
+    /**
+     * @param lexicalExtrasUnscored lexical extras the local-rerank cap left out of scoring (GH #1716); the key
+     *                              {@code rerank_lexical_extras_unscored} is omitted when zero, as
+     *                              {@code rerank_error} is omitted when there is none, so a client that does not
+     *                              read it sees the envelope it always did
+     */
+    private static Map<String, Object> envelope(List<Map<String, Object>> results,
+                                                boolean degraded, String model, String error,
+                                                Long retryAfterSeconds, int lexicalExtrasUnscored) {
         Map<String, Object> env = new LinkedHashMap<>();
         env.put("results", results);
         env.put("rerank_degraded", degraded);
+        if (lexicalExtrasUnscored > 0) env.put("rerank_lexical_extras_unscored", lexicalExtrasUnscored);
         if (model != null) env.put("rerank_model", model);
         if (error != null) env.put("rerank_error", error);
         if (retryAfterSeconds != null) env.put("rerank_retry_after_seconds", retryAfterSeconds);

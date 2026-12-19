@@ -86,15 +86,17 @@ interface PermitScopedReranker extends Reranker {
     }
 
     /**
-     * {@link Reranker#rerank} with the permit taken from {@code gate} for each step and given back after it.
-     * A refused or interrupted {@link Gate#acquire} ends the whole rerank with that exception, as it came from
-     * the gate: no partial scores return.
+     * {@link Reranker#rerank} with the permit taken from {@code gate} for each step and given back after it,
+     * within {@code deadline}, which the caller shares across the calls of one search (GH #1716). A refused or
+     * interrupted {@link Gate#acquire} ends the whole rerank with that exception, as it came from the gate: no
+     * partial scores return. Abstract, so an implementor cannot drop the deadline by not overriding it.
+     *
+     * @param deadline from {@link Reranker#newDeadline()}, or null for a limit of this call alone
      */
-    List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate);
+    List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate, RerankDeadline deadline);
 
-    /** {@link #rerank(String, List, Integer, Gate)} within a deadline shared across the calls of one search. */
-    default List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate,
-                                RerankDeadline deadline) {
-        return rerank(query, documents, topK, gate);
+    /** {@link #rerank(String, List, Integer, Gate, RerankDeadline)} with a limit of this call alone. */
+    default List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
+        return rerank(query, documents, topK, gate, newDeadline());
     }
 }

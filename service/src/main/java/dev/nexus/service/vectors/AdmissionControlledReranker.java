@@ -103,8 +103,8 @@ public final class AdmissionControlledReranker implements Reranker {
      * The close gives the permit back once: a second close is a no-op, because the semaphore counts every
      * release and one extra would raise the cap on concurrent ONNX work for good (GH #1716).
      *
-     * @param maxWaitNanos the caller's own time limit on the wait, or {@link #UNBOUNDED}. When it is shorter
-     *                     than the interactive timeout it ends the wait, and the refusal is a
+     * @param maxWaitNanos the caller's own time limit on the wait, or {@link #UNBOUNDED}. When it is no longer
+     *                     than the interactive timeout it ends the wait (a tie goes to the deadline), and the refusal is a
      *                     {@link PermitScopedReranker.WaitBudgetExpiredException}, not an admission timeout.
      */
     private PermitScopedReranker.Held acquire(String what, long maxWaitNanos) {
@@ -114,7 +114,7 @@ public final class AdmissionControlledReranker implements Reranker {
                 boolean limitedByCaller = false;
                 if (maxWaitNanos != UNBOUNDED) {
                     long limitMs = ceilMillis(maxWaitNanos);
-                    if (limitMs < waitMs) {
+                    if (limitMs <= waitMs) {
                         waitMs = limitMs;
                         limitedByCaller = true;
                     }

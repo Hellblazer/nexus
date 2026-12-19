@@ -71,7 +71,8 @@ class AdmissionControlledRerankerPermitScopeTest {
         }
 
         @Override
-        public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
+        public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate,
+                                   RerankDeadline deadline) {
             List<Scored> out = new ArrayList<>();
             for (int i = 0; i < steps; i++) {
                 try (Held permit = gate.acquire(i + 1, steps)) {
@@ -328,7 +329,8 @@ class AdmissionControlledRerankerPermitScopeTest {
                 @Override public List<Scored> rerank(String q, List<String> d, Integer k) {
                     return rerank(q, d, k, Gate.UNGATED);
                 }
-                @Override public List<Scored> rerank(String q, List<String> d, Integer k, Gate gate) {
+                @Override public List<Scored> rerank(String q, List<String> d, Integer k, Gate gate,
+                                                     RerankDeadline deadline) {
                     Held held = gate.acquire(1, 1);
                     heldInside.add(admission.inFlightCount());
                     held.close();

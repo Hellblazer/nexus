@@ -84,7 +84,7 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
      */
     static final int SUB_BATCH_SIZE = 32;
 
-    /** Env var: milliseconds one rerank may take, from the start of scoring (GH #1716). Zero or negative: no budget. */
+    /** Env var: milliseconds one search's rerank may take, from the start of scoring (GH #1716). Zero: no budget. */
     static final String DEADLINE_ENV = "NX_RERANK_DEADLINE_MS";
 
     /**
@@ -143,19 +143,25 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
 
     /**
      * Env-injectable resolver for the rerank budget: unset or blank is {@link #DEFAULT_DEADLINE_BUDGET_MS}; an
-     * integer is taken as it is, and zero or negative turns the budget off. A value that is not an integer is
-     * refused loudly, as the admission knobs are, never coerced to the default.
+     * integer of zero or more is taken as it is, and zero turns the budget off. A negative value or one that is
+     * not an integer is refused loudly, as the admission knobs are, never coerced to a default.
      */
     static long deadlineBudgetMsFromEnv(Function<String, String> env) {
         String raw = env.apply(DEADLINE_ENV);
         if (raw == null || raw.isBlank()) {
             return DEFAULT_DEADLINE_BUDGET_MS;
         }
+        long parsed;
         try {
-            return Long.parseLong(raw.trim());
+            parsed = Long.parseLong(raw.trim());
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(DEADLINE_ENV + " must be an integer, got: " + raw, e);
         }
+        if (parsed < 0) {
+            throw new IllegalArgumentException(
+                    DEADLINE_ENV + " must be zero (no budget) or positive, got: " + parsed);
+        }
+        return parsed;
     }
 
     /**
@@ -462,13 +468,17 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
                 throw deadlineExceeded(done, subBatches, deadline);
             }
             try (permit) {
+                // The wait may have used up the time that was left: do not start a sub-batch past the deadline.
+                if (deadline.expired()) {
+                    throw deadlineExceeded(done, subBatches, deadline);
+                }
                 return scorer.score(from, to);
             }
         });
     }
 
     private static RerankDeadlineExceededException deadlineExceeded(int done, int subBatches, RerankDeadline deadline) {
-        return new RerankDeadlineExceededException(done, subBatches, deadline.elapsedMs());
+        return new RerankDeadlineExceededException(deadline.limit(), done, subBatches, deadline.elapsedMs());
     }
 
     /**

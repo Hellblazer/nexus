@@ -16,22 +16,34 @@ public final class RerankDeadlineExceededException extends RerankUpstreamExcepti
 
     private static final long serialVersionUID = 1L;
 
+    private final String limit;
     private final int subBatchesDone;
     private final int subBatches;
     private final long elapsedMs;
 
-    public RerankDeadlineExceededException(int subBatchesDone, int subBatches, long elapsedMs) {
-        super("the local rerank ran out of time after " + subBatchesDone + " of " + subBatches
-                + " sub-batches (" + elapsedMs + " ms); results are in the order they had before the rerank");
+    /**
+     * @param limit          which limit tripped: {@code budget} or {@code request_deadline}
+     * @param subBatchesDone sub-batches finished in the call that ran out, not in the whole search
+     * @param subBatches     sub-batches that call had
+     * @param elapsedMs      milliseconds from the start of the search's scoring
+     */
+    public RerankDeadlineExceededException(String limit, int subBatchesDone, int subBatches, long elapsedMs) {
+        super("the local rerank ran out of time (limit=" + limit + ", " + elapsedMs + " ms into scoring): the call"
+                + " that ran out finished " + subBatchesDone + " of " + subBatches
+                + " sub-batches; results are in the order they had before the rerank");
+        this.limit = limit;
         this.subBatchesDone = subBatchesDone;
         this.subBatches = subBatches;
         this.elapsedMs = elapsedMs;
     }
 
-    /** Sub-batches whose scores were computed (and discarded) before the deadline. */
+    /** Which limit tripped: {@code budget} or {@code request_deadline}. */
+    public String limit() { return limit; }
+
+    /** Sub-batches of the call that ran out whose scores were computed (and discarded) before the deadline. */
     public int subBatchesDone() { return subBatchesDone; }
 
-    /** Sub-batches the whole rerank had. */
+    /** Sub-batches the call that ran out had. */
     public int subBatches() { return subBatches; }
 
     /** Milliseconds from the start of scoring to the refusal. */
