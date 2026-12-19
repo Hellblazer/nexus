@@ -13,8 +13,9 @@ from types import SimpleNamespace
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from nexus.mcp import identity_lease, thread_identity
-from tests.identity.codex_machine import THREAD_A, THREAD_B, FakeScratch
+from nexus.mcp import identity_lease, subscriptions, thread_identity
+from tests.identity.codex_machine import T0, THREAD_A, THREAD_B, FakeScratch, Machine
+from tests.identity.fakes import HOST
 
 SID_A = thread_identity.thread_session_id(THREAD_A)
 
@@ -123,35 +124,75 @@ def test_letting_a_thread_go_before_the_subscription_module_exists_detaches_noth
     assert [session_id for session_id, _ in out] == [SID_A], "once per thread, and only the thread that had a set"
 
 
-def test_a_late_shutdown_of_a_replaced_lease_does_not_clear_its_threads_new_set(tmp_path) -> None:
-    """nexus-hxa24 (the 2026-12-15 known gap). A thread that comes back waits for its evicted lease's release to settle,
-    but only up to RELEASE_WAIT_S; past that the new lease is built while the old one still shuts down. The old lease's
-    None must not reach the set that now listens for the new one: notices are scoped to the thread's CURRENT lease."""
-    from tests.identity.codex_machine import T0, Machine
-    from tests.identity.fakes import HOST
 
+class _T1:
+    """The part of a T1 store the subscription cache reads and writes."""
+
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def list_entries(self) -> list[dict]:
+        return list(self.entries)
+
+    def put(self, content: str, *, tags: str = "") -> str:
+        self.entries.append({"content": content, "tags": tags, "id": str(len(self.entries))})
+        return str(len(self.entries) - 1)
+
+    def delete(self, entry_id: str) -> bool:
+        return True
+
+
+@pytest.fixture
+def thread_a_set(tmp_path):
+    """THREAD_A's subscription set, keyed as the server keys it, and a builder of THREAD_A's leases as production builds
+    them (one session id, resumable, one process, notify scope the thread's session id)."""
     machine = Machine(tmp_path)
+    machine.procs.start(4101, T0, registry=False)
+    built: list[identity_lease.IdentityLease] = []
 
-    def lease_for(pid: int, session_id: str) -> identity_lease.IdentityLease:
-        machine.procs.start(pid, T0, registry=False)
-        facts = identity_lease.ProcessSession(session_id=session_id, name="codex-x", host=HOST, pid=pid,
-                                              started_at=pid * 1000, proc_start=T0)
-        return identity_lease.IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / f"config{pid}",
-                                            process_session=facts, procs=machine.procs, clock=lambda: machine.now[0],
-                                            client_version="1", notify_scope="thread-a")
+    def lease() -> identity_lease.IdentityLease:
+        facts = identity_lease.ProcessSession(session_id=SID_A, name="codex-x", host=HOST, pid=4101, started_at=4_101_000,
+                                              proc_start=T0, resumable=True)
+        built.append(identity_lease.IdentityLease(client_factory=lambda: machine.engine, config_dir=tmp_path / "config",
+                                                  process_session=facts, procs=machine.procs,
+                                                  clock=lambda: machine.now[0], client_version="1", notify_scope=SID_A))
+        return built[-1]
 
-    heard: list[str | None] = []
-    identity_lease.add_identity_listener(heard.append, scope="thread-a")
-    old = lease_for(4101, "26303603-01a6-4d9b-81ca-984bdd1d350a")
+    subscriptions.reset_cache()
+    subs = subscriptions.get_or_load(_T1(), SID_A, store_factory=lambda: None)
     try:
-        old.tick()
-        assert old.bound and heard[-1] == old.identity, heard
-        new = lease_for(4102, "36303603-01a6-4d9b-81ca-984bdd1d350a")  # built past the release wait: the old one lingers
-        new.tick()
-        assert new.bound and heard[-1] == new.identity, heard
-        old.shutdown(wait_for_claude=False)  # the late release finishes
-        assert heard[-1] == new.identity, f"the replaced lease's shutdown cleared the thread's set: {heard}"
-        new.shutdown(wait_for_claude=False)
-        assert heard[-1] is None, "the current lease letting go still reaches the set"
+        yield subs, lease
     finally:
-        identity_lease.remove_identity_listener(heard.append)
+        for each in built:
+            each.shutdown(wait_for_claude=False)
+        subscriptions.reset_cache()
+
+
+def test_a_late_shutdown_of_a_replaced_lease_does_not_clear_its_threads_new_set(thread_a_set) -> None:
+    """nexus-hxa24 (the 2026-12-15 known gap). A thread that comes back waits for its evicted lease's release only up to
+    RELEASE_WAIT_S; past it the new lease binds while the old one still shuts down. The old lease's None must not reach
+    the thread's set, which listens for the new lease."""
+    subs, lease = thread_a_set
+    old = lease()
+    old.tick()
+    assert old.bound and subs.identity == old.identity
+    new = lease()  # built past the release wait: the old one is still closing
+    new.tick()
+    assert new.bound and subs.identity == new.identity
+    old.shutdown(wait_for_claude=False)  # the late release finishes
+    assert subs.identity == new.identity, "the replaced lease's shutdown cleared the thread's set"
+    new.shutdown(wait_for_claude=False)
+    assert subs.identity is None, "the current lease letting go still reaches the set"
+    assert identity_lease._SCOPE_OWNERS.get(SID_A) is None, "a closing owner gives its scope up"  # noqa: SLF001
+
+
+def test_a_new_lease_that_has_not_bound_does_not_silence_the_old_one(thread_a_set) -> None:
+    """Ownership passes at the new lease's bind, not at its construction: a new lease that never binds (engine down,
+    identity held elsewhere) leaves the old lease heard, so the set stops following an identity nobody here holds."""
+    subs, lease = thread_a_set
+    old = lease()
+    old.tick()
+    assert subs.identity == old.identity
+    lease()  # built, never ticked: never bound
+    old.shutdown(wait_for_claude=False)
+    assert subs.identity is None, "the old lease's None was dropped for a new lease that never bound"

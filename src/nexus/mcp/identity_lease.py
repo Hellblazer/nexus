@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import os
 import re
 import threading
@@ -181,11 +182,17 @@ def _notify_identity(identity: str | None, scope: str | None = None) -> None:
 
 #: The current lease of each notify scope (nexus-hxa24). A Codex thread that comes back waits for its evicted lease's
 #: release only up to ``thread_identity.RELEASE_WAIT_S``, so the replaced lease can still be shutting down after the new
-#: one bound; its late None must not reach the set that now listens for the new lease. The newest lease built for a scope
-#: owns it, and a lease that no longer owns its scope tells nobody. Weak values: an owner that is dropped unclosed
+#: one bound; its late None must not reach the set that now listens for the new lease. A scope is owned by the newest
+#: lease (by construction order) that has bound: a lease built earlier than the owner tells nobody. Before the new lease
+#: binds the old one is still heard, so a new lease that never binds (engine down, identity held) does not silence it,
+#: and the new lease's bind notice corrects a set the old one cleared meanwhile. Weak values: an owner dropped unclosed
 #: leaves no entry behind.
 _SCOPE_OWNERS: weakref.WeakValueDictionary[str, IdentityLease] = weakref.WeakValueDictionary()
-_SCOPE_LOCK = threading.Lock()
+#: Held across the owner check AND the delivery, so a replaced lease cannot pass the check and deliver after the new
+#: owner's notice. Re-entrant, for a listener that notifies in turn. The listeners it is held over do not block: the
+#: subscription set's ``set_identity`` bumps a version and hands its change to the waiter's own loop.
+_SCOPE_LOCK = threading.RLock()
+_LEASE_ORDER = itertools.count()
 
 
 class IdentityLease:
@@ -204,9 +211,6 @@ class IdentityLease:
                  notify_scope: str | None = None) -> None:
         self._factory = client_factory
         self._notify_scope = notify_scope
-        if notify_scope is not None:
-            with _SCOPE_LOCK:
-                _SCOPE_OWNERS[notify_scope] = self
         self._idir = identity_dir(config_dir)
         if (process_session is None) == (claude_pid is None):
             raise ValueError("Expected exactly one session owner")
@@ -248,6 +252,7 @@ class IdentityLease:
         self._started = clock()
         self._next_heartbeat = 0.0
         self._next_renew = 0.0
+        self._scope_order = next(_LEASE_ORDER)    # last, so a constructor that raised never took a place in its scope
 
     # ── what the process is ─────────────────────────────────────────────────
 
@@ -867,15 +872,20 @@ class IdentityLease:
         return RELEASED
 
     def _notify(self, identity: str | None) -> None:
-        """Tell the listeners of this lease's scope, unless a newer lease of the scope replaced this one."""
+        """Tell the listeners of this lease's scope, unless a lease of the scope built later has bound since; a bind
+        (an identity, not None) makes this lease the scope's owner when it is newer than the current one."""
         scope = self._notify_scope
-        if scope is not None:
-            with _SCOPE_LOCK:
-                current = _SCOPE_OWNERS.get(scope)
-            if current is not None and current is not self:
+        if scope is None:
+            _notify_identity(identity, None)
+            return
+        with _SCOPE_LOCK:
+            current = _SCOPE_OWNERS.get(scope)
+            if current is not None and current is not self and current._scope_order > self._scope_order:
                 _log.info("identity_notify_from_replaced_lease_dropped", scope=scope, identity=identity)
                 return
-        _notify_identity(identity, scope)
+            if identity is not None and (current is None or current._scope_order < self._scope_order):
+                _SCOPE_OWNERS[scope] = self
+            _notify_identity(identity, scope)
 
     def _release_scope(self) -> None:
         if self._notify_scope is not None:
