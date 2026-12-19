@@ -672,6 +672,34 @@ class TestFTSRealPostgres:
         )
         store.close()
 
+    def test_fts_multi_word_query_matches_any_word_best_first(self, service):
+        """nexus-k5dzn: a multi-word query matches an entry holding ANY word (it ANDed them
+        before), and the entry holding both words comes first. Real engine, real client."""
+        store = _make_store(service, TENANT_DEFAULT, "fts-any-word-session")
+        a, b = "zorblattany", "quuxifierany"
+        both = store.put(f"{a} together with {b}")
+        only_a = store.put(f"{a} alone")
+        only_b = store.put(f"{b} alone")
+        store.put("nothing relevant")
+
+        ids = [r["id"] for r in store.search(f"{a} {b}", n_results=10)]
+
+        assert set(ids) == {both, only_a, only_b}
+        assert ids[0] == both
+        store.close()
+
+    def test_search_tags_filter_end_to_end(self, service):
+        """nexus-k5dzn: tags= reaches the engine; every tag must be carried as a whole token;
+        an empty query with tags lists the tagged entries."""
+        store = _make_store(service, TENANT_DEFAULT, "fts-tags-session")
+        both = store.put("tagfilterword here", tags="alpha, beta")
+        store.put("tagfilterword there", tags="alpha")
+        store.put("tagfilterword prefix", tags="alphabet,beta")
+
+        assert [r["id"] for r in store.search("tagfilterword", tags=["alpha", "beta"])] == [both]
+        assert [r["id"] for r in store.search("", tags="alpha,beta")] == [both]
+        store.close()
+
     def test_fts_or_query_both_branches(self, service):
         """Both OR branches return their respective results independently.
 

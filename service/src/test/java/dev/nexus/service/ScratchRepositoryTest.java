@@ -198,6 +198,102 @@ class ScratchRepositoryTest {
         assertThat(idsA).doesNotContain(idB);
     }
 
+    // ── nexus-k5dzn: multi-word OR search, ranking, tag filter ───────────────
+
+    @Test
+    void search_multiWordQuery_matchesEntryHoldingAnyWord_ranksMoreWordsFirst() {
+        String session = "or-session-" + System.nanoTime();
+        String a = "zorblatt" + System.nanoTime();
+        String b = "quuxifier" + System.nanoTime();
+        String both = uuid(), onlyA = uuid(), onlyB = uuid(), neither = uuid();
+        repo.put(TENANT_A, session, onlyA, a + " alone", null, null, false, null, null);
+        repo.put(TENANT_A, session, both, a + " together with " + b, null, null, false, null, null);
+        repo.put(TENANT_A, session, onlyB, b + " alone", null, null, false, null, null);
+        repo.put(TENANT_A, session, neither, "nothing relevant here", null, null, false, null, null);
+
+        List<String> ids = repo.search(TENANT_A, session, a + " " + b, 10).stream()
+            .map(e -> (String) e.get("id")).toList();
+
+        assertThat(ids).as("an entry holding either word matches").contains(onlyA, onlyB, both);
+        assertThat(ids).doesNotContain(neither);
+        assertThat(ids.get(0)).as("the entry matching both words ranks first").isEqualTo(both);
+    }
+
+    @Test
+    void search_tagsFilter_requiresEveryTag_exactTokens() {
+        String session = "tagf-session-" + System.nanoTime();
+        String term = "tagfilterterm" + System.nanoTime();
+        String both = uuid(), onlyOne = uuid(), prefixOnly = uuid();
+        repo.put(TENANT_A, session, both, term + " both", "alpha, beta ,gamma", null, false, null, null);
+        repo.put(TENANT_A, session, onlyOne, term + " one", "alpha", null, false, null, null);
+        repo.put(TENANT_A, session, prefixOnly, term + " prefix", "alphabet,beta", null, false, null, null);
+
+        List<String> ids = repo.search(TENANT_A, session, term, 10, List.of("alpha", "beta")).stream()
+            .map(e -> (String) e.get("id")).toList();
+
+        assertThat(ids).containsExactly(both);
+    }
+
+    @Test
+    void search_emptyQueryWithTags_returnsTaggedEntries_newestFirst_andIsNotARead() {
+        String session = "tagonly-session-" + System.nanoTime();
+        String older = uuid(), newer = uuid(), untagged = uuid();
+        repo.put(TENANT_A, session, older, "has the tag, older", "findme,other", null, false, null, null);
+        repo.put(TENANT_A, session, untagged, "no tag", "other", null, false, null, null);
+        repo.put(TENANT_A, session, newer, "has the tag, newer", "other, findme", null, false, null, null);
+
+        List<Map<String, Object>> rows = repo.search(TENANT_A, session, "", 10, List.of("findme"));
+
+        assertThat(rows.stream().map(e -> (String) e.get("id")).toList()).containsExactly(newer, older);
+        assertThat(repo.get(TENANT_A, session, newer).get("access_count"))
+            .as("listing by tag is not a read: only this get counts").isEqualTo(1);
+    }
+
+    @Test
+    void search_stopWordInContent_isNotMatchedBySimpleArm() {
+        String session = "stop-session-" + System.nanoTime();
+        String zeb = "zebrafinchstop" + System.nanoTime();
+        String theOnly = uuid(), real = uuid();
+        repo.put(TENANT_A, session, theOnly, "the cat and the dog sat on the mat", null, null, false, null, null);
+        repo.put(TENANT_A, session, real, "a note about " + zeb, null, null, false, null, null);
+
+        // content is indexed under english, which drops "the": the simple arm cannot hit it.
+        assertThat(repo.search(TENANT_A, session, "the", 10)).isEmpty();
+        List<String> ids = repo.search(TENANT_A, session, "the " + zeb, 10).stream()
+            .map(e -> (String) e.get("id")).toList();
+        assertThat(ids).containsExactly(real);
+    }
+
+    @Test
+    void search_rareIdentifierIsNotBuriedUnderLongEntriesRepeatingCommonWords() {
+        String session = "idf-session-" + System.nanoTime();
+        String rare = "xqzrareident" + System.nanoTime();
+        String longBody = ("round 1 review findings about the review round and the findings of round 1 review. ").repeat(12);
+        for (int i = 0; i < 24; i++) {
+            repo.put(TENANT_A, session, uuid(), longBody + " entry " + i, null, null, false, null, null);
+        }
+        String rareId = uuid();
+        repo.put(TENANT_A, session, rareId, "see " + rare, null, null, false, null, null);
+
+        List<String> ids = repo.search(TENANT_A, session, "round 1 review findings " + rare, 5).stream()
+            .map(e -> (String) e.get("id")).toList();
+
+        assertThat(ids).hasSize(5).contains(rareId);
+        assertThat(ids.get(0)).as("the rare word outweighs four common ones").isEqualTo(rareId);
+    }
+
+    @Test
+    void search_hostileQueryIsABindParameter() {
+        String session = "hostile-session-" + System.nanoTime();
+        String id = uuid();
+        repo.put(TENANT_A, session, id, "it's a quoted note with a backslash", null, null, false, null, null);
+
+        // quotes, a backslash, a statement separator and a comment marker: no SQL error, no injection.
+        repo.search(TENANT_A, session, "it's \\ ; --", 10);
+        repo.search(TENANT_A, session, "'); DROP TABLE t1.scratch; --", 10);
+        assertThat(repo.listEntries(TENANT_A, session)).extracting(e -> e.get("id")).contains(id);
+    }
+
     // ── Test 8: flag/unflag cycle ─────────────────────────────────────────────
 
     @Test

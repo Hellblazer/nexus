@@ -24,7 +24,7 @@ import java.util.*;
  * <pre>
  *   POST   /v1/t1/put            put a scratch entry
  *   POST   /v1/t1/get            get by id (body: {id, session_id})
- *   POST   /v1/t1/search         FTS search (body: {query, session_id, limit})
+ *   POST   /v1/t1/search         FTS search (body: {query, session_id, limit, tags?})
  *   POST   /v1/t1/list           list session entries (body: {session_id})
  *   POST   /v1/t1/flagged        list flagged entries (body: {session_id})
  *   POST   /v1/t1/flag           flag entry for T2 flush (body: {id, session_id, project, title})
@@ -219,7 +219,8 @@ public final class ScratchHandler implements HttpHandler {
 
     /**
      * POST /v1/t1/search
-     * Request: {query, session_id, limit?}
+     * Request: {query, session_id, limit?, tags?}  (tags: array of strings or a comma-separated string;
+     * the entry must carry every one. query may be empty only when tags is non-empty.)
      * Response 200: {"results": [...]}
      *
      * BEHAVIOR CHANGE: was vector/cosine, now FTS. See ScratchRepository.
@@ -227,11 +228,12 @@ public final class ScratchHandler implements HttpHandler {
     private void handleSearch(HttpExchange ex, String tenant, String method) throws IOException {
         requireMethod(ex, method, "POST");
         Map<String, Object> body = readBody(ex);
-        String query     = requireString(body, "query");
+        List<String> tags = optTags(body);
+        String query     = tags.isEmpty() ? requireString(body, "query") : optStringOrEmpty(body, "query");
         String sessionId = effectiveSession(body);
         int limit        = optIntOrDefault(body, "limit", 10);
 
-        List<Map<String, Object>> results = repo.search(tenant, sessionId, query, limit);
+        List<Map<String, Object>> results = repo.search(tenant, sessionId, query, limit, tags);
         HttpUtil.send(ex, 200, json(Map.of("results", results)));
     }
 
@@ -402,6 +404,18 @@ public final class ScratchHandler implements HttpHandler {
             throw new IllegalArgumentException("missing required field: " + key);
         }
         return val.toString();
+    }
+
+    private List<String> optTags(Map<String, Object> body) {
+        Object val = body.get("tags");
+        if (val == null) return List.of();
+        List<String> raw = new java.util.ArrayList<>();
+        if (val instanceof Iterable<?> it) {
+            for (Object o : it) if (o != null) raw.addAll(java.util.Arrays.asList(o.toString().split(",")));
+        } else {
+            raw.addAll(java.util.Arrays.asList(val.toString().split(",")));
+        }
+        return raw.stream().map(String::trim).filter(t -> !t.isEmpty()).toList();
     }
 
     private String optStringOrNull(Map<String, Object> body, String key) {
