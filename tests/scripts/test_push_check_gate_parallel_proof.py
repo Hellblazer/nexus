@@ -8,18 +8,15 @@ The recipe the gate prints does not carry ``-n auto`` yet; a proof command may. 
 """
 from __future__ import annotations
 
-import importlib.util
 import sys
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("push_check_gate", REPO_ROOT / "scripts" / "push_check_gate.py")
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-sys.modules["push_check_gate"] = gate
-_spec.loader.exec_module(gate)
+# One module object for every test file: a second copy in sys.modules splits patches and stop flags
+# between the copy a test patches and the copy stage0_checks calls (nexus-2jomg.2).
+import push_check_gate as gate  # noqa: E402
 
 TREE = "t" * 40
 FILES = ["tests/test_a.py", "tests/test_b.py"]
