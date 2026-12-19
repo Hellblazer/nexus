@@ -1216,7 +1216,7 @@ fi
 # See "Check gate" in the header. The logic is scripts/push_check_gate.py, found beside this script (this script's own
 # checkout, like the scope audit's helper); it reads the TIP's tree, which it materialises under a temp directory this
 # script owns, so the EXIT trap can remove the tree even when the gate is killed. It needs Python 3.11 or newer: NX_PUSH_CHECK_PYTHON
-# when set (and then it must work, no fallback), else this checkout's .venv, else python3.13/3.12/3.11/python3.
+# when set (and then it must work, no fallback), else this checkout's .venv, else the primary checkout's .venv, else python3.13/3.12/3.11/python3.
 # stdout carries the refusal and the PUSH_CHECK_SKIPPED lines (this script's summary); the rest is on stderr.
 _check_gate_error() {
   echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate could not run: $*"
@@ -1232,7 +1232,7 @@ if [[ "$branch" == "develop" ]]; then
   else
     [[ -f "$_check_gate_script" ]] || _check_gate_error "$_check_gate_script is missing from this checkout"
     _check_py="$(_check_python_find || true)"
-    [[ -n "$_check_py" ]] || _check_gate_error "no Python 3.11 or newer (tried NX_PUSH_CHECK_PYTHON, this checkout's .venv, python3.13 to python3); run uv sync, or set NX_PUSH_CHECK_PYTHON"
+    [[ -n "$_check_py" ]] || _check_gate_error "no Python 3.11 or newer (tried NX_PUSH_CHECK_PYTHON, this checkout's .venv, then the primary checkout's .venv, then python3.13 to python3); run uv sync, or set NX_PUSH_CHECK_PYTHON"
     _check_workdir="$(mktemp -d "${TMPDIR:-/tmp}/push-check-gate.XXXXXX" 2>/dev/null || true)"
     [[ -n "$_check_workdir" && -d "$_check_workdir" ]] || { _check_workdir=""; _check_gate_error "no temp directory for the tip's tree (TMPDIR=${TMPDIR:-/tmp})"; }
     _check_args=(--repo "$_scrub_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_check_py")

@@ -11,7 +11,7 @@ owner board, which a cancelled run does not open; ``tests/test_ci_service_verdic
 **The shared verdict: is there a green Service CI Java run covering this sha's ``service/`` tree?**
 :func:`java_green_for_tree` answers it for the engine cut's Step 2, the Codex go-freeze check (nexus-zzbtl.17) and gate
 equivalence (nexus-zzbtl.16). It walks back from the sha over the commits whose ``service/`` tree equals the sha's, along first parents,
-at most :data:`SAME_TREE_WALK` of them, the bound ``service-ci.yml``'s own same-tree check uses (``git rev-list -n 50``), and looks at
+at most :data:`SAME_TREE_WALK` of them, the bound ``service-ci.yml``'s own same-tree check uses (``git rev-list --first-parent -n 50``), and looks at
 the completed Service CI runs on those commits: develop push runs and dispatched runs. A run is green only when its
 ``Java tests + jOOQ codegen drift guard`` job concluded ``success``, read through the jobs API: a run that concluded success
 with that job skipped covers nothing. Cancelled runs are no verdict. The result is a :class:`TreeVerdict` whose ``status`` is
@@ -67,7 +67,7 @@ WORKFLOW_FILE = "service-ci.yml"
 #: The job whose conclusion is the engine suite's verdict.
 JAVA_JOB = "Java tests + jOOQ codegen drift guard"
 #: How many commits back the same-tree walk goes: ``service-ci.yml``'s "Is service/ the pinned engine tag's tree?" step walks
-#: ``git rev-list -n 50`` (tests/test_ci_service_verdict.py pins that the workflow still says 50).
+#: ``git rev-list --first-parent -n 50`` (tests/test_ci_service_verdict.py pins that the workflow still says 50).
 SAME_TREE_WALK = 50
 #: The develop livelock alarm: report mode, owner release (AGENTS.md hot rule for a new check; RDR-258 rule (h)).
 ALARM_MODE = "report"

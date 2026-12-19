@@ -10,8 +10,8 @@ from __future__ import annotations
 import os
 import shutil
 import stat
-import sys
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,7 +19,9 @@ from pathlib import Path
 import pytest
 from test_stage0_meta_background import (  # noqa: F401 -- `scratch` is a fixture
     Scratch,
+    SCRIPTS,
     _verdict,
+    _wait,
     scratch,
 )
 
@@ -128,6 +130,60 @@ def test_a_probe_that_meets_another_probes_hold_does_not_report_a_running_job_an
         assert mb._held(lock) is True
     finally:
         os.close(holder)
+
+
+def _hold_a_probe_until_the_first_pause(lock: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A status probe's instant of holding *lock*: held now, let go when a starter first pauses between its tries."""
+    fd = mb._open_lock(lock)
+    assert mb._try_lock(fd)
+    monkeypatch.setattr(mb, "_pause", lambda _gap: os.close(fd))
+
+
+def test_launch_rides_out_a_probes_hold_and_starts_the_job(scratch: Scratch, monkeypatch: pytest.MonkeyPatch) -> None:
+    scratch.directory.mkdir(mode=0o700)
+    monkeypatch.setenv("STUB_REC", str(scratch.rec))
+    monkeypatch.setenv("NX_LOCAL_HEAVY", "1")
+    monkeypatch.setenv("TMPDIR", str(scratch.tmp))
+    _hold_a_probe_until_the_first_pause(scratch.files.lock, monkeypatch)
+    started = mb.launch(scratch.work, sys.executable, scratch.base, scratch.tip, scratch.tree, scratch.directory)
+    assert started.pid is not None and "already running" not in started.line, started.line
+    _wait(scratch.files.verdict.exists, "the job's verdict")
+    assert _verdict(scratch)["result"] == "green"
+
+
+def test_run_job_rides_out_a_probes_hold_when_it_takes_the_lock_itself(scratch: Scratch) -> None:
+    """A child process (run_job blocks the signals of the thread it runs in, for good): the probe lets go on the job's first pause."""
+    scratch.directory.mkdir(mode=0o700)
+    code = ("import os, sys; from pathlib import Path; import stage0_meta_bg as mb; a = sys.argv\n"
+            "fd = mb._open_lock(Path(a[6])); assert mb._try_lock(fd)\n"
+            "mb._pause = lambda gap: os.close(fd)\n"
+            "sys.exit(mb.run_job(Path(a[1]), a[2], a[3], a[4], Path(a[5]), Path(a[7]), Path(a[6])))")
+    with open(scratch.files.log, "wb") as fh:
+        done = subprocess.run([sys.executable, "-c", code, str(scratch.work), scratch.base, scratch.tip, scratch.tree, str(scratch.files.verdict),
+                               str(scratch.files.lock), str(scratch.files.log)], stdin=subprocess.DEVNULL, stdout=fh, stderr=fh,
+                              env={**scratch.env(), "PYTHONPATH": str(SCRIPTS)}, timeout=120, check=False)
+    assert done.returncode == 0 and _verdict(scratch)["result"] == "green", done.returncode
+
+
+def test_a_worktree_remove_that_hangs_does_not_hold_the_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job reaches Tree._remove with its signals blocked: a git that never returns from `worktree remove` must not keep it there."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, check=True)
+    tip = subprocess.run([*git, "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    work = tmp_path / "work"
+    work.mkdir()
+    tree = gate.Tree(repo, tip, work)
+    path = tree.__enter__()
+    assert path.is_dir()
+    monkeypatch.setenv("PATH", f"{_fake_git(tmp_path / 'fakebin', 'remove')}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NX_PUSH_GIT_TIMEOUT_S", "1")
+    started = time.monotonic()
+    tree.__exit__(None, None, None)
+    assert time.monotonic() - started < 40, "bounded by its own timeout, not the fake git's 120 s"
+    assert not path.exists() and not tree.path.parent.exists(), "the directory goes even when git could not remove the worktree"
 
 
 def test_starts_never_mistake_a_concurrent_status_probe_for_a_running_job(tmp_path: Path) -> None:

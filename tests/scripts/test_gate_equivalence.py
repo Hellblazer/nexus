@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+import gate_equivalence as ge
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "gate_equivalence.py"
 # No ambient git config, hooks or system settings reach the fixture repos.
@@ -167,15 +170,11 @@ def _concrete(entry: str) -> str:
 
 
 def _entries() -> list[tuple[str, str]]:
-    import gate_equivalence as ge
-
     return [(leg, entry) for leg in sorted(ge._INPUTS) for entry in ge._INPUTS[leg]]
 
 
 @pytest.mark.parametrize(("leg", "entry"), _entries())
 def test_every_input_entry_of_every_leg_moves_that_legs_verdict(repo: Path, leg: str, entry: str) -> None:
-    import gate_equivalence as ge
-
     tree = commit(repo, "service/A.java")
     path = _concrete(entry)
     if path != "service/A.java":
@@ -197,8 +196,6 @@ def test_a_missing_git_binary_is_unverified_exit_2_not_a_traceback(repo: Path, t
 
 
 def test_a_long_differs_list_names_a_bounded_number_of_paths_and_the_full_count(repo: Path) -> None:
-    import gate_equivalence as ge
-
     tree = commit(repo, "service/A.java")
     total = ge.MAX_LISTED + 25
     for i in range(total):
@@ -211,28 +208,45 @@ def test_a_long_differs_list_names_a_bounded_number_of_paths_and_the_full_count(
     assert result.stdout.count('"service/F') == ge.MAX_LISTED and result.stdout.rstrip().endswith("+25 more"), result.stdout[-200:]
 
 
+_DIRECT_READS = (
+    # Always repo reads (the test's cwd is service/): Path.of / Paths.get of ("..", "a", "b") or of "../a/b".
+    (re.compile(r'(?:Path\.of|Paths\.get)\(\s*"\.\."((?:\s*,\s*"[^"]+")+)\s*\)'), lambda m: "/".join(re.findall(r'"([^"]+)"', m.group(1)))),
+    (re.compile(r'(?:Path\.of|Paths\.get)\(\s*"\.\./([^"]+)"\s*\)'), lambda m: m.group(1)),
+)
+_BASED_READS = (
+    # Below a repo-root variable. `root.resolve(...)` also names other roots (a model directory), so these need a top-level repo directory.
+    (re.compile(r'REPO_SCRIPTS\s*\.resolve\("([^"]+)"\)'), lambda m: "scripts/" + m.group(1)),
+    (re.compile(r'\b(?:repoRoot\(\)|repoRoot|root)\s*\.resolve\("([^"]+)"\)'), lambda m: m.group(1)),
+)
+_TOP = {"src", "docs", "tests", "scripts", "changelog", "conexus", ".github"}
+
+
+def _repo_reads(text: str) -> set[str]:
+    reads = {name(m).strip("/") for pattern, name in _DIRECT_READS for m in pattern.finditer(text)}
+    for pattern, name in _BASED_READS:
+        reads.update(r for r in (name(m) for m in pattern.finditer(text)) if "/" in r and r.split("/", 1)[0] in _TOP)
+    return reads
+
+
+def test_the_java_read_scan_sees_root_files_any_top_directory_and_both_path_forms() -> None:
+    text = """
+        Path.of("..", "pyproject.toml"); Paths.get("..", "web", "a", "b.json"); Path.of("../uv.lock");
+        Paths.get("../codex/x.txt"); Path.of(
+            "..", "mcpb", "m.json");
+        repoRoot().resolve("docs/rdr/x.md"); root.resolve("bge/model.onnx"); REPO_SCRIPTS.resolve("s.sh");
+    """
+    assert _repo_reads(text) == {"pyproject.toml", "web/a/b.json", "uv.lock", "codex/x.txt", "mcpb/m.json", "docs/rdr/x.md", "scripts/s.sh"}
+
+
 def test_the_java_leg_covers_every_repo_file_outside_service_the_java_tests_read() -> None:
     """The engine-java inputs were hand-copied; a Java test that starts reading another repo file would leave them short. Scan the tests' reads
-    (``Path.of("..", ...)``, ``REPO_SCRIPTS.resolve(...)`` and ``repoRoot().resolve("...")``) and require each to be covered by an input entry."""
-    import re
-
-    import gate_equivalence as ge
-
+    (see :func:`_repo_reads`) and require each to be covered by an input entry."""
     root = Path(__file__).resolve().parents[2]
     reads: set[str] = set()
-    forms = (
-        (re.compile(r'Path\.of\(\s*"\.\."((?:\s*,\s*"[^"]+")+)\s*\)'), lambda m: "/".join(re.findall(r'"([^"]+)"', m.group(1)))),
-        (re.compile(r'REPO_SCRIPTS\s*\.resolve\("([^"]+)"\)'), lambda m: "scripts/" + m.group(1)),
-        (re.compile(r'\b(?:repoRoot\(\)|repoRoot|root)\s*\.resolve\("([^"]+)"\)'), lambda m: m.group(1)),
-    )
     for java in (root / "service" / "src" / "test").rglob("*.java"):
-        text = java.read_text(encoding="utf-8")
-        for pattern, name in forms:
-            reads.update(name(m) for m in pattern.finditer(text))
-    # A bare directory is a base for the reads above, service/ is an input, and `root.resolve(...)` also names other roots (a model directory):
-    # only a path under a top-level repo directory is a repo read.
-    top = {"src", "docs", "tests", "scripts", "changelog", "conexus", ".github"}
-    reads = {r for r in reads if "/" in r and r.split("/", 1)[0] in top}
+        reads |= _repo_reads(java.read_text(encoding="utf-8"))
+    # service/ is an input; a bare repo directory is the base the resolve() forms read below, not a read.
+    reads = {r for r in reads if not r.startswith("service/") and not ("/" not in r and (root / r).is_dir())}
     assert len(reads) >= 14, f"the scan found only {sorted(reads)}: the census is vacuous"
     entries = ge._INPUTS["engine-java"]
 
