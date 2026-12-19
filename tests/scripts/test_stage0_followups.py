@@ -161,23 +161,21 @@ def test_starts_never_mistake_a_concurrent_status_probe_for_a_running_job(tmp_pa
 
 # ── N6: the no-venv verdict says what to do ──────────────────────────────────
 
-def test_the_no_venv_message_names_the_checkouts_own_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_no_venv_message_names_the_checkouts_own_venv(tmp_path: Path) -> None:
     bare = tmp_path / "bare"
     bare.mkdir()
-    monkeypatch.setattr(mb.sys, "prefix", str(bare))
     repo = tmp_path / "repo"
     repo.mkdir()
-    absent = mb._venv_problem(repo)
+    absent = mb._venv_problem(repo, bare)
     assert absent and "no virtual environment" in absent and f"{repo / '.venv'} does not exist" in absent and "uv sync" in absent
     (repo / ".venv").mkdir()
     (repo / ".venv" / "pyvenv.cfg").write_text("home = /x\n")
-    present = mb._venv_problem(repo)
+    present = mb._venv_problem(repo, bare)
     assert present and f"{repo / '.venv'} exists" in present and "bin/python" in present
     good = tmp_path / "good"
     good.mkdir()
     (good / "pyvenv.cfg").write_text("home = /x\n")
-    monkeypatch.setattr(mb.sys, "prefix", str(good))
-    assert mb._venv_problem(repo) is None
+    assert mb._venv_problem(repo, good) is None
 
 
 # ── N6: the interpreter a linked worktree's push starts the job with ─────────

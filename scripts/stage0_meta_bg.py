@@ -351,11 +351,11 @@ def _timeout_s() -> int:
     return int(text) if text.isdigit() and int(text) > 0 else JOB_TIMEOUT_S
 
 
-def _venv_problem(repo: Path | None = None) -> str | None:
+def _venv_problem(repo: Path | None = None, prefix: Path | None = None) -> str | None:
     """A job run from a Python with no ``pyvenv.cfg`` has no environment to give ``uv run``, which would then build one in the throwaway tree.
     The message names the *repo*'s own ``.venv`` (what the push script starts the job from): absent, the fix is ``uv sync`` there; present, the
     job was started from another Python."""
-    prefix = Path(sys.prefix)
+    prefix = prefix or Path(sys.prefix)
     if (prefix / "pyvenv.cfg").is_file():
         return None
     own = (repo / ".venv") if repo is not None else None
