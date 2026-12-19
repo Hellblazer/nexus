@@ -862,8 +862,8 @@ rebind fails under the managed data credential.
   C, nexus-c6t9v.2.16; Sam, board ask `rdr268-held-thread`); a failed release
   is retried. A holder whose renewals stopped while its pid lives still keeps
   another process waiting until it ends: after a release the engine refuses for
-  good (an older engine, a promoted seat) or in a stalled process. The bound is
-  open with Sam.
+  good (an older engine, a promoted seat) or in a stalled process. Sam accepted
+  the bound as a recorded limit (2026-12-19, board ask `rdr268-live-holder-bound`).
 - **Risk**: A Claude-only key in a generated role makes Codex drop the whole
   role.
   **Mitigation**: Emit only the role-file keys Codex accepts, and test that
@@ -1110,7 +1110,8 @@ verdict rules are unchanged. Java tests: `IdentityDataReleaseTest`; real-engine
 rows for the data and the tenant (local install) credential, and for an engine
 that is down at eviction, in `tests/identity/test_codex_address_recheck_engine.py`.
 
-Bound, open with Sam: a holder whose pid lives while its renewals have stopped
+Bound, accepted by Sam as a recorded limit (2026-12-19, board ask
+`rdr268-live-holder-bound`): a holder whose pid lives while its renewals have stopped
 keeps the thread until its process exits. Two paths reach it:
 
 - A release the engine refuses for good, after which the worker closes the lease
@@ -1748,3 +1749,4 @@ New Dependencies.
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery (nexus-c6t9v.3.10). The prompt that meets an engine-only token refusal marks the lease, starts the thread's identity again and, for the same identity with a new token, reads once more in the read's worker, so it delivers the waiting mail when its deadline holds and otherwise shows the notice as before. The fit is evidenced by the fake engine at 1.5 s, the real local engine at 10 s and one real-engine row at 1.5 s (0.01 s and 0.06 s in two runs, both delivered without the notice); a cloud engine is expected to miss often, and the Step 17 run records it. A 401 that survives the data-credential re-mint marks the lease (mark only), and a backward wall-clock step owes a process-owned lease a refresh. Residuals named: a deadline miss (and its worker holding the ensure and tick locks), the 5 s back-off, a 401 not about the identity token, and the 404/409 fallback that binds a new identity. |
 | 2026-12-19 | Phase 2 closed. Steps 12, 17 and 18 link the child mail, sandbox, adapted guard and hooks-off runs. The graphical read-only parent is a separate Step 13 check. |
 | 2026-12-19 | The reviewer part of Step 13 passed in a read-only Desktop project. Step 18 records the filesystem denial separately from the advisory Nexus rule. |
+| 2026-12-19 | Step 8's live-holder bound (a holder whose pid lives while its renewals stopped keeps the thread until it exits) is accepted by Sam as a recorded limit (board ask `rdr268-live-holder-bound`, "2. accept"); no code change. |
