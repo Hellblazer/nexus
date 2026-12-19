@@ -77,6 +77,11 @@ final class PciReindexPhase {
         /** The remedy rebuilt the index at {@code params}: the engine's anchor for it records them before its fresh anchor is written. */
         void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params);
 
+        /** As above with the pair the rebuild replaced, which the anchor keeps for a rollback that does not land. */
+        default void noteBuild(Leaf leaf, String index, PciCatalog.BuildParams params, PciCatalog.BuildParams prior) {
+            noteBuild(leaf, index, params);
+        }
+
         /** Records the {@code exact_route}; @return whether the field is written */
         boolean route(PciBuilderSession.Pass pass, Leaf leaf, PciCatalog.Index index, Instant at, int maxRows);
     }
@@ -275,9 +280,9 @@ final class PciReindexPhase {
 
     /**
      * An earlier rollback did not land: the index stands at the remedy's rebuild, which the planner does not use
-     * ({@link PciReindexPolicy#rollbackOwed}). No REINDEX first: put it back at the legacy build's numbers
-     * ({@link PciRedRemedy#LEGACY_BUILD}; the anchor holds no earlier {@code build} to restore, since the rebuild's anchor replaced it, so an
-     * index a new build made at 128 comes back at 64 here, never the other way: nothing raises an index to 128) and
+     * ({@link PciReindexPolicy#rollbackOwed}). No REINDEX first: put it back at what the anchor's {@code prior_build}
+     * says it was before the remedy (a new build's 128), or at {@link PciRedRemedy#LEGACY_BUILD} when the anchor holds none (nothing raises an
+     * index to 128) and
      * re-measure. Green is cured; red is held as the first rollback would have held it; anything else records nothing, and the index
      * is no longer at the remedy's numbers, so this trigger does not fire again.
      * The hold's reason names the pair the anchor records (the one the planner skipped), which may be a pair the policy has left.
@@ -296,7 +301,7 @@ final class PciReindexPhase {
                 + "label for the id, so the rollback could not be re-measured; it is tried again a day on\"", name);
             return false;
         }
-        // This restores 16/64 (the rebuild's anchor held no earlier build), not the policy's pair. If the hold it writes names a pair other
+        // This restores the anchor's prior_build (16/64 when it holds none), not the policy's pair. If the hold it writes names a pair other
         // than the one the remedy would now try, that hold is stale and the remedy retries at the policy's pair a day later.
         // the pair the planner skipped is the one the anchor records (the rebuild wrote it), which the policy may have left since
         PciCatalog.Anchor standing = marks.anchor(leaf, name);
@@ -313,7 +318,7 @@ final class PciReindexPhase {
             // unless gate 3 holds). In both the numbers are restored and nothing is measured (a null target).
             var target = (id != null) == idCanary.getAsBoolean()
                 ? new PciCanary.Target(PciReconciler.leafId(leaf), leaf.tenant(), leaf.model(), measured, name, id) : null;
-            done = rollback(pass, subject, r, target, measured, null, id, tried, null);
+            done = rollback(pass, subject, r, target, measured, null, id, tried, standing == null ? null : standing.priorBuild());
         } catch (RuntimeException e) {
             log.warn("event=pci_red_remedy_rollback_retry_failed index={} error={}", name, PciQueryRing.sanitize(e));
             return false;
@@ -468,7 +473,7 @@ final class PciReindexPhase {
         }
         PciCatalog.Anchor prior = marks.anchor(leaf, name);
         PciCatalog.BuildParams priorBuild = prior == null ? null : prior.buildParams();
-        marks.noteBuild(leaf, name, params);
+        marks.noteBuild(leaf, name, params, priorBuild);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
         if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, target.collection()), id))) {
             state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, target.collection()), id);
@@ -495,7 +500,7 @@ final class PciReindexPhase {
      * none, a legacy build's parameters ({@link PciRedRemedy#LEGACY_BUILD}; a new build's anchor records its 128, so it is restored to that), with the same {@code ALTER INDEX} and
      * {@code REINDEX CONCURRENTLY} the remedy used, and re-measure. The engine does not read reloptions, so "what it had" is what
      * the anchor says; an index someone built at other parameters comes back at the defaults. The retry after a rollback that did not land
-     * ({@link #retryRollback}) passes no prior build, because the rebuild's anchor replaced it, so it always restores the defaults, (16,64).
+     * ({@link #retryRollback}) passes the anchor's {@code prior_build}, which the remedy's rebuild recorded, since the index's reloptions then hold the remedy's pair.
      *
      * <p>Green is cured and nothing is held (a fresh graph at the earlier numbers reads green: more likely build variance than a
      * weaker graph curing it). Anything else ends held as {@code red_unfixed} with the reason {@code rebuild_unused_rolled_back},
@@ -528,7 +533,7 @@ final class PciReindexPhase {
             state.redAttempted(name, clock.instant());   // a rollback that cannot run is tried again a day on, not every pass
             return new Rebuilt(false, null, PciRedRemedy.ROLLBACK_FAILED + outcome.name().toLowerCase(java.util.Locale.ROOT));
         }
-        marks.noteBuild(leaf, name, priorBuild);
+        marks.noteBuild(leaf, name, priorBuild, null);
         state.finished(name, PciReconcilePlanner.Trigger.RED_CANARY, clock.instant(), true);
         if (!writeAnchor(pass, leaf, subject.dimension(), new Build(name, canaryCollection(r, id, label), id))) {
             state.anchorOwed(name, leaf, subject.dimension(), canaryCollection(r, id, label), id);

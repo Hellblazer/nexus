@@ -479,6 +479,29 @@ class PciRedRemedyTest {
         assertThat(PciReindexPolicy.installReference(384, List.of(rebuilt))).as("a remedy's rebuild is not").isEmpty();
     }
 
+    @Test
+    void theReloptionsAreReadIntoABuildPair_andOnlyAStrongerThanLegacyOneIsRecorded() {
+        assertThat(PciAnchorReads.buildOf("{m=16,ef_construction=128}")).isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(PciAnchorReads.buildOf("{ef_construction=128}")).as("pgvector's default m").isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(PciAnchorReads.buildOf(null)).as("no options: pgvector's defaults").isEqualTo(PciRedRemedy.LEGACY_BUILD);
+        assertThat(PciAnchorReads.buildOf("{fillfactor=50}")).isEqualTo(PciRedRemedy.LEGACY_BUILD);
+        assertThat(PciAnchorReads.buildOf("{m=1,ef_construction=1}")).as("out of pgvector's range").isNull();
+        assertThat(PciRedRemedy.recordable(PciRedRemedy.NEW_BUILD)).isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(PciRedRemedy.recordable(PciRedRemedy.LEGACY_BUILD)).as("legacy is no field").isNull();
+        assertThat(PciRedRemedy.recordable(new PciCatalog.BuildParams(4, 8))).as("weaker than legacy: the defaults").isNull();
+        assertThat(PciRedRemedy.recordable(null)).isNull();
+    }
+
+    @Test
+    void priorBuild_roundTripsAndIsCarried() {
+        var a = BUILT.withBuildParams(new PciCatalog.BuildParams(16, 200)).withPriorBuild(PciRedRemedy.NEW_BUILD);
+        assertThat(a.toJson()).contains("\"prior_build\":{\"m\":16,\"ef_construction\":128}");
+        assertThat(PciCatalog.parseAnchor(a.toJson())).hasValueSatisfying(p -> assertThat(p.priorBuild()).isEqualTo(PciRedRemedy.NEW_BUILD));
+        assertThat(a.withRelfilenode(9L).withRedUnfixed(null).priorBuild()).isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(new PciAnchorLedger(java.time.Clock.systemUTC(), d -> OptionalDouble.empty(), n -> false).carry(a, BUILT).priorBuild())
+            .as("a REINDEX carries it").isEqualTo(PciRedRemedy.NEW_BUILD);
+    }
+
     // -- the router ----------------------------------------------------------------------------------------------
 
     @Test

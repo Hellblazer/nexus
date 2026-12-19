@@ -166,9 +166,12 @@ public final class PciCatalog {
      *                    with no record, which is taken to have {@link PciRedRemedy#LEGACY_BUILD}
      * @param exactRoute  the optional {@code exact_route} field: the serving path walks no graph for this collection while it
      *                    is small enough (nexus-enew7), or {@code null}
+     * @param priorBuild  the optional {@code prior_build} field: the pair the index had before the remedy rebuilt it, kept so a
+     *                    rollback that did not land is retried at what the index was (the index's reloptions then hold the
+     *                    remedy's pair); {@code null} means {@link PciRedRemedy#LEGACY_BUILD}
      */
     public record Anchor(Instant builtAt, long rows, long bytes, String origin, Long relfilenode,
-                         RedUnfixed redUnfixed, BuildParams buildParams, ExactRoute exactRoute) {
+                         RedUnfixed redUnfixed, BuildParams buildParams, ExactRoute exactRoute, BuildParams priorBuild) {
         public Anchor {
             Objects.requireNonNull(builtAt, "builtAt");
             Objects.requireNonNull(origin, "origin");
@@ -179,6 +182,11 @@ public final class PciCatalog {
                 throw new IllegalArgumentException("relfilenode must not be negative");
             }
             builtAt = builtAt.truncatedTo(ChronoUnit.MICROS);
+        }
+
+        public Anchor(Instant builtAt, long rows, long bytes, String origin, Long relfilenode, RedUnfixed redUnfixed,
+                      BuildParams buildParams, ExactRoute exactRoute) {
+            this(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute, null);
         }
 
         /** An anchor with no relfilenode yet (the writer stamps it). */
@@ -196,27 +204,32 @@ public final class PciCatalog {
 
         /** This anchor against {@code relfilenode}; {@code red_unfixed} is carried forward, its own condition lifts it. */
         public Anchor withRelfilenode(long relfilenode) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute, priorBuild);
         }
 
         /** This anchor with {@code red_unfixed} set to {@code red}. */
         public Anchor withRedUnfixed(RedUnfixed red) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, red, buildParams, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, red, buildParams, exactRoute, priorBuild);
         }
 
         /** This anchor without {@code red_unfixed}. */
         public Anchor withoutRedUnfixed() {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, null, buildParams, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, null, buildParams, exactRoute, priorBuild);
         }
 
         /** This anchor with the build parameters of the graph it describes ({@code null}: the defaults). */
         public Anchor withBuildParams(BuildParams params) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, params, exactRoute);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, params, exactRoute, priorBuild);
+        }
+
+        /** This anchor with the pair the remedy replaced ({@code null}: none). */
+        public Anchor withPriorBuild(BuildParams prior) {
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, exactRoute, prior);
         }
 
         /** This anchor with the exact route set to {@code route}. */
         public Anchor withExactRoute(ExactRoute route) {
-            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, route);
+            return new Anchor(builtAt, rows, bytes, origin, relfilenode, redUnfixed, buildParams, route, priorBuild);
         }
 
         /**
@@ -261,6 +274,7 @@ public final class PciCatalog {
                 + origin + "\"";
             String rf = relfilenode == null ? "" : ",\"relfilenode\":" + relfilenode;
             return head + rf + (buildParams == null ? "" : ",\"build\":" + buildParams.toJson())
+                + (priorBuild == null ? "" : ",\"prior_build\":" + priorBuild.toJson())
                 + (redUnfixed == null ? "" : ",\"red_unfixed\":" + redUnfixed.toJson())
                 + (exactRoute == null ? "" : ",\"exact_route\":" + exactRoute.toJson()) + "}";
         }
@@ -272,8 +286,8 @@ public final class PciCatalog {
      * the pair it rebuilt at (nexus-enew7). An anchor with no such field describes an index built before the field existed, at
      * {@link PciBuilderSession#BUILD_M} and {@link PciBuilderSession#LEGACY_BUILD_EF_CONSTRUCTION}. pgvector keeps the numbers as the
      * index's reloptions, which a {@code REINDEX} carries, so the engine carries the field across the REINDEXes that follow. An index
-     * adopted, or built by someone else, has no such field: the engine does not read reloptions into the anchor, so it is taken
-     * to have the legacy pair.
+     * found with no anchor is adopted at the pair its reloptions say when that is stronger than the legacy pair; at the legacy pair, or
+     * weaker, the field is left out and the index is taken to have the legacy pair.
      */
     public record BuildParams(int m, int efConstruction) {
         public BuildParams {
@@ -465,7 +479,7 @@ public final class PciCatalog {
                 ? rf.asLong() : null;
             return Optional.of(new Anchor(Instant.parse(builtAt.asText()), rows.asLong(), bytes.asLong(),
                 origin.asText(), relfilenode, parseRedUnfixed(n.get("red_unfixed")), parseBuildParams(n.get("build")),
-                parseExactRoute(n.get("exact_route"))));
+                parseExactRoute(n.get("exact_route")), parseBuildParams(n.get("prior_build"))));
         } catch (JsonProcessingException | DateTimeParseException e) {
             return Optional.empty();
         }

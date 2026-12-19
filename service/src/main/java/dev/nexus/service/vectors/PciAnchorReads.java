@@ -34,9 +34,33 @@ final class PciAnchorReads {
      * @param relfilenode {@code pg_class.relfilenode} of the index, which every rebuild changes; {@code null} when not
      *                known (a caller that read none), which is never evidence of a rebuild
      */
-    record IndexFacts(String comment, long bytes, Long relfilenode) {
+    record IndexFacts(String comment, long bytes, Long relfilenode, PciCatalog.BuildParams build) {
         IndexFacts(String comment, long bytes) {
-            this(comment, bytes, null);
+            this(comment, bytes, null, null);
+        }
+
+        IndexFacts(String comment, long bytes, Long relfilenode) {
+            this(comment, bytes, relfilenode, null);
+        }
+    }
+
+    private static final java.util.regex.Pattern OPT_M = java.util.regex.Pattern.compile("(?:^|[{,])m=(\\d+)");
+    private static final java.util.regex.Pattern OPT_EF = java.util.regex.Pattern.compile("(?:^|[{,])ef_construction=(\\d+)");
+
+    /**
+     * The build pair an HNSW index's {@code pg_class.reloptions} text ({@code {m=16,ef_construction=128}}, or {@code null} for none)
+     * says: an option that is not set is pgvector's default (m 16, ef_construction 64). {@code null} when the numbers are not a pair
+     * pgvector takes.
+     */
+    static PciCatalog.BuildParams buildOf(String reloptions) {
+        String text = reloptions == null ? "" : reloptions;
+        var m = OPT_M.matcher(text);
+        var ef = OPT_EF.matcher(text);
+        try {
+            return new PciCatalog.BuildParams(m.find() ? Integer.parseInt(m.group(1)) : PciBuilderSession.BUILD_M,
+                ef.find() ? Integer.parseInt(ef.group(1)) : PciBuilderSession.LEGACY_BUILD_EF_CONSTRUCTION);
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 
@@ -79,7 +103,8 @@ final class PciAnchorReads {
             DSL.inline("pg_class"));
         Field<Long> bytes = DSL.function(DSL.name("pg_catalog", "pg_relation_size"), SQLDataType.BIGINT, oid);
         Field<Long> relfilenode = DSL.field(DSL.name("c", "relfilenode")).cast(SQLDataType.BIGINT);
-        Record row = tx.select(comment, bytes, relfilenode)
+        Field<String> reloptions = DSL.field(DSL.name("c", "reloptions")).cast(SQLDataType.CLOB);
+        Record row = tx.select(comment, bytes, relfilenode, reloptions)
             .from(DSL.table(DSL.name("pg_catalog", "pg_class")).as("c"))
             .join(DSL.table(DSL.name("pg_catalog", "pg_namespace")).as("n"))
             .on(DSL.field(DSL.name("n", "oid")).eq(DSL.field(DSL.name("c", "relnamespace"))))
@@ -90,7 +115,7 @@ final class PciAnchorReads {
         if (row == null || row.get(bytes) == null) {
             return null;
         }
-        return new IndexFacts(row.get(comment), row.get(bytes), row.get(relfilenode));
+        return new IndexFacts(row.get(comment), row.get(bytes), row.get(relfilenode), buildOf(row.get(reloptions)));
     }
 
     /**

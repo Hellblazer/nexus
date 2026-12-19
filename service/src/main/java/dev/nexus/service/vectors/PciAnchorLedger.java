@@ -63,7 +63,12 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
      * @param relfilenode     the index's when read: the write is refused if it has changed
      */
     record Write(Index index, Kind kind, String reason, long rows, long bytes, PciCatalog.Anchor anchor,
-                 Long oldRelfilenode, Long relfilenode) { }
+                 Long oldRelfilenode, Long relfilenode, PciCatalog.BuildParams build) {
+        Write(Index index, Kind kind, String reason, long rows, long bytes, PciCatalog.Anchor anchor, Long oldRelfilenode,
+              Long relfilenode) {
+            this(index, kind, reason, rows, bytes, anchor, oldRelfilenode, relfilenode, null);
+        }
+    }
 
     /** What the counting transaction read; applied only once the transaction has committed. */
     record Reads(PciAnchorReads.LeafStats stats, Map<String, IndexReading> readings, List<Write> writes) {
@@ -133,7 +138,7 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
             if (anchor.isEmpty()) {
                 long rows = rowsOf(tx, dim, leaf, index);
                 writes.add(new Write(index, Kind.ADOPT, facts.comment() == null ? "missing" : "unparsable", rows,
-                    facts.bytes(), null, null, null));
+                    facts.bytes(), null, null, null, PciRedRemedy.recordable(facts.build())));
                 continue;
             }
             PciCatalog.Anchor a = anchor.get();
@@ -298,7 +303,7 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
      * someone else built or adopted at other parameters is recorded as it always was.
      */
     PciCatalog.Anchor carry(PciCatalog.Anchor previous, PciCatalog.Anchor fresh) {
-        return previous == null ? fresh : fresh.withBuildParams(previous.buildParams());
+        return previous == null ? fresh : fresh.withBuildParams(previous.buildParams()).withPriorBuild(previous.priorBuild());
     }
 
     /**
@@ -325,8 +330,14 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
      */
     @Override
     public void noteBuild(Leaf leaf, String indexName, PciCatalog.BuildParams params) {
+        noteBuild(leaf, indexName, params, null);
+    }
+
+    /** As above, and the pair the rebuild replaced ({@code null}: legacy, or none to keep), which a retried rollback restores. */
+    @Override
+    public void noteBuild(Leaf leaf, String indexName, PciCatalog.BuildParams params, PciCatalog.BuildParams prior) {
         readings.computeIfPresent(new Key(PciReconciler.leafId(leaf), indexName),
-            (k, r) -> reading(r, r.anchor().withBuildParams(params)));
+            (k, r) -> reading(r, r.anchor().withBuildParams(params).withPriorBuild(prior)));
     }
 
     /** Sets what runs after a remedy's anchor write. */
@@ -377,7 +388,8 @@ final class PciAnchorLedger implements PciReindexPhase.RemedyMarks, PciReindexPh
         PciCatalog.Anchor anchor = switch (w.kind()) {
             case STAMP -> w.anchor();
             case REBUILT -> carry(w.anchor(), new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_BUILT));
-            case ADOPT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED);
+            case ADOPT -> new PciCatalog.Anchor(clock.instant(), w.rows(), w.bytes(), PciCatalog.ORIGIN_ADOPTED)
+                .withBuildParams(w.build());
         };
         if (w.kind() == Kind.REBUILT) {
             log.info("event=pci_anchor_rebuilt_detected index={} leaf={} old_relfilenode={} new_relfilenode={} rows={} "

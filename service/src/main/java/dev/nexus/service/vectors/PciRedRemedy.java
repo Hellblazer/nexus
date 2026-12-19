@@ -87,6 +87,15 @@ final class PciRedRemedy {
     }
 
     /**
+     * What an adoption writes as {@code build} for an index whose reloptions read {@code read}: the pair when it is stronger than the
+     * legacy one (a 16/128 build whose anchor write failed, or a remedy's rebuild), else {@code null}. A legacy pair is "no field", and a
+     * pair weaker than legacy (an operator's weak index) stays the defaults, which a rollback repairs it to.
+     */
+    static PciCatalog.BuildParams recordable(PciCatalog.BuildParams read) {
+        return read != null && read.atLeast(LEGACY_BUILD) && !read.equals(LEGACY_BUILD) ? read : null;
+    }
+
+    /**
      * Whether the engine's remedy rebuilt the index: its anchor records a {@code build} that is not a build's own pair
      * ({@link #isBuildPair}). A new build's anchor records {@link #NEW_BUILD} and is not remedied, so it is owed no rollback and
      * still gets its first remedy when its canary reads red.

@@ -295,6 +295,62 @@ class PciRedRemedyRollbackIntegrationTest extends PciRedRemedyFixtureSupport {
     }
 
     /**
+     * Adoption reads the index's own reloptions (nexus-w47y6.1): an index built WITH (m=16, ef_construction=128) and found with no
+     * anchor is anchored {16,128}, and a 16/64 index is anchored as legacy (no build field), as the weaker-than-legacy fixture index is.
+     */
+    @Test
+    void adoptingAnIndexReadsItsBuildFromItsReloptions() throws Exception {
+        var new128 = new Fixture("adopt128");
+        new128.buildIndex(16, 128);
+        new128.reconciler.reconcileOnce();
+        new128.reconciler.reconcileOnce();
+        assertThat(new128.anchor().origin()).isEqualTo(PciCatalog.ORIGIN_ADOPTED);
+        assertThat(new128.anchor().buildParams()).as("adopted at 128: anchored 128").isEqualTo(PciRedRemedy.NEW_BUILD);
+
+        var legacy = new Fixture("adopt64");
+        legacy.buildIndex(16, 64);
+        legacy.reconciler.reconcileOnce();
+        legacy.reconciler.reconcileOnce();
+        assertThat(legacy.anchor().origin()).isEqualTo(PciCatalog.ORIGIN_ADOPTED);
+        assertThat(legacy.anchor().buildParams()).as("adopted at 64: legacy, no build field").isNull();
+    }
+
+    /**
+     * The retry of a rollback that did not land restores what the index was before the remedy, not 16/64: the index's reloptions then
+     * hold the remedy's pair, so the anchor keeps the pair the remedy replaced ({@code prior_build}). A new build goes back to 128.
+     */
+    @Test
+    void aRetriedRollback_restoresANewBuildsOwn128() throws Exception {
+        var fx = new Fixture("retrynewbuild");
+        PciRedRemedyPolicy.overrideForTests(SKIPPED_PAIR);
+        var seen = fx.scriptRebuilds(PciBuilderSession.DdlOutcome.INACTIVE, Set.of(1));
+        fx.buildIndex(WEAK_M, WEAK_EF_CONSTRUCTION);
+        fx.reconciler.reconcileOnce();
+        fx.reconciler.reconcileOnce();
+        var adopted = fx.anchor();
+        try (var pass = fx.openPass()) {
+            assertThat(pass.write(fx.pciLeaf(), fx.pciIndex(), adopted.withBuildParams(PciRedRemedy.NEW_BUILD), adopted.relfilenode()).outcome())
+                .isEqualTo(PciBuilderSession.DdlOutcome.DONE);
+        }
+        fx.clock.advance(Duration.ofHours(25));
+        fx.reconciler.reconcileOnce();
+        assertThat(seen).as("the rebuild landed, the rollback did not").hasSize(2);
+        assertThat(fx.anchor().buildParams()).isEqualTo(new PciCatalog.BuildParams(32, 200));
+        assertThat(fx.anchor().priorBuild()).as("the anchor keeps what the remedy replaced").isEqualTo(PciRedRemedy.NEW_BUILD);
+        try (var pass = fx.openPass()) {
+            fx.reconciler.ledger.clearRedUnfixed(pass, fx.pciLeaf(), fx.pciIndex());
+        }
+
+        fx.dayOn();
+
+        assertThat(seen).hasSize(3);
+        assertThat(seen.get(2)).as("the retry restores the new build's pair").isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(optionSet(fx.reloptions())).containsExactlyInAnyOrder("m=16", "ef_construction=128");
+        assertThat(fx.anchor().buildParams()).isEqualTo(PciRedRemedy.NEW_BUILD);
+        assertThat(fx.anchor().priorBuild()).as("restored: nothing to keep").isNull();
+    }
+
+    /**
      * A hold recorded by a rollback lifts on growth, not on a new red query: the planner skipping the remedy's index is a fact
      * about the size. The red set changes here (a different ring, and the index stays red), yet the remedy does not run again.
      */
