@@ -43,6 +43,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -178,6 +179,15 @@ def _notify_identity(identity: str | None, scope: str | None = None) -> None:
             _log.warning("identity_listener_failed", error=str(exc))
 
 
+#: The current lease of each notify scope (nexus-hxa24). A Codex thread that comes back waits for its evicted lease's
+#: release only up to ``thread_identity.RELEASE_WAIT_S``, so the replaced lease can still be shutting down after the new
+#: one bound; its late None must not reach the set that now listens for the new lease. The newest lease built for a scope
+#: owns it, and a lease that no longer owns its scope tells nobody. Weak values: an owner that is dropped unclosed
+#: leaves no entry behind.
+_SCOPE_OWNERS: weakref.WeakValueDictionary[str, IdentityLease] = weakref.WeakValueDictionary()
+_SCOPE_LOCK = threading.Lock()
+
+
 class IdentityLease:
     """The owner is a standalone MCP session or the nearest Claude ancestor.
 
@@ -194,6 +204,9 @@ class IdentityLease:
                  notify_scope: str | None = None) -> None:
         self._factory = client_factory
         self._notify_scope = notify_scope
+        if notify_scope is not None:
+            with _SCOPE_LOCK:
+                _SCOPE_OWNERS[notify_scope] = self
         self._idir = identity_dir(config_dir)
         if (process_session is None) == (claude_pid is None):
             raise ValueError("Expected exactly one session owner")
@@ -413,7 +426,7 @@ class IdentityLease:
             if record.session_id:
                 self._known_sessions.add(record.session_id)
         if changed:
-            _notify_identity(record.identity if self.bound else None, self._notify_scope)  # outside the lock: a listener may take its own
+            self._notify(record.identity if self.bound else None)  # outside the lock: a listener may take its own
         return True
 
     def adopt_marker(self, *, identity: str | None, generation: int | None, token_file: str | None) -> bool:
@@ -438,7 +451,7 @@ class IdentityLease:
             identity, generation = self.identity, self.generation
         if self._process_session is not None and not self._live_token():
             self._token_lapsed = True
-            _notify_identity(None, self._notify_scope)
+            self._notify(None)
             _log.warning("identity_token_lapsed", identity=identity, consequence=TOKEN_LAPSED_NOTICE)
             return
         client = self._engine()
@@ -509,7 +522,7 @@ class IdentityLease:
             self._wake_pending, self._wake_failures = False, 0
         if first:
             if self._process_session is not None:
-                _notify_identity(None, self._notify_scope)
+                self._notify(None)
             _log.warning("identity_token_lapsed", identity=identity, consequence=TOKEN_LAPSED_NOTICE)
         return True
 
@@ -621,7 +634,7 @@ class IdentityLease:
             self.superseded = True
         if first:
             if self._process_session is not None:
-                _notify_identity(None, self._notify_scope)
+                self._notify(None)
             _log.error("identity_lease_superseded", identity=identity, generation=generation, detail=str(exc),
                        consequence="another process holds this identity now; this server stops writing identity state")
 
@@ -726,7 +739,7 @@ class IdentityLease:
         self._adopt_process_view(facts, view)
         if not self._token_lapsed:
             _log.info("identity_lapse_recovered", identity=identity)
-            _notify_identity(identity, self._notify_scope)
+            self._notify(identity)
         return not self._token_lapsed
 
     def _ready(self) -> bool:
@@ -752,7 +765,7 @@ class IdentityLease:
                 return
             self._token_lapsed = True
             identity = self.identity
-        _notify_identity(None, self._notify_scope)
+        self._notify(None)
         _log.warning("identity_token_suspect", identity=identity, consequence="the engine refused the token; starting the identity again")
 
     def ensure_live(self) -> None:
@@ -853,6 +866,23 @@ class IdentityLease:
         _log.info("identity_released", identity=identity)
         return RELEASED
 
+    def _notify(self, identity: str | None) -> None:
+        """Tell the listeners of this lease's scope, unless a newer lease of the scope replaced this one."""
+        scope = self._notify_scope
+        if scope is not None:
+            with _SCOPE_LOCK:
+                current = _SCOPE_OWNERS.get(scope)
+            if current is not None and current is not self:
+                _log.info("identity_notify_from_replaced_lease_dropped", scope=scope, identity=identity)
+                return
+        _notify_identity(identity, scope)
+
+    def _release_scope(self) -> None:
+        if self._notify_scope is not None:
+            with _SCOPE_LOCK:
+                if _SCOPE_OWNERS.get(self._notify_scope) is self:
+                    del _SCOPE_OWNERS[self._notify_scope]
+
     def shutdown(self, *, wait_for_claude: bool = True) -> None:
         """A clean exit: append ``end`` with the expected generation and delete the token file. Done only when the
         Claude process is gone: a server shutting down under a live Claude (a ``/mcp`` reconnect) leaves the
@@ -888,7 +918,8 @@ class IdentityLease:
             if self._process_session is not None:
                 self._closed = True
                 self._token_lapsed = True
-                _notify_identity(None, self._notify_scope)
+                self._notify(None)
+                self._release_scope()
             self._drop_engine()
             if got:
                 self._tick_lock.release()
