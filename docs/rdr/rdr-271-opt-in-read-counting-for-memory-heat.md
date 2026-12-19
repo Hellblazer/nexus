@@ -468,3 +468,4 @@ the meaning every current reader depends on or failed open.
 | 2026-12-19 | Research 271-1..5 (tamsin): capability gating moved to a `/version` flag; `trackAccess` widened in place; unpaged chosen search refused; `/resolve` gains `access=silent` for the `memory_put` read-back; board credential scoped to `/get` by title; exact-list tests added to the Test Plan. |
 
 - 2026-12-19: Gate round 1 — PASSED (0 Critical, 7 Significant, 0 ship-blocker(s)); blob `f9188a3c06f1`; critique `nexus_rdr/271-gate-critique-2026-12-19-r1`.
+- 2026-12-19: Gate round 2 — PASSED (0 Critical, 2 Significant, 0 ship-blocker(s)); blob `c9523c40df17`; critique `nexus_rdr/271-gate-critique-2026-12-19-r2`.
