@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -241,7 +242,21 @@ def test_an_isolated_registry_never_reaches_the_operators_codex_profile(tmp_path
 
 # --- the user-level server block ------------------------------------------------------------------------------------
 
-BIN = {"nx-mcp-codex": "/opt/nx/bin/nx-mcp-codex", "nx-mcp-catalog": "/opt/nx/bin/nx-mcp-catalog", "uv": "/opt/uv/bin/uv"}
+BIN = {name: str(Path(Path.cwd().anchor) / "Nexus Tools" / "bin" / (name + (".exe" if sys.platform == "win32" else "")))
+       for name in ("nx-mcp-codex", "nx-mcp-catalog", "uv")}
+
+
+def _stale_server(home: Path) -> str:
+    """Change the actual TOML command, including its drive and escaped backslashes on Windows."""
+    path = home / "config.toml"
+    text = path.read_text(encoding="utf-8")
+    current = BIN["nx-mcp-codex"]
+    old = str(Path(current).with_name("old") / Path(current).name)
+    assert tomllib.loads(text)["mcp_servers"]["nexus"]["command"] == current
+    stale = text.replace(json.dumps(current), json.dumps(old))
+    assert tomllib.loads(stale)["mcp_servers"]["nexus"]["command"] == old
+    path.write_text(stale, encoding="utf-8")
+    return stale
 
 
 def with_block(tmp_path: Path, config: str = GIT_MARKET) -> Path:
@@ -257,21 +272,20 @@ def with_block(tmp_path: Path, config: str = GIT_MARKET) -> Path:
 
 def test_upgrade_refreshes_the_server_block_after_the_plugins(tmp_path: Path) -> None:
     home = with_block(tmp_path)
-    config = (home / "config.toml").read_text(encoding="utf-8")
-    (home / "config.toml").write_text(config.replace("/opt/nx/bin/nx-mcp-codex", "/old/tool/bin/nx-mcp-codex"), encoding="utf-8")
+    _stale_server(home)
     run = FakeCodex(home, versions=["0.1.0", plugins.wheel_version()])
     notice = converge(home, run, which=BIN.get)
     assert notice and notice.splitlines()[0].startswith("Codex plugin files updated. Review the hooks and restart Codex Desktop")
     assert notice.splitlines()[1].startswith(f"Codex servers in {home / 'config.toml'} refreshed")
-    assert tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]["nexus"]["command"] == "/opt/nx/bin/nx-mcp-codex"
+    assert tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]["nexus"]["command"] == BIN["nx-mcp-codex"]
 
 
 def test_upgrade_refreshes_the_block_even_when_the_marketplace_is_a_local_snapshot(tmp_path: Path) -> None:
     home = with_block(tmp_path, GIT_MARKET.replace("https://github.com/Hellblazer/nexus.git", "./snapshot"))
-    text = (home / "config.toml").read_text(encoding="utf-8")
-    (home / "config.toml").write_text(text.replace("/opt/nx/bin/nx-mcp-codex", "/old/nx-mcp-codex"), encoding="utf-8")
+    _stale_server(home)
     notice = converge(home, pytest.fail, which=BIN.get)
     assert notice and "refreshed" in notice and "plugins" not in notice.lower().replace("codex servers", "")
+    assert tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))["mcp_servers"]["nexus"]["command"] == BIN["nx-mcp-codex"]
 
 
 def test_upgrade_never_creates_the_block_and_stays_quiet_when_it_is_current(tmp_path: Path) -> None:
@@ -287,8 +301,7 @@ def test_upgrade_never_creates_the_block_and_stays_quiet_when_it_is_current(tmp_
 
 def test_dry_run_says_the_block_would_be_refreshed_and_writes_nothing(tmp_path: Path) -> None:
     home = with_block(tmp_path)
-    text = (home / "config.toml").read_text(encoding="utf-8").replace("/opt/nx/bin/nx-mcp-codex", "/old/nx-mcp-codex")
-    (home / "config.toml").write_text(text, encoding="utf-8")
+    text = _stale_server(home)
     notice = converge(home, pytest.fail, dry_run=True, which=BIN.get)
     assert notice and "would be refreshed" in notice
     assert (home / "config.toml").read_text(encoding="utf-8") == text
