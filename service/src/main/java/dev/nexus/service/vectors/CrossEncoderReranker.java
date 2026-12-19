@@ -19,9 +19,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.BiFunction;
-import java.util.function.Function;
-import java.util.function.LongSupplier;
 
 /**
  * RDR-188 bead nexus-9o6y2.3 — LOCAL cross-encoder reranker for the no-Voyage
@@ -84,28 +81,11 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
      */
     static final int SUB_BATCH_SIZE = 32;
 
-    /** Env var: milliseconds one search's rerank may take, from the start of scoring (GH #1716). Zero: no budget. */
-    static final String DEADLINE_ENV = "NX_RERANK_DEADLINE_MS";
-
-    /**
-     * Default budget for one local rerank, in milliseconds. A 1000-candidate rerank measured 24.4 s on an arm64
-     * Mac and an estimated 50 to 60 s on a 16-core Linux host, with no time bound before this.
-     */
-    static final long DEFAULT_DEADLINE_BUDGET_MS = 30_000L;
-
     private final String modelPath;
     private final String tokenizerPath;
     private final int subBatchSize;
     /** GH #1716: false (production) turns the session's CPU arena allocator off; see {@link #ensureInitialized}. */
     private final boolean cpuArena;
-
-    /** GH #1716: milliseconds one rerank may take; zero or negative means no budget (the request deadline still applies). */
-    private final long deadlineBudgetMs;
-    private final LongSupplier clock;
-    /** The request's deadline in {@code clock} units, or {@link RequestDeadlineProbe#NONE}. */
-    private final LongSupplier requestDeadline;
-    /** Test seam: when set, scores sub-batches with it instead of the ONNX session; see {@link #adoptScorerForTest}. */
-    private volatile BiFunction<String, List<String>, SubBatchScorer> testScorer;
 
     /** Test observable (GH #1716): how many sub-batches, so how many {@code session.run} calls, have started. */
     private int sessionRuns;
@@ -119,15 +99,9 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
     /** nexus-vk1l1: {@link #fingerprint()} of the artifacts when init last failed, or null. */
     private volatile String      failedFingerprint;
 
-    /**
-     * Construct with the canonical artifact paths and the rerank budget from {@value #DEADLINE_ENV}. Touches no
-     * I/O (lazy init).
-     *
-     * @throws IllegalArgumentException the variable is set and is not an integer
-     */
+    /** Construct with the canonical artifact paths. Touches no I/O (lazy init). */
     public CrossEncoderReranker() {
-        this(DEFAULT_MODEL_PATH, DEFAULT_TOKENIZER_PATH, SUB_BATCH_SIZE, false,
-                configuredBudgetMs(System::getenv), System::nanoTime, RequestDeadlineProbe::currentDeadlineNanos);
+        this(DEFAULT_MODEL_PATH, DEFAULT_TOKENIZER_PATH);
     }
 
     /** Construct with explicit paths (testing / non-default provisioning). Touches no I/O. */
@@ -135,47 +109,11 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
         this(modelPath, tokenizerPath, SUB_BATCH_SIZE, false);
     }
 
-    private static long configuredBudgetMs(Function<String, String> env) {
-        long budgetMs = deadlineBudgetMsFromEnv(env);
-        log.info("event=rerank_deadline_configured budget_ms={} env={}", budgetMs, DEADLINE_ENV);
-        return budgetMs;
-    }
-
-    /**
-     * Env-injectable resolver for the rerank budget: unset or blank is {@link #DEFAULT_DEADLINE_BUDGET_MS}; an
-     * integer of zero or more is taken as it is, and zero turns the budget off. A negative value or one that is
-     * not an integer is refused loudly, as the admission knobs are, never coerced to a default.
-     */
-    static long deadlineBudgetMsFromEnv(Function<String, String> env) {
-        String raw = env.apply(DEADLINE_ENV);
-        if (raw == null || raw.isBlank()) {
-            return DEFAULT_DEADLINE_BUDGET_MS;
-        }
-        long parsed;
-        try {
-            parsed = Long.parseLong(raw.trim());
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(DEADLINE_ENV + " must be an integer, got: " + raw, e);
-        }
-        if (parsed < 0) {
-            throw new IllegalArgumentException(
-                    DEADLINE_ENV + " must be zero (no budget) or positive, got: " + parsed);
-        }
-        return parsed;
-    }
-
     /**
      * Test and measurement seam (GH #1716): a sub-batch size (1000 or more is the old one-shot run) and
      * whether the session keeps its CPU arena.
      */
     CrossEncoderReranker(String modelPath, String tokenizerPath, int subBatchSize, boolean cpuArena) {
-        this(modelPath, tokenizerPath, subBatchSize, cpuArena, DEFAULT_DEADLINE_BUDGET_MS, System::nanoTime,
-                RequestDeadlineProbe::currentDeadlineNanos);
-    }
-
-    /** Test seam (GH #1716): the rerank budget, the clock and the request deadline are injected. */
-    CrossEncoderReranker(String modelPath, String tokenizerPath, int subBatchSize, boolean cpuArena,
-                         long deadlineBudgetMs, LongSupplier clock, LongSupplier requestDeadline) {
         if (subBatchSize <= 0) {
             throw new IllegalArgumentException("subBatchSize must be positive, got " + subBatchSize);
         }
@@ -183,9 +121,6 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
         this.tokenizerPath = tokenizerPath;
         this.subBatchSize = subBatchSize;
         this.cpuArena = cpuArena;
-        this.deadlineBudgetMs = deadlineBudgetMs;
-        this.clock = clock;
-        this.requestDeadline = requestDeadline;
     }
 
     /** Test observable (GH #1716): sub-batches started since construction (one {@code session.run} each). */
@@ -251,43 +186,14 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
         return rerank(query, documents, topK, Gate.UNGATED);
     }
 
-    /** A fresh deadline for one search's rerank: {@code deadlineBudgetMs} and the request deadline, started on first use. */
-    @Override
-    public RerankDeadline newDeadline() {
-        return new RerankDeadline(clock, deadlineBudgetMs, requestDeadline);
-    }
-
-    @Override
-    public List<Scored> rerank(String query, List<String> documents, Integer topK, RerankDeadline deadline) {
-        return rerank(query, documents, topK, Gate.UNGATED, deadline);
-    }
-
     /**
      * Takes one permit from {@code gate} for each sub-batch and gives it back before the next (GH #1716), so a
      * waiter queued at the gate is served after at most one sub-batch. A refused or interrupted acquire ends the
      * whole rerank with the gate's own exception (never wrapped into a {@link RerankUpstreamException}, which
      * the fused stage would degrade on), and no partial scores return.
-     *
-     * <p><b>Deadline (GH #1716).</b> The rerank has the earlier of the request's deadline and
-     * {@code deadlineBudgetMs} from the start of scoring (after the one-time model load), shared by every call
-     * of the search that passes the same {@link RerankDeadline}. Before each
-     * sub-batch, with no permit held, it checks the clock; a passed deadline ends the rerank with a
-     * {@link RerankDeadlineExceededException} and no further permit is taken. The wait for a sub-batch's permit
-     * is bounded by the time left, so a rerank does not queue past its deadline either.
      */
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
-        return rerank(query, documents, topK, gate, newDeadline());
-    }
-
-    /**
-     * {@link #rerank(String, List, Integer, Gate)} within {@code deadline}, which the caller shares across the
-     * calls of one search; the clock starts at the first call that gets here, after the model load. A null
-     * {@code deadline} is a fresh one for this call alone.
-     */
-    @Override
-    public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate,
-                               RerankDeadline deadline) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("rerank query must be non-blank");
         }
@@ -302,11 +208,9 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
                     "rerank request has " + documents.size() + " documents; the local cross-encoder"
                     + " cap is " + MAX_DOCS_PER_REQUEST + " — refusing to silently truncate.");
         }
-        if (testScorer == null) {
-            ensureInitialized();
-        }
+        ensureInitialized();
         try {
-            float[] logits = scoreBatch(query, documents, gate, deadline == null ? newDeadline() : deadline);
+            float[] logits = scoreBatch(query, documents, gate);
             return toScored(logits, topK);
         } catch (RerankUpstreamException | OnnxAdmissionTimeoutException | AdmissionInterruptedException e) {
             throw e;
@@ -433,52 +337,13 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
     }
 
     /** Each sub-batch holds a permit from {@code gate} while it encodes and runs, and no longer. */
-    private float[] scoreBatch(String query, List<String> documents, Gate gate, RerankDeadline deadline)
-            throws Exception {
-        var testScorerFactory = testScorer;
-        SubBatchScorer scorer = testScorerFactory != null
-                ? testScorerFactory.apply(query, documents)
-                : (from, to) -> scoreSubBatch(query, documents.subList(from, to));
-        return scoreGated(documents.size(), gate, deadline, scorer);
-    }
-
-    /**
-     * Scores {@code [0, total)} in sub-batches of {@code subBatchSize}, each under a permit from {@code gate}
-     * and within this rerank's deadline. Package-private: the model-free seam of the deadline tests.
-     *
-     * <p>The deadline is checked before each sub-batch's permit is taken, so the check holds nothing, and the
-     * permit wait is bounded by what is left of the deadline. A wait that the deadline cut short and a check
-     * that found the deadline passed both end the rerank with {@link RerankDeadlineExceededException}, naming
-     * the sub-batches already scored (their scores are not returned).
-     */
-    float[] scoreGated(int total, Gate gate, RerankDeadline deadline, SubBatchScorer scorer) throws Exception {
-        deadline.begin();
-        int subBatches = (total + subBatchSize - 1) / subBatchSize;
-        return scoreInSubBatches(total, subBatchSize, (from, to) -> {
-            int done = from / subBatchSize;
-            if (deadline.expired()) {
-                throw deadlineExceeded(done, subBatches, deadline);
-            }
-            Held permit;
-            try {
-                permit = deadline.bounded()
-                        ? gate.acquire(done + 1, subBatches, deadline.remainingNanos())
-                        : gate.acquire(done + 1, subBatches);
-            } catch (WaitBudgetExpiredException e) {
-                throw deadlineExceeded(done, subBatches, deadline);
-            }
-            try (permit) {
-                // The wait may have used up the time that was left: do not start a sub-batch past the deadline.
-                if (deadline.expired()) {
-                    throw deadlineExceeded(done, subBatches, deadline);
-                }
-                return scorer.score(from, to);
+    private float[] scoreBatch(String query, List<String> documents, Gate gate) throws Exception {
+        int subBatches = (documents.size() + subBatchSize - 1) / subBatchSize;
+        return scoreInSubBatches(documents.size(), subBatchSize, (from, to) -> {
+            try (Held permit = gate.acquire(from / subBatchSize + 1, subBatches)) {
+                return scoreSubBatch(query, documents.subList(from, to));
             }
         });
-    }
-
-    private static RerankDeadlineExceededException deadlineExceeded(int done, int subBatches, RerankDeadline deadline) {
-        return new RerankDeadlineExceededException(deadline.limit(), done, subBatches, deadline.elapsedMs());
     }
 
     /**
@@ -608,15 +473,6 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
             this.tokenizer = t;
             this.initialized = true;
         }
-    }
-
-    /**
-     * Test seam (GH #1716): mark the reranker loaded and score each sub-batch with the scorer that
-     * {@code factory} builds for the call, so a model-free test drives {@link #rerank} through the real
-     * validation, gate, deadline and top-k path. Not reachable from production code.
-     */
-    void adoptScorerForTest(BiFunction<String, List<String>, SubBatchScorer> factory) {
-        this.testScorer = factory;
     }
 
     /** Release the native session/tokenizer (tests; production holds process lifetime). */

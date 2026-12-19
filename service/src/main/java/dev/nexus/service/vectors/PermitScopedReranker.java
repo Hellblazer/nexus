@@ -43,29 +43,6 @@ interface PermitScopedReranker extends Reranker {
          * @throws AdmissionInterruptedException the waiting thread was interrupted (its interrupt flag is set)
          */
         Held acquire(int subBatch, int subBatches);
-
-        /**
-         * {@link #acquire(int, int)} that gives up once {@code maxWaitNanos} have passed, so a rerank with a
-         * deadline does not wait for a permit past it. A gate that cannot bound its wait ignores the limit.
-         *
-         * @throws WaitBudgetExpiredException the limit passed before a permit was free; no permit is held
-         */
-        default Held acquire(int subBatch, int subBatches, long maxWaitNanos) {
-            return acquire(subBatch, subBatches);
-        }
-    }
-
-    /**
-     * The wait for a permit ended because the caller's own time limit passed, not because the admission queue
-     * outlasted its interactive timeout (that is an {@link OnnxAdmissionTimeoutException}, a 503).
-     */
-    final class WaitBudgetExpiredException extends RuntimeException {
-
-        private static final long serialVersionUID = 1L;
-
-        WaitBudgetExpiredException() {
-            super("the rerank's time limit passed while it waited for a local ONNX admission permit", null, false, false);
-        }
     }
 
     /** A permit held for one step. Close it once, in a try-with-resources: that gives the permit back. */
@@ -86,17 +63,9 @@ interface PermitScopedReranker extends Reranker {
     }
 
     /**
-     * {@link Reranker#rerank} with the permit taken from {@code gate} for each step and given back after it,
-     * within {@code deadline}, which the caller shares across the calls of one search (GH #1716). A refused or
-     * interrupted {@link Gate#acquire} ends the whole rerank with that exception, as it came from the gate: no
-     * partial scores return. Abstract, so an implementor cannot drop the deadline by not overriding it.
-     *
-     * @param deadline from {@link Reranker#newDeadline()}, or null for a limit of this call alone
+     * {@link Reranker#rerank} with the permit taken from {@code gate} for each step and given back after it.
+     * A refused or interrupted {@link Gate#acquire} ends the whole rerank with that exception, as it came from
+     * the gate: no partial scores return.
      */
-    List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate, RerankDeadline deadline);
-
-    /** {@link #rerank(String, List, Integer, Gate, RerankDeadline)} with a limit of this call alone. */
-    default List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
-        return rerank(query, documents, topK, gate, newDeadline());
-    }
+    List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate);
 }

@@ -31,7 +31,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Vector HTTP endpoints — pgvector serving surface (RDR-155 P4a.2, bead nexus-1k8s1).
@@ -157,11 +156,6 @@ public final class VectorHandler implements HttpHandler {
     private final EmbedderRouter      embedderRouter;
     private final PgVectorRepository  pgRepo;
     private final RerankStage         rerankStage;
-
-    /** Test seam (GH #1716): the stage this handler's constructor built, so a wiring test can see its cap. */
-    RerankStage rerankStage() {
-        return rerankStage;
-    }
     private final OwnerlessWritePolicy ownerlessWritePolicy;
     /** RDR-236 Step 2a (nexus-6pfgb.66): the log-mode chunk-metadata allow-list the two metadata-writing routes ask. */
     private final ChunkKeyAllowlistCheck chunkKeyCheck;
@@ -268,7 +262,7 @@ public final class VectorHandler implements HttpHandler {
         this.chunkKeyCheck = java.util.Objects.requireNonNull(chunkKeyCheck, "chunkKeyCheck");
         this.embedderRouter = embedderRouter;
         this.pgRepo         = pgRepo;
-        this.rerankStage    = new RerankStage(reranker, RerankStage.maxLexicalExtrasFromEnv(System::getenv));
+        this.rerankStage    = new RerankStage(reranker);
         this.ownerlessWritePolicy = ownerlessWritePolicy;
         this.keyedSweep     = requestLedger == null ? null : new KeyedSweep(requestLedger);
     }
@@ -1119,18 +1113,6 @@ public final class VectorHandler implements HttpHandler {
     private void sendSearchResult(HttpExchange ex, Map<String, Object> body, String queryText,
                                   PgVectorRepository.Tokened<List<Map<String, Object>>> result)
             throws IOException {
-        sendSearchResult(ex, body, queryText, result, false);
-    }
-
-    /**
-     * @param honourRerankSkipIds true only for {@code /hybrid-search}: the {@code rerank_skip_ids} field is read
-     *                            and validated there. On the other four routes it stays unread, as any field they
-     *                            do not take is.
-     */
-    private void sendSearchResult(HttpExchange ex, Map<String, Object> body, String queryText,
-                                  PgVectorRepository.Tokened<List<Map<String, Object>>> result,
-                                  boolean honourRerankSkipIds)
-            throws IOException {
         emitTokenUsage(ex, result.tokens());
         emitSkippedCollections(ex, result.skippedCollections());
         boolean rerank     = optBool(body, "rerank", false);
@@ -1140,9 +1122,7 @@ public final class VectorHandler implements HttpHandler {
                     "rerank_top_k requires \"rerank\": true — set both or neither");
         }
         Integer rerankMaxCandidates = optRerankMaxCandidates(body, rerank);
-        Set<String> rerankSkipIds = honourRerankSkipIds ? optRerankSkipIds(body, rerank) : null;
-        Object payload = rerank ? rerankStage.applySkipping(queryText, result.value(), rerankTopK,
-                                                            rerankMaxCandidates, rerankSkipIds)
+        Object payload = rerank ? rerankStage.apply(queryText, result.value(), rerankTopK, rerankMaxCandidates)
                                 : result.value();
         HttpUtil.send(ex, 200, json(payload));
     }
@@ -1170,7 +1150,7 @@ public final class VectorHandler implements HttpHandler {
 
         var hybridResult = repo.hybridSearchWithTokens(tenant, queryText, collections, nResults, where,
                                                        includeSourceUri, chashAllow, excludeSensitive);
-        sendSearchResult(ex, body, queryText, hybridResult, true);
+        sendSearchResult(ex, body, queryText, hybridResult);
         admitToQueryRing(tenant, hybridResult.queryVector());
     }
 
@@ -3339,33 +3319,6 @@ public final class VectorHandler implements HttpHandler {
                     "field 'rerank_max_candidates' must be at least 1, got " + v);
         }
         return v;
-    }
-
-    /**
-     * The optional {@code rerank_skip_ids} request field of {@code /hybrid-search} (GH #1716): ids of rows the
-     * caller already holds, which are not scored, see {@link RerankStage#applySkipping}. Absent or null means
-     * none, and then no cap applies either. An empty list is present: the caller opts in with nothing to skip.
-     * Like {@code rerank_max_candidates} it is a caller error (400) without {@code "rerank": true}, and when
-     * it is not a list of strings.
-     */
-    private Set<String> optRerankSkipIds(Map<String, Object> body, boolean rerank) {
-        Object val = body.get("rerank_skip_ids");
-        if (val == null) return null;
-        if (!rerank) {
-            throw new IllegalArgumentException(
-                    "rerank_skip_ids requires \"rerank\": true — set both or neither");
-        }
-        if (!(val instanceof List<?> list)) {
-            throw new IllegalArgumentException("field 'rerank_skip_ids' must be a list of strings");
-        }
-        Set<String> ids = new java.util.HashSet<>(list.size() * 2);
-        for (Object item : list) {
-            if (!(item instanceof String id)) {
-                throw new IllegalArgumentException("field 'rerank_skip_ids' must be a list of strings");
-            }
-            ids.add(id);
-        }
-        return ids;
     }
 
     /** Optional integer field; null → null (no-filter on that dimension). */

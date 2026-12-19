@@ -131,9 +131,9 @@ final class TenantKeyedStateTables {
         keyed.put("ManifestFillJobs.Progress.snapshot", MANIFEST_FILL_JOBS);   // a job's progress: counts and a cursor
 
         // Not keyed: each with the reason it holds nothing a reset must clear.
-        notKeyed.put("EngineJobs.Job.state", "a job's lifecycle enum (running, done, failed); no tenant's data, and the job that holds it is evicted under EngineJobs.jobs");
+        notKeyed.put("EngineJobs.Job.state", "a job's lifecycle enum (running, done, failed); no tenant's data, and the "
+            + "job that holds it is evicted under EngineJobs.jobs");
         notKeyed.put("NexusService.chunkKeysSweepForTests", TEST_HOOK);
-        notKeyed.put("CrossEncoderReranker.testScorer", TEST_HOOK);   // GH #1716: a model-free scorer factory, set only by tests
         notKeyed.put("PciRedRemedyPolicy.override", TEST_HOOK);
         notKeyed.put("ExecuteListenerSeam.factory", TEST_HOOK);   // RDR-264 notice tests count statements through it
         notKeyed.put("TupleWaitRegistry.boardReadRefused", COUNTER);   // RDR-264: board-read park-cap refusals since boot

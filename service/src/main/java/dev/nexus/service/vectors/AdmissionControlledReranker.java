@@ -3,7 +3,6 @@
 package dev.nexus.service.vectors;
 
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * nexus-00wsf residual, review round 2 (finding 4: {@code CrossEncoderReranker}
@@ -58,92 +57,34 @@ public final class AdmissionControlledReranker implements Reranker {
      * A {@link PermitScopedReranker} (the local cross-encoder, the only reranker wrapped in production) takes
      * a permit for each sub-batch, so a wide rerank never holds one across the whole call (GH #1716). Any
      * other delegate keeps one permit for the whole call. The semaphore is fair, so a waiter queued while a
-     * sub-batch runs is served before the rerank's next acquire. The gate also takes the rerank's remaining
-     * time as a bound on the wait, so a rerank with a deadline does not queue past it.
+     * sub-batch runs is served before the rerank's next acquire.
      */
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK) {
-        return rerank(query, documents, topK, delegate.newDeadline());
-    }
-
-    @Override
-    public RerankDeadline newDeadline() {
-        return delegate.newDeadline();
-    }
-
-    @Override
-    public List<Scored> rerank(String query, List<String> documents, Integer topK, RerankDeadline deadline) {
         if (delegate instanceof PermitScopedReranker scoped) {
-            return scoped.rerank(query, documents, topK, new PermitScopedReranker.Gate() {
-                @Override
-                public PermitScopedReranker.Held acquire(int subBatch, int subBatches) {
-                    return AdmissionControlledReranker.this.acquire(what(subBatch, subBatches), UNBOUNDED);
-                }
-
-                @Override
-                public PermitScopedReranker.Held acquire(int subBatch, int subBatches, long maxWaitNanos) {
-                    return AdmissionControlledReranker.this.acquire(what(subBatch, subBatches), maxWaitNanos);
-                }
-
-                private String what(int subBatch, int subBatches) {
-                    return "interactive rerank sub-batch " + subBatch + " of " + subBatches;
-                }
-            }, deadline);
+            return scoped.rerank(query, documents, topK, (subBatch, subBatches) ->
+                    acquire("interactive rerank sub-batch " + subBatch + " of " + subBatches));
         }
-        try (PermitScopedReranker.Held held = acquire("interactive rerank", UNBOUNDED)) {
-            return delegate.rerank(query, documents, topK, deadline);
+        try (PermitScopedReranker.Held held = acquire("interactive rerank")) {
+            return delegate.rerank(query, documents, topK);
         }
     }
 
-    /** The {@code maxWaitNanos} of an acquire with no limit of its own. */
-    private static final long UNBOUNDED = Long.MAX_VALUE;
-
-    /**
-     * One permit, by the interactive (bounded wait) or the blocking policy; close the result to release it.
-     * The close gives the permit back once: a second close is a no-op, because the semaphore counts every
-     * release and one extra would raise the cap on concurrent ONNX work for good (GH #1716).
-     *
-     * @param maxWaitNanos the caller's own time limit on the wait, or {@link #UNBOUNDED}. When it is no longer
-     *                     than the interactive timeout it ends the wait (a tie goes to the deadline), and the refusal is a
-     *                     {@link PermitScopedReranker.WaitBudgetExpiredException}, not an admission timeout.
-     */
-    private PermitScopedReranker.Held acquire(String what, long maxWaitNanos) {
+    /** One permit, by the interactive (bounded wait) or the blocking policy; close the result to release it. */
+    private PermitScopedReranker.Held acquire(String what) {
         try {
             if (interactive) {
-                long waitMs = admission.queryTimeoutMs();
-                boolean limitedByCaller = false;
-                if (maxWaitNanos != UNBOUNDED) {
-                    long limitMs = ceilMillis(maxWaitNanos);
-                    if (limitMs <= waitMs) {
-                        waitMs = limitMs;
-                        limitedByCaller = true;
-                    }
-                }
-                if (!admission.tryAcquire(waitMs)) {
-                    if (limitedByCaller) {
-                        throw new PermitScopedReranker.WaitBudgetExpiredException();
-                    }
+                if (!admission.tryAcquire(admission.queryTimeoutMs())) {
                     throw LocalOnnxAdmission.admissionTimeoutException(what, admission.queryTimeoutMs());
                 }
-            } else if (maxWaitNanos == UNBOUNDED) {
+            } else {
                 admission.acquireInterruptible();
-            } else if (!admission.tryAcquire(ceilMillis(maxWaitNanos))) {
-                throw new PermitScopedReranker.WaitBudgetExpiredException();
             }
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             throw new PermitScopedReranker.AdmissionInterruptedException(
                     "interrupted awaiting local ONNX admission for " + what, ie);
         }
-        AtomicBoolean released = new AtomicBoolean();
-        return () -> {
-            if (released.compareAndSet(false, true)) {
-                admission.release();
-            }
-        };
-    }
-
-    private static long ceilMillis(long nanos) {
-        return nanos <= 0L ? 0L : (nanos + 999_999L) / 1_000_000L;
+        return admission::release;
     }
 }
