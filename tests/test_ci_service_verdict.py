@@ -153,7 +153,7 @@ class _Tree:
 def test_the_walk_is_bounded_like_the_workflows_same_tree_check() -> None:
     assert sv.SAME_TREE_WALK == 50
     workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "service-ci.yml").read_text()
-    assert f'git rev-list -n {sv.SAME_TREE_WALK} "$tag"' in workflow, "the constant cites service-ci.yml's same-tree walk"
+    assert f'git rev-list --first-parent -n {sv.SAME_TREE_WALK} "$tag"' in workflow, "the constant cites service-ci.yml's same-tree walk"
     t = _Tree(["T"] * 3)
     t.verdict()
     assert t.rev_list_n == [sv.SAME_TREE_WALK]

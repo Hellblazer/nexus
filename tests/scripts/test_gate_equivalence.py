@@ -157,3 +157,77 @@ def test_proof_legs_belong_to_the_push_gate(repo: Path, leg: str) -> None:
     result = report(repo, leg, tree)
     assert result.returncode == 2 and "invalid choice" in result.stderr, result
     assert "EQUIVALENT" not in result.stdout
+
+
+# ---- deep-cut follow-ups (nexus-zzbtl.16) ----------------------------------------------------------------------------------
+
+def _concrete(entry: str) -> str:
+    """A path one input entry selects: a file is itself, a directory gets a file, a prefix gets a longer name."""
+    return entry + "x" if entry.endswith("/") else entry.removesuffix("*") + "x" if entry.endswith("*") else entry
+
+
+def _entries() -> list[tuple[str, str]]:
+    import gate_equivalence as ge
+
+    return [(leg, entry) for leg in sorted(ge._INPUTS) for entry in ge._INPUTS[leg]]
+
+
+@pytest.mark.parametrize(("leg", "entry"), _entries())
+def test_every_input_entry_of_every_leg_moves_that_legs_verdict(repo: Path, leg: str, entry: str) -> None:
+    import gate_equivalence as ge
+
+    tree = commit(repo, "service/A.java")
+    path = _concrete(entry)
+    if path != "service/A.java":
+        commit(repo, path)
+    else:
+        commit(repo, path, "changed again")
+    got = ge.compare(repo, leg, tree, "HEAD")
+    assert path in got.changed, f"{leg}: an edit to {path} (from {entry}) is not in its changed list {got.changed}"
+
+
+def test_a_missing_git_binary_is_unverified_exit_2_not_a_traceback(repo: Path, tmp_path: Path) -> None:
+    commit(repo, "service/A.java")
+    empty = tmp_path / "no-git-here"
+    empty.mkdir()
+    result = subprocess.run([sys.executable, str(SCRIPT), "--leg", "engine", "HEAD", "HEAD"], cwd=repo, capture_output=True, text=True,
+                            check=False, env={**ENV, "PATH": str(empty)})
+    assert result.returncode == 2 and result.stderr.startswith("UNVERIFIED engine: git "), result
+    assert "Traceback" not in result.stderr and "EQUIVALENT" not in result.stdout
+
+
+def test_a_long_differs_list_names_a_bounded_number_of_paths_and_the_full_count(repo: Path) -> None:
+    import gate_equivalence as ge
+
+    tree = commit(repo, "service/A.java")
+    total = ge.MAX_LISTED + 25
+    for i in range(total):
+        (repo / "service" / f"F{i:03d}.java").write_text("x")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "many")
+    result = report(repo, "engine", tree)
+    assert result.returncode == 0 and result.stdout.startswith("DIFFERS engine "), result
+    assert f"changed={total} " in result.stdout, "the count is the full count"
+    assert result.stdout.count('"service/F') == ge.MAX_LISTED and result.stdout.rstrip().endswith("+25 more"), result.stdout[-200:]
+
+
+def test_the_java_leg_covers_every_repo_file_outside_service_the_java_tests_read() -> None:
+    """The engine-java inputs were hand-copied; a Java test that starts reading another repo file would leave them short. Scan the tests'
+    ``Path.of("..", ...)`` reads and require each to be covered by an input entry (a directory read: some entry under it)."""
+    import re
+
+    import gate_equivalence as ge
+
+    root = Path(__file__).resolve().parents[2]
+    reads: set[str] = set()
+    pattern = re.compile(r'Path\.of\(\s*"\.\."((?:\s*,\s*"[^"]+")+)\s*\)')
+    for java in (root / "service" / "src" / "test").rglob("*.java"):
+        for match in pattern.finditer(java.read_text(encoding="utf-8")):
+            reads.add("/".join(re.findall(r'"([^"]+)"', match.group(1))))
+    assert len(reads) >= 10, f"the scan found only {sorted(reads)}: the census is vacuous"
+    entries = ge._INPUTS["engine-java"]
+
+    def covered(read: str) -> bool:
+        return any(read == e or (e.endswith(("/", "*")) and read.startswith(e.removesuffix("*"))) or e.startswith(read + "/") for e in entries)
+
+    assert [r for r in sorted(reads) if not covered(r)] == []

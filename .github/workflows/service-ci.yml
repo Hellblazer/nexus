@@ -156,11 +156,12 @@ jobs:
               echo "::warning::the pinned ${tag} is not in this checkout; the Java suite runs"
             elif git diff --quiet "$tag" HEAD -- service/ \
                 && git diff --quiet "${{ github.event.pull_request.base.sha }}...HEAD" -- .github/workflows/service-ci.yml; then
-              # Walk back from the tag while service/ is the same tree (at most 50 commits), and
-              # take the first commit whose Java check-run succeeded.
+              # Walk back from the tag along first parents while service/ is the same tree (at most 50
+              # commits), and take the first commit whose Java check-run succeeded. First parents only:
+              # a back-merge of main would otherwise walk into main's side and stop at its older tree.
               tree="$(git rev-parse "${tag}:service")"
               evidence=""
-              for c in $(git rev-list -n 50 "$tag"); do
+              for c in $(git rev-list --first-parent -n 50 "$tag"); do
                 [ "$(git rev-parse "${c}:service" 2>/dev/null)" = "$tree" ] || break
                 n="$(gh api -X GET "repos/${{ github.repository }}/commits/${c}/check-runs" -f check_name="$JAVA_CHECK" \
                       --jq '[.check_runs[] | select(.conclusion == "success")] | length' 2>/dev/null || true)"

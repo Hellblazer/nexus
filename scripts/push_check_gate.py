@@ -407,9 +407,23 @@ def _env() -> dict[str, str]:
     return env
 
 
+#: How long one setup-phase git call (a rev-parse, a diff, a worktree add) may run: ``NX_PUSH_GIT_TIMEOUT_S`` (a positive whole number), else this.
+#: A git that hangs (a wedged filesystem, a credential prompt) must end the gate with a line, above all in the detached meta-tests job, which
+#: blocks its signals through setup and could otherwise be stopped by nothing but a KILL.
+GIT_TIMEOUT_S = 300
+
+
+def git_timeout_s() -> int:
+    text = os.environ.get("NX_PUSH_GIT_TIMEOUT_S", "")
+    return int(text) if text.isdigit() and int(text) > 0 else GIT_TIMEOUT_S
+
+
 def _git(repo: Path, *args: str, check: bool = True) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True,
-                          env=_env(), check=False)
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True,
+                              env=_env(), check=False, timeout=git_timeout_s())
+    except subprocess.TimeoutExpired:
+        raise GateError(f"git {' '.join(args[:3])} ran past {git_timeout_s()}s and was stopped") from None
     if check and proc.returncode != 0:
         raise GateError(f"git {' '.join(args[:3])} failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
     return proc.stdout

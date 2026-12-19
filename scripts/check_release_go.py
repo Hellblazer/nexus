@@ -80,7 +80,7 @@ def _read(sha: str, repo: str) -> list[dict[str, Any]]:
 def _step_1b(runs: list[dict[str, Any]]) -> tuple[list[str], str]:
     """Problems and the counts line for engine Step 1b: every latest check-run success or skipped, and at least one."""
     if not runs:
-        return ["no check-runs"], "examined=0 skipped=0"
+        return ["pending: no check-runs on this commit yet (CI has not started on it, or the sha is not one CI saw)"], "examined=0 skipped=0"
     problems: list[str] = []
     in_flight = skipped = 0
     for run in runs:

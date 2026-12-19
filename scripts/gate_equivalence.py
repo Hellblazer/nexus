@@ -41,6 +41,11 @@ _JAVA: tuple[str, ...] = (
     "scripts/lib/", "scripts/quarantine_report.py", "scripts/ddl_ratchet.py", "scripts/native_jar_listing.py",
     "scripts/assert_integration_group_ran.py", "scripts/assert_rehearsal_ran.py", "scripts/assert_rerank_inference_ran.py",
     "scripts/assert_bge_gates_ran.py",
+    # Files the Java tests read from outside service/ (Path.of("..", ...); tests/scripts/test_gate_equivalence.py keeps this list honest).
+    "src/nexus/tables/audit-tags.toml", "src/nexus/tables/chunk-metadata-keys.toml", "scripts/release-holds.txt",
+    "scripts/sql/manifest_less_census.sql", "scripts/build_pg_bundle.sh", "scripts/build_pg_bundle_windows.py", "docs/migration-runbook.md",
+    "tests/fixtures/native_jar_listings.txt", "tests/fixtures/leaf_bloat_status_bodies.json", "tests/fixtures/pci_status_bodies.json",
+    "tests/test_changelog_continue_precondition_chunks_lint.py", "CHANGELOG.md", "changelog/unreleased/nexus-f3yqd.2.23.md",
 )
 # 3h boots this checkout's client (uv run --project REPO nx daemon service
 # start, nx doctor), so the whole wheel is an input, not just the engine
@@ -60,6 +65,10 @@ _INPUTS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: How many changed paths the DIFFERS line names; ``changed=`` is always the full count (a move of service/ can change thousands).
+MAX_LISTED = 50
+
+
 class Unverified(Exception):
     """No usable comparison (including an empty input set)."""
 
@@ -74,16 +83,20 @@ class Comparison:
 
     def report(self) -> str:
         verdict = "DIFFERS" if self.changed else "EQUIVALENT"
-        paths = " ".join(json.dumps(path) for path in self.changed)
+        paths = " ".join(json.dumps(path) for path in self.changed[:MAX_LISTED])
+        more = f" +{len(self.changed) - MAX_LISTED} more" if len(self.changed) > MAX_LISTED else ""
         return (f"{verdict} {self.leg} from={self.before[:12]} to={self.after[:12]} "
-                f"examined={self.examined} changed={len(self.changed)} {paths}").rstrip()
+                f"examined={self.examined} changed={len(self.changed)} {paths}{more}").rstrip()
 
 
 def _git(repo: Path, *args: str) -> bytes:
     env = os.environ.copy()
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"):
         env.pop(key, None)
-    result = subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args], env=env, capture_output=True)
+    try:
+        result = subprocess.run(["git", "--no-replace-objects", "-C", str(repo), *args], env=env, capture_output=True)
+    except OSError as exc:       # no git binary on PATH: nothing was compared, so nothing is equivalent
+        raise Unverified(f"git {args[0]} could not run: {exc}") from exc
     if result.returncode:
         raise Unverified(f"git {args[0]} failed: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout

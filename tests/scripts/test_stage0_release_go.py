@@ -104,7 +104,7 @@ def test_tag_with_no_check_runs_is_not_green(github, capsys):
     replies, _ = github
     replies[TAG] = pages([])
     line = tag_line(capsys)
-    assert line.startswith(REPORT) and "no check-runs" in line
+    assert line.startswith(REPORT) and "pending: no check-runs" in line, "CI that has not started is pending, not a verdict on the commit"
 
 
 def test_tag_failure_on_the_second_page_of_a_long_list_reports(github, capsys):
@@ -344,3 +344,40 @@ def test_a_timeout_or_missing_gh_reports(github, capsys, exc):
     replies, _ = github
     replies[TAG] = exc
     assert tag_line(capsys).startswith(REPORT)
+
+
+# ---- the same read through a real `gh` on PATH (nexus-zzbtl.17: the `github` fixture above replaces run_bounded itself) ----------
+
+def _fake_gh(tmp_path, monkeypatch, body: str, exit_code: int = 0, stderr: str = ""):
+    """A `gh` executable that records its argv, prints *body* and exits *exit_code*: the process boundary run_bounded really crosses."""
+    import os
+    import stat
+
+    bindir = tmp_path / "ghbin"
+    bindir.mkdir()
+    (tmp_path / "body.json").write_text(body)
+    gh = bindir / "gh"
+    gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{tmp_path}/argv"\ncat "{tmp_path}/body.json"\nprintf "%s" "{stderr}" >&2\nexit {exit_code}\n')
+    gh.chmod(gh.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    return tmp_path / "argv"
+
+
+def test_a_real_gh_process_with_green_runs_is_ok_and_is_asked_the_slurped_paginated_read(tmp_path, monkeypatch, capsys):
+    argv = _fake_gh(tmp_path, monkeypatch, pages(green(TAG)))
+    line = tag_line(capsys)
+    assert line.startswith(OK) and "examined=6 skipped=1" in line
+    asked = argv.read_text().splitlines()
+    assert asked == [f"api repos/{sv.DEFAULT_REPO}/commits/{TAG}/check-runs?per_page=100&filter=latest --paginate --slurp"]
+
+
+def test_a_real_gh_process_that_answers_no_runs_reports_pending(tmp_path, monkeypatch, capsys):
+    _fake_gh(tmp_path, monkeypatch, pages([]))
+    line = tag_line(capsys)
+    assert line.startswith(REPORT) and "pending: no check-runs" in line and "examined=0" in line
+
+
+def test_a_real_gh_process_that_fails_reports_its_exit_and_first_stderr_line(tmp_path, monkeypatch, capsys):
+    _fake_gh(tmp_path, monkeypatch, "", exit_code=4, stderr="HTTP 403: rate limit exceeded")
+    line = tag_line(capsys)
+    assert line.startswith(REPORT) and "gh exited 4: HTTP 403: rate limit exceeded" in line

@@ -151,15 +151,26 @@ def _open_lock(path: Path) -> int:
     return os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
 
 
-def _try_lock(fd: int) -> bool:
-    """Take the exclusive lock without waiting; False when another process holds it."""
+#: A probe (:func:`_held`) takes the lock for an instant to learn it is free, so a launch or a job starting in that instant finds it taken. A
+#: real holder keeps it for minutes: the starters try again this many times, this far apart, before they believe it.
+PROBE_RETRIES = 5
+PROBE_GAP_S = 0.02
+_pause = time.sleep      # the test seam for the gap between two tries
+
+
+def _try_lock(fd: int, retries: int = 0) -> bool:
+    """Take the exclusive lock without waiting; False when another process holds it. *retries* more tries, :data:`PROBE_GAP_S` apart, ride out
+    a status probe's own instant of holding it."""
     if fcntl is None:
         raise OSError("no flock on this platform: the background job is POSIX only")
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (BlockingIOError, PermissionError):
-        return False
-    return True
+    for attempt in range(retries + 1):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except (BlockingIOError, PermissionError):
+            if attempt < retries:
+                _pause(PROBE_GAP_S)
+    return False
 
 
 def _held(path: Path) -> bool:
@@ -203,7 +214,7 @@ def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, dire
     line = f"{line} log={files.log} verdict={files.verdict}"
     lock_fd = _open_lock(files.lock)
     try:
-        if not _try_lock(lock_fd):
+        if not _try_lock(lock_fd, PROBE_RETRIES):
             return Started(f"{line} (already running{_note_pid(handover.read_json(files.start))})", files, None)
         os.utime(lock_fd)   # a lock file older than the prune age is pruned; a held one must look fresh, or a later launch makes a second inode
         prior = handover.read_json(files.verdict)
@@ -340,13 +351,21 @@ def _timeout_s() -> int:
     return int(text) if text.isdigit() and int(text) > 0 else JOB_TIMEOUT_S
 
 
-def _venv_problem() -> str | None:
-    """A job run from a Python with no ``pyvenv.cfg`` has no environment to give ``uv run``, which would then build one in the throwaway tree."""
+def _venv_problem(repo: Path | None = None) -> str | None:
+    """A job run from a Python with no ``pyvenv.cfg`` has no environment to give ``uv run``, which would then build one in the throwaway tree.
+    The message names the *repo*'s own ``.venv`` (what the push script starts the job from): absent, the fix is ``uv sync`` there; present, the
+    job was started from another Python."""
     prefix = Path(sys.prefix)
     if (prefix / "pyvenv.cfg").is_file():
         return None
-    return (f"no virtual environment: {prefix} has no pyvenv.cfg, so `uv run` would build one inside the tip's tree. Start the job from a "
-            "venv's Python (the push uses <checkout>/.venv/bin/python)")
+    own = (repo / ".venv") if repo is not None else None
+    if own is None:
+        hint = "Start the job from a venv's Python (the push uses <checkout>/.venv/bin/python)"
+    elif (own / "pyvenv.cfg").is_file():
+        hint = f"{own} exists: start the job from {own}/bin/python (NX_PUSH_CHECK_PYTHON names another interpreter, or the push found none there)"
+    else:
+        hint = f"{own} does not exist: run `uv sync` in {repo} (the push starts the job from <checkout>/.venv/bin/python)"
+    return f"no virtual environment: {prefix} has no pyvenv.cfg, so `uv run` would build one inside the tip's tree. {hint}"
 
 
 def _tree_env(tree: Path) -> dict[str, str]:
@@ -587,7 +606,7 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
     signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)    # first: a signal waits in the pending set and is read between waits
     if lock_fd is None:
         lock_fd = _open_lock(lock)
-        if not _try_lock(lock_fd):
+        if not _try_lock(lock_fd, PROBE_RETRIES):
             _say(f"# stage0 meta-tests job: {lock} is held, so a job for this tree and base is running; nothing was done")
             return EXIT_LOCKED
     started = time.monotonic()
@@ -600,7 +619,7 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
         _say(f"# stage0 meta-tests job pid={os.getpid()} tip={tip} tree={tree_sha} base={base_sha} open_fds={_open_fds()}")
         route, lab_remote = meta_route()
         _say(f"# route: {route}" + (f" ({lab_remote})" if lab_remote else ""))
-        problem = _venv_problem() if route == "local" else None
+        problem = _venv_problem(repo) if route == "local" else None
         if route == "missing":
             result.update(result="unverified", detail=("lab-remote is not on PATH and this host has no lab-run, so the meta-tests were not run (they are an -n run, "
                                                        "not run on a laptop). Run the line below from a lab-remote machine, or set NX_LOCAL_HEAVY=1 to run them "
