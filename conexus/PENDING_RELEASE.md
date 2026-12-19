@@ -43,7 +43,7 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.10.5)
+## Awaiting the next release (pinned: v8.10.6)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
@@ -51,14 +51,11 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/_board_reminder.py`: the stale needs_sam reminder the mail hook runs on user prompts (nexus-xmqr2)
 - `conexus/hooks/scripts/_interpreter.py`: reexec_if_needed takes needs_nexus for the reminder's guarded import (nexus-xmqr2)
 - `conexus/hooks/scripts/mailbox_drain.py`: the mail hook runs the board reminder after it writes mail (nexus-xmqr2)
-- `conexus/hooks/scripts/_tuple_sender.py`: the sender-lookup time budget is the named constant SENDER_LOOKUP_S, still 0.5 s (nexus-c6t9v.2.10)
 - `conexus/skills/orchestration/SKILL.md`: Review Gate step 4 dispatches the confirmation pass at the fix commit, beside the fix's tests (nexus-88rql)
 
 ## Deferred to the next client release
 
 - `conexus/skills/upgrade/SKILL.md`: the pre-Postgres section says nothing treats leftover files as a migration signal, and drops the stranded banner and its acknowledge command (nexus-uy54u)
-- `codex/conexus/skills/mailbox/SKILL.md` documents idle-only wake delivery and checking for pending mail after a restart (nexus-5pxwk).
-- `codex/conexus/skills/peer-messaging/SKILL.md` explains how to rearm with catch-up and verify a reply after an upgrade (nexus-5pxwk).
 - `codex/conexus/skills/upgrade/SKILL.md`: the Codex render of the same upgrade skill change (nexus-uy54u)
 - `codex/conexus/agents/nexus-code-review-expert.toml`: the reviewer starts its final message with the exact line review-check printed; the reviewer writes no Nexus record and says which of its writes are attributable, and its parent stores the record (nexus-c6t9v.2.10, nexus-c6t9v.2.18)
 - `codex/conexus/agents/nexus-substantive-critic.toml`: the reviewer starts its final message with the exact line review-check printed; the reviewer writes no Nexus record and says which of its writes are attributable, and its parent stores the record (nexus-c6t9v.2.10, nexus-c6t9v.2.18)
