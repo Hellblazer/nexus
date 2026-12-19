@@ -1017,7 +1017,7 @@ fixed shape, and anything else falls back to the plain line. It names no action
 to take, in keeping with Open Question 1's rejection of a notice that tells the
 user to restart.
 
-### Phase 2: Session hooks, generated profiles and enforcement
+### Phase 2: Session hooks, generated profiles and enforcement (CLOSED, 2026-12-19)
 
 #### Step 7: Session and continuation hooks
 
@@ -1170,17 +1170,16 @@ would cover the parent too (inferred, not read). The rule is in the reviewer
 profiles and role skills, the brief repeats it, and a `memory_put` row or a mail
 that breaks it carries the child thread's identity. `tests/identity/test_codex_reviewer_attribution.py`
 checks the identity token a child's `memory_put` sends, at the identity layer and
-through the real tool; that the engine stamps the row and the mail sender with it
-rests on the engine's own code (`MemoryHandler`, `IdentityFence`, the tuple
-sender session), not on a Codex-layer test. Other write routes are not
+through the real tool. The attribution of the stored memory row still rests on
+the engine code (`MemoryHandler`, `IdentityFence`). Other write routes are not
 attributable (Agents and enforcement). The rule binds only the reviewer
 profiles, role skills and brief, so the parent's own Nexus writes are
 unrestricted and unchanged; whether an approval policy would bind the parent
 stays inferred, not read, since it was not adopted.
-A real child's Nexus write was not run under a live Codex: the live dispatch
-(268-research-24) gave the child no Nexus tools. Live attribution of a child
-write is owed. The sandbox still bounds filesystem writes; the rule is advice
-for Nexus writes, and the rejected-write check in Step 17 stays open.
+On 2026-12-19 a reviewer in the bundled App Server sent test mail through
+the released MCP server to a disposable engine. Its sender identity and
+session were the child's. This checks attribution of mail only. See the
+[acceptance runs](../mcp-hosts.md#codex-acceptance-runs).
 
 ### Phase 3: Desktop acceptance and failure checks
 
@@ -1250,10 +1249,11 @@ modified hook (268-research-2), a lapsed lease (268-research-22), a timeout
 at the 1.5 s read and 3 s hook values Open Question 8 set, a never-ready MCP server, a dropped role
 (268-research-18), and a rejected write against the primary checkout. Record
 hook latency. The timeout check is pinned by the stalled-transport tests of
-`tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex is still to run. The rejected-write
-check and the guards through the adapter stay deferred until the Step 11
-adapter passes the real hook parser: the guards fail open today (268-research-20),
-and Open Question 6 records that this remains open after its route was decided. Parent mode for the rejected write: read-only or workspace-write,
+`tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex is still to run.
+The [write checks](../mcp-hosts.md#codex-acceptance-runs) ran on 2026-12-19.
+The sandbox refused the primary writes. The adapter passed the real parser
+with the guards registered separately. The 8.10.6 Codex plugin registers
+no Git guard. Parent mode for the rejected write: read-only or workspace-write,
 never full access. Under full access a child's edit, commit and plain push
 landed. Under the other two modes only the sandbox stopped the writes
 (268-research-20).
@@ -1266,8 +1266,9 @@ existing hooks. Record which guardrails are enforced and which are advisory on
 each tested surface. Broader role coverage and idle wake are separate
 decisions.
 
-One row for that record is already known (nexus-c6t9v.3.13 holds the table; it is
-not written yet): the reviewer check line. `nx codex review-collect` trusts its
+The [guardrails table](../mcp-hosts.md#codex-guardrails) records tested
+surfaces and gaps (nexus-c6t9v.3.13). One advisory check is the reviewer
+check line. `nx codex review-collect` trusts its
 children's output, so a child that knows the revision can still print the check
 line without running the check. Requiring the revision closes a stale or
 wrong-target check, and it is advisory, not enforced.
@@ -1435,8 +1436,7 @@ wrong-target check, and it is advisory, not enforced.
   removes a tool from the parent as well as the child (268-research-19). The
   approval policy decided whether the reviewers' MCP writes landed
   (268-research-19); that it is thread-wide, so it covers the parent as well, is
-  inferred, not read. The desktop UI, the guards through the Codex adapter,
-  and a layout that lets a workspace-write child commit in its own worktree are
+  inferred, not read. The desktop UI and a layout that lets a workspace-write child commit in its own worktree are
   also open (268-research-20). One live dispatch ran on 2026-12-15 against the
   bundled 0.177.4 binary and the signed-in account's model (`gpt-6-luna`): a
   parent at `low` effort dispatched `nexus-code-review-expert` by `agent_type`;
@@ -1444,8 +1444,8 @@ wrong-target check, and it is advisory, not enforced.
   not, the child ran at `high`, ran `nx codex review-check`, saw the `TARGET_OK` line, and
   ended with the verdict and gate-record blocks (268-research-24;
   `tests/test_codex_reviewers_live.py`, run with `RDR268_LIVE=1`). The child had
-  no Nexus tools there, so live attribution of a child's Nexus write is owed.
-  Step 17's rejected-write check depends on the Step 11 adapter and stays deferred.
+  no Nexus tools there. The later [mail and guard runs](../mcp-hosts.md#codex-acceptance-runs)
+  used the bundled App Server and a scripted model.
 - Closed: which step is the Minimum Viable Validation? Phase 1 (Steps 1 to 6),
   as stated under Minimum Viable Validation.
 - Closed: what timeout does the prompt hook get, and does it need a breaker? The
@@ -1568,9 +1568,9 @@ wrong-target check, and it is advisory, not enforced.
   and timeout behavior are recorded. The timeout value is the one Open Question
   8 decided (Step 17); a hung engine under a live Codex is owed.
 - **Scenario**: A rejected write against the primary checkout, in a read-only or
-  workspace-write parent. **Verify**: The sandbox refuses the write. Guard
-  behaviour through the Codex adapter stays deferred until the Step 11 adapter
-  passes the real hook parser (Step 17).
+  workspace-write parent. **Verify**: The sandbox refuses the write. Record separately
+  what the installed package and the guards registered through the Step 11
+  adapter deny ([Step 17 results](../mcp-hosts.md#codex-acceptance-runs)).
 - **Scenario**: Hooks disabled. **Verify**: The skills and explicit MCP workflow
   remain usable, the Claude distribution still loads its hooks, and enforced and
   advisory guardrails are recorded for each tested surface (Step 18).
@@ -1738,3 +1738,4 @@ New Dependencies.
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): eviction releases the thread's identity (Sam chose option 2 on board ask `rdr268-held-thread`) from a background worker that retries a transient failure while the lease keeps renewing; a returning thread cancels it. The engine accepts `release` of an ephemeral identity from the data or tenant credential only when the request names the holder's own process, the data credential also with the identity's live token; this widens the data credential's scope in RDR-253 (closed), and the forgery and resume exposure is stated. Seat release and the RDR-253 verdict rules are unchanged. The bound narrows to a holder whose renewals stopped while its pid lives: a release refused for good (an older engine, a promoted seat) or a stalled process. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery (nexus-c6t9v.3.10). The prompt that meets an engine-only token refusal marks the lease, starts the thread's identity again and, for the same identity with a new token, reads once more in the read's worker, so it delivers the waiting mail when its deadline holds and otherwise shows the notice as before. The fit is evidenced by the fake engine at 1.5 s, the real local engine at 10 s and one real-engine row at 1.5 s (0.01 s and 0.06 s in two runs, both delivered without the notice); a cloud engine is expected to miss often, and the Step 17 run records it. A 401 that survives the data-credential re-mint marks the lease (mark only), and a backward wall-clock step owes a process-owned lease a refresh. Residuals named: a deadline miss (and its worker holding the ensure and tick locks), the 5 s back-off, a 401 not about the identity token, and the 404/409 fallback that binds a new identity. |
+| 2026-12-19 | Phase 2 closed. Steps 12, 17 and 18 link the child mail, sandbox, adapted guard and hooks-off runs. The graphical read-only parent is a separate Step 13 check. |

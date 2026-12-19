@@ -91,8 +91,18 @@ codex plugin list --marketplace nexus-plugins
 Each plugin is optional. `conexus` brings the Nexus, Nexus Catalog and
 Sequential Thinking servers and the skills. `sn` brings Serena (started in its
 Codex context) and Context7. `conexus-prose-edit` brings the prose-edit
-skills. Commands and agent roles from the Claude plugins appear in Codex as
-skills, named `$plugin:skill`, for example `$conexus:rdr-gate`.
+skills.
+
+### Find a skill
+
+In ChatGPT Desktop, type **@** in the Codex message box, search for
+`mailbox` or `review-code`, and select the Conexus skill. Add your request
+and send it. Some skills, including `review-code`, require explicit selection.
+
+In the interactive Codex CLI, type **$** or run `/skills`. For example,
+`$conexus:rdr-gate` selects the RDR gate skill. The `/conexus:…` commands
+belong to Claude Code. Codex exposes those workflows and agent roles as
+[skills](https://learn.chatgpt.com/docs/build-skills).
 
 ### Trust the hooks
 
@@ -136,7 +146,8 @@ The next section says what it writes and why.
 
 Start a new Codex session and ask: "Which Nexus tools can you use? List their
 names." Codex lists the Nexus tools, with names such as `search`, `store_put`
-and `memory_put`.
+and `memory_put`. This checks the servers. To check the plugin separately,
+[find a skill](#find-a-skill) in the picker.
 
 ### Update
 
@@ -336,7 +347,7 @@ reviewer already does this.
 
 ### Agent profiles and the two reviewers
 
-A Codex plugin cannot ship agent profiles, so run `nx codex install-agents` once
+To register the agent profiles, run `nx codex install-agents` once
 (`nx codex install-servers` does it too). It copies the roles' profiles into
 `$CODEX_HOME/agents`, or into a project's `.codex/agents` with `--project`, and
 `nx upgrade` refreshes them. With a profile installed, name it in `spawn_agent`'s
@@ -344,6 +355,14 @@ A Codex plugin cannot ship agent profiles, so run `nx codex install-agents` once
 that role's instructions. Pass the role's effort in `reasoning_effort` when
 `spawn_agent` accepts it. Without a profile, the child reads the role's skill
 instead.
+
+Before dispatch, check `nx codex review-collect --help`. **8.10.6** lacks
+`--revision`. On that version, add this instruction to both briefs before
+sending them. “Start your final message with the complete `TARGET_OK` line
+exactly as printed.” Omit `--revision` and its value in step 3 and compare
+both lines with the brief yourself. Hold the review if either is missing
+or differs, even if the collector reports DONE. Newer collectors also
+rely on the reviewer to report the check honestly.
 
 For an independent review, dispatch both `nexus-code-review-expert` and
 `nexus-substantive-critic`, each with `fork_turns` set to `"none"`:
@@ -359,6 +378,7 @@ For an independent review, dispatch both `nexus-code-review-expert` and
    that child only, resend the sibling's verdict, and name the new reviewer in `--child` in place of the ended one), and FAILED for a child
    that ended without a `## Verdict` block.
 
+See [what the sandbox and hooks enforce](mcp-hosts.md#codex-guardrails).
 Codex has no per-role tool limits, so the reviewers' read-only rule is advice in
 their instructions. The commands are in the [CLI reference](cli-reference.md#nx-codex-install-agents)
 and the rules in [MCP hosts](mcp-hosts.md#servers-in-your-own-codex-config-nx-codex-install-servers).

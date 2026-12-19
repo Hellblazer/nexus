@@ -3418,6 +3418,10 @@ A Codex plugin cannot ship agents, so this copies the conexus plugin's cached `a
 
 ### nx codex review-brief
 
+In 8.10.6, append this instruction to both generated briefs before dispatch.
+“Start your final message with the complete `TARGET_OK` line exactly as printed.”
+Newer briefs include this instruction.
+
 ```
 nx codex review-brief --role code-review-expert|substantive-critic --worktree DIR --task TEXT --ship-when TEXT [--pin FILE]... [--committed-only]
 ```
@@ -3433,6 +3437,10 @@ nx codex review-check --worktree PATH --head REVISION [--pin PATH=SHA256]... [--
 Run by the reviewer child from its own directory. Prints `TARGET_OK worktree=<path> head=<revision> pins=<n>` and exits 0 only when the work tree it is in has exactly the brief's physical path and full HEAD, every `--pin` file has the brief's name and SHA-256, and no changed or untracked file is left unpinned, compared whole: a sibling checkout that shares the path as a prefix, an abbreviated revision, a different file name with the same digest, and an uncommitted file the brief does not name all fail. With `--committed-only` the uncommitted changes are ignored. Anything else prints `TARGET_MISMATCH` with each difference and exits 1, and so does a directory that is not in a git work tree. The reviewer's profile tells it to stop and return the output when it is not `TARGET_OK`.
 
 ### nx codex review-collect
+
+The syntax below applies when `nx codex review-collect --help` lists
+`--revision`. On 8.10.6, omit that option and its value. Compare both
+`TARGET_OK` lines with the brief manually before accepting either verdict.
 
 ```
 nx codex review-collect --revision SHA --child ID [--child ID]... [--sent ID]...            (messages on standard input)
