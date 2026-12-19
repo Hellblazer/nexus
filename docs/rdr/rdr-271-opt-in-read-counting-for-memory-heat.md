@@ -2,10 +2,11 @@
 title: "Opt-in Read Counting for Memory Heat"
 id: RDR-271
 type: Feature
-status: draft
+status: accepted
+accepted_date: 2026-12-19
 priority: high
 author: colophon
-reviewed-by:
+reviewed-by: self
 created: 2026-12-19
 related_issues: ["nexus-1gdv0.4", "nexus-1gdv0.3"]
 ---
@@ -469,3 +470,4 @@ the meaning every current reader depends on or failed open.
 
 - 2026-12-19: Gate round 1 — PASSED (0 Critical, 7 Significant, 0 ship-blocker(s)); blob `f9188a3c06f1`; critique `nexus_rdr/271-gate-critique-2026-12-19-r1`.
 - 2026-12-19: Gate round 2 — PASSED (0 Critical, 2 Significant, 0 ship-blocker(s)); blob `c9523c40df17`; critique `nexus_rdr/271-gate-critique-2026-12-19-r2`.
+- 2026-12-19: Accepted by Sam (ask `rdr271-accept`, option 1); the two round-2 findings are required items of the implementation beads.
