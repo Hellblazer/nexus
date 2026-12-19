@@ -46,6 +46,10 @@ _JAVA: tuple[str, ...] = (
     "scripts/sql/manifest_less_census.sql", "scripts/build_pg_bundle.sh", "scripts/build_pg_bundle_windows.py", "docs/migration-runbook.md",
     "tests/fixtures/native_jar_listings.txt", "tests/fixtures/leaf_bloat_status_bodies.json", "tests/fixtures/pci_status_bodies.json",
     "tests/test_changelog_continue_precondition_chunks_lint.py", "CHANGELOG.md", "changelog/unreleased/nexus-f3yqd.2.23.md",
+    # Read through repoRoot(): DataMoveLogEventsTest, MoveNeedsOperatorIntegrationTest, CompletionStatusFieldIntegrationTest, TemplateDocLintTest.
+    "src/nexus/data_moves_health.py", "docs/agents/engine-service-release.md", "tests/fixtures/data_moves_need_operator_status/",
+    "tests/fixtures/rdr229_completion_status/", "docs/rdr/",
+    # Known limit: TemplateDocLintTest also checks that every repo path a tuple-template doc cites exists; those paths are not enumerable here.
 )
 # 3h boots this checkout's client (uv run --project REPO nx daemon service
 # start, nx doctor), so the whole wheel is an input, not just the engine

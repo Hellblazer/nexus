@@ -489,8 +489,11 @@ class Tree:
         self._remove()
 
     def _remove(self) -> None:
-        subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(self.path)], capture_output=True,
-                       env=_env(), check=False)
+        try:
+            subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(self.path)], capture_output=True,
+                           env=_env(), check=False, timeout=git_timeout_s())
+        except subprocess.TimeoutExpired:       # a git that hangs must not hold the cleanup (the detached job reaches it with its signals blocked)
+            pass
         if self.path.exists():
             gitdir = self._linked_gitdir()
             shutil.rmtree(self.path, ignore_errors=True)

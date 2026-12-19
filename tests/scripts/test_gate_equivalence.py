@@ -212,22 +212,32 @@ def test_a_long_differs_list_names_a_bounded_number_of_paths_and_the_full_count(
 
 
 def test_the_java_leg_covers_every_repo_file_outside_service_the_java_tests_read() -> None:
-    """The engine-java inputs were hand-copied; a Java test that starts reading another repo file would leave them short. Scan the tests'
-    ``Path.of("..", ...)`` reads and require each to be covered by an input entry (a directory read: some entry under it)."""
+    """The engine-java inputs were hand-copied; a Java test that starts reading another repo file would leave them short. Scan the tests' reads
+    (``Path.of("..", ...)``, ``REPO_SCRIPTS.resolve(...)`` and ``repoRoot().resolve("...")``) and require each to be covered by an input entry."""
     import re
 
     import gate_equivalence as ge
 
     root = Path(__file__).resolve().parents[2]
     reads: set[str] = set()
-    pattern = re.compile(r'Path\.of\(\s*"\.\."((?:\s*,\s*"[^"]+")+)\s*\)')
+    forms = (
+        (re.compile(r'Path\.of\(\s*"\.\."((?:\s*,\s*"[^"]+")+)\s*\)'), lambda m: "/".join(re.findall(r'"([^"]+)"', m.group(1)))),
+        (re.compile(r'REPO_SCRIPTS\s*\.resolve\("([^"]+)"\)'), lambda m: "scripts/" + m.group(1)),
+        (re.compile(r'\b(?:repoRoot\(\)|repoRoot|root)\s*\.resolve\("([^"]+)"\)'), lambda m: m.group(1)),
+    )
     for java in (root / "service" / "src" / "test").rglob("*.java"):
-        for match in pattern.finditer(java.read_text(encoding="utf-8")):
-            reads.add("/".join(re.findall(r'"([^"]+)"', match.group(1))))
-    assert len(reads) >= 10, f"the scan found only {sorted(reads)}: the census is vacuous"
+        text = java.read_text(encoding="utf-8")
+        for pattern, name in forms:
+            reads.update(name(m) for m in pattern.finditer(text))
+    # A bare directory is a base for the reads above, service/ is an input, and `root.resolve(...)` also names other roots (a model directory):
+    # only a path under a top-level repo directory is a repo read.
+    top = {"src", "docs", "tests", "scripts", "changelog", "conexus", ".github"}
+    reads = {r for r in reads if "/" in r and r.split("/", 1)[0] in top}
+    assert len(reads) >= 14, f"the scan found only {sorted(reads)}: the census is vacuous"
     entries = ge._INPUTS["engine-java"]
 
     def covered(read: str) -> bool:
-        return any(read == e or (e.endswith(("/", "*")) and read.startswith(e.removesuffix("*"))) or e.startswith(read + "/") for e in entries)
+        return any(read == e or (e.endswith("/") and read.startswith(e)) or (e.endswith("/") and read.rstrip("/") == e.rstrip("/")) for e in entries)
 
     assert [r for r in sorted(reads) if not covered(r)] == []
+    assert "scripts/build_pg_bundle.sh" in reads and "docs/agents/engine-service-release.md" in reads, "the resolve() forms were read"

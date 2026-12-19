@@ -511,7 +511,7 @@ def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, l
     signal.pthread_sigmask(signal.SIG_BLOCK, meta._SIGNALS)
     if lock_fd is None:
         lock_fd = meta._open_lock(lock)
-        if not meta._try_lock(lock_fd):
+        if not meta._try_lock(lock_fd, meta.PROBE_RETRIES):
             meta._say(f"# class-a job: {lock} is held, so a job for this tree and base is running; nothing was done")
             return meta.EXIT_LOCKED
     directory = lock.parent

@@ -103,6 +103,32 @@ def test_a_starter_that_meets_a_probes_hold_tries_again_and_a_real_holder_still_
                 pass
 
 
+def test_a_probe_that_meets_another_probes_hold_does_not_report_a_running_job_and_a_real_holder_still_does(tmp_path: Path,
+                                                                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = tmp_path / "z.lock"
+    other = mb._open_lock(lock)
+    try:
+        assert mb._try_lock(other)
+
+        def let_go(_gap: float) -> None:
+            os.close(other)
+
+        monkeypatch.setattr(mb, "_pause", let_go)
+        assert mb._held(lock) is False, "the other probe's hold lasted an instant"
+    finally:
+        try:
+            os.close(other)
+        except OSError:
+            pass
+    holder = mb._open_lock(lock)
+    try:
+        assert mb._try_lock(holder)
+        monkeypatch.setattr(mb, "_pause", lambda _gap: None)
+        assert mb._held(lock) is True
+    finally:
+        os.close(holder)
+
+
 def test_starts_never_mistake_a_concurrent_status_probe_for_a_running_job(tmp_path: Path) -> None:
     """The real probe on another thread, hard: every start that rides it out gets the lock (a started lock is released again to go on)."""
     lock = tmp_path / "y.lock"

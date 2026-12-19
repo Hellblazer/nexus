@@ -182,7 +182,7 @@ def _held(path: Path) -> bool:
     if fd < 0:
         return False
     try:
-        return not _try_lock(fd)
+        return not _try_lock(fd, PROBE_RETRIES)      # another probe's instant of holding it is not a job
     except OSError:
         return False
     finally:
