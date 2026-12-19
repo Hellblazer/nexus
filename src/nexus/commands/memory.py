@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import contextlib
 import os
+import sys
 from collections.abc import Generator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -158,25 +159,44 @@ def put_cmd(
     click.echo(f"{verb}: {project}/{title} (id={row_id})")
 
 
+def _both_streams_are_terminals() -> bool:
+    """True when standard input and output are both a terminal, read at call time (a test sets this)."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 @memory.command("get")
 @click.argument("entry_id", metavar="ID", required=False, type=int)
 @click.option("--project", "-p", default=None, help="Project namespace")
 @click.option("--mine", is_flag=True, default=False,
               help="Work in this identity's own project, identity/<id>: keyed by id, so a rename moves nothing.")
 @click.option("--title", "-t", default=None, help="Entry title (exact match, or unique prefix)")
-def get_cmd(entry_id: int | None, project: str | None, mine: bool, title: str | None) -> None:
+@click.option("--chosen", "force_chosen", is_flag=True, default=False,
+              help="Count this read as a chosen one (RDR-271), whatever the terminal.")
+@click.option("--not-chosen", "force_not_chosen", is_flag=True, default=False,
+              help="Do not count this read as a chosen one, even at a terminal.")
+def get_cmd(
+    entry_id: int | None, project: str | None, mine: bool, title: str | None,
+    force_chosen: bool, force_not_chosen: bool,
+) -> None:
     """Retrieve a memory entry by ID or by --project + --title.
 
     Title resolution is exact-then-prefix: if no entry matches
     --title exactly, a unique prefix match is returned. Ambiguous prefixes
     list the candidates and fail rather than picking silently.
+
+    A read counts as a chosen one (the memory heat signal, RDR-271) when
+    standard input and output are both a terminal; --chosen and --not-chosen
+    override that.
     """
+    if force_chosen and force_not_chosen:
+        raise click.UsageError("--chosen and --not-chosen cannot be used together")
+    chosen = True if force_chosen else False if force_not_chosen else _both_streams_are_terminals()
     project = _mine(project, mine)
     if entry_id is None and not (project and title):
         raise click.UsageError("provide an ID or --project (or --mine) and --title")
     with t2_handle() as db:
         if entry_id is not None:
-            result = db.memory.get(id=entry_id)
+            result = db.memory.get(id=entry_id, chosen=chosen)
             if result is None:
                 raise click.ClickException(
                     f"entry not found — id={entry_id}. "
@@ -184,7 +204,7 @@ def get_cmd(entry_id: int | None, project: str | None, mine: bool, title: str | 
                 )
             click.echo(result["content"])
             return
-        resolved, candidates = db.memory.resolve_title(project=project, title=title)
+        resolved, candidates = db.memory.resolve_title(project=project, title=title, chosen=chosen)
         hint = "" if resolved is not None or candidates else _quarantined_hint(db, project, title)
     if resolved is not None:
         click.echo(resolved["content"])

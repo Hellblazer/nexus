@@ -8173,7 +8173,7 @@ def memory_get(
         with _t2_ctx() as db:
             if title:
                 entry, candidates = db.resolve_title(
-                    project=project, title=title,
+                    project=project, title=title, chosen=True,
                 )
                 if entry is not None:
                     return (
