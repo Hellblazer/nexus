@@ -870,7 +870,7 @@ def _ready_beads_block(cwd: Path) -> list[str]:
 def _nx_memory_titles_block(repo: str) -> list[str]:
     """Return nx-memory title lines for the ``<repo>_active`` project.
 
-    Shells to ``nx memory get --project <repo>_active --title ""``.
+    Shells to ``nx memory list --project <repo>_active``.
 
     Args:
         repo: The RAW repo basename (``cwd.name``), matching the
@@ -888,11 +888,11 @@ def _nx_memory_titles_block(repo: str) -> list[str]:
     header = f"### nx memory ({proj_active}) titles"
     try:
         output = _check_output(
-            nx_argv("memory", "get", "--project", proj_active, "--title", ""),
+            nx_argv("memory", "list", "--project", proj_active),
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
-        lines = output.splitlines()[:15] if output else []
+        lines = output.splitlines()[:15] if output != "No entries found." else []
         return [header] + lines if lines else [header, "(no active-project memory)"]
     except Exception:  # noqa: BLE001 — preamble block builder: degrade to placeholder text rather than crash CLI
         return [header, "(no active-project memory)"]
