@@ -99,6 +99,13 @@ In ChatGPT Desktop, type **@** in the Codex message box, search for
 `mailbox` or `review-code`, and select the Conexus skill. Add your request
 and send it. Some skills, including `review-code`, require explicit selection.
 
+With Conexus 8.10.6, the Codex runtime bundled with Desktop can cut a long
+skill short. In our [mailbox test](mcp-hosts.md#codex-acceptance-runs), the
+selected text ended before the reply and consent checks. After selecting
+`mailbox`, include this in your request. “Read the entire SKILL.md at the
+path supplied with this skill before checking my mail.” If Codex cannot
+read the file, stop before claiming a message.
+
 In the interactive Codex CLI, type **$** or run `/skills`. For example,
 `$conexus:rdr-gate` selects the RDR gate skill. The `/conexus:…` commands
 belong to Claude Code. Codex exposes those workflows and agent roles as

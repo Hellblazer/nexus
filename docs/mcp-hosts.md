@@ -272,7 +272,12 @@ with ChatGPT Desktop. Each row covers only the operations described here.
   used a different server configuration. Do not rely on `never` to block mail.
 - **Hooks.** Disabling all five left the same skill inventory. The harness
   sent, read, claimed and acknowledged mail explicitly against a loopback
-  fixture. The Claude manifest and hook smoke tests passed separately.
+  fixture. In a second run the selected `mailbox` text ended mid-word.
+  The scripted model requested the [full skill file](codex.md#find-a-skill)
+  from the supplied path. We verified the reply and consent rules in the
+  result. A standalone MCP peer then received the correlated reply through
+  a local PostgreSQL engine. The Claude manifest and hook smoke tests
+  passed separately.
   The [Stop parser test](../tests/test_codex_hook_parser_live.py) ran in
   a full-access test thread. It fed the handler a synthetic edit transcript
   and replayed its output. Codex continued the scripted turn once. The
