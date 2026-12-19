@@ -102,18 +102,29 @@ def test_an_unattributed_late_read_still_fails_even_when_the_model_also_reads() 
     assert not ok and "began after the" in why, why
 
 
-def test_observe_counts_only_the_model_peeks_that_asked_the_engine() -> None:
-    """A peek that returned the notice quickly did not ask the engine (the breaker skipped it); one that waited did."""
+def test_observe_counts_only_the_model_peeks_whose_engine_read_the_server_sent() -> None:
+    """A model peek counts toward the breaker only when the engine saw its read. The same span with no engine request (a call the
+    harness fakes, or one that returned the fast notice) reached nothing."""
+    clock = _Clock()
+    engine = engine_mod.StubIdentityEngine(life_s=3600, clock=clock)
     asked = ModelCall(tool="mailbox_peek", started_s=1.3, completed_s=3.2, id="asked", floor_s=1.2, arguments={}, failed=False,
                       unchecked=False)
     skipped = ModelCall(tool="mailbox_peek", started_s=3.3, completed_s=3.4, id="skipped", floor_s=1.2, arguments={}, failed=False,
                         unchecked=True)
-    prompt = Prompt(text="p", at_s=3.5, turn_status="completed", hook={"x": 1}, hook_started_s=1.0, hook_completed_s=1.2,
-                    model_input="", tool_calls=(asked, skipped))
-    session = SimpleNamespace(prompt=lambda _text: prompt)
-    engine = engine_mod.StubIdentityEngine(life_s=3600, clock=_Clock())
-    obs, _ = hook.observe(SimpleNamespace(read_deadline_s=READ_DEADLINE_S), engine, session, "p", 0.0)
-    assert obs.model_reached == 1
+
+    def prompt_with(*calls: ModelCall) -> Prompt:
+        return Prompt(text="p", at_s=3.5, turn_status="completed", hook={"x": 1}, hook_started_s=1.0, hook_completed_s=1.2,
+                      model_input="", tool_calls=calls)
+
+    def observed(p: Prompt) -> int:
+        session = SimpleNamespace(prompt=lambda _text: p)
+        obs, _ = hook.observe(SimpleNamespace(read_deadline_s=READ_DEADLINE_S), engine, session, "p", 0.0)
+        return obs.model_reached
+
+    assert observed(prompt_with(asked, skipped)) == 0  # no engine request at all: nothing reached the server
+    clock.now = 2.0
+    engine.handle("POST", "/v1/tuples/mailbox_peek", None, {})  # the asked peek's read, inside its span
+    assert observed(prompt_with(asked, skipped)) == 1
 
 
 def test_one_failed_hook_and_one_model_failure_is_two_failures_and_the_next_hook_reads() -> None:
