@@ -509,13 +509,15 @@ class T2Database:
         project: str | None = None,
         title: str | None = None,
         id: int | None = None,
+        chosen: bool = False,
     ) -> dict[str, Any] | None:
-        return self.memory.get(project=project, title=title, id=id)
+        return self.memory.get(project=project, title=title, id=id, chosen=chosen)
 
     def resolve_title(
         self,
         project: str,
         title: str,
+        chosen: bool = False,
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
         """Resolve an entry by exact title, falling back to unique prefix match.
 
@@ -524,7 +526,7 @@ class T2Database:
         exists. Ambiguous prefix returns ``(None, candidates)`` so the
         caller can surface a clear error listing the matches.
         """
-        return self.memory.resolve_title(project=project, title=title)
+        return self.memory.resolve_title(project=project, title=title, chosen=chosen)
 
     def search(
         self,
