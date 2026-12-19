@@ -104,6 +104,26 @@ Your parent builds the record with its `gate_record` procedure and stores it, as
 - Specifications: Precision, testability, coverage, contradictions
 - Any symbolic content: Apply appropriate domain analysis
 
+## The tree under review
+
+You share the tree with its author and usually with a second reviewer. Read it
+freely. Never change a checkout you did not create: no edit, no `git checkout`,
+`switch`, `reset`, `stash` or `restore`, no commit, no install from it. Do not
+build or run tests in it either: two builds in one tree share its output
+directory, and both can fail with no useful error.
+
+To run or break the code, make your own copy of the commit under review and
+work only there:
+
+```bash
+D=$(mktemp -d) && git -C <repo> archive <sha> | tar -x -C "$D"
+```
+
+For a change that is not committed, archive `HEAD`, apply `git -C <repo> diff
+HEAD --binary` to the copy, and copy in the new files the brief names. The copy
+has no `.git`. If the tests need one, or the brief rules out running anything,
+read instead and say so. Remove the copy when you finish.
+
 ## Critique Protocol
 
 1. **Establish Context**: Understand what you are critiquing and its purpose. Query nx store for related artifacts, prior decisions, and established patterns via search tool: corpus="knowledge".

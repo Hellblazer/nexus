@@ -246,9 +246,9 @@ _OUTPUT_CAP_BYTES = 64 * 1024
 _BOARD_PROJECT = "threads"
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 #: A ``bd list`` row: optional tree glyphs, a status glyph, then the bead id (any prefix).
-_BD_ROW_RE = re.compile(r"^[\s│├└─]*[○◐●✓❄]\s+([a-z][a-z0-9_]*(?:-[a-z0-9_]+)*-[0-9a-z]{2,}(?:\.\d+)*)\s")
+_BD_ROW_RE = re.compile(r"^[\s│├└─]*[○◐●✓❄]\s+([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*-[0-9a-z]{2,}(?:\.\d+)*)\s")
 #: A bead id of any repo's prefix in a board ``ref:`` line (``nexus-v1929``, ``labrun-56v.1``).
-_REF_ID_RE = re.compile(r"\b[a-z][a-z0-9_]*-[0-9a-z]{3,}(?:\.\d+)*")
+_REF_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-[0-9a-z]{3,}(?:\.\d+)*")
 _WRITTEN_RE = re.compile(r"(?m)^- written: (\S+)\s*$")
 _TRIGGER_RE = re.compile(r"(?m)^- trigger: (.{1,32})$")
 #: Subsections of the continuation output that are not kept: the same-event SessionStart
@@ -1082,7 +1082,7 @@ def _board_facts(board: str, cwd: str | None, deadline: float, payload: object =
     lines = list(verdict.lines)
     lines.append(f"- checked {verdict.checked} ref/waiting_on line(s) against a bead, tag, CI run or PR"
                  + (f"; {verdict.unresolved} line(s) name one that no lookup answered" if verdict.unresolved else "")
-                 + (f"; {verdict.opaque} line(s) name none (a person, a branch, a deploy): read those yourself"
+                 + (f"; {verdict.opaque} line(s) name none it can look up (a person, a branch, a deploy, a bead id without its prefix, a PR without owner/repo#N): read those yourself"
                     if verdict.opaque else ""))
     if cut:
         unchecked.append(f"{cut} lookup(s) cut off by the checks' time budget")
