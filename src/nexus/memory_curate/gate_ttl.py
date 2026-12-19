@@ -31,7 +31,9 @@ from nexus.util.rdr_files import RDR_FILE_PATTERN, rdr_files, rdr_number
 SEVERITY = {"justified": 0, "partial": 1, "not-justified": 2}
 TTL_DAYS = 30
 #: The fields the TTL write must leave as they were; ``ttl`` itself must read 30.
-KEPT_FIELDS = ("content", "tags", "agent", "session", "timestamp", "access_count", "last_accessed")
+#: ``chosen_count`` and ``chosen_at`` (RDR-271) are kept by the import route's keep-on-omit rule, not sent: see ``write_ttl``.
+KEPT_FIELDS = ("content", "tags", "agent", "session", "timestamp", "access_count", "last_accessed",
+               "chosen_count", "chosen_at")
 
 
 @dataclass
@@ -352,6 +354,10 @@ def write_ttl(mem: Any, project: str, candidates: list[dict[str, Any]], fresh: d
     archived, and a TTL would retire text that has no archive. It is named, keeps no TTL, and a rerun archives its new
     text. Of the values sent, the content, tags, agent, session, ``access_count``, ``last_accessed`` and timestamp are
     the read's: a null agent or session is sent as absent so it stays NULL, and an empty ``last_accessed`` as ``None``.
+    ``chosen_count`` and ``chosen_at`` are NOT sent: an import row with no ``chosen_count`` makes the engine keep the
+    stored pair, so a chosen read that lands between the read and the import is not rolled back to the read's values.
+    ``read_back`` still checks both against the read. Against an engine without the columns the rows carry neither
+    key and nothing is compared.
     The import route itself also clears the quarantine stamps, re-stamps the row's identity with the caller and
     truncates the timestamp to the second. Never ``put``: it fills a missing agent or session from the writer's
     environment."""

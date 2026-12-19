@@ -218,13 +218,19 @@ def test_ttl_three_records_get_ttl_30_with_every_other_field_unchanged(db: T2Dat
         db.put(project=REPO, title=name, content=_rows(db)[name]["content"], tags=_rows(db)[name]["tags"],
                agent=agent, session=session)
         backdate_memory(db, REPO, name, days=3 + i)
+        if i == 1:                                                   # a person's pick: chosen_count 2, chosen_at stamped
+            db.get(project=REPO, title=name, chosen=True)
+            db.get(project=REPO, title=name, chosen=True)
         set_memory_access_count(db, REPO, name, count)
         rewrite_memory_row(db, REPO, name, last_accessed="2026-11-01T12:00:00Z")
     before = _rows(db)
     assert {before[n]["agent"] for n in names} == {"agent-a", "agent-b", "agent-c"}
+    assert [before[n]["chosen_count"] for n in names] == [0, 2, 0] and before[names[1]]["chosen_at"] != ""
     out = _phase3("nexus-t0,nexus-t1,nexus-t2")
     after = _rows(db)
     assert "ttl: wrote 3" in out
+    assert {"chosen_count", "chosen_at"} <= set(gt.KEPT_FIELDS)     # the read-back compares the pair
+    assert (after[names[1]]["chosen_count"], after[names[1]]["chosen_at"]) == (2, before[names[1]]["chosen_at"])
     for n in names:
         assert after[n]["ttl"] == 30
         assert _same_but_ttl(after[n]) == _same_but_ttl(before[n]), n      # content, tags, agent, session, timestamp,
@@ -369,7 +375,10 @@ def _sweep_after_each_import(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_readback_reports_a_row_the_sweep_already_quarantined_as_quarantined_not_a_mismatch(
         db: T2Database, monkeypatch: pytest.MonkeyPatch) -> None:
     old = _gate(db, "nexus-q1", age_days=40)                 # 40 days old, ttl 30: past its effective TTL
+    db.get(project=REPO, title=old, chosen=True)             # chosen_count 1: the quarantined row must still carry it
+    set_memory_access_count(db, REPO, old, 0)                # the read counted an access too, which would lift it past 40 d
     sent = dict(_rows(db)[old])
+    assert sent["chosen_count"] == 1 and sent["chosen_at"] != ""
     _sweep_after_each_import(monkeypatch)
     out = _phase3("nexus-q1")                                 # exit 0: nothing was lost
     assert old not in _rows(db)                               # the sweep hid it, so get_all cannot read it back
@@ -377,6 +386,7 @@ def test_readback_reports_a_row_the_sweep_already_quarantined_as_quarantined_not
     assert f"quarantined (restorable: nx memory restore" in out and old in out
     (back,) = [r for r in db.memory.list_quarantined(project=REPO) if r["title"] == old]
     assert back["ttl"] == 30 and {k: back[k] for k in gt.KEPT_FIELDS} == {k: sent[k] for k in gt.KEPT_FIELDS}
+    assert back["chosen_count"] == 1 and back["chosen_at"] == sent["chosen_at"]
 
 
 def test_readback_a_row_that_is_neither_live_nor_quarantined_is_a_mismatch(
