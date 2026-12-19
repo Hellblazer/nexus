@@ -330,7 +330,70 @@ class MemoryChosenCountTest {
         assertThat(send(token, "GET", "/v1/memory/all?project=g-bad", null).body()).isEqualTo("[]");
     }
 
+    @Test
+    void import_badChosenCountValues_are400_onBothRoutes() throws Exception {
+        var cases = new java.util.LinkedHashMap<String, java.util.function.Consumer<Map<String, Object>>>();
+        cases.put("negative", r -> r.put("chosen_count", -1));
+        cases.put("null", r -> r.put("chosen_count", null));
+        cases.put("above int range", r -> r.put("chosen_count", 2147483648L));
+        cases.put("below int range", r -> r.put("chosen_count", -2147483649L));
+        cases.put("huge", r -> r.put("chosen_count", new java.math.BigInteger("99999999999999999999")));
+        cases.put("fraction", r -> r.put("chosen_count", 1.5));
+        cases.put("string fraction", r -> r.put("chosen_count", "1.5"));
+        cases.put("access_count above int range", r -> { r.put("chosen_count", 1); r.put("access_count", 4294967297L); });
+        cases.put("access_count fraction", r -> r.put("access_count", 2.5));
+        cases.put("chosen_at null without count", r -> r.put("chosen_at", null));
+        for (var c : cases.entrySet()) {
+            var row = new java.util.LinkedHashMap<>(importRow("g-bad2", "bad2", 0, null, false));
+            c.getValue().accept(row);
+            assertThat(send(token, "POST", "/v1/memory/import", row).statusCode()).as(c.getKey()).isEqualTo(400);
+            assertThat(send(token, "POST", "/v1/memory/import_batch", Map.of("rows", List.of(row))).statusCode())
+                .as(c.getKey() + " (batch)").isEqualTo(400);
+        }
+        assertThat(send(token, "GET", "/v1/memory/all?project=g-bad2", null).body()).isEqualTo("[]");
+    }
+
+    @Test
+    void importBatch_duplicateTitle_is400_inEitherGroup_andWritesNothing() throws Exception {
+        var plain = importRow("g-dup", "dup", 0, null, false);
+        var pair = importRow("g-dup", "dup", 4, "2026-04-05T06:07:08Z", true);
+        var other = importRow("g-dup", "other", 0, null, false);
+        for (var rows : List.of(
+                List.of(plain, plain),        // same group, omitting
+                List.of(pair, pair),          // same group, carrying
+                List.of(plain, pair),         // across groups, omit first
+                List.of(pair, other, plain))) {  // across groups, pair first, a bystander between
+            var resp = send(token, "POST", "/v1/memory/import_batch", Map.of("rows", rows));
+            assertThat(resp.statusCode()).as(resp.body()).isEqualTo(400);
+            assertThat(resp.body()).contains("more than once");
+        }
+        assertThat(send(token, "GET", "/v1/memory/all?project=g-dup", null).body()).isEqualTo("[]");
+    }
+
     // ── h: the full-row routes carry both keys, "" when NULL ─────────────────
+
+    @Test
+    void searchRoutesAndResolveCandidates_carryChosenCountAndChosenAt() throws Exception {
+        put("h2-routes", "route-one", "zebra marker alpha");
+        put("h2-routes", "route-two", "zebra marker beta");
+        send(token, "POST", "/v1/memory/put",
+            Map.of("project", "h2-routes", "title", "route-tagged", "content", "zebra marker gamma", "tags", "chosen-tag"));
+        var glob = json(send(token, "POST", "/v1/memory/search_glob", Map.of("query", "zebra", "project_glob", "h2-routes*")));
+        var byTag = json(send(token, "POST", "/v1/memory/search_by_tag", Map.of("query", "zebra", "tag", "chosen-tag")));
+        var stale = json(get(token, "/v1/memory/flag_stale?project=h2-routes&idle_days=-1"));
+        var resolve = json(get(token, "/v1/memory/resolve?project=h2-routes&title=route-"));
+        var searched = json(send(token, "POST", "/v1/memory/search", Map.of("query", "zebra", "project", "h2-routes")));
+        var paged = json(send(token, "POST", "/v1/memory/search",
+            Map.of("query", "zebra", "project", "h2-routes", "limit", 10))).get("rows");
+        for (var e : Map.of("search_glob", glob, "search_by_tag", byTag, "flag_stale", stale,
+                "resolve candidates", resolve.get("candidates"), "search", searched, "search page", paged).entrySet()) {
+            assertThat(e.getValue()).as(e.getKey() + " is not empty").isNotEmpty();
+            for (JsonNode row : e.getValue()) {
+                assertThat(row.has("chosen_count")).as(e.getKey()).isTrue();
+                assertThat(row.has("chosen_at")).as(e.getKey()).isTrue();
+            }
+        }
+    }
 
     @Test
     void fullRowRoutes_carryChosenCountAndChosenAt_emptyWhenNull() throws Exception {
