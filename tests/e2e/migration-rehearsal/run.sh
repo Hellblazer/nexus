@@ -164,6 +164,17 @@ done
 { [ "$PACKAGE_UPGRADE" = 1 ] || [ "$ACQUIRE" = 1 ]; } || { echo "name a journey: --package-upgrade | --acquire" >&2; exit 2; }
 [ "$PACKAGE_UPGRADE" = 1 ] && [ "$ACQUIRE" = 1 ] && { echo "--package-upgrade and --acquire are standalone journeys (each its own entrypoint); do not combine them" >&2; exit 2; }
 
+# Gate-only opt-in (emergency patch release), checked before PREV_RELEASE is derived from the published tags so an
+# operator error is refused on its own, whatever tags this checkout carries: the engine this leg upgrades TO comes from the draft release's
+# fetched assets (lib/engine_draft.sh). --acquire is the published-bytes gate and never takes it; a draft of any
+# other tag than the one the upgrade acquires would go unused, so it is refused rather than run vacuously.
+engine_draft_check || exit 2
+if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ]; then
+  [ "$ACQUIRE" = 1 ] && { echo "--acquire exercises the PUBLISHED artifact: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
+  [ -z "$NEXUS_TARGET_RELEASE" ] || { echo "NEXUS_TARGET_RELEASE installs the PUBLISHED wheel: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
+  [ "$NX_ENGINE_FROM_DRAFT" = "$NEW_ENGINE_TAG" ] || { echo "NX_ENGINE_FROM_DRAFT=$NX_ENGINE_FROM_DRAFT is not the engine this upgrade acquires ($NEW_ENGINE_TAG): it would go unused" >&2; exit 2; }
+fi
+
 if [ "$PACKAGE_UPGRADE" = 1 ]; then
   PREV_RELEASE="${NEXUS_PREV_RELEASE:-$(_derive_prev_release)}"
   PREV_ENGINE_TAG="${NEXUS_PREV_ENGINE_TAG:-$(_derive_prev_engine_tag "$PREV_RELEASE")}"
@@ -178,15 +189,6 @@ fi
 [ "$ACQUIRE" = 1 ] && [ -z "${NEXUS_SERVICE_TAG:-}" ] && { echo "--acquire requires NEXUS_SERVICE_TAG=<published tag>, e.g. NEXUS_SERVICE_TAG=engine-service-v0.1.55 (it exercises the PUBLISHED artifact, not a local build)" >&2; exit 2; }
 [ -z "$NEXUS_TARGET_RELEASE" ] || [ "$PACKAGE_UPGRADE" = 1 ] || { echo "NEXUS_TARGET_RELEASE only applies to --package-upgrade" >&2; exit 2; }
 
-# Gate-only opt-in (emergency patch release): the engine this leg upgrades TO comes from the draft release's
-# fetched assets (lib/engine_draft.sh). --acquire is the published-bytes gate and never takes it; a draft of any
-# other tag than the one the upgrade acquires would go unused, so it is refused rather than run vacuously.
-engine_draft_check || exit 2
-if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ]; then
-  [ "$ACQUIRE" = 1 ] && { echo "--acquire exercises the PUBLISHED artifact: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
-  [ -z "$NEXUS_TARGET_RELEASE" ] || { echo "NEXUS_TARGET_RELEASE installs the PUBLISHED wheel: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
-  [ "$NX_ENGINE_FROM_DRAFT" = "$NEW_ENGINE_TAG" ] || { echo "NX_ENGINE_FROM_DRAFT=$NX_ENGINE_FROM_DRAFT is not the engine this upgrade acquires ($NEW_ENGINE_TAG): it would go unused" >&2; exit 2; }
-fi
 
 LEG="package-upgrade"
 [ "$ACQUIRE" = 1 ] && LEG="acquire"
