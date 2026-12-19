@@ -308,8 +308,19 @@ def test_ttl_an_access_between_the_listing_and_the_import_keeps_its_count(
         return done
 
     monkeypatch.setattr(gr, "write_pointer", write_then_read)
-    _phase3("nexus-ac")
+    real_import, picked = HttpMemoryStore.import_entry, []
+
+    def pick_then_import(self, **kw):
+        if not picked:                         # a person's pick lands after the fresh read, right before the import
+            picked.append(db.get(project=REPO, title=name, chosen=True))
+        return real_import(self, **kw)
+
+    monkeypatch.setattr(HttpMemoryStore, "import_entry", pick_then_import)
+    out = _phase3("nexus-ac")
     assert _rows(db)[name]["access_count"] == 1 and _rows(db)[name]["ttl"] == 30
+    # the TTL write does not send the fresh read's pair (0, none), so the pick survives, and the read-back accepts it
+    assert picked and _rows(db)[name]["chosen_count"] == 1 and _rows(db)[name]["chosen_at"] != ""
+    assert "mismatch" not in out
 
 
 def test_dry_run_counts_exactly_the_record_past_its_effective_ttl_and_writes_nothing(db: T2Database) -> None:

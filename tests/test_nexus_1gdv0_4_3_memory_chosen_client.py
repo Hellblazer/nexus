@@ -15,6 +15,7 @@ import pytest
 
 from nexus.db.t2 import T2Database
 from nexus.db.t2.http_memory_store import HttpMemoryStore, _normalize
+from nexus.memory_curate.gate_ttl import Result, read_back, write_ttl
 
 TS = "2026-12-01T10:00:00Z"
 CHOSEN_AT = "2026-12-05T08:30:00Z"
@@ -164,6 +165,92 @@ def test_chosen_at_without_chosen_count_is_refused(monkeypatch, call):
         else:
             HttpMemoryStore.build_import_row("p", "t", "c", TS, chosen_at=CHOSEN_AT)
     assert posted == []
+
+
+def _gate_result():
+    return Result(scope=None, selection=None)  # type: ignore[arg-type] — write_ttl and read_back touch neither
+
+
+class _RecordingMem:
+    def __init__(self) -> None:
+        self.imports: list[dict[str, Any]] = []
+
+    def import_entry(self, **kw: Any) -> dict[str, Any]:
+        self.imports.append(kw)
+        return {"id": 1}
+
+
+def test_write_ttl_does_not_send_the_chosen_pair(monkeypatch):
+    """The fresh read's chosen pair must stay home: sending it would roll back a chosen read that lands after the read."""
+    row = _row(chosen_count=3, chosen_at=CHOSEN_AT, tags="a", agent=None, session=None)
+    mem, res = _RecordingMem(), _gate_result()
+    sent = write_ttl(mem, "p", [{"title": "t", "timestamp": TS}], {"t": row}, {"t": "c"}, res)
+    assert list(sent) == ["t"] and len(mem.imports) == 1
+    assert "chosen_count" not in mem.imports[0] and "chosen_at" not in mem.imports[0]
+    assert mem.imports[0]["access_count"] == 2 and mem.imports[0]["ttl"] == 30
+
+
+# ── read_back: a chosen pair may rise after the read, never fall ─────────────────
+
+class _ReadBackMem:
+    def __init__(self, after: dict[str, Any]) -> None:
+        self.after = after
+
+    def get_all(self, project: str) -> list[dict[str, Any]]:
+        return [self.after]
+
+
+def _read_back(was: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    res = _gate_result()
+    read_back(_ReadBackMem(after), "p", {"t": was}, res, lambda: {})
+    return res.mismatches
+
+
+def _kept(**over: Any) -> dict[str, Any]:
+    return _row(**{"chosen_count": 2, "chosen_at": CHOSEN_AT, "ttl": 30, **over})
+
+
+LATER = "2026-12-06T08:30:00Z"
+EARLIER = "2026-12-04T08:30:00Z"
+
+
+@pytest.mark.parametrize("after_over", [
+    {},                                                          # unchanged
+    {"chosen_count": 3, "chosen_at": LATER},                     # a chosen read landed after the read
+    {"chosen_count": 3},                                         # count up, time the same
+])
+def test_read_back_accepts_a_pair_that_held_or_rose(after_over):
+    was = _row(chosen_count=2, chosen_at=CHOSEN_AT)
+    assert _read_back(was, _kept(**after_over)) == []
+
+
+def test_read_back_accepts_a_first_chosen_read_after_a_row_with_none():
+    was = _row(chosen_count=0, chosen_at="")
+    assert _read_back(was, _row(chosen_count=1, chosen_at=LATER, ttl=30)) == []
+
+
+@pytest.mark.parametrize("after_over, field", [
+    ({"chosen_count": 1}, "chosen_count"),                       # fell
+    ({"chosen_count": 0, "chosen_at": ""}, "chosen_count"),      # gone
+    ({"chosen_at": EARLIER}, "chosen_at"),                       # moved earlier
+    ({"chosen_at": ""}, "chosen_at"),                            # disappeared
+])
+def test_read_back_names_a_pair_that_fell_or_disappeared(after_over, field):
+    was = _row(chosen_count=2, chosen_at=CHOSEN_AT)
+    bad = _read_back(was, _kept(**after_over))
+    assert any(f"field {field}:" in m for m in bad), bad
+
+
+def test_read_back_still_compares_every_other_kept_field_strictly():
+    was = _row(chosen_count=2, chosen_at=CHOSEN_AT)
+    bad = _read_back(was, _kept(access_count=3))
+    assert len(bad) == 1 and "field access_count" in bad[0]
+    assert _read_back(was, _row(chosen_count=2, chosen_at=CHOSEN_AT, ttl=7))[0].count("field ttl") == 1
+
+
+def test_read_back_compares_nothing_against_an_engine_without_the_columns():
+    was = _row()                                                 # no chosen keys
+    assert _read_back(was, _row(ttl=30)) == []
 
 
 # ── _normalize (test c) ──────────────────────────────────────────────────────────
