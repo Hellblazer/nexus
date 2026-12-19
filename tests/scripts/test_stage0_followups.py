@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import sys
 import subprocess
 import threading
 import time
@@ -177,3 +178,40 @@ def test_the_no_venv_message_names_the_checkouts_own_venv(tmp_path: Path, monkey
     (good / "pyvenv.cfg").write_text("home = /x\n")
     monkeypatch.setattr(mb.sys, "prefix", str(good))
     assert mb._venv_problem(repo) is None
+
+
+# ── N6: the interpreter a linked worktree's push starts the job with ─────────
+
+def _find_python(cwd: Path, path_dir: Path) -> subprocess.CompletedProcess:
+    """Run git-push-develop.sh's own ``_check_python_ok`` and ``_check_python_find`` (cut out of the script) in *cwd*, with only git on PATH."""
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "git-push-develop.sh").read_text(encoding="utf-8")
+    start, end = script.index("_check_python_ok() {"), script.index("# ── --plan")
+    return subprocess.run(["/bin/bash", "-c", script[start:end] + "\n_check_python_find"], cwd=cwd, capture_output=True, text=True, check=False,
+                          env={"PATH": str(path_dir), "HOME": str(cwd), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+
+
+def _venv_python(root: Path) -> Path:
+    py = root / ".venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    py.chmod(py.stat().st_mode | stat.S_IXUSR)
+    return py
+
+
+def test_a_linked_worktree_with_no_venv_starts_the_job_from_the_primary_checkouts_venv(tmp_path: Path) -> None:
+    primary, wt = tmp_path / "primary", tmp_path / "wt"
+    primary.mkdir()
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], cwd=primary, check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], cwd=primary, check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(wt)], cwd=primary, check=True)
+    only_git = tmp_path / "bin"
+    only_git.mkdir()
+    (only_git / "git").symlink_to(shutil.which("git"))
+    assert _find_python(wt, only_git).stdout == "", "no venv anywhere and no python3.x on PATH: nothing to start the job from"
+    theirs = _venv_python(primary)
+    found = _find_python(wt, only_git)
+    assert found.returncode == 0 and found.stdout == str(theirs), found
+    own = _venv_python(wt)
+    assert _find_python(wt, only_git).stdout == str(own), "the worktree's own .venv still comes first"
+    assert _find_python(primary, only_git).stdout == str(theirs)

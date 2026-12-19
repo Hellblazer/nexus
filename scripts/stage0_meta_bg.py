@@ -364,7 +364,8 @@ def _venv_problem(repo: Path | None = None) -> str | None:
     elif (own / "pyvenv.cfg").is_file():
         hint = f"{own} exists: start the job from {own}/bin/python (NX_PUSH_CHECK_PYTHON names another interpreter, or the push found none there)"
     else:
-        hint = f"{own} does not exist: run `uv sync` in {repo} (the push starts the job from <checkout>/.venv/bin/python)"
+        hint = (f"{own} does not exist: run `uv sync` in {repo}, or in the primary checkout, whose .venv a linked worktree's push uses "
+                "(the push starts the job from <checkout>/.venv/bin/python)")
     return f"no virtual environment: {prefix} has no pyvenv.cfg, so `uv run` would build one inside the tip's tree. {hint}"
 
 

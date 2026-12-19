@@ -714,13 +714,16 @@ _check_python_ok() {
   "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
 }
 _check_python_find() {
-  local cand top
+  local cand top common
   if [[ -n "${NX_PUSH_CHECK_PYTHON:-}" ]]; then
     _check_python_ok "$NX_PUSH_CHECK_PYTHON" && { printf '%s' "$NX_PUSH_CHECK_PYTHON"; return 0; }
     return 1
   fi
   top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  for cand in "${top:+$top/.venv/bin/python}" python3.13 python3.12 python3.11 python3; do
+  # A linked worktree has no .venv of its own: the primary checkout's serves (the check gate's pytest_python does the same), and a
+  # python3.x with no pyvenv.cfg would give the detached meta-tests job no environment to run in.
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  for cand in "${top:+$top/.venv/bin/python}" "${common:+${common%/.git}/.venv/bin/python}" python3.13 python3.12 python3.11 python3; do
     [[ -n "$cand" ]] || continue
     if [[ "$cand" == */* ]]; then [[ -x "$cand" ]] || continue; else command -v "$cand" >/dev/null 2>&1 || continue; fi
     _check_python_ok "$cand" && { printf '%s' "$cand"; return 0; }
