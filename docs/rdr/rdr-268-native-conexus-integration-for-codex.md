@@ -1204,6 +1204,13 @@ collects with `nx codex review-collect --revision <the brief's revision>` in its
 stateless form, which writes no file; a read-only parent's zsh cannot create a here document's temporary file, so
 the messages are piped in with `printf` (268-research-24).
 
+The [reviewer part of Step 13](../mcp-hosts.md#codex-acceptance-runs)
+passed in Desktop on 2026-12-19. A workspace-write session handed the pinned guide to a new
+read-only project chat. The OS denied write access to a test file for the
+parent and both reviewers. Each reviewer returned a verdict on the same
+revision and file digest. The stateless collector returned `DONE`. This run
+did not exercise MCP write permissions.
+
 #### Step 14: MCP reload with unchanged configuration (must pass)
 
 Reload the Codex MCP server with an unchanged configuration while the identity
@@ -1366,15 +1373,15 @@ wrong-target check, and it is advisory, not enforced.
   in an MCP child's environment (268-research-3; Session context and mail), so the
   precondition that nexus-c6t9v.2.3 set, that the desktop app supplies it, is met
   by `_meta.threadId` instead (inferred from those two records). The trust path is
-  to install, then trust the hooks once in Codex. Trust resets when a hook script
-  changes, and `nx doctor` reports an untrusted or changed hook. The floor is
+  to install, then review the hooks in Codex. Check trust after each upgrade.
+  Even a version-only change can reset it. `nx doctor` reports an untrusted
+  or changed hook. The floor is
   Codex 0.177.4, the tested build, and `nx doctor` and the Codex `setup_status`
   warn below it (`FLOOR` and `_version_row` in `src/nexus/codex_doctor.py`;
   `src/nexus/mcp/_first_run.py:159-162`). The desktop-bundled binary and portable
-  package were run in disposable App Server profiles, and this RDR records no run
-  on a desktop thread other than Sam's comment, which does not name the entry
-  point. The acceptance runs of Step 1 (nexus-c6t9v.1.5) and Step 13
-  (nexus-c6t9v.1.20) are open.
+  package were first run in disposable App Server profiles. Graphical Desktop
+  checks subsequently passed for installation and trust (nexus-c6t9v.1.5),
+  peer mail (nexus-c6t9v.1.20) and independent review (nexus-c6t9v.3.4).
 - Decided for the rebind on 2026-12-14 (Sam; nexus-c6t9v.2.3), open for two
   processes: does the resumable lease keep a Codex thread's mail across every
   restart? Sam's ruling is to rebind the thread's identity. On start the MCP
@@ -1423,21 +1430,21 @@ wrong-target check, and it is advisory, not enforced.
   launcher left about one second of it (268-research-21). Step 2's measurements of
   `nx-mcp-codex` on a loaded machine and against a remote engine are owed, and they
   can move the budget.
-- Decided for the route on 2026-12-14 (Sam; nexus-c6t9v.2.2), open for the
-  desktop. The reviewers' MCP writes are restricted by an advisory rule
+- Decided for the route on 2026-12-14 (Sam, nexus-c6t9v.2.2).
+  The reviewers' MCP writes are restricted by an advisory rule
   (nexus-c6t9v.2.18); the approval-policy route is not adopted, because it
   would be thread-wide and cover the parent too (inferred, not read), and the
-  decision is revisited if Codex adds a per-role MCP restriction. What stays open is
-  whether the desktop workflow can hand a review from a writable implementation
-  session to a read-only parent with full generated reviewer profiles. Full
-  profiles load
-  (268-research-18). Codex 0.177.4 has no per-role Nexus write restriction: the
+  decision is revisited if Codex adds a per-role MCP restriction. Step 13 verified
+  the handoff to a read-only Desktop parent with both generated reviewer
+  profiles installed. Full profiles load (268-research-18). Codex 0.177.4 has
+  no per-role Nexus write restriction: the
   role file's `disabled_tools` is ignored, and a profile or thread configuration
   removes a tool from the parent as well as the child (268-research-19). The
   approval policy decided whether the reviewers' MCP writes landed
   (268-research-19); that it is thread-wide, so it covers the parent as well, is
-  inferred, not read. The desktop UI and a layout that lets a workspace-write child commit in its own worktree are
-  also open (268-research-20). One live dispatch ran on 2026-12-15 against the
+  inferred, not read. A layout that lets a workspace-write child commit
+  in its own worktree remains a separate question (268-research-20).
+  One live dispatch ran on 2026-12-15 against the
   bundled 0.177.4 binary and the signed-in account's model (`gpt-6-luna`): a
   parent at `low` effort dispatched `nexus-code-review-expert` by `agent_type`;
   the child's instructions held the whole generated profile and the parent's did
@@ -1615,9 +1622,9 @@ nexus-c6t9v.2.20, the lapse recovery in nexus-c6t9v.2.21).
 ### Assumption Verification
 
 The draft has no Critical Assumptions section, so no assumption is marked
-Verified or Unverified. The points the draft leaves unverified are open and
-listed under Open Questions: acceptance in the normal desktop UI, live reviewer
-verdicts and the push attribution. The read window, the latency budget, the notice
+Verified or Unverified. The graphical Desktop acceptance checks now include
+both live reviewer verdicts. Push attribution is separate.
+The read window, the latency budget, the notice
 and the version floor have since been decided (Open Questions 2, 4, 5, 8 and 9).
 The data-credential rebind and the lapsed-lease run were run against a real engine
 (nexus-c6t9v.2.20, .2.21), and the two-process restart case was decided and run
@@ -1668,9 +1675,10 @@ outside it (Minimum Viable Validation; Open Question 7, closed).
   The release after it adds the five hooks, `mailbox_peek` with its engine route, and the
   agent profiles (`nx codex install-agents`).
 - **IDE compatibility**: The desktop-bundled binary and the portable package
-  were exercised in disposable App Server profiles. The trust path is decided (install, then trust the
-  hooks once; Open Question 2), and the acceptance run in the normal desktop UI
-  is owed (Steps 1 and 13).
+  were exercised in disposable App Server profiles. Step 1 also passed in
+  the normal Desktop UI. We verified Step 13 there in two sessions, peer
+  mail in workspace-write mode and reviewer dispatch and collection in
+  read-only mode. Check hook trust after upgrades (Open Question 2).
 - **Incremental adoption**: The skills and MCP package remain usable with hooks
   disabled, under the conditions in Tool budget (Step 18; Alternative 1).
 - **Secret/credential lifecycle**: The prompt path exports no credential and
@@ -1739,3 +1747,4 @@ New Dependencies.
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): eviction releases the thread's identity (Sam chose option 2 on board ask `rdr268-held-thread`) from a background worker that retries a transient failure while the lease keeps renewing; a returning thread cancels it. The engine accepts `release` of an ephemeral identity from the data or tenant credential only when the request names the holder's own process, the data credential also with the identity's live token; this widens the data credential's scope in RDR-253 (closed), and the forgery and resume exposure is stated. Seat release and the RDR-253 verdict rules are unchanged. The bound narrows to a holder whose renewals stopped while its pid lives: a release refused for good (an older engine, a promoted seat) or a stalled process. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery (nexus-c6t9v.3.10). The prompt that meets an engine-only token refusal marks the lease, starts the thread's identity again and, for the same identity with a new token, reads once more in the read's worker, so it delivers the waiting mail when its deadline holds and otherwise shows the notice as before. The fit is evidenced by the fake engine at 1.5 s, the real local engine at 10 s and one real-engine row at 1.5 s (0.01 s and 0.06 s in two runs, both delivered without the notice); a cloud engine is expected to miss often, and the Step 17 run records it. A 401 that survives the data-credential re-mint marks the lease (mark only), and a backward wall-clock step owes a process-owned lease a refresh. Residuals named: a deadline miss (and its worker holding the ensure and tick locks), the 5 s back-off, a 401 not about the identity token, and the 404/409 fallback that binds a new identity. |
 | 2026-12-19 | Phase 2 closed. Steps 12, 17 and 18 link the child mail, sandbox, adapted guard and hooks-off runs. The graphical read-only parent is a separate Step 13 check. |
+| 2026-12-19 | The reviewer part of Step 13 passed in a read-only Desktop project. Step 18 records the filesystem denial separately from the advisory Nexus rule. |

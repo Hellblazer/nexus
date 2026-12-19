@@ -230,7 +230,7 @@ The sandbox does not enforce the reviewer's rule against Nexus writes.
 
 | Surface and parent | Filesystem sandbox | Git routing guards | Reviewer writes to Nexus | Review at Stop | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| Desktop chat, read-only | Not tested | Not tested | Not tested | Not tested | [Desktop scope](#codex-acceptance-runs) |
+| Desktop chat, read-only | Enforced for the parent and both reviewers on the test file | Not tested | Advisory in the briefs, no MCP writes attempted | Not tested | [Desktop review](#codex-acceptance-runs) |
 | Desktop chat, workspace-write | Not tested | Not tested | Advisory in the briefs | Not tested | [Desktop review](#codex-acceptance-runs) |
 | Desktop chat, full access | Not tested | Not tested | Not tested | Not tested | [Desktop scope](#codex-acceptance-runs) |
 | Bundled App Server, read-only | Enforced, including linked checkout | G2 enforced separately | Advisory, mail landed as the child | Not tested | [Child, adapter and mail](#codex-acceptance-runs) |
@@ -246,11 +246,20 @@ For [RDR-268](rdr/rdr-268-native-conexus-integration-for-codex.md) on
 2026-12-19 we tested Conexus 8.10.6 with Codex 0.179.0-alpha.5.1 bundled
 with ChatGPT Desktop. Each row covers only the operations described here.
 
-- **Desktop chat.** A workspace-write parent dispatched two independent
-  reviewers with instructions to leave all Nexus writes to the parent.
-  Both returned the same revision and pin count. We did not test a write
-  in that chat or run the pair in read-only or full-access Desktop chat.
-  The App Server tests used scripted responses in disposable projects.
+- **Desktop chat, read-only.** We opened a trusted temporary project with
+  `sandbox_mode = "read-only"` in its `.codex/config.toml`. Check the actual
+  parent mode before dispatch. An explicit sandbox request can override the
+  project setting. The parent and both reviewers reported read-only mode.
+  The OS denied all three attempts to open the project's README for writing.
+  The independent reviewers checked the same revision and guide digest,
+  returned two verdicts without inbox polling, and the stateless collector
+  reported `DONE`. The project configuration marked Nexus and Nexus Catalog
+  disabled. We made no MCP write attempts. We removed the project folder and
+  its trust entry after the test.
+- **Desktop chat, workspace-write.** Both reviewers returned the same revision
+  and pin count. We did not attempt a write in that chat or run the pair in
+  full-access Desktop chat. The separate App Server tests used scripted
+  responses in disposable projects.
 - **CLI and child writes.** The [CLI probe](../scripts/codex/phase3_checks.py)
   and two App Server children tried a primary edit, commit and push to a
   local bare remote. In each mode the child failed at the file, index lock
