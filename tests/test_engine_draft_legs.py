@@ -27,6 +27,7 @@ import pytest
 
 from nexus.daemon import binary_install as b
 from nexus.daemon import draft_engine as de
+from tests._tmp_root import child_env_with_tmpdir
 
 ROOT = Path(__file__).resolve().parent.parent
 FETCH = ROOT / "scripts" / "fetch_draft_engine.py"
@@ -507,8 +508,11 @@ def _wrapper(tmp_path: Path, *args: str, extra_env: dict[str, str] | None = None
         (d / de.DRAFT_MARKER).write_text(TAG + "\n", encoding="utf-8")
     tmpdir = tmp_path / "tmp"
     tmpdir.mkdir()
-    env = _scrubbed_env({"HOME": str(tmp_path / "home"), "NEXUS_TARGET_RELEASE": "9.9.9", "TMPDIR": str(tmpdir),
-                         "GH_TOKEN": "ghs_secret", **(extra_env or {})})
+    env = child_env_with_tmpdir(
+        _scrubbed_env({"HOME": str(tmp_path / "home"), "NEXUS_TARGET_RELEASE": "9.9.9",
+                       "GH_TOKEN": "ghs_secret", **(extra_env or {})}),
+        tmpdir,
+    )
     return tree, subprocess.run(
         ["bash", str(tree / "tests/e2e/upgrade-rehearsal.sh"), *args],
         capture_output=True, text=True, env=env, check=False, timeout=120,
