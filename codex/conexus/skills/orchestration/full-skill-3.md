@@ -1,6 +1,20 @@
 Part 3 of 3 of orchestration
 This part ends with the line `End of skill orchestration`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## Parallel-Orchestration Discipline (MANDATORY, multi-arc sessions)
+
+- Fleet size: more than 3 concurrent agents on one bead is a
+  stop-and-surface event (see § Scope Discipline above), not a scaling
+  decision. It is the signal the change was too big, not a reason to
+  parallelize harder.
+- Parallel arcs: multiple dev arcs may run concurrently ONLY on disjoint file sets, declared in each brief ("touch ONLY: `<files>`"; name what siblings own). One file = one arc, never two writers.
+- Shared files (PENDING_RELEASE.md, CHANGELOG, registration files): the ORCHESTRATOR edits them at commit time; agents never touch them. A per-change changelog fragment (one new file per bead, where the project uses them) is not a shared file: the agent that made the change writes it.
+- Parallel halves of one feature (e.g. engine + client): the wire contract is LOCKED verbatim in the design-of-record BEFORE dispatch; both briefs cite it; reviewers verify contract compatibility across the halves.
+- Design gate first: when a plan marks an item DESIGN DECISION FIRST, the orchestrator locks the design-of-record in T1 before any code dispatch; deviations from a plan's recommendation need the human's nod, named fallbacks do not.
+- Review at every seam: each arc gets the stacked dual review independently; cross-arc integration points get named in reviewer briefs.
+- Commit order: arcs commit pathspec-limited in dependency order (lib contract before doc text referencing it), one arc per commit.
+- service/ builds: one builder at a time. Share a mutable build-output directory across agents and serialize around it, the way you would a database migration or a generated-code directory — parallelizing it corrupts the build mid-way, it doesn't just race harmlessly. If your project has its own build mechanics (a build-lease script, required env vars, a lint that checks coverage), its own rules or contributing docs carry them; follow those.
+
 ## Quick Routing
 
 The pipeline order below is `registry.yaml`'s own `pipelines:` section, not a

@@ -1,6 +1,28 @@
 Part 2 of 3 of orchestration
 This part ends with the line `Next: full-skill-3.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## VERIFY Line Convention (MANDATORY)
+
+Every implementation or review hand-back ends with a machine-checkable VERIFY block, one line per claim, never prose (hand-backs can arrive on time and still make false claims: a report can state a change that was never made, and a gate record can omit the one test that would have caught the defect. Delivery was never the gap; verification was).
+
+Three line shapes, any number of lines, in any order:
+
+```
+VERIFY: commit=<sha>
+VERIFY: <exact command> => rc=<code> <count> passed
+VERIFY: t2=<project>/<title>
+```
+
+- `commit=<sha>` names the sha the change actually landed on — never "will land on" or a branch name.
+- `<exact command> => rc=<code> <count> passed` names the command verbatim (copy-pasteable, not paraphrased), its exit code, and the count it reported.
+- `t2=<project>/<title>` names a T2 write-back the orchestrator can `memory_get` to confirm.
+
+An agent with nothing checkable to claim (a pure read, a recommendation with no code touched) says so explicitly rather than omitting the block, so an absent block is never silently indistinguishable from "nothing to verify."
+
+The orchestrator re-runs each reported COMMAND once per round, before accepting the round — it never trusts the reported count. Reading the command line and re-running it yourself is the orchestrator's own job: a fabricated `rc=0 12 passed` line for a command that was never run, or a real but too-narrow command that would not have caught the regression it claims to verify, both read identically from the report alone.
+
+A run that was disturbed (a peer deleted its temp directory, a process under it was killed, a shared path vanished) is killed and rerun clean; its numbers are never quoted, and the hand-back says it was disturbed.
+
 ## Review Gate (caller side, MANDATORY on every implementation)
 
 The reviewers do not dispatch each other and the developer does not commit unless its brief tells it to, so you drive the gate. Do not stop at the developer's return.
@@ -104,20 +126,6 @@ blast radius exploding mid-flight (more than about 20 tests broken by one
 change, or a repair fleet forming) is a stop-and-surface point; narrowing
 without a DEVIATION line is still silent scope reduction. Applies to every
 dispatch below.
-
-## Parallel-Orchestration Discipline (MANDATORY, multi-arc sessions)
-
-- Fleet size: more than 3 concurrent agents on one bead is a
-  stop-and-surface event (see § Scope Discipline above), not a scaling
-  decision. It is the signal the change was too big, not a reason to
-  parallelize harder.
-- Parallel arcs: multiple dev arcs may run concurrently ONLY on disjoint file sets, declared in each brief ("touch ONLY: `<files>`"; name what siblings own). One file = one arc, never two writers.
-- Shared files (PENDING_RELEASE.md, CHANGELOG, registration files): the ORCHESTRATOR edits them at commit time; agents never touch them. A per-change changelog fragment (one new file per bead, where the project uses them) is not a shared file: the agent that made the change writes it.
-- Parallel halves of one feature (e.g. engine + client): the wire contract is LOCKED verbatim in the design-of-record BEFORE dispatch; both briefs cite it; reviewers verify contract compatibility across the halves.
-- Design gate first: when a plan marks an item DESIGN DECISION FIRST, the orchestrator locks the design-of-record in T1 before any code dispatch; deviations from a plan's recommendation need the human's nod, named fallbacks do not.
-- Review at every seam: each arc gets the stacked dual review independently; cross-arc integration points get named in reviewer briefs.
-- Commit order: arcs commit pathspec-limited in dependency order (lib contract before doc text referencing it), one arc per commit.
-- service/ builds: one builder at a time. Share a mutable build-output directory across agents and serialize around it, the way you would a database migration or a generated-code directory — parallelizing it corrupts the build mid-way, it doesn't just race harmlessly. If your project has its own build mechanics (a build-lease script, required env vars, a lint that checks coverage), its own rules or contributing docs carry them; follow those.
 
 
 
