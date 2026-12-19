@@ -39,13 +39,13 @@ preamble scripts, the ask path and the read-back after every `memory_put`
 all increment the counter. A threshold set on this counter would graduate
 what automation touches, not what anyone chose to use.
 
-#### Gap 2: Single-row reads have no way to stay silent
+#### Gap 2: A read cannot say that it was chosen
 
-Only `/v1/memory/search` accepts `access=silent`. Reads by id
-(`/get`), by title (`/get`) and title resolution (`/resolve`) always count,
-except title reads under the read-only board credential. Neither the CLI nor
-the MCP tools expose the silent flag, so a script that shells out to
-`nx memory get` cannot avoid counting.
+Nothing in a request tells the engine whether a person or agent chose the
+read: the MCP server, the CLI and the hooks share one client and one data
+token. Only `/v1/memory/search` accepts `access=silent`; reads by id, by
+title and title resolution always count, and neither the CLI nor the MCP
+tools expose the flag.
 
 #### Gap 3: No baseline under a meaning that graduation can use
 
@@ -56,15 +56,15 @@ graduation threshold can be chosen from them.
 
 ## Relationship to Prior RDRs
 
-- **RDR-209 (closed):** this RDR revives its deferred Phases 1 and 2 and
-  changes the meaning of its Phase 0b counter from "received by a caller" to
-  "chosen by a person or agent". Phase 1's criterion and mark and Phase 2's
-  TTL rule keep their form; their thresholds come from the new baseline.
-- **RDR-057:** its access-weighted TTL extension reads the same counter.
-  Rows read only by automation lose that extension (at most the 232 rows that
-  carry a TTL today; RDR-209 Gap 5 already calls the extension a defect).
-- **RDR-253 / wire contract:** changing the default of `/get` and
-  `/resolve` is a wire change; it gets a wire-contract ledger entry.
+- **RDR-209 (closed):** this RDR revives its deferred Phases 1 and 2. Its
+  Phase 0b counter, `access_count`, keeps its meaning ("received by a
+  caller"). Heat for graduation moves to a new counter of chosen reads.
+  Phase 1's criterion and mark and Phase 2's TTL rule keep their form and
+  read the new counter; their thresholds come from it.
+- **RDR-057:** its access-weighted TTL extension, `flag-stale` and the cold
+  report keep reading `access_count`, unchanged.
+- **Wire contract:** the new read parameter is additive; it gets a
+  wire-contract ledger entry marked `[additive]`.
 
 ## Context
 
@@ -124,61 +124,78 @@ was unknown.
 
 ### Approach
 
-Make counting opt-in. Every read is silent unless the caller says it was a
-chosen read. Then take a new baseline at the engine deploy, re-census after
-an interval, and choose the graduation threshold from that data.
+Keep `access_count` as it is and add a second counter, `chosen_count` with
+`chosen_at`, that counts only reads a person or agent chose. A read is
+counted as chosen only when the request says so. Graduation (RDR-209
+Phases 1 and 2) reads the new counter. The new counter starts at zero on
+every row when the engine deploys, so that moment is the baseline; after an
+interval Sam names, a re-census of `chosen_count` sets the threshold.
 
 ### Technical Design
 
-1. **Engine:** `/get` (by id and by title) and `/resolve` accept an
-   `access` parameter, `silent` by default, `track` to count. `findById` and
-   `resolveTitle` take the skip flag `findByTitle` already has. `/search`
-   changes its default to silent too, so one rule covers every read route.
-2. **Client:** every `HttpMemoryStore` read defaults to silent and takes
-   `access="track"`.
-3. **Chosen sites opt in:** MCP `memory_get` and `memory_search`
-   (`mcp/core.py`), `nx memory get` by id and by title and `nx memory search`
-   (`commands/memory.py`).
-4. **CLI flag for scripts:** `nx memory get` and `search` count by default,
-   because a typed command is a chosen read, and take `--no-track`. Every
-   script that shells out passes it: the compaction checkpoint (3 sites),
-   `claude-tmux-state`, `stage0_checks`. A lint lists every subprocess call
-   to `nx memory get|search` and fails one without `--no-track`.
-5. **`nx memory search` pages** before counting, so it counts what it prints.
-6. **The read-back after `memory_put`** is silent.
+1. **Schema:** one Liquibase changeset adds `chosen_count INTEGER NOT NULL
+   DEFAULT 0` and `chosen_at TIMESTAMPTZ` to `nexus.memory`. On PostgreSQL 11
+   and later, adding a column with a constant default writes no rows, so the
+   upgrade rewrites no user data at boot.
+2. **Engine:** `/get` (by id and by title), `/resolve` and `/search` accept
+   `chosen=true`. Default `false`. A chosen read increments `chosen_count`
+   and sets `chosen_at` in the same update that already increments
+   `access_count`; a read the board credential or `access=silent` keeps from
+   counting is never counted as chosen. `/search` counts as chosen only the
+   rows it returns on the page. The export and import routes carry both new
+   columns, as they carry `access_count`.
+3. **Client:** every `HttpMemoryStore` read takes `chosen: bool = False`,
+   sent only to an engine that lists the capability (the precedent in
+   209-research-5), so a new client against an old engine never sends it.
+4. **Chosen sites:** MCP `memory_get` and `memory_search` (`mcp/core.py`)
+   pass `chosen=True`.
+5. **CLI:** `nx memory get` and `nx memory search` pass `chosen=True` when
+   standard input and standard output are both a terminal, which is a person
+   typing. `--chosen` and `--not-chosen` override. A script that shells out
+   captures output, so it is not chosen without any flag. A lint lists every
+   subprocess call to `nx memory get|search` and fails one that passes
+   `--chosen`.
+6. **`nx memory search` pages** before counting chosen rows, so it counts
+   what it prints.
 7. **Unclear sites** (Lua `memory.get`, `nx brief me`, `nx ask show`,
-   promote, the delete pre-reads, `memory_consolidate`): silent, except
-   `nx ask show` typed by a user, which is a chosen read.
+   promote, the delete pre-reads, `memory_consolidate`): not chosen.
+8. **Small fixes found by the census:** the read-back after `memory_put` is
+   silent (it counts its own row today), and the continuation command's
+   project-memory block reads with a real title (it passes an empty one and
+   always prints nothing).
 
 ### Existing Infrastructure Audit
 
-`access=silent` on `/search` and the board-credential skip on `/get` by
-title already exist; this design generalizes them. No schema change.
+`access_count`, `trackAccess` and `batchTrackAccess`, the capability check
+pattern and the export/import column copy exist; this design adds two
+columns and one parameter beside them.
 
 ### Decision Rationale
 
-With 39 automated sites against 5 chosen ones, opt-in fails safe: a
-forgotten chosen read undercounts; under opt-out a forgotten automated read
-pollutes the signal again, silently.
+Chosen counting is opt-in, so it fails safe: a missed chosen site
+undercounts, which only delays a graduation. Today's counter keeps every
+current reader's meaning, so nothing that reads it changes behaviour (Sam,
+2026-12-19, board ask `rdr271-second-counter`, option 2).
 
 ## Alternatives Considered
 
-### Alternative 1: Opt-out (keep counting by default, silence automation)
+### Alternative 1: One counter, made opt-in
 
-**Pros:** wire-compatible; old clients keep today's counts.
-**Cons:** 39 sites to find and keep finding; each new hook or script
-pollutes the signal until someone notices.
+Make `access_count` itself count only chosen reads.
+**Pros:** no schema change; one counter.
+**Cons:** rows only automation reads (board entries, asks, RDR records)
+would look idle to `flag-stale` and the cold report and lose the RDR-057 TTL
+extension; `/get` and `/resolve` change their default, which is not
+additive.
+**Rejection reason:** Sam chose two counters (2026-12-19) because of these
+trade-offs.
+
+### Alternative 2: Silence automation in today's counter (opt-out)
+
+**Pros:** no schema change.
+**Cons:** 39 automated sites to find and keep finding; each new hook or
+script pollutes the signal until someone notices.
 **Rejection reason:** fails open.
-
-### Alternative 2: A second counter (`chosen_count`, `chosen_at`)
-
-**Pros:** keeps today's counter as a liveness signal for idle and cold
-reports.
-**Cons:** a Liquibase changeset and an engine release; two counters to
-explain.
-**Rejection reason:** Sam chose one counter (2026-12-19, board ask
-`rdr271-second-counter`, option 1). The idle and cold readers follow the new
-meaning.
 
 ### Briefly Rejected
 
@@ -189,63 +206,67 @@ meaning.
 
 ### Consequences
 
-- An old client against the new engine undercounts on `/get`; a new client
-  against an old engine counts everything, as today.
-- Rows only automation reads (threads, asks, RDR records, startup notes)
-  stop gaining heat and lose the RDR-057 TTL extension; they show as idle to
-  `flag-stale` and the cold report.
+- An old client against the new engine never marks a read chosen, so it
+  undercounts heat. A new client against an old engine does not send the
+  parameter.
+- Two counters to explain: `access_count` means received by any caller,
+  `chosen_count` means chosen by a person or agent.
+- An engine release with a schema changeset.
 
 ### Risks and Mitigations
 
-- **A chosen site is missed:** it undercounts. The census lint lists every
-  call to the read methods with its access value.
-- **A new script shells out without `--no-track`:** the subprocess lint
-  fails it.
+- **A chosen site is missed:** it undercounts. A census test lists every
+  call to the read methods with its `chosen` value.
+- **A script marks its reads chosen:** the subprocess lint fails it.
+- **A terminal session run by automation** (for example a tmux pane driven
+  by a script) looks like a person: it passes `--not-chosen`; the lint lists
+  the known callers.
 
 ### Failure Modes
 
-- Engine refuses an unknown `access` value with 400, so a typo is loud.
+- The engine refuses a `chosen` value other than `true` or `false` with 400.
 
 ## Implementation Plan
 
 ### Prerequisites
 
-None. Sam chose one counter for chosen reads only (Alternative 2 rejected,
-2026-12-19).
+None. Sam chose two counters (2026-12-19).
 
 ### Minimum Viable Validation
 
 On a local engine: a hook-path read and an MCP `memory_get` of one row; the
-row's `access_count` rises by one, for the MCP read only.
+row's `access_count` rises by two and its `chosen_count` by one.
 
 ### Phase 1: Code Implementation
 
-#### Step 1: Engine access parameter and silent default
+#### Step 1: Schema changeset and engine parameter
 
-`/get`, `/resolve`, `/search`; Java tests for each route and both values.
+The changeset, `chosen=true` on `/get`, `/resolve` and `/search`, the
+export/import columns, the capability flag; Java tests for each route.
 
-#### Step 2: Client defaults, chosen-site opt-in, CLI flag
+#### Step 2: Client parameter, chosen sites, CLI terminal rule
 
-With the subprocess lint and the census lint.
+With the census test and the subprocess lint; the two small fixes.
 
 #### Step 3: Wire-contract ledger entry
 
-Not additive: the default changes.
+`[additive]`.
 
 ### Phase 2: Operational Activation
 
-#### Activation Step 1: Baseline at the engine deploy
+#### Activation Step 1: Engine deploy as the baseline
 
-The research-1 queries and a per-row listing, as RDR-209 Step 5 did.
+Record the deploy time on the bead; `chosen_count` is zero on every row at
+that moment, so no listing is needed.
 
 #### Activation Step 2: Re-census and threshold
 
-After the interval Sam names, re-census against the new baseline; Sam picks
-the threshold for RDR-209 Phase 1 from the bucket table.
+After the interval Sam names, read the `chosen_count` buckets with the
+research-1 queries; Sam picks the threshold for RDR-209 Phase 1.
 
 ### Day 2 Operations
 
-The census lint runs in the lint bucket.
+The census test and the subprocess lint run in the lint bucket.
 
 ### New Dependencies
 
@@ -253,10 +274,15 @@ None.
 
 ## Test Plan
 
-- Engine: each route counts only with `access=track`; unknown values 400.
-- Client: each read method sends silent by default.
-- MCP and CLI chosen sites count once per read; `--no-track` counts zero.
-- Subprocess lint fails a shell-out without `--no-track`.
+- Engine: each route counts chosen only with `chosen=true`; `access_count`
+  counts as today; a silent or board-credential read counts neither; bad
+  values 400; export and import round-trip both columns.
+- Client: each read method omits the parameter by default and against an
+  engine without the capability.
+- MCP chosen sites count once per read; the CLI counts chosen at a terminal
+  and not when its output is captured; the overrides work.
+- Subprocess lint fails a shell-out that passes `--chosen`.
+- Upgrade: the changeset writes no rows (the RDR-209-era boot-write gate).
 
 ## Validation
 
@@ -266,7 +292,7 @@ Real engine for the counter rows; no mocks of the counter.
 
 ### Performance Expectations
 
-Fewer counter writes; no new reads.
+One more column write on chosen reads only; no new reads.
 
 ## Finalization Gate
 
@@ -304,4 +330,4 @@ To be completed at gate.
 | Date | Change |
 |---|---|
 | 2026-12-19 | Created from the RDR-209 re-census and the counter census, after Sam revived Phases 1 and 2. |
-| 2026-12-19 | Sam chose one counter (ask `rdr271-second-counter`, option 1); Alternative 2 rejected. |
+| 2026-12-19 | Sam chose one counter (ask `rdr271-second-counter`, option 1), then changed to two counters the same day after reading the trade-offs; design rewritten around `chosen_count`. |
