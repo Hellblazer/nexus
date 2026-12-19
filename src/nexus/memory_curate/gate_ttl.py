@@ -398,7 +398,10 @@ def _pair_fell(field_name: str, row: dict[str, Any], was: dict[str, Any]) -> boo
     if field_name == "chosen_count":
         return int(now) < int(before)
     a, b = _parse_ts(str(now)), _parse_ts(str(before))
-    return a < b if a is not None and b is not None else now != before
+    try:
+        return a < b if a is not None and b is not None else now != before
+    except TypeError:  # a naive and an aware time cannot be ordered: name the field, never crash the read-back
+        return now != before
 
 
 def read_back(mem: Any, project: str, sent: dict[str, dict[str, Any]], res: Result,
