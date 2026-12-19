@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * RDR-188 bead nexus-9o6y2.2 — the fused rerank stage (R2 Option A) shared by
@@ -83,10 +84,49 @@ public final class RerankStage {
 
     private static final Logger log = LoggerFactory.getLogger(RerankStage.class);
 
-    private final Reranker reranker;   // null = no reranker configured (degrade loud)
+    /** Env var: how many lexical-only extras one {@link #applyUnion} scores on a local reranker (GH #1716). */
+    static final String MAX_LEXICAL_EXTRAS_ENV = "NX_RERANK_MAX_LEXICAL_EXTRAS";
 
+    /**
+     * Default for {@link #MAX_LEXICAL_EXTRAS_ENV}. A provisional figure: the scoring cost of the local
+     * cross-encoder is per document and a 1000-extra rerank took 24.4 s on a Mac, so the cap bounds the rows,
+     * and the number is to be set from a measurement.
+     */
+    static final int DEFAULT_MAX_LEXICAL_EXTRAS = 150;
+
+    private final Reranker reranker;   // null = no reranker configured (degrade loud)
+    /** Zero: every lexical extra is scored. Otherwise the cap on scorable extras, applied to a local reranker only. */
+    private final int maxLexicalExtras;
+
+    /** A stage that scores every lexical extra. */
     public RerankStage(Reranker reranker) {
+        this(reranker, 0);
+    }
+
+    /**
+     * @param maxLexicalExtras the most lexical-only extras {@link #applyUnion} scores when {@code reranker} is
+     *                         local (sends no text off the machine); zero or negative scores them all
+     */
+    public RerankStage(Reranker reranker, int maxLexicalExtras) {
         this.reranker = reranker;
+        this.maxLexicalExtras = Math.max(0, maxLexicalExtras);
+    }
+
+    /**
+     * Env-injectable resolver for {@link #MAX_LEXICAL_EXTRAS_ENV}: unset or blank is
+     * {@link #DEFAULT_MAX_LEXICAL_EXTRAS}; zero or negative means uncapped (returned as zero); a value that is
+     * not an integer is refused loudly, never coerced to the default.
+     */
+    static int maxLexicalExtrasFromEnv(Function<String, String> env) {
+        String raw = env.apply(MAX_LEXICAL_EXTRAS_ENV);
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_MAX_LEXICAL_EXTRAS;
+        }
+        try {
+            return Math.max(0, Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(MAX_LEXICAL_EXTRAS_ENV + " must be an integer, got: " + raw, e);
+        }
     }
 
     /**
@@ -243,7 +283,10 @@ public final class RerankStage {
      * maxCandidates} applies); {@code extras}, the lexical rows the vector rows do not hold, are scored in
      * their own calls of at most {@code maxDocsPerCall} rows and are NOT capped by {@code maxCandidates}:
      * a lexical-only hit can sit deep in distance order, and an unscored row lands in the tail a client
-     * drops. Both legs' scores come from one scorer for one query, so they are ordered against each other:
+     * drops. They have their own cap (GH #1716, {@link #MAX_LEXICAL_EXTRAS_ENV}), applied on a local reranker
+     * only: the first {@code maxLexicalExtras} scorable extras, which arrive best first, are scored, and the
+     * rest follow every scored row unscored in their input order, as an overflow row of
+     * {@code maxCandidates} does. Both legs' scores come from one scorer for one query, so they are ordered against each other:
      * every scored row by {@code rerank_score} descending (ties keep the input order), then every unscored
      * row in its input order, then {@code topK}. A degrade in any call degrades the whole result, with the
      * first error and the largest retry-after.
@@ -256,9 +299,17 @@ public final class RerankStage {
         }
         List<Map<String, Object>> envelopes = new ArrayList<>();
         boolean[] deadlineHit = new boolean[1];
+        // GH #1716: on a local reranker only the first maxLexicalExtras scorable extras (they arrive best first)
+        // reach the scorer. The rest are never sent: they take the place rerank_max_candidates gives an
+        // overflow row, after every scored row and in their input order (see the unscored list below).
+        int scoredExtras = extras.size();
+        if (maxLexicalExtras > 0 && reranker != null && !reranker.sendsTextOffMachine()) {
+            scoredExtras = scorableCutoff(extras, maxLexicalExtras);
+        }
+        List<Map<String, Object>> overflow = extras.subList(scoredExtras, extras.size());
         envelopes.add(apply(query, primary, null, maxCandidates, deadlineHit));
-        for (int from = 0; from < extras.size() && !deadlineHit[0]; from += maxDocsPerCall) {
-            envelopes.add(apply(query, extras.subList(from, Math.min(extras.size(), from + maxDocsPerCall)),
+        for (int from = 0; from < scoredExtras && !deadlineHit[0]; from += maxDocsPerCall) {
+            envelopes.add(apply(query, extras.subList(from, Math.min(scoredExtras, from + maxDocsPerCall)),
                                 null, null, deadlineHit));
         }
         if (deadlineHit[0]) {
@@ -290,6 +341,7 @@ public final class RerankStage {
                 retryAfter = retryAfter == null ? r : Math.max(retryAfter, r);
             }
         }
+        unscored.addAll(overflow);
         scored.sort(java.util.Comparator.comparingDouble(
                 (Map<String, Object> row) -> ((Number) row.get("rerank_score")).doubleValue()).reversed());
         boolean holdSensitive = reranker != null && reranker.sendsTextOffMachine();
@@ -304,6 +356,20 @@ public final class RerankStage {
         input.addAll(primary);
         input.addAll(extras);
         return envelope(truncate(mergeHeld(input, holdSensitive, ordered), topK), degraded, model, error, retryAfter);
+    }
+
+    /**
+     * The index at which {@code rows} stop being scored when at most {@code max} scorable rows are: the same
+     * rule {@code rerank_max_candidates} applies in {@link #apply(String, List, Integer, Integer)}, where a row
+     * without text uses no slot and the rows from the first one past the cap on are not sent to the scorer.
+     */
+    private static int scorableCutoff(List<Map<String, Object>> rows, int max) {
+        int scorable = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            if (scorable >= max) return i;
+            if (rows.get(i).get("content") instanceof String s && !s.isBlank()) scorable++;
+        }
+        return rows.size();
     }
 
     private static boolean isSensitive(Map<String, Object> row) {

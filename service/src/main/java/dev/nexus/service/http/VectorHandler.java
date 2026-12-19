@@ -262,7 +262,7 @@ public final class VectorHandler implements HttpHandler {
         this.chunkKeyCheck = java.util.Objects.requireNonNull(chunkKeyCheck, "chunkKeyCheck");
         this.embedderRouter = embedderRouter;
         this.pgRepo         = pgRepo;
-        this.rerankStage    = new RerankStage(reranker);
+        this.rerankStage    = new RerankStage(reranker, RerankStage.maxLexicalExtrasFromEnv(System::getenv));
         this.ownerlessWritePolicy = ownerlessWritePolicy;
         this.keyedSweep     = requestLedger == null ? null : new KeyedSweep(requestLedger);
     }
