@@ -245,6 +245,17 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
         return rerank(query, documents, topK, Gate.UNGATED);
     }
 
+    /** A fresh deadline for one search's rerank: {@code deadlineBudgetMs} and the request deadline, started on first use. */
+    @Override
+    public RerankDeadline newDeadline() {
+        return new RerankDeadline(clock, deadlineBudgetMs, requestDeadline);
+    }
+
+    @Override
+    public List<Scored> rerank(String query, List<String> documents, Integer topK, RerankDeadline deadline) {
+        return rerank(query, documents, topK, Gate.UNGATED, deadline);
+    }
+
     /**
      * Takes one permit from {@code gate} for each sub-batch and gives it back before the next (GH #1716), so a
      * waiter queued at the gate is served after at most one sub-batch. A refused or interrupted acquire ends the
@@ -252,13 +263,25 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
      * the fused stage would degrade on), and no partial scores return.
      *
      * <p><b>Deadline (GH #1716).</b> The rerank has the earlier of the request's deadline and
-     * {@code deadlineBudgetMs} from the start of scoring (after the one-time model load). Before each
+     * {@code deadlineBudgetMs} from the start of scoring (after the one-time model load), shared by every call
+     * of the search that passes the same {@link RerankDeadline}. Before each
      * sub-batch, with no permit held, it checks the clock; a passed deadline ends the rerank with a
      * {@link RerankDeadlineExceededException} and no further permit is taken. The wait for a sub-batch's permit
      * is bounded by the time left, so a rerank does not queue past its deadline either.
      */
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
+        return rerank(query, documents, topK, gate, newDeadline());
+    }
+
+    /**
+     * {@link #rerank(String, List, Integer, Gate)} within {@code deadline}, which the caller shares across the
+     * calls of one search; the clock starts at the first call that gets here, after the model load. A null
+     * {@code deadline} is a fresh one for this call alone.
+     */
+    @Override
+    public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate,
+                               RerankDeadline deadline) {
         if (query == null || query.isBlank()) {
             throw new IllegalArgumentException("rerank query must be non-blank");
         }
@@ -277,7 +300,7 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
             ensureInitialized();
         }
         try {
-            float[] logits = scoreBatch(query, documents, gate);
+            float[] logits = scoreBatch(query, documents, gate, deadline == null ? newDeadline() : deadline);
             return toScored(logits, topK);
         } catch (RerankUpstreamException | OnnxAdmissionTimeoutException | AdmissionInterruptedException e) {
             throw e;
@@ -404,12 +427,13 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
     }
 
     /** Each sub-batch holds a permit from {@code gate} while it encodes and runs, and no longer. */
-    private float[] scoreBatch(String query, List<String> documents, Gate gate) throws Exception {
+    private float[] scoreBatch(String query, List<String> documents, Gate gate, RerankDeadline deadline)
+            throws Exception {
         var testScorerFactory = testScorer;
         SubBatchScorer scorer = testScorerFactory != null
                 ? testScorerFactory.apply(query, documents)
                 : (from, to) -> scoreSubBatch(query, documents.subList(from, to));
-        return scoreGated(documents.size(), gate, scorer);
+        return scoreGated(documents.size(), gate, deadline, scorer);
     }
 
     /**
@@ -421,8 +445,8 @@ public final class CrossEncoderReranker implements PermitScopedReranker {
      * that found the deadline passed both end the rerank with {@link RerankDeadlineExceededException}, naming
      * the sub-batches already scored (their scores are not returned).
      */
-    float[] scoreGated(int total, Gate gate, SubBatchScorer scorer) throws Exception {
-        RerankDeadline deadline = RerankDeadline.start(clock, deadlineBudgetMs, requestDeadline.getAsLong());
+    float[] scoreGated(int total, Gate gate, RerankDeadline deadline, SubBatchScorer scorer) throws Exception {
+        deadline.begin();
         int subBatches = (total + subBatchSize - 1) / subBatchSize;
         return scoreInSubBatches(total, subBatchSize, (from, to) -> {
             int done = from / subBatchSize;

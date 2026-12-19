@@ -6,47 +6,63 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 /**
- * The time limit of one rerank (GH #1716): the earlier of the request's deadline (when the client sent one)
- * and the start of scoring plus a configured budget. Either part may be absent; with neither, the rerank has
- * no limit and {@link #bounded()} is false.
+ * The time limit of one search's rerank (GH #1716): the earlier of the request's deadline (when the client sent
+ * one) and the start of scoring plus a configured budget. Either part may be absent; with neither, the rerank
+ * has no limit and {@link #bounded()} is false.
+ *
+ * <p>One instance is shared by every reranker call of a search ({@code RerankStage.applyUnion} makes one for the
+ * vector rows and one or more for the lexical extras), so the budget is spent once, not once per call. It starts
+ * on the first {@link #begin()}, which a reranker makes after its one-time model load, so the load is not
+ * charged to the budget. {@link Reranker#newDeadline()} makes one; a direct caller that passes none gets a
+ * fresh one per call.
  *
  * <p>All times are {@link System#nanoTime()}-style readings from the injected clock and are compared by
- * difference, so they may wrap. The request deadline is read once, as {@link RequestDeadlineProbe} does, and
- * {@link RequestDeadlineProbe#NONE} means the request carries none.
+ * difference, so they may wrap. The request deadline is read once, at {@link #begin()}, as
+ * {@link RequestDeadlineProbe} does, and {@link RequestDeadlineProbe#NONE} means the request carries none.
+ * Thread-safe: the fields are written once, under the lock, by the first {@link #begin()}.
  */
-final class RerankDeadline {
+public final class RerankDeadline {
 
     private final LongSupplier clock;
-    private final long startNanos;
-    private final boolean bounded;
-    private final long deadlineNanos;
+    private final long budgetMs;
+    private final LongSupplier requestDeadline;
 
-    private RerankDeadline(LongSupplier clock, long startNanos, boolean bounded, long deadlineNanos) {
-        this.clock = clock;
-        this.startNanos = startNanos;
-        this.bounded = bounded;
-        this.deadlineNanos = deadlineNanos;
-    }
+    private final Object lock = new Object();
+    private volatile boolean begun;
+    private long startNanos;
+    private boolean bounded;
+    private long deadlineNanos;
 
     /**
-     * @param budgetMs             milliseconds from now; zero or negative means no budget
-     * @param requestDeadlineNanos the request's deadline, or {@link RequestDeadlineProbe#NONE}
+     * @param budgetMs        milliseconds from {@link #begin()}; zero or negative means no budget
+     * @param requestDeadline the request's deadline in {@code clock} units, or {@link RequestDeadlineProbe#NONE}
      */
-    static RerankDeadline start(LongSupplier clock, long budgetMs, long requestDeadlineNanos) {
-        long now = clock.getAsLong();
-        boolean hasBudget = budgetMs > 0;
-        boolean hasRequest = requestDeadlineNanos != RequestDeadlineProbe.NONE;
-        long budgetDeadline = hasBudget ? now + TimeUnit.MILLISECONDS.toNanos(budgetMs) : 0L;
-        if (hasBudget && hasRequest) {
-            return new RerankDeadline(clock, now, true,
-                    requestDeadlineNanos - budgetDeadline < 0L ? requestDeadlineNanos : budgetDeadline);
-        }
-        if (hasBudget) return new RerankDeadline(clock, now, true, budgetDeadline);
-        if (hasRequest) return new RerankDeadline(clock, now, true, requestDeadlineNanos);
-        return new RerankDeadline(clock, now, false, 0L);
+    RerankDeadline(LongSupplier clock, long budgetMs, LongSupplier requestDeadline) {
+        this.clock = clock;
+        this.budgetMs = budgetMs;
+        this.requestDeadline = requestDeadline;
     }
 
-    /** True when a limit applies; false means the rerank may take as long as it takes. */
+    /** Starts the clock on the first call; later calls change nothing. */
+    void begin() {
+        if (begun) return;
+        synchronized (lock) {
+            if (begun) return;
+            long now = clock.getAsLong();
+            long request = requestDeadline.getAsLong();
+            boolean hasBudget = budgetMs > 0;
+            boolean hasRequest = request != RequestDeadlineProbe.NONE;
+            long budgetDeadline = hasBudget ? now + TimeUnit.MILLISECONDS.toNanos(budgetMs) : 0L;
+            startNanos = now;
+            bounded = hasBudget || hasRequest;
+            deadlineNanos = hasBudget && hasRequest
+                    ? (request - budgetDeadline < 0L ? request : budgetDeadline)
+                    : hasBudget ? budgetDeadline : request;
+            begun = true;
+        }
+    }
+
+    /** True when a limit applies; false means the rerank may take as long as it takes. Call after {@link #begin()}. */
     boolean bounded() {
         return bounded;
     }
@@ -61,7 +77,7 @@ final class RerankDeadline {
         return Math.max(0L, deadlineNanos - clock.getAsLong());
     }
 
-    /** Milliseconds since the start of scoring. */
+    /** Milliseconds since {@link #begin()}. */
     long elapsedMs() {
         return TimeUnit.NANOSECONDS.toMillis(clock.getAsLong() - startNanos);
     }

@@ -182,6 +182,42 @@ class RerankDeadlineTest {
         assertThat(admission.inFlightCount()).isZero();
     }
 
+    @Test
+    void theBudgetIsSpentOnceForTheVectorCallAndTheExtrasCallsOfOneSearch() {
+        // 25 ms of budget, no request deadline. The vector call (one sub-batch) ends at 10 ms; the extras call
+        // (three sub-batches) is refused before its third, which reads 30 ms. Had the extras call a budget of its
+        // own, starting at 10 ms, it would read 30 ms against a limit of 35 ms and finish.
+        var wrapped = new AdmissionControlledReranker(reranker(25, NO_REQUEST_DEADLINE), admission, true);
+        var primary = rows("p", 2);
+        var extras = rows("x", 6);
+
+        Map<String, Object> envelope = new RerankStage(wrapped).applyUnion("q", primary, extras, null, null, 1000);
+
+        assertThat(envelope.get("rerank_degraded")).as("the shared budget ran out in the extras call").isEqualTo(true);
+        assertThat(scored).as("one vector sub-batch and two extras sub-batches").hasSize(3);
+        assertThat(results(envelope)).noneMatch(r -> r.containsKey("rerank_score"));
+        assertThat(deadlineEvents()).hasSize(1);
+        assertThat(deadlineEvents().get(0)).contains("sub_batches_done=2", "sub_batches=3", "elapsed_ms=30");
+        assertThat(admission.inFlightCount()).isZero();
+    }
+
+    @Test
+    void theBudgetStartsAtTheFirstCallNotWhenTheDeadlineIsMade() {
+        var r = reranker(25, NO_REQUEST_DEADLINE);
+        RerankDeadline deadline = r.newDeadline();
+        clock.addAndGet(ns(1_000));   // time passes before any call needs the deadline (a lazy model load, say)
+
+        assertThat(r.rerank("q", docs(4), null, deadline)).hasSize(4);   // two sub-batches, 20 ms
+    }
+
+    @Test
+    void directCallsOutsideTheStageKeepABudgetOfTheirOwn() {
+        var r = reranker(25, NO_REQUEST_DEADLINE);
+
+        assertThat(r.rerank("q", docs(4), null)).hasSize(4);   // 20 ms of the 25
+        assertThat(r.rerank("q", docs(4), null)).as("a second call starts a new budget").hasSize(4);
+    }
+
     // ── (b) the request deadline against the budget ──
 
     @Test

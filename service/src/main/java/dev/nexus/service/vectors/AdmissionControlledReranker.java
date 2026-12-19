@@ -63,6 +63,16 @@ public final class AdmissionControlledReranker implements Reranker {
      */
     @Override
     public List<Scored> rerank(String query, List<String> documents, Integer topK) {
+        return rerank(query, documents, topK, delegate.newDeadline());
+    }
+
+    @Override
+    public RerankDeadline newDeadline() {
+        return delegate.newDeadline();
+    }
+
+    @Override
+    public List<Scored> rerank(String query, List<String> documents, Integer topK, RerankDeadline deadline) {
         if (delegate instanceof PermitScopedReranker scoped) {
             return scoped.rerank(query, documents, topK, new PermitScopedReranker.Gate() {
                 @Override
@@ -78,10 +88,10 @@ public final class AdmissionControlledReranker implements Reranker {
                 private String what(int subBatch, int subBatches) {
                     return "interactive rerank sub-batch " + subBatch + " of " + subBatches;
                 }
-            });
+            }, deadline);
         }
         try (PermitScopedReranker.Held held = acquire("interactive rerank", UNBOUNDED)) {
-            return delegate.rerank(query, documents, topK);
+            return delegate.rerank(query, documents, topK, deadline);
         }
     }
 

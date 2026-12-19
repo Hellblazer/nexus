@@ -91,4 +91,10 @@ interface PermitScopedReranker extends Reranker {
      * the gate: no partial scores return.
      */
     List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate);
+
+    /** {@link #rerank(String, List, Integer, Gate)} within a deadline shared across the calls of one search. */
+    default List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate,
+                                RerankDeadline deadline) {
+        return rerank(query, documents, topK, gate);
+    }
 }

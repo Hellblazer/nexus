@@ -3,6 +3,7 @@
 package dev.nexus.service.http;
 
 import dev.nexus.service.vectors.Reranker;
+import dev.nexus.service.vectors.RerankDeadline;
 import dev.nexus.service.vectors.RerankDeadlineExceededException;
 import dev.nexus.service.vectors.RerankUpstreamException;
 import dev.nexus.service.vectors.UpstreamAuthException;
@@ -51,8 +52,8 @@ import java.util.function.Function;
  * cross-encoder reports that the earlier of the request deadline and the rerank budget passed
  * ({@link RerankDeadlineExceededException}), the result is the rows in the order they had before the rerank,
  * {@code rerank_degraded=true}, no {@code rerank_score} on any row, one {@code event=rerank_deadline_exceeded}
- * log line, and a 200, never a 503. {@link #applyUnion} stops its later calls and drops the scores of its
- * earlier ones, so scored and unscored rows are never ranked together.
+ * log line, and a 200, never a 503. The limit is one per search: {@link #applyUnion} shares it across its
+ * vector call and extras calls, stops the later calls and drops the scores of the earlier ones, so scored and unscored rows are never ranked together.
  *
  * <p>Rows whose {@code content} is null/blank (reference-only chunks, RDR-169
  * G4) cannot be scored: they are excluded from the scoring call and rank below
@@ -160,15 +161,17 @@ public final class RerankStage {
      */
     Map<String, Object> apply(String query, List<Map<String, Object>> rows, Integer topK,
                               Integer maxCandidates) {
-        return apply(query, rows, topK, maxCandidates, null);
+        return apply(query, rows, topK, maxCandidates, null, null);
     }
 
     /**
      * @param deadlineHit when not null, {@code [0]} is set to true if this call degraded because the local
      *                    rerank ran out of time (see {@link RerankDeadlineExceededException})
+     * @param deadline    the time limit shared by every call of one search ({@link #applyUnion}), or null for
+     *                    a limit of this call alone
      */
     private Map<String, Object> apply(String query, List<Map<String, Object>> rows, Integer topK,
-                                      Integer maxCandidates, boolean[] deadlineHit) {
+                                      Integer maxCandidates, boolean[] deadlineHit, RerankDeadline deadline) {
         if (maxCandidates != null && maxCandidates < 1) {
             throw new IllegalArgumentException(
                     "rerank_max_candidates must be at least 1, got " + maxCandidates);
@@ -213,7 +216,9 @@ public final class RerankStage {
 
         List<Reranker.Scored> scored;
         try {
-            scored = reranker.rerank(query, documents, topK);
+            scored = deadline == null
+                    ? reranker.rerank(query, documents, topK)
+                    : reranker.rerank(query, documents, topK, deadline);
         } catch (UpstreamRateLimitedException e) {
             // nexus-1vpal: Voyage is rate limiting and the reranker's bounded
             // budget could not absorb it. Rate-limited reranking is a DEGRADED
@@ -307,10 +312,12 @@ public final class RerankStage {
             scoredExtras = scorableCutoff(extras, maxLexicalExtras);
         }
         List<Map<String, Object>> overflow = extras.subList(scoredExtras, extras.size());
-        envelopes.add(apply(query, primary, null, maxCandidates, deadlineHit));
+        // GH #1716: one time limit for the whole stage, so the vector call and the extras calls spend one budget.
+        RerankDeadline deadline = reranker == null ? null : reranker.newDeadline();
+        envelopes.add(apply(query, primary, null, maxCandidates, deadlineHit, deadline));
         for (int from = 0; from < scoredExtras && !deadlineHit[0]; from += maxDocsPerCall) {
             envelopes.add(apply(query, extras.subList(from, Math.min(scoredExtras, from + maxDocsPerCall)),
-                                null, null, deadlineHit));
+                                null, null, deadlineHit, deadline));
         }
         if (deadlineHit[0]) {
             // GH #1716: one call ran out of time, so no call's scores are used (rows scored in an earlier call
