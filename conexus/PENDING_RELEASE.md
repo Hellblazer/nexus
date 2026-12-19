@@ -215,3 +215,6 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `conexus/hooks/scripts/routing/_git_target_parse.py`: the guard reads eval, source, . and zsh -c text as commands, skips heredoc bodies only when the opener is real, and treats a glob or expansion command word followed by options as git (nexus-h0krx.16, .18)
 - `conexus/hooks/scripts/routing/_git_target_tables.py`: the guard's option tables: sudo's directory options, and -n valued only for log, rev-list, show and whatchanged (nexus-h0krx.14, .17)
 - `conexus/hooks/scripts/routing/_git_target_words.py`: new module; decides whether a shell word can supply a flag, and lists the read-only git commands whose substitutions print data (nexus-h0krx.14, .15)
+- `codex/conexus/skill-files.json` records checksums for the installed Conexus skills and their numbered parts (nexus-kw1qs).
+- `codex/conexus-prose-edit/skill-files.json` lets doctor and upgrade verify the prose skills even without plugin hooks (nexus-kw1qs).
+- `codex/sn/skill-files.json` lets doctor and upgrade verify the symbol-and-docs skill (nexus-kw1qs).
