@@ -47,7 +47,7 @@ foreground, and restarts nothing unless every step holds:
      engine is not live would have its managed service refused (GH #1402);
      it re-reads every 30 s for up to --engine-wait seconds (default 1800),
      since a paired release's redeploy fires at the client tag;
-  2. nx: conexus==X.Y.Z is installed through the repo's scripts/reinstall-tool.sh
+  2. nx: scripts/reinstall-tool.sh reuses a verified matching registry generation or installs conexus==X.Y.Z
      (an exact pin; uv's cache is not cleaned, since that waits on a lock every live
      session's MCP server holds, 2026-11-19); `nx --version` must say X.Y.Z;
   3. plugins: marketplace and plugin update; installed_plugins.json must show
@@ -795,12 +795,12 @@ def converge(version: str, repo: Path, endpoint: str, gate: bool, dry: bool, eng
     if not install:
         return True
     if dry:
-        log(f"dry run: nx now '{nx_version()}', plugins now {plugin_versions()}; would install conexus=={version}")
+        log(f"dry run: nx now '{nx_version()}', plugins now {plugin_versions()}; would verify or install conexus=={version}")
         return True
     # No `uv cache clean` here (B1, Sam 2026-11-19): it waits on ~/.cache/uv/.lock, which every live
     # session's MCP server holds shared. The exact pin below and the version checks after it show a stale
     # index as an abort, never as a silent wrong install.
-    r = subprocess.run([str(repo / "scripts" / "reinstall-tool.sh"), f"conexus=={version}", "--allow-registry-over-dev"],
+    r = subprocess.run([str(repo / "scripts" / "reinstall-tool.sh"), f"conexus=={version}", "--allow-registry-over-dev", "--reuse-current"],
                        capture_output=True, text=True)
     log(f"reinstall-tool conexus=={version}: exit {r.returncode}")
     got = nx_version()
