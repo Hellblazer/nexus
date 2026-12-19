@@ -10,7 +10,7 @@ import re
 import contextvars
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1828,11 +1828,16 @@ def search_cross_corpus(
                       if k not in {"id", "content", "distance"}},
         )
 
-    def _lexical_rows(cols: list[str], per_k: int, rerank_meta: dict) -> list[dict]:
+    def _lexical_rows(cols: list[str], per_k: int, rerank_meta: dict,
+                      held_ids: Sequence[str]) -> list[dict]:
         """The lexical leg's rows for *cols*: ``hybrid_search`` with its OWN
         failure handling (see the P3 review notes below), a degrade merged
         into *rerank_meta*. Raises :class:`LexicalLegUnavailableError` rather
-        than returning vector-only rows."""
+        than returning vector-only rows.
+
+        *held_ids* are the ids of the vector rows this batch keeps. The merge
+        drops a lexical row whose id is among them, so a reranked call names
+        them (``rerank_skip_ids``) and the engine does not score them."""
         try:
             # RERANKED WHENEVER THE VECTOR LEG IS (P3 critique CRITICAL
             # 1). Without this the union is defeated by the CLI's own
@@ -1846,20 +1851,28 @@ def search_cross_corpus(
             # the rows can be ordered against each other honestly.
             #
             # NOT capped by rerank_max_candidates (the vector legs are): a
-            # lexical-only hit can sit deep in the fused order, and capping
-            # would leave it unscored, in the tail the CLI drops. The
-            # engine does cap them itself when it reranks locally
-            # (NX_RERANK_MAX_LEXICAL_EXTRAS, default 150, GH #1716): only
-            # the nearest by vector distance among the text-gate matches
-            # are scored, and the rest come back unscored, behind every
-            # scored row, so they fall behind the page here. The engine
-            # counts them in rerank_lexical_extras_unscored; this client
-            # does not read that field.
+            # lexical-only hit can sit deep in the distance order, and
+            # capping would leave it unscored, in the tail the CLI drops.
+            # What the call sends instead is rerank_skip_ids (GH #1716): the
+            # ids of the vector rows this batch holds. The merge below
+            # drops a lexical row the vector leg also returned, so the
+            # engine need not score it (measured: 55% of the rows the call
+            # scored were exactly those). Those rows come back unscored,
+            # behind the scored ones, and still count as lexical hits for
+            # the threshold exemption. Given the field, the engine's local
+            # reranker also scores at most NX_RERANK_MAX_LEXICAL_EXTRAS
+            # (default 150) of the remaining, lexical-only rows, the
+            # nearest by vector distance; the rest come back unscored, so
+            # they fall behind the page here. It counts them in
+            # rerank_lexical_extras_unscored; this client does not read
+            # that field. An engine that predates the field ignores it and
+            # scores every row, as before.
             if server_rerank:
                 lex_meta: dict = {}
                 lex_raw = t3.hybrid_search(
                     query, cols, n_results=per_k, where=effective_where,
-                    rerank=True, rerank_meta_out=lex_meta, sensitivity=sensitivity, **chash_kw,
+                    rerank=True, rerank_skip_ids=list(held_ids),
+                    rerank_meta_out=lex_meta, sensitivity=sensitivity, **chash_kw,
                 )
                 # A degrade on EITHER leg is a degrade for this batch;
                 # merged rather than overwritten so the vector leg's
@@ -1945,7 +1958,7 @@ def search_cross_corpus(
                 # outcome the whole design forbids. What changes is that the
                 # failure now names the lexical leg as the cause and never
                 # poisons the collection.
-                lex_raw = _lexical_rows(cols, per_k, rerank_meta)
+                lex_raw = _lexical_rows(cols, per_k, rerank_meta, [r["id"] for r in raw if r.get("id")])
                 # Provenance is tracked in a SET, never stamped on the row
                 # (review IMPORTANT 3 and 4). Stamping had two defects: a row
                 # BOTH legs returned kept the vector copy and so lost the
@@ -2368,7 +2381,10 @@ def search_cross_corpus(
             def _lex_batch(cols: list[str]) -> tuple[list[str], list[dict]]:
                 per_k = min(_desired_candidate_count(cols, n_results, deep=True, content_type_of=content_type_of),
                             QUOTAS.MAX_QUERY_RESULTS)
-                return cols, _lexical_rows(cols, per_k, rerank_meta)
+                # The ids kept for these collections: the merge below skips a lexical row among them, so the
+                # engine need not score it. A vector copy the threshold dropped is not among them.
+                held = [x.id for p in parts if p["col"] in cols and p["error"] is None for x in p["results"]]
+                return cols, _lexical_rows(cols, per_k, rerank_meta, held)
 
             lex_workers = min(8, len(lex_batches))
             if lex_workers <= 1:

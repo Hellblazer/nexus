@@ -167,7 +167,30 @@ public final class RerankStage {
      */
     Map<String, Object> apply(String query, List<Map<String, Object>> rows, Integer topK,
                               Integer maxCandidates) {
-        return apply(query, rows, topK, maxCandidates, null, null);
+        return apply(query, rows, topK, maxCandidates, null, null, null, 0);
+    }
+
+    /**
+     * The rerank of a {@code /hybrid-search} call whose client already holds some of the rows (GH #1716): the
+     * default batched lexical leg asks for the lexical rows, and the rows the vector leg also returned are
+     * dropped by the client when it merges, so scoring them is wasted work. A row whose {@code id} is in
+     * {@code skipIds} is never sent to the scorer and, like an overflow row of {@code maxCandidates}, follows
+     * every scored row unscored in its input order. {@code skipIds} is the client's opt in: with it, a local
+     * reranker also scores at most {@link #MAX_LEXICAL_EXTRAS_ENV} of the remaining rows (the nearest by
+     * distance, which is the order the rows arrive in), counted in {@code rerank_lexical_extras_unscored}
+     * and one {@code event=rerank_lexical_extras_capped} log line; a reranker that sends text off the machine
+     * honours the skip and is not capped. With {@code skipIds} null this is {@link #apply(String, List,
+     * Integer, Integer)} exactly, so a client that does not send the field sees the behaviour it always did.
+     *
+     * @throws IllegalArgumentException {@code maxCandidates} is not positive
+     */
+    Map<String, Object> applySkipping(String query, List<Map<String, Object>> rows, Integer topK,
+                                      Integer maxCandidates, java.util.Set<String> skipIds) {
+        if (skipIds == null) {
+            return apply(query, rows, topK, maxCandidates);
+        }
+        int cap = maxLexicalExtras > 0 && reranker != null && !reranker.sendsTextOffMachine() ? maxLexicalExtras : 0;
+        return apply(query, rows, topK, maxCandidates, null, null, skipIds, cap);
     }
 
     /**
@@ -175,9 +198,13 @@ public final class RerankStage {
      *                    rerank ran out of time (see {@link RerankDeadlineExceededException})
      * @param deadline    the time limit shared by every call of one search ({@link #applyUnion}), or null for
      *                    a limit of this call alone
+     * @param skipIds     ids of rows that are not scored (see {@link #applySkipping}), or null for none
+     * @param scoreCap    when positive, the most rows scored besides those in {@code skipIds}; the rows past it
+     *                    are counted in {@code rerank_lexical_extras_unscored}
      */
     private Map<String, Object> apply(String query, List<Map<String, Object>> rows, Integer topK,
-                                      Integer maxCandidates, boolean[] deadlineHit, RerankDeadline deadline) {
+                                      Integer maxCandidates, boolean[] deadlineHit, RerankDeadline deadline,
+                                      java.util.Set<String> skipIds, int scoreCap) {
         if (maxCandidates != null && maxCandidates < 1) {
             throw new IllegalArgumentException(
                     "rerank_max_candidates must be at least 1, got " + maxCandidates);
@@ -196,8 +223,19 @@ public final class RerankStage {
         List<String> documents = new ArrayList<>(rows.size());
         List<Integer> docIndexToRowIndex = new ArrayList<>(rows.size());
         int heldWithText = 0;
+        // GH #1716: the cap of the rows scored besides the skipped ones. maxCandidates keeps its own meaning and
+        // the tighter of the two ends the scan; overflow is reported as the cap's only when the cap is the one
+        // that ended it.
+        int limit = scoreCap > 0 ? (maxCandidates == null ? scoreCap : Math.min(maxCandidates, scoreCap))
+                                 : (maxCandidates == null ? Integer.MAX_VALUE : maxCandidates);
+        boolean capEnds = scoreCap > 0 && (maxCandidates == null || scoreCap <= maxCandidates);
+        int capOverflow = 0;
         for (int i = 0; i < rows.size(); i++) {
-            if (maxCandidates != null && documents.size() >= maxCandidates) break;
+            if (documents.size() >= limit) {
+                if (capEnds) capOverflow = scorableCount(unskipped(rows.subList(i, rows.size()), skipIds));
+                break;
+            }
+            if (skipIds != null && rows.get(i).get("id") instanceof String id && skipIds.contains(id)) continue;
             Object content = rows.get(i).get("content");
             if (content instanceof String s && !s.isBlank()) {
                 if (holdSensitive && isSensitive(rows.get(i))) {
@@ -288,7 +326,22 @@ public final class RerankStage {
         for (int i = 0; i < rows.size(); i++) {
             if (!taken[i] && !(holdSensitive && isSensitive(rows.get(i)))) ordered.add(rows.get(i));
         }
-        return envelope(truncate(mergeHeld(rows, holdSensitive, ordered), topK), false, reranker.modelToken(), null);
+        if (capOverflow > 0) {
+            log.info("event=rerank_lexical_extras_capped scored={} overflow={} cap={}",
+                     documents.size(), capOverflow, scoreCap);
+        }
+        return envelope(truncate(mergeHeld(rows, holdSensitive, ordered), topK), false, reranker.modelToken(), null,
+                        null, capOverflow);
+    }
+
+    /** {@code rows} without the ones whose id is in {@code skipIds}; every row when that is null. */
+    private static List<Map<String, Object>> unskipped(List<Map<String, Object>> rows, java.util.Set<String> skipIds) {
+        if (skipIds == null) return rows;
+        List<Map<String, Object>> out = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            if (!(row.get("id") instanceof String id && skipIds.contains(id))) out.add(row);
+        }
+        return out;
     }
 
     /**
@@ -326,10 +379,10 @@ public final class RerankStage {
         List<Map<String, Object>> overflow = extras.subList(scoredExtras, extras.size());
         // GH #1716: one time limit for the whole stage, so the vector call and the extras calls spend one budget.
         RerankDeadline deadline = reranker == null ? null : reranker.newDeadline();
-        envelopes.add(apply(query, primary, null, maxCandidates, deadlineHit, deadline));
+        envelopes.add(apply(query, primary, null, maxCandidates, deadlineHit, deadline, null, 0));
         for (int from = 0; from < scoredExtras && !deadlineHit[0]; from += maxDocsPerCall) {
             envelopes.add(apply(query, extras.subList(from, Math.min(scoredExtras, from + maxDocsPerCall)),
-                                null, null, deadlineHit, deadline));
+                                null, null, deadlineHit, deadline, null, 0));
         }
         if (deadlineHit[0]) {
             // GH #1716: one call ran out of time, so no call's scores are used (rows scored in an earlier call

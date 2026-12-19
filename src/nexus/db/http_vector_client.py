@@ -4443,6 +4443,7 @@ class HttpVectorClient:
         include_source_uri: bool = False,
         rerank: bool = False,
         rerank_top_k: int | None = None,
+        rerank_skip_ids: Sequence[str] | None = None,
         rerank_meta_out: dict | None = None,
         chash_allow: Sequence[str] | None = None,
         sensitivity: Sensitivity,
@@ -4501,6 +4502,14 @@ class HttpVectorClient:
         (``VectorHandler#sendSearchResult``) and the envelope that returns is
         byte-identical — see :func:`_unpack_rerank_envelope`, which both
         callers share for that reason.
+
+        ``rerank_skip_ids`` (GH #1716) lists chunk ids the caller already holds
+        from another leg and will drop from these rows: the engine does not
+        score them (they come back after every scored row, unscored) and, on
+        its local reranker, scores at most ``NX_RERANK_MAX_LEXICAL_EXTRAS`` of
+        the rest. Sent only with ``rerank``; ``None`` leaves the request as it
+        was, and an engine that predates the field ignores it and scores every
+        row.
         """
         body: dict[str, Any] = {
             "query": query,
@@ -4519,6 +4528,8 @@ class HttpVectorClient:
             body["rerank"] = True
             if rerank_top_k is not None:
                 body["rerank_top_k"] = rerank_top_k
+            if rerank_skip_ids is not None:
+                body["rerank_skip_ids"] = list(rerank_skip_ids)
             # Same shared brake as search()'s rerank path, and for the same
             # reason: the reranker is the one upstream the brake trips on, and
             # a per-collection fan-out would otherwise keep hitting a

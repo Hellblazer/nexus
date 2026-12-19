@@ -258,6 +258,160 @@ class RerankStageLexicalCapTest {
         assertThat(cappedEvents()).isEmpty();
     }
 
+    // ── GH #1716 round 2: /hybrid-search with rerank_skip_ids (the default batched lexical leg) ──
+
+    /** The hybrid rows of a batch: {@code dup} rows the vector leg also returned, nearest first, then lexical-only ones. */
+    private static List<Map<String, Object>> hybridRows(int dup, int lexicalOnly) {
+        List<Map<String, Object>> out = new ArrayList<>(rows("v", dup));
+        out.addAll(rows("x", lexicalOnly));
+        return out;
+    }
+
+    private static java.util.Set<String> ids(String prefix, int n) {
+        return new java.util.HashSet<>(idRange(prefix, 0, n));
+    }
+
+    @Test
+    void aSkippedRowIsNeverSentToTheScorerOnALocalOrAVoyageLikeReranker() {
+        for (boolean local : new boolean[]{true, false}) {
+            var scorer = new CountingReranker(local);
+
+            new RerankStage(scorer, 150).applySkipping("q", hybridRows(40, 5), null, null, ids("v", 40));
+
+            assertThat(scorer.everyDocumentScored()).as("local=" + local)
+                    .containsExactlyElementsOf(idRange("x", 0, 5));
+        }
+    }
+
+    @Test
+    void skippedRowsComeBackAfterEveryScoredRowUnscoredInInputOrder() {
+        var scorer = new CountingReranker(true);
+
+        Map<String, Object> env = new RerankStage(scorer, 150)
+                .applySkipping("q", hybridRows(3, 2), null, null, ids("v", 3));
+
+        List<Map<String, Object>> results = results(env);
+        assertThat(ids(results)).containsExactly("x0", "x1", "v0", "v1", "v2");
+        assertThat(results.subList(0, 2)).allMatch(r -> r.containsKey("rerank_score"));
+        assertThat(results.subList(2, 5)).noneMatch(r -> r.containsKey("rerank_score"));
+        assertThat(env.get("rerank_degraded")).isEqualTo(false);
+        assertThat(env).as("skipping is not the cap's overflow").doesNotContainKey("rerank_lexical_extras_unscored");
+    }
+
+    @Test
+    void aLexicalOnlyRowBehindMoreThanTheCapOfSkippedRowsIsStillScored() {
+        var scorer = new CountingReranker(true);
+        // 200 vector duplicates come first in distance order, so x0..x9 sit at rows 200..209: past a cap of 150
+        // counted over every row, inside it counted over the rows that are not skipped.
+        Map<String, Object> env = new RerankStage(scorer, 150)
+                .applySkipping("q", hybridRows(200, 10), null, null, ids("v", 200));
+
+        assertThat(scorer.everyDocumentScored()).containsExactlyElementsOf(idRange("x", 0, 10));
+        assertThat(ids(results(env).subList(0, 10))).containsExactlyElementsOf(idRange("x", 0, 10));
+        assertThat(env).doesNotContainKey("rerank_lexical_extras_unscored");
+        assertThat(cappedEvents()).isEmpty();
+    }
+
+    @Test
+    void theCapAppliesToTheRowsLeftAfterTheSkipAndIsReportedLikeTheUnionCap() {
+        var scorer = new CountingReranker(true);
+
+        Map<String, Object> env = new RerankStage(scorer, 150)
+                .applySkipping("q", hybridRows(100, 300), null, null, ids("v", 100));
+
+        assertThat(scorer.everyDocumentScored()).containsExactlyElementsOf(idRange("x", 0, 150));
+        assertThat(env.get("rerank_lexical_extras_unscored")).isEqualTo(150);
+        assertThat(env.get("rerank_degraded")).isEqualTo(false);
+        assertThat(cappedEvents()).hasSize(1);
+        assertThat(cappedEvents().get(0)).contains("scored=150", "overflow=150", "cap=150");
+        List<Map<String, Object>> results = results(env);
+        assertThat(results).hasSize(400);
+        assertThat(ids(results.subList(0, 150))).containsExactlyElementsOf(idRange("x", 0, 150));
+        assertThat(results.subList(150, 400)).noneMatch(r -> r.containsKey("rerank_score"));
+    }
+
+    @Test
+    void withNoSkipIdsTheRowsAreScoredAsTheyAlwaysWereAndNoCapApplies() {
+        var absent = new CountingReranker(true);
+        Map<String, Object> envAbsent = new RerankStage(absent, 150).applySkipping("q", hybridRows(100, 300), null, null, null);
+        var plain = new CountingReranker(true);
+        Map<String, Object> envPlain = new RerankStage(plain, 150).apply("q", hybridRows(100, 300), null, null);
+
+        assertThat(absent.everyDocumentScored()).as("absent field: every row, uncapped").hasSize(400);
+        assertThat(plain.everyDocumentScored()).hasSize(400);
+        assertThat(envAbsent).doesNotContainKey("rerank_lexical_extras_unscored");
+        assertThat(ids(results(envAbsent))).isEqualTo(ids(results(envPlain)));
+        assertThat(cappedEvents()).isEmpty();
+    }
+
+    @Test
+    void anEmptySkipListStillOptsInToTheCap() {
+        var scorer = new CountingReranker(true);
+
+        Map<String, Object> env = new RerankStage(scorer, 150)
+                .applySkipping("q", rows("x", 300), null, null, java.util.Set.of());
+
+        assertThat(scorer.everyDocumentScored()).hasSize(150);
+        assertThat(env.get("rerank_lexical_extras_unscored")).isEqualTo(150);
+    }
+
+    @Test
+    void aCapOfZeroOrAVoyageLikeRerankerSkipsRowsButNeverCapsThem() {
+        var uncapped = new CountingReranker(true);
+        Map<String, Object> envZero = new RerankStage(uncapped, 0)
+                .applySkipping("q", hybridRows(100, 300), null, null, ids("v", 100));
+        var voyageLike = new CountingReranker(false);
+        Map<String, Object> envVoyage = new RerankStage(voyageLike, 150)
+                .applySkipping("q", hybridRows(100, 300), null, null, ids("v", 100));
+
+        assertThat(uncapped.everyDocumentScored()).hasSize(300);
+        assertThat(voyageLike.everyDocumentScored()).as("Voyage: the skip saves cost, no cap").hasSize(300);
+        assertThat(envZero).doesNotContainKey("rerank_lexical_extras_unscored");
+        assertThat(envVoyage).doesNotContainKey("rerank_lexical_extras_unscored");
+    }
+
+    @Test
+    void maxCandidatesStillBoundsTheScoredRowsAndIsNotReportedAsTheCap() {
+        var scorer = new CountingReranker(true);
+
+        Map<String, Object> env = new RerankStage(scorer, 150)
+                .applySkipping("q", hybridRows(50, 300), null, 10, ids("v", 50));
+
+        assertThat(scorer.everyDocumentScored()).containsExactlyElementsOf(idRange("x", 0, 10));
+        assertThat(env).doesNotContainKey("rerank_lexical_extras_unscored");
+        assertThat(cappedEvents()).isEmpty();
+    }
+
+    @Test
+    void aRowWithoutAnIdIsScoredNotSkippedAndATextlessSkippedRowIsHarmless() {
+        var scorer = new CountingReranker(true);
+        List<Map<String, Object>> input = hybridRows(2, 2);
+        input.get(0).remove("id");           // no id: cannot be in the skip list
+        input.get(1).put("content", null);   // skipped and textless
+
+        Map<String, Object> env = new RerankStage(scorer, 150).applySkipping("q", input, null, null, java.util.Set.of("v1"));
+
+        assertThat(scorer.everyDocumentScored()).containsExactlyInAnyOrder("v0", "x0", "x1");
+        assertThat(results(env)).hasSize(4);
+    }
+
+    @Test
+    void aDegradeOfASkippingRerankReturnsEveryRowInInputOrder() {
+        Reranker failing = new Reranker() {
+            @Override public String modelToken() { return "failing"; }
+            @Override public boolean sendsTextOffMachine() { return false; }
+            @Override public List<Scored> rerank(String query, List<String> documents, Integer topK) {
+                throw new dev.nexus.service.vectors.RerankUpstreamException("scorer down");
+            }
+        };
+
+        Map<String, Object> env = new RerankStage(failing, 150)
+                .applySkipping("q", hybridRows(2, 2), null, null, ids("v", 2));
+
+        assertThat(env.get("rerank_degraded")).isEqualTo(true);
+        assertThat(ids(results(env))).containsExactly("v0", "v1", "x0", "x1");
+    }
+
     // ── the production wiring: the handler's constructor applies the default cap ──
 
     @Test

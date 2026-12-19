@@ -351,3 +351,66 @@ def test_the_lexical_leg_is_reranked_whenever_the_vector_leg_is():
         "the lexical leg was not reranked while the vector leg was, so its rows "
         "carry no rerank_score and search_cmd.py truncates them away"
     )
+
+
+# ── GH #1716 round 2: the lexical leg does not ask the engine to score rows it drops ──
+
+
+class _RerankingBackend(_LexicalBackend):
+    supports_server_rerank = True
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.hybrid_kwargs: list[dict] = []
+
+    def search(self, query, collection_names, n_results=10, where=None, **kw):
+        rows = super().search(query, collection_names, n_results, where, **kw)
+        if kw.get("rerank") and kw.get("rerank_meta_out") is not None:
+            kw["rerank_meta_out"].update({"degraded": False})
+        return rows
+
+    def hybrid_search(self, query, collection_names, n_results=10, where=None, **kw):
+        self.hybrid_kwargs.append(dict(kw))
+        return list(self._lex)
+
+
+def test_the_reranked_lexical_leg_names_the_vector_legs_ids_so_the_engine_does_not_score_them():
+    """The client drops a lexical row the vector leg also returned, so the engine's score for it is thrown
+    away. Measured on a 58k-chunk corpus: 55% of the rows a batched ``hybrid_search(rerank=True)`` scored were
+    exactly those. The ids go with the call so the engine can leave them out."""
+    backend = _RerankingBackend(
+        vector_rows=[{"id": "v1", "content": "a", "distance": 0.2, "collection": _COLL},
+                     {"id": "v2", "content": "b", "distance": 0.3, "collection": _COLL}],
+        lexical_rows=[{"id": "v2", "content": "b", "distance": 0.3, "collection": _COLL},
+                      {"id": "L1", "content": "c", "distance": 0.4, "collection": _COLL}],
+    )
+
+    rows = search_cross_corpus("q", [_COLL], n_results=5, t3=backend, lexical=True, rerank=True, sensitivity="include")
+
+    assert backend.hybrid_kwargs[0]["rerank"] is True
+    assert sorted(backend.hybrid_kwargs[0]["rerank_skip_ids"]) == ["v1", "v2"]
+    assert {r.id for r in rows} == {"v1", "v2", "L1"}, "the rows are still merged as before"
+
+
+def test_a_vector_leg_with_no_rows_still_sends_the_empty_list_so_the_engine_caps_the_lexical_rows():
+    backend = _RerankingBackend(
+        vector_rows=[], lexical_rows=[{"id": "L1", "content": "c", "distance": 0.4, "collection": _COLL}])
+
+    search_cross_corpus("q", [_COLL], n_results=5, t3=backend, lexical=True, rerank=True, sensitivity="include")
+
+    assert backend.hybrid_kwargs[0]["rerank_skip_ids"] == []
+
+
+def test_without_rerank_the_lexical_leg_sends_no_skip_ids():
+    """The field is part of the rerank request: the engine 400s it without ``rerank: true``, and a backend
+    whose ``hybrid_search`` takes no such keyword must not be handed one."""
+    seen: list[dict] = []
+
+    class _Strict(_LexicalBackend):
+        def hybrid_search(self, query, collection_names, n_results=10, where=None, **kw):
+            seen.append(dict(kw))
+            return []
+
+    search_cross_corpus("q", [_COLL], n_results=5, t3=_Strict(), lexical=True, sensitivity="include")
+
+    assert seen and "rerank_skip_ids" not in seen[0] and "rerank" not in seen[0]

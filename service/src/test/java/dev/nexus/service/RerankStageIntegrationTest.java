@@ -356,6 +356,39 @@ class RerankStageIntegrationTest {
     }
 
     @Test
+    void hybridSearchDoesNotScoreTheRowsInRerankSkipIdsAndReturnsThemUnscoredLast() throws Exception {
+        // GH #1716: the nearest row (C1) is one the caller holds already. Only C2 and C3 reach the scorer.
+        scriptVoyage(200, voyageScores(
+                "{\"index\": 1, \"relevance_score\": 0.9}, {\"index\": 0, \"relevance_score\": 0.2}"));
+
+        Map<String, Object> env = postOk(svcVoyage, "/v1/vectors/hybrid-search",
+                searchBody("rerank", true, "rerank_skip_ids", List.of(C1)));
+
+        assertThat(voyageDocumentCount()).isEqualTo(2);
+        assertThat(env.get("rerank_degraded")).isEqualTo(false);
+        List<Map<String, Object>> rows = results(env);
+        assertThat(rows).extracting(r -> r.get("id")).containsExactly(C3, C2, C1);
+        assertThat(rows.get(2)).doesNotContainKey("rerank_score");
+    }
+
+    @Test
+    void rerankSkipIdsWithoutRerankOrNotAListOfStringsIsA400() throws Exception {
+        var noRerank = post(svcVoyage, "/v1/vectors/hybrid-search", searchBody("rerank_skip_ids", List.of(C1)));
+        assertThat(noRerank.statusCode()).isEqualTo(400);
+        assertThat(noRerank.body()).contains("rerank_skip_ids");
+
+        var notAList = post(svcVoyage, "/v1/vectors/hybrid-search",
+                searchBody("rerank", true, "rerank_skip_ids", C1));
+        assertThat(notAList.statusCode()).isEqualTo(400);
+        assertThat(notAList.body()).contains("rerank_skip_ids");
+
+        var notStrings = post(svcVoyage, "/v1/vectors/hybrid-search",
+                searchBody("rerank", true, "rerank_skip_ids", List.of(1, 2)));
+        assertThat(notStrings.statusCode()).isEqualTo(400);
+        assertThat(notStrings.body()).contains("rerank_skip_ids");
+    }
+
+    @Test
     void hybridSearchCarriesTheSameRerankEnvelope() throws Exception {
         scriptVoyage(200, voyageScores(
                 "{\"index\": 2, \"relevance_score\": 0.9}, "

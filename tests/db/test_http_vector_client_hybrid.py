@@ -177,6 +177,25 @@ def test_rerank_top_k_is_only_sent_alongside_rerank(client, monkeypatch):
     assert "rerank" not in captured[0]["body"]
 
 
+def test_rerank_skip_ids_ride_the_body_with_rerank_and_only_then(client, monkeypatch):
+    """GH #1716: the ids the caller already holds are sent so the engine does not score them. The field is
+    set inside the rerank branch, as ``rerank_top_k`` is (the engine 400s it without ``rerank: true``), is
+    sent as given (an empty list is an opt in to the engine's cap too), and is absent when not asked for."""
+    captured: list[dict] = []
+    _patch_post(monkeypatch, {"results": ROWS, "rerank_degraded": False, "rerank_model": "m"}, captured)
+
+    client.hybrid_search("q", ["code__nexus-1-1"], rerank=True, rerank_skip_ids=["a", "b"], sensitivity="include")
+    client.hybrid_search("q", ["code__nexus-1-1"], rerank=True, rerank_skip_ids=[], sensitivity="include")
+    client.hybrid_search("q", ["code__nexus-1-1"], rerank=True, sensitivity="include")
+    _patch_post(monkeypatch, ROWS, captured)
+    client.hybrid_search("q", ["code__nexus-1-1"], rerank_skip_ids=["a"], sensitivity="include")
+
+    assert captured[0]["body"]["rerank_skip_ids"] == ["a", "b"]
+    assert captured[1]["body"]["rerank_skip_ids"] == []
+    assert "rerank_skip_ids" not in captured[2]["body"]
+    assert "rerank_skip_ids" not in captured[3]["body"], "without rerank the engine would 400 the field"
+
+
 # ── P2.2 (bead nexus-lqo4p.7): the wire body, and the side effects a
 # body-only test cannot see ──────────────────────────────────────────────────
 #

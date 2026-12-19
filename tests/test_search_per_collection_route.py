@@ -1263,6 +1263,31 @@ class TestLexicalLeg:
         # threshold-exempt either way: the route served one, /hybrid-search the other
         assert {"served", "retried"} <= ids
 
+    def test_the_retried_lexical_leg_names_the_kept_vector_rows_and_not_a_threshold_dropped_one(self, monkeypatch):
+        """GH #1716: the retry on /hybrid-search is the second place the client drops a lexical row the vector
+        side holds. The ids it names are the rows it KEEPS: a vector copy the threshold dropped comes back through
+        the lexical leg (it is threshold-exempt), so its score is needed and it must not be skipped."""
+        monkeypatch.setattr(hvc.HttpVectorClient, "supports_rerank_sensitive_exclusion", lambda self: True)
+        cols = _cols("code", _BGE, 2)
+        data = {cols[0]: [("kept0", 0.1)], cols[1]: [("kept1", 0.2), ("far1", 0.9)]}
+        engine = _FakeEngine(monkeypatch, data)
+        engine.serve_lexical = True
+        monkeypatch.setenv(hvc.ROUTE_LEXICAL_ENV, "1")
+        # only the collection whose arm the route could not serve is retried, so only its rows are named
+        engine.lexical_errors[cols[1]] = ("statement_timeout", "ran out of time")
+        engine.lexical_rows = [
+            {"id": "far1", "content": "t", "distance": 0.9, "collection": cols[1]},
+            {"id": "kept1", "content": "t", "distance": 0.2, "collection": cols[1]},
+            {"id": "lex-only", "content": "t", "distance": 0.8, "collection": cols[1]},
+        ]
+
+        results = _search(engine, cols, n=10, threshold_override=0.5, lexical=True, rerank=True)
+
+        hybrid = [b for p, b in engine.calls if p == _HYBRID]
+        assert len(hybrid) == 1 and hybrid[0]["rerank"] is True
+        assert hybrid[0]["rerank_skip_ids"] == ["kept1"]
+        assert {"far1", "lex-only"} <= {r.id for r in results}
+
     def test_a_lexical_arm_of_a_failed_collection_is_that_collections_failure_only(self, monkeypatch):
         cols = _cols("code", _BGE, 2)
         engine = _FakeEngine(monkeypatch, {c: _rows(c[-6:], 3, 0.1) for c in cols})
