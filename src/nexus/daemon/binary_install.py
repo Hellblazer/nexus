@@ -762,6 +762,10 @@ def _download(url: str, dest: Path, *, timeout: float = _DOWNLOAD_TIMEOUT_S) -> 
     once from the REST asset endpoint (nexus-h29w1). The callers verify the
     bytes exactly as before, whichever path served them.
     """
+    from nexus.daemon.draft_engine import stage_asset  # noqa: PLC0415 — gate-only opt-in; imports this module
+
+    if stage_asset(url, dest):  # the gate-only draft opt-in names this tag: its fetched assets, same gates after
+        return
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     last: Exception | None = None
     delays: tuple[float | None, ...] = (*_RETRY_DELAYS_S, None)

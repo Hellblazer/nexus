@@ -93,6 +93,11 @@
 # same on purpose and, like --no-seed-cache, is a non-default setting). A start with no usable entry in the store is listed as
 # "INSTALL CACHES MISSING"; add it, with no seed: scripts/upgrade_rehearsal_seed_store.py bake --install-only --from-version X.Y.Z.
 #
+# --engine-from-draft engine-service-vX.Y.Z (emergency patch release only, gate-only): take that engine from the DRAFT release's assets,
+# fetched beforehand by scripts/fetch_draft_engine.py into .engine-draft/<tag>/ of this copy. They pass the same sha256 and sigstore gates;
+# the PASSED line then ends "[engine from DRAFT release <tag>, gate-only]", and the --acquire gate on the published bytes is still required
+# before the client tag. Not a non-default setting: the verdict is the gate's, labelled by its source.
+#
 # Heavy: run it on a lab host, e.g.
 #   lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh
 # The last line is the gate's own, "UPGRADE REHEARSAL GATE: <word> ...", and the exit says the same:
@@ -112,6 +117,8 @@ set -euo pipefail
 
 # shellcheck source=lib/python.sh disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/python.sh"
+# shellcheck source=lib/engine_draft.sh disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine_draft.sh"
 e2e_python_resolve || {
     echo "UPGRADE REHEARSAL GATE: NOT RUN: no usable Python for the harness (see the message above)"
     exit 2
@@ -121,6 +128,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 KEEP_WORK=0
 EVIDENCE_DIR=""
 DRIVER_ARGS=()
+DRAFT_TAG="${NX_ENGINE_FROM_DRAFT:-}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --keep-work) KEEP_WORK=1; DRIVER_ARGS+=("$1"); shift ;; # the driver keeps the PG store too
@@ -138,6 +146,14 @@ while [ $# -gt 0 ]; do
                 /*) echo "UPGRADE REHEARSAL GATE: NOT RUN: --evidence-dir must be a relative path inside the copy, without .."; exit 2 ;;
             esac
             ;;
+        --engine-from-draft|--engine-from-draft=*)
+            if [ "$1" = --engine-from-draft ]; then
+                [ $# -ge 2 ] || { echo "UPGRADE REHEARSAL GATE: NOT RUN: --engine-from-draft needs an engine tag (see --help)"; exit 2; }
+                DRAFT_TAG="$2"; shift 2
+            else
+                DRAFT_TAG="${1#--engine-from-draft=}"; shift
+            fi
+            ;;
         -h|--help)
             sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
             exit 0
@@ -146,6 +162,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 EVIDENCE_ABS=""
+if [ -n "$DRAFT_TAG" ]; then
+    NX_ENGINE_FROM_DRAFT="$DRAFT_TAG"
+    NX_ENGINE_DRAFT_DIR="$REPO_ROOT/.engine-draft/$DRAFT_TAG"
+    export NX_ENGINE_FROM_DRAFT NX_ENGINE_DRAFT_DIR
+fi
+engine_draft_check || { echo "UPGRADE REHEARSAL GATE: NOT RUN: the engine-from-draft opt-in is not usable (see the message above)"; exit 2; }
 [ -z "$EVIDENCE_DIR" ] || EVIDENCE_ABS="$REPO_ROOT/${EVIDENCE_DIR%/}"
 
 MVV_TMP="${TMPDIR:-/tmp}"

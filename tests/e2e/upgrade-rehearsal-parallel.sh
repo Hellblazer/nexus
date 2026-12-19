@@ -165,6 +165,22 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# Gate-only draft engine (emergency patch release): `-- --engine-from-draft TAG` (or NX_ENGINE_FROM_DRAFT=TAG here, which is then
+# passed on as that flag: a lab host does not see this shell's environment). Each part runs in its own clean worktree, so the fetched
+# assets (scripts/fetch_draft_engine.py, .engine-draft/TAG here) are copied into every one of them; no token goes to a host.
+DRAFT_TAG="${NX_ENGINE_FROM_DRAFT:-}"
+for ((k = 0; k < ${#EXTRA[@]}; k++)); do
+    case "${EXTRA[$k]}" in
+        --engine-from-draft) DRAFT_TAG="${EXTRA[$((k + 1))]:-}" ;;
+        --engine-from-draft=*) DRAFT_TAG="${EXTRA[$k]#--engine-from-draft=}" ;;
+    esac
+done
+if [ -n "$DRAFT_TAG" ]; then
+    case "${EXTRA[*]:-}" in *--engine-from-draft*) ;; *) EXTRA+=(--engine-from-draft "$DRAFT_TAG") ;; esac
+    [ "$(cat "$REPO_ROOT/.engine-draft/$DRAFT_TAG/DRAFT-RELEASE" 2>/dev/null)" = "$DRAFT_TAG" ] ||
+        die "--engine-from-draft $DRAFT_TAG: $REPO_ROOT/.engine-draft/$DRAFT_TAG is not a fetched copy of that draft: run scripts/fetch_draft_engine.py $DRAFT_TAG"
+fi
+
 # --hosts: at least one name, none empty, none carrying a pin, none twice
 case "$HOSTS" in ""|,*|*,|*,,*) die "--hosts '$HOSTS' has an empty host name" ;; esac
 IFS=',' read -r -a HOST_LIST <<<"$HOSTS"
@@ -508,6 +524,11 @@ prep_part() { # part index
         state=created
     fi
     echo "part $n: worktree $dir ($state)"
+    if [ -n "$DRAFT_TAG" ]; then
+        mkdir -p "$dir/.engine-draft" && cp -R "$REPO_ROOT/.engine-draft/$DRAFT_TAG" "$dir/.engine-draft/" ||
+            die "could not copy the draft engine assets into $dir"
+        echo "part $n: ENGINE FROM DRAFT RELEASE $DRAFT_TAG (gate-only)"
+    fi
 }
 for i in "${!PLAN[@]}"; do
     prep_part "$i"

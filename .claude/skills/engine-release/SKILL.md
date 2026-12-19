@@ -460,6 +460,8 @@ Must end `ACQUIRE GATE PASSED`. Standalone — do not combine with other legs. T
 tag is REQUIRED and never defaulted (the point is a specific published artifact);
 `run.sh` exits 2 without it.
 
+**Emergency patch release (Sam, 2026-12-19).** The client release's pkgup, mvv and 6e legs may install the engine from this tag's DRAFT release before it is published (the release skill, Step 6e, has the commands); that never replaces this step. `--acquire` runs on the published bytes and must end `ACQUIRE GATE PASSED` before the client tag is pushed, and `run.sh --acquire` refuses `NX_ENGINE_FROM_DRAFT`.
+
 What it does on a bare box: quarantine asserts (no `nx` binary pre-staged, no
 system PostgreSQL) -> `nx daemon service install-binary <tag>` cold-acquires the
 native binary + PG bundle, cosign-verified -> `init --service` -> `/version`

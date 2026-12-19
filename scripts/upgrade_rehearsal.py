@@ -2457,6 +2457,8 @@ def build_verdict(
     if setup is not None:
         # How the store came to be (restored or seeded): never a judged step, never in ``steps``.
         verdict["setup"] = setup
+    if os.environ.get("NX_ENGINE_FROM_DRAFT"):
+        verdict["engine_from_draft"] = os.environ["NX_ENGINE_FROM_DRAFT"]  # gate-only source of the engine, named in the gate line
     return verdict
 
 
@@ -2664,7 +2666,9 @@ def gate_result(
             f"non-default settings to {target}",
             EXIT_NOT_RUN,
         )
-    return ("PASSED", f"{GATE_MARK} PASSED: from {names} to {target}", EXIT_PASSED)
+    drafts = sorted({d for v in verdicts if (d := v.get("engine_from_draft"))})
+    source = f" [engine from DRAFT release {', '.join(drafts)}, gate-only]" if drafts else ""
+    return ("PASSED", f"{GATE_MARK} PASSED: from {names} to {target}{source}", EXIT_PASSED)
 
 
 def combined_line(verdicts: Sequence[dict], flags: Sequence[str] = ()) -> str:
@@ -2771,6 +2775,12 @@ def build_env(home: Path, config: Path) -> dict[str, str]:
         "COLUMNS": str(TERM_COLUMNS),
         "LINES": str(TERM_LINES),
     }
+    # Gate-only draft-engine opt-in (emergency patch release; src/nexus/daemon/draft_engine.py): the tag and the
+    # directory of fetched assets, never a token.
+    if os.environ.get("NX_ENGINE_FROM_DRAFT"):
+        for k in ("NX_ENGINE_FROM_DRAFT", "NX_ENGINE_DRAFT_DIR"):
+            if os.environ.get(k):
+                env[k] = os.environ[k]
     # A user's shell always carries its login name; without it getpass and the engine's PG
     # provisioning disagree on the cluster superuser (first measuring run, 2026-11-10).
     for k in (

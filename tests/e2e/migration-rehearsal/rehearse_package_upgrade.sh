@@ -518,8 +518,8 @@ heartbeat_census | sed 's/^/       /'
 
 say "RESULT"
 if [ "$FAILS" -eq 0 ]; then
-  printf '\033[32mPACKAGE-UPGRADE CONVERGENCE MVV PASSED\033[0m — %s + %s -> package-only upgrade to %s -> converged to %s for real, service healthy, chash probe clean via the view, T1 survives the cycle\n' \
-    "conexus $PREV_RELEASE" "$PREV_ENGINE_TAG" "$UPGRADE_TARGET_LABEL" "$NEW_ENGINE_TAG"
+  printf '\033[32mPACKAGE-UPGRADE CONVERGENCE MVV PASSED\033[0m — %s + %s -> package-only upgrade to %s -> converged to %s for real, service healthy, chash probe clean via the view, T1 survives the cycle%s\n' \
+    "conexus $PREV_RELEASE" "$PREV_ENGINE_TAG" "$UPGRADE_TARGET_LABEL" "$NEW_ENGINE_TAG" "${ENGINE_DRAFT_NOTE:-}"
   exit 0
 else
   printf '\033[31mPACKAGE-UPGRADE CONVERGENCE MVV FAILED — %d check(s) failed -> %s\033[0m\n' "$FAILS" "$UPGRADE_TARGET_LABEL"
