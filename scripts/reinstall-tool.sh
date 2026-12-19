@@ -245,7 +245,12 @@ fi
 # Compare after normalizing all extras and before creating a generation.
 if [ "$REUSE_CURRENT" = 1 ] && [ -n "$CURRENT_GEN" ] && [ "$BUILD_SOURCE" = conexus ] \
    && [ -n "$BUILD_VERSION" ] && [ "${NX_INSTALL_UNPINNED:-}" != 1 ] && [ ! -f "$SOURCE/uv.lock" ]; then
-    _reuse="$(python3 -I "$_here/reuse_nx_release.py" "$CURRENT_GEN" "$BUILD_VERSION" "$EXTRAS")"
+    # The receipt has no Torch backend field. Honor explicit Linux requests.
+    if [ -n "${NX_TORCH_BACKEND:-}" ] && [ "$(uname -s)" = Linux ]; then
+        _reuse=no
+    else
+        _reuse="$(python3 -I "$_here/reuse_nx_release.py" "$CURRENT_GEN" "$BUILD_VERSION" "$EXTRAS")"
+    fi
     if [ "$_reuse" = yes ]; then
         echo "Keeping current generation $CURRENT_GEN for conexus==$BUILD_VERSION"
         exit 0

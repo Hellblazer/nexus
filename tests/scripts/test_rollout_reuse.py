@@ -36,9 +36,12 @@ def rollout(tmp_path, monkeypatch):
             make_executable(gen / "bin" / command, "#!/bin/sh\nexit 0\n")
         make_executable(bin_dir / command, install_layout.render_shim(command, tools=tools))
 
-    def invoke(*flags, pin=PIN, extras="", unpinned=False):
+    def invoke(*flags, pin=PIN, extras="", unpinned=False, backend=""):
         env = {"HOME": str(tmp_path), "PATH": f"{bin_dir}:{SAFE_BASE_PATH}", "NX_BIN_DIR": str(bin_dir),
                "NX_TOOLS_DIR": str(tools), "NX_REINSTALL_EXTRAS": extras, "NX_NO_TELEMETRY": "1"}
+        if backend:
+            make_executable(bin_dir / "uname", "#!/bin/sh\necho Linux\n")
+            env["NX_TORCH_BACKEND"] = backend
         if unpinned:
             env["NX_INSTALL_UNPINNED"] = "1"
         r = subprocess.run(["bash", str(SCRIPT), pin, "--allow-registry-over-dev", *flags],
@@ -47,8 +50,13 @@ def rollout(tmp_path, monkeypatch):
     return gen, invoke
 
 
-def test_matching_rollout_keeps_the_watcher_generation(rollout, tmp_path):
+@pytest.mark.parametrize("python", ["3.12", "3.12.8"])
+def test_matching_rollout_keeps_the_watcher_generation(rollout, tmp_path, python):
     gen, invoke = rollout
+    path = gen / "nexus-install.json"
+    info = json.loads(path.read_text(encoding="utf-8"))
+    info["python"] = python
+    path.write_text(json.dumps(info), encoding="utf-8")
     current = gen.parent / "current"
     before = current.lstat()
     codex_wake._check_install()
@@ -58,15 +66,19 @@ def test_matching_rollout_keeps_the_watcher_generation(rollout, tmp_path):
     codex_wake._check_install()
 
 
-@pytest.mark.parametrize("case", ["repair", "dev", "version", "extras", "missing", "wrong_cli", "schema", "constraints", "shim", "unpinned"])
+@pytest.mark.parametrize("case", ["repair", "dev", "version", "extras", "missing", "wrong_cli", "schema", "constraints", "shim", "unpinned", "python", "backend", "dependency"])
 def test_reuse_only_for_matching_healthy_release(rollout, tmp_path, case):
     gen, invoke = rollout
     path = gen / "nexus-install.json"
     info = json.loads(path.read_text(encoding="utf-8"))
     if case == "dev":
         info.update(source_kind="directory", source="/src/nexus", spec="/src/nexus[pdf]")
+    elif case == "python":
+        info["python"] = "3.11.9"
     elif case == "missing":
         (gen / "bin/nx-hook").unlink()
+    elif case == "dependency":
+        make_executable(gen / "bin/mineru", "#!/bin/sh\nexit 0\n")
     elif case == "shim":
         make_executable(tmp_path / "bin/nx-mcp-codex", "#!/bin/sh\nexit 1\n")
     elif case == "wrong_cli":
@@ -77,7 +89,8 @@ def test_reuse_only_for_matching_healthy_release(rollout, tmp_path, case):
         info["constraints"] = "unpinned"
     path.write_text(json.dumps(info), encoding="utf-8")
     invoke(*([] if case == "repair" else ["--reuse-current"]),
-           unpinned=case == "unpinned", pin="conexus==8.10.8" if case == "version" else PIN, extras="local" if case == "extras" else "")
+           unpinned=case == "unpinned", backend="cu130" if case == "backend" else "",
+           pin="conexus==8.10.8" if case == "version" else PIN, extras="local" if case == "extras" else "")
     assert (tmp_path / "built").exists()
     with pytest.raises(codex_wake.WakeError):
         codex_wake._check_install()

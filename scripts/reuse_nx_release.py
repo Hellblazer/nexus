@@ -31,9 +31,10 @@ def reusable(generation: Path, version: str, extras: str) -> bool:
             or receipt.source_kind != "registry" or receipt.source != "conexus"
             or receipt.version != version or receipt.extras != requested
             or receipt.spec != layout.build_spec("conexus", requested, version)
-            or receipt.python != "3.12" or receipt.constraints != layout.CONSTRAINTS_APPLIED):
+            or not re.fullmatch(r"3\.12(?:\.[0-9]+)?", receipt.python) or receipt.constraints != layout.CONSTRAINTS_APPLIED):
         return False
-    for name in _COMMANDS:
+    optional = [name for name in layout.DEPENDENCY_SCRIPTS if (generation / "bin" / name).exists()]
+    for name in (*_COMMANDS, *optional):
         launcher = generation / "bin" / name
         shim = layout.bin_dir() / name
         if not launcher.is_file() or not os.access(launcher, os.X_OK):
