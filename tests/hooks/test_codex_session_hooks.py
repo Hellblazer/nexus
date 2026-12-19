@@ -315,8 +315,8 @@ def test_session_start_names_the_plugin_ahead_of_the_wheel(home: Path, tmp_path:
     root = _plugin(tmp_path)
     monkeypatch.setenv("PLUGIN_ROOT", str(root))
     manifest = root / "plugin.json"
-    manifest.write_text(json.dumps({"name": "conexus", "version": "999.0.1"}))
+    manifest.write_text(json.dumps({"name": "conexus", "version": "999.0.1"}), encoding="utf-8")
     text = start.session_text({"source": "startup"})
     assert all(s in text for s in ("999.0.1", wheel_version(), "nx self install", "Nexus mail wake"))
-    manifest.write_text(json.dumps({"name": "conexus", "version": wheel_version()}))
+    manifest.write_text(json.dumps({"name": "conexus", "version": wheel_version()}), encoding="utf-8")
     assert "nx self install" not in start.session_text({"source": "startup"})
