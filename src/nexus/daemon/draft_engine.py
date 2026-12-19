@@ -121,7 +121,7 @@ def stage_asset(url: str, dest: Path) -> bool:
             f"fetch the draft (the release skill's emergency-legs paragraph) and point {ENGINE_DRAFT_DIR_ENV} at the directory."
         )
     marker = directory / DRAFT_MARKER
-    held = marker.read_text().strip() if marker.is_file() else None
+    held = marker.read_text(encoding="utf-8").strip() if marker.is_file() else None
     if held != tag:
         raise DraftEngineError(
             f"{directory} is not a fetched copy of the draft {tag} "

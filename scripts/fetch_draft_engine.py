@@ -90,7 +90,7 @@ def fetch(tag: str, dest: Path, platforms: list[str], *, gh: str = "gh", repo: s
         )
     marker = dest / DRAFT_MARKER
     if dest.exists():
-        held = marker.read_text().strip() if marker.is_file() else None
+        held = marker.read_text(encoding="utf-8").strip() if marker.is_file() else None
         if held == tag:
             marker.unlink()  # restored once the files verify: a half-written directory carries no marker
         elif held is not None or any(dest.iterdir()):
@@ -109,7 +109,7 @@ def fetch(tag: str, dest: Path, platforms: list[str], *, gh: str = "gh", repo: s
             verify_sha256(dest / base, dest / f"{base}.sha256")
         except Exception as exc:
             raise FetchError(f"{base}: {exc}") from exc
-    marker.write_text(tag + "\n")
+    marker.write_text(tag + "\n", encoding="utf-8")
     dest.chmod(0o755)  # a container's user reads a bind mount of it
     for p in dest.iterdir():
         p.chmod(0o644)

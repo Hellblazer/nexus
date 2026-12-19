@@ -119,7 +119,7 @@ def draft(tmp_path, monkeypatch):
     """A fetched draft directory for _TAG, opted in through the environment."""
     d = tmp_path / "draft"
     _write_release(d, _engine_files(_DRAFT_BIN))
-    (d / de.DRAFT_MARKER).write_text(_TAG + "\n")
+    (d / de.DRAFT_MARKER).write_text(_TAG + "\n", encoding="utf-8")
     monkeypatch.setenv(de.ENGINE_FROM_DRAFT_ENV, _TAG)
     monkeypatch.setenv(de.ENGINE_DRAFT_DIR_ENV, str(d))
     monkeypatch.setattr(de, "_announced", set())
@@ -143,7 +143,7 @@ def _installed_bytes(dest: Path) -> bytes:
 def test_unset_the_published_release_is_what_installs(tmp_path, published, monkeypatch):
     d = tmp_path / "draft"
     _write_release(d, _engine_files(_DRAFT_BIN))
-    (d / de.DRAFT_MARKER).write_text(_TAG + "\n")
+    (d / de.DRAFT_MARKER).write_text(_TAG + "\n", encoding="utf-8")
     monkeypatch.delenv(de.ENGINE_FROM_DRAFT_ENV, raising=False)
     monkeypatch.setenv(de.ENGINE_DRAFT_DIR_ENV, str(d))  # a directory alone does nothing
 
@@ -248,7 +248,7 @@ def test_the_pg_bundle_missing_is_named(tmp_path, published, draft):
 
 
 def test_a_directory_fetched_for_another_release_is_refused(tmp_path, published, draft):
-    (draft / de.DRAFT_MARKER).write_text(_OTHER + "\n")
+    (draft / de.DRAFT_MARKER).write_text(_OTHER + "\n", encoding="utf-8")
 
     with pytest.raises(de.DraftEngineError, match="not a fetched copy"):
         _install(tmp_path)
