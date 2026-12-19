@@ -744,6 +744,12 @@ constants:
   evidence: 'The heading over the T1 entries a brief names is product: every dispatch whose brief names an entry gets them; no tracker id in the text'
   target_state: as is
   phase: '3'
+- id: nexus.hooks.subagent_start:_T1_MAP_NOTE
+  audience: EVERY-USER
+  gate: none
+  evidence: 'The discovery-map note is process: printed in the T1 index when an entry tagged map exists; no tracker id in the text'
+  target_state: as is
+  phase: '3'
 - id: nexus.hooks.subagent_start:_NX_TIERS
   audience: EVERY-USER
   gate: none
