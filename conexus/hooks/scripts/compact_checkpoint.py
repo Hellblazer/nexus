@@ -1082,8 +1082,10 @@ def _board_facts(board: str, cwd: str | None, deadline: float, payload: object =
     lines = list(verdict.lines)
     lines.append(f"- checked {verdict.checked} ref/waiting_on line(s) against a bead, tag, CI run or PR"
                  + (f"; {verdict.unresolved} line(s) name one that no lookup answered" if verdict.unresolved else "")
-                 + (f"; {verdict.opaque} line(s) name none it can look up (a person, a branch, a deploy, a bead id without its prefix, a PR without owner/repo#N): read those yourself"
-                    if verdict.opaque else ""))
+                 + (f"; {verdict.opaque} line(s) name none (a person, a branch, a deploy): read those yourself"
+                    if verdict.opaque else "")
+                 + (f"; not readable as written: {', '.join(verdict.unread[:6])} (a bead id needs its prefix, a PR its owner/repo#N)"
+                    if verdict.unread else ""))
     if cut:
         unchecked.append(f"{cut} lookup(s) cut off by the checks' time budget")
     return lines, unchecked

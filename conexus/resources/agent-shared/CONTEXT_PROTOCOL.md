@@ -144,7 +144,11 @@ Measured on the RG-E run below: the agent that declined the lock and worked from
 `git show` copies reproduced the finding exactly and hit none of the collisions
 the lock-holders did.
 
-**Every agent that mutates the SHARED tree:**
+The agents that judge a change (`code-review-expert`, `substantive-critic`,
+`test-validator`) always work in a private copy (their § The tree under review)
+and never take this lock.
+
+**Every other agent that mutates the SHARED tree:**
 
 - Take the lock before the first mutation. The exclusive `pid` write is the
   mutex, not `mkdir` alone: uutils `mkdir` (Ubuntu 26.04) reports a lost
