@@ -354,6 +354,28 @@ class MemoryChosenCountTest {
     }
 
     @Test
+    void import_chosenAtBlankOrAbsent_withChosenCount_storesNull_onBothRoutes() throws Exception {
+        for (String route : List.of("/v1/memory/import", "/v1/memory/import_batch")) {
+            boolean batch = route.endsWith("_batch");
+            for (String shape : List.of("blank", "absent")) {
+                String project = "g-blank-" + (batch ? "b" : "s") + "-" + shape;
+                put(project, "row", "old body");
+                seedChosen(project, "row", 5);   // a stored non-NULL chosen_at, so a NULL write is visible
+                assertThat(stored(project, "row").get("chosen_at").asText()).isNotEmpty();
+
+                var row = new java.util.LinkedHashMap<>(importRow(project, "row", 3, null, true));
+                if (shape.equals("blank")) row.put("chosen_at", ""); else row.remove("chosen_at");
+                Object body = batch ? Map.of("rows", List.of(row)) : row;
+                var resp = send(token, "POST", route, body);
+                assertThat(resp.statusCode()).as(route + " " + shape + ": " + resp.body()).isEqualTo(200);
+                var s = stored(project, "row");
+                assertThat(s.get("chosen_count").asInt()).as(route + " " + shape).isEqualTo(3);
+                assertThat(s.get("chosen_at").asText()).as(route + " " + shape).isEmpty();
+            }
+        }
+    }
+
+    @Test
     void importBatch_duplicateTitle_is400_inEitherGroup_andWritesNothing() throws Exception {
         var plain = importRow("g-dup", "dup", 0, null, false);
         var pair = importRow("g-dup", "dup", 4, "2026-04-05T06:07:08Z", true);
