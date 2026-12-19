@@ -426,6 +426,17 @@ nexus-1gdv0.2.8
 nexus-1gdv0.2.9
 nexus-1gdv0.3
 nexus-1gdv0.4
+nexus-1gdv0.4.1
+nexus-1gdv0.4.10
+nexus-1gdv0.4.11
+nexus-1gdv0.4.2
+nexus-1gdv0.4.3
+nexus-1gdv0.4.4
+nexus-1gdv0.4.5
+nexus-1gdv0.4.6
+nexus-1gdv0.4.7
+nexus-1gdv0.4.8
+nexus-1gdv0.4.9
 nexus-1gvl1
 nexus-1h112
 nexus-1h26
@@ -1750,6 +1761,7 @@ nexus-6m9zy.5
 nexus-6m9zy.6
 nexus-6motv
 nexus-6mr0
+nexus-6n1kh
 nexus-6n51g
 nexus-6n8l1
 nexus-6nhy3
@@ -1842,6 +1854,7 @@ nexus-6ret6
 nexus-6s8v
 nexus-6shq
 nexus-6t8v0
+nexus-6tmll
 nexus-6u63y
 nexus-6u63y.1
 nexus-6uhw9
@@ -2174,6 +2187,7 @@ nexus-88aj0
 nexus-88e
 nexus-88e.1
 nexus-88pt1
+nexus-88rql
 nexus-890s9
 nexus-893
 nexus-893.1
@@ -3161,6 +3175,7 @@ nexus-c6t9v.3.10
 nexus-c6t9v.3.11
 nexus-c6t9v.3.12
 nexus-c6t9v.3.13
+nexus-c6t9v.3.14
 nexus-c6t9v.3.2
 nexus-c6t9v.3.3
 nexus-c6t9v.3.4
@@ -3700,6 +3715,7 @@ nexus-e5zsd
 nexus-e6dkb
 nexus-e74o6
 nexus-e7cys
+nexus-e7rm4
 nexus-e81g7
 nexus-e8ao
 nexus-e8h5x
@@ -5430,6 +5446,7 @@ nexus-k4c6x.1
 nexus-k4ldv
 nexus-k52g0
 nexus-k54nk
+nexus-k5dzn
 nexus-k5hxw
 nexus-k5sdi
 nexus-k5sdi.1
@@ -5591,6 +5608,7 @@ nexus-kv38e
 nexus-kv38e.1
 nexus-kv69d
 nexus-kvn44
+nexus-kw1qs
 nexus-kwg2j
 nexus-kwi7n
 nexus-kwi7n.1
@@ -5852,6 +5870,8 @@ nexus-m800l
 nexus-m800l.1
 nexus-m8a7
 nexus-m8au7
+nexus-m8fak
+nexus-m9yv0
 nexus-m9z40
 nexus-ma5tg
 nexus-mac7t
@@ -6016,6 +6036,7 @@ nexus-mrzp
 nexus-ms57z
 nexus-ms57z.1
 nexus-ms7t3
+nexus-msdf2
 nexus-msz9i
 nexus-msz9i.1
 nexus-mt1tj
@@ -7755,6 +7776,7 @@ nexus-ssp
 nexus-ssp.1
 nexus-ssqk9
 nexus-st976
+nexus-stj5d
 nexus-stkek
 nexus-stkek.1
 nexus-stvfd
@@ -8215,6 +8237,7 @@ nexus-u67ow.1
 nexus-u6d6
 nexus-u6d93
 nexus-u6d93.1
+nexus-u7020
 nexus-u73rf
 nexus-u7blf
 nexus-u7ek
@@ -8910,6 +8933,7 @@ nexus-whqun
 nexus-wi1uv
 nexus-wi5h5
 nexus-wi5h5.1
+nexus-wifcx
 nexus-wigzi
 nexus-wixar
 nexus-wizj6
