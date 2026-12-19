@@ -44,8 +44,9 @@ what automation touches, not what anyone chose to use.
 Nothing in a request tells the engine whether a person or agent chose the
 read: the MCP server, the CLI and the hooks share one client and one data
 token. Only `/v1/memory/search` accepts `access=silent`; reads by id, by
-title and title resolution always count, and neither the CLI nor the MCP
-tools expose the flag.
+title and title resolution always count (except a read by title under the
+board-read credential), and neither the CLI nor the MCP tools expose the
+flag (271-research-1, 271-research-2).
 
 #### Gap 3: No baseline under a meaning that graduation can use
 
@@ -63,8 +64,9 @@ graduation threshold can be chosen from them.
   read the new counter; their thresholds come from it.
 - **RDR-057:** its access-weighted TTL extension, `flag-stale` and the cold
   report keep reading `access_count`, unchanged.
-- **Wire contract:** the new read parameter is additive; it gets a
-  wire-contract ledger entry marked `[additive]`.
+- **Wire contract:** the new read parameter `chosen`, `access=silent` on
+  `/resolve` and the `memory_chosen_supported` `/version` flag are additive;
+  they get a wire-contract ledger entry marked `[additive]`.
 
 ## Context
 
@@ -110,6 +112,40 @@ was unknown.
   server, the CLI and the hooks share one client and one data token.
 - `nx memory search` is not paged, so it counts every match, not the rows it
   prints.
+- **✅ Verified** (source search): the counter is written by its own UPDATE
+  after each read (`MemoryRepository.trackAccess` :1283-1293,
+  `batchTrackAccess` :1299), from exactly five engine reads reached by five
+  route branches; only `/search` reads an access field, and any value but
+  `silent` counts. The 8 unclear sites all count today.
+  *Source: 271-research-1*
+- **✅ Verified** (source search): the board-read credential stops counting
+  only on `/get` by title, the one route it may reach. No memory route has a
+  `/version` capability flag today; the existing memory precedent
+  (`title_kinds`) sends a parameter and retries without it on a 400. The
+  engine's capability list is the `/version` `*_supported` flags, read through
+  `require_flag`.
+  *Source: 271-research-2*
+- **✅ Verified** (source search): the engine requires PostgreSQL 17, so two
+  `ADD COLUMN` statements with constant defaults write no rows; the data-move
+  gate does not cover `ADD COLUMN`; the DDL count rises by two and only
+  reports below Sam's alarm line; `MemorySchemaLiquibaseTest` and
+  `MemoryWriterCensusTest` are exact lists that must name the change.
+  *Source: 271-research-3*
+- **✅ Verified** (source search): MCP `memory_get` reads through
+  `/resolve` and MCP `memory_search` through the paged search; `nx memory
+  get` uses `/get` by id or `/resolve`, and `nx memory search` the unpaged
+  search. The two census bugs are real: `memory_put`'s read-back is a
+  counting `resolve_title` of its own row, and the continuation command asks
+  for an empty title, which the CLI refuses, so its block is always empty.
+  The tmux board script reads each live session's entry with captured
+  output on every pass; that it is the source of the board rows' counts is
+  still inferred, not measured.
+  *Source: 271-research-4*
+- **❓ Assumed** (source search): the CLI terminal rule classes each case
+  as intended (captured output and pipes not chosen, a person at a terminal
+  chosen, an automation-driven terminal chosen unless it passes
+  `--not-chosen`). Untested until the Test Plan pins it.
+  *Source: 271-research-5*
 
 ### Critical Assumptions
 
@@ -138,15 +174,22 @@ interval Sam names, a re-census of `chosen_count` sets the threshold.
    and later, adding a column with a constant default writes no rows, so the
    upgrade rewrites no user data at boot.
 2. **Engine:** `/get` (by id and by title), `/resolve` and `/search` accept
-   `chosen=true`. Default `false`. A chosen read increments `chosen_count`
-   and sets `chosen_at` in the same update that already increments
-   `access_count`; a read the board credential or `access=silent` keeps from
-   counting is never counted as chosen. `/search` counts as chosen only the
-   rows it returns on the page. The export and import routes carry both new
-   columns, as they carry `access_count`.
-3. **Client:** every `HttpMemoryStore` read takes `chosen: bool = False`,
-   sent only to an engine that lists the capability (the precedent in
-   209-research-5), so a new client against an old engine never sends it.
+   `chosen=true`. Default `false`. `trackAccess` and `batchTrackAccess` take
+   a `chosen` argument, threaded through `findById`, `findByTitle`,
+   `resolveTitle`, `search` and `MemorySearchPage.run`; when it is true the
+   one UPDATE they already run also increments `chosen_count` and sets
+   `chosen_at`. A read the board credential (`/get` by title only) or
+   `access=silent` keeps from counting is never counted as chosen. Paged
+   `/search` counts as chosen only the rows on the page; unpaged `/search`
+   with `chosen=true` is refused with 400, because it would mark every match.
+   Import reads and writes both new columns as it does `access_count`, and
+   rows returned by `/all` and `/list` carry them.
+3. **Client:** every `HttpMemoryStore` read takes `chosen: bool = False`.
+   The engine lists a new `/version` flag, `memory_chosen_supported`, and the
+   memory client sends `chosen` only when the flag is present, so a new
+   client against an old engine never sends it. This is the first memory
+   route behind a `/version` flag; the mechanism is the one the catalog
+   by-author read uses (271-research-2).
 4. **Chosen sites:** MCP `memory_get` and `memory_search` (`mcp/core.py`)
    pass `chosen=True`.
 5. **CLI:** `nx memory get` and `nx memory search` pass `chosen=True` when
@@ -159,10 +202,12 @@ interval Sam names, a re-census of `chosen_count` sets the threshold.
    what it prints.
 7. **Unclear sites** (Lua `memory.get`, `nx brief me`, `nx ask show`,
    promote, the delete pre-reads, `memory_consolidate`): not chosen.
-8. **Small fixes found by the census:** the read-back after `memory_put` is
-   silent (it counts its own row today), and the continuation command's
-   project-memory block reads with a real title (it passes an empty one and
-   always prints nothing).
+8. **Small fixes found by the census:** `/resolve` accepts `access=silent`
+   as `/search` does (behind the same `/version` flag), and the read-back
+   after `memory_put` uses it, so the read-back counts neither (it counts its
+   own row today, `mcp/core.py:7944`); and the continuation command's project-memory
+   block reads with a real title (`commands/command_context.py:891` passes an
+   empty one, the CLI refuses it, and the block always prints nothing).
 
 ### Existing Infrastructure Audit
 
@@ -221,6 +266,8 @@ script pollutes the signal until someone notices.
 - **A terminal session run by automation** (for example a tmux pane driven
   by a script) looks like a person: it passes `--not-chosen`; the lint lists
   the known callers.
+- **A person who pipes output** (`nx memory get ... | less`) is not counted
+  as chosen. This undercounts, the safe direction; `--chosen` covers it.
 
 ### Failure Modes
 
@@ -276,9 +323,18 @@ None.
 
 - Engine: each route counts chosen only with `chosen=true`; `access_count`
   counts as today; a silent or board-credential read counts neither; bad
-  values 400; export and import round-trip both columns.
+  values 400; unpaged `/search` with `chosen=true` is 400; a paged search
+  marks only the page's rows chosen; `/resolve` with `access=silent` counts
+  neither; import round-trips both columns and `/all` returns them;
+  `/version` lists `memory_chosen_supported`.
+- Exact lists updated with the change: `MemorySchemaLiquibaseTest`
+  `EXPECTED_COLUMNS` and `MemoryWriterCensusTest`; the DDL fan-in reports
+  the two new statements (no ceiling edit below Sam's alarm line).
 - Client: each read method omits the parameter by default and against an
-  engine without the capability.
+  engine whose `/version` lacks the flag.
+- The two census fixes: the `memory_put` read-back leaves both counters
+  unchanged; the continuation command's project-memory block prints the
+  row it names.
 - MCP chosen sites count once per read; the CLI counts chosen at a terminal
   and not when its output is captured; the overrides work.
 - Subprocess lint fails a shell-out that passes `--chosen`.
@@ -331,3 +387,4 @@ To be completed at gate.
 |---|---|
 | 2026-12-19 | Created from the RDR-209 re-census and the counter census, after Sam revived Phases 1 and 2. |
 | 2026-12-19 | Sam chose one counter (ask `rdr271-second-counter`, option 1), then changed to two counters the same day after reading the trade-offs; design rewritten around `chosen_count`. |
+| 2026-12-19 | Research 271-1..5 (tamsin): capability gating moved to a `/version` flag; `trackAccess` widened in place; unpaged chosen search refused; `/resolve` gains `access=silent` for the `memory_put` read-back; board credential scoped to `/get` by title; exact-list tests added to the Test Plan. |
