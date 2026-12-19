@@ -300,18 +300,21 @@ def test_a_job_past_its_bound_kills_its_process_group_and_mails_a_note_with_the_
 
 
         def test_slow():
-            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
             open({str(pidfile)!r}, "w").write(str(child.pid))
             print("waiting in a stuck call", flush=True)
-            time.sleep(120)
+            time.sleep(600)
         ''')
-    monkeypatch.setenv("NX_CLASS_A_TIMEOUT_S", "20")
+    # The bound must leave room for the job to set up its worktree and start the inner pytest on a loaded CI shard: at 20 s the bound
+    # fired before test_slow ran (develop 5afd8d4cba, shard 4/6), so no grandchild existed to check.
+    monkeypatch.setenv("NX_CLASS_A_TIMEOUT_S", "60")
     started = time.monotonic()
     verdict, _files, repo, tip = _run_job(tmp_path, nx_path, {"tests/test_probe_a.py": slow})
     assert verdict["result"] == "timeout" and verdict["mail"] == "mailed", verdict
-    assert time.monotonic() - started < 120, "the bound did not hold"
+    assert time.monotonic() - started < 300, "the bound did not hold"
     (mail,) = _mail(log)
-    assert f"class-a report for {tip[:12]} did not finish (timeout)" in _body(mail) and "20s bound" in _body(mail)
+    assert f"class-a report for {tip[:12]} did not finish (timeout)" in _body(mail) and "60s bound" in _body(mail)
+    assert pidfile.exists(), f"the bound fired before the inner test started, so there is no grandchild to check:\n{_body(mail)}"
     pid = int(pidfile.read_text())
     _wait_gone(pid, "the test's own grandchild, which went with the process group")
     _clean(repo)
