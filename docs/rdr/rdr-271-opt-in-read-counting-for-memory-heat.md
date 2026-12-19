@@ -354,27 +354,58 @@ One more column write on chosen reads only; no new reads.
 
 ### Contradiction Check
 
-To be completed at gate.
+The draft's first version said the chosen count rides "the same update"
+as `access_count`, cited 209-research-5 for capability gating, and called
+the `memory_put` read-back "silent" while leaving it a counting read.
+Research 271-1, 271-2 and 271-4 refuted each; Technical Design 2, 3 and 8
+now say the widened `trackAccess`, the `/version` flag and `/resolve`
+`access=silent`. No other section restates those mechanisms.
 
 ### Assumption Verification
 
-To be completed at gate.
+A1 (the chosen sites are complete) rests on the census in
+209-research-13, re-read in 271-research-1 and 271-research-4: five engine
+reads, five route branches, and every client and caller site, the 8
+unclear ones included. A2 (undercounting is safe) is inferred, not read.
+The CLI terminal rule is the one open assumption (271-research-5,
+assumed); the Test Plan pins each case before the rule ships.
 
 #### API Verification
 
-To be completed at gate.
+Every route, method and line named in Technical Design was read on
+origin/develop 3dece3666d (271-research-1 to 271-research-4). The
+`/version` flag mechanism is the one `catalog/engine_reads/by_author.py`
+uses. The PostgreSQL 17 floor makes `ADD COLUMN ... DEFAULT 0` a catalog-only
+change (271-research-3).
 
 ### Scope Verification
 
-To be completed at gate.
+In scope: the two columns, the `chosen` parameter on `/get`, `/resolve`
+and `/search`, `access=silent` on `/resolve`, the `/version` flag, the
+client parameter, the two MCP and two CLI chosen sites, paging
+`nx memory search`, and the two census bugs. Out of scope: RDR-209
+Phases 1 and 2 themselves (graduation and the TTL rule), which wait for
+the re-census this RDR makes possible, and any further cloud read, which
+needs a window from Sam.
 
 ### Cross-Cutting Concerns
 
-To be completed at gate.
+- Upgrade: the changeset writes no rows, so Sam's no-boot-time-data-move
+  rule holds; the DDL count rises by two and only reports.
+- Version skew: old clients never send `chosen` (undercount); new clients
+  send it only to an engine with the flag.
+- Wire contract: additive ledger entry.
+- Release: an engine release with a schema changeset, cut by Sam under the
+  engine-release skill, then a client release.
+- Privacy and tenancy: the counters sit on the tenant's own rows; no new
+  read crosses tenants.
 
 ### Proportionality
 
-To be completed at gate.
+Two columns, one boolean parameter on three routes, one flag, and four
+caller changes, against a signal Sam called important that the current
+counter cannot give. The alternatives were cheaper in schema but either
+changed the meaning every current reader depends on or failed open.
 
 ## References
 
