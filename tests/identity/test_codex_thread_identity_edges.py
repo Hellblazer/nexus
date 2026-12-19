@@ -196,3 +196,50 @@ def test_a_new_lease_that_has_not_bound_does_not_silence_the_old_one(thread_a_se
     lease()  # built, never ticked: never bound
     old.shutdown(wait_for_claude=False)
     assert subs.identity is None, "the old lease's None was dropped for a new lease that never bound"
+
+
+def test_the_new_leases_bind_restores_a_set_the_old_one_cleared_before_it(thread_a_set) -> None:
+    """Before the new lease binds the old one is still heard: its None clears the set, and the new lease's bind puts the
+    thread's identity back."""
+    subs, lease = thread_a_set
+    old = lease()
+    old.tick()
+    new = lease()
+    old.shutdown(wait_for_claude=False)
+    assert subs.identity is None
+    new.tick()
+    assert new.bound and subs.identity == new.identity, "the new lease's bind did not reach the set"
+
+
+def test_a_replaced_lease_mid_delivery_cannot_land_after_the_new_owners_notice(thread_a_set) -> None:
+    """The owner check and the delivery are one step: an old lease that passed the check and is still delivering its None
+    holds the new lease's bind notice back, so the None cannot land after it."""
+    subs, lease = thread_a_set
+    old = lease()
+    old.tick()
+    new = lease()
+    entered, go = threading.Event(), threading.Event()
+    heard: list[str | None] = []
+
+    def slow(identity: str | None) -> None:
+        if identity is None and threading.current_thread().name == "old-release" and not go.is_set():
+            entered.set()
+            go.wait(5)
+        heard.append(identity)
+
+    identity_lease.add_identity_listener(slow, scope=SID_A)
+    try:
+        closing = threading.Thread(target=old.shutdown, kwargs={"wait_for_claude": False}, name="old-release")
+        closing.start()
+        assert entered.wait(5), "the old lease's None never reached the listener"
+        binding = threading.Thread(target=new.tick, name="new-bind")
+        binding.start()
+        binding.join(0.3)  # with the check and the delivery apart, the bind notice lands here, ahead of the old None
+        go.set()
+        closing.join(5)
+        binding.join(5)
+        assert not closing.is_alive() and not binding.is_alive()
+        assert new.bound and heard[-1] == new.identity, f"the old lease's None landed after the new bind: {heard}"
+        assert subs.identity == new.identity
+    finally:
+        identity_lease.remove_identity_listener(slow)
