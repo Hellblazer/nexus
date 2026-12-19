@@ -59,6 +59,7 @@ def tree(tmp_path: Path) -> Path:
     (root / "scripts").mkdir()
     shutil.copy(REPO / "tests" / "e2e" / "upgrade-rehearsal.sh", root / "tests" / "e2e")
     shutil.copy(REPO / "tests" / "e2e" / "lib" / "python.sh", root / "tests" / "e2e" / "lib")
+    shutil.copy(REPO / "tests" / "e2e" / "lib" / "engine_draft.sh", root / "tests" / "e2e" / "lib")
     (root / "scripts" / "upgrade_rehearsal.py").write_text(FAKE_DRIVER)
     return root
 

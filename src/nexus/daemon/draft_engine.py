@@ -6,7 +6,7 @@ release that need the new engine before ``promote-release`` publishes it (the
 package-upgrade, fresh-install MVV and 6e upgrade-rehearsal legs) cannot reach
 it through :func:`nexus.daemon.binary_install._download`. The operator fetches
 the draft's assets once, with their own authenticated ``gh``
-(``scripts/fetch_draft_engine.py``), into a directory; this module serves the
+(the fetch step of the release skill's emergency-legs paragraph), into a directory; this module serves the
 product's download of that one tag from the directory instead of the network.
 
 Nothing else changes. The bytes still go through the same two fail-closed
@@ -94,7 +94,7 @@ def _announce(tag: str, directory: Path) -> None:
     click.echo(
         f"ENGINE FROM DRAFT RELEASE {tag}: gate-only. These bytes come from {directory}, not a published "
         "release; they pass the same sha256 and signature checks. Never an end-user install. The "
-        "published bytes must still pass `run.sh --acquire` before the client tag.",
+        "published bytes must still pass the `--acquire` gate before the client tag.",
         err=True,
     )
 
@@ -117,15 +117,15 @@ def stage_asset(url: str, dest: Path) -> bool:
     directory = draft_dir()
     if directory is None:
         raise DraftEngineError(
-            f"{ENGINE_FROM_DRAFT_ENV}={tag} is set but {ENGINE_DRAFT_DIR_ENV} is not: run "
-            f"scripts/fetch_draft_engine.py {tag} and set {ENGINE_DRAFT_DIR_ENV} to the directory it prints."
+            f"{ENGINE_FROM_DRAFT_ENV}={tag} is set but {ENGINE_DRAFT_DIR_ENV} is not: "
+            f"fetch the draft (the release skill's emergency-legs paragraph) and point {ENGINE_DRAFT_DIR_ENV} at the directory."
         )
     marker = directory / DRAFT_MARKER
     held = marker.read_text().strip() if marker.is_file() else None
     if held != tag:
         raise DraftEngineError(
             f"{directory} is not a fetched copy of the draft {tag} "
-            f"({DRAFT_MARKER}: {held or 'absent'}): run scripts/fetch_draft_engine.py {tag}."
+            f"({DRAFT_MARKER}: {held or 'absent'}): fetch the draft again."
         )
     src = directory / name
     if not src.is_file():
@@ -133,8 +133,7 @@ def stage_asset(url: str, dest: Path) -> bool:
         raise DraftEngineError(
             f"draft release {tag} has no {name} in {directory}: the draft has not got it attached yet, "
             f"or the directory was fetched before it was. Present: {', '.join(present) or 'nothing'}. "
-            f"Run scripts/fetch_draft_engine.py {tag} again once the engine release workflow's job that "
-            "uploads it has finished."
+            "Fetch the draft again once the engine release workflow's job that uploads it has finished."
         )
     _announce(tag, directory)
     shutil.copyfile(src, dest)

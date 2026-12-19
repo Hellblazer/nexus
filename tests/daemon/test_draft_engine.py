@@ -234,7 +234,7 @@ def test_an_asset_not_attached_yet_fails_naming_it_and_never_falls_back_to_the_s
         _install(tmp_path)
 
     assert missing in str(exc.value)
-    assert "fetch_draft_engine.py" in str(exc.value)
+    assert "Fetch the draft again" in str(exc.value)
     assert not isinstance(exc.value, b.BinaryAssetAbsentError), "that type selects the pre-archive single file"
     assert published == []
 

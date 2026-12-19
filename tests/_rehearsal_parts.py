@@ -136,6 +136,7 @@ SANDBOX_GLOBS = (
     "tests/e2e/upgrade-rehearsal-parallel.sh",
     "tests/e2e/upgrade-rehearsal.sh",
     "tests/e2e/lib/python.sh",
+    "tests/e2e/lib/engine_draft.sh",
     "scripts/upgrade_rehearsal*.py",
     "scripts/upgrade_boot_*.py",
     "pyproject.toml",
