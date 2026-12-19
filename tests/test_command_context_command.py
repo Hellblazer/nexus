@@ -1160,7 +1160,7 @@ def stub_preflight_subprocess(monkeypatch) -> None:
     def _fake_run(cmd, *args, **kwargs):
         return _sp.CompletedProcess(cmd, 0, stdout="doctor: ok\n", stderr="")
 
-    setattr_in(monkeypatch, cc, "subprocess.check_output", _fake_check_output)
+    monkeypatch.setattr(cc, "_check_output", _fake_check_output)
     setattr_in(monkeypatch, cc, "subprocess.run", _fake_run)
     # The doctor block probes the local engine before it runs doctor; no ambient engine state may reach these tests.
     from nexus import health
@@ -1511,7 +1511,7 @@ def stub_continuation_subprocess(monkeypatch) -> None:
 
     The continuation subcommand shells to git, gh, bd, and nx -- all of
     which are absent or slow in tmp_path.  This fixture stubs
-    subprocess.check_output and subprocess.run to return fast fallbacks,
+    ``_check_output`` (the funnel every tool call takes) and subprocess.run to return fast fallbacks,
     exercising the render structure without the live toolchain.
     """
     import subprocess as _sp
@@ -1542,7 +1542,7 @@ def stub_continuation_subprocess(monkeypatch) -> None:
     def _fake_run(cmd, *args, **kwargs):  # noqa: ANN001
         return _sp.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    setattr_in(monkeypatch, cc, "subprocess.check_output", _fake_check_output)
+    monkeypatch.setattr(cc, "_check_output", _fake_check_output)
     setattr_in(monkeypatch, cc, "subprocess.run", _fake_run)
 
 
