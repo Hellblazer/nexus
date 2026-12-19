@@ -23,25 +23,40 @@ def codex_group() -> None:
 @click.option("--thread", required=True, type=click.UUID, help="Exact local Desktop thread UUID.")
 @click.option("--identity", required=True, help="Bound mailbox identity from tuple_subscriptions, e.g. i123.")
 @click.option("--once", is_flag=True, help="Stop after one accepted queue submission.")
+@click.option("--idle-only", is_flag=True, help="Required for continuous watching. Read local session log events and defer while busy or unknown.")
+@click.option("--catch-up", is_flag=True, help="Include pending mail at startup. Requires --idle-only. Can start paid turns.")
 @click.option("--timeout", type=click.IntRange(min=1), help="Stop watching after this many seconds.")
 @click.option("--check", is_flag=True, help="Check the installed hooks and the live thread without watching or queueing.")
-def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check: bool) -> None:
+def wake_cmd(thread: UUID, identity: str, once: bool, timeout: int | None, check: bool, idle_only: bool, catch_up: bool) -> None:
     """Watch new mail in the foreground. A wake can start a paid turn and appears as user input."""
     from nexus import codex_wake  # noqa: PLC0415
     from nexus.identity.board import is_identity_id  # noqa: PLC0415
 
     if not is_identity_id(identity):
         raise click.BadParameter("Use the identity after mailbox/ in tuple_subscriptions.", param_hint="--identity")
+    if catch_up and (not idle_only or check):
+        raise click.UsageError("--catch-up requires --idle-only and cannot be combined with --check.")
     if check and (once or timeout is not None):
         raise click.UsageError("--check cannot be combined with --once or --timeout.")
+    if not (check or once or idle_only):
+        raise click.UsageError(
+            "Continuous watching requires --idle-only to prevent queued notices while Desktop is busy. "
+            "This reads the target thread's local session log. Use --once for a single signal without log access."
+        )
     try:
         if check:
+            click.echo(codex_wake.watcher_status(str(thread)))
             target = codex_wake.check(str(thread), identity)
+            if idle_only:
+                from nexus.codex_doctor import codex_home  # noqa: PLC0415
+
+                state = codex_wake.idle_probe(codex_home().resolve(), str(thread))()
+                click.echo("Desktop turn state: idle." if state is not None else "Desktop turn state: busy or unknown.")
             click.echo(f"Mailbox {target.identity}, generation {target.generation}, thread {target.thread}: the SessionStart hook "
                        "ran for this thread from the installed plugin and nx, and the live binding matches. This does not show "
                        "the model follows the procedure: confirm with a one-shot watcher test.")
             return
-        sent = codex_wake.run(str(thread), identity, once=once, timeout=timeout, emit=click.echo)
+        sent = codex_wake.run(str(thread), identity, once=once, timeout=timeout, emit=click.echo, idle_only=idle_only, catch_up=catch_up)
     except codex_wake.WakeError as exc:
         raise click.ClickException(str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 -- never echo credentials or a subprocess command

@@ -116,7 +116,11 @@ def test_a_lagging_plugin_that_the_refresh_brings_current_reports_the_update(tmp
     (tmp_path / "config.toml").write_text(GIT_MARKET)
     run = FakeCodex(tmp_path, versions=["0.1.0", plugins.wheel_version()])
     assert converge(tmp_path, run) == (
-        "Codex plugin files updated. Review the hooks and restart Codex Desktop before verifying a receiving thread."
+        "Codex plugin files updated. Review the hooks and restart Codex Desktop before verifying a receiving thread. "
+        "For mail, stop any old watcher, run a normal turn and confirm tuple_subscriptions. "
+        "Run nx codex wake --idle-only --check --thread UUID --identity ID. "
+        "To include waiting mail, start nx codex wake --idle-only --catch-up --thread UUID --identity ID "
+        "(may start paid turns). Verify a matching reply with the sender."
     )
     assert [c[2] for c in run.calls] == ["list", "marketplace", "list"]
 

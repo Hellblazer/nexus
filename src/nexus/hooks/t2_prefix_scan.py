@@ -129,6 +129,9 @@ _DEFAULT_STALE_DAYS = 14
 #: closed for ``_stamp_ids``. See ``_clamped_call_timeout``.)
 _DEFAULT_HTTP_TIMEOUT_S = 3.0
 
+#: Deadline the reachability probe adds to two request timeouts so the client's re-send of a timed-out attempt still fits.
+_RERESOLVE_MARGIN_S = 1.0
+
 #: Floor for a single HTTP call's clamped timeout once the scan budget
 #: is nearly exhausted -- mirrors the floor the (since deleted)
 #: ``pre_close_verification.py`` used: never zero (a 0.0 timeout is not "try
@@ -492,7 +495,9 @@ def reachability_warning(project: str) -> str:
     stale_days = int(os.environ.get("NX_T2_SCAN_STALE_DAYS", str(_DEFAULT_STALE_DAYS)))
     from nexus.db.data_token import mint_deadline  # noqa: PLC0415 — deferred with the rest of the client
 
-    with mint_deadline(min(timeout * 2, _DEFAULT_SCAN_BUDGET_S)):
+    # Room for one timed-out attempt, the client's endpoint re-resolve, and its one re-send: the client sends nothing a
+    # timeout leaves less than an attempt of deadline for (nexus-c6t9v.1.12), so the re-resolve margin is what keeps it.
+    with mint_deadline(min(timeout * 2 + _RERESOLVE_MARGIN_S, _DEFAULT_SCAN_BUDGET_S)):
         try:
             store = HttpMemoryStore(timeout=timeout)
         except _UNREACHABLE_EXC as exc:

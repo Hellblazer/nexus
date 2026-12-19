@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A fixture ``nexus`` MCP server for the Phase 3 turn parts (RDR-268, nexus-c6t9v). Standard library only; run as a script.
+"""A fixture ``nexus`` MCP server for the Phase 3 turn parts (RDR-268, nexus-c6t9v). It runs under the product's Python and imports the
+product's own mail rendering, sender rule and bind evidence; run as a script.
 
 The build's own ``nx-mcp-codex`` has no ``mailbox_peek`` yet (RDR-268 Step 4 is on another branch), so no prompt-time check
 can run against it. This server speaks the same contract so the turn parts can be exercised end to end against real Codex:
@@ -9,13 +10,15 @@ can run against it. This server speaks the same contract so the turn parts can b
   ``POST /v1/tuples/mailbox_peek`` with a ``since`` cursor under a hard read deadline; any failure returns the one fixed notice,
   and ``failures`` in a row open a breaker that skips the read for ``skip_s``; the answer is the ``UserPromptSubmit`` hook
   response carrying one ``Nexus mailbox reference <64 hex>`` line per pending message;
-* ``mailbox_send``, ``tuple_rd``, ``tuple_in`` and ``tuple_ack`` call the stand-in engine as the thread's identity.
+* ``mailbox_send``, ``tuple_in`` and ``tuple_ack`` call the stand-in engine as the thread's identity; ``tuple_rd`` sends no identity
+  token, as the real client does, and every answer is read by its wire key, so a drifted answer fails the call.
 
 The environment sets it up: ``NX_SERVICE_HOST``/``NX_SERVICE_PORT`` (the stand-in engine), ``STUB_READ_DEADLINE``,
-``STUB_BREAKER_FAILURES``, ``STUB_SKIP_S`` and ``STUB_LOG`` (a JSON line per call). Three variables switch on a DELIBERATE
+``STUB_BREAKER_FAILURES``, ``STUB_SKIP_S`` and ``STUB_LOG`` (a JSON line per call). Five variables switch on a DELIBERATE
 defect, so a test can show that a check fails on a broken server: ``STUB_BREAKER=never`` (the breaker never opens),
-``STUB_STRAGGLER=1`` (a failed read is retried after the read deadline), ``STUB_REMINT=1`` (every peek mints a new identity) and
-``STUB_REMINT_AFTER=N`` (the server loses its identity after N peeks, as a server that restarted would).
+``STUB_STRAGGLER=1`` (a failed read is retried after the read deadline), ``STUB_REMINT=1`` (every peek mints a new identity),
+``STUB_REMINT_AFTER=N`` (the server loses its identity after N peeks, as a server that restarted would) and ``STUB_PEEK_CLAIMS=1``
+(every peek also claims the mailbox with ``tuple_in``: a hook that consumes mail).
 """
 from __future__ import annotations
 
@@ -23,12 +26,17 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 TOKEN_HEADER = "X-Nexus-Identity-Token"
+#: This process's start, as the bind evidence names it (``started_at`` in milliseconds, ``proc_start`` to the second, UTC).
+STARTED_AT_MS = int(time.time() * 1000)
+PROC_START = datetime.fromtimestamp(STARTED_AT_MS / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 NOTICE_UNCHECKED = "Nexus: mail could not be checked."
 NOTICE_ENGINE_OLD = "Nexus: this engine cannot list mailbox references, so mail could not be checked."
 HEADER = "Nexus mailbox: {n} message reference{s} pending. Message bodies are not shown here: read and acknowledge them with tuple_in and tuple_ack."
@@ -57,6 +65,7 @@ class Server:
         self.straggler = env.get("STUB_STRAGGLER") == "1"
         self.remint = env.get("STUB_REMINT") == "1"
         self.remint_after = int(env.get("STUB_REMINT_AFTER", "0") or 0)
+        self.peek_claims = env.get("STUB_PEEK_CLAIMS") == "1"
         self.peeks = 0
         self.log_path = env.get("STUB_LOG")
         self.threads: dict[str, tuple[str, str]] = {}  # thread id -> (identity, token)
@@ -91,7 +100,34 @@ class Server:
             lost = self.remint or (self.remint_after and self.peeks > self.remint_after)
         if known and not lost:
             return known
-        view = self.call("POST", "/v1/identity", {"thread": thread, "event": "start"}, None, timeout)
+        if not lost:  # a server started after a restart resumes the thread's identity (the product's resume path), when one is on record
+            from nexus.identity import thread_session  # noqa: PLC0415 -- the product's thread-to-session rule
+            from nexus.identity.bind_client import evidence_body  # noqa: PLC0415 -- the product's bind evidence
+
+            sid = thread_session.thread_session_id(thread)
+            try:
+                found = self.call("GET", f"/v1/identity/sessions/{sid}", None, None, timeout)
+                # The harness stopped the process that held the seat (this resume follows its unload), so its verdict names it
+                # gone. The generation the bind expects is the identity's current one, which the session lookup reports as well.
+                prior = found.get("holder")
+                gone = prior if isinstance(prior, dict) and prior.get("pid") != os.getpid() else None
+                body = {"event": "resume", "thread": thread, "expected_generation": found["current_generation"],
+                        **evidence_body(session_id=sid, host=socket.gethostname(), pid=os.getpid(), started_at=STARTED_AT_MS,
+                                        proc_start=PROC_START, holder_gone=gone)}
+                resumed = self.call("POST", f"/v1/identity/{found['identity']}/bind", body, None, timeout)
+                bound = (str(resumed["id"]), str(resumed["identity_token"]))
+                with self.lock:
+                    self.threads[thread] = bound
+                return bound
+            except RuntimeError:  # HTTP 404 (nothing on record) or a refusal: mint, as a first call does
+                pass
+        from nexus.identity import thread_session  # noqa: PLC0415 -- the product's thread-to-session rule
+        from nexus.identity.bind_client import evidence_body  # noqa: PLC0415 -- the product's bind evidence
+
+        mint = {"thread": thread, "event": "start",
+                **evidence_body(session_id=thread_session.thread_session_id(thread), host=socket.gethostname(), pid=os.getpid(),
+                                started_at=STARTED_AT_MS, proc_start=PROC_START)}
+        view = self.call("POST", "/v1/identity", mint, None, timeout)
         bound = (str(view["id"]), str(view["identity_token"]))
         with self.lock:
             self.threads[thread] = bound
@@ -126,6 +162,9 @@ class Server:
                 payload["since"] = {"created_at": cursor[0], "id": cursor[1]}
             answer = self.call("POST", "/v1/tuples/mailbox_peek", payload, token, self.deadline - (time.monotonic() - started))
             refs = valid(answer)
+            if self.peek_claims and refs:  # the deliberate defect: the read takes what it shows
+                self.call("POST", "/v1/tuples/in", {"subspace": f"mailbox/{identity}", "keys_pattern": {"to": identity}, "claimant": identity,
+                                                    "lease_s": 30}, token, max(0.05, self.deadline - (time.monotonic() - started)))
         except Exception as exc:  # noqa: BLE001 -- the prompt stays usable, whatever went wrong here
             self.failed(exc)
             return response(NOTICE_UNCHECKED)
@@ -133,7 +172,17 @@ class Server:
             self.failures, self.open_until = 0, 0.0
             if refs:
                 self.cursors[thread] = (refs[-1]["created_at"], refs[-1]["id"])
-        return response(render(refs, identity))
+        def identity_of(session: str) -> str:
+            """The identity the engine's session index names for *session*, or '' (a 404 or any failure is not resolved)."""
+            from nexus import tuple_sender  # noqa: PLC0415 -- the product's own rule for an indexed identity (liveness, generation)
+
+            try:
+                view = self.call("GET", f"/v1/identity/sessions/{session}", None, token, self.deadline)
+            except Exception:  # noqa: BLE001 -- an unresolved session stays unverified, as the product treats it
+                return ""
+            return tuple_sender._indexed_identity(session, view)
+
+        return response(render(refs, identity_of))
 
     def failed(self, exc: Exception) -> None:
         with self.state:
@@ -164,15 +213,16 @@ class Server:
                 to = str(args["to"])
                 out = self.call("POST", "/v1/tuples/out", {"subspace": f"mailbox/{to}", "keys": {"to": to}, "dims": {"from": identity},
                                                           "body": args.get("body")}, token, 10)
-                return json.dumps({"tuple_id": out.get("tuple_id"), "to": to, "from": identity}), False
-            if name == "tuple_rd":
-                out = self.call("POST", "/v1/tuples/rd", {k: args[k] for k in ("subspace", "keys_pattern", "n") if k in args}, token, 10)
-                return json.dumps(out.get("rows", [])), False
+                return json.dumps({"tuple_id": out["id"], "to": to, "from": identity}), False  # the engine answers {"id"}: indexed, so a drifted answer fails loud
+            if name == "tuple_rd":  # the real client sends rd with no identity token: a read is never fenced (token_header.is_fenced)
+                out = self.call("POST", "/v1/tuples/rd", {k: args[k] for k in ("subspace", "keys_pattern", "n") if k in args}, None, 10)
+                return json.dumps(out["tuples"]), False  # indexed, not .get: an answer that drifts from the wire fails loud
             if name == "tuple_in":
                 out = self.call("POST", "/v1/tuples/in", {k: args[k] for k in ("subspace", "keys_pattern", "claimant", "lease_s") if k in args}, token, 10)
-                return json.dumps({"tuple": out.get("row"), "claim_id": out.get("claim_id")} if out.get("row") else None), False
+                return json.dumps({"tuple": out["tuple"], "claim_id": out["claim_id"]} if out["tuple"] else None), False
             if name == "tuple_ack":
-                self.call("POST", "/v1/tuples/ack", {"claim_id": args["claim_id"], "claimant": args["claimant"]}, token, 10)
+                if self.call("POST", "/v1/tuples/ack", {"claim_id": args["claim_id"], "claimant": args["claimant"]}, token, 10)["acked"] is not True:
+                    raise ValueError("the engine did not say acked")
                 return "acked", False
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"error": f"{type(exc).__name__}: {exc}"}), True
@@ -195,12 +245,14 @@ def valid(raw: Any) -> list[dict[str, Any]]:
     return raw["messages"]
 
 
-def render(refs: list[dict[str, Any]], identity: str) -> str:
+def render(refs: list[dict[str, Any]], identity_of: Any) -> str:
+    """The product's own notice (``nexus.mcp.mail_peek.render``): the sender label comes from its sender rules and the engine's
+    session index, so a confirmed, unverified or unattested sender in the prompt is what the product would print."""
     if not refs:
         return ""
-    lines = [HEADER.format(n=len(refs), s="" if len(refs) == 1 else "s")]
-    lines += [f"Nexus mailbox reference {r['id']} from {r['from'] or 'an unnamed sender'}, to {identity}" for r in refs]
-    return "\n".join(lines)
+    from nexus.mcp import mail_peek  # noqa: PLC0415 -- the product's rendering, loaded on use
+
+    return mail_peek.render(refs, identity_of)
 
 
 def response(text: str) -> str:

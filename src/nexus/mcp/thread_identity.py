@@ -10,7 +10,8 @@ from it, on the first call of each thread:
   in every process that serves it;
 * the lease for it is *resumable* (:attr:`ProcessSession.resumable`): the first process binds a new ephemeral identity,
   a later process for the same thread takes that identity up again, with its mailbox, once the old process is gone;
-  an exit leaves the identity open for it;
+  an exit leaves the identity open for it, and a thread let go for the cap while the process runs releases it
+  (:class:`_Release`, on a worker of its own), so another process takes it up at once;
 * one lease per thread, so a server that several threads share keeps each thread's identity apart: the call's thread is
   carried in a context variable, and the token header and the mailbox listing (:func:`call_identity`) read the identity
   of that thread. Lease notifications are process-wide and move no call's mailbox;
@@ -22,7 +23,8 @@ from it, on the first call of each thread:
   (``docs/agents/t1-sub-agent-contract.md``), and two unrelated conversations never share one. A call that carries no
   ``sessionId`` (the hook-initiated path sends ``threadId`` only) is scoped by its ``threadId``. Codex starts the server with
   no ``NX_SESSION_ID``, so the process itself has no T1 session to fall back to;
-* a thread's lease and subscription set are let go, least recently used first, when more than :data:`MAX_THREADS` are held;
+* a thread's lease and subscription set are let go, least recently used first, when more than :data:`MAX_THREADS` are held
+  (its identity is released, see :data:`MAX_THREADS`);
   never the thread just served, and never one with a call in flight (:meth:`ThreadIdentities.pin`), so a long call
   keeps one identity from its first token lookup to its last;
 * a tree's store is let go when more than :data:`MAX_TREES` trees are held (and no call of the tree is in flight), and
@@ -50,16 +52,30 @@ from typing import Any
 import structlog
 
 from nexus.identity import thread_session
-from nexus.mcp import codex_profile, mail_peek
+from nexus.mcp import codex_profile, identity_lease, mail_peek
 
 _log = structlog.get_logger(__name__)
 
 _NAMESPACE = thread_session.NAMESPACE
 _THREAD_ID = thread_session.THREAD_ID
-#: Leases kept at once; the least recently used is shut down. Its identity stays open for a later resume by another
-#: process; a thread that comes back to this process after it was let go binds a new identity, since this process
-#: still holds the old one.
+#: Leases kept at once; the least recently used is let go and its ephemeral identity RELEASED (RDR-268 Step 8, Sam 2026-12-18),
+#: so another process that serves the thread takes the same identity up at once, and a thread that comes back to this process
+#: takes it up again (one ``started_at`` per session). The release runs on a worker of its own, never on the thread that
+#: serves a call (:class:`_Release`): the evicted lease keeps renewing until the release is settled, an attempt that cannot
+#: reach the engine, meets a 5xx, 408 or 429, or lacks a live token is tried again with back-off (:data:`RELEASE_RETRY_S`), and an answer
+#: that no retry can change (an engine before the route, a promoted seat, another holder) leaves the identity open and held by
+#: this process, whose pid lives, so another process that serves the thread waits, with the held notice, until it exits. A
+#: process exit never releases: it stops the workers and leaves the identity open for the next process.
 MAX_THREADS = 16
+#: Seconds a failed release attempt waits before the next one: each in turn, the last repeated. Under the lease's renewals
+#: (the worker ticks the lease between attempts) at every step.
+RELEASE_RETRY_S: tuple[float, ...] = (1.0, 2.0, 5.0, 15.0, 30.0)
+#: Bound on the wait of a thread that returns while its lease's release is in progress: it cancels the release and waits for
+#: the worker to settle, so its new lease never resumes an identity a late release is about to free. Longer than a send in flight
+#: (``identity_lease.RELEASE_SEND_TIMEOUT_S`` a phase, four phases at most) plus the lease's own close.
+RELEASE_WAIT_S = 30.0
+#: Bound on the wait of :meth:`ThreadIdentities.shutdown` for the release workers it has stopped (the exit path has a budget).
+RELEASE_STOP_S = 2.0
 #: T1 stores kept at once, one per thread tree; the least recently used one that no call is using is drained and closed.
 MAX_TREES = 16
 POLL_S = 1.0
@@ -121,6 +137,160 @@ def call_identity() -> Any:
     return lease.identity if lease is not None and lease.bound else None
 
 
+def held_by() -> str:
+    """Who holds the identity the call's own thread is waiting for (``pid 4101``), else ``""``: the thread's lease found its
+    identity held by a running process, binds none in its place, and takes the identity up when that process is gone."""
+    thread_id, identities = _THREAD.get(), _IDENTITIES
+    lease = identities.lease(thread_id) if thread_id is not None and identities is not None else None
+    return lease.held_by_text if lease is not None and not lease.bound else ""
+
+
+def _call_lease() -> Any | None:
+    """The lease of the call being served: the thread's, or for a call that names no thread the launcher's; None outside a call."""
+    from nexus.mcp import identity_lease  # noqa: PLC0415 — deferred, as in :func:`call_identity`
+
+    thread_id, identities = _THREAD.get(), _IDENTITIES
+    return (identity_lease.current() if _NO_THREAD_CALL.get()
+            else identities.lease(thread_id) if thread_id is not None and identities is not None else None)
+
+
+def suspect_current(held: str | None = None) -> None:
+    """The engine refused the token of the call being served: tell that call's own process-owned lease, the thread's or, for a
+    call that names no thread, the launcher's. *held* is the token the refused call carried. A no-op outside a call and for any other lease."""
+    lease = _call_lease()
+    if lease is not None:
+        lease.suspect(held)
+
+
+class _Release:
+    """An evicted lease on its way out (RDR-268 Step 8, Sam 2026-12-18), driven by a worker thread of its own so no call
+    waits on the engine. The lease keeps renewing until the release is settled, so its token stays live and the identity
+    stays held while the release is tried:
+
+    * an attempt (:meth:`IdentityLease.release_identity`) that frees the identity settles it; one the engine refuses for
+      good (an engine before the route, a promoted seat, another holder) leaves the identity open and held by this
+      process, and settles it;
+    * an attempt that may succeed later (an engine that cannot be reached, a 5xx, 408, 429, a token a refresh cures) is tried again
+      after :data:`RELEASE_RETRY_S`, the lease ticking in between, until one of those ends it, or :meth:`cancel`;
+    * :meth:`cancel` (the thread came back, or the process is leaving) stops further attempts: one on the wire finishes,
+      the others never start. The caller :meth:`wait_settled`, so the lease it builds next never meets a late release.
+
+    Every end shuts the lease down without ending its identity (it is resumable): the identity is released, or stays open
+    for the next process or the returning thread."""
+
+    def __init__(self, thread_id: str, lease: Any, on_settled: Callable[["_Release"], None]) -> None:
+        self.thread_id = thread_id
+        self.lease = lease
+        self.outcome: str | None = None
+        self._on_settled = on_settled
+        self._cv = threading.Condition()
+        self._cancelled = False
+        self._finishing = False
+        self._settled = False
+
+    def start(self) -> bool:
+        """Start the worker. A worker that cannot start settles the release at once (the lease is shut down, the books
+        cleared) and answers False: nothing is left waiting for it."""
+        worker = threading.Thread(target=self._run, name="nx-thread-lease-release-attempts", daemon=True)
+        try:
+            worker.start()
+        except Exception as exc:  # noqa: BLE001 — RuntimeError (no thread to be had) or anything a patched start raises
+            _log.warning("thread_lease_release_not_started", thread_id=self.thread_id, error=f"{type(exc).__name__}: {exc}")
+            self.abandon()
+            return False
+        return True
+
+    def cancel(self) -> None:
+        with self._cv:
+            self._cancelled = True
+            self._cv.notify_all()
+
+    def abandon(self) -> None:
+        """Settle with no attempt: cancel and close the lease on the calling thread (a release whose worker is not there)."""
+        self.cancel()
+        self._finish()
+
+    def wait_settled(self, timeout: float) -> bool:
+        with self._cv:
+            return self._cv.wait_for(lambda: self._settled, timeout=timeout)
+
+    def _run(self) -> None:
+        attempts = 0
+        try:
+            while True:
+                with self._cv:
+                    if self._cancelled:
+                        self.outcome = "cancelled"
+                        return
+                try:
+                    outcome = self.lease.release_identity()
+                except Exception as exc:  # noqa: BLE001 — never raises by contract; an unforeseen failure is not retried for ever
+                    _log.warning("thread_lease_release_failed", thread_id=self.thread_id, error=f"{type(exc).__name__}: {exc}")
+                    outcome = identity_lease.REFUSED
+                with self._cv:
+                    if outcome != identity_lease.RETRY:
+                        self.outcome = outcome
+                        return
+                    if self._cancelled:
+                        self.outcome = "cancelled"
+                        return
+                delay = RELEASE_RETRY_S[min(attempts, len(RELEASE_RETRY_S) - 1)]
+                attempts += 1
+                self._renew()          # a lapsed token is started again here, so the next attempt has a live one
+                self._wait(delay)
+        finally:
+            self._finish()
+
+    def _renew(self) -> None:
+        with self._cv:
+            if self._cancelled:
+                return
+        self.lease.tick()
+
+    def _wait(self, delay: float) -> None:
+        """Wait *delay* seconds, ticking the lease whenever its heartbeat is due; ends early on :meth:`cancel`."""
+        end = time.monotonic() + delay
+        while True:
+            with self._cv:
+                left = end - time.monotonic()
+                if self._cancelled or left <= 0:
+                    return
+                self._cv.wait(min(left, POLL_S))
+            if self.lease.due():
+                self._renew()
+
+    def _finish(self) -> None:
+        with self._cv:
+            if self._finishing:
+                return
+            self._finishing = True
+        try:
+            self.lease.shutdown(wait_for_claude=False)
+        except Exception as exc:  # noqa: BLE001 — a shutdown never fails the books
+            _log.warning("thread_lease_release_close_failed", thread_id=self.thread_id, error=f"{type(exc).__name__}: {exc}")
+        finally:
+            with self._cv:
+                self._settled = True
+                self._cv.notify_all()
+            self._on_settled(self)
+
+
+def rebind_current(held: str | None) -> str | None:
+    """Start the call's own process-owned lease again now, after the engine refused *held* (the lease was told with
+    :func:`suspect_current`): the work the next call's ``ensure_live`` would do, done for the call that met the refusal. The new
+    token when the lease now holds one other than *held* for the SAME identity, else None (it did not change: the retry window,
+    a start the engine refused, a lease that is not process-owned; or the start bound a new identity, whose mailbox is empty
+    and not the one the caller's cursor belongs to). Blocks on the engine, so a caller bounds it. A no-op outside a call."""
+    lease = _call_lease()
+    if lease is None:
+        return None
+    identity = getattr(lease, "identity", None)
+    lease.ensure_live()
+    token = getattr(lease, "token", None)
+    same = identity is not None and getattr(lease, "identity", None) == identity
+    return token if token and token != held and same and getattr(lease, "bound", False) else None
+
+
 class ThreadIdentities:
     """One resumable lease per client thread, and one T1 store per thread tree. *build* makes the lease of a thread id
     (None when this process cannot hold one; ``build=None`` holds no leases at all, for a server whose identity binding
@@ -144,6 +314,9 @@ class ThreadIdentities:
         self._busy: Counter[str] = Counter()
         #: thread id -> the build of its lease in progress, so concurrent first calls of one thread make one lease.
         self._making_lease: dict[str, concurrent.futures.Future] = {}
+        #: thread id -> its evicted leases whose release is not settled yet; :meth:`ensure` cancels them and waits for them
+        #: before it builds the thread's next lease. Guarded by the registry lock.
+        self._releases: dict[str, list[_Release]] = {}
         # Prompt hooks on the server's event loop share one in-flight bind per thread.
         self._peek_binds: dict[str, asyncio.Task[None]] = {}
         self._closed = False
@@ -175,12 +348,15 @@ class ThreadIdentities:
             lease = self._leases.get(thread_id) if self._build is not None else None
             making = None
             owner = False
+            returning: list[_Release] = []
             if self._build is not None and lease is None:
                 making = self._making_lease.get(thread_id)
                 if making is None:
                     making = self._making_lease[thread_id] = concurrent.futures.Future()
                     owner = True
+                    returning = list(self._releases.get(thread_id, ()))
         if owner:
+            self._take_back(thread_id, returning)
             lease = self._make_lease(thread_id, making)
         elif making is not None:
             lease = making.result()
@@ -222,6 +398,31 @@ class ThreadIdentities:
         done, _ = await asyncio.wait({task}, timeout=max(0.0, deadline - time.monotonic()))
         return task in done
 
+    def _take_back(self, thread_id: str, releases: list[_Release]) -> None:
+        """The thread came back: cancel the releases of its evicted leases and wait for them to settle, so the lease built
+        next resumes an identity no late release will free under it. A release on the wire finishes first (its send is
+        bounded well inside :data:`RELEASE_WAIT_S`); if it landed the new lease resumes the unheld identity, and if it
+        did not, the identity is still held by this process and the new lease takes it back."""
+        for release in releases:
+            release.cancel()
+        for release in releases:
+            if not release.wait_settled(RELEASE_WAIT_S):
+                _log.warning("thread_lease_release_wait_timed_out", thread_id=thread_id, wait_s=RELEASE_WAIT_S)
+
+    def wait_releases(self, timeout: float = 10.0) -> bool:
+        """Wait, up to *timeout* seconds in all, until no evicted lease has a release left to settle; False when one has."""
+        deadline = time.monotonic() + timeout
+        with self._lock:
+            pending = [r for rs in self._releases.values() for r in rs]
+        return all(r.wait_settled(max(0.0, deadline - time.monotonic())) for r in pending)
+
+    def _release_settled(self, release: _Release) -> None:
+        with self._lock:
+            if (books := self._releases.get(release.thread_id)) is not None and release in books:
+                books.remove(release)
+                if not books:
+                    del self._releases[release.thread_id]
+
     def _make_lease(self, thread_id: str, making: concurrent.futures.Future) -> Any | None:
         """Build the lease of *thread_id* with no lock held and publish it. A lease finished after :meth:`shutdown` is shut
         down here: nothing holds it any more."""
@@ -261,7 +462,7 @@ class ThreadIdentities:
             forgotten, dropped = self._over_threads_locked() if not self._closed else ([], [])
         self._release(forgotten, dropped, background=True)
 
-    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, Any]]]:
+    def _over_threads_locked(self) -> tuple[list[str], list[tuple[str, _Release]]]:
         """The subscription sets and leases beyond :data:`MAX_THREADS`, least recently used first. Never the most recently
         used one, and never a thread with a call in flight: it is let go when its last call ends. Only the registry's own
         books are touched here: the subscription cache is reached by :meth:`_release`, with this lock released, because a
@@ -269,7 +470,9 @@ class ThreadIdentities:
         forgotten = self._least_used(self._served)
         for thread_id in forgotten:
             del self._served[thread_id]
-        dropped = [(t, self._leases.pop(t)) for t in self._least_used(self._leases)]
+        dropped = [(t, _Release(t, self._leases.pop(t), self._release_settled)) for t in self._least_used(self._leases)]
+        for t, release in dropped:
+            self._releases.setdefault(t, []).append(release)
         return forgotten, dropped
 
     def _least_used(self, held: OrderedDict[str, Any]) -> list[str]:
@@ -281,25 +484,36 @@ class ThreadIdentities:
                 victims.append(candidate)
         return victims
 
-    def _release(self, forgotten: list[str], dropped: list[tuple[str, Any]], *, background: bool = False) -> None:
+    def _release(self, forgotten: list[str], dropped: list[tuple[str, _Release]], *, background: bool = False) -> None:
         """Let go of the threads :meth:`_over_threads_locked` named, with no registry lock held. Each cached subscription
         set is taken out of the cache first, so a thread that comes back during the shutdowns loads a set of its own,
         which the teardown at the end never touches. A *background* release (:meth:`unpin`, on the event loop) does all
         of it on a thread of its own: taking the cache lock can wait for a set's T1 round trip."""
         def run() -> None:
-            let_go = [t for t, _old in dropped]
-            outgoing = self._detach_subscription_sets(self._gone(forgotten, let_go),
-                                                      keep=lambda t: self._came_back(t, forgotten, let_go))
-            for _old_thread, old in dropped:
-                old.shutdown(wait_for_claude=False)
-            if outgoing:
-                from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred, as in :meth:`_drop_subscription_sets`
+            started: set[int] = set()
+            try:
+                let_go = [t for t, _release in dropped]
+                outgoing = self._detach_subscription_sets(self._gone(forgotten, let_go),
+                                                          keep=lambda t: self._came_back(t, forgotten, let_go))
+                for _thread_id, release in dropped:
+                    started.add(id(release))
+                    release.start()      # the lease is released on a worker of its own (RDR-268 Step 8)
+                if outgoing:
+                    from nexus.mcp import subscriptions  # noqa: PLC0415 — deferred, as in :meth:`_drop_subscription_sets`
 
-                for session_id, subs in outgoing:
-                    subscriptions.reset_cache(session_id, only=subs)
+                    for session_id, subs in outgoing:
+                        subscriptions.reset_cache(session_id, only=subs)
+            finally:
+                for _thread_id, release in dropped:   # a failure before a worker was started: nobody is left waiting for it
+                    if id(release) not in started:
+                        release.abandon()
 
         if background and (forgotten or dropped):
-            threading.Thread(target=run, name="nx-thread-lease-release", daemon=True).start()
+            try:
+                threading.Thread(target=run, name="nx-thread-lease-release", daemon=True).start()
+            except Exception as exc:  # noqa: BLE001 — no thread to be had: do it here, as the foreground path does
+                _log.warning("thread_lease_release_not_started", error=f"{type(exc).__name__}: {exc}")
+                run()
         else:
             run()
 
@@ -472,11 +686,16 @@ class ThreadIdentities:
             self._closed = True
             held, self._leases = list(self._leases.items()), OrderedDict()
             served, self._served = list(self._served), OrderedDict()
+            leaving = [r for rs in self._releases.values() for r in rs]
+        for release in leaving:   # a process exit never releases: the identity stays open for the next process
+            release.cancel()
         with self._scratch_lock:
             stores, self._scratch = list(self._scratch.items()), OrderedDict()
         self._let_go(stores)
         for _thread_id, lease in held:
             lease.shutdown(wait_for_claude=False)
+        for release in leaving:
+            release.wait_settled(RELEASE_STOP_S)
         self._drop_subscription_sets(served + [thread_id for thread_id, _lease in held])
         self.wait_drains(SHUTDOWN_DRAIN_S)
 
@@ -647,7 +866,8 @@ def install(server: Any, *, host: str, build: Callable[[str], Any] | None = None
     from nexus.mcp import identity_lease  # noqa: PLC0415
 
     launcher = identity_lease.current()
-    token_header.set_lease_owner(True, process_record=dispatch(launcher.process_record if launcher else None))
+    token_header.set_lease_owner(True, process_record=dispatch(launcher.process_record if launcher else None),
+                                 on_refused=suspect_current)
     from nexus.mcp import subscriptions  # noqa: PLC0415
 
     subscriptions.set_call_identity(call_identity)

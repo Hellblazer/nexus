@@ -343,3 +343,54 @@ def test_request_with_identity_does_not_resend_a_401_that_has_no_newer_token(tok
 
     resp = token_header.request_with_identity(send, lambda: gates.append(1), lambda: {}, "POST", "/v1/memory/put")
     assert resp.status_code == 401 and len(sent) == 1 and len(gates) == 1
+
+
+def _healing_store(url: str, monkeypatch: pytest.MonkeyPatch) -> RefreshableHttpStoreMixin:
+    """A store whose bearer is re-resolved on a 401 (only its base url is pinned): the retry the production stores make."""
+    monkeypatch.setenv("NX_SERVICE_TOKEN", "bearer")
+    return RefreshableHttpStoreMixin(base_url=url, tenant="t")
+
+
+def test_a_401_the_data_credential_re_mint_cures_marks_no_lease_and_one_that_survives_it_does(
+        serve, token_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """nexus-c6t9v.3.10: the lease owner is told of a refusal only after the store's one retry has failed too. A routine expired
+    data token (a 401, a re-mint, a 200) must not cost the identity a restart; a 401 that outlives the retry carried the
+    identity token the engine did not accept, and is put to the owner with that token."""
+    _write(token_path, "tok-a")
+    told: list[str] = []
+    token_header.set_lease_owner(True, on_refused=told.append)
+    cured = serve([(401, {"error": "unauthorized"}), (200, {"ok": True})])
+    assert _healing_store(cured.url, monkeypatch)._post("/v1/memory/put", {}) == {"ok": True}
+    assert cured.tokens_sent() == ["tok-a", "tok-a"] and told == [], "a 401 that the retry cured told no one"
+    refused = serve([(401, {"error": "unauthorized"})] * 4)
+    with pytest.raises(Exception):
+        _healing_store(refused.url, monkeypatch)._post("/v1/memory/put", {})
+    assert told == ["tok-a"], "told once, with the token that was refused, after the retry also failed"
+    told.clear()
+    unfenced = serve([(401, {"error": "unauthorized"})] * 4)
+    with pytest.raises(Exception):
+        _healing_store(unfenced.url, monkeypatch)._get("/v1/memory/all")                          # a read: no identity token attached
+    assert told == [], "a 401 on a request with no identity token says nothing about it"
+    claim = serve([(401, {"error": "unauthorized"})] * 4)
+    with pytest.raises(Exception):
+        _healing_store(claim.url, monkeypatch)._post("/v1/tuples/in", {}, idempotent=False)    # a claim: one retry, and it failed
+    assert told == ["tok-a"], "the claim path tells the owner too"
+
+
+def test_a_process_that_is_no_lease_owner_is_told_nothing(serve, token_path: Path) -> None:
+    _write(token_path, "tok-a")
+    assert token_header._ON_REFUSED is None  # noqa: SLF001
+    refused = serve([(401, {"error": "unauthorized"})] * 4)
+    with pytest.raises(Exception):
+        _store(refused.url)._post("/v1/memory/put", {})
+
+
+def test_a_pinned_stores_claim_that_is_refused_tells_the_lease_owner_too(serve, token_path: Path) -> None:
+    """A fully pinned store makes no retry (nothing a re-resolve could change), so its first 401 is the one that survives."""
+    _write(token_path, "tok-a")
+    told: list[str] = []
+    token_header.set_lease_owner(True, on_refused=told.append)
+    refused = serve([(401, {"error": "unauthorized"})] * 2)
+    with pytest.raises(Exception):
+        _store(refused.url)._post("/v1/tuples/in", {}, idempotent=False)
+    assert told == ["tok-a"] and refused.tokens_sent() == ["tok-a"], "one attempt, and the owner told of the token it carried"

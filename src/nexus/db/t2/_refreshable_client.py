@@ -76,6 +76,7 @@ from nexus.collection_errors import (
 from nexus.db.client_identity import client_identity_headers
 from nexus.db.engine_reasons import BOOT_FLOOR_REASON
 from nexus.db.t2.bearer_transport import bearer_httpx_kwargs as _bearer_httpx_kwargs
+from nexus.db.t2._remint_outcome import after_failed_retry, note_refusal_survived
 from nexus.identity.token_header import request_with_identity, superseded_from_response
 from nexus.db import gateway_hold
 from nexus.db.request_gate import before_request
@@ -90,6 +91,7 @@ from nexus.db.gateway_backoff import (
     boot_floor_still_held,
     note_boot_floor_cleared,
     note_boot_floor_exhausted,
+    retry_past_deadline,
 )
 from nexus.rate_brake import DEADLINE_OUTCOME_HEADER, parse_retry_after
 from nexus.db.service_endpoint import (
@@ -1203,6 +1205,7 @@ class RefreshableHttpStoreMixin:
                 if exc.response.status_code != 401:
                     raise
                 if getattr(self, "_base_url_pinned", True) and getattr(self, "_token_pinned", True):
+                    note_refusal_survived(exc.response)   # nexus-c6t9v.3.10
                     raise  # fully pinned: nothing a re-resolve could change
                 # nexus-ig3qe: 401 = rejected by the auth layer BEFORE the
                 # handler ran — the operation provably did not apply, so one
@@ -1219,8 +1222,7 @@ class RefreshableHttpStoreMixin:
                 try:
                     return self._request_once(method, path, **kwargs)
                 except httpx.HTTPStatusError as retry_exc:
-                    if manager is not None and reminted and retry_exc.response.status_code == 401:
-                        manager.mark_remint_futile(key_base_url, key_tenant)
+                    after_failed_retry(retry_exc, manager, reminted, key_base_url, key_tenant)
                     raise
         try:
             return self._once_with_gateway_retry(method, path, **kwargs)
@@ -1238,7 +1240,9 @@ class RefreshableHttpStoreMixin:
             ConnectionResetError,
             ConnectionAbortedError,
         ) as exc:
-            if isinstance(exc, httpx.ReadTimeout) and not retry_read_timeout:
+            if (isinstance(exc, httpx.ReadTimeout) and not retry_read_timeout) or (isinstance(exc, httpx.TimeoutException) and (
+                    left := _hook_deadline_left()) is not None and retry_past_deadline(True, left, _numeric_timeout(  # c6t9v.1.12
+                        kwargs["timeout"] if "timeout" in kwargs else getattr(getattr(self, "_client", None), "timeout", None)))):
                 raise
             if not _is_retryable_endpoint_error(exc):
                 raise
@@ -1251,13 +1255,11 @@ class RefreshableHttpStoreMixin:
             )
             is_401 = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 401
             if is_401:
-                # nexus-umue1: single-flight + futility guard (porting
-                # nexus-r0d37 defect 2) -- see _invalidate_data_token_on_401.
-                # key_base_url/key_tenant are CAPTURED there, before
-                # _invalidate_and_reresolve() below can reassign
-                # self._base_url (CRE Significant, review round 2) -- use
-                # them, never self._base_url/self._tenant again, in the
-                # closing except block's mark_remint_futile call.
+                # nexus-umue1: single-flight + futility guard (porting nexus-r0d37 defect 2) -- see
+                # _invalidate_data_token_on_401. key_base_url/key_tenant are CAPTURED there, before
+                # _invalidate_and_reresolve() below can reassign self._base_url (CRE Significant, review
+                # round 2) -- use them, never self._base_url/self._tenant again, in the closing except
+                # block's mark_remint_futile call.
                 manager, reminted, key_base_url, key_tenant = self._invalidate_data_token_on_401(exc)
             else:
                 # nexus-wrwb7: drop any cached self-minted data token for this
@@ -1265,9 +1267,8 @@ class RefreshableHttpStoreMixin:
                 # _apply_data_token_override() inside _invalidate_and_reresolve
                 # would just hand back the same (possibly 401-rejected) cached
                 # token instead of re-minting. Harmless no-op when unconfigured
-                # or nothing was cached. Connection-class errors keep this
-                # UNCONDITIONAL invalidate -- the nexus-umue1 guard applies
-                # only to the 401 case (see the module docstring).
+                # or nothing was cached. Connection-class errors keep this UNCONDITIONAL
+                # invalidate; the nexus-umue1 guard applies only to a 401 (module docstring).
                 key_base_url, key_tenant = self._base_url, self._tenant
                 from nexus.db.data_token import get_data_token_manager  # noqa: PLC0415 — deferred to avoid circular import
 
@@ -1277,8 +1278,7 @@ class RefreshableHttpStoreMixin:
             try:
                 return self._once_with_gateway_retry(method, path, **kwargs)
             except httpx.HTTPStatusError as retry_exc:
-                if manager is not None and reminted and retry_exc.response.status_code == 401:
-                    manager.mark_remint_futile(key_base_url, key_tenant)
+                after_failed_retry(retry_exc, manager, reminted, key_base_url, key_tenant)
                 raise
 
     def _once_with_gateway_retry(self, method: str, path: str, **kwargs: Any) -> Any:

@@ -39,10 +39,18 @@ class FakeEngine:
         self._n = 0
         self._minted = 0
         self.refuse: dict[str, IdentityApiError] = {}     # route name -> the refusal it answers with (a staged failure)
+        self.refuse_times: dict[str, int] = {}            # route name -> answers left before the route recovers (absent: for ever)
         self.work: dict[tuple[str, str, str], tuple[str, float]] = {}     # (identity, kind, ref) -> (state, updated_at)
         self.member_of: dict[str, dict[str, str]] = {}                  # identity -> {group: role}, in join order
         self.bind_tokens: list[tuple[str, Any]] = []   # (event, token) of every bind that carried one
         self.caller_token: str | None = None   # the identity the caller's token names; a membership write is fenced on it
+        #: What a data credential's ``release`` of an EPHEMERAL identity gets (RDR-268 Step 8): ``allow`` (this engine: the
+        #: holder's own process, with its token, frees it), ``forbidden`` (an engine before the route: 403 on the event) or
+        #: ``not_a_seat`` (the repository's 400 for a non-seat).
+        self.ephemeral_release: str = "allow"
+        #: True when the caller is the tenant credential (a local install's client): it sends no identity token, and a release
+        #: needs none; the holder's process is still checked.
+        self.tenant_scope: bool = False
 
     # ── staging (not routes) ────────────────────────────────────────────────
 
@@ -83,8 +91,14 @@ class FakeEngine:
         self.calls.append(("close", ()))
 
     def _maybe_refuse(self, route: str) -> None:
-        if route in self.refuse:
-            raise self.refuse[route]
+        if route not in self.refuse:
+            return
+        if (left := self.refuse_times.get(route)) is not None:
+            if left <= 0:
+                del self.refuse[route], self.refuse_times[route]    # the outage is over
+                return
+            self.refuse_times[route] = left - 1
+        raise self.refuse[route]
 
     # ── views ───────────────────────────────────────────────────────────────
 
@@ -234,7 +248,7 @@ class FakeEngine:
         return self._view(rec)
 
     def bind(self, identity: str, event: str, expected_generation: int, evidence: Mapping[str, Any] | None = None, *,
-             token: Any = None) -> dict[str, Any]:
+             token: Any = None, timeout: float | None = None) -> dict[str, Any]:
         ev = dict(evidence or {})
         self.calls.append(("bind", (identity, event, expected_generation, ev)))
         if token is not None:
@@ -265,6 +279,21 @@ class FakeEngine:
             else:
                 rec["state"], rec["holder"] = "ended", None
         elif event == "release":
+            self._maybe_refuse("release")
+            if rec["kind"] == "ephemeral" and self.ephemeral_release == "allow":
+                if token is None and not self.tenant_scope:
+                    raise _refuse(403, "identity_token_required", "a data-credential release needs the identity's own token")
+                if not held:
+                    noop = True
+                elif not (cur and all(cur.get(k) == ev.get(k) for k in ("host", "pid", "started_at")) and ev.get("pid") is not None):
+                    raise _refuse(409, "held", "the identity is held by another process", holder=cur)
+                else:
+                    rec["state"], rec["holder"], rec["gone_at"] = "unheld", None, None
+                self.logs[identity].append({"seq": len(self.logs[identity]) + 1, "event": event, "generation": rec["generation"],
+                                            **{k: ev.get(k) for k in ("host", "pid", "started_at", "session_id", "client_version")}})
+                return {**self._view(rec), "event": event, "noop": noop}
+            if rec["kind"] == "ephemeral" and self.ephemeral_release == "forbidden":
+                raise _refuse(403, "forbidden", "a 'data' credential may not send the 'release' event")
             if rec["kind"] != "seat":
                 raise _refuse(400, "not_a_seat", "release frees a seat; use end for an ephemeral identity")
             if not held:

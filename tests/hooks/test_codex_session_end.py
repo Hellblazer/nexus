@@ -105,6 +105,17 @@ def test_run_prints_nothing_even_when_it_flushed() -> None:
     assert result.stdout is None and seen == [{"id": 2}]
 
 
+def test_session_end_keeps_no_state_on_disk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """RDR-268: SessionEnd is stateless; the flush leaves nothing under the config dir or the home dir."""
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    seen, write = _written()
+    store = Store([{"id": 3}])
+    result = end.run({"session_id": THREAD, "hook_event_name": "SessionEnd"}, open_store=lambda sid: store, write=write)
+    assert result.stdout is None and seen == [{"id": 3}] and store.closed
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
 def test_the_default_deadline_fits_inside_codexs_cap() -> None:
     assert 0 < end.FLUSH_DEADLINE_S <= 2.0, "SessionEnd is clamped to 3 s, and the interpreter start and the import come first"
 

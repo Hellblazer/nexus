@@ -36,6 +36,7 @@ class Status(enum.StrEnum):
     PASS = "pass"
     FAIL = "fail"
     SKIP = "skip"
+    INCONCLUSIVE = "inconclusive"  # the run could not exercise the scenario (a model turn ended first): never counted as a pass
 
 
 class Tier(enum.StrEnum):
@@ -80,7 +81,7 @@ def rollup(results: Sequence[Result], beads: Sequence[str]) -> dict[str, dict[st
     for bead in beads:
         mine = [r for r in results if r.bead == bead]
         core = [r for r in mine if r.tier == Tier.BEAD]
-        open_ = [r for r in core if r.status == Status.SKIP]
+        open_ = [r for r in core if r.status in (Status.SKIP, Status.INCONCLUSIVE)]  # an inconclusive run is not a pass
         if any(r.status == Status.FAIL for r in mine):
             verdict = "fail"
         elif core and not open_:
@@ -107,6 +108,7 @@ def summarize(results: Sequence[Result], beads: Sequence[str] | None = None) -> 
     per_bead = rollup(results, names)
     counts = Counter(r.status for r in results)
     n_pass, n_fail, n_skip = counts[Status.PASS], counts[Status.FAIL], counts[Status.SKIP]
+    n_inconclusive = counts[Status.INCONCLUSIVE]
     unproven = [b for b, v in per_bead.items() if v["verdict"] != "pass"]
     if n_fail:
         overall, why = "fail", f"{n_fail} check(s) failed"
@@ -116,7 +118,7 @@ def summarize(results: Sequence[Result], beads: Sequence[str] | None = None) -> 
         overall, why = "incomplete", f"{len(unproven)} of {len(per_bead)} bead(s) have no complete bead-tier proof: {', '.join(unproven)}"
     else:
         overall, why = "pass", f"{n_pass} passed, {n_skip} skipped, every bead proven"
-    return {"overall": overall, "why": why, "total": len(results), "pass": n_pass, "fail": n_fail, "skip": n_skip,
+    return {"overall": overall, "why": why, "total": len(results), "pass": n_pass, "fail": n_fail, "skip": n_skip, "inconclusive": n_inconclusive,
             "not_implemented": sum(not r.implemented for r in results),
             "by_tier": {t.value: {s.value: sum(r.tier == t and r.status == s for r in results) for s in Status} for t in Tier},
             "beads": names, "per_bead": per_bead}
@@ -194,6 +196,12 @@ class PromptObservation:
     notice: bool = False
     mail_pending: bool = False
     delivered: bool = False
+    #: The late attempts in words (method, route, seconds, and that no model tool call explains them), for a failure's text.
+    late_what: str = ""
+    #: The model's own ``mailbox_peek`` calls in this prompt that asked the engine. They run after the hook and share the server's
+    #: breaker (``mail_peek._STATE``, one per server process), so each one records like a hook read: a failure on a hung engine,
+    #: a success on a healthy one, and none while the breaker is open.
+    model_reached: int = 0
 
 
 class _Stepper:
@@ -226,7 +234,7 @@ def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float, pin_withi
                 return False, f"{tag}: the breaker is closed, so the hook must read, but the engine saw no connection"
             if obs.late_attempts:
                 return False, (f"{tag}: {obs.late_attempts} engine attempt(s) began after the {read_deadline_s} s read deadline "
-                               "(the read must stop at the deadline)")
+                               f"(the read must stop at the deadline){f': {obs.late_what}' if obs.late_what else ''}")
             if obs.hook_status != "completed":
                 return False, (f"{tag}: the hook ended {obs.hook_status} after {obs.latency_s:.2f} s instead of completing with the "
                                f"notice at the {read_deadline_s} s read deadline: the read outlived its deadline")
@@ -251,6 +259,11 @@ def _replay(trace: _Stepper, breaker: Breaker, read_deadline_s: float, pin_withi
                 return False, f"{tag}: a skipped read returned no 'mail could not be checked' notice"
             if obs.delivered:
                 return False, f"{tag}: the breaker is open but pending mail was delivered (it must wait for a later healthy read)"
+        for _ in range(obs.model_reached):  # the model's own reads, after the hook, through the same breaker
+            if not breaker.allow():
+                return False, (f"{tag}: the breaker is open, yet the model's own mailbox_peek reached the engine (an open breaker "
+                               "skips every read, the model's included)")
+            breaker.record(obs.engine != "hang")
     if not breaker.opened:
         return False, f"the breaker never opened in {len(trace)} prompts ({reads} reads); expected {breaker.failures} failures then a skip"
     if skips == 0:

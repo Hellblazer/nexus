@@ -165,7 +165,8 @@ def test_a_hung_identity_read_costs_the_deadline_and_not_the_guidance(monkeypatc
         stop.set()
         server.close()
     took = time.monotonic() - began
-    assert took < cb.STATE_DEADLINE_S + 1.5, took
+    # RDR-268: a hung engine costs a start at most 1.5 s; the extra 1.0 s is scheduling slack. A literal, so a longer deadline fails.
+    assert took < 2.5, took
     assert "could not be loaded" in text and "Conexus session notes" in text
 
 
@@ -176,7 +177,8 @@ def test_a_hung_board_search_keeps_the_binding_and_the_rest(engine: Engine, tmp_
         text = _text(_compact())
     finally:
         engine.search_block.set()
-    assert time.monotonic() - began < cb.STATE_DEADLINE_S + 1.5
+    # RDR-268: at most 1.5 s; the extra 1.0 s is scheduling slack. A literal, so a longer deadline fails.
+    assert time.monotonic() - began < 2.5
     assert "could not be loaded" in text and "Conexus session notes" in text
 
 

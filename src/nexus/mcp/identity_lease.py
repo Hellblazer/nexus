@@ -23,6 +23,13 @@ server, which is the one process that outlives every ``/clear``:
   refresh and end a binding and create an ephemeral identity, and the pending bind needs nothing else.
 * **end.** On a clean shutdown it appends ``end`` with its expected generation, so a late ``end`` from a superseded
   process is refused, and deletes its token file.
+* **release.** A resumable lease whose thread is let go while the process runs (a Codex thread evicted for the cap) is
+  closed by :meth:`release_identity`, which the registry (``thread_identity``) drives from a worker of its own: one attempt
+  sends ``release`` of the ephemeral identity (a data credential with its own token, the tenant credential with the
+  process alone), so another process serving the thread takes the same identity up at once (RDR-268 Step 8). The attempt
+  says whether it landed, must be tried again (an engine that cannot be reached, a 5xx, 408, 429, a token that a refresh cures) or was
+  refused for good (an engine before the route, a promoted seat, another holder), and the registry keeps the lease renewing
+  between attempts. A refused release leaves the identity open and held by this process until it exits.
 
 One thread per server (:func:`start`); :meth:`IdentityLease.tick` is one heartbeat and holds the logic, so a test
 drives it with a fixed clock and no thread.
@@ -36,7 +43,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,7 +51,7 @@ from typing import Any
 import structlog
 
 from nexus.identity import token_contract
-from nexus.identity.bind_client import IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body
+from nexus.identity.bind_client import SCOPE_DATA, IdentityApiError, IdentityClient, IdentityUnavailableError, evidence_body
 from nexus.identity.binder import LaunchFacts, SessionBinder
 from nexus.identity.holder import GONE, Processes, check_holder, epoch_seconds, holder_process, normalise_instant, read_registry_entry
 from nexus.identity.pending import delete_pending, take_pending
@@ -80,6 +87,17 @@ TOKEN_LAPSED_NOTICE = ("identity expired during sleep. A standalone or Codex MCP
                        "next tool call; a session hosted by Claude Code restarts to bind a new one.")
 
 
+#: What :meth:`IdentityLease.release_identity` answers.
+RELEASED = "released"      # the engine freed the identity (or this lease holds none): nothing is left to do
+RETRY = "retry"            # not freed, and a later attempt may free it: an outage, a 5xx, 408, 429, a token a refresh cures
+REFUSED = "refused"        # not freed, and never will be by asking again: the identity stays open and held
+#: The 4xx answers that say "later", not "no": request timeout and too many requests. Any other 4xx is a refusal.
+TRANSIENT_STATUSES = frozenset({408, 429})
+#: Seconds each phase of the release request (connect, write, read, pool wait) may take, so the send lasts at most four times
+#: this (10 s). The registry's wait for a send in flight (``thread_identity.RELEASE_WAIT_S``) outlasts it.
+RELEASE_SEND_TIMEOUT_S = 2.5
+
+
 @dataclass(frozen=True)
 class ProcessSession:
     """Evidence for a host that allocates one MCP process per session."""
@@ -91,8 +109,17 @@ class ProcessSession:
     started_at: int
     proc_start: str
     #: The host session outlives this process (a Codex thread): its identity stays open at exit, and the next process
-    #: for the same session id takes it up again (:meth:`IdentityLease._resume_process`).
+    #: for the same session id takes it up again (:meth:`IdentityLease._resume_process`). A lease let go while the process
+    #: runs releases it first (:meth:`IdentityLease.release_identity`).
     resumable: bool = False
+
+
+@dataclass(frozen=True)
+class Held:
+    """What :meth:`IdentityLease._resume_process` answers when a running process holds the identity (the engine's 409
+    ``held``): the identity is not taken, and no other is made in its place (RDR-268 Open Question 3, option C)."""
+
+    holder: Mapping[str, Any]
 
 
 @dataclass
@@ -198,7 +225,9 @@ class IdentityLease:
         self._wake_pending = False
         self._wake_failures = 0                   # failed attempts at the refresh a wake owes: the retry backs off by them
         self._token_lapsed = False
+        self._suspect = False                     # the engine refused this token on a read while the lease held it live
         self._closed = False                      # shutdown ran: a process-owned lease neither binds nor recovers again
+        self._held_by: Mapping[str, Any] | None = None   # the holder that kept this lease from taking its thread's identity up
         self._last_wall: float | None = None      # the wall clock at the last tick, to see a step backwards
         self._fork_sid: str | None = None         # the session id of the fork row in flight, for a once-per-id warning
         self._unknown_sid: str | None = None      # an unknown registry session id seen once: it gets one renewal of grace
@@ -208,6 +237,19 @@ class IdentityLease:
         self._next_renew = 0.0
 
     # ── what the process is ─────────────────────────────────────────────────
+
+    @property
+    def held_by_text(self) -> str:
+        """Who holds the identity this lease is waiting for (``pid 4101``, with the host when it is not this one's), else
+        ``""``. Built from the engine's answer and shown to the model, so only a pid and a host name in a plain shape pass."""
+        holder, facts = self._held_by, self._process_session
+        if holder is None:
+            return ""
+        pid, host = holder.get("pid"), holder.get("host")
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return ""
+        away = isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", host) and (facts is None or host != facts.host)
+        return f"pid {pid} on {host}" if away else f"pid {pid}"
 
     @property
     def bound(self) -> bool:
@@ -283,6 +325,7 @@ class IdentityLease:
             self._observe_wake(now)
             try:
                 if self._process_session is not None:
+                    self._take_suspect()
                     if self._closed:
                         pass
                     elif self.identity is None:
@@ -321,10 +364,13 @@ class IdentityLease:
         """Note a wake between the last tick and this one: the laptop slept, so the token's life ran on while no tick did.
         The refresh it owes (:meth:`_maintain`) is then made on this tick, whatever the token's age, so the next sleep
         starts from a full life. A wall clock that stepped backwards makes the renewal due on this tick: the schedule is set
-        from the wall clock, and would otherwise stall by the size of the step (a renewal gap over 300 seconds lapses the seat)."""
+        from the wall clock, and would otherwise stall by the size of the step (a renewal gap over 300 seconds lapses the seat).
+        A process-owned lease owes the refresh too: a lease whose clock went back believes its token has longer to live than the engine's clock does."""
         previous, self._last_wall = self._last_wall, now
         if previous is not None and now < previous:
             self._next_renew = 0.0
+            if self._process_session is not None:   # a Claude-owned lease keeps its own schedule
+                self._wake_pending, self._wake_failures = True, 0   # the token's life ran on by the step: refresh on this tick
             _log.info("identity_lease_clock_stepped_back", step_s=round(previous - now))
         if self._mono is None:
             return
@@ -446,9 +492,10 @@ class IdentityLease:
 
     def _lapse(self, exc: IdentityApiError, identity: str | None, held: str | None) -> bool:
         """Whether *exc* is the engine's 403 ``identity_token_required`` for a refresh or fork: the token is gone (engine
-        0.1.198 gives an expired token no grace), so refreshing stops until a SessionStart bind writes a fresh token into
-        the file, which :meth:`_adopt` picks up. Logged once. The token file is left as it is, and no bind is made in its
-        place: a fenced write now fails with the engine's own 403.
+        0.1.198 gives an expired token no grace). A Claude-owned lease stops refreshing until a SessionStart bind writes a
+        fresh token into the file, which :meth:`_adopt` picks up: its token file is left as it is, and no bind is made in its
+        place, so a fenced write now fails with the engine's own 403. A process-owned lease has no hook: :meth:`tick` starts
+        the identity again (:meth:`_recover_lapse`) right after this. Logged once.
 
         *held* is the token the lease held when the call went out (the one sent, or the expired one that was not). The
         flag is set only if the lease still holds it: a marker may have adopted a live token while the call was in flight,
@@ -584,7 +631,13 @@ class IdentityLease:
         """No SessionStart hook. Bind on the lease thread so engine I/O never blocks initialization."""
         facts = self._process_session
         assert facts is not None
+        was_held, self._held_by = self._held_by is not None, None   # only the last answer counts: an outage forgets the holder
         view = self._resume_process(facts) if facts.resumable else None
+        if isinstance(view, Held):
+            if not was_held:
+                _log.info("identity_held_elsewhere", holder=view.holder, consequence="no identity is bound until the holder is gone")
+            self._held_by = view.holder
+            return False
         if view is None:
             view = self._engine().create_ephemeral(
                 display_name=facts.name, created_by="session",
@@ -611,11 +664,12 @@ class IdentityLease:
         verdict = check_holder(holder, procs=self._procs, host=facts.host, identity_dir=self._idir)
         return holder_process(holder) if verdict.state == GONE else None
 
-    def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | None:
+    def _resume_process(self, facts: ProcessSession) -> dict[str, Any] | Held | None:
         """Take up the identity this session id was last bound to, for a session that outlives its process. None when
         there is none to take: the id is in no index, its identity ended or is not an ephemeral one, or another live
-        process holds it (the caller then mints a new one). A holder on this host that the check finds gone is
-        taken over with that verdict, as the SessionStart hook does."""
+        process holds it with no verdict that it is gone, or a rival is taking it (:class:`Held`: the caller waits and asks
+        again; it mints no second identity for a thread whose identity is held). A holder on this host that the check finds gone is taken over with
+        that verdict, as the SessionStart hook does."""
         client = self._engine()
         try:
             indexed = client.session(facts.session_id)
@@ -636,6 +690,11 @@ class IdentityLease:
                 if exc.status == 409 and exc.code == "generation_conflict" and attempt == 1:
                     view = client.show(target)
                     continue
+                if exc.status == 409 and exc.code in ("held", "holder_mismatch", "generation_conflict"):
+                    # a live rival has the identity (``held``), took it between our verdict and our bind
+                    # (``holder_mismatch``), or keeps binding it (a second lost compare-and-set): wait, never mint a second
+                    holder = exc.body.get("holder") if isinstance(exc.body, Mapping) else None
+                    return Held(holder if isinstance(holder, Mapping) else {})
                 if exc.status in (404, 409):
                     return None
                 raise
@@ -671,7 +730,30 @@ class IdentityLease:
         return not self._token_lapsed
 
     def _ready(self) -> bool:
-        return not (self.identity is None or self._token_lapsed or self._live_token() is None)
+        return not (self.identity is None or self._token_lapsed or self._live_token() is None or self._suspect)
+
+    def suspect(self, held: str | None = None) -> None:
+        """The engine refused a token of this lease on a read (RDR-268 Open Question 1) while the lease holds it live: its
+        clock and the engine's differ. The next :meth:`ensure_live` or :meth:`tick` takes it as a lapse and starts the
+        identity again, without waiting for a scheduled refresh. *held* is the token the refused request carried: a lease that
+        holds another one by now was rebound since, and the refusal is about the old one. Process-owned leases only: a
+        Claude-owned lease binds again through its SessionStart hook."""
+        if self._process_session is None:
+            return
+        with self._lock:
+            if held is None or self.token == held:
+                self._suspect = True
+
+    def _take_suspect(self) -> None:
+        """Turn a suspicion into the lapse :meth:`_recover_lapse` recovers, when the lease still holds a live token."""
+        with self._lock:
+            suspected, self._suspect = self._suspect, False
+            if not suspected or self.identity is None or self._token_lapsed or self.superseded or self._closed:
+                return
+            self._token_lapsed = True
+            identity = self.identity
+        _notify_identity(None, self._notify_scope)
+        _log.warning("identity_token_suspect", identity=identity, consequence="the engine refused the token; starting the identity again")
 
     def ensure_live(self) -> None:
         """Make a process-owned lease ready for a call: bind one that is not bound, recover one whose token lapsed.
@@ -683,8 +765,11 @@ class IdentityLease:
         with self._ensure_lock:
             if self._closed or self._ready() or self._clock() < self._ensure_retry_at:
                 return
+            suspected = self._suspect
             self.tick()
-            self._ensure_retry_at = 0.0 if self._ready() else self._clock() + ENSURE_RETRY_S
+            # a lease taken for a suspect waits out the window even when it recovers: an engine that keeps refusing a fresh
+            # token must not be asked to start the identity again at every prompt
+            self._ensure_retry_at = self._clock() + ENSURE_RETRY_S if suspected or not self._ready() else 0.0
 
     def _pending_bind(self) -> bool:
         """Bind from the hook's pending file, when it names exactly this Claude process (pid and OS start time)."""
@@ -719,11 +804,61 @@ class IdentityLease:
 
     # ── shutdown ────────────────────────────────────────────────────────────
 
+    def release_identity(self) -> str:
+        """One attempt to let go of this lease's ephemeral identity while the process keeps running (RDR-268 Step 8, Sam
+        2026-12-18): ``release`` with this process as the holder, and, for a data credential, the lease's own live token (the
+        tenant credential, a local install's client, is the trust boundary and sends none). Answers :data:`RELEASED` when the
+        engine freed it or this lease holds nothing to free, :data:`RETRY` when asking again later may free it (an engine that
+        cannot be reached, a 5xx, 408 or 429, a token that is gone: the lease is marked lapsed, and the next :meth:`tick` starts the identity
+        again with a fresh one), and :data:`REFUSED` for any other answer (an engine before the route, 403 for a promoted
+        seat, 409 held, a superseded generation): the identity stays open and held by this process. The request is bounded by
+        :data:`RELEASE_SEND_TIMEOUT_S` a phase. Serialised with :meth:`tick` and :meth:`shutdown`; never raises."""
+        with self._tick_lock:
+            with self._lock:
+                identity, generation, superseded = self.identity, self.generation, self.superseded
+            if self._closed:
+                return REFUSED                         # shut down already (the process is leaving): nothing to ask for
+            if identity is None or generation is None or superseded:
+                return RELEASED                        # holds nothing, or another process holds it now: nothing to free
+            token = self._live_token()
+            try:
+                client = self._engine()
+                if token is None and getattr(client, "scope", SCOPE_DATA) == SCOPE_DATA:
+                    with self._lock:
+                        self._token_lapsed = True      # nothing to prove the holder with: the next tick starts it again
+                    _log.info("identity_release_retry", identity=identity, reason="no live token to prove the holder")
+                    return RETRY
+                client.bind(identity, "release", generation,
+                            evidence_body(client_version=self._version, **self._process_evidence()), token=token,
+                            timeout=RELEASE_SEND_TIMEOUT_S)
+            except IdentityUnavailableError as exc:
+                self._drop_engine()                    # the endpoint may have moved: resolve it again next time
+                _log.info("identity_release_retry", identity=identity, error=str(exc))
+                return RETRY
+            except IdentityApiError as exc:
+                if token_contract.is_stale_generation(exc.status, exc.code):
+                    self._superseded(exc, identity, generation)
+                    return RELEASED                    # another process holds it now: nothing of this lease's to free
+                if exc.status == 409 and exc.code in ("not_held", "identity_not_held"):
+                    return RELEASED                    # nobody holds it: it is free already
+                if exc.status >= 500 or exc.status in TRANSIENT_STATUSES or self._lapse(exc, identity, token):
+                    _log.info("identity_release_retry", identity=identity, error=str(exc))
+                    return RETRY
+                _log.info("identity_release_refused", identity=identity, error=str(exc),
+                          consequence="the identity stays open and held by this process until it exits")
+                return REFUSED
+            except Exception as exc:  # noqa: BLE001 — never raises: an unforeseen failure is not retried for ever
+                _log.warning("identity_release_failed", identity=identity, error=f"{type(exc).__name__}: {exc}")
+                return REFUSED
+        _log.info("identity_released", identity=identity)
+        return RELEASED
+
     def shutdown(self, *, wait_for_claude: bool = True) -> None:
         """A clean exit: append ``end`` with the expected generation and delete the token file. Done only when the
         Claude process is gone: a server shutting down under a live Claude (a ``/mcp`` reconnect) leaves the
         binding and the file for its successor, which has no hook to bind it again. A server that stopped writing
-        because it was superseded sends nothing. Best effort and never raises."""
+        because it was superseded sends nothing. A resumable lease leaves its identity open: a process exit does, and
+        a thread let go while the process runs is released first by :meth:`release_identity`. Best effort and never raises."""
         got = self._tick_lock.acquire(timeout=1.0)        # a heartbeat stuck in a call must not hold the exit hostage
         try:
             if self._process_session is None and wait_for_claude:
@@ -801,6 +936,20 @@ def _session_uuid(value: str) -> bool:
 
 _STARTED_LAST: list[int] = [0]
 _STARTED_LOCK = threading.Lock()
+_STARTED_BY_SESSION: dict[str, int] = {}
+
+
+def started_at_for(session_id: str) -> int:
+    """The ``started_at`` this process presents as the holder of *session_id*: one no other session of the process shares,
+    and the same for every lease this process makes for the session. The engine reads host, pid and ``started_at`` as one
+    holder, so a thread let go for the cap and let back in is this process again, not a rival for its own identity."""
+    with _STARTED_LOCK:
+        if (known := _STARTED_BY_SESSION.get(session_id)) is not None:
+            return known
+        started = max(time.time_ns() // 1_000_000, _STARTED_LAST[0] + 1)
+        _STARTED_LAST[0] = started
+        _STARTED_BY_SESSION[session_id] = started
+    return started
 
 
 def process_session(host: str, session_id: str, *, name: str, resumable: bool = False) -> ProcessSession | None:
@@ -813,10 +962,7 @@ def process_session(host: str, session_id: str, *, name: str, resumable: bool = 
     if not start:
         _log.warning("identity_mcp_start_unknown")
         return None
-    with _STARTED_LOCK:
-        started = max(time.time_ns() // 1_000_000, _STARTED_LAST[0] + 1)
-        _STARTED_LAST[0] = started
-    return ProcessSession(session_id=session_id, host=procs.host, pid=pid, started_at=started, proc_start=start,
+    return ProcessSession(session_id=session_id, host=procs.host, pid=pid, started_at=started_at_for(session_id), proc_start=start,
                           name=name, resumable=resumable)
 
 

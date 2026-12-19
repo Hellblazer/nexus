@@ -28,7 +28,12 @@ class McpStdio:
     def __init__(self, command: list[str], env: Mapping[str, str], cwd: Path, *,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
-        self.proc = subprocess.Popen(command, env=dict(env), cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        # A child never inherits the real home or config dir: a missing HOME or NEXUS_CONFIG_DIR is the run's own directory under cwd
+        # (the product reads its wake receipts and config from there, so a fallback to the real ~/.config/nexus would write to it).
+        child = dict(env)
+        child.setdefault("HOME", str(cwd / "home"))
+        child.setdefault("NEXUS_CONFIG_DIR", str(cwd / "nexus-config"))
+        self.proc = subprocess.Popen(command, env=child, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, encoding="utf-8", start_new_session=True)
         self._out: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._stash: dict[int, dict[str, Any]] = {}

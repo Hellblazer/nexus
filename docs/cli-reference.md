@@ -3260,8 +3260,9 @@ Setup and optional mailbox notifications for the Codex CLI and app.
 ### nx codex wake
 
 ```
-nx codex wake --thread UUID --identity ID [--once] [--timeout SECONDS]
-nx codex wake --thread UUID --identity ID --check
+nx codex wake --thread UUID --identity ID --idle-only [--catch-up] [--timeout SECONDS]
+nx codex wake --thread UUID --identity ID --once [--idle-only [--catch-up]] [--timeout SECONDS]
+nx codex wake --thread UUID --identity ID [--idle-only] --check
 ```
 
 Watch one loaded local Desktop thread's mailbox in the foreground. **Each wake
@@ -3287,9 +3288,10 @@ Run this only for a thread you control. No watcher runs by default.
    `nx` install. It does not show that the model follows the procedure; the
    one-shot test does. After an upgrade, stop any running watcher, restart
    Desktop, run a normal turn in the target thread, run the check, and start
-   a new watcher. A watcher started before the upgrade keeps sending the old
-   notice, and a second watcher for the thread is refused with the holder's
-   pid and `nx` version (a holder from an older `nx` records none).
+   a new watcher. Check the holder reported by `--check` even on a successful
+   check. Older watchers can keep sending the old notice. This version stops
+   when it detects a managed installation change. A second watcher for
+   the same thread is refused with the holder's pid and `nx` version (a holder from an older `nx` records none).
    This was exercised on Codex Desktop 0.178.0-alpha.5 on macOS only.
 3. Wait for `Armed` before sending a new Nexus message. A woken thread
    answers each request it claims unless answering needs a call the guidance
@@ -3304,6 +3306,10 @@ without a submission exits with an error. Otherwise use Ctrl-C to stop.
 Only one watcher per thread and Nexus config can run at a time. On a binding
 change or a failed check, verify the thread and start again. Check the thread
 before retrying an ambiguous queue failure. The watcher never retries that submission.
+During a watch, a temporary transport or census timeout defers delivery until
+the original binding can be checked again. An unheld or changed binding
+requires a new check. Wait for the thread to regain its identity, verify
+`tuple_subscriptions` and use the new live binding. Never substitute another mailbox.
 
 The watcher checks the thread's current session index against the live local
 holder, process start and binding generation. It polls tenant-visible mailbox
@@ -3344,12 +3350,38 @@ without a prompt, and an unannotated tool raised one. The Nexus mailbox tools
 release may apply a different rule. The cause of one reported hang of a woken
 thread was not confirmed; this removes one known way for it to happen.
 
-This is a best-effort signal. The watcher starts at the latest write and keeps
-its cursor in memory. It coalesces bursts to one submission per 30 seconds.
-It looks for a newer write while **some** mail is claimable. Equal timestamps,
-delayed messages and downtime can hide arrivals. A write already handled can
-still trigger a notice when older mail remains. A rebind after submission or
-an earlier prompt check can leave the turn with no new references. The hook
+Continuous watching requires `--idle-only`, including when using `--timeout`.
+Add it to existing startup commands when you upgrade. The watcher waits for the
+thread to finish its current turn and checks the mailbox again. If you already
+handled the mail, it queues nothing. It submits at most one notice per observed
+idle boundary. At the next idle boundary it can signal remaining mail after a batch of
+five or when a previously unavailable row becomes the new claimable head. A one-shot watch with `--once` alone uses only
+the mailbox census and can signal a busy thread. Include `--idle-only` when
+testing the regular delivery path.
+
+Each idle check reads roughly the last 1 MiB of the target thread’s local session log under
+CODEX_HOME/sessions to check turn events. That data can include conversation
+text. The watcher neither logs it nor sends it to the queue. This depends on
+the local Desktop JSONL format and a UUIDv7 thread. A missing or ambiguous
+file fails startup. A time zone change can move the expected date directory.
+A busy, incomplete or unknown state defers delivery.
+If the watcher keeps deferring after the turn finishes, check mail manually.
+Use `--idle-only --check` to inspect the current state without arming.
+
+By default the watcher starts at the latest write. After downtime or a
+restart, use `--idle-only --catch-up` to include waiting mail. **This can start
+paid turns for existing messages.** It still requires a verified live binding,
+trusted hooks and a fresh idle check. The watcher records counts, timestamps
+and the last idle offset in a private file in the Nexus locks directory
+before it submits a notice. The file is scoped to the engine, tenant, Codex
+home, thread and mailbox. It contains no mail or conversation text. A restart
+keeps the 30-second cooldown and suppresses a repeat of an unchanged
+submission, including one whose outcome is unknown. After a queue error
+or an interrupted submission, check the mailbox directly.
+
+Delivery is best effort. Counts and timestamps cannot distinguish all
+simultaneous writes, expired rows and releases. The thread can become busy
+or consume mail between the last check and the queue call. The hook
 reads up to eight pending references per turn, oldest first after its cursor.
 A ninth arrival in the same burst can wait until a later prompt. Check the
 mailbox explicitly for backlog and missed mail.

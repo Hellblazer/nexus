@@ -161,17 +161,23 @@ missing from your `PATH`, use the bundled Codex executable from the Desktop app.
    and check their saved status with `nx doctor`.
 3. Open the actual receiving thread and run one ordinary turn (the SessionStart
    hook runs on that turn). For Desktop
-   mailbox wake, run `nx codex wake --check --thread <uuid> --identity <id>`.
+   mailbox wake, run `nx codex wake --idle-only --check --thread <uuid> --identity <id>`.
    It checks for a SessionStart receipt for that thread from the current
    plugin cache and `nx` installation, plus a matching live mailbox binding. The
    receipt shows that the hook ran for that thread; it does not show that the
    model follows the procedure. The check exits without arming a
-   watcher or sending a message.
+   watcher or sending a message. It also reports whether another watcher
+   holds the lock. Verify the holder before replacing it.
 4. To verify delivery after the update, start a new watcher from the updated
    installation and use the [one-shot mail test](cli-reference.md#nx-codex-wake).
    Check for the short incoming notice and reply confirmation in Desktop and
    the matching reply in the sender's mailbox. This was exercised on Codex
    Desktop 0.178.0-alpha.5 on macOS only.
+5. A one-shot test exits after one submission. For regular delivery run
+   `nx codex wake --idle-only --catch-up --thread <uuid> --identity <id>`.
+   This includes mail that arrived during the handoff and can start paid turns.
+   Omit `--catch-up` to watch only for new writes. If the binding changes on
+   restart, confirm the address with `tuple_subscriptions` before rearming.
 
 `nx upgrade` runs the plugin update with the Codex CLI bundled in the Desktop
 app when it is present, even if another `codex` is on your `PATH`, because
@@ -277,7 +283,10 @@ session that has ended.
 ### Wake a loaded idle Desktop thread
 
 To opt into a turn on new mail without typing another prompt, run
-[`nx codex wake`](cli-reference.md#nx-codex-wake) in a separate terminal.
+[`nx codex wake --idle-only`](cli-reference.md#nx-codex-wake) in a separate terminal.
+Continuous watching requires `--idle-only`. It checks local turn events in
+the target session log so mail handled
+during a busy turn can be skipped before a notice reaches the queue.
 Keep Desktop open. The foreground watcher queues a fixed notice as user input,
 which can incur turn costs. Desktop shows a short automated notice. The installed
 SessionStart hook supplies the procedure for claiming up to five rows, acknowledging

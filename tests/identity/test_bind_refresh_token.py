@@ -64,14 +64,23 @@ def _record(token: str | None = "tok-own", expires_at: float | None = 9e9) -> To
                      started_at=111_000, proc_start=None, host=HOST)
 
 
-@pytest.mark.parametrize("event", ["refresh", "fork"])
-def test_a_data_credential_refresh_and_fork_send_the_token_they_are_given(engine: Engine, event: str) -> None:
+@pytest.mark.parametrize("event", ["refresh", "fork", "release"])
+def test_a_data_credential_refresh_fork_and_release_send_the_token_they_are_given(engine: Engine, event: str) -> None:
     engine.client().bind("i7", event, 1, {"pid": 1}, token="tok-a")
     assert engine.headers == ["tok-a"]
     assert json.loads(engine.requests[0].content) == {"event": event, "expected_generation": 1, "pid": 1}, "the body is unchanged"
 
 
-@pytest.mark.parametrize("event", ["start", "resume", "clear", "end", "release", "takeover"])
+def test_a_tenant_credential_release_sends_the_holders_process_and_no_token(engine: Engine) -> None:
+    """A local install's client holds the tenant credential, which is the trust boundary: the release names the process and
+    carries no identity token (the engine checks the process, not a token, for it)."""
+    evidence = {"host": "h", "pid": 4, "started_at": 9}
+    engine.client(SCOPE_TENANT).bind("i7", "release", 1, evidence, token="tok-a")
+    assert engine.headers == [None]
+    assert json.loads(engine.requests[0].content) == {"event": "release", "expected_generation": 1, **evidence}
+
+
+@pytest.mark.parametrize("event", ["start", "resume", "clear", "end", "takeover"])
 def test_every_other_bind_event_sends_no_token_even_when_one_is_given(engine: Engine, event: str) -> None:
     engine.client().bind("i7", event, 1, token="tok-a")
     assert engine.headers == [None]

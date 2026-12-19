@@ -1,5 +1,13 @@
 # Changelog
 
+## [8.10.6] - 2026-12-18
+
+Plugin version aligned with conexus 8.10.6. These plugin changes become live at this pin; the list is the ledger `conexus/PENDING_RELEASE.md` carried.
+
+- `codex/conexus/skills/mailbox/SKILL.md` -- documents idle-only wake delivery and checking for pending mail after a restart (nexus-5pxwk)
+- `codex/conexus/skills/peer-messaging/SKILL.md` -- explains how to rearm with catch-up and verify a reply after an upgrade (nexus-5pxwk)
+- `conexus/hooks/scripts/_tuple_sender.py` -- the sender-lookup time budget is the named constant SENDER_LOOKUP_S, still 0.5 s (nexus-c6t9v.2.10)
+
 ## [8.10.5] - 2026-12-18
 
 Plugin version aligned with conexus 8.10.5. No plugin-side changes.

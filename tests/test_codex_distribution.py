@@ -46,6 +46,7 @@ def test_codex_mail_distinguishes_waiting_from_waking(delivered_skills: Path, na
     wake = " ".join(mail.split("### Read or wait during this turn", 1)[0].split())
     assert "The receiving user can start the opt-in foreground watcher with `nx codex wake`" in wake
     assert "for a loaded local Desktop thread" in wake
+    assert "--idle-only" in wake and "session log" in wake
     assert "appears as automated user input and can start a paid turn" in wake
     assert "Queue acceptance confirms only admission" in wake
     assert "trusted prompt hook can surface pending references" in wake

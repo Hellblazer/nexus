@@ -13,8 +13,10 @@ stores, which attach the token (:mod:`nexus.identity.token_header`).
 Which routes each credential may call is the engine's decision (``IdentityHandler.admit``), not this module's: a
 refusal comes back as :class:`IdentityApiError` with the engine's status and error code. The calls the MCP
 server's pending bind and renewal make (alias, session, bindings by host and its history mode, ephemeral create,
-bind with start/resume/fork/refresh/end, renew) are all admitted to the data credential; ``clear``, ``release``
-and ``takeover`` are the tenant credential's; so are ``rename`` and ``purge``, and ``gone`` is too unless a data credential
+bind with start/resume/fork/refresh/end, renew) are all admitted to the data credential, and so is ``release`` of an
+ephemeral identity by the process that holds it (an engine that carries nexus-c6t9v.2.16, RDR-268 Step 8: a data credential with
+the identity's own token, the tenant credential with the holder's process alone; a data credential's release of a seat is
+refused); ``clear`` and ``takeover`` are the tenant credential's; so are ``rename`` and ``purge``, and ``gone`` is too unless a data credential
 sends a live identity token (:meth:`IdentityClient.gone`).
 """
 from __future__ import annotations
@@ -43,8 +45,9 @@ OLD_ENGINE_SEAT_REFUSAL: str = "a 'data' credential may not call"
 SEATS_NEED_ENGINE: str = "seats need engine 0.1.197 in cloud mode"
 
 #: The bind events a data credential sends only with the identity's own live token (engine 0.1.198, RDR-253: a refresh
-#: or fork mints or re-keys a token, so the fence's check applies). The others stay as they were.
-TOKEN_BIND_EVENTS: frozenset[str] = frozenset({"refresh", "fork"})
+#: or fork mints or re-keys a token, so the fence's check applies; RDR-268 Step 8: a release of an ephemeral identity
+#: proves its holder by the same token). The others stay as they were.
+TOKEN_BIND_EVENTS: frozenset[str] = frozenset({"refresh", "fork", "release"})
 
 #: Seats one identity may create through a data credential (RDR-253, Sam 2026-11-19: cap 5). The engine's 409
 #: ``seat_limit`` names its own ``cap``, which wins; this is only the number the line says when it does not.
@@ -277,7 +280,7 @@ class IdentityClient:
     # ── transport ───────────────────────────────────────────────────────────
 
     def _request(self, method: str, path: str, *, json: Any = None, params: Mapping[str, Any] | None = None,
-                 fenced: bool = False, token: str | TokenFile | None = None) -> dict[str, Any]:
+                 fenced: bool = False, token: str | TokenFile | None = None, timeout: float | None = None) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._bearer()}", "X-Nexus-Tenant": self._tenant}
         headers.update(token_contract.headers(token.token if isinstance(token, TokenFile) else token))
         if fenced:
@@ -287,7 +290,8 @@ class IdentityClient:
 
             headers.update(identity_headers())
         try:
-            resp = self._http.request(method, f"{self._base}/v1/identity{path}", json=json, params=params, headers=headers)
+            extra = {} if timeout is None else {"timeout": httpx.Timeout(timeout)}
+            resp = self._http.request(method, f"{self._base}/v1/identity{path}", json=json, params=params, headers=headers, **extra)
         except httpx.HTTPError as exc:
             raise IdentityUnavailableError(f"{type(exc).__name__}: {exc}") from exc
         try:
@@ -394,22 +398,26 @@ class IdentityClient:
         return self._request("POST", f"/{identity}/purge", json={"operator": True})
 
     def bind(self, identity: str, event: str, expected_generation: int, evidence: Mapping[str, Any] | None = None, *,
-             token: str | TokenFile | None = None) -> dict[str, Any]:
+             token: str | TokenFile | None = None, timeout: float | None = None) -> dict[str, Any]:
         """The compare-and-set. The answer is the identity view plus ``event``, ``generation_changed``, ``noop``,
         and, from Step 2, ``identity_token``.
 
-        A data credential's ``refresh`` and ``fork`` carry the identity's own live token (engine 0.1.198): exactly
+        A data credential's ``refresh``, ``fork`` and ``release`` carry the identity's own live token (engine 0.1.198;
+        ``release`` of an ephemeral identity, RDR-268 Step 8): exactly
         *token*, which the caller reads for the identity it binds (the lease its own, the hook its process's token
         file, a delegated child its own). Never the nearest Claude ancestor's file: that may be another identity's (a
         delegated child, a nested launch, a test under a live session). With none the engine answers 403
         ``identity_token_required``, the honest refusal. No other event sends one, and the tenant credential never
         does: it is the trust boundary for a request that names no process, and an identity token the engine cannot
-        resolve is a 401 on every route it rides."""
+        resolve is a 401 on every route it rides.
+
+        *timeout* bounds each phase of this one request (connect, write, read, pool wait) at that many seconds instead of the
+        client's own, so a caller that must know when a send is over can say how long it can last: at most four times it."""
         body: dict[str, Any] = {"event": event, "expected_generation": expected_generation}
         body.update(evidence or {})
         if event not in TOKEN_BIND_EVENTS or self._scope != SCOPE_DATA:
             token = None
-        return self._request("POST", f"/{identity}/bind", json=body, token=token)
+        return self._request("POST", f"/{identity}/bind", json=body, token=token, timeout=timeout)
 
     def gone(self, identity: str, expected_generation: int, holder_gone: Mapping[str, Any], *,
              token: str | TokenFile | None = None) -> dict[str, Any]:

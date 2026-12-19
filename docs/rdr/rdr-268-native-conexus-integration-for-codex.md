@@ -143,8 +143,13 @@ Terms used below:
   renewal (rdr-253-session-identity.md, "Renewal, refresh, lapse and sleep").
   Separately, the identity token expires. A lease whose own clock passed its
   token's expiry lapsed (268-research-22). A refresh the engine refuses with
-  403 `identity_token_required` stops refreshing (src/nexus/mcp/identity_lease.py,
-  `_lapse`).
+  403 `identity_token_required` lapses the token (src/nexus/mcp/identity_lease.py,
+  `_lapse`). What follows depends on who owns the lease. A Claude-owned lease
+  stops refreshing, because the SessionStart hook writes the next token
+  (tests/identity/test_bind_refresh_token.py). A Codex process-owned lease starts
+  the same identity again in the same `tick()`
+  (tests/identity/test_codex_lease_edges.py,
+  `test_a_refresh_answered_identity_token_required_starts_a_codex_identity_again_in_the_same_tick`).
 - Fork: a new thread that starts with an earlier thread's history. The fork
   observed in research had its own mailbox, could not read the parent's, and
   its model input kept a canary from the parent's prompt (268-research-3, -5).
@@ -171,8 +176,7 @@ Terms used below:
   non-managed definitions. Its hook payloads provide session and event fields.
   Custom agent profiles are loaded from user configuration and from a trusted
   project's `.codex/agents`.
-  Subagents inherit the caller's sandbox, and `SubagentStart` can add context
-  without preventing a spawn. Supported `PreToolUse` calls can be denied, but
+  Subagents inherit the caller's sandbox. Supported `PreToolUse` calls can be denied, but
   hook coverage varies by tool. [Plugin packaging](https://developers.openai.com/plugins/build/plugins) ·
   [Hooks](https://learn.chatgpt.com/docs/hooks) ·
   [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents)
@@ -375,7 +379,8 @@ namespace and a name, here `'codex:' + id`) and scopes identity, mailbox and
 subscription set by `threadId`, and T1 scratch by `sessionId`, else `threadId`
 (`thread_identity.py`, `thread_session_id` and `tree_of`). This is verified on
 0.177.4 by source and by the live Codex run of round 5 (2026-12-15) for `tools/call`, and by source for
-hook-initiated calls. Desktop-thread behaviour was not run (Open Question 2).
+hook-initiated calls. No desktop-thread run is recorded here; Sam recorded the
+source as live in his Codex app on 2026-12-15 (Open Question 2, closed).
 
 Bundle a native `UserPromptSubmit` MCP hook and declare its path in the
 portable manifest's OpenAI extension. Call an argument-free `mailbox_peek`
@@ -451,8 +456,9 @@ resume, and the sender gets no signal. The Claude SessionStart sweep records
 the server's process gone for all its thread identities, and runs only when a
 Claude session starts on that host. A closed thread inside a live server stays
 live while it is among the 16 most recent or has a call in flight. One evicted and returning to the
-same process binds a new identity, and two live processes for one thread mint a
-second. (`thread_identity.py` `MAX_THREADS`; `identity_lease.py:707-745`;
+same process takes its own identity up again; eviction releases the identity, so
+another process takes it up at once; and a second live process for one thread
+waits for a live holder instead of minting a second identity (Step 8, option C). (`thread_identity.py` `MAX_THREADS`; `identity_lease.py:707-745`;
 IdentityRepository liveness; engine row `lease_wiring::`.) The new address and
 stranded mail of 268-research-15, -17 and -22 were observed on the launcher
 that preceded this server. Restart continuity narrows to Open Question 3.
@@ -723,6 +729,64 @@ MCP server.
 binding, so the native route needs no command hook and no exported credential
 (Technical Design, Session context and mail).
 
+### Alternative 5: Claim and acknowledge at the hook instead of a cursor read
+
+**Description**: The prompt hook claims each pending message, acknowledges it and
+renders it, the way the Claude drain does, in place of an owner-only read that
+only lists references and moves a per-thread cursor past the ones already shown
+(Open Question 4).
+
+**Pros**:
+
+- The Claude distribution already works this way: its drain hook "claims, acks and
+  renders at each prompt" (rdr-208-session-id-mail-addressing.md, line 96, quoted
+  in 268-research-23), and a claim reaches exactly one of two live processes that
+  drain the same mailbox (same file, lines 166-167).
+- An acknowledged message leaves the read window, because the read skips consumed
+  rows (RDR-208, line 108), so a ninth message
+  does not wait behind eight others as it did in the spike (268-research-16).
+
+**Cons**:
+
+- A message acknowledged at the hook is gone even if the model ignores the hook
+  output. Sam's reason, recorded on the closed decision: it "loses ignored
+  references" (nexus-c6t9v.1.1).
+- The research hook only peeks, so an interrupted prompt leaves its mail in place
+  and the retry shows it again (268-research-14). A claim at the hook would give
+  that up (inferred).
+
+**Reason for rejection**: Sam decided on 2026-12-14 (nexus-c6t9v.1.1) for a
+per-thread cursor with acknowledgment on read, as the Technical Design now says.
+The same bead also rejects an age-out after N prompts, which "still blocks" for N
+prompts. A peek with no cursor, which the spike did, returns the oldest eight
+references every time (268-research-16); the cursor answers that.
+
+### Alternative 6: A named seat per thread instead of resuming an ephemeral identity
+
+**Description**: Bind or promote a named RDR-253 seat for each Codex thread, so the
+thread's mailbox belongs to the seat, in place of resuming the thread's ephemeral
+identity through the engine's bind route (Open Question 3).
+
+**Pros**:
+
+- RDR-253 already defines named seats, long-lived identities that many sessions
+  occupy in turn, and a seat's mailbox holds mail until the seat binds
+  (rdr-253-session-identity.md, the glossary; this draft cited it that way
+  before, and the gate flagged the citation, which was not re-checked here).
+
+**Cons**:
+
+- The closed decision (nexus-c6t9v.2.3) lists "named seat per thread" as rejected
+  and gives no reason. Inferred, not recorded: a seat needs a name chosen and kept
+  for each thread, where the resumed identity is found from a session id the
+  server derives from the thread id with nothing to name (`thread_session_id` in
+  `src/nexus/mcp/thread_identity.py`).
+
+**Reason for rejection**: Sam decided on 2026-12-14 (nexus-c6t9v.2.3) to rebind the
+thread's identity: the address stays, nothing is stranded and peers' replies keep
+working. Forwarding pending mail to the successor remains the fallback if the
+rebind fails under the managed data credential.
+
 ### Briefly Rejected
 
 - No minor alternatives are recorded in the draft.
@@ -759,14 +823,19 @@ binding, so the native route needs no command hook and no exported credential
   **Mitigation**: When the tool finds no usable token, return a fixed notice
   that mail could not be checked, without a network call (Session context and
   mail). This is proposed and not tested. Under `nx-mcp-codex` the lease
-  recovers at the next tool call (Idle delivery); the notice is open (Open
-  Questions).
+  recovers at the next tool call (Idle delivery). Open Question 1 decided that
+  recovery (Sam, 2026-12-14, nexus-c6t9v.3.1) and Open Question 9 the notice.
 - **Risk**: A server process that exits leaves its identity open and its mail
-  queued. A thread evicted from a live server, or served by two live processes,
-  binds a second identity.
+  queued. A thread served by two live processes could bind a second identity.
   **Mitigation**: The resumable lease lets a later process take the identity up
-  again (Session context and mail). The two-process case is Open Question 3,
-  which cites RDR-253's lapse recovery path as a precedent.
+  again (Session context and mail). A second live process for the thread waits
+  for the holder instead of minting a second identity, and a thread let go for
+  the cap is released, so another process takes it up at once (Step 8, option
+  C, nexus-c6t9v.2.16; Sam, board ask `rdr268-held-thread`); a failed release
+  is retried. A holder whose renewals stopped while its pid lives still keeps
+  another process waiting until it ends: after a release the engine refuses for
+  good (an older engine, a promoted seat) or in a stalled process. The bound is
+  open with Sam.
 - **Risk**: A Claude-only key in a generated role makes Codex drop the whole
   role.
   **Mitigation**: Emit only the role-file keys Codex accepts, and test that
@@ -816,9 +885,13 @@ binding, so the native route needs no command hook and no exported credential
   engine). A live run against a real engine older than v0.1.213 is owed.
 - A hook whose definition is edited needs new trust before it runs
   (268-research-2).
-- A never-ready MCP server has no tested behaviour. Cold starts delivered
-  within the budget with a stand-in for `nx-mcp`, and the real server's startup
-  was not measured (268-research-21). Step 2 measures it.
+- A never-ready MCP server was seen once, on the earlier launcher: with that
+  launcher unchanged, Codex reported the server as starting and never ready, the
+  hook failed at once, and the prompt went out without mail
+  (`evidence/rdr-268/outage.md:237-241`). That launcher is gone. A never-ready
+  `nx-mcp-codex` was not run. Cold starts delivered within the budget with a
+  stand-in for `nx-mcp`, and the real server's startup was not measured
+  (268-research-21). Step 2 measures it.
 - A synthetic tool call that ran five seconds hit the three-second hook timeout,
   and the prompt continued without its output (268-research-4).
 - A send to an ended ephemeral identity returns success with no notice, and no
@@ -883,7 +956,9 @@ Add the argument-free `mailbox_peek` tool to the production Nexus MCP server,
 and bundle the native `UserPromptSubmit` MCP hook that calls it, declared in
 the portable manifest. The tool returns a bounded MCP text result with fixed,
 attributed notices and message references, and keeps message bodies out of
-automatic context. The tool joins the nexus server's plugin-counted specs
+automatic context. A call that passes any argument is refused before the tool
+body runs, so it reads nothing and leaves the cursor alone (nexus-c6t9v.1.19). A
+call the model makes itself moves the same per-thread cursor as the hook's. The tool joins the nexus server's plugin-counted specs
 (8,000 bytes each, 64,000 shared; Tool budget) unless the user-level block is
 installed, and it needs a `readOnlyHint` entry in `CODEX_ANNOTATIONS`
 (`codex_profile.py`) or Codex prompts for it. The tool is in the source
@@ -900,10 +975,17 @@ dd31f48a18 (the tool) and 88524654ea (the declared timeout).
 #### Step 6: No-token notice
 
 When the tool finds no usable token, return the fixed notice that mail could
-not be checked, without a network call. The fixed notice needs no decision. Open
-Question 9 is decided (nexus-c6t9v.1.3): the same line covers a failed read, a read
-past the deadline and an open breaker, and the paths that fail before the tool runs
-get no tool notice.
+not be checked, without a network call. Sam's ruling on Open Question 9 (2026-12-14,
+nexus-c6t9v.1.3) set the rule for the other paths: the same line covers a read that
+fails. The Technical Design applies it to a read past the deadline and an open breaker
+as failed reads, and the paths that fail before the tool runs get no tool notice.
+Step 8 extends the line by one variant, chosen by the RDR-268 lead (nexus-c6t9v.2.16):
+a thread whose identity another live process holds shows the same opening with
+the holder's pid (`...checked: this thread's identity is held by pid N. It is
+taken up here when that process ends.`). The pid and host are validated to a
+fixed shape, and anything else falls back to the plain line. It names no action
+to take, in keeping with Open Question 1's rejection of a notice that tells the
+user to restart.
 
 ### Phase 2: Session hooks, generated profiles and enforcement
 
@@ -929,10 +1011,92 @@ Verification; Open Question 2).
 
 #### Step 8: Address recheck after reconnect
 
-Recheck the address after a reconnect, so replies route to the active mailbox.
-This does not recover mail left at an old address (a thread evicted from a live
-server that returns binds a new identity). This step depends on Open
-Question 3 and is deferred until that question is decided.
+Recheck the address after a reconnect, so replies route to the active mailbox
+(built, nexus-c6t9v.2.16). After a rebind of the same identity, the default
+sender, a reply's `from`, the `from_address` check, `mailbox_send`, the
+`mailbox/<identity>` subscription and `mailbox_peek` all name the active
+identity with the new token. When the engine has ended the thread's identity, a
+new process binds a new address, replies come from it, the old id is refused as
+`from_address`, and mail left at the old address is not shown (it is not
+recovered). Rows: `tests/identity/test_codex_address_recheck_engine.py`, real
+engine.
+
+The two-process case, which the Open Question 3 ruling did not decide, was
+decided by the RDR-268 lead (colophon, 2026-12-18, nexus-c6t9v.2.16). Before the
+change, a second process for a thread met 409 `held` on its resume and minted a
+second ephemeral identity: the thread's mail split across two addresses, the
+session index followed whichever process started last, and the first address's
+mail was stranded once its process ended. A thread let go for the cap that
+returned split the same way, because each lease presented a new `started_at`.
+The options were:
+
+- A. The newest process takes the identity over and the older one goes inert.
+  This needs the engine to let the data credential displace a live same-host
+  holder, which loosens the RDR-253 holder fence (the session id is derived from
+  the thread id) and needs an engine release. Held for Sam if takeover is ever
+  wanted.
+- B. Each process keeps its own address. This pins the split.
+- C. The live holder keeps the identity (chosen). A process whose resume meets
+  409 `held` stays unbound, mints no second identity, shows `Nexus: mail could
+  not be checked: this thread's identity is held by pid N. It is taken up here
+  when that process ends.`, refuses sends as having no active identity, and
+  takes the same identity up at the back-off once the holder's process is gone.
+  One process presents one `started_at` per session, so a thread let go for the
+  cap returns to its own identity. Client only.
+
+Eviction releases the identity (Sam, 2026-12-18, board ask `rdr268-held-thread`,
+option 2). A process that lets a thread go at the cap hands the thread's lease to
+a background worker, so no serving call waits on the engine. The worker sends
+`release` for the thread's ephemeral identity, which goes to `unheld` at the same
+generation with its address, mail and session index kept; another process that
+serves the thread then resumes the same identity at once. The worker retries an
+engine outage, a 5xx or a token the lease can mint again (1, 2, 5, 15, then every
+30 seconds), and the lease keeps renewing, so the identity stays held, not
+lapsed, until the release lands. A thread that returns to the first process
+cancels a pending release and waits for one already sent; it then takes the
+identity up again (at the next generation if the release landed). Process exit
+cancels the workers and starts no release; a send already on the wire may still
+land, which only frees the identity for the next process. A transient failure is
+retried for as long as the process lives (every 30 seconds once backed off).
+
+The engine accepts the release from either credential only when the request
+names the holder's own process: the host must be the holder's (`other_host`
+otherwise), and host, pid and `started_at` must match the holder (`held`
+otherwise); a `holder_gone` verdict opens no other way. The data credential must
+also present the identity's own live token at the current generation. This
+widens the data credential's scope in RDR-253 (Technical Design, the callers
+of `bind`), which listed `release` among the events it may not send; RDR-253 is closed, so the
+change is recorded here. Stale evidence (an old pid or `started_at`) is refused
+as `held`. Exact evidence is not secret (`show` returns the holder), so a caller
+holding the tenant credential can name it and release any ephemeral identity.
+That adds no power: the tenant credential can already `end` any identity and
+take one over, which yields its token, and RDR-253 records that a forged
+`holder_gone` verdict lets a data-credential `resume` take a held identity. A
+released identity is resumable by any bearer of either credential in the tenant,
+with no verdict, until the thread's next server resumes it; a seat behaves the
+same after its release. Keeping the address and the mail is the client's doing:
+the engine would also resume an ended identity. Seat release and the RDR-253
+verdict rules are unchanged. Java tests: `IdentityDataReleaseTest`; real-engine
+rows for the data and the tenant (local install) credential, and for an engine
+that is down at eviction, in `tests/identity/test_codex_address_recheck_engine.py`.
+
+Bound, open with Sam: a holder whose pid lives while its renewals have stopped
+keeps the thread until its process exits. Two paths reach it:
+
+- A release the engine refuses for good, after which the worker closes the lease
+  and the identity stays held by the live pid: an engine older than this change
+  (403 on the event, or 400 `not_a_seat`), or a thread identity promoted to a seat
+  under the data credential (403 `forbidden`).
+- A stalled process. No path to it is known: the lease renews on its own thread,
+  so a blocked stdio read or event loop keeps renewing, and only a stopped
+  process or a native call that holds the GIL would stop it.
+
+The engine frees a same-host holder only on a verdict that its process is gone,
+and a live pid gives none. Rows pin both, the second past the reservation
+(300 s lapse plus 600 s). Freeing the holder on a lapse was rejected by the
+RDR-268 lead: it needs an RDR-253 fence change, and after a laptop sleep or an
+engine outage it would let a newcomer take over while Codex still routes to the
+first process.
 
 #### Step 9: Generate profiles and install them (built, nexus-c6t9v.2.6)
 
@@ -1016,8 +1180,11 @@ Restart the App Server and assert the behaviour of the resumable lease: once
 the old process is gone, the resumed thread takes its identity up again with its
 mailbox, and mail queued during the gap is delivered (engine row
 `lease_wiring::`). The earlier launcher's new address and stranded mail
-(268-research-15, -22) is the contrast. The two-process case depends on Open
-Question 3 and is deferred until that question is decided. Parent mode: workspace-write, as in Step 14.
+(268-research-15, -22) is the contrast. The rebind is decided (Open Question 3,
+Sam, 2026-12-14, nexus-c6t9v.2.3) and run against a real engine (nexus-c6t9v.2.20).
+The two-process case is decided in Step 8 (option C, nexus-c6t9v.2.16): a restart
+that overlaps the old process waits for it to end, then takes the identity up.
+Parent mode: workspace-write, as in Step 14.
 
 #### Step 16: Resume, compaction and fork checks
 
@@ -1061,52 +1228,133 @@ decisions.
 
 ## Open Questions
 
-- How does a lapsed lease recover, and how is the user told? A lease lapses
+- Decided for the rule on 2026-12-14 (Sam; nexus-c6t9v.3.1), open for the
+  data-credential run: how does a lapsed lease recover, and how is the user
+  told? A lease lapses
   when its own clock passes its token's expiry, as a sleep would, under either
   credential, and under a data credential on any expiry (268-research-22).
   Delivery then goes silent, and the only notice is a log line
   (`TOKEN_LAPSED_NOTICE` in `src/nexus/mcp/identity_lease.py`). A reload with an
   unchanged configuration did not recover it. The only recovery observed on the
   earlier launcher was an App Server restart, which bound a new address and
-  stranded the old mail. Under `nx-mcp-codex` the lease is expected to recover at the
-  next tool call (Idle delivery); that is inferred, not run, and the Step 17
-  lapsed-lease run is owed.
-  RDR-253 has a lapse recovery path that this draft cites as a precedent and
-  does not adopt: a `startup` that names a seat whose holder is lapsed and still
-  running starts an ephemeral identity; a `clear` or `fork` revives a lapsed
-  seat in its own process; and after an expired token, a SessionStart bind
-  writes a fresh token into the file (rdr-253-session-identity.md, the startup
-  table and "Renewal, refresh, lapse and sleep"). Undecided: whether the Codex
-  hook or the MCP server may call `start` or `bind`. Whether the user is told is
-  decided by Open Question 9 for the read paths the tool sees. Inferred, not run: a
-  lapsed identity's read most likely fails with a 401, which comes back as the fixed
-  "mail could not be checked" line, though a lapse that leaves no usable token makes
-  the tool return that same line without a network call. Step 17's lapsed-lease check
-  depends on the start-or-bind question.
-- Can users discover and trust the generated hook in the normal desktop UI?
-  The desktop-bundled binary and portable package were exercised in
-  disposable App Server profiles. Set the supported version floor after
-  the normal UI and CLI paths pass. The identity source is closed:
-  `CODEX_THREAD_ID` is not in an MCP child's environment, and the server binds
-  from `_meta.threadId` and `_meta.sessionId` (Session context and mail).
-  That is verified by source and a live run on 0.177.4; a desktop thread was not
-  run.
-- Does the resumable lease keep a Codex thread's mail across every restart?
-  Under `nx-mcp-codex` a later process for the same thread takes the identity
-  up again with its mailbox, and a process exit leaves the identity open
-  (Session context and mail). The earlier launcher bound a new ephemeral
-  address after a clean exit, and its client claimed nothing from the old one
-  (268-research-15); a resume on the engine's bind route with the tenant
-  credential reached the old mail (268-research-17). RDR-253 provides named
-  seats, a long-lived identity that many sessions occupy in turn, and a seat's
-  mailbox holds mail until the seat binds (rdr-253-session-identity.md, the
-  glossary). Seats and forwarding were options for the earlier launcher and are
-  not adopted. What stays open is the real-engine two-process case: two live
-  processes for one thread mint a second identity, and a thread evicted from a
-  live server that returns binds a new one. A send to an ended ephemeral address
-  returned success with no notice (268-research-17). The lapse recovery path
-  cited in Open Question 1 is a precedent. Steps 8 and 15 depend on the
-  two-process case and are deferred until it is decided.
+  stranded the old mail. RDR-253 has a lapse recovery path that this draft
+  cites as a precedent and does not adopt: a `startup` that names a seat whose
+  holder is lapsed and still running starts an ephemeral identity; a `clear` or
+  `fork` revives a lapsed seat in its own process; and after an expired token, a
+  SessionStart bind writes a fresh token into the file
+  (rdr-253-session-identity.md, the startup table and "Renewal, refresh, lapse
+  and sleep"). Sam's ruling is to rebind in process. When the lease lapses, the
+  MCP process runs the thread bind of Open Question 3 again at the next prompt,
+  gets a fresh token at the same address, and delivery resumes with no App Server
+  restart. Until the rebind succeeds the prompt shows the fixed "mail could not
+  be checked" line of Open Question 9. Rejected: a notice that tells the user to
+  restart, and an earlier token refresh, which cannot cover a sleep past the
+  token's life or an expiry under a data credential (nexus-c6t9v.3.1). The MCP
+  process makes the call, and the ruling names no role for the hook.
+  Under `nx-mcp-codex` the shipped lease already recovers at the next tool call:
+  `IdentityLease.ensure_live` does the heartbeat's work at once, and at most once per
+  5 seconds while the lease stays unready (`identity_lease.py`, `ensure_live`), and
+  `tests/identity/test_codex_thread_identity.py:284`, run against the in-memory
+  engine of `tests/identity/fake_engine.py`, steps the clock past the token's life
+  and sees the next call return the same identity with a new token. Built and run
+  against a real engine in nexus-c6t9v.2.21
+  (`tests/identity/test_codex_rebind_engine.py`): a stepped lease clock, an
+  engine-only expiry under the data credential and a failed rebind each recover
+  at the next prompt, the last at most once per 5 seconds. An engine-only expiry
+  now recovers at the refused prompt itself when that prompt's read deadline
+  holds, and otherwise at the next one (nexus-c6t9v.3.10). A lapsed identity's
+  read is refused (the engine answers 401: `IdentityMailboxPeekTest`). That
+  refusal, or a 403 `identity_token_required`, marks the process-owned lease
+  whose token was refused; the mark is noted where the read ran, so it
+  survives the read deadline (`mail_peek.py`, `_note_refusal`;
+  `tests/identity/test_codex_lease_edges.py`). The prompt that met the refusal
+  then starts the same identity again and, when that gave a new token for the
+  same identity, reads once more with it, in the worker the read deadline
+  bounds (`_read_noting_refusal`, `thread_identity.rebind_current`). If that
+  fits, the refused prompt delivers the waiting mail and shows no notice. There
+  is no second retry. A 401 on another fenced request marks the lease only when
+  it outlives the store's own data-credential re-mint and retry, and starts
+  nothing by itself (`token_header.note_refusal_survived`, called from
+  `_refreshable_client._request`, so only the stores on
+  `RefreshableHttpStoreMixin`: the tuple, memory and other T2 stores; a fully
+  pinned store's first 401 counts, as it makes no retry). The T1 scratch store,
+  `groups.py` and sends, which are resent once without the token, do not mark
+  the lease. A wall clock stepped back owes a process-owned lease a refresh at the
+  next tick (`identity_lease.py`, `_observe_wake`). A lapse that leaves no usable
+  token makes the tool return the fixed line without a network call.
+  Evidence for the fit, stated exactly: the fake engine runs the flow at the real
+  1.5 s deadline (`tests/identity/test_codex_peek_rebind.py`), and the real local
+  engine runs it at a 10 s deadline (`test_codex_rebind_engine.py`, the row that
+  delivers). One more real-engine row runs the refused prompt at the shipped 1.5 s
+  deadline and records its elapsed time: 0.01 s and 0.06 s in two runs, both delivered without the notice. That is a loopback
+  engine. On a cloud engine the refused read has already spent a data-token
+  re-mint and retry in `_refreshable_client` before the rebind starts, and the
+  rebind adds the start bind and the second read, so a miss is expected to be
+  common there, and a prompt that misses behaves as it did before this change.
+  The Step 17 run (nexus-c6t9v.3.10) records those numbers.
+  Residuals, each leaving the fixed "mail could not be checked" line with the
+  mail still at its address:
+  - a deadline miss: the worker goes on, and when the rebind used up the
+    deadline it usually makes no second read; the cursor does not move, so no
+    mail is lost, and the next prompt delivers it once the worker has finished.
+    A worker still running past its deadline holds the lease's `_ensure_lock`
+    and `_tick_lock`, so the next call can wait on them, time out and count
+    toward the breaker;
+  - the 5-second `ENSURE_RETRY_S` back-off: a refusal inside the window finds
+    the token unchanged and makes no second read;
+  - a 401 that is not about the identity token (any 401 counts, as the 401 body
+    is a bare `unauthorized`): one needless start of the same identity, at most
+    once per window;
+  - the 404 or 409 fallback of `_recover_lapse`, which binds a new identity:
+    the mail stays at the old address. That is how it was before this change;
+    the refused prompt does not read the new, empty mailbox with the old cursor
+    (`rebind_current` gives no token when the identity changed).
+  Still owed: the Step 17 lapsed-lease run (nexus-c6t9v.3.10), which checks
+  recovery where it used to check silence.
+- Closed: can users discover and trust the generated hook in the normal desktop
+  UI, and what is the supported version floor? Sam decided on 2026-12-15 (comments
+  on nexus-c6t9v.2.1 and nexus-c6t9v.1.4), ahead of the measurements. The identity
+  source is `_meta.threadId` on each tool call, recorded by Sam as built
+  (`thread_identity.py`, reviewed, live in his Codex app). `CODEX_THREAD_ID` is not
+  in an MCP child's environment (268-research-3; Session context and mail), so the
+  precondition that nexus-c6t9v.2.3 set, that the desktop app supplies it, is met
+  by `_meta.threadId` instead (inferred from those two records). The trust path is
+  to install, then trust the hooks once in Codex. Trust resets when a hook script
+  changes, and `nx doctor` reports an untrusted or changed hook. The floor is
+  Codex 0.177.4, the tested build, and `nx doctor` and the Codex `setup_status`
+  warn below it (`FLOOR` and `_version_row` in `src/nexus/codex_doctor.py`;
+  `src/nexus/mcp/_first_run.py:159-162`). The desktop-bundled binary and portable
+  package were run in disposable App Server profiles, and this RDR records no run
+  on a desktop thread other than Sam's comment, which does not name the entry
+  point. The acceptance runs of Step 1 (nexus-c6t9v.1.5) and Step 13
+  (nexus-c6t9v.1.20) are open.
+- Decided for the rebind on 2026-12-14 (Sam; nexus-c6t9v.2.3), open for two
+  processes: does the resumable lease keep a Codex thread's mail across every
+  restart? Sam's ruling is to rebind the thread's identity. On start the MCP
+  process resumes the identity keyed by a session id derived from the thread id,
+  through the engine's bind route, in place of starting a new ephemeral one, so the
+  address stays, nothing is stranded and peers' replies keep working. He set two
+  preconditions: that the desktop app supplies the thread id (the bead names
+  CODEX_THREAD_ID; met by `_meta.threadId`, inferred, see Open Question 2), and that a rebind works with the managed
+  data credential, because only the tenant credential was tested
+  (268-research-17). If the data-credential rebind fails, the fallback is to
+  forward pending mail to the successor. Rejected: a named seat per thread
+  (Alternative 6). Under `nx-mcp-codex` a later process for the same thread
+  already takes the identity up again with its mailbox, and a process exit leaves
+  the identity open (Session context and mail): `_resume_process`
+  (`identity_lease.py:614-640`) binds with event `resume`, and
+  `tests/identity/test_codex_thread_identity.py:118` pins the same address with a
+  new generation after an app restart, against the in-memory engine. The earlier
+  launcher bound a new ephemeral address after a clean exit, and its client claimed
+  nothing from the old one (268-research-15); a resume on the engine's bind route
+  with the tenant credential reached the old mail (268-research-17). What stays
+  was the data-credential precondition, now run against a real engine
+  (nexus-c6t9v.2.20, `tests/identity/test_codex_rebind_engine.py`), and the
+  two-process case, which the ruling did not decide. The RDR-268 lead decided it
+  on 2026-12-18 (Step 8, option C, nexus-c6t9v.2.16): a second live process waits
+  for the holder and mints no second identity, and a thread let go for the cap
+  returns to its own identity. A send to an ended ephemeral address returned
+  success with no notice (268-research-17).
 - Closed: how does a pending reference leave the owner-only read window? Sam
   decided on 2026-12-14 (nexus-c6t9v.1.1): a per-thread cursor, acknowledged on
   read. The prompt hook shows only references newer than the last ones it showed for
@@ -1181,10 +1429,35 @@ decisions.
   discovery.rs pushes no warning when it drops the hook, and the host's own display was
   not checked). Rejected: client first, and no notice. Step 6's common notice and the
   failure rows follow this decision (nexus-c6t9v.3.2).
-- Which alternatives need a recorded comparison? The Alternatives section does
-  not compare peek-only with claim and acknowledgment (Open Question 4, decided for peek with a cursor), or a
-  seat per thread with an ephemeral identity per thread (Open Question 3). Add
-  each one when its question is decided.
+- Closed: which alternatives need a recorded comparison? Two, each added when
+  its question was decided: claim and acknowledgment at the hook against a cursor
+  read (Alternative 5; Open Question 4) and a named seat per thread against
+  resuming the thread's identity (Alternative 6; Open Question 3). Source:
+  nexus-c6t9v.4.
+- Undecided: how does a push from a Codex thread get attributed to the thread's
+  identity? A push made from a Codex shell is recorded unstamped, because the shell
+  holds no Nexus session or token. `nx-mcp-codex` removes `NX_SESSION_ID`,
+  `NX_T1_SESSION` and `NX_T1_SESSION_ID` from its environment
+  (`src/nexus/codex_mcp.py:19-25`), the thread lease keeps its token in memory with
+  no token file, and under `NX_MCP_HOST` the client finds a token only through a
+  file that `NX_IDENTITY_TOKEN` names (`src/nexus/identity/token_header.py:122-131`).
+  The thread's session id is a public `uuid5` of its thread id, so neither it nor a
+  claimed sender can prove ownership. A red on such a tip goes to the board leader
+  with reason `no_record` (`OwnerDecision.java:32, 385`). The bead records a
+  fallback for now, a `docs/contributing.md` note and a test, neither pushed when
+  the bead was written: after an unstamped push, mail the board leader the tip, its base and your identity
+  (nexus-o5x5r, 2026-12-18). One design was found and not built: the Codex MCP
+  server mints a delegated child of the thread identity, with the parent proven by
+  its in-memory token, writes the child's token to a file with mode 0600 under
+  `<config>/identity/delegated/`, and returns the path, and the pusher runs
+  `NX_IDENTITY_TOKEN=<path> scripts/git-push-develop.sh`. It needs
+  `DelegatedIdentity.begin` to pass a session id, because it sends `None`
+  (`src/nexus/operators/delegated_identity.py:167, 229`) and the engine stamps the
+  sender's session only from a binding row that has one (`IdentityFence.java:230-239`):
+  without it the client prints `PUSH_RECORD_OK` while the engine stamps null. It
+  writes a credential to disk and changes what the engine is sent, so colophon
+  held it for a design of record (nexus-o5x5r, 2026-12-18, folded in here under
+  nexus-c6t9v.4). No ruling exists.
 
 ## Test Plan
 
@@ -1232,8 +1505,9 @@ decisions.
   is live. **Verify**: Delivery continues. This check must pass (Step 14).
 - **Scenario**: App Server restart. **Verify**: Once the old process is gone,
   the resumed thread takes its identity up again and receives the mail queued
-  during the gap. The two-process case is deferred until Open Question 3
-  (Step 15).
+  during the gap. A restart that overlaps the old process waits for it to end,
+  then takes the same identity up (Step 8, option C; real-engine rows in
+  `tests/identity/test_codex_address_recheck_engine.py`).
 - **Scenario**: Resume and compaction. **Verify**: The prompt check passes after
   each event (Step 16).
 - **Scenario**: Per-role MCP write restriction. **Verify**: The reviewer rule
@@ -1285,15 +1559,24 @@ Tension: the Proposed Solution relies on the engine's expiry and recovery paths
 (Session context and mail). The
 research saw recovery under the tenant credential at the next scheduled refresh,
 and a lapse under a data credential with no recovery observed (268-research-22).
-The draft does not say what a data-credential lapse does. See Open Question 1.
+The draft does not say what a data-credential lapse does. See Open Question 1,
+which now records Sam's 2026-12-14 ruling (rebind in process at the next prompt,
+the fixed notice until it succeeds; nexus-c6t9v.3.1). Whether the rebind holds
+under a data credential against a real engine is not yet run (the rebind in
+nexus-c6t9v.2.20, the lapse recovery in nexus-c6t9v.2.21).
 
 ### Assumption Verification
 
 The draft has no Critical Assumptions section, so no assumption is marked
 Verified or Unverified. The points the draft leaves unverified are open and
-listed under Open Questions: lapse recovery, restart continuity, the read
-window, the latency budget, discovery of the hook in the desktop UI, and live
-reviewer verdicts. Status: open.
+listed under Open Questions: acceptance in the normal desktop UI, live reviewer
+verdicts and the push attribution. The read window, the latency budget, the notice
+and the version floor have since been decided (Open Questions 2, 4, 5, 8 and 9).
+The data-credential rebind and the lapsed-lease run were run against a real engine
+(nexus-c6t9v.2.20, .2.21), and the two-process restart case was decided and run
+(Step 8, nexus-c6t9v.2.16); what stays open there is the held-by-a-live-pid bound
+(board ask `rdr268-held-thread`).
+Status: open.
 
 #### API Verification
 
@@ -1303,7 +1586,7 @@ reviewer verdicts. Status: open.
 | Argument-free `mailbox_peek` tool on the Nexus MCP server | Nexus MCP server | Spike (268-research-9). In the source (dd31f48a18) and read-only annotated. In the Codex profile it joins the plugin-counted specs (8,000 bytes each, 64,000 shared) unless the user-level block is installed, and needs a `readOnlyHint` entry in `CODEX_ANNOTATIONS` (`codex_profile.py`) or Codex prompts for it |
 | Dedicated owner-only engine read | Nexus engine, engine-service v0.1.213 | Spike (268-research-7, 268-research-8); shipped as `POST /v1/tuples/mailbox_peek` with `mailbox_peek_supported` in `GET /version` (nexus-c6t9v.1.8), pinned by the engine tests |
 | `SessionStart`, including source `compact` | Codex 0.177.4 hooks | Verified live at 0.177.4: `SessionStart` runs on the first turn after a compaction with `source` `compact` (`tests/test_codex_hook_parser_live.py`). Step 7 |
-| `_meta.threadId` on an MCP `tools/call` (the calling thread) | Codex 0.177.4 | Verified by source and the live Codex run of round 5 (`mcp_tool_call.rs:1544-1546,1725-1740`). Not run on a desktop thread. `CODEX_THREAD_ID` is not in an MCP child's environment (268-research-3). Open Question 2 |
+| `_meta.threadId` on an MCP `tools/call` (the calling thread) | Codex 0.177.4 | Verified by source and the live Codex run of round 5 (`mcp_tool_call.rs:1544-1546,1725-1740`). No desktop-thread run is recorded here; Sam recorded it as built and live in his Codex app on 2026-12-15 (comment on nexus-c6t9v.2.1). `CODEX_THREAD_ID` is not in an MCP child's environment (268-research-3). Open Question 2 (closed) |
 | `_meta.sessionId` on a `tools/call` (the root thread's id, shared by every descendant) | Codex 0.177.4 | Verified by source at rust-v0.177.4 and the live Codex run of round 5 (`core/src/session/session.rs:729,1107`) |
 | `_meta.sessionId` on a hook-initiated call | Codex 0.177.4 | Absent, by source (`hook_mcp_executor.rs:41-44`); only `threadId` is sent |
 | `sessionId` of a thread that Codex starts as a new root (a user-level fork) | Codex 0.177.4 | Unverified |
@@ -1323,9 +1606,10 @@ outside it (Minimum Viable Validation; Open Question 7, closed).
 
 ### Cross-Cutting Concerns
 
-- **Versioning**: The tested build is Codex 0.177.4 (268-research-2). The
-  version floor is set after the normal desktop UI and CLI paths pass (Open
-  Questions).
+- **Versioning**: The tested build is Codex 0.177.4 (268-research-2), and it
+  is the supported floor (Sam, 2026-12-15, nexus-c6t9v.1.4). `nx doctor` and the
+  Codex `setup_status` warn below it (`FLOOR` in `src/nexus/codex_doctor.py`;
+  Open Question 2).
 - **Build tool compatibility**: Not addressed in the draft.
 - **Licensing**: Not addressed in the draft.
 - **Deployment model**: The package installs through the local marketplace and
@@ -1337,15 +1621,17 @@ outside it (Minimum Viable Validation; Open Question 7, closed).
   The release after it adds the five hooks, `mailbox_peek` with its engine route, and the
   agent profiles (`nx codex install-agents`).
 - **IDE compatibility**: The desktop-bundled binary and the portable package
-  were exercised in disposable App Server profiles. Discovery of the hook in the
-  normal desktop UI is open (Open Questions).
+  were exercised in disposable App Server profiles. The trust path is decided (install, then trust the
+  hooks once; Open Question 2), and the acceptance run in the normal desktop UI
+  is owed (Steps 1 and 13).
 - **Incremental adoption**: The skills and MCP package remain usable with hooks
   disabled, under the conditions in Tool budget (Step 18; Alternative 1).
 - **Secret/credential lifecycle**: The prompt path exports no credential and
   runs no command hook; the other hooks run `nx-hook` commands that mint a data
   token the way `nx` does (Session context and mail). The engine checks a tenant
   credential and a data credential, and tokens expire (268-research-17,
-  268-research-22). Lapse recovery is open (Open Questions). Generation, storage
+  268-research-22). Lapse recovery is decided and its data-credential case is not yet run
+  (Open Question 1). Generation, storage
   and rotation are not addressed in the draft.
 - **Memory management**: Not addressed in the draft, beyond keeping message
   bodies out of automatic context (Session context and mail).
@@ -1389,6 +1675,7 @@ New Dependencies.
 | 2026-12-13 | Recorded session continuity, mail left at the old address after a restart, the crash case, sends to an ended address, rebinding, interrupted prompts and the read window. |
 | 2026-12-13 | Recorded full generated reviewer profiles, MCP authority, repository guards failing open, cold start, engine faults, retries and token lapse, and revised the design sections to match. |
 | 2026-12-13 | Restructured into the RDR template for the gate; no change in findings or decisions. |
+| 2026-12-14 | Gate round 1 fixes: gated blob `0de0164dc62a` to fixed blob `c8ba36e6f9a1`; fix check `nexus_rdr/268-fix-check-c8ba36e6f9a1`, PASS in all three dispatches; the source quotes for the fixes are in 268-research-23. |
 | 2026-12-14 | Gate round 2 — PASSED (0 Critical, 6 Significant, 0 ship-blocker(s)); blob `c8ba36e6f9a1`; critique `nexus_rdr/268-gate-critique-2026-12-14-r2`. |
 | 2026-12-15 | Amended to match reviewed code (status stays accepted): the server starts through the `nx-mcp-codex` console script and the launcher is gone; thread identity comes from `_meta.threadId` and `_meta.sessionId`; the lease is resumable and recovers at the next tool call; T1 is scoped per thread tree with a flag drain (JDR-001 amendment 2026-12-15); the sender-label condition on the receiver (nexus-didxm); dispatch through skills; the tool budget. Source: nexus-hxa24 fix rounds 1 to 6 and their reviews. |
 | 2026-12-15 | Amended to match the reviewed hooks code (status stays accepted): Codex hooks registered in the package manifest; SessionStart loads the board entry within 1.5 s and the checkpoint is keyed by thread and generation; hook timeout 3 s because Codex timeouts are whole seconds; the adapter passes the real parser and turns `ask` into a deny; the trust check recomputes Codex's hashes and never starts `codex app-server`; the `compact` source and the Stop continuation are verified live. Source: nexus-c6t9v.2.4, .2.5, .2.11, .2.12 and their review. |
@@ -1396,3 +1683,9 @@ New Dependencies.
 | 2026-12-15 | Amended after the review of that round (status stays accepted): the advisory route carries its decision date and bead (2026-12-14, nexus-c6t9v.2.2) and its revisit condition; the approval policy's reach over the parent is marked inferred; a read-only parent filters filesystem writes only; live attribution of a child Nexus write is marked owed; the live dispatch is recorded as 268-research-24; the stateless `nx codex review-collect`, DELETED pins and conditional `reasoning_effort` are described in the sections above. Source: nexus-c6t9v.2.6, .2.7 and .2.18, round 3. |
 | 2026-12-15 | Amended after the merge review (status stays accepted): the shipped route and its probe-and-notice behaviour are described, Open Questions 4 and 9 are closed with Sam's 2026-12-14 decisions (nexus-c6t9v.1.1, nexus-c6t9v.1.3), Open Question 5 is decided with 8, engine-service v0.1.213 is named as the floor, and the text says that conexus 8.9.0 carries the package and the release after it adds the hooks, `mailbox_peek` and the profiles; the lapsed-identity claim is marked inferred, not run, with the Step 17 run owed. Owed live runs stay marked owed. Source: nexus-c6t9v.1.8, .1.9. |
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |
+| 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
+| 2026-12-18 | Amended to match the reviewed mailbox_peek fix (status stays accepted): Step 4 says a call that passes an argument is refused before any read, and that a model's own call moves the hook's cursor (nexus-c6t9v.1.19). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): eviction releases the thread's identity (Sam chose option 2 on board ask `rdr268-held-thread`) from a background worker that retries a transient failure while the lease keeps renewing; a returning thread cancels it. The engine accepts `release` of an ephemeral identity from the data or tenant credential only when the request names the holder's own process, the data credential also with the identity's live token; this widens the data credential's scope in RDR-253 (closed), and the forgery and resume exposure is stated. Seat release and the RDR-253 verdict rules are unchanged. The bound narrows to a holder whose renewals stopped while its pid lives: a release refused for good (an older engine, a promoted seat) or a stalled process. |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery (nexus-c6t9v.3.10). The prompt that meets an engine-only token refusal marks the lease, starts the thread's identity again and, for the same identity with a new token, reads once more in the read's worker, so it delivers the waiting mail when its deadline holds and otherwise shows the notice as before. The fit is evidenced by the fake engine at 1.5 s, the real local engine at 10 s and one real-engine row at 1.5 s (0.01 s and 0.06 s in two runs, both delivered without the notice); a cloud engine is expected to miss often, and the Step 17 run records it. A 401 that survives the data-credential re-mint marks the lease (mark only), and a backward wall-clock step owes a process-owned lease a refresh. Residuals named: a deadline miss (and its worker holding the ensure and tick locks), the 5 s back-off, a 401 not about the identity token, and the 404/409 fallback that binds a new identity. |

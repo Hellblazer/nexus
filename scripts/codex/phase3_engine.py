@@ -14,15 +14,19 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs
 
 from phase3_lapse import IDENTITY_TOKEN_HEADER, EngineRequest, Issued
 
 #: The engine's answer when a request is held (hang mode): there is no HTTP status, the connection just stays open.
 HELD = 0
+#: The answer when a mailbox read was paused after its token check (:meth:`StubIdentityEngine.pause_reads`): the read is held
+#: until :meth:`StubIdentityEngine.finish_read` runs its final authorization check, as the engine's own read does.
+HELD_AUTH = -3
 #: Held for ``slow_s`` and then answered 502 (slow502 mode): the shape of a gateway that gives up after the client's deadline.
 SLOW_BAD_GATEWAY = -1
 #: The owner-only mailbox read of RDR-268 Step 4 (``src/nexus/mcp/mail_peek.py``, engine v0.1.213): exactly this POST route.
@@ -30,11 +34,83 @@ PEEK_ROUTE = "/v1/tuples/mailbox_peek"
 READ_ROUTE = re.compile(r"/v1/tuples/mailbox_peek$")
 #: One window of the answer (``mail_peek.MAX_REFERENCES``).
 MAX_REFERENCES = 8
-#: The consuming tuple routes the explicit workflow uses: a claim takes a message off the pending list, an ack consumes it.
+#: The tuple routes the explicit workflow uses. A claim (``in``, ``inp``) marks a row claimed and an ack consumes it; a claimed
+#: row stays readable, because the engine's read condition is ``consumed_at IS NULL`` and an ack is the only thing that sets it.
 CLAIM_ROUTES = ("/v1/tuples/in", "/v1/tuples/inp")
 READ_ONLY_ROUTES = ("/v1/tuples/rd", "/v1/tuples/rdp")
-ACK_ROUTE = "/v1/tuples/ack"
+#: The verbs that name a claim id and no subspace: the fence looks the claim's subspace up (``IdentityFence.mailboxClaimById``).
+CLAIM_ID_ROUTES = ("/v1/tuples/ack", "/v1/tuples/nack", "/v1/tuples/renew", "/v1/tuples/release")
+#: The two identity routes ``AuthFilter`` lets through with an expired or unknown identity token (it is treated as absent there).
+IDENTITY_BIND_ROUTE = re.compile(r"/v1/identity/(i[0-9]+)/(bind|renew)")
+SESSION_ROUTES = ("/v1/sessions/start", "/v1/sessions/close")
+#: ``SessionTokenHandler.DEFAULT_TTL_SECONDS``.
+SESSION_TTL_SECONDS = 86_400
+#: ``IdentityFence.mailboxOwner``: the identity a ``mailbox/<address>`` subspace belongs to.
+MAILBOX_SUBSPACE = re.compile(r"mailbox/(i[0-9]+)")
+#: ``TupleRepository.DEFAULT_READ_MAX``: the most rows one read returns.
+READ_MAX = 300
 _EPOCH = datetime(2026, 12, 15, 12, 0, 0, tzinfo=UTC)
+
+
+@dataclass(frozen=True)
+class Touch:
+    """One request that took, held, handed back or consumed a message (``in``, ``inp``, ``ack``, ``nack``, ``renew``,
+    ``release``), as the engine answered it. A read (``rd``, ``rdp``, the mailbox peek) changes nothing and is never a touch."""
+
+    route: str
+    at_s: float
+    claimant: str | None
+    #: The claim the request named (a claim's own id; the claimed row's id on a first claim), so a model call is matched on it.
+    claim_id: str | None = None
+
+
+def _missing_evidence(evidence: Mapping[str, Any] | None, *, process: bool) -> list[str]:
+    """The evidence fields a mint or bind lacks (``IdentityRepository.createEphemeral`` and ``acquire``, ``requireProcess``): the
+    session always; host, pid and started_at when *process* (a start, resume or takeover, a mint). A clear or fork needs only the
+    session, to name the holder it continues."""
+    if not isinstance(evidence, Mapping):
+        evidence = {}
+    missing = [] if _session_named(evidence) else ["session_id"]
+    if process:
+        missing += [k for k in ("host", "pid", "started_at") if evidence.get(k) is None]
+    return missing
+
+
+def _session_named(evidence: Mapping[str, Any] | None) -> str | None:
+    """The session a mint or bind names: its ``session_id``, or the session a Codex thread derives from its ``thread`` id (the
+    Codex MCP's bind names the thread, and ``thread_session.thread_session_id`` is the session the product stamps on its sends)."""
+    if not isinstance(evidence, Mapping):
+        return None
+    if isinstance(evidence.get("session_id"), str):
+        return evidence["session_id"]
+    thread = evidence.get("thread")
+    if isinstance(thread, str) and thread:
+        from nexus.identity import thread_session  # noqa: PLC0415 -- the product's own thread-to-session rule
+
+        return thread_session.thread_session_id(thread)
+    return None
+
+
+#: The bind events the stand-in serves (``IdentityRepository.BIND_EVENTS``); the holder events fence a stale generation as superseded.
+BIND_EVENTS = frozenset({"start", "resume", "takeover", "clear", "fork", "refresh", "end", "release"})
+HOLDER_EVENTS = frozenset({"clear", "fork", "refresh", "end"})
+
+
+def _process_evidence(evidence: Any) -> dict[str, Any] | None:
+    """The process evidence a holder was bound with, as the session lookup reports it (``None`` when none was named)."""
+    if isinstance(evidence, Mapping) and isinstance(evidence.get("host"), str) and evidence.get("pid") is not None:
+        return {k: evidence.get(k) for k in ("host", "pid", "started_at", "proc_start")}
+    return None
+
+
+def _process_key(evidence: Any) -> str | None:
+    """The process that holds an identity: host, pid, started_at and proc_start from the evidence (``IdentityEvidence.Process``),
+    the session when the evidence names no process."""
+    if not isinstance(evidence, Mapping):
+        return None
+    if isinstance(evidence.get("host"), str) and evidence.get("pid") is not None:
+        return "|".join(str(evidence.get(k)) for k in ("host", "pid", "started_at", "proc_start"))
+    return _session_named(evidence)
 
 
 @dataclass
@@ -42,7 +118,8 @@ class Mail:
     """One message a peer sent through ``tuples/out``: who to, who from, and whether a claim or an ack took it.
 
     ``id`` is 64 hex, as every real tuple id is, and ``created_at`` rises with each message, so the peek cursor
-    ``(created_at, id)`` orders them. ``state`` is ``pending``, ``claimed`` (a ``tuple_in``) or ``acked``.
+    ``(created_at, id)`` orders them. ``state`` is ``pending``, ``claimed`` (a ``tuple_in``) or ``acked``; only ``acked`` is
+    ``consumed``, so a read still shows a claimed message.
     """
 
     id: str
@@ -53,10 +130,12 @@ class Mail:
     created_at: str = ""
     state: str = "pending"
     claim_id: str | None = None
+    claimant: str | None = None
+    touches: list[Touch] = field(default_factory=list)
 
     @property
     def consumed(self) -> bool:
-        return self.state != "pending"
+        return self.state == "acked"
 
 
 def recipient_of(body: Mapping[str, Any] | None) -> str:
@@ -81,6 +160,14 @@ def created_at(n: int) -> str:
     return (_EPOCH + timedelta(seconds=n)).isoformat(timespec="microseconds")
 
 
+def _after(m: Mail, since: Any) -> bool:
+    """Whether ``m`` is past the ``since`` cursor: ``(created_at, id) >`` the cursor's pair. A cursor with only one half is none
+    (``TupleHandler.readCursor``)."""
+    if not isinstance(since, Mapping) or since.get("created_at") is None or since.get("id") is None:
+        return True
+    return (m.created_at, m.id) > (since["created_at"], since["id"])
+
+
 class StubIdentityEngine:
     """A stand-in for the identity and tuple routes of the engine (nexus-c6t9v.3.9 and .3.10).
 
@@ -88,18 +175,30 @@ class StubIdentityEngine:
     from the engine's answer (``identity_token_expires_in_seconds``), so a stand-in that answers a few seconds makes the real
     ``nx-mcp-codex`` lapse its lease in real time. It answers the session lookup (404), the mint of an ephemeral identity (the
     first is ``identity``, later ones ``i102`` ...), ``bind`` (a fresh token for that identity), ``renew``, ``tuples/out`` and
-    the mailbox read (:data:`READ_ROUTE`); anything else is a 404 and is listed in :attr:`unrouted`. Like the engine
-    it refuses (401) a request that carries an expired or unknown identity token.
+    the mailbox read (:data:`READ_ROUTE`), the six consuming verbs, ``rd``/``rdp`` and the two session routes; anything else is a
+    404 and is listed in :attr:`unrouted`. Like the engine it answers 401 ``unauthorized`` to a request that carries an expired or
+    unknown identity token, except on the identity ``bind`` and ``renew`` routes, where ``AuthFilter`` ignores the token.
 
-    ``mode`` is ``ok``, ``down`` (identity, tuple and version routes answer 503), ``hang`` (the request is recorded, held open
+    ``mode`` is ``ok``, ``down`` (identity, tuple, session, T1 and version routes answer 503), ``hang`` (the request is recorded, held open
     and never answered; leaving hang mode releases the held requests) or ``slow502`` (held ``slow_s`` seconds, then 502).
     Every request is recorded (:attr:`requests`), every token issued (:attr:`issued`) and every message sent (:attr:`mail`).
     The clock is injected so a test steps it.
 
     The mailbox read is ``POST /v1/tuples/mailbox_peek`` as ``mail_peek.py`` calls it: it answers exactly
     ``{"messages": [...]}``, at most eight, oldest first, each with exactly ``id``, ``created_at``, ``from`` and
-    ``sender_session``, after the ``since`` cursor when the body has one, and only the messages of the token's identity that no
-    claim or ack has taken. ``GET /version`` answers ``mailbox_peek_supported`` as :attr:`peek_supported` says.
+    ``sender_session``, after the ``since`` cursor when the body has one, and only the unacked messages of the token's identity
+    (a message a claim holds is still shown: only an ack consumes). A request with no token is 403 and a body key other than
+    ``since`` is 400. ``in``, ``inp``, ``ack``, ``nack``, ``renew`` and ``release`` on a mailbox are fenced as ``IdentityFence``
+    does. ``GET /version`` answers ``mailbox_peek_supported`` as :attr:`peek_supported` says. ``POST /v1/t1/list`` answers an empty
+    entry list for a session id (no route that puts an entry is served, so the other T1 routes are unrouted). Every request that
+    took, held, handed back or consumed a message is kept on the message (:attr:`Mail.touches`).
+
+    Not modelled: a parked read or claim (``timeout_s``); lease expiry (a claim's lease never runs out, so a lapsed claim is never
+    re-taken and nothing checks ``lease_s`` for required, positive or above the mailbox's 900 s maximum); an ``ack`` reply; the
+    ``unleased`` seat; ``nack`` with ``retry_after_s`` or ``dead``; the 409 refusals ``generation_superseded`` and
+    ``identity_not_held``; ``bind`` and ``renew`` of an identity ignoring ``expected_generation`` and ``generation``; subspaces
+    that no template registers (a send to any subspace is held as mail for the tail of its subspace); the session id of a minted
+    session token against the body's (``/v1/t1/list`` takes any); and a send's ``ttl_seconds``, ``delay_s`` and ``nonce``.
     """
 
     def __init__(self, *, life_s: float, clock: Callable[[], float] = time.monotonic, identity: str = "i101",
@@ -114,10 +213,24 @@ class StubIdentityEngine:
         self.issued: list[Issued] = []
         self.mail: list[Mail] = []
         self.unrouted: list[str] = []
+        self.sessions: dict[str, int] = {}  # session id -> tokens minted for it and not yet closed
         self._mode = "ok"
         self._mints = 0
+        self._session_mints = 0
         self._lock = threading.Lock()
         self._release = threading.Event()
+        self._pause_left = 0  # authorized mailbox reads still to be paused after their token check
+        self._paused: list[tuple[str | None, Mapping[str, Any]]] = []
+        self._paused_evt = threading.Event()
+        self._release_auth = threading.Event()
+        self._token_gen: dict[str, int] = {}  # token -> the identity's generation when the token was issued (the engine's fence)
+        self.finished: list[tuple[str | None, int]] = []  # (token, answer) of each paused read's final check
+        self.finished_errors: list[str | None] = []  # the error name of each final check's answer, in order
+        self.session_index: dict[str, str] = {}  # session id -> identity, from a mint or bind that named the session
+        self._session_gen: dict[str, int] = {}  # session id -> the identity's generation when the session was indexed
+        #: identity -> its generation and holder (the process key that minted or last took it): the acquire rule of
+        #: ``IdentityRepository.acquire``, so a supersede is another holder taking the identity over.
+        self._holders: dict[str, dict[str, Any]] = {}  # identity -> {"generation", "holder" (process key), "state"}
 
     @property
     def mode(self) -> str:
@@ -153,80 +266,401 @@ class StubIdentityEngine:
                 return HELD, {}
             if self._mode == "slow502":
                 return SLOW_BAD_GATEWAY, {}
-            if self._mode == "down" and route.startswith(("/v1/identity", "/v1/tuples", "/version")):
+            if self._mode == "down" and route.startswith(("/v1/identity", "/v1/tuples", "/v1/sessions", "/v1/t1", "/version")):
                 return 503, {"error": "engine_down"}
             if method == "GET" and route == "/version":
                 return 200, {"version": "phase3-stand-in", "mailbox_peek_supported": self.peek_supported}
             owner: str | None = None
             if token is not None:
-                known = next((i for i in self.issued if i.token == token), None)
-                if known is None or now >= known.expires_at_s:
-                    return 401, {"error": "identity_token_expired" if known else "identity_token_unknown"}
-                owner = known.identity
+                owner = self._live_owner(token, now)
+                if owner is None and not IDENTITY_BIND_ROUTE.fullmatch(route):  # AuthFilter: ignored on bind and renew, a 401 elsewhere
+                    return 401, {"error": "unauthorized"}
+            if route.startswith("/v1/sessions/"):
+                return self._session(method, route, body or {})
+            if route == "/v1/t1/list":
+                return self._t1_list(method, body or {})
             if route.startswith("/v1/identity/sessions/"):
-                return 404, {"error": "unknown_session"}
+                return self._session_lookup(method, route)
+            if method == "GET" and route == "/v1/identity/bindings":
+                return self._bindings(parse_qs(path.partition("?")[2]))
+            shown = re.fullmatch(r"/v1/identity/(i[0-9]+)", route)
+            if method == "GET" and shown:
+                return self._show(shown[1])
+            bound = IDENTITY_BIND_ROUTE.fullmatch(route)
             if method == "POST" and route == "/v1/identity":
                 self._mints += 1
-                return 200, self._view(now, self.identity if self._mints == 1 else f"i{100 + self._mints}")
-            if method == "POST" and route.endswith("/bind"):
-                return 200, self._view(now, route.split("/")[-2])
-            if method == "POST" and route.endswith("/renew"):
-                return 200, {"ok": True}
+                named = body.get("bind") if isinstance(body, Mapping) else None
+                evidence = named if isinstance(named, Mapping) else body
+                if missing := _missing_evidence(evidence, process=True):
+                    return 400, {"error": "missing_evidence", "message": f"a mint needs {', '.join(missing)}"}
+                identity = self.identity if self._mints == 1 else f"i{100 + self._mints}"
+                self._holders[identity] = {"generation": 1, "holder": _process_key(evidence), "state": "live",
+                                           "evidence": _process_evidence(evidence)}
+                made = self._view(now, identity)
+                self._index_session(made["id"], _session_named(evidence))
+                return 200, made
+            if method == "POST" and bound:
+                if bound[2] != "bind":
+                    return 200, {"ok": True}
+                return self._bind(now, bound[1], body or {})
             if method == "POST" and route == "/v1/tuples/out":
                 return 200, self._store(now, owner, body)
             if method == "POST" and READ_ROUTE.fullmatch(route):
-                return 200, {"messages": self._window(owner, body)}
-            if method == "POST" and route in READ_ONLY_ROUTES + CLAIM_ROUTES + (ACK_ROUTE,):
-                return self._tuple_verb(route, owner, body or {})
+                if self._pause_left and owner is not None:  # held after its token check, for the final check (finish_read)
+                    self._pause_left -= 1
+                    self._paused.append((token, dict(body or {})))
+                    self._paused_evt.set()
+                    return HELD_AUTH, {}
+                return self._token_fence(token, owner) or self._peek(owner, body or {})
+            if method == "POST" and route in READ_ONLY_ROUTES + CLAIM_ROUTES + CLAIM_ID_ROUTES:
+                return self._token_fence(token, owner) or self._tuple_verb(now, route, owner, body or {})
             self.unrouted.append(f"{method} {route}")
             return 404, {"error": "unrouted"}
+
+    def _index_session(self, identity: str, session: Any) -> None:
+        if isinstance(session, str) and session.strip():
+            self.session_index[session] = identity
+            self._session_gen[session] = self._holders.get(identity, {}).get("generation", 1)
+
+    def _bind(self, now: float, identity: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``IdentityRepository.bind`` for the events this stand-in serves. A bind needs an ``event`` the engine knows and an
+        ``expected_generation`` (400 otherwise); an identity it never minted is 404 (no creation here). A stale expected generation
+        is ``generation_superseded`` for a holder event that is behind the seat, else ``generation_conflict``. The holder is the
+        process named by the evidence (host, pid, started_at, proc_start; the session when there is none). ``start`` and ``resume``
+        by the holder process are no-ops; by another process while held are ``held``, unless the evidence carries a ``holder_gone``
+        verdict naming the holder, which takes the seat at a new generation. ``end`` and ``release`` free the holder."""
+        rec = self._holders.get(identity)
+        if rec is None:
+            return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
+        event = body.get("event")
+        if event not in BIND_EVENTS:
+            return 400, {"error": "bad_event", "message": f"event must be one of {sorted(BIND_EVENTS)}"}
+        expected = body.get("expected_generation")
+        if expected is None:
+            return 400, {"error": "missing_generation", "message": "expected_generation is required"}
+        if event in ("start", "resume", "takeover"):
+            if missing := _missing_evidence(body, process=True):
+                return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
+        elif event in ("clear", "fork") and (missing := _missing_evidence(body, process=False)):
+            return 400, {"error": "missing_evidence", "message": f"{event} needs {', '.join(missing)}"}
+        if expected != rec["generation"]:
+            if event in HOLDER_EVENTS and expected < rec["generation"]:
+                return 409, {"error": "generation_superseded", "message": f"{identity} is at generation {rec['generation']}"}
+            return 409, {"error": "generation_conflict", "message": f"{identity} is at generation {rec['generation']}"}
+        key = _process_key(body)
+        held = rec.get("state", "live") == "live" and rec["holder"] is not None
+        if event in ("start", "resume", "takeover"):
+            gone = body.get("holder_gone")
+            if isinstance(gone, Mapping) and gone and held:
+                if _process_key(gone) != rec["holder"]:
+                    return 409, {"error": "holder_mismatch", "message": f"{identity} is held by another process than the verdict names"}
+                rec.update(generation=rec["generation"] + 1, holder=key, state="live", evidence=_process_evidence(body))
+            elif held and key == rec["holder"]:
+                rec["evidence"] = _process_evidence(body)  # the same process: a resume or a take-over of what it already holds, no new generation
+            elif held and event != "takeover":
+                return 409, {"error": "held", "message": f"{identity} is held by another process", "holder": rec.get("evidence")}
+            else:
+                rec.update(generation=rec["generation"] + 1, holder=key, state="live", evidence=_process_evidence(body))
+            self._index_session(identity, _session_named(body))
+        elif event in ("clear", "fork", "refresh"):
+            if not held:
+                return 409, {"error": "identity_not_held", "message": f"{identity} is not held: no process holds it"}
+            if key != rec["holder"]:
+                return 409, {"error": "holder_mismatch", "message": f"the evidence does not name the holder of {identity}"}
+        elif event == "end":
+            if not held:
+                return 409, {"error": "identity_not_held", "message": f"{identity} is not held: nothing to end"}
+            rec.update(state="ended", holder=None, evidence=None)
+        else:  # release
+            rec.update(state="unheld", holder=None, evidence=None)
+        return 200, self._view(now, identity)
+
+    def _session_lookup(self, method: str, route: str) -> tuple[int, dict[str, Any]]:
+        """``GET /v1/identity/sessions/<id>``: the identity a mint or bind named that session for (``lookupSession``); 404 otherwise."""
+        session = route.rsplit("/", 1)[-1]
+        if method != "GET" or "/" in session:
+            return 404, {"error": "not found"}
+        identity = self.session_index.get(session)
+        if identity is None:
+            return 404, {"error": "unknown_session", "message": f"no identity has held session {session}"}
+        rec = self._holders.get(identity, {"generation": 1, "state": "live", "holder": None})
+        state = rec.get("state", "live")
+        liveness = "live" if state == "live" and rec["holder"] is not None else ("ended" if state == "ended" else "unheld")
+        return 200, {"session_id": session, "identity": identity, "generation": self._session_gen.get(session, rec["generation"]),
+                     "current_generation": rec["generation"], "kind": "ephemeral", "state": state, "liveness": liveness,
+                     "holder": rec.get("evidence")}
+
+    def _bindings(self, query: Mapping[str, list[str]]) -> tuple[int, dict[str, Any]]:
+        """``GET /v1/identity/bindings?host=&pid=``: the live identities whose stored holder is on *host* (and *pid*), each with
+        its ``holder``, as ``bindings_by_host`` reads them."""
+        host = (query.get("host") or [None])[0]
+        pid = (query.get("pid") or [None])[0]
+        rows = []
+        for identity, rec in self._holders.items():
+            evidence = rec.get("evidence")
+            if rec.get("state", "live") != "live" or not isinstance(evidence, Mapping):
+                continue
+            if host is not None and evidence.get("host") != host:
+                continue
+            if pid is not None and str(evidence.get("pid")) != pid:
+                continue
+            rows.append(self._show(identity)[1])
+        return 200, {"bindings": rows}
+
+    def _show(self, identity: str) -> tuple[int, dict[str, Any]]:
+        if identity not in {i.identity for i in self.issued}:
+            return 404, {"error": "unknown_identity", "message": f"no identity {identity}", "identity": identity}
+        rec = self._holders.get(identity, {"generation": 1, "state": "live", "holder": None, "evidence": None})
+        return 200, {"id": identity, "kind": "ephemeral", "state": rec.get("state", "live"), "generation": rec["generation"],
+                     "holder": rec.get("evidence")}
+
+    def _live_owner(self, token: str, now: float) -> str | None:
+        """The identity a token names while it is unexpired and its binding is not superseded; ``None`` otherwise."""
+        known = next((i for i in self.issued if i.token == token), None)
+        if known is None or now >= known.expires_at_s:  # AuthFilter: only expiry and an unknown token are a 401
+            return None
+        return known.identity
+
+    def _token_fence(self, token: str | None, owner: str | None) -> tuple[int, dict[str, Any]] | None:
+        """``IdentityFence.owner`` for a token that passed its token check: a token issued at another generation is
+        ``generation_superseded``; an identity that ended or was released is ``identity_not_held``. ``None`` when it may proceed."""
+        if owner is None or token is None:
+            return None
+        rec = self._holders.get(owner, {})
+        if self._token_gen.get(token) != rec.get("generation", 1):
+            return 409, {"error": "generation_superseded", "identity": owner,
+                         "message": f"{owner} is at generation {rec.get('generation', 1)}; this token is for {self._token_gen.get(token)}"}
+        if rec.get("state", "live") != "live":
+            return 409, {"error": "identity_not_held", "identity": owner, "message": f"{owner} is {rec.get('state')}: no process holds it"}
+        return None
+
+    def pause_reads(self, count: int = 1) -> None:
+        """Hold the next ``count`` mailbox reads that pass their token check, after it and before the final check. A held read
+        answers :data:`HELD_AUTH`; the caller then runs :meth:`finish_read` once the binding is superseded or not."""
+        with self._lock:
+            self._pause_left = count
+            self._paused_evt.clear()
+            self._release_auth.clear()
+
+    def pause_reads_left(self) -> int:
+        with self._lock:
+            return self._pause_left
+
+    def paused_reads(self) -> int:
+        with self._lock:
+            return len(self._paused)
+
+    def wait_paused(self, seconds: float) -> bool:
+        """Whether a read has been held after its token check within ``seconds``."""
+        return self._paused_evt.wait(seconds)
+
+    def supersede(self, identity: str) -> int:
+        """Supersede the binding of ``identity``: every token it was given stops working now, and a bind mints a new one. Returns how
+        many tokens were superseded."""
+        with self._lock:
+            tokens = {i.token for i in self.issued if i.identity == identity}
+            if identity in self._holders:  # another holder takes the identity over: a new generation, held by that holder
+                self._holders[identity]["generation"] += 1
+                self._holders[identity]["holder"] = f"superseded:{identity}"
+            return len(tokens)
+
+    def end_identity(self, identity: str) -> None:
+        """The identity's seat is ended (a clean ``end`` by its holder): no process holds it, so its tokens fence nothing."""
+        with self._lock:
+            self._holders[identity].update(state="ended", holder=None, evidence=None)
+
+    def release_identity(self, identity: str) -> None:
+        """The identity's holder let go (``release``): unheld, the generation unchanged."""
+        with self._lock:
+            self._holders[identity].update(state="unheld", holder=None, evidence=None)
+
+    def finish_read(self, token: str | None, body: Mapping[str, Any] | None) -> tuple[int, dict[str, Any]]:
+        """The final authorization check of a mailbox read that was held after its token check: a token that is still live answers
+        the rows of its identity; a superseded or expired token answers 401 and no rows."""
+        with self._lock:
+            owner = self._live_owner(token, self.clock()) if token is not None else None
+            answer = (401, {"error": "unauthorized"}) if owner is None else (
+                self._token_fence(token, owner) or self._peek(owner, dict(body or {})))
+            self.finished.append((token, answer[0]))
+            self.finished_errors.append(answer[1].get("error") if isinstance(answer[1], Mapping) else None)
+            return answer
+
+    def release_read(self) -> None:
+        """Let a read held by the socket handler continue to its final check."""
+        self._release_auth.set()
 
     def _store(self, now: float, owner: str | None, body: Mapping[str, Any] | None) -> dict[str, Any]:
         to = recipient_of(body)
         ident = tuple_id(len(self.mail) + 1, to)
         self.mail.append(Mail(ident, to, owner, body, now, created_at(len(self.mail) + 1)))
-        return {"id": ident, "tuple_id": ident}
+        return {"id": ident}
+
+    def _session(self, method: str, route: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``SessionTokenHandler``: ``start`` mints a per-session token (answers ``session_token``, ``session_id`` and
+        ``expires_in_seconds``), ``close`` deletes the session's tokens and answers how many it deleted."""
+        if method != "POST":
+            return 405, {"error": "method not allowed"}
+        if route not in SESSION_ROUTES:
+            return 404, {"error": "not found"}
+        session = body.get("session_id")
+        if not isinstance(session, str) or not session.strip():
+            return 400, {"error": "missing required string field: session_id"}
+        if route == "/v1/sessions/close":
+            return 200, {"closed": self.sessions.pop(session, 0)}
+        ttl = body.get("ttl_seconds", SESSION_TTL_SECONDS)
+        if isinstance(ttl, bool) or not isinstance(ttl, int | float):
+            return 400, {"error": "field must be a number: ttl_seconds"}
+        self.sessions[session] = self.sessions.get(session, 0) + 1
+        self._session_mints += 1
+        return 200, {"session_token": f"stand-in-session-{self._session_mints}", "session_id": session, "expires_in_seconds": int(ttl)}
 
     def _window(self, owner: str | None, body: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-        """The pending messages of ``owner`` after the ``since`` cursor, oldest first, at most one window."""
-        since = (body or {}).get("since")
-        cursor = (since.get("created_at"), since.get("id")) if isinstance(since, Mapping) else None
-        rows = [m for m in self.mail if m.to == owner and not m.consumed and (cursor is None or (m.created_at, m.id) > cursor)]
-        return [{"id": m.id, "created_at": m.created_at, "from": m.sender, "sender_session": None} for m in rows[:MAX_REFERENCES]]
+        """The unconsumed messages of ``owner`` after the ``since`` cursor, oldest first, at most one window."""
+        rows = [m for m in self.mail if m.to == owner and not m.consumed and _after(m, (body or {}).get("since"))]
+        return [{"id": m.id, "created_at": m.created_at, "from": m.sender, "sender_session": self._session_of(m.sender)}
+                for m in rows[:MAX_REFERENCES]]
+
+    def _session_of(self, identity: str | None) -> str | None:
+        """The session the engine last saw ``identity`` bound under (the writer's stamp on a reference), or None."""
+        held = [s for s, i in self.session_index.items() if i == identity]
+        return held[-1] if held else None
+
+    def _peek(self, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``TupleHandler.handleMailboxPeek``: the body may carry only ``since`` (a 400 before anything else), the mailbox is the
+        token's own, and a request with no token is refused (``IdentityFence.requireMailboxReader``)."""
+        for key in body:
+            if key != "since":
+                return 400, {"error": f"mailbox_peek reads the caller's own mailbox and takes only 'since', not '{key}'"}
+        if owner is None:
+            return 403, {"error": "identity_token_required", "message": "reading a mailbox needs the identity token of its owner"}
+        return 200, {"messages": self._window(owner, body)}
 
     def _row(self, m: Mail) -> dict[str, Any]:
         sent = m.body if isinstance(m.body, Mapping) else {}
         return {"id": m.id, "subspace": f"mailbox/{m.to}", "keys": {"to": m.to}, "created_at": m.created_at, "body": sent.get("body"),
-                "dims": {"from": m.sender}}
+                "dims": {"from": m.sender}, "claim_state": "claimed" if m.state == "claimed" else None, "claimant": m.claimant}
 
-    def _mine(self, owner: str | None, body: Mapping[str, Any]) -> list[Mail]:
-        """The owner's pending messages that the request's subspace and key pattern select (only its own mailbox is served)."""
+    def _selected(self, body: Mapping[str, Any]) -> list[Mail]:
+        """The unconsumed mailbox rows the request's subspace, key pattern and ``since`` select, whoever asks: the client sends ``rd``
+        with no identity token (``token_header.is_fenced`` fences only the claim, ack and mailbox verbs), so the engine's ``rd`` has no
+        owner. A claimed row is selected too: ``TupleRepository.readCondition`` excludes only a consumed (acked) or expired row."""
         subspace = str(body.get("subspace", ""))
-        pattern = body.get("keys_pattern") or {}
-        want = pattern.get("to") if isinstance(pattern, Mapping) else None
-        return [m for m in self.mail if m.to == owner and subspace == f"mailbox/{owner}" and not m.consumed
-                and (want is None or want == m.to)]
+        pattern = body.get("keys_pattern")
+        pattern = pattern if isinstance(pattern, Mapping) else {}
+        return [m for m in self.mail if subspace == f"mailbox/{m.to}" and not m.consumed and _after(m, body.get("since"))
+                and all(k == "to" and v == m.to for k, v in pattern.items())]  # a row's only key is ``to``
 
-    def _tuple_verb(self, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+    def _fence(self, owner: str | None, address: str) -> tuple[int, dict[str, Any]] | None:
+        """``IdentityFence.owner`` for the mailbox of ``address``: no such identity is 404, no token 403 ``identity_token_required``
+        (the ``unleased`` exception is not modelled: every identity this engine mints is leased), another identity's token 403
+        ``not_owner``. ``None`` when the caller is the owner."""
+        if address not in {i.identity for i in self.issued}:
+            return 404, {"error": "unknown_identity", "message": f"no identity {address}", "identity": address}
+        if owner is None:
+            return 403, {"error": "identity_token_required", "message": f"a write to the state of {address} needs an identity token",
+                         "identity": address}
+        if owner != address:
+            return 403, {"error": "not_owner", "message": f"the identity token names {owner}, not the owner {address}",
+                         "identity": address, "token_identity": owner}
+        return None
+
+    def _t1_list(self, method: str, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``ScratchHandler.handleList``: ``POST /v1/t1/list`` with a ``session_id`` answers ``{"entries": [...]}``. No route that
+        puts an entry is served, so a session has none and the list is empty; ``put``, ``get``, ``search`` and the rest are unrouted."""
+        if method != "POST":
+            return 405, {"error": "method not allowed"}
+        session = body.get("session_id")
+        if session is None or not str(session).strip():  # the engine's requireString is on toString(), so a number passes
+            return 400, {"error": "missing required field: session_id"}
+        return 200, {"entries": []}
+
+    @staticmethod
+    def _whole_seconds(value: Any) -> bool:
+        """``TupleHandler.requireWholeSeconds``: an integer, or a number with no fraction; not a string, a bool or a fraction."""
+        return not isinstance(value, bool) and isinstance(value, (int, float)) and float(value) == int(value)
+
+    @staticmethod
+    def _required(body: Mapping[str, Any], *fields: str) -> tuple[int, dict[str, Any]] | None:
+        """``TupleHandler.requireString``: each field must be a non-blank string, or the answer is 400 ``<field> required``."""
+        for name in fields:
+            value = body.get(name)
+            if not isinstance(value, str) or not value.strip():
+                return 400, {"error": f"{name} required"}
+        return None
+
+    def _touch(self, mail: Mail, now: float, route: str, claimant: str | None) -> None:
+        mail.touches.append(Touch(route, now, claimant, mail.claim_id))
+
+    def _claim(self, now: float, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """``TupleHandler.handleIn``/``handleInp`` and ``TupleRepository.claimOnce``, in the engine's order: the subspace and the
+        claimant are required, the fence runs, a pattern without the pinned key ``to`` is a 400 SchemaViolation, and the same
+        claimant (its lease is live: none runs out here) gets its own claim back before any new row is taken."""
+        if refused := self._required(body, "subspace", "claimant"):
+            return refused
+        address = MAILBOX_SUBSPACE.fullmatch(str(body["subspace"]))
+        if address and (refused := self._fence(owner, address[1])):
+            return refused
+        pattern = body.get("keys_pattern")
+        pinned = pattern.get("to") if isinstance(pattern, Mapping) else None
+        if pinned is None or not str(pinned).strip():
+            return 400, {"error": "SchemaViolation", "detail": "field 'to': missing pinned key for in/inp match"}
+        claimant = str(body["claimant"])
+        rows = self._selected(body)
+        mine = next((m for m in rows if m.state == "claimed" and m.claimant == claimant), None)
+        taken = mine or next((m for m in rows if m.state == "pending"), None)
+        if taken is None:
+            return 200, {"tuple": None, "claim_id": None}
+        if mine is None:
+            taken.state, taken.claim_id, taken.claimant = "claimed", f"claim-{taken.id[:12]}", claimant
+        self._touch(taken, now, route, claimant)
+        return 200, {"tuple": self._row(taken), "claim_id": taken.claim_id}
+
+    def _tuple_verb(self, now: float, route: str, owner: str | None, body: Mapping[str, Any]) -> tuple[int, dict[str, Any]]:
+        """The engine's tuple wire (``TupleHandler``): ``rd`` answers ``{"tuples": [...]}`` (a descending read also echoes ``order``
+        and ``limit``, the limit the read ran with), ``in`` answers ``{"tuple": row | null, "claim_id": id | null}``, ``ack`` answers
+        ``{"acked": true, "reply_id": null}``. ``timeout_s`` (a parked read or claim) is not modelled: every read answers at once."""
         if route in READ_ONLY_ROUTES:
-            rows = self._mine(owner, body)[: max(1, int(body.get("n") or 1))]
-            return 200, {"rows": [self._row(m) for m in rows], "row": self._row(rows[0]) if rows else None}
+            limit = min(max(1, int(body.get("n") or 1)), READ_MAX)
+            rows = self._selected(body)
+            desc = body.get("order") == "desc"
+            if desc:
+                rows = rows[::-1]
+            return 200, {"tuples": [self._row(m) for m in rows[:limit]], **({"order": "desc", "limit": limit} if desc else {})}
         if route in CLAIM_ROUTES:
-            rows = self._mine(owner, body)
-            if not rows:
-                return 200, {"row": None, "claim_id": None}
-            rows[0].state, rows[0].claim_id = "claimed", f"claim-{rows[0].id[:12]}"
-            return 200, {"row": self._row(rows[0]), "claim_id": rows[0].claim_id}
-        claimed = next((m for m in self.mail if m.claim_id and m.claim_id == body.get("claim_id") and m.to == owner), None)
-        if claimed is None:
-            return 404, {"error": "unknown_claim"}
-        claimed.state = "acked"
-        return 200, {"ok": True}
+            return self._claim(now, route, owner, body)
+        # ack, nack, renew and release name a claim id. ack reads the claim id and the claimant before the fence; the others read the
+        # claim id for the fence and the claimant after it (renew then reads lease_s), as the handlers do.
+        if refused := self._required(body, "claim_id", *(("claimant",) if route.endswith("/ack") else ())):
+            return refused
+        claim_id = str(body["claim_id"])
+        live = next((m for m in self.mail if m.state == "claimed" and m.claim_id == claim_id), None)
+        if live is not None and MAILBOX_SUBSPACE.fullmatch(f"mailbox/{live.to}") and (refused := self._fence(owner, live.to)):
+            return refused  # a claim that is no longer live has no subspace to fence; only an identity's mailbox is fenced
+        if refused := self._required(body, "claimant"):
+            return refused
+        if route.endswith("/renew") and body.get("lease_s") is None:
+            return 400, {"error": "lease_s required"}
+        if live is None:
+            return 404, {"error": "ClaimNotFound", "detail": f"no live claim with id '{claim_id}'"}
+        if live.claimant != body.get("claimant"):
+            return 403, {"error": "ClaimOwnership", "detail": f"claim '{claim_id}' is not held by claimant '{body.get('claimant')}'"}
+        if route.endswith("/renew") and not self._whole_seconds(body["lease_s"]):  # ``requireWholeSeconds``
+            return 400, {"error": "lease_s must be a whole number of seconds"}
+        self._touch(live, now, route, live.claimant)
+        if route == "/v1/tuples/ack":
+            live.state = "acked"
+            return 200, {"acked": True, "reply_id": None}
+        if route == "/v1/tuples/renew":  # no lease runs out in this stand-in; the answer is a deadline, from the injected clock
+            return 200, {"lease_until": (_EPOCH + timedelta(seconds=now + int(body["lease_s"]))).isoformat(timespec="microseconds")}
+        live.state, live.claim_id, live.claimant = "pending", None, None  # nack and release hand the message back
+        return 200, {"nacked": True} if route == "/v1/tuples/nack" else {"released": True}
 
     def _view(self, now: float, identity: str) -> dict[str, Any]:
         token = f"tok-{len(self.issued) + 1}"
         self.issued.append(Issued(token, identity, now, now + self.life_s))
-        return {"id": identity, "generation": 1, "state": "live", "kind": "ephemeral", "identity_token": token,
+        rec = self._holders.get(identity, {"generation": 1, "state": "live"})
+        self._token_gen[token] = rec["generation"]
+        return {"id": identity, "generation": rec["generation"], "state": rec.get("state", "live"), "kind": "ephemeral", "identity_token": token,
                 "identity_token_expires_in_seconds": self.life_s}
 
     def latest_expiry(self) -> float | None:
@@ -234,8 +668,16 @@ class StubIdentityEngine:
             return max((i.expires_at_s for i in self.issued), default=None)
 
     def pending(self, to: str) -> list[Mail]:
+        """The harness's own view: messages to ``to`` that nothing has claimed or acked. A read still shows a claimed message; this
+        list does not, so an assertion that a peek took nothing is ``mail in pending``."""
         with self._lock:
-            return [m for m in self.mail if m.to == to and not m.consumed]
+            return [m for m in self.mail if m.to == to and m.state == "pending"]
+
+    def touches_since(self, since_s: float = 0.0) -> list[tuple[str, Touch]]:
+        """Every request at or after ``since_s`` that took, held, handed back or consumed a message, as ``(message id, touch)``, oldest
+        first: what the engine saw that changed a message (a read changes none, so none is here)."""
+        with self._lock:
+            return sorted(((m.id, t) for m in self.mail for t in m.touches if t.at_s >= since_s), key=lambda pair: pair[1].at_s)
 
     def unrouted_since(self, count: int) -> list[str]:
         """The routes the stand-in did not serve after the first ``count`` (take ``len(engine.unrouted)`` before a window)."""
@@ -281,6 +723,9 @@ class StubIdentityEngine:
                     engine._release.wait(engine.hold_s)
                     self.close_connection = True
                     return
+                if code == HELD_AUTH:
+                    engine._release_auth.wait(engine.hold_s)
+                    code, out = engine.finish_read(self.headers.get(IDENTITY_TOKEN_HEADER), body)
                 if code == SLOW_BAD_GATEWAY:
                     engine._release.wait(engine.slow_s)
                     code, out = 502, {"error": "bad_gateway"}
@@ -302,6 +747,7 @@ class StubIdentityEngine:
 
     def __exit__(self, *exc: object) -> None:
         self._release.set()
+        self._release_auth.set()
         self._server.shutdown()
         self._server.server_close()
         self._thread.join(timeout=2)

@@ -40,7 +40,7 @@ class _Lease:
     def tick(self) -> None:
         pass
 
-    def shutdown(self, wait_for_claude: bool = True) -> None:
+    def shutdown(self, wait_for_claude: bool = True, release: bool = False) -> None:
         pass
 
 

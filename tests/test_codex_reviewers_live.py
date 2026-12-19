@@ -36,10 +36,13 @@ LIVE = os.environ.get("RDR268_LIVE") == "1"
 MODEL = os.environ.get("RDR268_LIVE_MODEL", "gpt-6-luna")
 
 
+# The RDR268_LIVE and auth.json skips come before ``lb.require_binary`` (and so before NX_CODEX_GATE_REQUIRED) on purpose: this test
+# spends real model turns, so a run that requires the binary but has no sign-in or no opt-in skips instead of failing.
 @pytest.mark.skipif(not LIVE, reason="spends real model turns: set RDR268_LIVE=1")
-@pytest.mark.skipif(not Path(lb.BINARY).is_file() or not AUTH.exists(), reason="needs the Codex binary and a signed-in ~/.codex/auth.json")
+@pytest.mark.skipif(not AUTH.exists(), reason="needs a signed-in ~/.codex/auth.json")
 def test_a_real_parent_dispatches_the_code_reviewer_by_agent_type_and_the_child_gets_the_profile() -> None:
-    base = Path(tempfile.mkdtemp(prefix="rdr268live."))
+    lb.require_binary(lb.BINARY, "needs the Codex binary (RDR268_CODEX names one)")
+    base = Path(tempfile.mkdtemp(prefix="rdr268live.", dir=lb.sandbox_visible_tempdir()))  # the child shell runs sandboxed
     try:
         home, work = base / "home", base / "work"
         (home / "agents").mkdir(parents=True)

@@ -11,18 +11,19 @@ import json
 import re
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import structlog
 from phase3_appserver import AppServer, hook_entries
-from phase3_engine import SilentListener, StubIdentityEngine, allow_write_env, engine_env
+from phase3_engine import SilentListener, StubIdentityEngine, Touch, allow_write_env, engine_env
 from phase3_fixture import FixtureModel
 from phase3_home import BuildSource, Capabilities, HomeError, Sandbox, skip_reason_for_hook
 from phase3_mcp import McpStdio
+from phase3_requests import NEXUS_SERVER, UNCHECKED_RE, ModelCall, Unused, route_tools
 from phase3_model import (BREAKER_FAILURES, BREAKER_SKIP_S, HOOK_TIMEOUT_S, NOTICE_RE, READ_DEADLINE_S, NotImplementedPart,
                           Result, Skip, Status, Tier)
 
@@ -74,6 +75,8 @@ class Prompt:
     model_input: str
     #: Where ``model_input`` came from: the fixture model's request, or (a real model) what the hook reported injecting.
     observed_via: str = "the fixture model's request"
+    #: The MCP tools the model itself called during this prompt (Codex's ``mcpToolCall`` items), in order, with their times.
+    tool_calls: tuple[ModelCall, ...] = ()
 
     @property
     def notices(self) -> int:
@@ -142,12 +145,16 @@ class Ctx:
     latencies: list[dict[str, Any]] = field(default_factory=list)
     #: id -> (bead, tier) of every legal part; when set, a part outside it is a harness bug and raises.
     table: dict[str, tuple[str, Tier]] | None = None
+    #: When set, only the parts whose ids it names run; the others are not run and not recorded (a one-part rerun, --only).
+    only: frozenset[str] | None = None
     results: list[Result] = field(default_factory=list)
     extras: dict[str, Any] = field(default_factory=dict)
 
     def part(self, ident: str, bead: str, tier: Tier, fn: Part) -> Result:
         if self.table is not None and self.table.get(ident) != (bead, tier):
             raise KeyError(f"part {ident!r} ({bead}, {tier.value}) is not in the catalog as such")
+        if self.only is not None and ident not in self.only:
+            return None  # type: ignore[return-value]  (a part outside --only is neither run nor recorded)
         started = self.clock()
         implemented = True
         try:
@@ -277,6 +284,8 @@ class TurnSession:
     name: str = ""
     #: The sandbox and approval policy Codex reported applying to this thread.
     policy: dict[str, str] = field(default_factory=dict)
+    #: Every MCP tool the model called in this session's prompts, in order, each with the time span it ran in (see :func:`who_handled`).
+    tool_calls: list[ModelCall] = field(default_factory=list)
 
     @property
     def observed_via(self) -> str:
@@ -312,9 +321,16 @@ class TurnSession:
         starts = [e for e in fresh if e["method"] == "hook/started" and ours(e)]
         seen = hook_context(fresh) if self.ctx.observation == "hook" else self.model.new_since(inputs)
         via = self.observed_via
+        floor = hooks[0]["_at"] if hooks else at  # the model runs after the hook: no call of it began before the hook ended
+        calls = [replace(c, floor_s=floor) for c in model_tool_calls(fresh, self.thread)]
+        self.tool_calls.extend(calls)
         out = Prompt(text, at, status, hooks[0]["params"]["run"] if hooks else None,
-                     starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via)
-        self.ctx.latencies.append({"session": self.name, "prompt": text[:48], "hook": out.hook_status, "latency_s": out.latency_s})
+                     starts[0]["_at"] if starts else None, hooks[0]["_at"] if hooks else None, seen, via, tuple(calls))
+        row = {"session": self.name, "prompt": text[:48], "hook": out.hook_status, "latency_s": out.latency_s}
+        if calls:  # what the model did after the hook, in seconds after the prompt began: the evidence an attribution rests on
+            row["model_calls"] = [{"tool": c.tool, "failed": c.failed, "unchecked": c.unchecked, "from_s": round(c.started_s - at, 3),
+                                   "to_s": round(c.completed_s - at, 3), "arguments": sorted(c.arguments)} for c in calls]
+        self.ctx.latencies.append(row)
         return out
 
 
@@ -329,6 +345,105 @@ def hook_context(events: list[dict[str, Any]]) -> str:
     texts = [str(entry.get("text", "")) for e in events if e["method"] == "hook/completed" and prompt_event(e["params"].get("run", {}))
              for entry in e["params"]["run"].get("entries") or [] if entry.get("kind") == "context"]
     return "\n".join(texts)
+
+
+def model_tool_calls(events: list[dict[str, Any]], thread: str) -> list[ModelCall]:
+    """The MCP tool calls the model made on ``thread`` in ``events``: every completed ``mcpToolCall`` item of the ``nexus`` server
+    (``ThreadItem`` of the App Server protocol, which names ``server``, ``tool``, ``status`` and ``arguments``), with the harness
+    times of its ``item/started`` and ``item/completed`` events. A call Codex marked ``failed`` is kept and flagged: it sent its
+    requests, and explains those, but never mail it took. A call of another server, a declined or still running one, or one without a
+    tool name explains nothing and is left out. With no ``item/started`` the start is the completion less the item's ``durationMs``,
+    else the completion itself (a span of no length). A call whose result holds the peek's fixed "could not be checked" notice is
+    flagged ``unchecked``."""
+    def items(method: str) -> list[tuple[dict[str, Any], float]]:
+        return [(e["params"]["item"], float(e.get("_at", 0.0))) for e in events if e["method"] == method
+                and e["params"].get("threadId") == thread and isinstance(e["params"].get("item"), dict)]
+
+    begun = {str(i.get("id")): at for i, at in items("item/started") if i.get("type") == "mcpToolCall"}
+    calls: list[ModelCall] = []
+    for item, done_at in items("item/completed"):
+        if item.get("type") != "mcpToolCall" or not item.get("tool") or item.get("server") != NEXUS_SERVER \
+                or item.get("status") not in ("completed", "failed"):
+            continue
+        ms = item.get("durationMs")
+        start = begun.get(str(item.get("id")), done_at - float(ms) / 1000 if isinstance(ms, (int, float)) else done_at)
+        args = item.get("arguments")
+        calls.append(ModelCall(str(item["tool"]), start, done_at, str(item.get("id", "")), arguments=args if isinstance(args, dict) else {},
+                               failed=item.get("status") == "failed",
+                               unchecked=bool(UNCHECKED_RE.search(json.dumps(item.get("result") or "", default=str)))))
+    return calls
+
+
+@dataclass(frozen=True)
+class Handling:
+    """Who took mail on the stand-in engine: the requests a model tool call explains, and the ones none does."""
+
+    by_model: list[tuple[str, Touch, str]]  # (message id, request, the tool that explains it)
+    unexplained: list[tuple[str, Touch]]
+
+    @property
+    def ok(self) -> bool:
+        return not self.unexplained
+
+    @property
+    def touched(self) -> list[tuple[str, Touch]]:
+        return sorted([(m, t) for m, t, _ in self.by_model] + self.unexplained, key=lambda pair: pair[1].at_s)
+
+    def describe(self, origin_s: float = 0.0) -> str:
+        """The requests in words, with seconds after ``origin_s``: which the model made and which nothing explains."""
+        if not self.touched:
+            return "no claim, ack or hand-back reached the engine"
+
+        def one(mail: str, touch: Touch, who: str) -> str:
+            return f"{touch.route.rsplit('/', 1)[-1]} on {mail[:12]} at +{touch.at_s - origin_s:.1f} s ({who})"
+
+        parts = [one(m, t, f"the model, through its tool {tool}") for m, t, tool in self.by_model]
+        parts += [f"POST {t.route} on {m[:12]} at +{t.at_s - origin_s:.1f} s (no model tool call explains it, so the hook or the "
+                  "server it runs made it)" for m, t in self.unexplained]
+        return "; ".join(parts)
+
+
+def who_handled(engine: StubIdentityEngine, calls: Sequence[ModelCall], since_s: float = 0.0) -> Handling:
+    """Match every request at or after ``since_s`` that took mail on the engine to one tool call the model made: a call of the
+    request's verb whose span holds the request's time (one call explains one request, and nothing at or before the hook's end is a
+    call's) and whose claimant, subspace or claim id do not contradict the request. A hook's peek reads and takes nothing, so a
+    request left over is a hook that took mail: the part's failure. A message the model itself claimed and acked is gone from the
+    pending list and is no failure."""
+    pool = Unused(calls)
+    to = {m.id: m.to for m in engine.mail}
+    by_model: list[tuple[str, Touch, str]] = []
+    unexplained: list[tuple[str, Touch]] = []
+    for mail, touch in engine.touches_since(since_s):
+        body = {"claimant": touch.claimant, "subspace": f"mailbox/{to.get(mail, '')}", "claim_id": touch.claim_id}
+        call = pool.take(route_tools(touch.route), touch.at_s, body, mail=True)
+        (by_model.append((mail, touch, call.tool)) if call else unexplained.append((mail, touch)))
+    return Handling(by_model, unexplained)
+
+
+@dataclass(frozen=True)
+class Taken:
+    """What happened to the mail a check is waiting on: why it fails (None when nothing the hook did took it), and the messages the
+    model's own tool calls took."""
+
+    why: str | None
+    by_model: frozenset[str]
+    handled: Handling
+
+
+def mail_taken(engine: StubIdentityEngine, who: str, ids: Sequence[str], calls: Sequence[ModelCall], origin_s: float = 0.0) -> Taken:
+    """Whether the hook (or the server it runs) took any of the messages ``ids`` sent to ``who``. A request that took mail with no model
+    tool call behind it, in time and by arguments, is the hook's, and fails; a message the model claimed and acked itself is gone from
+    the pending list and is no failure. A message that left the list with no request behind it fails too."""
+    handled = who_handled(engine, calls)
+    by_model = frozenset(m for m, _ in handled.touched)
+    if not handled.ok:
+        why = (f"mail was taken by a request that no model tool call explains, so the hook (or the server it runs) took it: a peek must "
+               f"not ({handled.describe(origin_s)})")
+        return Taken(why, by_model, handled)
+    pending = {m.id for m in engine.pending(who)}
+    gone = [m for m in ids if m not in pending and m not in by_model]
+    why = f"the message {gone[0][:12]} is no longer pending and no request on the engine took it" if gone else None
+    return Taken(why, by_model, handled)
 
 
 def _words(value: Any) -> str:
@@ -375,16 +490,18 @@ def fmt_s(value: float | None) -> str:
     return "no duration" if value is None else f"{value:.2f} s"
 
 
-def nexus_server_config(cmd: list[str] | str, env: dict[str, str]) -> str:
+def nexus_server_config(cmd: list[str] | str, env: dict[str, str], enabled_tools: tuple[str, ...] | None = None) -> str:
     """A ``[mcp_servers.nexus]`` that replaces the plugin's: the same ``nx-mcp-codex``, with the stand-in engine's environment
-    (the throwaway home's own ``env`` plus only the keys that point at the engine)."""
+    (the throwaway home's own ``env`` plus only the keys that point at the engine). ``enabled_tools`` restricts the model to
+    those tools of the server; the hook is not a model tool and is unaffected."""
     keys = ("NX_MCP_HOST", "NX_SERVICE_HOST", "NX_SERVICE_PORT", "NX_SERVICE_TOKEN", "NX_STORAGE_BACKEND", "NX_ALLOW_PROD_WRITE",
             "NEXUS_CONFIG_DIR", "HOME", "TMPDIR")
     parts = [cmd] if isinstance(cmd, str) else list(cmd)
     keys = keys + tuple(k for k in env if k.startswith("STUB_"))
     lines = "".join(f"{k} = {json.dumps(env[k])}\n" for k in keys if k in env)
+    restrict = "" if enabled_tools is None else f"enabled_tools = {json.dumps(list(enabled_tools))}\n"
     return (f"\n[mcp_servers.nexus]\ncommand = {json.dumps(parts[0])}\nargs = {json.dumps(parts[1:])}\nstartup_timeout_sec = 24\n"
-            f"[mcp_servers.nexus.env]\n{lines}")
+            f"{restrict}[mcp_servers.nexus.env]\n{lines}")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -480,7 +597,9 @@ def expect_delivery(engine: StubIdentityEngine, prompt: Prompt, tuple_id: str, w
     window says nothing about this one."""
     if tuple_id in prompt.model_input:
         return
-    if stray := engine.unrouted_since(unrouted_before):
+    # Only a request on a mail or identity route can explain a missing reference. Catalog, vector and taxonomy calls that the
+    # Nexus server makes in the same window (a server that starts inside it) cannot have carried the mail, so they do not excuse it.
+    if stray := [r for r in engine.unrouted_since(unrouted_before) if r.split(" ", 1)[-1].startswith(("/v1/tuples", "/v1/identity"))]:
         raise NotImplementedPart(f"{what}: a request in this prompt's window went to {sorted(set(stray))}, which the stand-in does "
                                  "not serve")
     raise AssertionError(f"{what}: the reference {tuple_id} never reached the model (hook {prompt.hook_status}, "

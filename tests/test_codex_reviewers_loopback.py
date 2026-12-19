@@ -18,10 +18,12 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -91,6 +93,12 @@ def profile_of(role: str) -> str:
 
 
 FINAL = re.compile(r"Message Type: FINAL_ANSWER\nTask name: /root\nSender: (/root/[\w]+)\nPayload:\n(.*)", re.S)
+RUNNING = re.compile(r"Process running with session ID (\d+)")
+#: The turn, the child's first yield on its check and each later poll, in seconds. The poll bound is derived from them, so a
+#: hung check trips the poll assert before the turn times out.
+TURN_S, CHECK_YIELD_S, POLL_S = 150, 20, 30
+#: Slack inside the turn for the model round trips between polls, so a hung check trips the assertion well before the turn ends.
+MARGIN_S = 30
 TASK_NAME = re.compile(r"ends with the round number, `([^`]+)` for the first dispatch")
 
 
@@ -134,7 +142,13 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
             if before_children:
                 before_children()  # type: ignore[operator]
             return [lb.call("exec_command", {"cmd": fx.check_command(role), "workdir": str(fx.repo), "login": False,
-                                             "yield_time_ms": 20000}, None)]
+                                             "yield_time_ms": CHECK_YIELD_S * 1000}, None)]
+        # the check can outlast the yield (on macOS each /usr/bin/git, the xcrun shim, takes about 10 s inside Codex's
+        # sandbox): poll the session until the process exits, as a model would, so the verdict carries what the check printed
+        if running := RUNNING.search(outputs[-1]):
+            # the first yield plus every poll must fit inside the turn, or a hung check ends as a turn timeout, not this message
+            assert CHECK_YIELD_S + POLL_S * len(outputs) + MARGIN_S < TURN_S, f"{role}: the check never finished: {outputs[-1][-300:]}"
+            return [lb.call("write_stdin", {"session_id": int(running[1]), "chars": "", "yield_time_ms": POLL_S * 1000}, None)]
         return [lb.answer(f"## Verdict\n- **outcome**: justified\n- **ship_blockers**: 0\n\n{outputs[-1].split('Output:', 1)[-1].strip()}")]
 
     def script(request: dict) -> list[dict]:
@@ -149,7 +163,7 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
     with lb.Loopback(script) as model:
         (fx.home / "config.toml").write_text(lb.config(model.port, projects=(fx.work, fx.repo), features=lb.V2), encoding="utf-8")
         with lb.AppServer(fx.home, fx.work, path=fx.path, extra_env=fx.env) as app:
-            result = app.turn(PARENT + " Dispatch both independent reviewers.", sandbox=sandbox, seconds=150)
+            result = app.turn(PARENT + " Dispatch both independent reviewers.", sandbox=sandbox, seconds=TURN_S)
             stderr = app.stderr_text()
     assert not model.errors, model.errors
     assert result["status"] == "completed", result
@@ -160,13 +174,18 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
 
 @pytest.fixture
 def binary() -> None:
-    if not Path(lb.BINARY).is_file():
-        pytest.skip("the Codex binary is absent (RDR268_CODEX names one)")
+    lb.require_binary(lb.BINARY, "the Codex binary is absent (RDR268_CODEX names one)")
 
 
 @pytest.fixture
-def fx(binary: None, tmp_path: Path) -> Fixture:
-    return Fixture(tmp_path)
+def fx(binary: None, tmp_path: Path) -> Iterator[Fixture]:
+    # the children's shell commands run in Codex's sandbox, which on Linux does not show /dev/shm (lab-run's tmp_path)
+    root = lb.sandbox_visible_root(tmp_path)
+    try:
+        yield Fixture(root)
+    finally:
+        if root != tmp_path:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 def test_each_child_gets_its_own_profile_effort_and_brief_and_the_parent_holds_across_both_verdicts(fx: Fixture) -> None:
@@ -176,13 +195,17 @@ def test_each_child_gets_its_own_profile_effort_and_brief_and_the_parent_holds_a
     other = {"code-review-expert": "substantive-critic", "substantive-critic": "code-review-expert"}
     for role in ROLES:
         requests = seen[role]["requests"]
-        assert len(requests) == 2, f"{role}: the check, then the verdict ({len(requests)} requests)"
+        assert len(requests) >= 2, f"{role}: the check, any polls of it, then the verdict ({len(requests)} requests)"
         text = json.dumps(requests[0]["input"])
         assert fx.briefs[role].splitlines()[2] in text and fx.briefs[other[role]].splitlines()[2] not in text, "only its own brief"
         assert builder.REVIEWER_RULE_TITLE in text, "the child received the reviewer profile"
         assert escaped(profile_of(role)[-400:]) in text, "the whole of its own profile"
         assert escaped(profile_of(other[role])[-400:]) not in text, "and none of the other's"
         assert requests[0]["reasoning"]["effort"] == "high" == dispatch_of(role)["reasoning_effort"]
+        # the DONE below means something only if each child's check ran to the end in the fixture's repository and passed
+        shell_output = [x["output"] for x in requests[-1]["input"] if x.get("type") == "function_call_output"][-1]
+        assert "Process exited with code 0" in shell_output, shell_output[-400:]
+        assert shell_output.split("Output:\n", 1)[-1].startswith(f"TARGET_OK worktree={fx.repo} "), shell_output[-400:]
     spawn_args = seen["_spawned"]["args"]
     assert [a["agent_type"] for a in spawn_args] == ["nexus-" + r for r in ROLES]
     assert all(a["fork_turns"] == "none" and re.fullmatch(r"[a-z0-9_]+_r1", a["task_name"]) for a in spawn_args)

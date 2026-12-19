@@ -31,6 +31,15 @@ class FixtureModel:
         self.items: list[list[str]] = []  # the input items of each request, one JSON string per item
         self.compactions = 0  # requests to the remote-compaction route (Codex may also compact through a plain request)
         self._lock = threading.Lock()
+        self._gate = threading.Event()  # set: replies go out at once; cleared by hold(): a request is recorded, then waits
+        self._gate.set()
+
+    def hold(self) -> None:
+        """Record each model request as it arrives but answer none until :meth:`release` (an interrupt lands while a turn waits)."""
+        self._gate.clear()
+
+    def release(self) -> None:
+        self._gate.set()
 
     def config(self) -> str:
         """The ``config.toml`` text that makes Codex use this server and nothing else."""
@@ -85,6 +94,7 @@ class FixtureModel:
                     given = payload.get("input")
                     model.captured.append(json.dumps(given))
                     model.items.append([json.dumps(i, sort_keys=True) for i in given] if isinstance(given, list) else [json.dumps(given)])
+                model._gate.wait(120)
                 reply = {"id": "resp_" + uuid.uuid4().hex, "object": "response", "created_at": 0, "output": [],
                          "model": payload.get("model", MODEL_NAME), "status": "in_progress"}
                 self.send_response(200)

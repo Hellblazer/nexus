@@ -229,19 +229,29 @@ def is_send(method: str, path: str) -> bool:
 _VERIFIED: set[tuple[str, str]] = set()
 _LEASE_OWNER = False
 _PROCESS_RECORD: Callable[[], TokenFile | None] | None = None
+_ON_REFUSED: Callable[[str], None] | None = None
 _RESOLVER_DOWN_UNTIL = 0.0
 #: How long an engine that could not be asked is not asked again (seconds): a session-id check is a courtesy, and a
 #: process whose engine is down must not pay a connect timeout on every write.
 RESOLVER_BACKOFF_S: float = 30.0
 
 
-def set_lease_owner(owner: bool, *, process_record: Callable[[], TokenFile | None] | None = None) -> None:
+def set_lease_owner(owner: bool, *, process_record: Callable[[], TokenFile | None] | None = None,
+                    on_refused: Callable[[str], None] | None = None) -> None:
     """Called by the MCP server's identity lease: this process owns the binding, so its spawn-time session id is not
     evidence of anything. After a cross-seat ``/resume`` the server still has the session id it started with (it never
-    sees the new one), which the index maps to the old identity; checking it would refuse every write of the server."""
-    global _LEASE_OWNER, _PROCESS_RECORD
+    sees the new one), which the index maps to the old identity; checking it would refuse every write of the server.
+    *on_refused* is told the token of a request whose 401 outlived the data-credential re-mint (:func:`note_refusal_survived`);
+    the Codex thread registry passes the call's lease's mark, so a refused claim or write marks the lease as a refused read
+    does. Only a lease owner sets one: a Claude CLI client never does. An owner set again without one keeps the observer it
+    has (the standalone lease start runs after the thread registry's install); ``owner=False`` clears it."""
+    global _LEASE_OWNER, _PROCESS_RECORD, _ON_REFUSED
     _LEASE_OWNER = owner
     _PROCESS_RECORD = process_record if owner else None
+    if not owner:
+        _ON_REFUSED = None
+    elif on_refused is not None:
+        _ON_REFUSED = on_refused
 
 
 def _resolver_client() -> Any:
@@ -337,6 +347,22 @@ def retry_headers_after_401(sent: Mapping[str, str], path: str = "") -> dict[str
         _DROPPED_RESENDS += 1
         return {k: v for k, v in sent.items() if k != token_contract.IDENTITY_TOKEN_HEADER}
     return None
+
+
+def note_refusal_survived(response: Any) -> None:
+    """A 401 that the data-credential re-mint did not cure, on a request that carried an identity token: tell the lease owner
+    (:func:`set_lease_owner`'s *on_refused*) which token was refused. Mark only, never a retry. A no-op for a process with no
+    observer (every Claude CLI client), for a response of another status and for a request with no identity token. Never
+    raises: the request's own error is what the caller sees."""
+    observer = _ON_REFUSED
+    if observer is None or getattr(response, "status_code", None) != 401:
+        return
+    try:
+        token = response.request.headers.get(token_contract.IDENTITY_TOKEN_HEADER)
+        if token:
+            observer(token)
+    except Exception:  # noqa: BLE001 — the mark never decides the request's answer
+        pass
 
 
 #: How many sends this process resent without their identity token after a 401 (the branch above). A writer that wants its

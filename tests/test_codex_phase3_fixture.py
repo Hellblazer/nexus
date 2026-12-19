@@ -13,6 +13,8 @@ breaker, the modified hook, the reload and the straggler check must FAIL on a de
 """
 from __future__ import annotations
 
+import itertools
+
 import json
 import os
 import re
@@ -42,6 +44,17 @@ import phase3_runs as runs  # noqa: E402
 import phase3_runs_hook as hook_runs  # noqa: E402
 import phase3_runs_write as write_runs  # noqa: E402
 from phase3_model import NotImplementedPart, Status  # noqa: E402
+from phase3_requests import ModelCall  # noqa: E402
+
+
+_MINTS = itertools.count(1)
+
+
+def _mint_body() -> dict[str, Any]:
+    """Process evidence for one mint: a fresh session on a fresh pid, as the product's own mint carries (missing_evidence otherwise)."""
+    n = next(_MINTS)
+    return {"session_id": f"s-mint-{n}", "host": "host-a", "pid": 1000 + n, "started_at": 1000 + n,
+            "proc_start": "2026-12-18T10:00:00Z"}
 
 STUB = ROOT / "scripts" / "codex" / "phase3_stub_server.py"
 LIFE = 3600.0
@@ -65,7 +78,7 @@ def _engine() -> engine_mod.StubIdentityEngine:
 
 
 def _mint(engine: engine_mod.StubIdentityEngine) -> dict[str, Any]:
-    return engine.handle("POST", "/v1/identity", None, {})[1]
+    return engine.handle("POST", "/v1/identity", None, _mint_body())[1]
 
 
 def _send(engine: engine_mod.StubIdentityEngine, sender: dict[str, Any], to: str, body: str = "x") -> str:
@@ -111,7 +124,7 @@ class TestMailboxContract:
         a, b = _mint(engine), _mint(engine)
         _send(engine, a, "i102")
         assert engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1] == {"messages": []}
-        assert engine.handle("POST", "/v1/tuples/mailbox_peek", None, {})[1] == {"messages": []}
+        assert engine.handle("POST", "/v1/tuples/mailbox_peek", None, {})[0] == 403  # IdentityFence.requireMailboxReader: a token or nothing
         assert len(engine.handle("POST", "/v1/tuples/mailbox_peek", b["identity_token"], {})[1]["messages"]) == 1
 
     def test_version_says_whether_the_engine_has_the_route_and_can_say_it_does_not(self) -> None:
@@ -137,7 +150,7 @@ class TestMailboxContract:
             assert caught.value.code == 502 and time.monotonic() - started >= 0.35
             assert engine.requests  # the attempt was recorded
 
-    def test_a_claim_and_an_ack_consume_a_message_and_a_read_does_not(self) -> None:
+    def test_an_ack_consumes_a_message_and_a_read_or_a_claim_does_not(self) -> None:
         engine = _engine()
         a, b = _mint(engine), _mint(engine)
         msg = _send(engine, b, "i101")
@@ -145,10 +158,12 @@ class TestMailboxContract:
         engine.handle("POST", "/v1/tuples/rd", a["identity_token"], {**pattern, "n": 3})
         assert engine.pending("i101")
         _, claim = engine.handle("POST", "/v1/tuples/in", a["identity_token"], {**pattern, "claimant": "i101", "lease_s": 30})
-        assert claim["row"]["id"] == msg and engine.mail[0].state == "claimed" and not engine.pending("i101")
-        assert engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1] == {"messages": []}
+        assert claim["tuple"]["id"] == msg and engine.mail[0].state == "claimed" and not engine.pending("i101")
+        # the engine's read condition is consumed_at IS NULL: the claimed message is still there for a read and a peek
+        assert [m["id"] for m in engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1]["messages"]] == [msg]
         engine.handle("POST", "/v1/tuples/ack", a["identity_token"], {"claim_id": claim["claim_id"], "claimant": "i101"})
         assert engine.mail[0].state == "acked" and engine.mail[0].consumed
+        assert engine.handle("POST", "/v1/tuples/mailbox_peek", a["identity_token"], {})[1] == {"messages": []}
 
     def test_a_route_the_stand_in_does_not_serve_in_a_window_is_listed_for_that_window_only(self) -> None:
         engine = _engine()
@@ -166,7 +181,7 @@ THREAD = "019b0000-aaaa-7bbb-8ccc-0000000000aa"
 
 def _server(engine: engine_mod.StubIdentityEngine, tmp_path: Path, **env: str) -> mcp_mod.McpStdio:
     base = {"PATH": os.environ.get("PATH", ""), "NX_SERVICE_HOST": "127.0.0.1", "NX_SERVICE_PORT": str(engine.port),
-            "STUB_READ_DEADLINE": "0.4", **env}
+            "STUB_READ_DEADLINE": "0.4", "HOME": str(tmp_path / "home"), "NEXUS_CONFIG_DIR": str(tmp_path / "nexus-config"), **env}
     server = mcp_mod.McpStdio([sys.executable, str(STUB)], base, tmp_path)
     server.initialize()
     return server
@@ -312,7 +327,7 @@ class TestIdentityWindow:
 
     def test_a_stray_unrouted_request_from_an_earlier_window_does_not_excuse_a_missing_reference(self) -> None:
         engine = _engine()
-        engine.handle("POST", "/v1/old/route", None, {})
+        engine.handle("POST", "/v1/tuples/old-route", None, {})
         prompt = ctxm.Prompt("t", 0.0, "completed", {"status": "completed", "durationMs": 5}, None, 0.0, "nothing")
         with pytest.raises(AssertionError, match="never reached the model"):
             ctxm.expect_delivery(engine, prompt, "a" * 64, "x", unrouted_before=len(engine.unrouted))
@@ -384,6 +399,41 @@ class TestModelAndPrompt:
         prompt = ctxm.TurnSession(ctx, sb, FakeApp(), fixture.FixtureModel(), "T", {}, "n").prompt("hi")  # type: ignore[arg-type]
         assert prompt.hook_status == "completed" and prompt.latency_s == 0.007
         assert ctx.latencies == [{"session": "n", "prompt": "hi", "hook": "completed", "latency_s": 0.007}]
+
+    def test_the_prompt_floors_every_call_at_the_hooks_end_and_records_the_calls_it_saw(self, tmp_path: Path) -> None:
+        """No call of the model began before the prompt's hook ended: ``prompt()`` floors each call there, so a request inside the span of
+        a call that Codex reported started before the hook's end is still the hook's."""
+        def item(method: str, ident: str, at: float, tool: str = "tuple_in", **extra: Any) -> dict[str, Any]:
+            return {"method": method, "_at": at, "params": {"threadId": "T", "item": {
+                "id": ident, "type": "mcpToolCall", "server": "nexus", "tool": tool, "status": "completed", "arguments": {}, **extra}}}
+
+        class FakeApp:
+            def __init__(self) -> None:
+                self.events: list[dict[str, Any]] = []
+                self.done = {"method": "turn/completed", "params": {"threadId": "T", "turn": {"status": "completed"}}}
+
+            def rpc(self, method: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+                if method == "turn/start":
+                    self.events += [item("item/started", "early", 9.0), item("item/completed", "early", 9.5),
+                                    {"method": "hook/completed", "_at": 10.0, "params": {"run": {
+                                        "eventName": "userPromptSubmit", "sourcePath": "/p", "displayOrder": 0, "status": "completed",
+                                        "durationMs": 5}}},
+                                    item("item/started", "late", 11.0, "tuple_rd"), item("item/completed", "late", 12.0, "tuple_rd", status="failed")]
+                return {"data": []} if method == "hooks/list" else {}
+
+            def until(self, match: Any, seconds: float | None = None) -> dict[str, Any]:
+                return self.done
+
+        sb = home.Sandbox(work=tmp_path / "work", codex=None)
+        ctx = ctxm.Ctx(sb=sb, caps=home.Capabilities(), roots={}, clock=lambda: 8.0)
+        session = ctxm.TurnSession(ctx, sb, FakeApp(), fixture.FixtureModel(), "T", {}, "n")  # type: ignore[arg-type]
+        prompt = session.prompt("hi")
+        assert [(c.id, c.floor_s, c.failed) for c in prompt.tool_calls] == [("early", 10.0, False), ("late", 10.0, True)]
+        assert session.tool_calls == list(prompt.tool_calls)
+        assert not prompt.tool_calls[0].covers(9.4) and prompt.tool_calls[1].covers(11.5)
+        assert ctx.latencies[0]["model_calls"] == [
+            {"tool": "tuple_in", "failed": False, "unchecked": False, "from_s": 1.0, "to_s": 1.5, "arguments": []},
+            {"tool": "tuple_rd", "failed": True, "unchecked": False, "from_s": 3.0, "to_s": 4.0, "arguments": []}]
 
     def test_the_latency_table_has_min_median_max_and_never_reads_a_missing_duration_as_zero(self) -> None:
         table = ctxm.latency_table([{"latency_s": 0.2}, {"latency_s": 1.5}, {"latency_s": None}, {"latency_s": 0.4}])
@@ -869,11 +919,45 @@ class TestTurnPartsAgainstTheFixture:
         ({"STUB_SKIP_S": "4"}, "hook-timeout:breaker", "breaker is open, yet the engine saw"),  # a 4 s window against the decided 8 s
         ({"STUB_READ_DEADLINE": "2.2"}, "hook-timeout:breaker", "against a 1.5 s read deadline"),
         ({"STUB_REMINT_AFTER": "2"}, "mcp-reload:turn", "after the reload"),  # the warm and the control peek are fine; the server then loses its identity
+        ({"STUB_PEEK_CLAIMS": "1"}, "mcp-reload:turn", "no model tool call explains"),  # a hook that consumes the mail it shows
+        ({"STUB_PEEK_CLAIMS": "1"}, "nexus-unavailable:turn", "no model tool call explains"),
     ])
     def test_a_deliberately_broken_fixture_fails(self, tmp_path: Path, peek_market: Path, env: dict[str, str], part: str, why: str) -> None:
-        checks = {"hook-timeout:breaker": (hook_runs.check_hook_timeout,), "mcp-reload:turn": (runs.check_mcp_reload,)}[part]
+        checks = {"hook-timeout:breaker": (hook_runs.check_hook_timeout,), "mcp-reload:turn": (runs.check_mcp_reload,),
+                  "nexus-unavailable:turn": (runs.check_nexus_unavailable,)}[part]
         result = run_checks(tmp_path, peek_market, checks, **env)["results"][part]
         assert result.status == Status.FAIL and why in result.reason, f"{part}: {result.status.value}: {result.reason}"
+
+    def test_mail_the_model_itself_claims_after_the_hook_showed_it_is_no_failure_and_is_reported(self, tmp_path: Path, peek_market: Path,
+                                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+        """A model that follows the mailbox skill claims the message with ``tuple_in`` once the hook has shown it. The fixture model
+        offers no tools to Codex, so the test plays the model: after the prompt it sends the claim as the thread's identity and
+        records the tool call Codex would report. The hook's peek left the message pending for that claim, so the part passes, and it
+        says which request took the message and that the model made it."""
+        engines: list[Any] = []
+
+        class Recording(engine_mod.StubIdentityEngine):
+            def __init__(self, **kw: Any) -> None:
+                super().__init__(**kw)
+                engines.append(self)
+
+        real_prompt = ctxm.TurnSession.prompt
+
+        def prompt(self: Any, text: str, **kw: Any) -> Any:
+            out = real_prompt(self, text, **kw)
+            if text == "check mail after the reload":
+                engine = engines[-1]
+                began = time.monotonic()
+                engine.handle("POST", "/v1/tuples/in", engine.issued[0].token, {"subspace": "mailbox/i101", "keys_pattern": {"to": "i101"},
+                                                               "claimant": "i101", "lease_s": 30})
+                self.tool_calls.append(ModelCall("tuple_in", began, time.monotonic(), "call_x", floor_s=began))
+            return out
+
+        monkeypatch.setattr(runs, "StubIdentityEngine", Recording)
+        monkeypatch.setattr(ctxm.TurnSession, "prompt", prompt)
+        result = run_checks(tmp_path, peek_market, (runs.check_mcp_reload,))["results"]["mcp-reload:turn"]
+        assert result.status == Status.PASS, f"{result.status.value}: {result.reason}"
+        assert "took it itself" in result.reason and "through its tool tuple_in" in result.reason
 
     def test_a_hook_that_still_runs_after_the_edit_fails_the_modified_hook_part(self, tmp_path: Path, peek_market: Path,
                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
@@ -908,4 +992,4 @@ class TestTurnPartsAgainstTheFixture:
         assert by_thread["reload-turn"]["applied_sandbox"] == "workspaceWrite" and by_thread["breaker"]["applied_sandbox"] == "readOnly"
         assert "workspaceWrite" in fixture_run["results"]["mcp-reload"].reason and "workspaceWrite" in fixture_run["results"]["mcp-reload:turn"].reason
         turn = fixture_run["results"]["mcp-reload:turn"].reason
-        assert "stayed pending" in turn and "Not examined: the sender label" in turn and "generation" in turn
+        assert "stayed pending" in turn and "confirmed sender" in turn and "generation matched before and after the reload" in turn
