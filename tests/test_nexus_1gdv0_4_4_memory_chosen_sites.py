@@ -124,6 +124,8 @@ def test_nx_memory_get_counts_chosen_by_the_terminal_rule_and_the_flags(
 
 
 def test_the_terminal_rule_reads_both_streams_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CODEX_TOOL_CALL_ID", raising=False)
+
     class Stream:
         def __init__(self, tty: bool) -> None:
             self.tty = tty
@@ -135,3 +137,61 @@ def test_the_terminal_rule_reads_both_streams_at_call_time(monkeypatch: pytest.M
         monkeypatch.setattr(memory_cmd.sys, "stdin", Stream(stdin))
         monkeypatch.setattr(memory_cmd.sys, "stdout", Stream(stdout))
         assert memory_cmd._both_streams_are_terminals() is expect
+
+
+class _Tty:
+    def isatty(self) -> bool:
+        return True
+
+
+class _Closed:
+    def isatty(self) -> bool:
+        raise ValueError("I/O operation on closed file")
+
+
+class _NoIsatty:
+    pass
+
+
+@pytest.mark.parametrize("stdin, stdout", [
+    (None, _Tty()), (_Tty(), None), (None, None),                    # a detached stream
+    (_Closed(), _Tty()), (_Tty(), _Closed()),                         # a closed one
+    (_NoIsatty(), _Tty()), (_Tty(), _NoIsatty()),                     # an object with no isatty
+])
+def test_a_stream_that_is_missing_closed_or_has_no_isatty_is_not_a_terminal(
+    monkeypatch: pytest.MonkeyPatch, stdin: object, stdout: object,
+) -> None:
+    monkeypatch.delenv("CODEX_TOOL_CALL_ID", raising=False)
+    monkeypatch.setattr(memory_cmd.sys, "stdin", stdin)
+    monkeypatch.setattr(memory_cmd.sys, "stdout", stdout)
+    assert memory_cmd._both_streams_are_terminals() is False
+
+
+def test_a_codex_tool_call_shell_is_not_a_person_even_with_a_terminal_on_both_streams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Codex exec_command with tty=true reports a terminal on both streams (probe, 2026-12-19); its shell carries
+    CODEX_TOOL_CALL_ID and a person's own terminal does not."""
+    monkeypatch.setattr(memory_cmd.sys, "stdin", _Tty())
+    monkeypatch.setattr(memory_cmd.sys, "stdout", _Tty())
+    monkeypatch.delenv("CODEX_TOOL_CALL_ID", raising=False)
+    assert memory_cmd._both_streams_are_terminals() is True
+    monkeypatch.setenv("CODEX_TOOL_CALL_ID", "call_abc123")
+    assert memory_cmd._both_streams_are_terminals() is False
+
+
+@pytest.mark.t2_tenant
+def test_in_a_codex_shell_the_read_is_not_chosen_unless_chosen_is_passed(
+    cli_db: T2Database, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real rule with a terminal on both streams: CODEX_TOOL_CALL_ID turns it off, --chosen still turns it on."""
+    row_id = _seed(cli_db)
+    monkeypatch.setattr(memory_cmd, "_is_terminal", lambda stream: True)
+    monkeypatch.delenv("CODEX_TOOL_CALL_ID", raising=False)
+    assert CliRunner().invoke(main, _by_id(row_id)).exit_code == 0
+    assert _counts(cli_db, "cli.md") == (1, 1)                        # a person at a terminal
+    monkeypatch.setenv("CODEX_TOOL_CALL_ID", "call_abc123")
+    assert CliRunner().invoke(main, _by_id(row_id)).exit_code == 0
+    assert _counts(cli_db, "cli.md") == (2, 1)                        # the same terminals in a Codex tool call
+    assert CliRunner().invoke(main, _by_id(row_id) + ["--chosen"]).exit_code == 0
+    assert _counts(cli_db, "cli.md") == (3, 2)
