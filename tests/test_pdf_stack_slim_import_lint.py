@@ -24,6 +24,10 @@ import textwrap
 
 import pytest
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: a child interpreter that
+#: imports every module under src/nexus; the hidden-package list comes from uv.lock.
+META_SCANS = ("src/nexus", "uv.lock", "pyproject.toml")
+
 pytestmark = pytest.mark.lint
 
 _PROBE = textwrap.dedent(

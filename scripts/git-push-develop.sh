@@ -72,15 +72,27 @@
 #     --red-fix <reason>          NX_PUSH_RED_FIX (push to develop while a red it did not cause is open and you are
 #                                 neither its owner nor a suspect's pusher; see "Hold your pushes" below)
 #     --proof <file>              A scripts/watched_pytest.py --status file proving a heavy check leg green on this tip's
-#                                 tree (see "Check gate" below). Repeatable; each is checked, none is a skip.
+#                                 tree, or, for docs-readers, on the tree of a commit whose own patches are this tip's over an
+#                                 older base (a rebase; see "Check gate" below). Repeatable; each is checked, none is a skip.
 #     --skip-<check> <reason>     Override ONE check of the check gate, on the record. <check> is file-size, changelog,
 #                                 changelog-coverage, context-budget, ruff, wire-ledger, cloud-leg, plugin-ledger, pg-cluster, docs-readers, write-seam, or
 #                                 check-gate (the whole gate, for a gate that cannot start). Flags only, with no
 #                                 environment twin: an exported variable from an earlier session overrides nothing.
+#     --stage0 <report|enforce>   Stage 0 (see "Stage 0" below): report (the default) lists its reds and the push goes on, enforce refuses
+#                                 a red with exit 16. Flag only.
+#     --skip-stage0 <reason>      Skip stage 0, on the record (PUSH_STAGE0_SKIPPED; the push record's skips carry "stage0").
 #     --ledger-report <reason>    Run the changelog, changelog-coverage, cloud-leg and plugin-ledger checks in report mode (RDR-258 Phase 4): a
 #                                 finding is listed (PUSH_CHECK_REPORT) and not refused, a run that examined nothing still is.
 #                                 On the record like a skip (the push record's skips carry "<check>-report"). A flag only:
 #                                 NX_LEDGER_MODE in the environment is ignored by the gate.
+#     --plan                      Print everything the range origin/develop..HEAD needs, with the command for each, and stop
+#                                 (nexus-zzbtl). Run it from inside your worktree, with no shas: it runs the gate's own selection and
+#                                 the stress leg's report, runs no check, takes no proof, pushes nothing and takes no lock (it runs
+#                                 git fetch and a temporary worktree of the tip, as a push does), and exits 0 once it prints a plan.
+#                                 It lists the checks the push will run, each required proof's three-step recipe (lab-remote, the jar
+#                                 build, watched_pytest), the stress proof as optional, and step 1 of the push command with the
+#                                 proofs added, then its limits (stage 0, the scope-audit step, the scrub gate, the hold, the lock and
+#                                 --skip-* are not predicted). The check gate's refusals and the exit-7 listing end by naming it.
 #   A bad flag exits 64 with PUSH_REFUSED_USAGE before anything is fetched.
 #
 #   A vouched MERGE commit also vouches for everything it merges in (the
@@ -150,6 +162,28 @@
 # body as "red_fix", so the board shows every escape. A push to any other branch writes
 # no record.
 #
+# Stage 0 (nexus-zzbtl.1). The first step after the vouch checks, before the scope audit, the scrub gate, the develop-red hold, the
+# check gate and the lock: scripts/stage0_checks.py runs the seconds-scale checks together (the five RDR-229 census --check scripts, the
+# check gate's light legs, scripts/meta_tests.py, and the Java source walkers when service/ is in the range) and prints every red in one
+# PUSH_STAGE0_REPORT block on stderr. REPORT MODE: the push goes on after the report (--stage0 enforce refuses a red with exit 16).
+# The meta-tests (390 s serial, 179 s at -n 4) are not run in the push. Stage 0 runs their selection on the TIP's tree (a stale manifest is
+# still UNVERIFIED) and reports the leg as deferred (PUSH_STAGE0_DEFERRED; neither green nor red, not refused in enforce mode). After PUSH_OK
+# this script runs scripts/stage0_meta_bg.py launch, which starts a detached job (its own worktree at the tip, new session, output in a log, a
+# verdict file when it ends; on a laptop it runs the meta-tests through lab-remote) and prints PUSH_STAGE0_BACKGROUND meta-tests log=<path> verdict=<path> on stderr. A refused push, the print-only
+# first step of --allowed-paths-from-range (exit 7) and a Ctrl-C start no job. The push never waits for the job and no mode refuses on its
+# verdict; a red is announced by the PUSH_STAGE0_LAST_BACKGROUND line of the next stage 0, and by CI (census tests by the pytest shards, lint
+# tests by the lint bucket). Only an empty outbound range skips the leg (PUSH_STAGE0_SKIPPED meta-tests reason=...).
+# Armed by the remote branch (it carries scripts/stage0_checks.py), as the check gate is. The runner writes a hand-over file for the tip's
+# tree (<TMPDIR>/nx-stage0-<uid>/<tree>.json); the check gate skips a light leg green in it, and a second run on the same tree (the second
+# step of --allowed-paths-from-range) reuses a green leg. Develop only.
+# Class-A report (nexus-zzbtl): after PUSH_OK, after the push lock is released and after the push record is written, this script also starts scripts/class_a_bg.py launch, a detached job
+# with the meta-tests job's lifetime handling (own session, log, kernel-released flock, own worktree of the tip, nice; a 600 s bound and a watchdog over
+# every phase; lab-remote on a laptop; one at a time per checkout). It runs the class_a test files the pushed range reaches through
+# scripts/class_a_report.py and mails the pusher's identity (nx tuple out mailbox/<identity>, read before the lock) the CLASS_A_ITEM lines it found,
+# marked [in a file you changed] or [in a file you did not change], or a note after a timeout or a crash. The launch is bounded (20 s) and its failure is
+# one note; PUSH_CLASS_A_DEFERRED prints only when a job really starts; a refused or print-only push starts none; the job refuses nothing and writes no
+# push-record entry. Armed when the remote branch carries scripts/class_a_report.py.
+#
 # Hold your pushes (RDR-252, nexus-igea9). A push to develop while a red is open on
 # board/ci/nexus-develop--owner is refused (PUSH_REFUSED_DEVELOP_RED, exit 13) unless
 # the pusher owns the red or pushed one of its suspects (`nx ci check-hold` decides);
@@ -178,14 +212,25 @@
 # (bar the one opt-in NX_CLOUDLEG_REAL_RUN skip of the cloud-leg file) are refusals, never passes or skips. Two heavy legs are not
 # run here but need a PROOF (--proof <file>, repeatable: the status file of scripts/watched_pytest.py): the docs-readers
 # selection when docs/ changes, the write-seam behavioural gate when ci.yml's write-seam path filter matches. A proof counts only
-# for the tip's own tree sha, from a checkout with no tracked change and no untracked file but a run's own *.json / *.log, passed,
+# for the tip's own tree sha (a docs-readers proof of another tree counts after a rebase: see CARRIED PROOF below), from a checkout
+# with no tracked change and no untracked file but a run's own *.json / *.log, passed,
 # with the leg's own command (every selected file, exactly one -m with CI's expression, -o addopts= and nothing else that changes
 # the configuration: no -c, --rootdir, -p or other -o, and no -k, --ignore, --deselect, --lf, -x, --co and the like). The refusal
 # prints how to make one: three steps on chas, (a) `lab-remote --host chas! -c lab-s -- true` from a clean worktree at the tip
 # (it warms the copy and prints its path), (b) `ssh nxtest@chas`, cd into that copy, `scripts/build-gate-jar.sh --lab-run lab-m`
 # (the engine build, unwrapped: AGENTS.md rule 13), (c) `lab-remote --host chas! -c lab-m --fetch <docs|seam>.json -- python3
 # scripts/watched_pytest.py --status <file> -- uv run pytest ...`; and the whole re-push line with --proof. An accepted proof is
-# printed (PUSH_PROOF_ACCEPTED: tree, start, duration, host) and its particulars go into the push record body. A red or a missing
+# printed (PUSH_PROOF_ACCEPTED: tree, start, duration, host) and its particulars go into the push record body.
+# CARRIED PROOF (Sam, 2026-12-16): a docs-readers proof whose tree is not the tip's counts when it carries `head` (the commit
+# watched_pytest.py ran on) and the tip's own commits are the proof's own commits over a base that moved forward (the proof's tree
+# is its head's tree; its base is an ancestor of the tip's base; the commits from each base to its end are non-empty, hold no merge
+# and have the same `git patch-id --verbatim` sequence). The gate prints PUSH_PROOF_CARRIED before PUSH_PROOF_ACCEPTED, and the push
+# record names it as a `docs-readers-carried` entry under skips (a record of the carry, not an override; --proof-info has no field for it). It
+# does NOT show that the docs readers pass over the new upstream commits, from any upstream commit (code included: the readers
+# read src, tests and service); a clash shows up as a develop CI red, in the shard matrix on a code push or in test-docs-readers on
+# a docs-only push. Still forcing a rerun: a changed own patch (whitespace included), an extra, missing or reordered own commit,
+# a merge among the own commits, an upstream edit within a hunk's context lines, a new docs-reader test file upstream, and a proof
+# made before the head stamp. (Rule: scripts/_push_proof_carry.py.) A red or a missing
 # proof refuses the push (PUSH_REFUSED_<CHECK>, exit 14) with the command to reproduce it; --skip-<check> '<reason>' (flags only)
 # overrides one, and the reason goes on stdout (PUSH_CHECK_SKIPPED) and into the push record body. THE RELEASE BACK-MERGE into
 # develop carries pyproject.toml, uv.lock, docs and plugin files, so it needs BOTH proofs (docs-readers and write-seam) or
@@ -308,6 +353,9 @@
 #  15  PUSH_REFUSED_CHECK_GATE_ERROR
 #                               the check gate could not run (no usable Python, a temp directory it could not make, a
 #                               worktree it could not add); --skip-check-gate '<reason>' pushes past it, on the record
+#  16  PUSH_REFUSED_STAGE0     --stage0 enforce, and stage 0 found a red or could not run (--skip-stage0 '<reason>' skips it, on the record)
+# 129,130,143 PUSH_ABORTED_STAGE0
+#                               stage 0 was stopped by a HUP, Ctrl-C or TERM: the push stops with that code, in report mode too; nothing was pushed
 #  64  PUSH_REFUSED_USAGE      a flag is unknown, lacks its value, or flags that
 #                               cannot combine were combined; nothing was fetched
 #  11  PUSH_LOCK_RELEASE_FAILED a claim was taken (nx tuple in succeeded)
@@ -399,7 +447,7 @@ _check_cleanup() {
   _check_workdir=""
 }
 _release_push_lock() {
-  [[ -n "$_record_tmp" ]] && rm -f "$_record_tmp"
+  [[ -n "$_record_tmp" ]] && rm -f "$_record_tmp" "$_record_tmp.superseded"
   _check_cleanup
   if [[ -n "$_lock_claim_id" ]]; then
     local out
@@ -419,7 +467,7 @@ trap _release_push_lock EXIT
 # assignment. Parsed before the first remote call: a typo costs nothing.
 _usage_refuse() {
   echo "PUSH_REFUSED_USAGE $*"
-  echo "Flags: --source --remote --branch --allowed-paths --allowed-paths-from --allowed-paths-from-range[=<digest>] --skip-scope-audit --skip-lock --batch-minutes --tenant-check --skip-scrub --red-fix --proof --skip-<check> --ledger-report (see the header of $0)."
+  echo "Flags: --source --remote --branch --allowed-paths --allowed-paths-from --allowed-paths-from-range[=<digest>] --skip-scope-audit --skip-lock --batch-minutes --tenant-check --skip-scrub --red-fix --proof --skip-<check> --ledger-report --stage0 --skip-stage0 --plan (see the header of $0)."
   exit 64
 }
 _vouch_args=()
@@ -429,6 +477,7 @@ _range_digest=""
 _flag_allowed=""
 _flag_allowed_given=0
 _check_proofs=()        # --proof files, in order
+_plan=0                 # --plan: print what the range needs, push nothing
 # The check skips are set by their flags and by nothing else (no NX_PUSH_SKIP_<CHECK> twin: Sam's ruling asked for flags), so a
 # same-named variable inherited from the environment is dropped before the flags are read.
 for _skip_key in FILE_SIZE CHANGELOG CHANGELOG_COVERAGE CONTEXT_BUDGET RUFF WIRE_LEDGER CLOUD_LEG PLUGIN_LEDGER PG_CLUSTER DOCS_READERS WRITE_SEAM CHECK_GATE; do
@@ -437,6 +486,8 @@ done
 # --ledger-report (RDR-258 Phase 4) is a flag and nothing else, for the same reason: a variable inherited from an earlier session
 # must not put the changelog, changelog-coverage, cloud-leg and plugin-ledger checks in report mode.
 unset _CHECK_LEDGER_REPORT
+# --stage0 and --skip-stage0 are flags and nothing else, for the same reason.
+unset _STAGE0_MODE _STAGE0_SKIP
 while [[ $# -gt 0 ]]; do
   _arg="$1"
   case "$_arg" in
@@ -455,6 +506,12 @@ while [[ $# -gt 0 ]]; do
       _has_val=1
     fi
     case "$_name" in
+    --plan)
+      (( ! _has_val )) || _usage_refuse "--plan takes no value, got '$_val'"
+      _plan=1
+      shift
+      continue
+      ;;
     --allowed-paths-from-range)
       if (( _has_val )); then
         [[ "$_val" =~ ^[0-9a-f]{12}$ ]] || _usage_refuse "$_name=<digest> takes the 12 hex digits the bare form printed, got '$_val'"
@@ -468,7 +525,7 @@ while [[ $# -gt 0 ]]; do
       | --skip-scope-audit | --skip-lock | --batch-minutes | --tenant-check | --skip-scrub | --red-fix \
       | --proof | --skip-file-size | --skip-changelog | --skip-changelog-coverage | --skip-context-budget | --skip-ruff | --skip-wire-ledger | --skip-cloud-leg \
       | --skip-plugin-ledger | --skip-pg-cluster | --skip-docs-readers | --skip-write-seam | --skip-check-gate \
-      | --ledger-report) ;;
+      | --ledger-report | --stage0 | --skip-stage0) ;;
     *) _usage_refuse "unknown flag $_name" ;;
     esac
     if (( _has_val )); then
@@ -502,6 +559,12 @@ while [[ $# -gt 0 ]]; do
     --ledger-report)
       [[ -n "${_val//[[:space:]]/}" ]] || _usage_refuse "--ledger-report needs a reason, not blank space: it goes on the push record"
       _CHECK_LEDGER_REPORT="$_val"; _echo_flags+=("$_name" "$_val") ;;
+    --stage0)
+      [[ "$_val" == "report" || "$_val" == "enforce" ]] || _usage_refuse "--stage0 takes report or enforce, got '$_val'"
+      _STAGE0_MODE="$_val"; _echo_flags+=("$_name" "$_val") ;;
+    --skip-stage0)
+      [[ -n "${_val//[[:space:]]/}" ]] || _usage_refuse "--skip-stage0 needs a reason, not blank space: it goes on the push record"
+      _STAGE0_SKIP="$_val"; _echo_flags+=("$_name" "$_val") ;;
     --batch-minutes) NX_PUSH_BATCH_MINUTES="$_val" ;;
     --tenant-check)
       [[ "$_val" == "0" || "$_val" == "1" ]] || _usage_refuse "--tenant-check takes 0 or 1, got '$_val'"
@@ -526,6 +589,9 @@ while [[ $# -gt 0 ]]; do
     ;;
   esac
 done
+if (( _plan )) && [[ ${#_vouch_args[@]} -gt 0 ]]; then
+  _usage_refuse "--plan takes no shas: it plans the remote branch..HEAD (or the --source you give)"
+fi
 if (( _range_allowlist && _flag_allowed_given )); then
   _usage_refuse "--allowed-paths-from-range cannot be combined with --allowed-paths or --allowed-paths-from"
 fi
@@ -543,7 +609,15 @@ fi
 
 remote="${NX_PUSH_REMOTE:-origin}"
 branch="${NX_PUSH_BRANCH:-develop}"
-source="${NX_PUSH_SOURCE:-refs/heads/$branch}"
+# --plan plans what is checked out (HEAD), the case it is for: a session's own worktree. A push reads the local branch unless told otherwise.
+if (( _plan )); then source="${NX_PUSH_SOURCE:-HEAD}"; else source="${NX_PUSH_SOURCE:-refs/heads/$branch}"; fi
+# The command a refusal names to see what THIS push needs: --plan with this push's own source, remote and branch (the plan's defaults are
+# HEAD, origin and develop, so only a value that differs is spelled out).
+_plan_command="scripts/git-push-develop.sh"
+[[ "$source" == "HEAD" ]] || _plan_command+=" --source $(printf '%q' "$source")"
+[[ "$remote" == "origin" ]] || _plan_command+=" --remote $(printf '%q' "$remote")"
+[[ "$branch" == "develop" ]] || _plan_command+=" --branch $(printf '%q' "$branch")"
+_plan_command+=" --plan"
 
 git rev-parse --show-toplevel >/dev/null
 
@@ -572,6 +646,8 @@ while IFS= read -r sha; do
 done < <(git rev-list "refs/remotes/$remote/$branch..$tip")
 
 vouched=()
+# --plan vouches for the whole range: it pushes nothing, so the foreign and stale refusals have nothing to guard.
+if (( _plan )); then vouched=("${range[@]+"${range[@]}"}"); fi
 for arg in "$@"; do
   if ! full="$(git rev-parse -q --verify "$arg^{commit}")"; then
     echo "PUSH_REFUSED_BAD_SHA $arg does not resolve to a commit"
@@ -624,6 +700,121 @@ if [[ ${#stale[@]} -gt 0 ]]; then
   done
   echo "Re-read the range: the commit was already pushed, rebased away, or is on another branch."
   exit 3
+fi
+
+# ── Stage 0 (nexus-zzbtl.1) ──────────────────────────────────────────────
+# See "Stage 0" in the header. Placed before the scope audit, the scrub gate, the hold and the lock: the cheap checks come first and all of
+# their reds are listed once. Report mode (the default) never stops the push; --stage0 enforce refuses a red (exit 16). The Python helpers
+# and the two record arrays below are shared with the check gate further down.
+# It also runs on the print-only first step of --allowed-paths-from-range (exit 7, nothing pushed), on purpose: the pusher gets the report
+# while reading the file list, and the second step (the push) reuses the greens from the hand-over file instead of running them again.
+_check_skip_records=()   # "check=reason" for each check overridden by name, and "<leg>-carried=<text>" for a carried proof; the push record carries them
+_check_proof_records=()  # "leg=tree12,started,seconds,host" for each proof accepted; the push record carries them
+_check_python_ok() {
+  "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
+}
+_check_python_find() {
+  local cand top common
+  if [[ -n "${NX_PUSH_CHECK_PYTHON:-}" ]]; then
+    _check_python_ok "$NX_PUSH_CHECK_PYTHON" && { printf '%s' "$NX_PUSH_CHECK_PYTHON"; return 0; }
+    return 1
+  fi
+  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  # A linked worktree has no .venv of its own: the primary checkout's serves (the check gate's pytest_python does the same), and a
+  # python3.x with no pyvenv.cfg would give the detached meta-tests job no environment to run in.
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  for cand in "${top:+$top/.venv/bin/python}" "${common:+${common%/.git}/.venv/bin/python}" python3.13 python3.12 python3.11 python3; do
+    [[ -n "$cand" ]] || continue
+    if [[ "$cand" == */* ]]; then [[ -x "$cand" ]] || continue; else command -v "$cand" >/dev/null 2>&1 || continue; fi
+    _check_python_ok "$cand" && { printf '%s' "$cand"; return 0; }
+  done
+  return 1
+}
+# ── --plan ────────────────────────────────────────────────────────────────
+# Print what the outbound range needs (scripts/_push_check_plan.py, through push_check_gate.py --plan) and stop: before stage 0, the scope
+# audit, the scrub gate, the hold and the lock, none of which a plan needs. Nothing is pushed, recorded or run; the exit is the gate's (0).
+if (( _plan )); then
+  if [[ "$branch" != "develop" ]]; then
+    echo "PUSH_PLAN $branch is not develop: the check gate runs on develop pushes only"
+    exit 0
+  fi
+  _plan_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  _check_py="$(_check_python_find || true)"
+  if [[ ! -f "$_script_dir/push_check_gate.py" || -z "$_plan_root" || -z "$_check_py" ]]; then
+    echo "PUSH_PLAN cannot plan: no scripts/push_check_gate.py beside this script, no checkout, or no Python 3.11 or newer (NX_PUSH_CHECK_PYTHON)"
+    exit 15
+  fi
+  _check_workdir="$(mktemp -d "${TMPDIR:-/tmp}/push-check-gate.XXXXXX" 2>/dev/null || true)"
+  [[ -n "$_check_workdir" && -d "$_check_workdir" ]] || { _check_workdir=""; echo "PUSH_PLAN cannot plan: no temp directory (TMPDIR=${TMPDIR:-/tmp})"; exit 15; }
+  _plan_prefix="scripts/git-push-develop.sh ${_echo_flag_text}"
+  [[ " ${_echo_flags[*]-} " == *" --source "* ]] || _plan_prefix+="--source $source "
+  _plan_prefix+="--allowed-paths-from-range"
+  _plan_code=0
+  "$_check_py" "$_script_dir/push_check_gate.py" --plan --repo "$_plan_root" --base "refs/remotes/$remote/$branch" --tip "$tip" \
+    --workdir "$_check_workdir" --python "$_check_py" --repush-prefix "$_plan_prefix" \
+    --repush-suffix "$(git rev-list --reverse "refs/remotes/$remote/$branch..$tip" | tr '\n' ' ' | sed 's/ $//')" || _plan_code=$?
+  exit "$_plan_code"
+fi
+
+_stage0_results=""   # the hand-over file stage 0 wrote for this tree; the check gate skips the light legs it holds green
+_s0_py=""; _s0_root=""   # the interpreter and checkout stage 0 ran with (the meta-tests job is launched with them after PUSH_OK)
+_s0_launch_tip=""; _s0_launch_tree=""; _s0_launch_base=""   # what stage 0 deferred: the commit, its tree and the base to judge it against
+if [[ "$branch" == "develop" ]]; then
+  _s0_mode="${_STAGE0_MODE:-report}"
+  _s0_code=0
+  _s0_why=""
+  if [[ -n "${_STAGE0_SKIP:-}" ]]; then
+    echo "PUSH_STAGE0_SKIPPED reason=${_STAGE0_SKIP}" >&2
+    _check_skip_records+=("stage0=${_STAGE0_SKIP}")
+  elif ! git cat-file -e "refs/remotes/$remote/$branch:scripts/stage0_checks.py" 2>/dev/null; then
+    echo "PUSH_STAGE0_SKIPPED reason=stage 0 is not armed here: $remote/$branch has no scripts/stage0_checks.py" >&2
+  else
+    _s0_py="$(_check_python_find || true)"
+    _s0_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [[ ! -f "$_script_dir/stage0_checks.py" ]]; then
+      _s0_code=127; _s0_why="$_script_dir/stage0_checks.py is missing from this checkout"
+    elif [[ -z "$_s0_py" || -z "$_s0_root" ]]; then
+      _s0_code=127; _s0_why="no Python 3.11 or newer, or no checkout to read"
+    elif ! _check_workdir="$(mktemp -d "${TMPDIR:-/tmp}/push-check-gate.XXXXXX" 2>/dev/null)" || [[ ! -d "$_check_workdir" ]]; then
+      _check_workdir=""; _s0_code=127; _s0_why="no temp directory (TMPDIR=${TMPDIR:-/tmp})"
+    else
+      # set -e: a failed rev-parse must not end the push here; with no tree id there is no hand-over file and stage 0 still runs.
+      _s0_tree="$(git rev-parse "$tip^{tree}" 2>/dev/null || true)"
+      [[ -z "$_s0_tree" ]] || _stage0_results="${TMPDIR:-/tmp}/nx-stage0-$(id -u 2>/dev/null || echo 0)/${_s0_tree}.json"
+      _s0_args=(--repo "$_s0_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_s0_py")
+      [[ -z "$_stage0_results" ]] || _s0_args+=(--handover "$_stage0_results" --reuse-green)
+      [[ "$_s0_mode" != "enforce" ]] || _s0_args+=(--enforce)
+      # The meta-tests do not run in the push. Stage 0 runs their selection on the tip's tree and leaves the tip, tree and base to judge in the
+      # note file; the detached job is started below, after PUSH_OK, so a refused push, the print-only first step and a Ctrl-C start none.
+      _s0_note="$_check_workdir/meta-launch.txt"
+      _s0_args+=(--meta-background --launch-note "$_s0_note")
+      "$_s0_py" "$_script_dir/stage0_checks.py" "${_s0_args[@]}" >&2 || _s0_code=$?
+      if [[ -f "$_s0_note" ]]; then
+        _s0_launch_tip="$(sed -n '/^tip=/{s/^tip=//p;q;}' "$_s0_note" 2>/dev/null)" || _s0_launch_tip=""
+        _s0_launch_tree="$(sed -n '/^tree=/{s/^tree=//p;q;}' "$_s0_note" 2>/dev/null)" || _s0_launch_tree=""
+        _s0_launch_base="$(sed -n '/^base=/{s/^base=//p;q;}' "$_s0_note" 2>/dev/null)" || _s0_launch_base=""
+      fi
+      _check_cleanup
+    fi
+    if (( _s0_code == 129 || _s0_code == 130 || _s0_code == 143 )); then
+      # Stage 0 exits 128 + the signal when a HUP, Ctrl-C or TERM stopped it. That is the pusher stopping the push, not stage 0 failing to run:
+      # report mode must not go on to the lock and the push (it did while stage 0 exited 2 on a Ctrl-C).
+      echo "PUSH_ABORTED_STAGE0 stage 0 was stopped by a signal (exit $_s0_code); nothing was pushed." >&2
+      exit "$_s0_code"
+    fi
+    if (( _s0_code != 0 )); then
+      if [[ "$_s0_mode" == "enforce" ]]; then
+        if (( _s0_code == 1 )); then
+          echo "PUSH_REFUSED_STAGE0 stage 0 found a red and --stage0 enforce refuses on one (the report is above)."
+        else
+          echo "PUSH_REFUSED_STAGE0 stage 0 could not run to a verdict (exit $_s0_code${_s0_why:+: $_s0_why})."
+        fi
+        echo "  override, on the record: --skip-stage0 '<reason>' (or drop --stage0 enforce for report mode)"
+        exit 16
+      fi
+      echo "PUSH_STAGE0_UNCHECKED stage 0 did not run to a verdict (exit $_s0_code${_s0_why:+: $_s0_why}); report mode, so the push goes on" >&2
+    fi
+  fi
 fi
 
 # True when the allowlist matches every file, so the audit would prove
@@ -720,6 +911,10 @@ _range_show() {
     echo
     echo "The audit cannot catch a file that is in your commit by mistake (nexus-bbriq): the list"
     echo "is derived from your commits, so your read of it is the check."
+    echo
+    echo "Before the confirmed push: what the check gate will ask for (proofs, with their commands), without running it:"
+    echo
+    echo "    $_plan_command"
   }
   exit 7
 }
@@ -873,7 +1068,9 @@ fi
 # push records. A refusal is PUSH_REFUSED_DEVELOP_RED on stdout and exit 13, which this script passes on.
 # --red-fix '<reason>' (env NX_PUSH_RED_FIX) pushes past it, on the record: the command prints one
 # PUSH_RED_FIX_APPLIED line (PUSH_RED_FIX_UNNEEDED when nothing held the push), and this script passes the
-# reason to `nx ci record-push`, which writes it into the push record body. A check that cannot be made (no installed nx, a read that failed, an nx that has no such
+# reason to `nx ci record-push`, which writes it into the push record body. After a refusal, _red_superseded_check asks this
+# checkout's nexus.ci_red_superseded whether the red's failed jobs have since rerun green on a later push; if so the push goes on
+# (PUSH_RED_SUPERSEDED, no --red-fix), and the lift goes into the push record as a red-superseded skip. A check that cannot be made (no installed nx, a read that failed, an nx that has no such
 # command or crashes, or one past NX_PUSH_GATE_TIMEOUT_S, default 20 s) is one PUSH_GATE_UNCHECKED line on
 # stderr and the push goes on: the gate holds a push for a red it can name, not for its own fault.
 # Develop only.
@@ -898,7 +1095,58 @@ _bounded() {
   wait "$pid"
 }
 
+# _red_superseded_check: after a refusal, ask this checkout's own nexus.ci_red_superseded (the installed nx keeps the identity
+# checks and the override) whether the red's failed jobs have since rerun green on a later develop push (directive: T2
+# nexus/sam-directive-release-time-low-hanging-fruit-2026-12-16). Sets _superseded_line to its one PUSH_RED_SUPERSEDED line and
+# _superseded_tip to the red's tip; anything else (no Python or source, a crash, a timeout, no marker, a bad line) leaves them
+# empty and the refusal stands. Its reasons go to stderr.
+_superseded_line=""
+_superseded_tip=""
+_red_superseded_check() {
+  local src py out rc=0 line="" last
+  _superseded_line=""
+  _superseded_tip=""
+  [[ "${NX_PUSH_SUPERSEDED_CHECK:-1}" != "0" ]] || return 0   # NX_PUSH_SUPERSEDED_CHECK=0: not asked (a test never reads a live board)
+  src="$_script_dir/../src"
+  if [[ ! -f "$src/nexus/ci_red_superseded.py" ]]; then
+    echo "PUSH_GATE_UNCHECKED $src/nexus/ci_red_superseded.py is missing from this checkout; the superseded-red check was not made" >&2
+    return 0
+  fi
+  py="$(_check_python_find || true)"
+  if [[ -z "$py" ]]; then
+    echo "PUSH_GATE_UNCHECKED no Python 3.11 or newer for the superseded-red check; it was not made" >&2
+    return 0
+  fi
+  out="$_gate_file.superseded"   # beside the gate's temp file, which the EXIT trap removes with it
+  # PYTHONPATH puts this checkout's src ahead of any editable install, and PYTHONSAFEPATH keeps the working directory off
+  # sys.path, so the code that runs is the code beside this script, whatever the caller's PYTHONPATH or directory holds.
+  _bounded "$_gate_limit" "$out" env "PYTHONPATH=$src${PYTHONPATH:+:$PYTHONPATH}" PYTHONSAFEPATH=1 "$py" -m nexus.ci_red_superseded \
+    --base "nexus-$branch" --budget-s "$(( _gate_limit > 7 ? _gate_limit - 6 : 1 ))" || rc=$?
+  if (( rc == 124 )); then
+    echo "PUSH_GATE_UNCHECKED the superseded-red check ran past ${_gate_limit}s and was stopped; the refusal stands" >&2
+  else
+    if (( rc == 0 )); then
+      line="$(grep -m1 '^PUSH_RED_SUPERSEDED ' "$out" || true)"
+      if [[ "$line" =~ ^PUSH_RED_SUPERSEDED\ ([0-9a-f]{40})\ by\ ([0-9a-f]{40})\ jobs=(.+)$ ]]; then
+        _superseded_line="$line"
+        _superseded_tip="${BASH_REMATCH[1]}"
+        # The push record carries the lift (as it carries --red-fix), so it can be read after the board's rows expire.
+        _check_skip_records+=("red-superseded=${BASH_REMATCH[1]:0:12} by ${BASH_REMATCH[2]:0:12} jobs=${BASH_REMATCH[3]}")
+      else
+        line=""
+      fi
+    fi
+    while IFS= read -r last; do
+      [[ -n "${last//[[:space:]]/}" && "$last" != "$line" ]] || continue
+      echo "$last" >&2
+    done < "$out"
+  fi
+  rm -f "$out"
+  return 0
+}
+
 _red_fix_escape=""   # the --red-fix reason once the hold was actually overridden; the push record carries it (Sam, 2026-11-22)
+_release_ci_report=""   # the release-PR CI count line nx ci check-hold printed (nexus-zzbtl.11); the push record carries it
 _gate_nx="${_nx_bin:-}"
 if [[ "$branch" == "develop" ]]; then
   [[ -n "$_gate_nx" ]] || _gate_nx="$(installed_nx_resolve || true)"
@@ -920,21 +1168,28 @@ if [[ "$branch" == "develop" ]]; then
       # takes, as PUSH_HOLD_REPORT release-pr-ci lines in the summary. Report mode, owner release: the push goes on. An
       # installed nx older than the flag exits 2 "No such option"; the check is then run again without it, so the red hold
       # is still checked.
-      _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" --release-pr-ci || _gate_code=$?
+      # The command is told its bound (NX_PUSH_GATE_BUDGET_S) and measures the release-PR probe against what is left of it, so a
+      # slow red read plus a slow gh cannot get nx killed (exit 124) with a computed refusal unprinted.
+      NX_PUSH_GATE_BUDGET_S="$_gate_limit" _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" --release-pr-ci || _gate_code=$?
       # Click words it "No such option: --release-pr-ci" or "No such option '--release-pr-ci'." by version.
       if (( _gate_code == 2 )) && grep -Eq -- "No such option:? '?--release-pr-ci" "$_gate_file"; then
         _gate_code=0
         echo "PUSH_GATE_UNCHECKED release-pr-ci the installed client predates --release-pr-ci; the release-PR CI report was not made (the red hold is checked)" >&2
-        _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
+        NX_PUSH_GATE_BUDGET_S="$_gate_limit" _bounded "$_gate_limit" "$_gate_file" "$_gate_nx" "${_gate_args[@]}" || _gate_code=$?
       fi
+      if (( _gate_code == 13 )); then _red_superseded_check; fi
       if (( _gate_code == 0 || _gate_code == 13 )); then
-        # The command's own lines: PUSH_GATE_UNCHECKED is a warning (stderr), everything else is the push summary.
+        # The command's own lines: PUSH_GATE_UNCHECKED is a warning (stderr), everything else is the push summary. When the
+        # red was found superseded, the refusal block it printed is the hold that was lifted: stderr too, so only the report
+        # lines and the supersession reach the summary.
         while IFS= read -r _gate_line; do
           [[ -n "${_gate_line//[[:space:]]/}" ]] || continue
-          if [[ "$_gate_line" == PUSH_GATE_UNCHECKED* ]]; then
+          if [[ "$_gate_line" == PUSH_GATE_UNCHECKED* ]] || { [[ -n "$_superseded_line" ]] && [[ "$_gate_line" != PUSH_HOLD_REPORT* ]]; }; then
             echo "$_gate_line" >&2
           else
             echo "$_gate_line"
+            # The count line of the release-PR report (nexus.ci_release_pr.COUNT_TOPIC): the push record carries its text.
+            if [[ "$_gate_line" == "PUSH_HOLD_REPORT release-pr-ci-count "* ]]; then _release_ci_report="${_gate_line#PUSH_HOLD_REPORT release-pr-ci-count }"; fi
             # The marker nx ci check-hold prints for an override (nexus.ci_push_gate.RED_FIX_APPLIED), matched as a line
             # prefix and nothing else: the reason after it is free text. The flag nothing needed prints another marker.
             if [[ "$_gate_line" == "PUSH_RED_FIX_APPLIED "* ]]; then _red_fix_escape="${NX_PUSH_RED_FIX:-}"; fi
@@ -948,7 +1203,11 @@ if [[ "$branch" == "develop" ]]; then
       fi
       rm -f "$_gate_file"
       _record_tmp=""
-      if (( _gate_code == 13 )) && [[ -z "$_red_fix_escape" ]]; then exit 13; fi
+      if [[ -n "$_superseded_line" ]]; then
+        echo "$_superseded_line"
+        echo "  the hold is lifted: the red's failed jobs reran green on a later push. The board stays red until the engine posts its clear; the red's owner can acknowledge it with: nx ci ack $_superseded_tip"
+      fi
+      if (( _gate_code == 13 )) && [[ -z "$_red_fix_escape" && -z "$_superseded_line" ]]; then exit 13; fi
     fi
   fi
 fi
@@ -957,30 +1216,12 @@ fi
 # See "Check gate" in the header. The logic is scripts/push_check_gate.py, found beside this script (this script's own
 # checkout, like the scope audit's helper); it reads the TIP's tree, which it materialises under a temp directory this
 # script owns, so the EXIT trap can remove the tree even when the gate is killed. It needs Python 3.11 or newer: NX_PUSH_CHECK_PYTHON
-# when set (and then it must work, no fallback), else this checkout's .venv, else python3.13/3.12/3.11/python3.
+# when set (and then it must work, no fallback), else this checkout's .venv, else the primary checkout's .venv, else python3.13/3.12/3.11/python3.
 # stdout carries the refusal and the PUSH_CHECK_SKIPPED lines (this script's summary); the rest is on stderr.
-_check_skip_records=()   # "check=reason" for each check overridden by name; the push record carries them
-_check_proof_records=()  # "leg=tree12,started,seconds,host" for each proof accepted; the push record carries them
-_check_python_ok() {
-  "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
-}
-_check_python_find() {
-  local cand top
-  if [[ -n "${NX_PUSH_CHECK_PYTHON:-}" ]]; then
-    _check_python_ok "$NX_PUSH_CHECK_PYTHON" && { printf '%s' "$NX_PUSH_CHECK_PYTHON"; return 0; }
-    return 1
-  fi
-  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  for cand in "${top:+$top/.venv/bin/python}" python3.13 python3.12 python3.11 python3; do
-    [[ -n "$cand" ]] || continue
-    if [[ "$cand" == */* ]]; then [[ -x "$cand" ]] || continue; else command -v "$cand" >/dev/null 2>&1 || continue; fi
-    _check_python_ok "$cand" && { printf '%s' "$cand"; return 0; }
-  done
-  return 1
-}
 _check_gate_error() {
   echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate could not run: $*"
   echo "  override, on the record: --skip-check-gate '<reason>'"
+  echo "  what this push needs, without running anything: $_plan_command"
   exit 15
 }
 if [[ "$branch" == "develop" ]]; then
@@ -991,12 +1232,13 @@ if [[ "$branch" == "develop" ]]; then
   else
     [[ -f "$_check_gate_script" ]] || _check_gate_error "$_check_gate_script is missing from this checkout"
     _check_py="$(_check_python_find || true)"
-    [[ -n "$_check_py" ]] || _check_gate_error "no Python 3.11 or newer (tried NX_PUSH_CHECK_PYTHON, this checkout's .venv, python3.13 to python3); run uv sync, or set NX_PUSH_CHECK_PYTHON"
+    [[ -n "$_check_py" ]] || _check_gate_error "no Python 3.11 or newer (tried NX_PUSH_CHECK_PYTHON, this checkout's .venv, then the primary checkout's .venv, then python3.13 to python3); run uv sync, or set NX_PUSH_CHECK_PYTHON"
     _check_workdir="$(mktemp -d "${TMPDIR:-/tmp}/push-check-gate.XXXXXX" 2>/dev/null || true)"
     [[ -n "$_check_workdir" && -d "$_check_workdir" ]] || { _check_workdir=""; _check_gate_error "no temp directory for the tip's tree (TMPDIR=${TMPDIR:-/tmp})"; }
     _check_args=(--repo "$_scrub_root" --base "refs/remotes/$remote/$branch" --tip "$tip" --workdir "$_check_workdir" --python "$_check_py")
     for _check_proof in "${_check_proofs[@]+"${_check_proofs[@]}"}"; do _check_args+=(--proof "$_check_proof"); done
     [[ -z "${_CHECK_LEDGER_REPORT:-}" ]] || _check_args+=(--ledger-report "$_CHECK_LEDGER_REPORT")
+    [[ -z "$_stage0_results" ]] || _check_args+=(--stage0-results "$_stage0_results")
     for _check_name in file-size changelog changelog-coverage context-budget ruff wire-ledger cloud-leg plugin-ledger pg-cluster docs-readers write-seam; do
       _check_var="_CHECK_SKIP_$(printf '%s' "${_check_name//-/_}" | tr '[:lower:]' '[:upper:]')"
       [[ -z "${!_check_var:-}" ]] || _check_args+=(--skip "$_check_name=${!_check_var}")
@@ -1008,7 +1250,7 @@ if [[ "$branch" == "develop" ]]; then
     elif [[ -n "${NX_PUSH_ALLOWED_PATHS:-}" ]]; then
       _repush_prefix+="--allowed-paths $(printf '%q' "$NX_PUSH_ALLOWED_PATHS") "
     fi
-    _check_args+=(--repush-prefix "${_repush_prefix% }" --repush-suffix "$_vouch_text")
+    _check_args+=(--repush-prefix "${_repush_prefix% }" --repush-suffix "$_vouch_text" --plan-command "$_plan_command")
     _check_out="$_check_workdir/gate.out"
     _check_code=0
     "$_check_py" "$_check_gate_script" "${_check_args[@]}" >"$_check_out" || _check_code=$?
@@ -1023,6 +1265,10 @@ if [[ "$branch" == "develop" ]]; then
         # override like a skip, and goes in the record as "<check>-report=<reason>".
         _check_rest="${_check_line#PUSH_CHECK_LEDGER_MODE }"
         _check_skip_records+=("${_check_rest%% *}-report=${_check_rest#* reason=}")
+      elif [[ "$_check_line" == "PUSH_PROOF_CARRIED "* ]]; then
+        # "PUSH_PROOF_CARRIED <leg> from tree X to tree Y, N upstream commits (...)": the record names the carry as "<leg>-carried=<text>".
+        _check_rest="${_check_line#PUSH_PROOF_CARRIED }"
+        _check_skip_records+=("${_check_rest%% *}-carried=${_check_rest#* }")
       elif [[ "$_check_line" == "PUSH_PROOF_ACCEPTED "* ]]; then
         # "PUSH_PROOF_ACCEPTED <leg> tree=<12> started_at=<iso> elapsed_s=<n> host=<h> file=<f>": no field holds a space.
         read -r _ _pp_leg _pp_tree _pp_start _pp_secs _pp_host _ <<<"$_check_line"
@@ -1035,8 +1281,24 @@ if [[ "$branch" == "develop" ]]; then
     case "$_check_code" in
     0) ;;
     14 | 15) exit "$_check_code" ;;
-    *) echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate failed (exit $_check_code) before it could judge the tip" ; echo "  override, on the record: --skip-check-gate '<reason>'"; exit 15 ;;
+    *) echo "PUSH_REFUSED_CHECK_GATE_ERROR the check gate failed (exit $_check_code) before it could judge the tip" ; echo "  override, on the record: --skip-check-gate '<reason>'"; echo "  what this push needs, without running anything: $_plan_command"; exit 15 ;;
     esac
+  fi
+fi
+
+# The class-A report (nexus-zzbtl) takes minutes, so it is not a check of this gate: after PUSH_OK, and after the push lock is released, it runs as a
+# detached job (scripts/class_a_bg.py, started below next to the stage-0 meta-tests job and kept alive the same way), judges the pushed tip's tree, and
+# mails the pusher what it found. Armed when the remote branch carries scripts/class_a_report.py and this checkout the job; develop only. The pusher's
+# identity is read HERE, before the lock (it does not change, and `nx identity show` must not run under the lock), at most 5 s.
+_ca_py=""; _ca_root=""; _ca_nx=""; _ca_to=""
+if [[ "$branch" == "develop" && -f "$_script_dir/class_a_bg.py" ]] && git cat-file -e "refs/remotes/$remote/$branch:scripts/class_a_report.py" 2>/dev/null; then
+  _ca_py="$(_check_python_find || true)"
+  _ca_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  if [[ -n "$_ca_py" && -n "$_ca_root" ]]; then
+    _ca_nx="$(installed_nx_resolve || true)"
+    _ca_to="$("$_ca_py" "$_script_dir/class_a_bg.py" identity --nx "$_ca_nx" 2>/dev/null | head -n 1 || true)"
+  else
+    _ca_py=""; _ca_root=""
   fi
 fi
 
@@ -1145,6 +1407,17 @@ _record_base="$(git rev-parse -q --verify "refs/remotes/$remote/$branch^{commit}
 NX_PUSH_VIA_SCRIPT=1 git push -q "$remote" "$tip:refs/heads/$branch"
 echo "PUSH_OK n=${#range[@]} tip=$tip"
 
+# The meta-tests job (nexus-zzbtl.1): stage 0 deferred it to here, so it starts only for a push that landed. It judges the tip's tree in its own
+# worktree, detached (new session, output in a log), and nothing here waits for it or can fail the push: its one line goes on stderr, and so does
+# a failure to start it. Its verdict is announced by the PUSH_STAGE0_LAST_BACKGROUND line of the next stage 0, and by CI.
+if [[ -n "$_s0_launch_tip" && -n "$_s0_launch_tree" && -n "$_s0_launch_base" && -n "$_s0_py" && -n "$_s0_root" ]]; then
+  _s0_launch_dir=()
+  [[ -z "$_stage0_results" ]] || _s0_launch_dir=(--dir "$(dirname "$_stage0_results")")
+  "$_s0_py" "$_script_dir/stage0_meta_bg.py" launch --repo "$_s0_root" --python "$_s0_py" --tip "$_s0_launch_tip" --tree "$_s0_launch_tree" \
+    --base "$_s0_launch_base" ${_s0_launch_dir[@]+"${_s0_launch_dir[@]}"} >&2 \
+    || echo "PUSH_STAGE0_BACKGROUND_FAILED meta-tests job was not started (exit $?); the push landed" >&2
+fi
+
 # The lock is released now, before the push record, so a slow tuple space while the record is written
 # never keeps other sessions' pushes waiting. The EXIT trap then finds no claim and does nothing.
 _release_push_lock
@@ -1192,6 +1465,16 @@ _write_legacy_record() {
   fi
 }
 
+# One summary line, only when a develop-red hold was lifted: whether the push record carries the lift (skips: red-superseded).
+_superseded_record_note() {
+  [[ -n "$_superseded_line" ]] || return 0
+  if [[ "$1" == yes ]]; then
+    echo "  the lift of the develop-red hold is in the push record (skips: red-superseded)"
+  else
+    echo "  the lift of the develop-red hold is NOT in the push record (no record was written with its skips)"
+  fi
+}
+
 _write_push_record() {
   [[ "$branch" == "develop" ]] || return 0
   local nxbin="${_nx_bin:-}" limit="${NX_PUSH_RECORD_TIMEOUT_S:-20}" outfile code=0 last status legacy=0
@@ -1201,26 +1484,42 @@ _write_push_record() {
   [[ -n "$nxbin" ]] || nxbin="$(installed_nx_resolve || true)"
   if [[ -z "$nxbin" ]]; then
     _record_report "PUSH_RECORD_SKIPPED: nx is not installed on PATH (only a dev-checkout or venv copy, or none); the push stands"
+    _superseded_record_note no
     return 0
   fi
-  outfile="$(mktemp "${TMPDIR:-/tmp}/push-record.XXXXXX")" || { _record_report "PUSH_RECORD_FAILED no temp file (the push stands)"; return 0; }
+  outfile="$(mktemp "${TMPDIR:-/tmp}/push-record.XXXXXX")" || { _record_report "PUSH_RECORD_FAILED no temp file (the push stands)"; _superseded_record_note no; return 0; }
   _record_tmp="$outfile"
   local args=(ci record-push --base "nexus-$branch" --from-sha "$_record_base" --to-sha "$tip" --count "${#range[@]}")
   [[ -z "$_red_fix_escape" ]] || args+=(--red-fix "$_red_fix_escape")
-  local extra_args=() entry
+  local extra_args=() entry skips_dropped=0
   for entry in "${_check_skip_records[@]+"${_check_skip_records[@]}"}"; do extra_args+=(--skip "$entry"); done
   for entry in "${_check_proof_records[@]+"${_check_proof_records[@]}"}"; do extra_args+=(--proof-info "$entry"); done
-  _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" || code=$?
-  # An installed nx that predates `--skip` and `--proof-info` answers "No such option" (exit 2): write the record without them
+  [[ -z "$_release_ci_report" ]] || extra_args+=(--release-ci "$_release_ci_report")
+  # The pusher joins the group that serves the base (push-train, nexus-develop) when it is a seat and not yet a member: the
+  # owner of a red is the earliest suspect's pusher only if it is on that roster, and pushing joined no one, so a seat that
+  # never ran `nx group join` had its own reds go to the leader. NX_PUSH_GROUP names another group; empty turns the join off.
+  # The command joins after it writes the record and prints PUSH_GROUP_JOINED, _JOIN_FAILED, _JOIN_SKIPPED or _NOT_JOINED (relayed below).
+  local join_args=() join_group="${NX_PUSH_GROUP-push-train}" group_lines="" gl
+  [[ -z "$join_group" ]] || join_args=(--join-group "$join_group")
+  _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" "${join_args[@]+"${join_args[@]}"}" || code=$?
+  # An installed nx that has the other options but predates `--join-group`: write the record with them, without the join.
+  if (( code == 2 && ${#join_args[@]} > 0 )) && grep -q "No such option" "$outfile" && grep -q -- "--join-group" "$outfile"; then
+    echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --join-group': this push joined no group (upgrade nx: scripts/reinstall-tool.sh)" >&2
+    code=0
+    _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" "${extra_args[@]+"${extra_args[@]}"}" || code=$?
+  fi
+  # An installed nx that predates `--skip`, `--proof-info` and `--release-ci` answers "No such option" (exit 2): write the record without them
   # rather than lose it, and say so, since the board then lacks them (the push summary above still names them).
   if (( code == 2 && ${#extra_args[@]} > 0 )) && grep -q "No such option" "$outfile"; then
-    echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --skip' or '--proof-info': the record was written without the check overrides and proofs (upgrade nx: scripts/reinstall-tool.sh)" >&2
+    echo "PUSH_RECORD_NOTE the installed CLI lacks 'nx ci record-push --skip', '--proof-info' or '--release-ci': the record was written without the check overrides, proofs and release-PR CI count (upgrade nx: scripts/reinstall-tool.sh)" >&2
+    skips_dropped=1
     code=0
     _bounded "$limit" "$outfile" "$nxbin" "${args[@]}" || code=$?
   fi
   # The last non-empty line: nx prints its own log lines first, its status or error last.
   last="$(grep -v '^[[:space:]]*$' "$outfile" | tail -n 1 || true)"
   status="$(grep '^PUSH_RECORD_' "$outfile" | tail -n 1 || true)"
+  group_lines="$(grep '^PUSH_GROUP_' "$outfile" || true)"
   # Exit 2 is click's usage error: an old nx ("No such command") and a refused base look alike but for the words.
   if (( code == 2 )) && grep -q "No such command" "$outfile"; then legacy=1; fi
   rm -f "$outfile"
@@ -1234,9 +1533,54 @@ _write_push_record() {
   elif [[ "$status" != PUSH_RECORD_OK* ]]; then
     _record_report "${status:0:600}"
   fi
+  # The join's own lines: a status line (joined, failed, skipped) is shown on stdout and stderr like a record problem; a
+  # PUSH_GROUP_NOT_JOINED note (the group is gone or serves something else) is a fault to see but not a push result, so stderr only.
+  while IFS= read -r gl; do
+    if [[ -z "$gl" ]]; then continue
+    elif [[ "$gl" == PUSH_GROUP_NOT_JOINED* ]]; then echo "${gl:0:400}" >&2
+    else _record_report "${gl:0:400}"; fi
+  done <<< "$group_lines"
+  # The lifted hold is claimed to be in the record only when this write carried the skips (not an nx that dropped them, not a
+  # failed or legacy write), so the summary never says the record names a lift it does not.
+  if (( legacy || skips_dropped || code != 0 )) || [[ -z "$status" ]]; then _superseded_record_note no; else _superseded_record_note yes; fi
   return 0
 }
 _write_push_record || true
+
+# The class-A report job (nexus-zzbtl): started only for a push that landed, after the lock is released and AFTER the push record is written (a slow or
+# hung launch cannot delay it), detached like the meta-tests job above (scripts/class_a_bg.py: its own session, a log, a flock the kernel releases, a
+# 600 s bound with a watchdog over every phase, its own worktree of the tip). It mails the pusher's identity, resolved before the lock. The launch itself
+# is bounded (NX_PUSH_CLASS_A_LAUNCH_TIMEOUT_S, default 20 s); nothing here waits for the job or can fail the push, and a launch that fails or hangs is
+# ONE note on stderr, which says "not started" only when the job's start note is not there.
+_start_class_a_job() {
+  [[ -n "$_ca_py" && -n "$_ca_root" && -n "${_record_base:-}" ]] || return 0
+  local tree out limit code=0 dirargs=() statedir start last
+  tree="$(git rev-parse "$tip^{tree}" 2>/dev/null || true)"
+  statedir="${TMPDIR:-/tmp}/nx-stage0-$(id -u 2>/dev/null || echo 0)"
+  if [[ -n "$_stage0_results" ]]; then dirargs=(--dir "$(dirname "$_stage0_results")"); statedir="$(dirname "$_stage0_results")"; fi
+  limit="${NX_PUSH_CLASS_A_LAUNCH_TIMEOUT_S:-20}"
+  [[ "$limit" =~ ^[0-9]+$ ]] && limit=$(( 10#$limit )) || limit=20
+  (( limit > 0 )) || limit=20
+  out="$(mktemp "${TMPDIR:-/tmp}/class-a-launch.XXXXXX" 2>/dev/null || true)"
+  [[ -n "$tree" && -n "$out" ]] || { [[ -z "$out" ]] || rm -f "$out"; return 0; }
+  _bounded "$limit" "$out" "$_ca_py" "$_script_dir/class_a_bg.py" launch --repo "$_ca_root" --python "$_ca_py" --tip "$tip" --tree "$tree" \
+    --base "$_record_base" --nx "$_ca_nx" --to "$_ca_to" ${dirargs[@]+"${dirargs[@]}"} || code=$?
+  start="$statedir/${tree}.${_record_base:0:12}.class-a.start.json"
+  if (( code == 0 )); then
+    cat "$out" >&2
+  elif [[ "$start" -nt "$out" ]]; then      # the launcher got as far as starting the job (its start note is newer than this launch): it is running
+    echo "PUSH_CLASS_A_BACKGROUND_NOTE class-a launch did not return cleanly (exit $code) but the job was started (start note $start); the push landed" >&2
+  elif (( code == 124 )); then
+    echo "PUSH_CLASS_A_BACKGROUND_FAILED class-a job was not started: the launch ran past ${limit}s and was stopped; the push landed" >&2
+  else
+    last="$(grep -v '^[[:space:]]*$' "$out" | tail -n 1 | cut -c1-200)"
+    echo "PUSH_CLASS_A_BACKGROUND_FAILED class-a job was not started (exit $code: $last); the push landed" >&2
+  fi
+  rm -f "$out"
+  return 0
+}
+
+_start_class_a_job
 
 # nexus-1d6pz.11.4: the two ways to be woken when this push's CI completes, on
 # stderr (stdout keeps its PUSH_OK contract). A session with the channel subscribes

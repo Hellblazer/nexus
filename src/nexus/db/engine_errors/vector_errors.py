@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from nexus.db.engine_reasons import SEARCH_FANOUT_EXHAUSTED_REASON, SEARCH_STATEMENT_TIMEOUT_REASON
 
+_MAX_DETAIL_INT: int = 2**53   # a body detail integer at or past this reads as absent (the largest a float holds exactly)
+
 
 class VectorServiceError(RuntimeError):
     """Raised when the vector service returns an error.
@@ -88,7 +90,7 @@ def search_statement_timeout_from_body(
 
     def _int(key: str) -> int | None:
         v = body.get(key)
-        return v if isinstance(v, int) and not isinstance(v, bool) else None
+        return v if isinstance(v, int) and not isinstance(v, bool) and abs(v) < _MAX_DETAIL_INT else None   # a huge integer reads as absent: bound_ms / 1000 would overflow
 
     route = body.get("route") if isinstance(body.get("route"), str) else None
     bound_ms, count = _int("bound_ms"), _int("collection_count")
@@ -111,9 +113,11 @@ class SearchFanoutExhausted(VectorServiceError):
     A ``VectorServiceError`` with ``code=503`` and ``reason="search_fanout_exhausted"``, a sibling of
     :class:`SearchStatementTimeout`, not a subclass: that one is final and this one is retryable. ``cut`` (``fanout_budget`` or
     ``request_budget``), ``bound_ms`` (the fan-out budget in force, a fan-out cut only), ``collection_count``, ``route`` and
-    ``collections`` (the ones not yet finished) are the engine's own figures and are ``None`` when the body omits them. No partial
-    page is served. The client resends it once, at the engine's ``Retry-After``; the gateway hold ignores it, and the combined search
-    does not split it into per-collection calls (the engine is already out of fan-out).
+    ``collections`` are the engine's own figures when one response raises it (``collections`` is then the ones not yet finished), and
+    are ``None`` when the body omits them. An error raised from an all-failed aggregate carries the call's failed collections as
+    ``collections`` and their number as ``collection_count``. No partial page is served. The client resends it once, paced by the
+    longer of the ladder's next step (2 s on a first refusal) and the engine's ``Retry-After``; the gateway hold ignores it, and the combined search does not split it into
+    per-collection calls (the engine is already out of fan-out).
     """
 
     def __init__(
@@ -151,7 +155,7 @@ def search_fanout_exhausted_from_body(
 
     def _int(key: str) -> int | None:
         v = body.get(key)
-        return v if isinstance(v, int) and not isinstance(v, bool) else None
+        return v if isinstance(v, int) and not isinstance(v, bool) and abs(v) < _MAX_DETAIL_INT else None   # a huge integer reads as absent: bound_ms / 1000 would overflow
 
     def _str(key: str) -> str | None:
         v = body.get(key)

@@ -26,6 +26,10 @@ import subprocess
 
 import pytest
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: bash functions extracted from
+#: the scenario and run against a scratch tree; the scenario's own harness files.
+META_SCANS = ("tests/cc-validation", "tests/e2e/lib.sh", "conexus/hooks/hooks.json")
+
 pytestmark = pytest.mark.lint
 
 REPO = pathlib.Path(__file__).resolve().parent.parent

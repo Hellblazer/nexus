@@ -213,7 +213,7 @@ def test_no_hand_unit_suite_and_the_pr_opens_before_the_battery() -> None:
     flat = _flat(section)
     assert "scripts/build-gate-jar.sh --lab-run" in flat
     assert "The merge waits for both" in flat
-    assert "Steps 0 (beyond the floor check" in flat and "6d do not apply" in flat
+    assert "Step 0 (beyond the floor check" in flat and "the migration decisions" in flat
     assert "nexus-rbmja.13" in flat
     assert "in-session auto-update" in flat
 
@@ -236,4 +236,15 @@ def test_the_skill_keeps_a_pointer_section_to_the_lane_document() -> None:
     text = SKILL.read_text(encoding="utf-8")
     assert f"## {HEADING}" in text
     assert "docs/agents/plugin-only-fast-lane.md" in text
-    assert "cherry-pick -x" not in text, "the lane's steps have crept back into the skill"
+    # the picks gate's call (nexus-zzbtl) says `git cherry-pick -x <sha>` for any release branch; the lane's own pick line stays in the document
+    assert "git cherry-pick -x <sha> [<sha> ...]" not in text, "the lane's steps have crept back into the skill"
+
+
+def test_lane_states_its_full_tree_coverage_without_the_removed_battery_legs() -> None:
+    """nexus-zzbtl.15: the battery lost its preflight, which was this lane's only full-tree gate there. The lane
+    document says the coverage is PR CI plus the release-preflight-unique job, and names no flag or leg that is gone."""
+    flat = _flat(_section())
+    assert "release-preflight-unique" in flat and "full-tree" in flat
+    assert "--skip-preflight" not in flat
+    for gone in ("`lsg`", "`pkgup`", "`dual`", "`resolve`"):
+        assert gone not in flat, f"the lane names a battery leg that no longer exists: {gone}"

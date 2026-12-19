@@ -1,0 +1,702 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# owner: release
+# guards: nexus-zzbtl; scripts/class_a_report.py, scripts/select_affected_tests.py, scripts/stage0_meta_bg.py, scripts/git-push-develop.sh
+# class: A
+# REPORT MODE (AGENTS.md hot rule, RDR-258 rule (h)): owner release. The incident it answers: the stdlib-patch offenders of one push sat as
+# CLASS_A_ITEM lines in develop CI's advisory test-class-a-report job (8838afc035) and nobody read them. It refuses nothing and has no value or alarm
+# line. The only numbers are time bounds (JOB_TIMEOUT_S, MARGIN_S, QUEUE_S), which stop a wedged job from running for ever; they are bounds, not alarm lines.
+"""The class-A report as a detached job after PUSH_OK (nexus-zzbtl).
+
+``scripts/git-push-develop.sh`` runs ``class_a_bg.py launch`` after PUSH_OK, after it has released the push lock and written the push record, next to the
+stage-0 meta-tests job. A refused push, the print-only first step of ``--allowed-paths-from-range`` and a Ctrl-C start no job; the push never waits for it (the launch is
+bounded at 20 s and its failure is one note). :func:`launch` is ``stage0_meta_bg.launch`` with another kind of files (``<tree>.<base12>.class-a.*``) and
+another ``job`` command, so the lifetime handling is that job's, not a copy of it:
+
+* its own session (``start_new_session``), stdin from /dev/null, stdout and stderr in the log: it outlives the push script and a restart of the
+  pusher's session and never holds the push's stderr; it runs under ``nice``;
+* an exclusive ``flock`` on ``<tree>.<base12>.class-a.lock``, taken by the launcher and handed to the job (and its child), released by the kernel
+  when the last holder ends, a KILL included; a second launch for the same tree and base says "already running"; a start note (``.start.json``) with
+  no verdict and no lock holder is a job that died without one;
+* TERM, INT and HUP are blocked for the whole life and read between short waits, so no signal lands inside the checkout, between a ``Popen`` and the
+  note of its child or inside the cleanup: it stops the child, mails a note and ends with an ``aborted`` verdict;
+* ONE job at a time per checkout (a ``flock`` on ``<repo>.class-a.flight.lock``): a job whose tip is no longer the newest launched waits in the queue,
+  and ends ``superseded`` (nothing run, nothing mailed) when a newer tip has been launched (``latest.json`` is written only once the newer job has
+  started); it is not dropped: its tip, base and identity go to the owed file, the job that runs scans from the oldest owed base and mails the items in
+  each superseded push's changed files to that push's identity, and the owed entries are removed once a scan has completed; a job that waits
+  ``QUEUE_S`` ends ``unverified``;
+* a bound of ``JOB_TIMEOUT_S`` (600 s; ``NX_CLASS_A_TIMEOUT_S``) from the moment the job holds the flight lock, over the selection and the reporter:
+  past it the child's whole process group is killed (the selection runs on a thread the job abandons) and the verdict is ``timeout``;
+* a WATCHDOG over every phase (the worktree add, ``outbound_paths``, the interpreter probe, the selection, the reporter, the cleanup, the mail, the
+  verdict): at ``QUEUE_S`` + ``JOB_TIMEOUT_S`` + ``MARGIN_S`` (60 s; ``NX_CLASS_A_MARGIN_S``) after the start it writes a ``timeout`` verdict naming
+  the phase it was in, mails a note and KILLs the reporter child (it has a session of its own) and the job's own process group, so a hung ``git``
+  cannot outlive the bound;
+* its own temp worktree of the pushed TIP (``gate.Tree``, a detached ``git worktree add`` of the tip sha, never the pusher's checkout, which moves
+  on), removed on every exit path but a KILL; the NEXT LAUNCH then removes a temp directory older than twice the longest a job can live and this
+  checkout's worktree entries inside it, with ``git worktree remove --force`` on those paths and no prune of anything else (:func:`reap_stale`);
+* each cleanup step (the worktree, the temp directory, the mail, the verdict) is its own ``try``, so the verdict is always written;
+* the files live in the private ``<TMPDIR>/nx-stage0-<uid>`` directory the hand-over file uses (the per-tree files, the flight lock, ``latest``, ``owed``
+  and the seen files); ``stage0_handover`` prunes them at three days.
+
+Where the reporter runs is the meta-tests job's rule (``stage0_meta_bg.meta_route``): locally on a lab host (``lab-run`` on PATH) or with
+``NX_LOCAL_HEAVY=1``, else through ``lab-remote -c lab-s`` from the tip's worktree at a fixed per-repository path (the class-a slot), so a laptop does
+not run it; with neither, nothing is run and the verdict is ``unverified``. The selection (a few seconds to a minute) runs here, under nice.
+
+What it does, in the tip's tree (``_push_check_class_a``): the test files the pushed range reaches (``select_affected_tests``) that carry the
+``class_a`` mark run through ``scripts/class_a_report.py``, serially, with the floors of ``ci.yml``'s ``test-class-a-report`` step. Outcomes:
+``clean`` (nothing reached, or no item: nothing is mailed, as the meta-tests job mails nothing on a pass), ``findings``, ``timeout``, ``error``,
+``aborted``, ``unverified`` and ``superseded``. Findings are mailed to ``mailbox/<the pusher's identity>`` with ``nx tuple out`` (kind
+``class-a-report``, the first line saying it is the push job's machine-generated report): the items in a file the push changed in full, marked
+``[in a file you changed]`` (PATH-BASED: it says nothing about whether this diff caused the item); the items in files it did not change
+(``[in a file you did not change]``) in full only when that set differs from the last one mailed to that identity (kept in the private directory) or
+that mail is a day old (``SEEN_TTL_S``), else one count line, and no mail at all when there is nothing new; a clean scan clears the set, and while it
+is not empty every stage 0 prints ``N class-A items at base, last mailed <age> ago``. A timeout, a crash or a signal is mailed as a note with the output tail. The
+launcher resolves the identity from ``nx identity show`` in the pusher's own session, before the push lock, because the job runs in none; with none,
+the launch prints ``no mailbox: class-A results go to <log>``, and the next stage 0 announces any unmailed verdict (``PUSH_CLASS_A_UNMAILED``). The
+meta-tests job mails nothing and writes no push-record entry, so this job writes none either.
+
+Stdlib and the push gate's helpers only.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import io
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import _push_check_class_a as lib
+import push_check_gate as gate
+import stage0_handover as handover
+import stage0_meta_bg as meta
+
+KIND = "class-a"
+LINE = "PUSH_CLASS_A_BACKGROUND class-a"
+DEFERRED = "PUSH_CLASS_A_DEFERRED class-a: the detached job starts after PUSH_OK"
+#: How long the job lets the selection and the reporter run together once it holds the flight lock (``NX_CLASS_A_TIMEOUT_S`` replaces it): a bound, not an
+#: alarm line. A serial wide run took about 200 s and a cold selection up to about 75 s (2026-12-17).
+JOB_TIMEOUT_S = 600
+#: How much longer the watchdog lets any phase hang before it kills the job (``NX_CLASS_A_MARGIN_S``), and how long a job waits behind another one
+#: (``NX_CLASS_A_QUEUE_S``).
+MARGIN_S = 60
+QUEUE_S = 600
+MAIL_BYTES = 3900                  # the mailbox template's body limit is 4096 bytes
+MAIL_TIMEOUT_S = 30
+IDENTITY_TIMEOUT_S = 5
+SEEN_TTL_S = 24 * 3600             # the items in files the pushes did not change are mailed in full again after a day unchanged
+OWED_KEEP = 20                      # at most this many superseded pushes are remembered, each for three days at most
+OWED_TTL_S = 3 * 24 * 3600
+MAIL_KIND = "class-a-report"
+HEADLINE = "This is the push job's machine-generated class-A report (scripts/class_a_bg.py); nothing was refused."
+REMOTE_CLASS = "lab-s"
+NICE = 10
+VERSION = 2
+_ENDED = ("clean", "findings", "superseded")     # a relaunch for the same tip, tree and base after one of these does nothing
+_IDENTITY = re.compile(r"^(i\d+)\b")
+
+
+def _seconds(name: str, default: int) -> int:
+    text = os.environ.get(name, "")
+    return int(text) if text.isdigit() and int(text) > 0 else default
+
+
+def bound_s() -> int:
+    return _seconds("NX_CLASS_A_TIMEOUT_S", JOB_TIMEOUT_S)
+
+
+def margin_s() -> int:
+    return _seconds("NX_CLASS_A_MARGIN_S", MARGIN_S)
+
+
+def queue_s() -> int:
+    return _seconds("NX_CLASS_A_QUEUE_S", QUEUE_S)
+
+
+def tmp_root() -> Path:
+    return Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+
+
+def _key(repo: Path) -> str:
+    return meta.repo_key(repo)
+
+
+def flight_path(directory: Path, repo: Path) -> Path:
+    return directory / f"{_key(repo)}.class-a.flight.lock"
+
+
+def latest_path(directory: Path, repo: Path) -> Path:
+    return directory / f"{_key(repo)}.class-a.latest.json"
+
+
+def seen_path(directory: Path, repo: Path, to: str) -> Path:
+    return directory / f"{_key(repo)}.class-a.seen-{to}.json"
+
+
+def owed_path(directory: Path, repo: Path) -> Path:
+    return directory / f"{_key(repo)}.class-a.owed.json"
+
+
+# ── the launcher ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def identity_of(nx: str) -> str:
+    """The pusher's identity id (``i<n>``) from ``nx identity show`` in this session, or "" when there is none or it cannot be read in
+    ``IDENTITY_TIMEOUT_S``."""
+    if not nx:
+        return ""
+    try:
+        done = subprocess.run([nx, "identity", "show"], capture_output=True, text=True, timeout=IDENTITY_TIMEOUT_S, check=False, env=gate._env())
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+    found = _IDENTITY.match((done.stdout or "").strip())
+    return found.group(1) if found and done.returncode == 0 else ""
+
+
+def _worktree_paths(repo: Path) -> list[str]:
+    return [ln[len("worktree "):] for ln in gate._git(repo, "worktree", "list", "--porcelain", check=False).splitlines() if ln.startswith("worktree ")]
+
+
+def reap_stale(repo: Path) -> None:
+    """What a KILLed job left: a ``class-a-job.*`` temp directory older than twice the longest a job can live (queue + bound + margin) has this
+    checkout's worktree entries inside it removed (``git worktree remove --force`` on those paths only, never a prune of the whole repository), then
+    the directory itself. Never raises."""
+    try:
+        cutoff = time.time() - 2 * (queue_s() + bound_s() + margin_s())
+        listed = _worktree_paths(repo)
+        for old in tmp_root().glob("class-a-job.*"):
+            try:
+                if old.stat().st_mtime >= cutoff:
+                    continue
+                for entry in listed:
+                    if Path(entry).is_relative_to(old):
+                        gate._git(repo, "worktree", "remove", "--force", entry, check=False)
+                shutil.rmtree(old, ignore_errors=True)
+            except OSError:
+                continue
+    except Exception:  # noqa: BLE001 -- housekeeping never stops a launch
+        pass
+
+
+def launch(repo: Path, python: str, base_sha: str, tip: str, tree_sha: str, directory: Path, nx: str = "", to: str = "") -> meta.Started:
+    """Start the job detached and return at once (``stage0_meta_bg.launch`` with this job's kind, script and the pusher's identity). It first reaps a
+    killed job's leavings, and records *tip* as the newest launched once the job has started, which supersedes an older job still queued."""
+    launched = time.time()                 # when THIS launch began: a newer launch is one that began after it, however late this job's process gets going
+    reap_stale(repo)
+    started = meta.launch(repo, python, base_sha, tip, tree_sha, directory, kind=KIND, script=Path(__file__), line=LINE,
+                          extra=("--nx", nx, "--to", to, "--launched", repr(launched)), ended=_ENDED)
+    if started.pid is not None:         # only a job that really started supersedes an older queued one
+        handover.write_private_json(latest_path(directory, repo), {"tip": tip, "tree": tree_sha, "base": base_sha, "at": time.time()})
+    return started
+
+
+# ── the mail ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _cut(text: str, limit: int = MAIL_BYTES) -> str:
+    raw = text.encode("utf-8")
+    return text if len(raw) <= limit else raw[:limit - 20].decode("utf-8", "ignore") + "\n...(cut)"
+
+
+def send_mail(nx: str, to: str, tip: str, body: str) -> str:
+    """Mail *body* to ``mailbox/<to>`` with ``nx tuple out``; "" on success, else why nothing was mailed. Never raises."""
+    if not to or not nx:
+        return "not mailed: " + ("no identity for the pusher (nx identity show gave none)" if nx else "no installed nx")
+    nonce = f"class-a-{tip[:12]}-{int(time.time())}"
+    try:
+        command = [nx, "tuple", "out", f"mailbox/{to}", "--key", f"to={to}", "--nonce", nonce, "--dim", f"from={to}", "--dim", f"kind={MAIL_KIND}",
+                   "--dim", "address_kind=identity", "--body", _cut(f"{HEADLINE}\n{body}")]
+        done = subprocess.run(command, capture_output=True, text=True, timeout=MAIL_TIMEOUT_S, check=False, env=gate._env())
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return f"not mailed: {type(exc).__name__}: {exc}"
+    return "" if done.returncode == 0 else f"not mailed: nx tuple out exited {done.returncode}: {(done.stderr or done.stdout).strip()[-200:]}"
+
+
+def findings_mail(tip: str, files: list[str], items: list[str], paths: set[str], note: str, command: str, seen: set[str],
+                  texts: dict[str, str] | None = None) -> tuple[str, list[str]]:
+    """``(the mail body or "", the ids of the items in files the push did not change)``. The items in a changed file are in full. The others are in
+    full only when their set differs from *seen* (the last set mailed to this identity), else one count line; with nothing in a changed file and
+    nothing new among the others there is no mail ("")."""
+    mine = [i for i in items if lib.changed_file_item(i, paths, texts)]
+    others = [i for i in items if i not in mine]
+    other_ids = sorted({lib.item_id(i) for i in others})
+    new = bool(others) and set(other_ids) != seen
+    if not mine and not new:
+        return "", other_ids
+    line, changed = lib.count_line(items, len(files), paths, note, texts)
+    head = (f"class-a report for {tip[:12]}: {len(items)} class-A item(s), {changed} in a file you changed, in the {len(files)} class-A test file(s) the "
+            f"push reaches ({lib.named(files)}). The mark is path-based: it says whether the file the item names, or a file its failure text names, is one you changed, not whether your diff caused the item.")
+    body = [head, *lib.marked_items(mine, paths, texts)]
+    if others and new:
+        body += [f"{len(others)} item(s) in files you did not change (new since the last report to you):", *lib.marked_items(others, paths, texts)]
+    elif others:
+        body.append(f"{len(others)} more item(s) in files you did not change, the same as in the last report to you (not repeated).")
+    body += [line, f"reproduce: {command}"]
+    return "\n".join(body), other_ids
+
+
+def note_mail(tip: str, result: str, detail: str) -> str:
+    return f"class-a report for {tip[:12]} did not finish ({result}): {detail}"
+
+
+# ── the watchdog ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+class Watchdog:
+    """Kills the job's own process group when it is still alive ``delay_s`` after the start, whatever phase it hangs in (a ``git`` that does not return,
+    the interpreter probe, the cleanup). Before it does, ``on_expiry(phase)`` writes a ``timeout`` verdict naming the phase, unless one is written, and
+    mails a note."""
+
+    def __init__(self, delay_s: float, on_expiry) -> None:  # noqa: ANN001 -- a callable(phase)
+        self.phase = "starting"
+        self._done = threading.Event()
+        self._delay = delay_s
+        self._on_expiry = on_expiry
+        self._thread = threading.Thread(target=self._run, name="class-a-watchdog", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def finish(self) -> None:
+        self._done.set()
+
+    def _run(self) -> None:
+        if self._done.wait(self._delay):
+            return
+        try:
+            self._on_expiry(self.phase)
+        except Exception:  # noqa: BLE001 -- the kill below is what matters
+            pass
+        meta._kill_child()                 # the reporter child has a session of its own: the group kill below does not reach it
+        if os.getpgid(0) == os.getpid():
+            os.killpg(os.getpid(), signal.SIGKILL)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+# ── the job ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+class Superseded(Exception):
+    """A newer tip was launched while this job waited for the flight lock."""
+
+
+class QueueTimeout(Exception):
+    """The flight lock stayed with another job for ``QUEUE_S``."""
+
+
+def _superseded(directory: Path, repo: Path, tip: str, since: float) -> bool:
+    """A newer tip was launched after this job was: the newest launch's note names another tip and is no older than *since*, the moment this job's own
+    launch began (an older launch's note, written before that, never supersedes it). The launch time, not the job process's start, is the mark: a job
+    that gets going late on a loaded host must still see a launch that came after its own."""
+    latest = handover.read_json(latest_path(directory, repo))
+    return (isinstance(latest, dict) and isinstance(latest.get("tip"), str) and latest["tip"] != tip
+            and isinstance(latest.get("at"), (int, float)) and latest["at"] >= since)
+
+
+class _OwedLock:
+    """A short exclusive lock on the owed file (``<repo>.class-a.owed.lock``) for a read-modify-write: tried for 10 s, then the caller goes on without."""
+
+    def __init__(self, directory: Path, repo: Path) -> None:
+        self._path = directory / f"{_key(repo)}.class-a.owed.lock"
+        self._fd: int | None = None
+
+    def __enter__(self) -> bool:
+        self._fd = meta._open_lock(self._path)
+        until = time.monotonic() + 10
+        while not meta._try_lock(self._fd):
+            if time.monotonic() >= until:
+                os.close(self._fd)
+                self._fd = None
+                return False
+            threading.Event().wait(0.1)
+        return True
+
+    def __exit__(self, *exc: object) -> None:
+        if self._fd is not None:
+            os.close(self._fd)
+
+
+def read_owed(directory: Path, repo: Path) -> list[dict]:
+    """The pushes a newer tip superseded before their report ran (oldest first, three days at most): each ``{"tip", "base", "to", "at"}``."""
+    body = handover.read_json(owed_path(directory, repo))
+    rows = body.get("owed") if isinstance(body, dict) else None
+    now = time.time()
+    return [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("tip"), str) and isinstance(r.get("base"), str)
+            and isinstance(r.get("at"), (int, float)) and r["at"] > now - OWED_TTL_S]
+
+
+def add_owed(directory: Path, repo: Path, entry: dict) -> None:
+    with _OwedLock(directory, repo):
+        rows = [r for r in read_owed(directory, repo) if r["tip"] != entry["tip"]]
+        handover.write_private_json(owed_path(directory, repo), {"owed": [*rows, entry][-OWED_KEEP:]})
+
+
+def drop_owed(directory: Path, repo: Path, tips: set[str]) -> None:
+    with _OwedLock(directory, repo):
+        handover.write_private_json(owed_path(directory, repo), {"owed": [r for r in read_owed(directory, repo) if r["tip"] not in tips]})
+
+
+def load_seen(directory: Path, repo: Path, to: str) -> set[str]:
+    """The ids of the items in files the pushes did not change that were last mailed to *to*; empty when none, or when that mail is a day old (they
+    are mailed in full again)."""
+    body = handover.read_json(seen_path(directory, repo, to))
+    at = body.get("at") if isinstance(body, dict) else None
+    if not isinstance(at, (int, float)) or time.time() - at > SEEN_TTL_S:
+        return set()
+    return {i for i in body.get("others", []) if isinstance(i, str)}
+
+
+def _queue(directory: Path, repo: Path, tip: str, since: float) -> int:
+    """Take the checkout's flight lock (one class-A job at a time) and return its open file, or raise Superseded, QueueTimeout or Aborted."""
+    fd = meta._open_lock(flight_path(directory, repo))
+    until = time.monotonic() + queue_s()
+    pause = threading.Event()
+    while True:
+        if _superseded(directory, repo, tip, since):
+            raise Superseded()
+        if meta._try_lock(fd):
+            break
+        if (arrived := meta._pending()) is not None:
+            raise meta.Aborted(arrived)
+        if time.monotonic() >= until:
+            raise QueueTimeout()
+        pause.wait(1.0)
+    if _superseded(directory, repo, tip, since):
+        raise Superseded()
+    os.utime(fd)                      # a held lock file must look fresh to the prune
+    return fd
+
+
+def _select(repo: Path, base: str, tree: Path, paths: set[str], deadline: float) -> list[str] | None:
+    """The reached class_a files, found on a thread so the job's signals and bound are read meanwhile; None past the bound (the thread is
+    abandoned: it is a daemon and ends with the process). Raises what the selection raised, and Aborted for a signal."""
+    box: dict = {}
+
+    def work() -> None:
+        try:
+            box["files"] = lib.reached(repo, base, tree, paths)
+        except BaseException as exc:  # noqa: BLE001 -- handed to the job's thread to re-raise
+            box["error"] = exc
+
+    worker = threading.Thread(target=work, name="class-a-select", daemon=True)
+    worker.start()
+    while worker.is_alive():
+        if (arrived := meta._pending()) is not None:
+            raise meta.Aborted(arrived)
+        if time.monotonic() >= deadline:
+            return None
+        worker.join(meta.POLL_S)
+    if "error" in box:
+        raise box["error"]
+    return box["files"]
+
+
+def remote_command(lab_remote: str, files: list[str], kept: list[tuple[str, int]]) -> list[str]:
+    """The lab-remote line: a wait for the host's copy of bound/120 minutes (at least one), no ``--host``, the same reporter command the local route
+    runs (``uv run python``) with the substrate pinned on the host."""
+    wait = max(1, bound_s() // 120)
+    return [lab_remote, "-c", REMOTE_CLASS, "--wait", str(wait), "--", "env", "NX_TEST_T2_SUBSTRATE=none", "PYTHONUNBUFFERED=1",
+            *lib.command(["uv", "run", "python"], gate.PYTEST_BASE, files, kept)]
+
+
+def remote_problem(code: int | None, out: str) -> str | None:
+    """Why a lab-remote run did not judge the class-A tests (its own exit codes, a killed run), else None; the meta-tests job's rule."""
+    why = meta.LAB_REMOTE_NOT_RUN.get(code) if code is not None else None
+    if why is None and code is not None and (code < 0 or code > 128):
+        why = "the run was killed (a signal; the grant's memory cap is one cause)"
+    if why is None and code in (1, 2) and not meta._DISPATCHED.search(out):
+        why = "lab-remote never dispatched the command (its own refusal or crash)"
+    return None if why is None else f"lab-remote exited {code}: {why}. Nothing was judged.\n{meta.clip(out)}"
+
+
+def _read_since(log: Path, mark: int) -> str:
+    try:
+        with log.open("rb") as fh:
+            fh.seek(mark)
+            return fh.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _log_size(log: Path) -> int:
+    try:
+        return log.stat().st_size
+    except OSError:
+        return 0
+
+
+def owed_mail(tip: str, entry: dict, items: list[str], entry_paths: set[str], texts: dict[str, str] | None = None) -> str:
+    """The mail for a push a newer tip superseded before its report ran: the items in the files THAT push changed, from the newer tip's run, or ""."""
+    mine = [i for i in items if lib.changed_file_item(i, entry_paths, texts)]
+    if not mine:
+        return ""
+    return "\n".join([f"class-a report for your push {entry['tip'][:12]}: it was superseded by the newer push {tip[:12]} before its report ran, so this is the "
+                      f"report of the newer tree. {len(mine)} class-A item(s) in files your push changed (the mark is path-based):", *lib.marked_items(mine, entry_paths, texts)])
+
+
+def _scan(repo: Path, tip: str, path: Path, files: list[str], paths: set[str], log: Path, keep: tuple[int, ...], deadline: float, result: dict,
+          route: str, lab_remote: str, seen: set[str], seen_out: list[str], owed: list[tuple[dict, set[str]]], extra: list[tuple[str, str]]) -> tuple[int, str]:
+    """Run the reporter over *files* in the tip's tree (*path*): ``(the job's exit code, the mail to send or "")``; fills *result*; the ids of the
+    items in files the push did not change go to *seen_out* when a findings mail is to be sent; *extra* gets ``(identity, mail)`` for each superseded
+    push in *owed* (its entry and the paths it changed) that has an item in a file it changed."""
+    floor_note = ""
+    try:
+        kept = lib.floors_for(lib.floors(path), files)
+    except ValueError as exc:
+        kept, floor_note = [], f"the --require floors cannot be read ({exc}); the reporter ran with --min-tests 1 alone"
+    if not (path / lib.REPORTER).exists():
+        result.update(result="error", detail=f"the tip's tree has no {lib.REPORTER}")
+        return 1, note_mail(tip, "error", result["detail"])
+    left = max(1, int(deadline - time.monotonic()))
+    mark = _log_size(log)                  # the job's own log: what the reporter printed starts here
+    if route == "remote":
+        code = meta.run_bounded(remote_command(lab_remote, files, kept), gate._env(), path, keep, True, left)
+    else:
+        interpreter = gate.pytest_python(repo, sys.executable, path, io.StringIO())
+        env = gate._env()
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (str(path / "src"), env.get("PYTHONPATH", "")) if p)
+        env["NX_TEST_T2_SUBSTRATE"] = "none"
+        env["PYTHONUNBUFFERED"] = "1"
+        code = meta.run_bounded(lib.command(interpreter, gate.PYTEST_BASE, files, kept), env, path, keep, False, left)
+    out = _read_since(log, mark)
+    items = [ln for ln in out.splitlines() if ln.startswith(lib.ITEM_PREFIX)]
+    result["items"] = len(items)
+    texts = lib.fail_texts(out)
+    command = lib.reproduce(gate.PYTEST_BASE, files, kept)
+    if code is None:
+        detail = f"the reporter ran past the job's {bound_s()}s bound and its process group was killed. Its last output:\n{gate.output_tail(out)}"
+        result.update(result="timeout", detail=detail)
+        return 1, note_mail(tip, "timeout", detail)
+    if route == "remote" and (unjudged := remote_problem(code, out)):
+        result.update(result="unverified", exit_code=code, detail=unjudged)
+        return 1, ""
+    note = "no-floors" if floor_note else ""
+    problem = ""
+    if code == 1:
+        errors = [ln.split("::", 2)[-1] for ln in out.splitlines() if ln.startswith("::error")]
+        note, problem = "examined-too-little", f"the reporter examined too little (exit 1: {(errors[-1] if errors else 'no ::error line')[:300]})"
+    elif code != 0:
+        note, problem = f"crash-exit-{code}", f"the reporter or pytest crashed (exit {code}). Its last output:\n{gate.output_tail(out)}"
+    for entry, entry_paths in owed:
+        if entry.get("to") and (text := owed_mail(tip, entry, items, entry_paths, texts)):
+            extra.append((entry["to"], text))
+    if items:
+        result.update(result="findings", exit_code=code, detail=problem or floor_note)
+        body, other_ids = findings_mail(tip, files, items, paths, note, command, seen, texts)
+        seen_out[:] = other_ids
+        if not body:
+            result["quiet"] = f"{len(other_ids)} item(s) in files you did not change, the same as the last report"
+        return 0, body
+    if problem:
+        result.update(result="error", exit_code=code, detail=problem)
+        return 1, note_mail(tip, "error", problem)
+    result.update(result="clean", exit_code=code, detail=floor_note)
+    return 0, ""
+
+
+def run_job(repo: Path, base_sha: str, tip: str, tree_sha: str, verdict: Path, log: Path, lock: Path, lock_fd: int | None, nx: str, to: str,
+            launched: float = 0.0) -> int:
+    """The job: queue behind any other class-A job of this checkout, select, run and judge in the tip's own worktree, mail the outcome and write the
+    verdict. Returns 0 for clean, findings and superseded, 1 for an error, a timeout or an unverified run, 128+signal for a signal, 3 when another job
+    holds this tree's lock and nothing was done."""
+    try:
+        os.nice(NICE)                 # the selection and the reporter child run under nice
+    except OSError:
+        pass
+    for sig in meta._SIGNALS:       # a signal the parent left ignored is dropped on arrival, never pending: a no-op handler makes it pend while blocked
+        signal.signal(sig, meta._ignore_arrival)
+    signal.pthread_sigmask(signal.SIG_BLOCK, meta._SIGNALS)
+    if lock_fd is None:
+        lock_fd = meta._open_lock(lock)
+        if not meta._try_lock(lock_fd, meta.PROBE_RETRIES):
+            meta._say(f"# class-a job: {lock} is held, so a job for this tree and base is running; nothing was done")
+            return meta.EXIT_LOCKED
+    directory = lock.parent
+    started = time.monotonic()
+    since = launched or time.time()
+    result: dict = {"result": "error", "exit_code": None, "detail": "", "items": 0, "files": 0}
+    state: dict = {"mail": "", "written": False, "mailed": "", "owed": []}
+    seen_out: list[str] = []
+    extra: list[tuple[str, str]] = []
+
+    def body_of(extra: dict) -> dict:
+        return {"version": VERSION, "tip": tip, "tree": tree_sha, "base": base_sha, "seconds": round(time.monotonic() - started, 1),
+                "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "log": str(log), **extra}
+
+    def expired(phase: str) -> None:       # the watchdog: the job outlived queue + bound + margin in *phase*
+        if state["written"]:
+            return
+        detail = f"phase {phase!r} was still running {queue_s() + bound_s() + margin_s()}s after the start: the job killed its own process group"
+        mailed = send_mail(nx, to, tip, note_mail(tip, "timeout", detail))
+        handover.write_private_json(verdict, body_of({**result, "result": "timeout", "detail": detail, "mail": mailed or "mailed"}))
+
+    watch = Watchdog(queue_s() + bound_s() + margin_s(), expired)
+    watch.start()
+    workdir: Path | None = None
+    tree: gate.Tree | None = None
+    slot_fd: int | None = None
+    exit_code = 1
+    try:
+        meta._say(f"# class-a job pid={os.getpid()} tip={tip} tree={tree_sha} base={base_sha} bound={bound_s()}s margin={margin_s()}s to={to or '-'}")
+        watch.phase = "queued"
+        flight_fd = _queue(directory, repo, tip, since)       # held to the end of the process: the kernel releases it
+        deadline = time.monotonic() + bound_s()
+        route, lab_remote = meta.meta_route()
+        meta._say(f"# route: {route}" + (f" ({lab_remote})" if lab_remote else "") + f"; flight lock fd {flight_fd}")
+        if route == "missing":
+            result.update(result="unverified", detail=("lab-remote is not on PATH and this host has no lab-run, so the class-A report was not run (a laptop does "
+                                                        "not run it). Set NX_LOCAL_HEAVY=1 to run it here, or run the reproduce line from a lab-remote machine."))
+        else:
+            watch.phase = "checkout"
+            workdir = Path(tempfile.mkdtemp(prefix="class-a-job.", dir=tmp_root()))
+            tree, slot_fd = meta._make_tree(repo, tip, workdir, directory, route, KIND)
+            path = tree.__enter__()
+            if (arrived := meta._pending()) is not None:       # a signal during the checkout waited for it to finish
+                raise meta.Aborted(arrived)
+            watch.phase = "outbound paths"
+            paths = gate.outbound_paths(repo, base_sha, tip)
+            owed = sorted(read_owed(directory, repo), key=lambda r: r["at"])      # pushes a newer tip superseded: their ranges are this job's too
+            ranges = [(e, gate.outbound_paths(repo, e["base"], e["tip"])) for e in owed]
+            state["owed"] = [e["tip"] for e in owed]
+            oldest = owed[0]["base"] if owed else base_sha
+            union = gate.outbound_paths(repo, oldest, tip) if owed else paths
+            watch.phase = "selection"
+            files = _select(repo, oldest, path, union, deadline)
+            if files is None:
+                result.update(result="timeout", detail=f"the selection ran past {bound_s()}s and was stopped")
+                state["mail"] = note_mail(tip, "timeout", result["detail"])
+            elif not files:
+                result.update(result="clean", detail=lib.NOTHING_LINE)
+                exit_code = 0
+            else:
+                result["files"] = len(files)
+                watch.phase = "reporter"
+                seen = load_seen(directory, repo, to) if to else set()
+                keep = tuple(fd for fd in (lock_fd, slot_fd) if fd is not None)
+                exit_code, state["mail"] = _scan(repo, tip, path, files, paths, log, keep, deadline, result, route, lab_remote, seen, seen_out, ranges, extra)
+    except Superseded:
+        result.update(result="superseded", detail="a newer tip was launched while this job waited: nothing was run; its range and identity go to the newer job")
+        try:
+            add_owed(directory, repo, {"tip": tip, "base": base_sha, "to": to, "at": time.time()})
+        except Exception as exc:  # noqa: BLE001 -- recorded in the verdict
+            result["detail"] += f" (NOT recorded: {type(exc).__name__}: {exc})"
+        exit_code = 0
+    except QueueTimeout:
+        result.update(result="unverified", detail=f"another class-A job held this checkout's flight lock for {queue_s()}s: nothing was run")
+    except meta.Aborted as stop:
+        result.update(result="aborted", detail=f"stopped by signal {stop.signum}")
+        state["mail"] = note_mail(tip, "aborted", result["detail"])
+        exit_code = 128 + stop.signum
+    except (gate.GateError, OSError) as exc:
+        result["detail"] = f"the job could not run: {exc}"
+        state["mail"] = note_mail(tip, "error", result["detail"])
+    except Exception as exc:  # noqa: BLE001 -- whatever raised, the verdict and the mail say so and the worktree still goes
+        result["detail"] = f"the job crashed: {type(exc).__name__}: {exc}"
+        state["mail"] = note_mail(tip, "error", result["detail"])
+    finally:
+        # The signals stay blocked: nothing below can be interrupted, and one that arrived waits until the process is gone. Each step is its own try:
+        # a fault in one never keeps the verdict from being written.
+        watch.phase = "cleanup"
+        for step in (lambda: tree.__exit__(None, None, None) if tree is not None else None,
+                     lambda: shutil.rmtree(workdir, ignore_errors=True) if workdir is not None else None,
+                     lambda: os.close(slot_fd) if slot_fd is not None else None):
+            try:
+                step()
+            except Exception:  # noqa: BLE001
+                pass
+        watch.phase = "mail"
+        try:
+            state["mailed"] = send_mail(nx, to, tip, state["mail"]) if state["mail"] else ""
+        except Exception as exc:  # noqa: BLE001
+            state["mailed"] = f"not mailed: {type(exc).__name__}: {exc}"
+        if state["mail"] and not state["mailed"] and result["result"] == "findings" and to:
+            try:
+                handover.write_private_json(seen_path(directory, repo, to), {"others": seen_out, "tip": tip, "at": time.time()})
+            except Exception:  # noqa: BLE001
+                pass
+        scanned = result["result"] in ("clean", "findings") and result["files"] > 0
+        if scanned and result["result"] == "clean" and to:        # a clean scan: there is nothing at base to remember
+            try:
+                seen_path(directory, repo, to).unlink(missing_ok=True)
+            except OSError:
+                pass
+        owed_mails = []
+        for owed_to, owed_text in extra:
+            try:
+                owed_mails.append(f"{owed_to}: " + (send_mail(nx, owed_to, tip, owed_text) or "mailed"))
+            except Exception as exc:  # noqa: BLE001
+                owed_mails.append(f"{owed_to}: not mailed: {type(exc).__name__}: {exc}")
+        if scanned and state["owed"]:
+            try:
+                drop_owed(directory, repo, set(state["owed"]))
+            except Exception:  # noqa: BLE001
+                pass
+        if owed_mails:
+            result["owed_mail"] = owed_mails
+        if state["mail"]:
+            mail_field = state["mailed"] or "mailed"
+        elif result["result"] == "unverified":
+            mail_field = "not mailed: nothing was judged (see the log)"
+        elif result.get("quiet"):
+            mail_field = f"nothing to mail ({result['quiet']})"
+        else:
+            mail_field = "nothing to mail"
+        watch.phase = "verdict"
+        try:
+            written = handover.write_private_json(verdict, body_of({**result, "mail": mail_field}))
+        except Exception:  # noqa: BLE001
+            written = False
+        state["written"] = True
+        watch.finish()
+        meta._say(f"# class-a job {result['result']} in {time.monotonic() - started:.1f}s ({mail_field}); verdict "
+                  f"{'written to ' + str(verdict) if written else 'NOT written: ' + str(verdict) + ' is not in a private directory'}")
+    return exit_code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    ident = sub.add_parser("identity", help="print the pusher's identity id (nothing when there is none)")
+    ident.add_argument("--nx", default="")
+    for name, text in (("job", "queue, run the scan on the tip's tree, mail the outcome and write the verdict (what launch starts)"),
+                       ("launch", "start the job detached, unless one for this tree and base is running or ended; print its line")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("--repo", type=Path, required=True)
+        p.add_argument("--base", required=True, help="the base commit (full id)")
+        p.add_argument("--tip", required=True, help="the tip commit (full id)")
+        p.add_argument("--tree", required=True, help="the tip's tree id")
+        p.add_argument("--nx", default="", help="the installed nx, which mails the outcome")
+        p.add_argument("--to", default="", help="the pusher's identity id (the launcher's `identity` answer)")
+        if name == "job":
+            p.add_argument("--launched", type=float, default=0.0, help="when the launch that started this job began (epoch seconds)")
+            p.add_argument("--verdict", type=Path, required=True)
+            p.add_argument("--log", type=Path, required=True)
+            p.add_argument("--lock", type=Path, required=True)
+            p.add_argument("--lock-fd", type=int, default=None)
+        else:
+            p.add_argument("--dir", type=Path, default=None, help="the private directory (default: the hand-over file's)")
+            p.add_argument("--python", default=sys.executable)
+    args = parser.parse_args(argv)
+    if args.cmd == "identity":
+        sys.stdout.write(identity_of(args.nx) + "\n")
+        return 0
+    if args.cmd == "launch":
+        try:
+            started = launch(args.repo.resolve(), args.python, args.base, args.tip, args.tree, args.dir or meta.default_dir(), args.nx, args.to)
+        except OSError as exc:
+            sys.stdout.write(f"PUSH_CLASS_A_BACKGROUND_FAILED class-a: {exc}\n")
+            return 1
+        if started.pid is not None:
+            sys.stdout.write(DEFERRED + "\n")
+        sys.stdout.write(started.line + "\n")
+        if started.pid is not None and not args.to:
+            sys.stdout.write(f"PUSH_CLASS_A_NOTE no mailbox: class-A results go to {started.files.log}\n")
+        return 0
+    return run_job(args.repo.resolve(), args.base, args.tip, args.tree, args.verdict, args.log, args.lock, args.lock_fd, args.nx, args.to, args.launched)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -121,7 +121,7 @@ tests/catalog/test_http_catalog_client.py 3276
 tests/catalog/test_manifest_write_many.py 1280
 tests/catalog/test_multi_batch_write.py 1193
 tests/catalog/test_recovery_bundle.py 1414
-tests/conftest.py 5064
+tests/conftest.py 4949
 tests/daemon/test_rdr149_lifecycle_conformance.py 3093
 tests/daemon/test_service_registry.py 1170
 tests/daemon/test_storage_service_daemon.py 5622
@@ -266,7 +266,6 @@ tests/test_stale_dim_table_reference_lint.py 1121
 tests/test_storage_boundary_lint.py 1530
 tests/test_storage_touch_guard_report.py 1946
 tests/test_store_cmd.py 1189
-tests/test_stranded_install.py 1317
 tests/test_subscriptions.py 1205
 tests/test_suite_lease.py 1357
 tests/test_t3.py 1550

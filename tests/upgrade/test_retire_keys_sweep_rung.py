@@ -353,6 +353,24 @@ def test_a_dry_run_that_sweeps_nothing_defers_and_names_blocked_collections_and_
     assert notes.note["outcome"] == "residue"
 
 
+def test_a_retired_taxonomy_collection_gets_the_verbs_advice_in_the_rungs_own_detail_on_both_paths() -> None:
+    """RDR-229 P4.3 (nexus-p2m1x.39): the rung runs unattended and has no verb output to point at, so the deferral
+    text carries what to do, and does not offer an export that would be empty."""
+    tax = {"collection": "taxonomy__centroids", "blocked": "taxonomy_collection_retired"}
+    dry = rung(T3(report(retired=3, sweepable=0, blocked=3, collections=[tax]))).converge(Reporter())
+    assert dry.deferred and "taxonomy__centroids (taxonomy_collection_retired)" in dry.detail
+    assert "nx collection delete" in dry.detail and "nx store export" not in dry.detail
+
+    body = applied(swept=2)
+    body.body["blocked_collections"] = [tax]
+    after = rung(T3(report(retired=5), applies=[body])).converge(Reporter())
+    assert after.deferred and "nx collection delete" in after.detail and "nx store export" not in after.detail
+
+    other = rung(T3(report(retired=6, sweepable=0, blocked=4, collections=[
+        {"collection": "docs__x__m__v1", "blocked": "legacy_unmanifested"}]))).converge(Reporter())
+    assert "nx collection delete" not in other.detail, "a reason with no advice prints none"
+
+
 def test_converge_completes_on_zero_rows_with_no_apply_and_hands_the_reading_to_verify() -> None:
     t3 = T3(report(retired=0))
     notes = Notes()

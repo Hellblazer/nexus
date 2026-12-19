@@ -28,6 +28,9 @@ What it adds to the command:
   or any untracked, unignored file exists (at the start or at the end of the run), except a run's own ``*.json`` / ``*.log`` at
   the root or under output/ and lab-out/) and ``summary`` (pytest's final counts line, ``131 passed, 1 skipped in 12.6s``). Outside a git repository ``tree``
   and ``tree_dirty`` are null, which no proof accepts.
+* ``head``, the commit ``HEAD`` named when the run started (``git rev-parse HEAD`` in the run's directory; null outside a checkout). The
+  push gate carries a docs-readers proof across a rebase only when ``tree`` is that commit's tree and the tip's own patches are the
+  commit's own patches over a base that moved on, so a proof without ``head`` counts for the tip's exact tree only.
 * What a finished, failed run failed: ``failed_tests`` and ``error_tests`` and ``failed_count`` and ``error_count`` (from pytest's
   final counts line). A name is reported only when the run also showed that test's own result: a ``-v`` result line
   (``t.py::test_x FAILED``, or the xdist ``[gw0] [ 50%] FAILED t.py::test_x``, with the progress column of the default,
@@ -140,6 +143,7 @@ class Status:
     tail: list[str] = field(default_factory=list)
     tree: str | None = None
     tree_dirty: bool | None = None
+    head: str | None = None
     summary: str | None = None
     host: str | None = None
     #: What a finished run failed (see the module docstring): verified names, and pytest's own counts.
@@ -349,6 +353,16 @@ def tree_state(cwd: str | None, ignore: tuple[Path, ...] = ()) -> tuple[str | No
             continue
         return tree.stdout.strip(), True
     return tree.stdout.strip(), False
+
+
+def head_sha(cwd: str | None) -> str | None:
+    """``git rev-parse HEAD`` of the checkout at *cwd*, or None when it is no checkout or the version-control tool cannot say."""
+    try:
+        done = subprocess.run(["git", "-C", cwd or ".", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = done.stdout.strip()
+    return sha if done.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) else None
 
 
 #: Short options that take a value, attached to them in a cluster (``-kquick`` is ``-k quick``).
@@ -609,6 +623,7 @@ def run(args: argparse.Namespace, out: IO[str]) -> int:
     status = Status(state="running", command=command, started_at=started, log=str(log_path))
     own_files = tuple(p for p in (log_path, status_path) if p is not None)
     status.tree, status.tree_dirty = tree_state(args.cwd, own_files)
+    status.head = head_sha(args.cwd) if status.tree is not None else None
     status.host = platform.node() or "unknown"
     with log_path.open("w", encoding="utf-8") as log:
         watch = _Watch(log)

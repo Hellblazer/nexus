@@ -8,7 +8,6 @@ import pytest
 from structlog.testing import capture_logs
 
 from nexus.config import backfill_install_mode_record, is_local_mode
-from nexus.stranded_install import legacy_chroma_dir
 from nexus.db.local_ef import LocalEmbeddingFunction
 from nexus.db.t3 import T3Database
 from tests.conftest import make_vector_test_client
@@ -310,34 +309,6 @@ class TestBackfillInstallModeRecord:
         assert backfill_install_mode_record() is None
 
 
-class TestLegacyChromaDir:
-    # RDR-155 P4b: config._default_local_path retired; the FROZEN legacy
-    # location lives in stranded_install.legacy_chroma_dir (detector probe).
-    @pytest.mark.parametrize(
-        ("env", "expected_suffix"),
-        [
-            pytest.param({}, ".local/share/nexus/chroma", id="default"),
-            pytest.param({"XDG_DATA_HOME": "/custom/data"}, None, id="xdg"),
-            pytest.param({"NX_LOCAL_CHROMA_PATH": "/my/chroma"}, None, id="env_override"),
-        ],
-    )
-    def test_default_local_path(
-        self, env: dict[str, str], expected_suffix: str | None, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-        monkeypatch.delenv("NX_LOCAL_CHROMA_PATH", raising=False)
-        monkeypatch.setenv("HOME", "/home/testuser")
-        for k, v in env.items():
-            monkeypatch.setenv(k, v)
-        result = legacy_chroma_dir()
-        if "NX_LOCAL_CHROMA_PATH" in env:
-            assert result == Path(env["NX_LOCAL_CHROMA_PATH"])
-        elif "XDG_DATA_HOME" in env:
-            assert result == Path("/custom/data/nexus/chroma")
-        else:
-            assert result == Path(f"/home/testuser/{expected_suffix}")
-
-
 # ── db/local_ef.py: LocalEmbeddingFunction ────────────────────────────────────
 
 
@@ -486,7 +457,6 @@ class TestMakeT3Local:
         nexus-service — ``make_t3`` returns the HttpVectorClient
         singleton (the chroma-daemon leg is retired)."""
         monkeypatch.setenv("NX_LOCAL", "1")
-        monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.setenv("HOME", str(tmp_path))
 
         from nexus.db import make_t3
@@ -507,7 +477,6 @@ class TestMakeT3Local:
         passing ``_client`` short-circuits service dispatch and returns
         the T3Database facade."""
         monkeypatch.setenv("NX_LOCAL", "1")
-        monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.setenv("HOME", str(tmp_path))
         from nexus.db import make_t3
 
@@ -673,7 +642,6 @@ class TestFrecencyOnlyLocalMode:
     @pytest.mark.t2_tenant
     def test_frecency_only_no_crash(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NX_LOCAL", "1")
-        monkeypatch.setenv("NX_LOCAL_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.delenv("VOYAGE_API_KEY", raising=False)
         monkeypatch.delenv("CHROMA_API_KEY", raising=False)
 

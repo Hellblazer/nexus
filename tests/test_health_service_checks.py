@@ -825,7 +825,7 @@ class TestCheckMigrationState:
         )
         # RDR-155 P4b: the --rollback verb died with the migration machinery;
         # the will-not-boot branch now names the pinned-release redirect.
-        pinned = [s for s in chash.fix_suggestions if "LAST_MIGRATION_CAPABLE" in s]
+        pinned = [s for s in chash.fix_suggestions if "conexus==6.18.1" in s]
         assert pinned and all("will-not-boot" in s for s in pinned)
         # the migration result itself is still healthy (box works now)
         assert any(r.label == "Schema migrations" and r.ok for r in results)

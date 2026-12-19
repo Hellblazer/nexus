@@ -92,13 +92,17 @@ def _find_forbidden_attr_reads(path: Path) -> list[str]:
     return _find_forbidden_attr_reads_in_tree(tree)
 
 
+#: The scanned files less the exempt one: catalog_links.py owns safe_link_target and is exempt by definition
+#: (test_exempt_file_actually_reads_the_fields pins that it still reads the fields). It used to be parametrized and
+#: skipped, which left this file's traced run incomplete for scripts/meta_tests.py.
+_CHECKED_FILES: tuple[Path, ...] = tuple(p for p in _SCANNED_FILES if p != _EXEMPT_FILE)
+
+
 @pytest.mark.parametrize(
-    "path", _SCANNED_FILES, ids=[str(p.relative_to(_REPO_ROOT)) for p in _SCANNED_FILES],
+    "path", _CHECKED_FILES, ids=[str(p.relative_to(_REPO_ROOT)) for p in _CHECKED_FILES],
 )
 def test_only_catalog_links_reads_source_uri_or_file_path(path: Path) -> None:
     assert path.exists(), f"scanned file missing: {path}"
-    if path == _EXEMPT_FILE:
-        pytest.skip("catalog_links.py owns safe_link_target — exempt by definition")
     hits = _find_forbidden_attr_reads(path)
     assert not hits, (
         f"{path.relative_to(_REPO_ROOT)} reads entry.source_uri/entry.file_path "

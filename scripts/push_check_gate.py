@@ -51,12 +51,36 @@ lints all of ``src/`` as CI does, because CI lints all of it under the new rules
 ``warning: Failed to lint <file>`` (a dangling symlink named ``*.py``): that refuses. After ``warning: No Python files found`` (every named
 file excluded by the pushed config) it passes, and the note says the config excluded them, never that they were linted.
 
+stress-new-tests (nexus-zzbtl.8) is REPORT MODE only and is not in ORDER (so it has no ``--skip`` key: nothing in it refuses): a push that
+adds or changes ``test_*.py`` files with no ``--proof`` from ``scripts/stress_new_tests.py`` for the tip's tree prints
+``PUSH_CHECK_REPORT stress-new-tests ...`` with the lab-remote commands that make one, and ``reported=stress-new-tests`` (``scripts/_push_check_stress.py``,
+imported inside ``run_stress_leg`` so a fault loading it is a ``PUSH_CHECK_NOTE``, never a gate failure). An accepted proof prints ``PUSH_PROOF_ACCEPTED``.
+
+class-a (nexus-zzbtl) is NOT a leg of this gate: it takes minutes, so ``scripts/git-push-develop.sh`` starts it as a detached job after PUSH_OK
+(``scripts/class_a_bg.py``) and it mails the pusher; ``--plan`` names it (``scripts/_push_check_plan.py``).
+
 A heavy leg needs ``--proof <status file>``: the JSON ``scripts/watched_pytest.py --status`` writes, which now carries the
 tree sha it ran on (``tree``), whether the checkout was clean (``tree_dirty``) and pytest's summary line. A proof counts
-only when its tree is the tip's tree, the run was clean, its command is the leg's command (every selected file, the
+only when its tree is the tip's tree (a docs-readers proof of another tree: below), the run was clean, its command is the leg's command (every selected file, the
 markers CI uses, no option that narrows the run, exactly one ``-m``), the state is ``passed`` and the summary shows enough
 tests passing and none failed, erroring or (for the write-seam, whose prerequisite skip is how it goes vacuous) skipped. An
 accepted proof is printed (tree, start, duration, host) and its particulars go into the push record.
+
+A docs-readers proof of ANOTHER tree is carried across a rebase (Sam, 2026-12-16; the rule is ``scripts/_push_proof_carry.py``)
+when the proof carries ``head`` (the commit ``watched_pytest.py`` ran on) and: the proof's ``tree`` is that commit's tree; every
+other check of the proof holds for its own tree (clean, passed, whole command, counts, floor); the proof's base (merge-base of
+``head`` and ``--base``) is an ancestor of the tip's base (merge-base of ``--tip`` and ``--base``); and the commits from each base
+to its end are non-empty, hold no merge and have the same ``git patch-id --verbatim`` sequence (same patches, same order,
+whitespace counted). Then ``PUSH_PROOF_CARRIED docs-readers from tree X to tree Y, N upstream commits`` is printed before the
+``PUSH_PROOF_ACCEPTED`` line (and the push record names it), and a proof of the tip's own tree outranks a carried one whatever the
+``--proof`` order. A refusal appends ``not carried across the rebase: <the condition that failed>``. A proof without ``head`` and
+the write-seam proof keep the exact-tree rule.
+A carried proof does not show that the docs readers pass over the new upstream commits, from any upstream commit (code included,
+since the readers read src, tests and service); a clash then shows up as a develop CI red, in the shard matrix on a code push or in
+test-docs-readers on a docs-only push. That is the risk Sam took on. What still forces a rerun: a changed own patch (whitespace
+included), an extra, missing or reordered own commit, a merge among the own commits, an upstream edit within a hunk's context
+lines (the patch id hashes context), a new docs-reader test file upstream (the proof must name every file the tip's selector
+picks), and a proof made before the head stamp.
 
 wire-ledger REPORTS and does not refuse (RDR-258 Phase 2, nexus-2jomg.3): its exit 1 (an undeclared both-halves commit, or a stale
 ledger entry) prints ``PUSH_CHECK_REPORT wire-ledger ...`` with the script's output and the push goes on, ``PUSH_CHECKS_PASSED`` carrying
@@ -95,6 +119,12 @@ spec's ``default_mode`` (report for all four, since RDR-258 Phase 4 step 2) or, 
 demotes nothing. A check that reports, by either route above, is named on ``PUSH_CHECKS_PASSED`` as ``reported=NAME`` (one path,
 ``_print_report``).
 
+STAGE 0 (nexus-zzbtl.1): ``scripts/stage0_checks.py`` runs the light legs above (file-size, changelog, context-budget, ruff, wire-ledger)
+before the push script's scope audit, hold and lock, and hands what it did over in a file keyed by the tip commit, its tree and the base
+(``--stage0-results FILE``, ``scripts/stage0_handover.py``). A leg green in it for this tip, tree and base is not run again: ``ran=`` names
+it as ``NAME(stage0)``. Any other key, an untrusted file (a link, another owner, group- or world-writable) or no file hands over nothing,
+and every leg runs as before.
+
 Exit codes: 0 every selected check passed (or was skipped by name, or reported), 14 a refusal (``PUSH_REFUSED_<CHECK>`` lines on standard
 output, each with the command to reproduce it), 15 the gate could not run (``PUSH_REFUSED_CHECK_GATE_ERROR``). Nothing
 here passes silently on a fault. A checkout whose remote branch has no ``scripts/file_size_ratchet.py`` is not armed:
@@ -119,11 +149,13 @@ import tempfile
 import time
 import tomllib
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 import ledger_mode
+import stage0_handover
+from _push_proof_recipe import (  # noqa: F401 -- re-exported: the gate's refusals, --plan and the tests read them here
+    DOCS_READERS_MARKERS, FAST_MARKERS, PROOF_FILES as _PROOF_FILES, WRITE_SEAM_TESTS, proof_commands, proof_line, proof_steps, repush_line)
 
 EXIT_OK = 0
 EXIT_REFUSED = 14
@@ -161,15 +193,10 @@ WRITE_SEAM_PREFIXES = (
     "service/src/main/resources/db/changelog/",
     ".github/actions/maven-cache/",
 )
-WRITE_SEAM_TESTS = (
-    "tests/db/test_write_seam_gate_integration.py",
-    "tests/db/test_http_combined_query_integration.py",
-)
 
-PYTEST_BASE = ("-m", "pytest", "-p", "no:cacheprovider", "-q", "-rs", "-o", "addopts=")
-FAST_MARKERS = "not integration and not slow"
-#: The docs-readers marker CI runs: a selected file's class-A tests (RDR-258 report mode) run in test-class-a-report instead.
-DOCS_READERS_MARKERS = f"{FAST_MARKERS} and not class_a"
+#: ``faulthandler_timeout`` makes a pytest check that stalls dump the stack of where it waits (a stuck ``ps`` in conftest was one), and it is
+#: an option the proof check already accepts (``-o faulthandler_timeout=N``).
+PYTEST_BASE = ("-m", "pytest", "-p", "no:cacheprovider", "-q", "-rs", "-o", "addopts=", "-o", "faulthandler_timeout=120")
 DEFAULT_CHECK_TIMEOUT_S = 300
 #: pg-cluster (halcyon, after the develop red on 2776c549e3): tests/test_integration_pg_cluster.py pins the exact lines of the
 #: throwaway clusters' postgresql.conf and the census of every file that makes one. 96 of its 99 tests run in the default loop
@@ -233,6 +260,7 @@ class Spec:
     merge_only_ok: bool = False     # a ledger check that may pass having examined nothing, with a loud PUSH_CHECK_NOTE line: its exit 10 with a
                                     # LEDGER-VACUOUS line on a range git says is merge commits only (a release back-merge), or its report-mode
                                     # summary naming a range of release-preparation and revert commits only (only changelog-coverage: tests pin it)
+    timeout_s: int = 0              # this check's own time limit; 0 is DEFAULT_CHECK_TIMEOUT_S (NX_PUSH_CHECK_TIMEOUT_S overrides both)
 
 
 SPECS: dict[str, Spec] = {s.name: s for s in (
@@ -307,6 +335,8 @@ SPECS: dict[str, Spec] = {s.name: s for s in (
          "", "", min_passed=1500),
     Spec("write-seam", "PUSH_REFUSED_WRITE_SEAM", "proof", (), "", "", min_passed=8),
 )}
+#: The command every refusal and the stress report end by naming (``--plan``, scripts/_push_check_plan.py).
+PLAN_COMMAND = "scripts/git-push-develop.sh --plan"
 REPORT_TOKEN = "PUSH_CHECK_REPORT"
 GATE_ERROR_TOKEN = "PUSH_REFUSED_CHECK_GATE_ERROR"
 _GATE_ERROR_ESCAPE = "  override, on the record: --skip-check-gate '<reason>'"
@@ -377,9 +407,23 @@ def _env() -> dict[str, str]:
     return env
 
 
+#: How long one setup-phase git call (a rev-parse, a diff, a worktree add) may run: ``NX_PUSH_GIT_TIMEOUT_S`` (a positive whole number), else this.
+#: A git that hangs (a wedged filesystem, a credential prompt) must end the gate with a line, above all in the detached meta-tests job, which
+#: blocks its signals through setup and could otherwise be stopped by nothing but a KILL.
+GIT_TIMEOUT_S = 300
+
+
+def git_timeout_s() -> int:
+    text = os.environ.get("NX_PUSH_GIT_TIMEOUT_S", "")
+    return int(text) if text.isdigit() and int(text) > 0 else GIT_TIMEOUT_S
+
+
 def _git(repo: Path, *args: str, check: bool = True) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True,
-                          env=_env(), check=False)
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True,
+                              env=_env(), check=False, timeout=git_timeout_s())
+    except subprocess.TimeoutExpired:
+        raise GateError(f"git {' '.join(args[:3])} ran past {git_timeout_s()}s and was stopped") from None
     if check and proc.returncode != 0:
         raise GateError(f"git {' '.join(args[:3])} failed: {(proc.stderr or proc.stdout).strip()[-300:]}")
     return proc.stdout
@@ -445,8 +489,11 @@ class Tree:
         self._remove()
 
     def _remove(self) -> None:
-        subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(self.path)], capture_output=True,
-                       env=_env(), check=False)
+        try:
+            subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(self.path)], capture_output=True,
+                           env=_env(), check=False, timeout=git_timeout_s())
+        except subprocess.TimeoutExpired:       # a git that hangs must not hold the cleanup (the detached job reaches it with its signals blocked)
+            pass
         if self.path.exists():
             gitdir = self._linked_gitdir()
             shutil.rmtree(self.path, ignore_errors=True)
@@ -492,6 +539,12 @@ class Outcome:
 
 _NOISE = re.compile(r"^(nexus test tmp:|tenant pool:|-+ posix_spawn census|\d+ spawns:|NOTE: nexus-)")
 _WARNINGS = re.compile(r"=+ warnings summary =+.*?(?==+ short test summary info =+|\Z)", re.S)
+
+
+def output_tail(text: object, lines: int = 20) -> str:
+    """The last *lines* non-blank lines of what a stopped child printed (str or bytes, or nothing), for a timeout's refusal or note."""
+    text = text.decode("utf-8", "replace") if isinstance(text, bytes) else (text or "")
+    return "\n".join([ln.rstrip() for ln in text.splitlines() if ln.strip()][-lines:])[-MAX_REPORT_CHARS:]
 
 
 def _excerpt(text: str) -> str:
@@ -703,10 +756,24 @@ def command_for(name: str, python: list[str], pytest_cmd: list[str], base: str =
 _CHILDREN: set[subprocess.Popen] = set()
 
 
-def check_timeout_s() -> int:
-    """How long one check may run: ``NX_PUSH_CHECK_TIMEOUT_S`` (a positive whole number), else 300."""
+def check_timeout_s(spec: Spec | None = None) -> int:
+    """How long one check may run: ``NX_PUSH_CHECK_TIMEOUT_S`` (a positive whole number, for every check), else the spec's own
+    ``timeout_s``, else 300."""
     text = os.environ.get("NX_PUSH_CHECK_TIMEOUT_S", "")
-    return int(text) if text.isdigit() and int(text) > 0 else DEFAULT_CHECK_TIMEOUT_S
+    return int(text) if text.isdigit() and int(text) > 0 else (spec.timeout_s if spec else 0) or DEFAULT_CHECK_TIMEOUT_S
+
+
+#: A passing check this close to its limit is noted: the next slower box stops it.
+LIMIT_NOTE_FRACTION = 0.7
+
+
+def limit_note(name: str, spec: Spec, seconds: float) -> str:
+    """The ``PUSH_CHECK_NOTE`` text for a check that passed above 70% of its time limit, or "" (an override limit counts too)."""
+    limit = check_timeout_s(spec)
+    if seconds <= LIMIT_NOTE_FRACTION * limit:
+        return ""
+    return (f"{name} took {seconds:.0f}s of its {limit}s limit ({seconds / limit:.0%}): a slower or busier box stops it; raise Spec.timeout_s "
+            "(or NX_PUSH_CHECK_TIMEOUT_S for one push) or find what is slow")
 
 
 def kill_children() -> None:
@@ -714,6 +781,17 @@ def kill_children() -> None:
     being stopped; a check that merely ran past its time kills only itself."""
     for child in list(_CHILDREN):
         _kill_group(child)
+
+
+#: Set by :func:`stop_children`; one element so a signal handler reads it without a lock. Nothing resets it in production: the process is ending.
+_STOPPING = [False]
+
+
+def stop_children() -> None:
+    """Kill every running check and refuse to start another (``_run_child`` raises once this has run). For a caller that runs checks on
+    several threads and is being stopped: a check a thread had not started yet must not start after the kill."""
+    _STOPPING[0] = True
+    kill_children()
 
 
 def _kill_group(child: subprocess.Popen) -> None:
@@ -728,15 +806,19 @@ def _run_child(command: list[str], cwd: Path, env: dict[str, str], timeout: int 
     Raises ``subprocess.TimeoutExpired`` past *timeout* (default :func:`check_timeout_s`), after killing THIS command and what
     it started, and nothing else: a sibling check is not stopped by another's timeout."""
     limit = timeout or check_timeout_s()
+    if _STOPPING[0]:
+        raise RuntimeError("stopping: no new check is started")
     child = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              start_new_session=True)
     _CHILDREN.add(child)
+    if _STOPPING[0]:                          # stop_children ran between Popen and add: its kill did not see this child
+        _kill_group(child)
     try:
         out, _ = child.communicate(timeout=limit)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         _kill_group(child)
-        child.communicate()
-        raise
+        rest, _ = child.communicate()                    # everything the child printed: the refusal shows its tail, never just "ran past"
+        raise subprocess.TimeoutExpired(exc.cmd, exc.timeout, output=rest) from None
     finally:
         _CHILDREN.discard(child)
     return child.returncode, out or ""
@@ -856,6 +938,15 @@ def _run_ruff(spec: Spec, tree: Path, files: list[str], started: float) -> Outco
                    note=f"ruff {pin} (ci.yml's pin) linted {len(targets)} changed src file(s), all clean: {listed}")
 
 
+def ruff_targets(repo: Path, tip: str, paths: set[str]) -> tuple[str, ...]:
+    """What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint). A change to
+    the ruff config or the pin lints all of src/, as CI does, whatever else changed. Stage 0 (scripts/stage0_checks.py) asks the same."""
+    changed_config = tuple(c for c in RUFF_CONFIG_PATHS if c in paths)
+    if changed_config:
+        return (*RUFF_ALL_OF_SRC, *changed_config)
+    return tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p)))
+
+
 def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], ledger_reason: str = "", base: str = "",
               tip: str = "", files: tuple[str, ...] = ()) -> Outcome:
     """*files* are the paths a path-driven check examines (ruff's changed src files); the others ignore them."""
@@ -869,6 +960,7 @@ def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], 
     env = _env()
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(tree / "src"), env.get("PYTHONPATH", "")) if p)
     env["NX_TEST_T2_SUBSTRATE"] = "none"
+    env["PYTHONUNBUFFERED"] = "1"                 # a stall's last lines reach the refusal: nothing waits in a pipe buffer
     env.update(dict(spec.env))
     if spec.ledger:
         # The class-A ledgers' mode is pinned into the child and comes from the spec or the --ledger-report flag, never from
@@ -876,10 +968,11 @@ def run_check(spec: Spec, tree: Path, python: list[str], pytest_cmd: list[str], 
         # exported by an earlier session demotes nothing.
         env[ledger_mode.ENV] = ledger_mode_for(spec, ledger_reason)[0]
     try:
-        returncode, out = _run_child(command_for(spec.name, python, pytest_cmd, base, tip), tree, env)
+        returncode, out = _run_child(command_for(spec.name, python, pytest_cmd, base, tip), tree, env, check_timeout_s(spec))
     except subprocess.TimeoutExpired as exc:
-        return Outcome(spec.name, False, f"ran past {exc.timeout:.0f}s and was stopped (only this check was stopped)",
-                       time.monotonic() - started)
+        tail = output_tail(exc.output)
+        return Outcome(spec.name, False, f"ran past {exc.timeout:.0f}s and was stopped (only this check was stopped). "
+                       + (f"Its last output:\n{tail}" if tail else "It had printed nothing (the child runs unbuffered)."), time.monotonic() - started)
     except OSError as exc:
         return Outcome(spec.name, False, f"could not start: {exc}", time.monotonic() - started)
     seconds = time.monotonic() - started
@@ -1023,51 +1116,42 @@ def proof_problem(proof: dict, leg: str, tree_sha: str, expected_files: list[str
     return None
 
 
+#: Legs whose proof may be carried across a rebase (Sam, 2026-12-16). The write-seam stays on the exact-tree rule.
+CARRIED_LEGS = ("docs-readers",)
+
+
+def judge_proof(proof: object, leg: str, repo: Path, base: str, tip: str, tree_sha: str, files: list[str]) -> tuple[str | None, str]:
+    """``(problem, carried)``: why *proof* does not prove *leg* at the tip, or None and, when it is a proof of another tree that
+    the carry rule (``scripts/_push_proof_carry.py``) accepts, the ``PUSH_PROOF_CARRIED`` line to print ("" for a proof of the tip's
+    own tree). The module is imported here, so a fault loading it leaves the exact-tree rule and says so."""
+    if not isinstance(proof, dict):
+        return str(proof), ""
+    problem = proof_problem(proof, leg, tree_sha, files)
+    ran_on = proof.get("tree")
+    if problem is None or not ran_on or ran_on == tree_sha or not proof.get("head"):
+        return problem, ""                                             # no head: an older proof, the exact-tree rule as ever
+    if leg not in CARRIED_LEGS:                                        # the write-seam never carries: no import, no carry text
+        return problem, ""
+    try:
+        import _push_proof_carry as carry  # noqa: PLC0415 -- the guarded import is the point
+    except Exception as exc:  # noqa: BLE001
+        return f"{problem}; not carried: scripts/_push_proof_carry.py did not load ({type(exc).__name__}: {exc})", ""
+    if (other := proof_problem(proof, leg, str(ran_on), files)) is not None:   # wrong in more than its tree: say what
+        return other, ""
+    why, upstream, own = carry.carry_problem(proof, repo, base, tip)
+    if why is not None:
+        return f"{problem}; not carried across the rebase: {why}", ""
+    return None, (f"PUSH_PROOF_CARRIED {leg} from tree {str(ran_on)[:12]} to tree {tree_sha[:12]}, {upstream} upstream "
+                  f"commit{'' if upstream == 1 else 's'} (proof head {str(proof['head'])[:12]}; {own} own patch(es) identical, in order; "
+                  "not shown over upstream)")
+
+
 def docs_reader_files(tree: Path, python: str) -> list[str]:
     proc = subprocess.run([python, "scripts/select_docs_reader_tests.py", "--repo", "."], cwd=tree, capture_output=True,
                           text=True, env=_env(), check=False)
     if proc.returncode != 0:
         raise GateError(f"scripts/select_docs_reader_tests.py failed at the tip: {(proc.stderr or proc.stdout).strip()[-300:]}")
     return proc.stdout.split()
-
-
-def proof_commands(leg: str, files: list[str], tip: str) -> str:
-    """How to produce the proof of *leg*: the same three steps for both legs (AGENTS.md rule 13: only the engine build runs
-    unwrapped, as ``scripts/build-gate-jar.sh --lab-run <class>``; the Python run goes through lab-remote, under lab-run).
-    (a) warms lab-remote's copy of the clean worktree on chas, (b) builds the jar in that very copy over ssh, (c) runs pytest
-    through lab-remote against the same copy, which keeps the jar. Both legs need the jar: the write-seam boots it, the docs
-    readers use the engine substrate."""
-    if leg == "docs-readers":
-        status, env, pytest = "docs.json", "", f"-o addopts= -m \"{DOCS_READERS_MARKERS}\" {' '.join(files)}"
-    else:
-        status, env, pytest = "seam.json", "env NX_REQUIRE_SERVICE_JAR=1 ", f"-o addopts= -m integration {' '.join(WRITE_SEAM_TESTS)}"
-    return (f"three steps on chas (AGENTS.md rule 13: only the engine build runs unwrapped; the pytest run goes through lab-remote). "
-            f"(a) from a clean worktree at {tip[:12]}: lab-remote --host chas! -c lab-s -- true   (it warms the copy; it prints the "
-            "copy's path as `lab-remote: chas lab-s in <path>`, under nxtest's home)   "
-            "(b) ssh nxtest@chas, cd into that copy (the path (a) printed), then: scripts/build-gate-jar.sh --lab-run lab-m   "
-            f"(c) from the laptop, in the same worktree: lab-remote --host chas! -c lab-m --fetch {status} -- {env}python3 "
-            f"scripts/watched_pytest.py --status {status} -- uv run pytest {pytest}")
-
-
-_PROOF_FILES = {"docs-readers": "docs.json", "write-seam": "seam.json"}
-
-
-def repush_line(prefix: str, suffix: str, legs: list[str]) -> str:
-    """The push command again with a ``--proof`` for each leg in *legs*, between the flags (*prefix*) and the shas (*suffix*)."""
-    proofs = " ".join(f"--proof {_PROOF_FILES[leg]}" for leg in legs)
-    return " ".join(part for part in (prefix, proofs, suffix) if part)
-
-
-def proof_line(leg: str, proof: dict, path: Path) -> str:
-    """The summary line of an accepted proof: its tree, when it started, how long it ran and where, which the push record
-    carries too. A field the status file does not have is ``unknown``, never invented."""
-    started, elapsed = proof.get("started_at"), proof.get("elapsed_s")
-    when = (datetime.fromtimestamp(float(started), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            if isinstance(started, (int, float)) else "unknown")
-    seconds = str(round(float(elapsed))) if isinstance(elapsed, (int, float)) else "unknown"
-    host = re.sub(r"\s+", "_", str(proof.get("host") or "unknown").strip()) or "unknown"
-    return (f"PUSH_PROOF_ACCEPTED {leg} tree={str(proof.get('tree', ''))[:12]} started_at={when} elapsed_s={seconds} "
-            f"host={host} file={path.name}")
 
 
 # ── the gate ────────────────────────────────────────────────────────────────
@@ -1148,8 +1232,30 @@ def _print_report(name: str, spec: Spec, outcome: Outcome, tip: str, selected_by
             print(f"{REPORT_TOKEN} {name}: {line}", file=err)
 
 
+def select_checks(repo: Path, base: str, tip: str, tree: Path) -> tuple[set[str], dict[str, str]]:
+    """``(paths, selected)``: the outbound paths of ``base..tip`` and the checks they reach, each with the path that selected it.
+    The one selection ``run_gate`` runs and ``--plan`` prints."""
+    paths = outbound_paths(repo, base, tip)
+    by_content = cluster_content_paths(repo, tip, paths)
+    return paths, select(paths, _load_wire_predicates(tree, repo, tip), _load_context_predicate(tree),
+                         lambda p: cluster_path(p) or p in by_content)
+
+
+def run_stress_leg(repo: Path, base: str, tip: str, tree_sha: str, proofs: list, out, err, plan: bool = False,
+                   plan_command: str = PLAN_COMMAND) -> bool:
+    """The report-mode ``stress-new-tests`` leg (``scripts/_push_check_stress.py``), imported here and not at the top so that a fault
+    loading it (a syntax error, a missing module) is a note and never takes the gate down. True when it reported."""
+    try:
+        import _push_check_stress  # noqa: PLC0415 -- the guarded import is the point
+    except Exception as exc:  # noqa: BLE001
+        print(f"PUSH_CHECK_NOTE stress-new-tests could not load: {type(exc).__name__}: {exc}", file=err)
+        return False
+    return _push_check_stress.report(repo, base, tip, tree_sha, proofs, out, err, plan=plan, pointer=plan_command)
+
+
 def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[str, str], workdir: Path, python: str,
-             out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", ""), ledger_report: str = "") -> int:
+             out=sys.stdout, err=sys.stderr, repush: tuple[str, str] = ("", ""), ledger_report: str = "",
+             stage0_results: Path | None = None, plan_command: str = PLAN_COMMAND) -> int:
     if "check-gate" in skips:
         print(f"PUSH_CHECK_SKIPPED check-gate reason={skips['check-gate']}", file=out)
         return EXIT_OK
@@ -1159,38 +1265,34 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
         return EXIT_OK
     started = time.monotonic()
     tree_sha = _git(repo, "rev-parse", f"{tip}^{{tree}}").strip()
+    # Stage 0 (scripts/stage0_checks.py) ran the light legs first: one it ran green for this tree and this base is not run again.
+    handed = stage0_handover.green(stage0_results, tree_sha, _git(repo, "rev-parse", f"{base}^{{commit}}").strip(),
+                                   _git(repo, "rev-parse", f"{tip}^{{commit}}").strip(), stage0_handover.HANDOVER_LEGS)
     refusals: list[str] = []
     skipped: list[str] = []
     reported: list[str] = []
     ran: list[str] = []
     missing_proofs: list[str] = []
     with Tree(repo, tip, workdir) as tree:
-        paths = outbound_paths(repo, base, tip)
-        by_content = cluster_content_paths(repo, tip, paths)
-        selected = select(paths, _load_wire_predicates(tree, repo, tip), _load_context_predicate(tree),
-                          lambda p: cluster_path(p) or p in by_content)
+        paths, selected = select_checks(repo, base, tip, tree)
         runnable = [n for n in selected if SPECS[n].kind == "run"]
         proof_legs = [n for n in selected if SPECS[n].kind == "proof"]
         pytest_cmd = [python]
         if any(SPECS[n].min_passed and n not in skips for n in runnable):
             pytest_cmd = pytest_python(repo, python, tree, err)
         specs = {n: SPECS[n] for n in selected}
-        # What ruff lints: the changed src .py files the tip still has (a deleted one is selected but has nothing to lint).
-        # A change to the ruff config or the pin lints all of src/, as CI does, whatever else changed.
-        changed_config = tuple(c for c in RUFF_CONFIG_PATHS if c in paths)
-        ruff_files = ((*RUFF_ALL_OF_SRC, *changed_config) if changed_config else
-                      tuple(sorted(p for p in paths if ruff_path(p) and has_in_tree(repo, tip, p))))
+        ruff_files = ruff_targets(repo, tip, paths)
 
         def one(name: str) -> Outcome:
             return run_check(specs[name], tree, [python], pytest_cmd, ledger_report, base, tip, ruff_files)
 
         outcomes: dict[str, Outcome] = {}
-        live = [n for n in runnable if n not in skips]
+        live = [n for n in runnable if n not in skips and n not in handed]
         if os.environ.get(ledger_mode.ENV, "").strip():
             print(f"PUSH_CHECK_NOTE {ledger_mode.ENV}={os.environ[ledger_mode.ENV]!r} in the environment is ignored here: the "
                   "ledger checks run in the mode their spec names, and --ledger-report '<reason>' is the override, on the record",
                   file=err)
-        for name in live:
+        for name in (n for n in runnable if n not in skips):          # handed-over legs too: the push record reads the mode line
             if SPECS[name].ledger:
                 mode, source = ledger_mode_for(SPECS[name], ledger_report)
                 # The line the push script records when the mode is an override (source=flag): "<check>-report=<reason>".
@@ -1204,10 +1306,19 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
                 skipped.append(name)
                 print(f"PUSH_CHECK_SKIPPED {name} reason={skips[name]}", file=out)
                 continue
+            if name in handed:
+                ran.append(f"{name}(stage0)")
+                if handed[name].get("reported"):
+                    reported.append(name)
+                print(f"PUSH_CHECK_NOTE {name} was not run again: stage 0 ran it green on this tree ({float(handed[name].get('seconds', 0)):.1f}s)"
+                      f"{'; its report is in the stage 0 block above' if handed[name].get('reported') else ''}", file=err)
+                continue
             outcome = outcomes[name]
             spec = SPECS[name]
             if outcome.ok:
                 ran.append(f"{name}({outcome.seconds:.1f}s)")
+                if slow := limit_note(name, spec, outcome.seconds):
+                    print(f"PUSH_CHECK_NOTE {slow}", file=err)
                 if outcome.reported:
                     reported.append(name)
                 if outcome.note:
@@ -1222,6 +1333,8 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
                 print(f"  fix: {spec.fix}", file=out)
             print(f"  override, on the record: --skip-{name} '<reason>'", file=out)
         loaded_proofs = _load_proofs(proofs)
+        if run_stress_leg(repo, base, tip, tree_sha, loaded_proofs, out, err, plan_command=plan_command):      # report mode, never a refusal
+            reported.append("stress-new-tests")
         for name in proof_legs:
             if name in skips:
                 skipped.append(name)
@@ -1237,13 +1350,19 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
             files = docs_reader_files(tree, python) if name == "docs-readers" else list(WRITE_SEAM_TESTS)
             problems: list[str] = []
             accepted: tuple[Path, dict] | None = None
+            carried = ""
             for path, proof in loaded_proofs:
-                problem = proof_problem(proof, name, tree_sha, files) if isinstance(proof, dict) else str(proof)
-                if problem is None:
-                    accepted = (path, proof)
+                problem, line = judge_proof(proof, name, repo, base, tip, tree_sha, files)
+                if problem is not None:
+                    problems.append(f"{path.name}: {problem}")
+                    continue
+                if accepted is None or carried:                         # a proof of the tip's own tree outranks a carried one
+                    accepted, carried = (path, proof), line
+                if not carried:
                     break
-                problems.append(f"{path.name}: {problem}")
             if accepted is not None:
+                if carried:
+                    print(carried, file=out)
                 print(proof_line(name, accepted[1], accepted[0]), file=out)
                 ran.append(f"{name}(proof)")
                 continue
@@ -1259,6 +1378,7 @@ def run_gate(repo: Path, base: str, tip: str, proofs: list[Path], skips: dict[st
     if missing_proofs and repush[0]:
         print(f"then re-push: {repush_line(repush[0], repush[1], missing_proofs)}", file=out)
     if refusals:
+        print(f"  everything this push needs, listed without running anything: {plan_command}", file=out)
         print(f"PUSH_CHECKS_REFUSED refused={','.join(refusals)} ran={','.join(ran) or 'none'} in {elapsed:.1f}s", file=err)
         return EXIT_REFUSED
     print(f"PUSH_CHECKS_PASSED tree={tree_sha[:12]} ran={','.join(ran) or 'none'} skipped={','.join(skipped) or 'none'} "
@@ -1283,6 +1403,11 @@ def parse_skip(text: str) -> tuple[str, str]:
     return name, " ".join(reason.split())
 
 
+def _plan_hint(args: argparse.Namespace) -> str:
+    """The line a gate error ends with (not a plan's own error, which would point at itself)."""
+    return "" if args.plan else f"  what this push needs, without running anything: {args.plan_command}\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--repo", type=Path, required=True, help="the checkout (any worktree of the repository)")
@@ -1295,6 +1420,11 @@ def main(argv: list[str] | None = None) -> int:
                              "refused), on the record; NX_LEDGER_MODE in the environment changes nothing here")
     parser.add_argument("--repush-prefix", default="", help="the push command up to its shas, for the re-push line of a refusal")
     parser.add_argument("--repush-suffix", default="", help="the shas of the push command, for the re-push line of a refusal")
+    parser.add_argument("--stage0-results", type=Path, default=None, metavar="FILE",
+                        help="the hand-over file scripts/stage0_checks.py wrote: a light leg green in it for this tree and base is not run again")
+    parser.add_argument("--plan-command", default=PLAN_COMMAND, help="the --plan command, with this push's --source, --remote and --branch, that a refusal names")
+    parser.add_argument("--plan", action="store_true",
+                        help="print every proof and check the range needs, with the command for each, and run nothing (exit 0)")
     parser.add_argument("--workdir", type=Path, default=None, help="a directory for the tip's tree (default: a temp dir)")
     parser.add_argument("--python", default=sys.executable, help="the interpreter the checks run under")
     args = parser.parse_args(argv)
@@ -1302,7 +1432,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--ledger-report needs a reason, not blank space: it goes on the push record")
 
     def _term(_signum: int, _frame: object) -> None:
-        kill_children()                       # the checks first, so the worktree they read can be removed
+        stop_children()                       # the checks first, so the worktree they read can be removed
         raise SystemExit(EXIT_GATE_ERROR)
 
     signal.signal(signal.SIGTERM, _term)
@@ -1312,16 +1442,24 @@ def main(argv: list[str] | None = None) -> int:
         if not workdir.is_dir():
             raise GateError(f"the work directory {workdir} does not exist")
         try:
+            if args.plan:
+                try:
+                    import _push_check_plan  # noqa: PLC0415 -- the guarded import is the point
+                except Exception as exc:  # noqa: BLE001
+                    raise GateError(f"scripts/_push_check_plan.py did not load ({type(exc).__name__}: {exc})") from exc
+                return _push_check_plan.run_plan(sys.modules[__name__], args.repo, args.base, args.tip, workdir, args.python, sys.stdout,
+                                                 sys.stderr, repush=(args.repush_prefix, args.repush_suffix))
             return run_gate(args.repo, args.base, args.tip, args.proof, dict(args.skip), workdir, args.python,
-                            repush=(args.repush_prefix, args.repush_suffix), ledger_report=" ".join((args.ledger_report or "").split()))
+                            repush=(args.repush_prefix, args.repush_suffix), ledger_report=" ".join((args.ledger_report or "").split()),
+                            stage0_results=args.stage0_results, plan_command=args.plan_command)
         finally:
             if own_workdir:
                 shutil.rmtree(workdir, ignore_errors=True)
     except GateError as exc:
-        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {exc}\n{_GATE_ERROR_ESCAPE}\n")
+        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {exc}\n{_GATE_ERROR_ESCAPE}\n{_plan_hint(args)}")
         return EXIT_GATE_ERROR
     except OSError as exc:
-        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {type(exc).__name__}: {exc}\n{_GATE_ERROR_ESCAPE}\n")
+        sys.stdout.write(f"{GATE_ERROR_TOKEN} the check gate could not run: {type(exc).__name__}: {exc}\n{_GATE_ERROR_ESCAPE}\n{_plan_hint(args)}")
         return EXIT_GATE_ERROR
 
 

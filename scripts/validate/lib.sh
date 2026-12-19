@@ -15,7 +15,6 @@ set -uo pipefail   # no -e: we need to catch individual failures
 # ── Sandbox env ──────────────────────────────────────────────────────────────
 export HOME="$SANDBOX"
 export NX_LOCAL=1
-export NX_LOCAL_CHROMA_PATH="$SANDBOX/.local/share/nexus/chroma"
 export NEXUS_CATALOG_PATH="$SANDBOX/.config/nexus/catalog"
 mkdir -p "$SANDBOX/.config/nexus" "$SANDBOX/.local/share/nexus" "$SANDBOX/.cache"
 cp "${ORIG_HOME:-}/.gitconfig" "$SANDBOX/.gitconfig" 2>/dev/null || true

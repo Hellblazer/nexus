@@ -1828,7 +1828,7 @@ def get_t1_database(
     # RDR-158 P3 (nexus-7bomn): validation only — the =sqlite opt-out arm
     # (T1Database at the tail of this factory) died with the opt-out; a
     # stale NX_STORAGE_BACKEND[_T1]=sqlite export hard-errors here with the
-    # stranded-install redirect instead of being silently ignored.
+    # pre-Postgres runbook pointer instead of being silently ignored.
     storage_backend_for("t1")
     from nexus.db.http_scratch_store import HttpScratchStore  # noqa: PLC0415 — rare/branch-local import (SERVICE backend path only)
 

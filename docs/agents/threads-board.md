@@ -9,11 +9,26 @@ Each field is one line, `key: value`, and belongs to the nearest `#`, `##` or `#
 | `ref:` | comma-separated bead ids, RDRs, T2 titles, shas | console |
 | `state:` | where the work stands, one line | console |
 | `waiting_on:` | who or what the thread waits on; `sam` makes it an ask | console |
-| `needs_sam:` | a decision only Sam can make, or `ask <id>` pointing at an ask block | console (Needs you), `nx ask` |
+| `needs_sam:` | `ask <id>`, naming an open ask block in the thread; free text is flagged (see below) | console (Needs you), `nx ask`, SessionStart, the board reminder on the mailbox drain |
 | `due:` | `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM[:SS[.f]]` with an optional `Z` or `±HH:MM` | console, SessionStart, the PreCompact checkpoint |
 | `worktree:` | an absolute path, or another stable id for where the work lives: an artifact slug or a file path | console, the PreCompact checkpoint |
 
 A thread whose `waiting_on:` is `none` is one you are working on now. When it is finished, delete the block; when it waits on someone or something, name that in `waiting_on:`. A stale `none` (an umbrella lane, a `(done)` thread left in place) reads as open work to the checkpoint and to anyone reading the board: in the turn-end census of 2026-11-12..19, 1999 turn ends showed a `none` thread and a sample of 14 long idles held no real miss (T2 `nexus/turn-end-owned-idle-census-2026-11-19`).
+
+## `needs_sam:` names an open ask
+
+A `needs_sam:` line is free text that only the session that wrote it clears. When the user answers somewhere the board does not see, a free-text line stays, the console keeps listing it and the tmux status stays red. An ask block does not have this problem, but only through `nx ask answer`: that closes the ask and clears the red. So the rule is that `needs_sam:` holds `ask <id>`, the id of an `ask:` block in the same thread, and a decision goes in the block. "Open" is the board's own reading: the block is on the board and has no `sent` answer record (the records `nx ask list` reads).
+
+What the plugin does about it:
+
+- Each line is one of four kinds. `open`: `ask <id>` naming a block the thread holds, with no `sent` record. `answered`: the same with a `sent` record. `gone`: `ask <id>` naming no block of this thread. `free`: anything else. `none`, `no`, `n/a`, `-` and an empty value are not a line. A `waiting_on:` hold and prose that mentions the user are not `needs_sam:` lines and are never flagged.
+- SessionStart lists, under `## Your threads board (<entry>): needs_sam names an open ask ...`, every line that is free, gone or answered, with the reason. `nx ask list` has a `Stale needs_sam lines` group with the same lines (and `stale_needs` in `--json`); its Legacy group keeps its old meaning, everything that waits on the user.
+- On each prompt the user types, the mailbox-drain hook (UserPromptSubmit, `conexus/hooks/scripts/mailbox_drain.py`) adds one line after any mail when the session's own entry has a line that names no open ask, which is a line that is free, gone or answered: the thread, the text, why it is stale, and what to do. Clear the line (read the entry first with `memory_get`, then write it back: the put replaces the whole entry, so change only that line to `needs_sam: none`); if it is free text for a decision that is still waiting on the user, put the decision in an ask block and point the line at it. A pointer to an open ask gets no reminder, because the ask list already carries it. The drain finds the entry by the identity search alone, the `identity:` line (SessionStart also falls back to the entry titled with the session's name; the drain has no session name and makes one lookup). With no identity bound to the session, nothing is read. Otherwise a daemon thread beside the drain makes one T2 read, plus one per ask a line names, over the hook's own HTTP inside a budget (`NX_BOARD_NEEDS_BUDGET_S`, 2 s by default, at most 4 s); it imports `nexus` only for the parsing and wording, in that thread, after the prompt and the setting are checked, so a box with no client prints nothing, as does any failure. Mail is written and flushed first and is never dropped or changed by the board, but a slow board holds the hook's exit for up to the budget plus 0.5 s (2.5 s by default, 4.5 s at most), so the session sees the mail that much later. A drain that fails still prints the reminder. `board_reminder: false` in the user's `conexus.json` turns it off ([settings](../settings.md)). A stale line is repeated on every prompt until it is cleared; an open ask costs nothing per prompt beyond the read.
+
+What it does not cover:
+
+- The hook fires only on a prompt the user types into that session. The harness fires no UserPromptSubmit for a turn begun by a peer message or a task notification. A channel turn does fire it, and the hook rejects it by its `<channel` prefix; the task-notification, system-reminder and "Another Claude session sent a message" prefixes are a hedge, not captured shapes.
+- An answer a peer session relays, or one the user types into a different session, reaches the board only if the relaying session runs `nx ask answer` on the asker's ask. That closes the ask and clears the red. A free-text line has no such path: nothing but its own session clears it.
 
 ## `due:` (nexus-ct74m)
 

@@ -222,7 +222,6 @@ def test_the_drain_loop_pauses_after_an_all_handback_batch_instead_of_re_claimin
     (through the wake-aware wait, so a stop or a same-box enqueue still ends it) before it claims
     again, and does not wait when the batch did other work."""
     monkeypatch.setenv("NX_ASPECT_WORKER_AUTOSTART", "0")
-    monkeypatch.setattr("nexus.migration.state.is_migrating", lambda: False)
     worker = AspectExtractionWorker(poll_interval=0.1)
     pauses = iter([30.0, 0.0])
     waits: list[float] = []

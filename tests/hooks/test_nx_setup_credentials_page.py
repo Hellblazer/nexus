@@ -1290,7 +1290,16 @@ def test_connections_past_their_read_are_never_evicted_and_one_over_the_cap_is_c
             )
             held.append(sock)
         assert entered.wait(10)
-        time.sleep(1.0)  # past PAGE_CONNECTION_SECONDS' first ticks and long enough for every request to be read
+
+        def all_read_at_the_page() -> bool:
+            server = page._server
+            with server._conns_lock:
+                return len(server._conns) == page.mod.PAGE_MAX_CONNECTIONS and all(server._conns.values())
+
+        # An unread connection is evictable by design, so the extra one must arrive only once the page has read all 16.
+        # A fixed 1 s sleep stood here; on a loaded CI runner (run 50103896351) one handler had not read its body by then
+        # and the GET took its slot and was served.
+        _wait_for(all_read_at_the_page, 20, f"the page to read all {page.mod.PAGE_MAX_CONNECTIONS} submits")
         extra = socket.create_connection(("127.0.0.1", page.port), timeout=5)
         extra.settimeout(3)
         try:

@@ -67,6 +67,10 @@ import pytest
 
 from tests.test_windows_release_legs_workflow import WINDOWS_TEST_SET
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: none (its python -c children
+#: only write bytes); its subject is the shipped Python it scans, SCAN_ROOTS below.
+META_SCANS = ("src/nexus", "conexus", "sn", "prose-edit")
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -109,7 +113,7 @@ _KWARGS_READ: dict[str, str] = {
         "an ``env`` copy carrying NEXUS_REPO_ROOT (nexus-x3m8e); stdio is the null "
         "device and nothing reads the child as text"
     ),
-    "src/nexus/commands/index.py:2705": (
+    "src/nexus/commands/index.py:2688": (
         "``**isolation_popen_kwargs()`` (inert flags) plus ``**detached_spawn_kwargs()``, "
         "which holds only ``cwd`` (and an ``env`` copy when NEXUS_CONFIG_DIR is relative; "
         "nexus-x3m8e); stdout and stderr are a binary log handle, nothing reads it as text"

@@ -21,6 +21,25 @@ import yaml
 
 from tests import _report_mode as rm
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the three ratchet scripts run
+#: from a checkout. They count tracked files under tests, src/nexus, service/src and the three plugin trees (git ls-
+#: files globs), and read their ceiling files; tests/ also holds _report_mode and the context-budget ceilings.
+META_SCANS = (
+    "scripts/sleep_ratchet.py",
+    "scripts/file_size_ratchet.py",
+    "scripts/context_budgets.py",
+    "scripts/sleep-ceiling.txt",
+    "scripts/file-size-exceptions.txt",
+    "scripts/folder-shape-exceptions.txt",
+    "tests",
+    "src/nexus",
+    "service/src",
+    "conexus",
+    "sn",
+    "prose-edit",
+    "tool-spill",
+)
+
 pytestmark = pytest.mark.lint
 
 REPO = Path(__file__).resolve().parents[2]

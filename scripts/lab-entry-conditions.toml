@@ -258,7 +258,7 @@ command = [
 id = "upgrade-boot-writes-leg-a"
 twin = "exact"
 host = "chas-test or qwent-test, on the Linux host by name (the harness reads /proc; hellmini cannot run it)"
-note = "Not a CI step: .claude/skills/engine-release Step 3h runs it at the cut. A lane runs leg A on its stack tip so an upgrade that rewrites user data at boot shows before the cut. NX_GATE_JAR_CACHE=off (the switch scripts/build-gate-jar.sh reads) forces the gate jar to be built at this tip: a cache hit reuses an earlier build_ref, and --new-jar-commit must name the commit the jar carries. PREV is the newest released conexus client (v8.5.6 on 2026-11-25, `git tag -l 'v8.5*'`): re-check it at each use. Legs B and C stay with the cut."
+note = "Not a CI step: .claude/skills/engine-release Step 3h runs it at the go, as a deploy gate. A lane runs leg A on its stack tip so an upgrade that rewrites user data at boot shows before the cut. NX_GATE_JAR_CACHE=off (the switch scripts/build-gate-jar.sh reads) forces the gate jar to be built at this tip: a cache hit reuses an earlier build_ref, and --new-jar-commit must name the commit the jar carries. PREV is the newest released conexus client (v8.5.6 on 2026-11-25, `git tag -l 'v8.5*'`): re-check it at each use. Legs B and C stay with the cut (every cut runs A, B and C)."
 command = [
   "PREV=8.5.6",
   "uv sync -q",
@@ -329,11 +329,26 @@ hand_path = "uv run python scripts/check_engine_release_floor.py --ledger-only"
 reason = "Runs in CI only for a pull request into main. It is tree-static with no network, and checklist 14c already names the wire ledger and pairing check as a lane's entry condition."
 
 [[excluded]]
+script = "tests/e2e/release-preflight.sh"
+ci_workflow = "ci.yml"
+ci_job = "release-preflight-unique"
+ci_step = "Run the two unique preflight legs (report mode)"
+hand_path = "tests/e2e/release-preflight.sh --only wire-ledger-shipped,mineru-weights-published"
+reason = "Runs in CI only for a pull request into main, as a report job outside pytest-gate (nexus-zzbtl.14). Its two legs read the release tree's wire ledger and the published MinerU weights tag: a verdict on the release PR, no lane work."
+
+[[excluded]]
 script = "scripts/native_trip_wire_svc.py"
 ci_workflow = "ci.yml"
 ci_job = "changes"
 ci_step = "Does the native-build trip-wire run? (suite audit item 8)"
 reason = "The decision script that gates the native trip-wire job (does the diff reach its inputs). It checks no lane work; its verdict is whether the job runs."
+
+[[excluded]]
+script = "scripts/release_pr_carry.py"
+ci_workflow = "ci.yml"
+ci_job = "changes"
+ci_step = "Release-PR carry (nexus-zzbtl.9; owner release; off unless vars.NX_RELEASE_PR_CARRY is on)"
+reason = "The decision script that says which jobs of a release-PR push are carried from the previous head (it reads GitHub check runs). It checks no lane work; its verdict is which CI jobs run."
 
 [[excluded]]
 script = "scripts/changelog_coverage.py"

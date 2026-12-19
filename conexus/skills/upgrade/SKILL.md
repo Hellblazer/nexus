@@ -132,9 +132,12 @@ report; never "unblock" the constraint.
 ## Installs that predate Postgres
 
 A box carrying unmigrated pre-PG data (`chroma.sqlite3`, `t2.db`, `memory.db`,
-`catalog/.catalog.db`) is refused by a current release with a two-hop
-redirect, and `nx upgrade` here cannot migrate it. The path is: install the
-pinned `conexus==6.18.1` (the refusal names the exact command), run `nx upgrade`
+`catalog/.catalog.db`) is not migrated by a current release, and nothing treats
+the files as a migration signal (`nx doctor` may list them as relics):
+`nx upgrade` here cannot migrate it, and the box reads as empty until the data
+is moved. The path is: install the pinned
+`conexus==6.18.1` (`nx self install --version 6.18.1` on a generation install,
+`uv tool install conexus==6.18.1` on a legacy uv install), run `nx upgrade`
 there, then upgrade back to current. Three preconditions for the hop at the pin:
 
 - **A LOCAL engine only.** Have the user write down `service_url` and
@@ -179,8 +182,7 @@ that data into the managed cloud, has the full list. Pick by user type:
 
 Order: hand-carry T2 memory and run the exports while the box is still local;
 then `unset NX_LOCAL` (it wins over `service_url`) and switch with `nx config set service_url ...` (and the
-`service_token` you noted), clear the stranded banner (`nx stranded ack`, or move
-the pre-PG files it names aside), re-index from source, `nx store import`, and
+`service_token` you noted), re-index from source, `nx store import`, and
 `nx catalog import` LAST (links resolve by `source_uri` against documents already
 there). With no web access that order is the rule. Surface the choices to the user rather than making them.
 
@@ -200,11 +202,10 @@ nx upgrade
 
 - **This surface adds no upgrade logic.** It routes to `nx upgrade`. Anything
   needing orchestration belongs in `nexus.upgrade_ladder`, not here.
-- **Do not reach for the old migration primitives.** `nx migration` is an
-  internal primitive, callable but out of the user story because the ladder
-  does its job; `guided-upgrade`, `migrate-to-service` and `migration-audit`
-  no longer exist. If one seems necessary, that is a
-  finding worth reporting, not a step to take.
+- **Do not reach for the old migration primitives.** `guided-upgrade`,
+  `migrate-to-service`, `migration-audit` and `migration` no longer exist.
+  If one seems necessary, that is a finding worth reporting, not a step to
+  take.
 - **A new upgrade verb is never the answer.** New data axes become rungs.
 
 ## Notes

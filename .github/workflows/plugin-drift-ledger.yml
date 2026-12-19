@@ -100,6 +100,9 @@ jobs:
           git tag -l
 
       - uses: astral-sh/setup-uv@v7
+        with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
 
       - name: Run the ledger contract
         env:

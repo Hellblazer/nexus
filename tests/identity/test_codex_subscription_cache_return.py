@@ -7,14 +7,14 @@
 and changes its cached set. The old release then detached that live set: a read that overlapped before the change was
 persisted loaded an empty set of its own, and the next listing returned ``[]`` while T1 held the board topic.
 
-``_came_back`` has three clauses (a call in flight, served again, a lease again), so the repro runs once per way A can
-return, each case built so that one clause is the only true one: pin only; served again with no lease to make; a lease
-made again for a thread the decision named only for its lease. In memory, with fake leases and a fake T1, both pauses
-held by events: no engine, no network, no sleeps."""
+A pin and a served-only return can protect an edit before detach. A replacement lease must wait for the old
+release to settle, so we resume eviction as that wait begins. A pinned caller retains its set and an unpinned
+lease-only return can reload persisted state. No engine, network or sleeps."""
 from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -39,6 +39,9 @@ class _Lease:
 
     def tick(self) -> None:
         pass
+
+    def release_identity(self) -> str:
+        return thread_identity.identity_lease.RELEASED
 
     def shutdown(self, wait_for_claude: bool = True, release: bool = False) -> None:
         pass
@@ -105,7 +108,13 @@ def _load(t1: _T1, n: int) -> subscriptions.SubscriptionSet:
     return subscriptions.get_or_load(t1, thread_identity.thread_session_id(_thread(n)), store_factory=lambda: None)
 
 
-def _start_evicting(monkeypatch: pytest.MonkeyPatch, t1: _T1, *, named_for: str):
+@pytest.fixture
+def pool() -> Iterator[ThreadPoolExecutor]:
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        yield executor
+
+
+def _start_evicting(pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch, t1: _T1, *, named_for: str):
     """A thread of its own serves a new thread and stops at the pre-detach gap, with A's set cached and A named.
 
     *named_for* is what the decision named A for: ``"both"`` (A is the least recently used in both lists), ``"served"``
@@ -136,61 +145,95 @@ def _start_evicting(monkeypatch: pytest.MonkeyPatch, t1: _T1, *, named_for: str)
         _load(t1, 0)
         evicting = 2 * SLOTS - 1
     gap = _Gap(monkeypatch)
-    evictor = threading.Thread(target=identities.ensure, args=(_thread(evicting),), daemon=True)
-    evictor.start()
+    evictor = pool.submit(identities.ensure, _thread(evicting))
     assert gap.entered.wait(STEP_S), "the serving thread never let A go"
     return identities, gap, evictor
 
 
-# case id -> (what the decision named A for, what A does in the gap). The first three each make one clause of
-# ``_came_back`` the only true one; the last two are A back with the call finished, and with the call still running.
-RETURNS = {
-    "pinned-only": ("both", ("pin",)),  # a call in flight and nothing else: no lease made, not served again
-    "served-only": ("served", ("ensure",)),  # served again, no call in flight, and no lease was dropped to come back
-    "lease-only": ("lease", ("ensure",)),  # a lease made again; the served list was not what named A
-    "call-finished": ("both", ("pin", "ensure", "unpin")),  # served and leased again, no call in flight
-    "call-running": ("both", ("pin", "ensure")),  # all three clauses true
-}
+def _check_edit(t1: _T1, live: subscriptions.SubscriptionSet) -> None:
+    overlapping = _load(t1, 0)  # another read before the change is persisted
+    subscriptions.persist(t1, live)
+    stored = subscriptions.load(t1, SID_A, store_factory=lambda: None).board_topics()
+    assert "board/example" in stored
+    assert _load(t1, 0).board_topics() == stored, "the listing after a successful persist differs from T1"
+    assert overlapping is live, "the old release detached the set A's call was using"
 
 
-@pytest.mark.parametrize("case", list(RETURNS))
-def test_a_thread_back_in_the_gap_before_the_detach_keeps_the_set_it_changed(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
-    named_for, steps = RETURNS[case]
+@pytest.mark.parametrize("case", ["pinned-only", "served-only"])
+def test_a_thread_back_in_the_gap_before_the_detach_keeps_the_set_it_changed(
+    pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
     t1 = _T1()
-    identities, gap, evictor = _start_evicting(monkeypatch, t1, named_for=named_for)
-    pinned = 0
+    pinned = case == "pinned-only"
+    ids, gap, evictor = _start_evicting(pool, monkeypatch, t1, named_for="both" if pinned else "served")
     try:
-        for step in steps:
-            if step == "pin":
-                identities.pin(A)
-                pinned += 1
-            elif step == "unpin":
-                identities.unpin(A)
-                pinned -= 1
-            else:
-                identities.ensure(A)
-        live = subscriptions.get_or_load(t1, SID_A, store_factory=lambda: None)
+        if pinned:
+            ids.pin(A)
+        else:
+            ids.ensure(A)
+        live = _load(t1, 0)
         live.subscribe("board/example", templates=[])
         gap.resume()
-        evictor.join(STEP_S)
-        assert not evictor.is_alive()
-        overlapping = subscriptions.get_or_load(t1, SID_A, store_factory=lambda: None)  # a read before the change is persisted
-        subscriptions.persist(t1, live)
-        listing = subscriptions.get_or_load(t1, SID_A, store_factory=lambda: None).board_topics()
-        stored = subscriptions.load(t1, SID_A, store_factory=lambda: None).board_topics()
-        assert stored == ["board/example"]
-        assert listing == stored, "the listing after a successful persist differs from T1"
-        assert overlapping is live, "the old release detached the set A's call was using"
+        evictor.result(STEP_S)
+        _check_edit(t1, live)
     finally:
         gap.resume()
-        for _ in range(pinned):
-            identities.unpin(A)
+        if pinned:
+            ids.unpin(A)
+    assert ids.wait_releases()
 
 
-def test_a_thread_still_idle_at_the_detach_loses_its_set(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("case", ["lease-only", "call-finished", "call-running"])
+def test_a_return_waiting_for_release_preserves_subscriptions(
+    pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
     t1 = _T1()
-    _registry, gap, evictor = _start_evicting(monkeypatch, t1, named_for="both")
+    pinned = case != "lease-only"
+    ids, gap, evictor = _start_evicting(pool, monkeypatch, t1, named_for="both" if pinned else "lease")
+    waiting = threading.Event()
+    original = thread_identity._Release.wait_settled  # noqa: SLF001
+
+    def observe_wait(release, timeout):
+        if release.thread_id == A:
+            waiting.set()
+        settled = original(release, timeout)
+        assert settled
+        return settled
+
+    monkeypatch.setattr(thread_identity._Release, "wait_settled", observe_wait)  # noqa: SLF001
+    old = _load(t1, 0)
+    old.subscribe("board/persisted", templates=[])
+    subscriptions.persist(t1, old)
+    if pinned:
+        ids.pin(A)
+    try:
+        returning = pool.submit(ids.ensure, A)
+        try:
+            assert waiting.wait(STEP_S), "return did not reach the outstanding lease release"
+            assert not returning.done() and not evictor.done()
+        finally:
+            gap.resume()
+        evictor.result(STEP_S)
+        assert returning.result(STEP_S) is not None
+        if case == "call-finished":
+            ids.unpin(A)
+            pinned = False
+        live = _load(t1, 0)
+        assert (live is old) == (case != "lease-only")
+        assert live.board_topics() == ["board/persisted"]
+        live.subscribe("board/example", templates=[])
+        _check_edit(t1, live)
+        assert set(live.board_topics()) == {"board/example", "board/persisted"}
+    finally:
+        if pinned:
+            ids.unpin(A)
+    assert ids.wait_releases()
+
+
+def test_a_thread_still_idle_at_the_detach_loses_its_set(pool: ThreadPoolExecutor, monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = _T1()
+    ids, gap, evictor = _start_evicting(pool, monkeypatch, t1, named_for="both")
     gap.resume()
-    evictor.join(STEP_S)
-    assert not evictor.is_alive()
+    evictor.result(STEP_S)
+    assert ids.wait_releases()
     assert SID_A not in subscriptions._CACHE, "an idle thread's set was kept past the cap"  # noqa: SLF001

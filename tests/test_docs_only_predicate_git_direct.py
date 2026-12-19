@@ -97,6 +97,12 @@ def test_changes_job_outputs_contract_unchanged() -> None:
         "svc": "${{ steps.svc.outputs.svc }}",
         # RDR-258 Phase 4: whether the plugin surface changed, so plugin-ledger-gate takes a runner (scripts/plugin_surface.py).
         "plugin": "${{ steps.plugin.outputs.plugin }}",
+        # nexus-zzbtl.9: the release-PR carry's decisions, from its own step (scripts/release_pr_carry.py;
+        # tests/test_ci_release_carry_shape.py pins who reads them).
+        "carry": "${{ steps.carry.outputs.carry }}",
+        "carry_proof": "${{ steps.carry.outputs.carry_proof }}",
+        "carry_units": "${{ steps.carry.outputs.carry_units }}",
+        "test_changed_files": "${{ steps.carry.outputs.test_changed_files }}",
     }
 
 

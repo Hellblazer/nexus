@@ -61,6 +61,28 @@ def _restart_prune_never_touches_the_real_tmp(
     monkeypatch.setenv("NX_RESTART_PRUNE_DIR", str(tmp_path_factory.mktemp("restart-prune")))
 
 
+@pytest.fixture(autouse=True)
+def _stage0_reads_no_github_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stage 0 prints the develop Service CI livelock line from a ``gh api`` read (nexus-zzbtl.5). A test that runs stage 0 must not reach
+    GitHub: the line says it was not read. A test of the line itself passes its own listing to ``livelock_line(ctx, fetch=...)``."""
+    monkeypatch.setenv("NX_STAGE0_NO_LIVELOCK_READ", "1")
+
+
+@pytest.fixture(autouse=True)
+def _push_script_reads_no_live_board_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After ``nx ci check-hold`` refuses, ``scripts/git-push-develop.sh`` asks this checkout's ``nexus.ci_red_superseded``, which reads the
+    board of whatever service the environment names. A test that drives the script must not reach one: the switch is off. A test of the
+    step itself turns it on and stubs the interpreter (``test_git_push_develop_sh_superseded.py``); the harness env builder passes it through."""
+    monkeypatch.setenv("NX_PUSH_SUPERSEDED_CHECK", "0")
+
+
+@pytest.fixture(autouse=True)
+def _stage0_runs_heavy_work_here_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off a lab host stage 0's meta-tests (the inline leg and the detached job) and its Java leg go through lab-remote (nexus-zzbtl.5), which would
+    send a test's scratch tree to a pool host. The tests of the legs themselves run their stubs here; the tests of the route clear this."""
+    monkeypatch.setenv("NX_LOCAL_HEAVY", "1")
+
+
 @pytest.fixture
 def push_record_nx_stub(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A no-op ``nx`` (it prints the status line of ``nx ci record-push``) first on PATH, for the git-push-develop.sh tests that predate its push record (RDR-252

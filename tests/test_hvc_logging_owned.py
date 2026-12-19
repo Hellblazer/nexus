@@ -90,9 +90,7 @@ class TestStructlogState:
                 hvc._log.warning("hvc_logging_owned_probe")
         assert [e["event"] for e in logs] == ["hvc_logging_owned_probe"]
 
-    def test_the_once_per_process_flags_are_down_inside_and_back_after(self, monkeypatch):
-        monkeypatch.setattr(hvc, "_skip_existing_deprecation_logged", True)
+    def test_the_once_per_process_flag_is_down_inside_and_back_after(self, monkeypatch):
         monkeypatch.setattr(hvc, "_update_chunks_missing_unreported_logged", True)
         with owned_hvc_logging_state(monkeypatch):
-            assert hvc._skip_existing_deprecation_logged is False
             assert hvc._update_chunks_missing_unreported_logged is False

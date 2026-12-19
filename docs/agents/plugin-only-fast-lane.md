@@ -8,9 +8,11 @@ differs; every step it points at runs exactly as written in `.claude/skills/rele
 T2 `nexus/design-plugin-only-fast-lane.md`.
 
 Base tag is vX.Y.Z (the last client tag), the new release is vX.Y.N with N = Z+1.
-Steps 0 (beyond the floor check in item 4 below) and 6d do not apply: the engine
-pin does not move and no migration ships. Step 6e does not run either (the skill's
-Step 6e says why).
+Step 0 (beyond the floor check in item 4 below) does not apply, and neither do the
+migration decisions in Step 6e: the engine pin does not move and no migration ships.
+Step 6e does not run either (the skill's Step 6e says why).
+
+The rules of a cut on this lane ("The go and the rules of a cut" in the skill). Rule 1: the lane has no engine `TAG_SHA` and no develop sha to freeze, because the branch is cut off the base tag, which is already published, and the plugin commits are cherry-picked onto it. So the freeze go reads no sha. The tag-push go is the same go of Sam's for the named release: the owner pushes the tag once the PR's CI is green on the exact head and the battery's PLUGIN-ONLY verdict is in (item 6). Rules 2 and 3 do not apply: the engine pin does not move, so there is no prep commit, no engine tag and no Service CI verdict. Rules 4 to 6 apply as written (a fix lands on the release branch, develop pushes wait while the release PR's CI runs, a changelog-only push reruns only what failed while `NX_RELEASE_PR_CARRY` is on). Rules 7 and 8 apply with `--base vX.Y.Z`, the base tag, in place of `origin/develop`.
 
 **1. When to use it.** The plugin fixes waiting in `conexus/PENDING_RELEASE.md`
 are worth shipping now, and there is no open release PR (a release PR already in
@@ -49,7 +51,12 @@ git worktree add ../nexus-wt/release-vX.Y.N -b release/vX.Y.N vX.Y.Z
 # their commits: pick the ledger's commits, not everything the range lists.
 git log --reverse --format='%h %s' vX.Y.Z..origin/develop -- conexus sn tool-spill prose-edit codex .claude-plugin/marketplace.json .agents/plugins/marketplace.json
 git cherry-pick -x <sha> [<sha> ...]     # -x records the develop sha in each message
+# before the first push, and again before every later push of this branch (nexus-zzbtl):
+git fetch origin develop
+uv run python scripts/check_release_picks_green.py --release-ref HEAD --base vX.Y.Z --develop origin/develop
 ```
+
+The picks gate refuses a pick whose develop twin has no green develop CI run yet (wait for the run), a pick from a commit that is not on develop, and a pick whose content CI at its covering develop commit did not test; exit 2 means gh or git could not be read, and a pick whose source sha this clone lacks says to fetch. On this lane the cut point has nothing behind it, so only the picks are judged one by one. A commit written on the branch (the bump) is listed as release-only.
 
 The nx code under test is the tag's own, so there is no main/develop skew and
 The skill's Step 7 pre-merge of `main` has nothing to do. A conflict in `CHANGELOG.md` or
@@ -100,7 +107,7 @@ diff that touches `src/` or `scripts/` is refused, so do not run
 its engine pairing as its first `engine-service-v` mention, for example `Pairs
 with engine-service-vA.B.C (REQUIRED_ENGINE_VERSION unchanged from X.Y.Z)`
 (A.B.C is the engine tag the base tag's own CHANGELOG section names),
-or the preflight's pin-tests fail (`tests/test_engine_version.py`, nexus-9gggv).
+or `tests/test_engine_version.py` fails in the release PR's CI (nexus-9gggv).
 Commit it all as one `chore(release): conexus X.Y.N` commit.
 
 **4. Eligibility and floor gates.** On the committed HEAD:
@@ -116,11 +123,11 @@ For the eligibility script, exit 1 lists each offending path or straddling bead
 Neither is a pass.
 
 **5. Open the release PR, then run the battery beside its CI.** As soon as items 3
-and 4 pass, run Step 8's pre-push greps (unchanged), push the branch and open the
+and 4 pass, run Step 8 (stage 0: `scripts/stage0_checks.py --release --base vX.Y.Z`, the base tag, because this branch is cut off it and not off develop; the default base would select checks for every commit develop gained since), push the branch and open the
 PR, so the PR's CI and the battery run at the same time. The branch from item 2
 already exists and is built off the tag, so skip Step 7's branch-creation and
 pre-merge lines. From the release worktree with a clean tree (the battery
-refuses uncommitted or untracked paths, and refuses `--skip-preflight`):
+refuses uncommitted or untracked paths):
 
 ```bash
 git push -u origin release/vX.Y.N
@@ -145,24 +152,41 @@ rule 13 says no tree gets two green full runs (Sam 2026-11-18, T2
 the gate jar first with `scripts/build-gate-jar.sh --lab-run <class>`, never inside
 a lab-run grant (AGENTS.md rule 13).
 
-The battery runs the eligibility gate again, then the preflight (the pin tests; the
-lint bucket left it, nexus-jh1f2 cut 3, and runs in PR CI's `test-lint`), the
-hook-CLI skew leg and the plugin-lockstep leg. `lsg`, `pkgup`, `mvv`, `dual` and
-`resolve` are shown as `SKIPPED(plugin-only: ...)`, never omitted, and the closing
+The battery runs the eligibility gate again, then the plugins leg, the
+hook-CLI skew leg and the plugin-lockstep leg. It runs no preflight, and since 2026-12-15 no release has one.
+`mvv` is shown as
+`SKIPPED(plugin-only: ...)`, never omitted, and the closing
 line names the mode and the skipped count; a plain `RELEASE BATTERY PASSED` is
-not what this lane prints. **Accepted risk:** those five legs are skipped (the
+not what this lane prints.
+
+**Full-tree coverage of this lane.** The battery's preflight was the only full-tree gate the lane ran by hand, and it
+is gone, so the lane's full-tree coverage is the release PR's CI plus the
+`release-preflight-unique` job. PR CI runs on the head merged into main: the
+unit shards, the lint job, every integration file, the ledger and pin tests, and
+`constraints-resolve-gate`. `release-preflight-unique` (`ci.yml`, a report job, owner release,
+not a required check) runs the two preflight legs nothing else covers on every PR
+into main: `wire-ledger-shipped` and `mineru-weights-published`. Its red is a
+warning and a job summary and does not block the merge, so read it on the PR before
+`gh pr ready`; a red `wire-ledger-shipped` on this lane means an `## Unshipped`
+ledger entry ships in the tree. The battery proves none of this, which is why the PR stays a
+draft until both the battery and that CI are in. **Accepted risk:** `mvv` is skipped (the
 integration family is not: the lane's PR into main runs every integration file in
-three shards, cut 4); they are skipped because the wheel and the engine are identical to
-the base tag's but for the version, not because their inputs are identical:
-`resolve`, `mvv`, `pkgup` and `dual` also depend on package indexes and keys that
-change with time, so a dependency or index break since the base tag goes
-undetected by a plugin-only run. The evidence for skipping is one measured
-identical-code bump (2026-10-26, all six legs passed). Step 11c of the skill stays in the
+three shards, cut 4); it is skipped because the wheel and the engine are identical to
+the base tag's but for the version, not because its inputs are identical: `mvv`
+also depends on package indexes and keys that change with time, so a dependency or index break since the base tag
+goes undetected by a plugin-only run. The constraints resolve is covered, because
+PR CI's `constraints-resolve-gate` runs it when its inputs change. The evidence for skipping is one measured
+identical-code bump (2026-10-26, all six legs of the battery of that day passed). Step 11c of the skill stays in the
 lane as the post-publish control for exactly this risk.
 
 **6. Publish.** The merge waits for both: the PR's CI green on the exact head, and
 the battery's PLUGIN-ONLY verdict (the PR leaves draft only on that verdict). A later
-push means item 4's eligibility check and the battery run again. Then merge (never squash), Sam's "tag and push" (Step 9; its paired-release
+push means item 4's eligibility check and the battery run again. Step 7b Part 2's two reads
+apply here too: the `release-preflight-unique` job summary, and the mandatory-pins hand run,
+`tests/e2e/release-preflight.sh --only mandatory-pins`, from the release worktree on the exact
+head with an admin-scoped `gh` login, before the merge. PR CI deselects those four pins and this
+lane's battery runs no preflight, so the hand run is the only run of them before the tag; exit 0
+is the pass, and a pin that skips fails it. Then merge (never squash), Sam's "tag and push" (Step 9; its paired-release
 deploy paragraph does not apply, because the engine pin is unchanged), Step 10
 (release.yml publishes the identical nx code under the new version), Step 11, and
 Step 11b's back-merge of `main` into `develop`.
@@ -191,7 +215,7 @@ version surfaces as undeclared drift.
 **7. Post-publish.** Once Step 11 shows PyPI at X.Y.N, on the laptop (it needs the
 `claude` CLI), run Step 11c exactly as written (`tests/e2e/fresh-install-mvv.sh
 --published X.Y.N` and the `--package-upgrade` leg with `NEXUS_TARGET_RELEASE`;
-they are the only check of the published bytes), and in addition:
+they are the only check of the published bytes), then Step 11d (the meta-test manifest rebuild, as written; it runs after every client release), then Step 11e (the seed bake for the version just published, as written: from a worktree at `develop`, never the lane's worktree, whose tree is cut off the last client tag and may lack the bake script or carry another `SEED_FORMAT`), and in addition:
 
 ```bash
 tests/e2e/plugin-delivery-proof.sh --prev X.Y.Z --new X.Y.N   # must print PLUGIN DELIVERY PROOF PASSED; exit 2 (UNVERIFIED) is not a pass

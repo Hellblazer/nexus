@@ -35,6 +35,10 @@ A = "pci_" + "a" * 24
 B = "pci_" + "b" * 24
 C = "pci_" + "c" * 24
 
+#: The wall clock (UTC epoch seconds) at fake time 0: 2026-12-17 22:00:00. The engine logs in UTC, so a log line stamped
+#: ``2026-12-17 22:00:45,000`` is read as fake time 45 s.
+WALL0 = 1797544800.0
+
 
 # --- the named constants -------------------------------------------------------------------
 
@@ -147,14 +151,18 @@ class FakeCluster:
 
 
 class FakeLog:
-    def __init__(self, lines=None, readable=True):
+    def __init__(self, lines=None, readable=True, before=None):
         self.lines = lines or []
+        self.before = before or []  # what the engine logged before the restart's mark
         self.readable = readable
         self.marked_at = None
 
     def mark(self):
         self.marked_at = "mark"
         return {"m": 1}
+
+    def all_lines(self):
+        return list(self.before) + list(self.lines)
 
     def lines_since(self, marks):
         assert marks == {"m": 1}, (
@@ -190,10 +198,11 @@ def _run(
     end=900.0,
     upgrade_end=100.0,
     restart_takes=0.0,
+    key_aware=False,
 ):
     """nx upgrade runs 0..upgrade_end on the fake clock with the watcher polling every 0.5 s and the
     trigger looking after each poll; then the post phase (the check) runs, as after the search step."""
-    w = ur.PciWatcher(cluster.sql, clock=cluster.clock)
+    w = ur.PciWatcher(cluster.sql, clock=cluster.clock, wall=lambda: WALL0 + cluster.now)
     log = log or FakeLog()
     restarted: dict = {}
 
@@ -237,6 +246,7 @@ def _run(
         end_bound_s=end,
         clock=cluster.clock,
         sleep=sleep,
+        key_aware=key_aware,
     )
     return rep, restarted, trig
 
@@ -289,9 +299,9 @@ def test_a_connection_lost_build_and_a_57p01_ddl_failure_are_findings() -> None:
     cluster = FakeCluster([(A, 11, 10.0, 40.0)], {A: 40.0})
     log = FakeLog(
         [
-            "x event=pci_index_build_not_done index=A outcome=CONNECTION_LOST",
-            "x event=pci_ddl_failed index=A sqlstate=57P01",
-            "x event=pci_ddl_failed index=A sqlstate=42P07",
+            "x event=pci_index_build_not_done index=" + A + " outcome=CONNECTION_LOST",
+            "x event=pci_ddl_failed index=" + A + " sqlstate=57P01",
+            "x event=pci_ddl_failed index=" + A + " sqlstate=42P07",
         ]
     )
     rep, _ = _check(cluster, expected=1, log=log)

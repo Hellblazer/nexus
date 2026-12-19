@@ -114,6 +114,12 @@ def _nexus_module_file(name: str) -> Path | None:
     return Path(spec.origin)
 
 
+#: The nexus imports a plugin script makes that the watch set does not follow: the board thread's one guarded import, the
+#: package first and then ``board_needs`` (Sam's decision 2026-12-15, nexus-xmqr2), by file and name; and every import in ``_audience.py``, whose wheel-side fallbacks ("the
+#: wheel's" helpers) run only where nexus is importable. Any other nexus import from a plugin file is followed.
+_UNFOLLOWED_NEXUS_IMPORTS = frozenset({("_board_reminder.py", "nexus"), ("_board_reminder.py", "nexus.hooks.board_needs")})
+
+
 def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
     """Every source file reachable from *roots* through their imports, read
     from the source rather than hand-listed (nexus-3lc5s review).
@@ -133,6 +139,7 @@ def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
 
     seen: set[Path] = set()
     todo = list(roots)
+    nexus_root = (_nexus_module_file("nexus") or Path("/nonexistent/nexus/__init__.py")).parent
     while todo:
         path = todo.pop()
         if path in seen or not path.is_file():
@@ -149,6 +156,11 @@ def _import_closure(roots: tuple[Path, ...]) -> frozenset[Path]:
                 names.extend(f"{node.module}.{a.name}" for a in node.names)
         for name in names:
             if name == "nexus" or name.startswith("nexus."):
+                if not path.is_relative_to(nexus_root) and (
+                    any(path.name == f and (name == n or name.startswith(n + ".")) for f, n in _UNFOLLOWED_NEXUS_IMPORTS)
+                    or path.name == "_audience.py"
+                ):
+                    continue  # see _UNFOLLOWED_NEXUS_IMPORTS
                 parts = name.split(".")
                 for i in range(1, len(parts) + 1):
                     found = _nexus_module_file(".".join(parts[:i]))
@@ -363,6 +375,8 @@ class _MockEngine:
         #: each the entry object the real route returns (``content`` is the record's JSON text). A title
         #: with no entry answers 404, as the real route does.
         self.records: dict[tuple[str, str], dict] = {}
+        #: The memory-search route the board reminder reads (nexus-xmqr2): the threads entries it answers with.
+        self.board_rows: list[dict] = []
         #: ``(project, title)`` of every such request, in order, and the Authorization header of each.
         self.get_calls: list[tuple[str, str]] = []
         self.get_auth: list[str | None] = []
@@ -398,6 +412,9 @@ class _MockEngine:
                     engine.on_request(self.path)
                 if self.path in engine.status_for:
                     self._json(engine.status_for[self.path], {"error": "forced"})
+                    return
+                if self.path == "/v1/memory/search":
+                    self._json(200, engine.board_rows)
                     return
                 if self.path == "/v1/tuples/rd" and engine.malformed_rd:
                     self._json(200, ["not", "an", "object"])

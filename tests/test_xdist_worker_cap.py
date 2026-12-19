@@ -58,6 +58,7 @@ import sys
 
 import pytest
 
+from tests import _bounded_ps as bounded
 from tests._xdist_cap import (
     SEGMENTS_PER_WORKER,
     cap_from_headroom,
@@ -172,7 +173,8 @@ class TestDegradesRatherThanCrashes:
         def boom(*a, **k):
             raise OSError("no sysctl on this box")
 
-        setattr_in(monkeypatch, mod, "subprocess.run", boom)
+        monkeypatch.setattr(bounded, "NOTICES", [])  # this test's spawn failure is not the real session's summary line
+        setattr_in(monkeypatch, (bounded,), "subprocess.Popen", boom)
         assert mod._sysctl_int("kern.sysv.shmmni") is None
         assert mod.segments_in_use() is None
         assert mod.effective_cap() is None
@@ -180,11 +182,7 @@ class TestDegradesRatherThanCrashes:
     def test_garbage_sysctl_output_yields_no_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import tests._xdist_cap as mod
 
-        class R:
-            returncode = 0
-            stdout = "not-a-number\n"
-
-        setattr_in(monkeypatch, mod, "subprocess.run", lambda *a, **k: R())
+        monkeypatch.setattr(mod, "bounded_run", lambda *a, **k: (0, "not-a-number\n"))
         assert mod._sysctl_int("kern.sysv.shmmni") is None
 
     def test_env_opt_out_yields_no_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:

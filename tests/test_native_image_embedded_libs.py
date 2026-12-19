@@ -47,6 +47,15 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: scripts/native_jar_listing.py
+#: --check, which reads the pom and the committed jar listing.
+META_SCANS = (
+    "scripts/native_jar_listing.py",
+    "service/pom.xml",
+    "tests/fixtures/native_jar_listings.txt",
+    "service/src/main/resources/META-INF/native-image",
+)
+
 ROOT = Path(__file__).parent.parent
 POM_PATH = ROOT / "service" / "pom.xml"
 TRACED_METADATA = (

@@ -107,6 +107,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -198,9 +199,25 @@ def _is_engine_path(path: str) -> bool:
     return path.startswith(_ENGINE_PREFIX)
 
 
+#: Client files that put a request body on the wire without being named ``http_*``: the key table the chunk-key plan
+#: (``bypass_prefixes``, ``allowed_keys``) is rendered from, and the ``nx t3`` verbs that send it and read the engine's
+#: reasons back. Named, not a whole directory: ``src/nexus/tables/`` holds tables the engine never sees. Found by
+#: nexus-p2m1x.39, where a commit changing the engine's accepted plan and the client's rendered one was classified as
+#: engine-only and the ledger was never asked.
+_CLIENT_WIRE_FILES = (
+    "src/nexus/tables/chunk_metadata_keys.py",
+    "src/nexus/tables/chunk-metadata-keys.toml",
+)
+_CLIENT_WIRE_PREFIXES = ("src/nexus/commands/t3_cmds/",)
+
+
 def _is_client_module_path(path: str) -> bool:
+    if path in _CLIENT_WIRE_FILES:
+        return True
     if not (path.startswith("src/nexus/") and path.endswith(".py")):
         return False
+    if path.startswith(_CLIENT_WIRE_PREFIXES):
+        return True
     name = pathlib.PurePosixPath(path).name
     # ``http_*`` is the stable naming convention for every T1/T2/T3 wire
     # client in this tree (catalog, vector, pipeline, scratch, aspect queue,
@@ -365,6 +382,9 @@ class LedgerEntry:
 class Ledger:
     unshipped: dict[str, LedgerEntry] = field(default_factory=dict)
     shipped: dict[str, LedgerEntry] = field(default_factory=dict)
+    #: Every parsed ``## Shipped`` bullet in file order. ``shipped`` keeps one per sha (the last), but the section is
+    #: multi-bullet by design, so a gate that must judge each bullet reads this (nexus-zzbtl.22).
+    shipped_entries: list[LedgerEntry] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -391,9 +411,15 @@ def classify_unshipped(ledger: Ledger) -> UnshippedVerdict:
     ``additive is None`` is fail-safe not-additive, exactly as
     :class:`LedgerEntry` documents.
     """
+    return classify_entries(ledger.unshipped.values())
+
+
+def classify_entries(entries: Iterable[LedgerEntry]) -> UnshippedVerdict:
+    """:func:`classify_unshipped`'s rule over any entries: ``additive is True`` is additive, everything else blocks.
+    The release-tree read (nexus-zzbtl.22) feeds it the ``## Shipped`` entries tagged with the release as well."""
     blocking: list[LedgerEntry] = []
     additive: list[LedgerEntry] = []
-    for entry in ledger.unshipped.values():
+    for entry in entries:
         if entry.additive is True:
             additive.append(entry)
         else:
@@ -538,11 +564,13 @@ def parse_ledger(path: pathlib.Path) -> Ledger:
                 # carried them, the parsed model did not -- so a gate reading
                 # additivity after a release found nothing and silently
                 # answered "additive".
-                ledger.shipped[sha] = LedgerEntry(
+                entry = LedgerEntry(
                     sha=sha, bead=bead, note=note, shipped_in=tag,
                     engine_tag=shipped_engine_tag(note),
                     additive=_shipped_additive_token(note),
                 )
+                ledger.shipped[sha] = entry
+                ledger.shipped_entries.append(entry)
     return ledger
 
 

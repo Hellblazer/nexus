@@ -182,8 +182,7 @@ def _provisioning_report(provisioned: bool) -> PreconditionReport:
 
     RDR-155 P4b: the legacy-footprint census gate is gone with the
     migration machinery — the upgrade path NEVER provisions (nx init owns
-    acquisition; a stranded pre-PG install is redirected to the
-    LAST_MIGRATION_CAPABLE release by the stranded-install detector).
+    acquisition).
     Current when the on-disk provisioning artifact already exists;
     otherwise N/A, never an action.
     """

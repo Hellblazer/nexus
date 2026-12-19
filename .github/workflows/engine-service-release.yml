@@ -481,6 +481,8 @@ jobs:
         # (mac-arm64 never runs the smoke step at all) so the non-smoking
         # leg doesn't pay for a toolchain it never uses.
         with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
           python-version: "3.12"
           enable-cache: false
 
@@ -933,6 +935,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
           python-version: "3.12"
           enable-cache: false
 
@@ -1002,6 +1006,8 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
           python-version: "3.12"
           enable-cache: false
 

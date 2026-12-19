@@ -127,34 +127,6 @@ class TestUpgradeAdvice:
         assert "#" not in install_advice.upgrade_advice("uv tool upgrade conexus")
 
 
-class TestPinnedInstall:
-    def test_the_two_hop_pin_is_expressible_in_generation_vocabulary(
-        self, migrated
-    ) -> None:
-        """The stranded-install recovery is a REAL documented procedure: pin
-        to the last migration-capable release, run the ladder, upgrade back.
-        The first hop is a DOWNGRADE to a named version, so it cannot become
-        a bare `nx self install` -- that would silently drop the pin and
-        install the newest release, which is precisely the hop the procedure
-        exists to avoid."""
-        assert install_advice.pinned_install_command(
-            "6.18.1", legacy="uv tool install conexus==6.18.1"
-        ) == "nx self install --version 6.18.1"
-
-    def test_the_pin_survives_on_an_unmigrated_box(self, unmigrated) -> None:
-        assert install_advice.pinned_install_command(
-            "6.18.1", legacy="uv tool install conexus==6.18.1"
-        ) == "uv tool install conexus==6.18.1"
-
-    def test_the_pinned_form_is_never_the_bare_installer(self, migrated) -> None:
-        """Mutation guard: a helper that ignored the pin would still look
-        plausible and would still be layout-aware."""
-        out = install_advice.pinned_install_command(
-            "6.18.1", legacy="uv tool install conexus==6.18.1"
-        )
-        assert out != "nx self install"
-
-
 class TestLocalExtraAdvice:
     """nexus-hbgso, updated at nexus-pffc4: the generation branch names the
     REAL command now — `nx self install --extras local` (merge-with-receipt

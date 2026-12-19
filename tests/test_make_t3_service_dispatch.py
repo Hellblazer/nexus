@@ -78,16 +78,6 @@ class TestServiceDispatch:
         assert isinstance(result, HttpVectorClient)
         assert result is get_http_vector_client()
 
-    def test_storage_mode_env_has_no_effect(self, monkeypatch) -> None:
-        """The RDR-120 ``NX_STORAGE_MODE`` values (daemon/direct) are
-        inert post-cutover: every value lands on the service client."""
-        from nexus.db import make_t3
-        from nexus.db.http_vector_client import HttpVectorClient
-
-        for value in ("daemon", "direct", "anything"):
-            monkeypatch.setenv("NX_STORAGE_MODE", value)
-            assert isinstance(make_t3(), HttpVectorClient)
-
     def test_injected_client_short_circuits_service_dispatch(self) -> None:
         """An injected ``_client`` (the dry-run indexer pattern, the
         test ephemeral-client pattern) must return the T3Database

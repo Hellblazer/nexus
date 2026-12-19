@@ -176,3 +176,34 @@ def test_a_green_run_on_a_different_service_tree_does_not_count(tmp_path: Path) 
     _commit(r, "service/Main.java", "class Main {}\n")
     _git(r, "tag", "engine-service-v0.1.187")
     assert _run(r, green=(old,))[0] == "false"
+
+
+def test_a_back_merge_before_the_tag_does_not_end_the_walk_at_mains_older_tree(tmp_path: Path) -> None:
+    """8.10.2's back-merge (2026-12-17; nexus-zzbtl.17 F3): the tag sits on a merge of main into develop. Plain ``rev-list`` orders by date, so a
+    newer commit on main's side, carrying main's older service/, came right after the merge and ended the walk before the develop commit that
+    holds the green run. First parents only stays on develop's line."""
+    r = tmp_path / "repo4"
+    (r / "service").mkdir(parents=True)
+    (r / "src" / "nexus").mkdir(parents=True)
+    (r / ".github" / "workflows").mkdir(parents=True)
+    (r / "service" / "Main.java").write_text("class Old {}\n")
+    (r / "src" / "nexus" / "engine_version.py").write_text("REQUIRED_ENGINE_VERSION: tuple[int, int, int] = (0, 1, 187)\n")
+    (r / ".github" / "workflows" / "service-ci.yml").write_text("name: x\n")
+    _git(r, "init", "-q", "--initial-branch=develop")
+    _git(r, "config", "user.email", "t@example.com")
+    _git(r, "config", "user.name", "T")
+    _git(r, "add", "-A")
+    _git(r, "commit", "-q", "-m", "old service")
+    _git(r, "branch", "main")
+    _commit(r, "service/Main.java", "class Main {}\n")           # develop's service change: service-ci ran green here
+    tested = _git(r, "rev-parse", "HEAD")
+    _git(r, "checkout", "-q", "main")
+    late = {**os.environ, "GIT_COMMITTER_DATE": "2099-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2099-01-01T00:00:00Z"}
+    (r / "RELEASE").write_text("8.10.2\n")
+    _git(r, "add", "-A")
+    subprocess.run(["git", "commit", "-q", "-m", "main's release commit, newer than everything"], cwd=r, env=late, check=True)
+    _git(r, "checkout", "-q", "develop")
+    _git(r, "merge", "-q", "-s", "ours", "--no-edit", "main")      # the back-merge: develop's tree, main's commit as second parent
+    _git(r, "tag", "engine-service-v0.1.187")
+    assert _git(r, "rev-parse", "HEAD:service") == _git(r, "rev-parse", f"{tested}:service")
+    assert _run(r, green=(tested,))[0] == "true"

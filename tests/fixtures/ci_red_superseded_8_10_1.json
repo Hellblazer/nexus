@@ -1,0 +1,2384 @@
+{
+ "_about": "Board rows and GitHub job lists captured once on 2026-12-17 for the develop red of 2026-12-16 (8.10.1 cut): opened 13:47:05Z at e521985e, the engine cleared it at 16:45:26Z. Rows are board/ci/nexus-develop--owner/--push/--done as the tuple store returned them (id, created_at, dims, body, sender_session); jobs are  reduced to the fields the rule reads. Never regenerate: the replay test pins what the rule says about THIS history.",
+ "done": [
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb\",\"runs\":[[49803382111,1,\"CI\",\"success\"]],\"n\":1,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49803382111\",\"carried\":[[\"Service CI\",49748585678,\"success\",\"3e1af99b2805deee2b503d9baeafcaad925b22a4\"]]}",
+   "created_at": "2026-12-16T13:43:51.130277Z",
+   "dims": {
+    "branch_outcome": "success",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "success",
+    "sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb"
+   },
+   "id": "fff24eec173e809a486125c314f03176d5d982c0c450875879275837ca04559f",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"failing\",\"sha\":\"e521985e033379969e8a17e3a2dec624560476c3\",\"runs\":[[49804082279,1,\"windows-pg-bundle-rehearsal\",null],[49804082410,1,\"CI\",\"failure\"]],\"n\":2,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49804082410\"}",
+   "created_at": "2026-12-16T13:47:05.477225Z",
+   "dims": {
+    "branch_outcome": "failure",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "failure",
+    "sha": "e521985e033379969e8a17e3a2dec624560476c3"
+   },
+   "id": "02fa0f30a06a30d24cb27ede3e5e9d4e0c468be2c75a76047839b4772456f391",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"e521985e033379969e8a17e3a2dec624560476c3\",\"runs\":[[49804082279,1,\"windows-pg-bundle-rehearsal\",\"success\"],[49804082410,1,\"CI\",\"failure\"]],\"n\":2,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49804082410\",\"carried\":[[\"Service CI\",49748585678,\"success\",\"3e1af99b2805deee2b503d9baeafcaad925b22a4\"]]}",
+   "created_at": "2026-12-16T14:13:19.467179Z",
+   "dims": {
+    "branch_outcome": "failure",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "failure",
+    "sha": "e521985e033379969e8a17e3a2dec624560476c3"
+   },
+   "id": "050f12c0eb799bbf4162ad20b2d339bbc18bc81aee6b27714055b6cd7ad6e7b2",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"e64d88e6be8df4c8af34656ae36a0937885b7029\",\"runs\":[[49804869532,1,\"CI\",\"failure\"]],\"n\":1,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49804869532\",\"carried\":[[\"Service CI\",49748585678,\"success\",\"3e1af99b2805deee2b503d9baeafcaad925b22a4\"]]}",
+   "created_at": "2026-12-16T14:14:46.358089Z",
+   "dims": {
+    "branch_outcome": "failure",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "failure",
+    "sha": "e64d88e6be8df4c8af34656ae36a0937885b7029"
+   },
+   "id": "dd4998a1b2b372e36b884f4043e38e7fb9840010e21b7a424d93b2e91949f142",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"78754fad47dee7a8ec39f48476f01d9cb59030cc\",\"runs\":[[49811074433,1,\"CI\",\"failure\"]],\"n\":1,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49811074433\",\"carried\":[[\"Service CI\",49748585678,\"success\",\"3e1af99b2805deee2b503d9baeafcaad925b22a4\"]]}",
+   "created_at": "2026-12-16T14:24:59.363505Z",
+   "dims": {
+    "branch_outcome": "failure",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "failure",
+    "sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc"
+   },
+   "id": "0b8f44019499d40a7b52763dd9411fef2a20905f4668d4a045e1db9c2ba72463",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"02a3bbe17aab5102c3fbf61dee740f86d60beb9a\",\"runs\":[[49818235853,1,\"CI\",\"success\"]],\"n\":1,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49818235853\",\"carried\":null}",
+   "created_at": "2026-12-16T15:15:51.342535Z",
+   "dims": {
+    "from": "github",
+    "kind": "sha",
+    "outcome": "success",
+    "sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a"
+   },
+   "id": "8ecbdee6ade18d103576cd317230bb4f2a4cdb578548fb133d251760c70f6da5",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"failing\",\"sha\":\"26692cd178d75b8ee73015e5f65593fc9367e2ed\",\"runs\":[[49817828865,1,\"Service CI\",null],[49817828883,1,\"CI\",\"failure\"]],\"n\":2,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49817828883\"}",
+   "created_at": "2026-12-16T15:31:13.590017Z",
+   "dims": {
+    "branch_outcome": "failure",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "failure",
+    "sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed"
+   },
+   "id": "9ff3e5d5a3783e297bc5492e319323360c01041f23676c3c8af696f8a5a32d21",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"26692cd178d75b8ee73015e5f65593fc9367e2ed\",\"runs\":[[49817828865,1,\"Service CI\",\"success\"],[49817828883,1,\"CI\",\"failure\"]],\"n\":2,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49817828883\"}",
+   "created_at": "2026-12-16T16:28:18.299186Z",
+   "dims": {
+    "branch_outcome": "failure",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "failure",
+    "sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed"
+   },
+   "id": "fbd666bb9b6eeeff69b26f42fa39fc346069c750f7ce537930fa69a05dd5d2d7",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"aa718a189863ad8915a20cbb3d011dc6e56df3b0\",\"runs\":[[49842514944,1,\"CI\",\"success\"]],\"n\":1,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49842514944\",\"carried\":[[\"Service CI\",49817828865,\"success\",\"26692cd178d75b8ee73015e5f65593fc9367e2ed\"]]}",
+   "created_at": "2026-12-16T16:45:26.111447Z",
+   "dims": {
+    "branch_outcome": "success",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "success",
+    "sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0"
+   },
+   "id": "f2e60a0fc412c2d213e3b28944a66fc198be0a457db86aeafeb594a75ed76b93",
+   "sender_session": null
+  },
+  {
+   "body": "{\"state\":\"concluded\",\"sha\":\"8381b8c8a2c104611a8bd71d3e86db2a39d5300c\",\"runs\":[[49836551644,1,\"windows-pg-bundle-rehearsal\",\"success\"],[49836551710,1,\"CI\",\"success\"]],\"n\":2,\"url\":\"https://github.com/Hellblazer/nexus/actions/runs/49836551710\",\"carried\":[[\"Service CI\",49817828865,\"success\",\"26692cd178d75b8ee73015e5f65593fc9367e2ed\"]]}",
+   "created_at": "2026-12-16T16:52:17.677536Z",
+   "dims": {
+    "branch_outcome": "success",
+    "from": "github",
+    "kind": "sha",
+    "outcome": "success",
+    "sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c"
+   },
+   "id": "e520752821b6a760a995b25e13a2e38228796f9a647a862332fe6ce254d65829",
+   "sender_session": null
+  }
+ ],
+ "jobs": {
+  "49748585678": [
+   {
+    "completed_at": "2026-12-16T07:58:52Z",
+    "conclusion": "success",
+    "head_sha": "3e1af99b2805deee2b503d9baeafcaad925b22a4",
+    "name": "service change detection",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "Service CI"
+   },
+   {
+    "completed_at": "2026-12-16T09:05:41Z",
+    "conclusion": "success",
+    "head_sha": "3e1af99b2805deee2b503d9baeafcaad925b22a4",
+    "name": "Java tests + jOOQ codegen drift guard",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "Service CI"
+   }
+  ],
+  "49803382111": [
+   {
+    "completed_at": "2026-12-16T13:05:57Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:05:27Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:10:54Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:11Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:31Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:05:41Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:01Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:05:38Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:05:10Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:05:10Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:25Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:15Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:25:35Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:17:09Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:05:57Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "plugin ledger gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:05:57Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:23:13Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:26:58Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:21:18Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:23:22Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:21:13Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:43:38Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:15Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:15Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:15Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:06:15Z",
+    "conclusion": "skipped",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:43:48Z",
+    "conclusion": "success",
+    "head_sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ],
+  "49804082279": [
+   {
+    "completed_at": "2026-12-16T13:10:02Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "jOOQ codegen (linux, Docker) for the engine rehearsal",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T13:50:42Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "Windows test set, supervisor conformance and Phase 3 process management (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T14:03:34Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "Build, package and relocation-smoke the Windows PG bundle (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T13:57:39Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "Git-guard routing tests under xdist (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T14:06:16Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "RDR-229 P3.6 label test against the real engine (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T14:13:14Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "Build, check, package and smoke the Windows engine (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   }
+  ],
+  "49804082410": [
+   {
+    "completed_at": "2026-12-16T13:09:10Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:13Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:14:51Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:10:06Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:31Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:13:41Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:19Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:47Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:48Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:08:48Z",
+    "conclusion": "skipped",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:08:48Z",
+    "conclusion": "skipped",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:57Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:21:32Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:21:02Z",
+    "conclusion": "failure",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:10:57Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "plugin ledger gate / pinned-tag freshness",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:32Z",
+    "conclusion": "skipped",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:46:53Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:39:46Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:39:25Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:38:37Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:39:10Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:45:11Z",
+    "conclusion": "success",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:57Z",
+    "conclusion": "skipped",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:57Z",
+    "conclusion": "skipped",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:57Z",
+    "conclusion": "skipped",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:09:58Z",
+    "conclusion": "skipped",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:02Z",
+    "conclusion": "failure",
+    "head_sha": "e521985e033379969e8a17e3a2dec624560476c3",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ],
+  "49804869532": [
+   {
+    "completed_at": "2026-12-16T13:44:29Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:15Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:18Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:48:40Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:52Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:42Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:06Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:45:09Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:39Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:43:48Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:43:48Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:00:58Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:51Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:54:41Z",
+    "conclusion": "failure",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:29Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "plugin ledger gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:29Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:03:56Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:03:22Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:04:39Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:13:08Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:03:23Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:14:32Z",
+    "conclusion": "success",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:52Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:52Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:52Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:44:52Z",
+    "conclusion": "skipped",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:14:42Z",
+    "conclusion": "failure",
+    "head_sha": "e64d88e6be8df4c8af34656ae36a0937885b7029",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ],
+  "49811074433": [
+   {
+    "completed_at": "2026-12-16T13:47:59Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:33Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:48:34Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:50:58Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:53:53Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:22Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:57Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:30Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:41Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:02Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:02Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:48:10Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:05:21Z",
+    "conclusion": "failure",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:59:53Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:41Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "plugin ledger gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:47:42Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:18:26Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:14:22Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:10:59Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:24:46Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:18:58Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:15:24Z",
+    "conclusion": "success",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:48:10Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:48:10Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:48:10Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T13:48:10Z",
+    "conclusion": "skipped",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:24:54Z",
+    "conclusion": "failure",
+    "head_sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ],
+  "49817828865": [
+   {
+    "completed_at": "2026-12-16T14:18:47Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "service change detection",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "Service CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:28:14Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "Java tests + jOOQ codegen drift guard",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "Service CI"
+   }
+  ],
+  "49817828883": [
+   {
+    "completed_at": "2026-12-16T14:25:16Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:20Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:26:20Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:27Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:34Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:50Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:31:47Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:28:34Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:50Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:24:55Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:24:55Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:37:26Z",
+    "conclusion": "failure",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:26:01Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:42:31Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:35Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:35Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "plugin ledger gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:28:58Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:24:13Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:26:40Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:16:50Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:30:57Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:16:27Z",
+    "conclusion": "success",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:26:01Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:26:01Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:26:02Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:26:01Z",
+    "conclusion": "skipped",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:31:07Z",
+    "conclusion": "failure",
+    "head_sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ],
+  "49818235853": [
+   {
+    "completed_at": "2026-12-16T14:20:49Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:47Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:20:37Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:29Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:20:45Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:15Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:25:10Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:20:46Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:20Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:20:16Z",
+    "conclusion": "skipped",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:20:16Z",
+    "conclusion": "skipped",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:34:56Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:27:10Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:18Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:35:03Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:20:50Z",
+    "conclusion": "skipped",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "plugin ledger gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:59:58Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:59:34Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:10:05Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:13:23Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:15:38Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:12:58Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:18Z",
+    "conclusion": "skipped",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:18Z",
+    "conclusion": "skipped",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:18Z",
+    "conclusion": "skipped",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T14:21:18Z",
+    "conclusion": "skipped",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:15:47Z",
+    "conclusion": "success",
+    "head_sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ],
+  "49836551644": [
+   {
+    "completed_at": "2026-12-16T15:45:13Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "jOOQ codegen (linux, Docker) for the engine rehearsal",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T16:13:43Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "Windows test set, supervisor conformance and Phase 3 process management (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T16:33:54Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "Build, package and relocation-smoke the Windows PG bundle (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T16:19:33Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "Git-guard routing tests under xdist (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T16:46:40Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "RDR-229 P3.6 label test against the real engine (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   },
+   {
+    "completed_at": "2026-12-16T16:52:13Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "Build, check, package and smoke the Windows engine (win-release)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "windows-pg-bundle-rehearsal"
+   }
+  ],
+  "49836551710": [
+   {
+    "completed_at": "2026-12-16T15:45:04Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:57Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:19Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:25Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:31Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:49:02Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:32Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:45:21Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:50:07Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:02Z",
+    "conclusion": "skipped",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:02Z",
+    "conclusion": "skipped",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:47Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:56:57Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:59:05Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:45:29Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "plugin ledger gate / pinned-tag freshness",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:31Z",
+    "conclusion": "skipped",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:01:05Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:00:50Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:01:35Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:02:39Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:05:54Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:02:15Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:48Z",
+    "conclusion": "skipped",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:48Z",
+    "conclusion": "skipped",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:48Z",
+    "conclusion": "skipped",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T15:44:48Z",
+    "conclusion": "skipped",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:06:07Z",
+    "conclusion": "success",
+    "head_sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ],
+  "49842514944": [
+   {
+    "completed_at": "2026-12-16T16:16:57Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "class-A report (lint-marked checks)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:12:21Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "CA-3 live (PG from source + pgvector, linux-amd64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:51Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "CA-3 live (PG from source + pgvector, linux-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:28Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "mcpb lock resolve gate (nexus-zzkko)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:27Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "doc-only fast lane predicate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:15Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "ruff lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:52Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "CA-3 live (PG from source + pgvector, mac-arm64)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:14:55Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "write-seam behavioural gate (nexus-h29w1)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:24Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "install constraints resolve gate (nexus-imhgf)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:10:54Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "release preflight, unique legs (report, nexus-zzbtl.14)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:10:54Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "PR-to-main wire-contract ledger gate (nexus-55r6o)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:24:47Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (lint markers, group 1/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:51Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "service jar (pytest substrate)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:32:25Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (lint markers, group 2/2)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:28Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "plugin ledger gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:28Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "engine-service native build (PR trip-wire)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:28:02Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (Python 3.12, shard 1/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:28:05Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (Python 3.12, shard 6/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:45:08Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (Python 3.12, shard 2/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:45:02Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (Python 3.12, shard 5/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:32:13Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (Python 3.12, shard 3/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:37:53Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (Python 3.12, shard 4/6)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:51Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (docs readers)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:51Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "strategy.job-total > 1 && format('pytest (integration, affected, shard {0}/{1})', matrix.shard, strategy.job-total) || 'pytest (integration, affected)'",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:51Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest (carry: changelog readers, Python ${{ matrix.python-version }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:11:51Z",
+    "conclusion": "skipped",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "integration release floor (all shards)",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   },
+   {
+    "completed_at": "2026-12-16T16:45:22Z",
+    "conclusion": "success",
+    "head_sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0",
+    "name": "pytest-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "workflow_name": "CI"
+   }
+  ]
+ },
+ "owner": [
+  {
+   "body": "{}",
+   "created_at": "2026-12-16T13:43:51.168005Z",
+   "dims": {
+    "from": "engine",
+    "kind": "clear",
+    "sha": "216a26c46c9a7e0f556869e0b2b6b5be09d1bfbb"
+   },
+   "id": "df0a0f0ef75f6f63413243a57143330d7ab147705e0a1bc8fb804c3411b75535",
+   "sender_session": null
+  },
+  {
+   "body": "{\"owner\":\"i2\",\"owner_alias\":\"elsinore\",\"next\":\"i12\",\"next_alias\":\"halcyon\",\"reason\":\"earliest_suspect\",\"suspects\":[\"e521985e033379969e8a17e3a2dec624560476c3\"],\"suspects_total\":1,\"episode_at\":\"2026-12-16T13:47:05.511382628Z\",\"refresh\":false,\"handoffs\":0}",
+   "created_at": "2026-12-16T13:47:05.517889Z",
+   "dims": {
+    "from": "engine",
+    "kind": "owner",
+    "sha": "e521985e033379969e8a17e3a2dec624560476c3"
+   },
+   "id": "a1c06ac89899c92507b7f43457da96d58ffcf70b399ddc1774ae8e636e750bb6",
+   "sender_session": null
+  },
+  {
+   "body": "{\"owner\":\"i2\",\"owner_alias\":\"elsinore\",\"next\":\"i12\",\"next_alias\":\"halcyon\",\"reason\":\"earliest_suspect\",\"suspects\":[\"e521985e033379969e8a17e3a2dec624560476c3\",\"e64d88e6be8df4c8af34656ae36a0937885b7029\"],\"suspects_total\":2,\"episode_at\":\"2026-12-16T13:47:05.511382628Z\",\"refresh\":true,\"handoffs\":0}",
+   "created_at": "2026-12-16T14:14:46.399818Z",
+   "dims": {
+    "from": "engine",
+    "kind": "owner",
+    "sha": "e64d88e6be8df4c8af34656ae36a0937885b7029"
+   },
+   "id": "1e944a03454ac0e777304801ef9efef77c9a5a7ff4c89923ff14e0704d96a4ec",
+   "sender_session": null
+  },
+  {
+   "body": "{\"owner\":\"i2\",\"owner_alias\":\"elsinore\",\"next\":\"i12\",\"next_alias\":\"halcyon\",\"reason\":\"earliest_suspect\",\"suspects\":[\"e521985e033379969e8a17e3a2dec624560476c3\",\"e64d88e6be8df4c8af34656ae36a0937885b7029\",\"78754fad47dee7a8ec39f48476f01d9cb59030cc\"],\"suspects_total\":3,\"episode_at\":\"2026-12-16T13:47:05.511382628Z\",\"refresh\":true,\"handoffs\":0}",
+   "created_at": "2026-12-16T14:24:59.402213Z",
+   "dims": {
+    "from": "engine",
+    "kind": "owner",
+    "sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc"
+   },
+   "id": "0a9e88cdf133fba3226e4073528deb1ed7902e1cd29a356133c5a816f2e01a46",
+   "sender_session": null
+  },
+  {
+   "body": "{\"owner\":\"i12\",\"owner_alias\":\"halcyon\",\"next\":null,\"reason\":\"escalated\",\"suspects\":[\"e521985e033379969e8a17e3a2dec624560476c3\",\"e64d88e6be8df4c8af34656ae36a0937885b7029\",\"78754fad47dee7a8ec39f48476f01d9cb59030cc\"],\"suspects_total\":3,\"episode_at\":\"2026-12-16T15:20:15.191516793Z\",\"refresh\":false,\"handoffs\":1,\"stalled\":true,\"stalled_owner\":\"i2\",\"stalled_since\":\"2026-12-16T14:20:15.169537Z\",\"stalled_sign\":\"push\",\"red_since\":\"2026-12-16T13:47:05.517889Z\",\"open_minutes\":93}",
+   "created_at": "2026-12-16T15:20:15.199191Z",
+   "dims": {
+    "from": "engine",
+    "kind": "owner",
+    "sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc"
+   },
+   "id": "327558330754f50c75cd0e537416bfe54cafa3f639f4afaea3edae8f9742e577",
+   "sender_session": null
+  },
+  {
+   "body": "{\"owner\":\"i12\",\"owner_alias\":\"halcyon\",\"next\":null,\"reason\":\"escalated\",\"suspects\":[\"e521985e033379969e8a17e3a2dec624560476c3\",\"e64d88e6be8df4c8af34656ae36a0937885b7029\",\"78754fad47dee7a8ec39f48476f01d9cb59030cc\",\"26692cd178d75b8ee73015e5f65593fc9367e2ed\"],\"suspects_total\":4,\"episode_at\":\"2026-12-16T15:20:15.191516793Z\",\"refresh\":true,\"handoffs\":1}",
+   "created_at": "2026-12-16T15:31:13.618379Z",
+   "dims": {
+    "from": "engine",
+    "kind": "owner",
+    "sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed"
+   },
+   "id": "5bc5512d19ef76458c7be208d05bc23c0af8aa6454f4ab12c7e7d82f99323921",
+   "sender_session": null
+  },
+  {
+   "body": "{}",
+   "created_at": "2026-12-16T16:45:26.142281Z",
+   "dims": {
+    "from": "engine",
+    "kind": "clear",
+    "sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0"
+   },
+   "id": "ccde35d598c90bc5553a54153af3b14107c71f65fe2fbf871ce41f62398ccf78",
+   "sender_session": null
+  }
+ ],
+ "push": [
+  {
+   "body": "{\"base\": \"e64d88e6be8df4c8af34656ae36a0937885b7029\", \"n\": 1}",
+   "created_at": "2026-12-16T13:44:54.517466Z",
+   "dims": {
+    "from": "i11",
+    "kind": "push",
+    "sha": "78754fad47dee7a8ec39f48476f01d9cb59030cc"
+   },
+   "id": "619a7824be98d3a2423e34fd03289d3b4984585c41aa3d5d2573faf1c847920a",
+   "sender_session": "4f0ac7cd-80b8-47bb-b203-b1a237cc3e5d"
+  },
+  {
+   "body": "{\"base\": \"78754fad47dee7a8ec39f48476f01d9cb59030cc\", \"n\": 21, \"proofs\": {\"docs-readers\": {\"tree\": \"716808fca041\", \"at\": \"2026-12-16T14:11:03Z\", \"s\": 365, \"host\": \"chas\"}}, \"red_fix\": \"Sam 2026-12-16 in marlowe's pane: push (Phase 1 review fixes; stage0 scripts, no mail hook)\"}",
+   "created_at": "2026-12-16T14:18:18.072131Z",
+   "dims": {
+    "from": "i9",
+    "kind": "push",
+    "sha": "26692cd178d75b8ee73015e5f65593fc9367e2ed"
+   },
+   "id": "38702d82712199ef1b8d4bed8734368fbd11c34481d42b1d8b645a1013091b74",
+   "sender_session": "f1b056f7-28cb-4c4e-8a76-cbcf9a50a212"
+  },
+  {
+   "body": "{\"base\": \"26692cd178d75b8ee73015e5f65593fc9367e2ed\", \"n\": 1}",
+   "created_at": "2026-12-16T14:20:15.169537Z",
+   "dims": {
+    "from": "i2",
+    "kind": "push",
+    "sha": "02a3bbe17aab5102c3fbf61dee740f86d60beb9a"
+   },
+   "id": "3b7df15e512362e380db71d801a0977d718ad0b195c459e39b6ea5f2b6760395",
+   "sender_session": "9a3cd3a6-6d30-4bcc-bbc8-ebd703c9fc6f"
+  },
+  {
+   "body": "{\"base\": \"02a3bbe17aab5102c3fbf61dee740f86d60beb9a\", \"n\": 6, \"proofs\": {\"write-seam\": {\"tree\": \"e7e797907ee9\", \"at\": \"2026-12-16T15:42:06Z\", \"s\": 61, \"host\": \"chas\"}}, \"red_fix\": \"red at 78754fad47 fixed by 02a3bbe17a (develop green, run 49818235853); owner board did not close, stamper bug (elsinore); Sam approved this push 2026-12-16 in session linda\"}",
+   "created_at": "2026-12-16T15:44:00.017405Z",
+   "dims": {
+    "from": "i3",
+    "kind": "push",
+    "sha": "8381b8c8a2c104611a8bd71d3e86db2a39d5300c"
+   },
+   "id": "c1170d98cb283e8acfef170af3b061bfbea6b0dbde055b8b20071a7601f53272",
+   "sender_session": "82180959-b94a-4da8-9878-2fdf7d8da0ca"
+  },
+  {
+   "body": "{\"base\": \"8381b8c8a2c104611a8bd71d3e86db2a39d5300c\", \"n\": 19, \"proofs\": {\"stress-new-tests\": {\"tree\": \"1c1df46de867\", \"at\": \"2026-12-16T15:59:00Z\", \"s\": 556, \"host\": \"chas\"}, \"docs-readers\": {\"tree\": \"1c1df46de867\", \"at\": \"2026-12-16T15:44:33Z\", \"s\": 860, \"host\": \"chas\"}}, \"red_fix\": \"Sam in session pyrrho (i69), 2026-12-16, answered 'Yes, push past it' to pushing nexus-zzbtl.21+.22 past the develop red hold once docs proof, affected and lint are green; red at 26692cd178 is not caused by this range (release skill text and pins only)\"}",
+   "created_at": "2026-12-16T16:10:51.875771Z",
+   "dims": {
+    "from": "i69",
+    "kind": "push",
+    "sha": "aa718a189863ad8915a20cbb3d011dc6e56df3b0"
+   },
+   "id": "6871e5e638404cb3d3724bbaafc512ed73994c7ef023b19f0ca7d2ac38073e59",
+   "sender_session": "cbab7f79-dec9-456b-b626-b977c5b74219"
+  }
+ ]
+}

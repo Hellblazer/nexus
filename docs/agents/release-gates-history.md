@@ -24,7 +24,7 @@ This gate exists because the engine silently drifted 22 `service/` commits / 4 d
 
 <!-- RETIRED 2026-08-24 (nexus-2zmfw). The remediation-commit gate and its committed bead snapshot are gone. It gated nothing — 0 of 428 non-closed beads named a required commit — while asserting a repo-wide invariant from ONE developer's local clone, dumped and committed by hand. It could report confident green over a view that never matched reality, and its staleness check keyed on max(updated_at) across every bead (closed included), so it failed a release on wall-clock rather than on content. It blocked v7.16.2 for exactly that reason. The real requirement it stood for — sequence a remediation behind a commit — is a bead-authoring convention, not a release gate. -->
 
-## 0c: why the preflight runs cheap checks first
+## 0c: why the preflight runs cheap checks first (retired 2026-12-15)
 
 WHY (the 7.15.0 cut, 2026-08-22). The battery was ordered expensive-first and
 abort-on-first-red, so each blocker cost a full replay and hid every other one.
@@ -310,8 +310,10 @@ gate's own, not his. The ceilings are per start, measured on 2026-11-10 on chas 
   upgrade took before the nexus-mjmjl fix, so that regression would no longer fail 6e. The 420 s is
   twice the 209 to 211 s whole-upgrade measurement, which is a whole-upgrade figure. Measured on the same fixture (140,042 rows) on chas lab-m on 2026-12-10, one run each:
   the rung took 103 s inside a 128 s `nx upgrade` with the fix (conexus 8.7.1, engine 0.1.209) and 513 s inside
-  a 528 s `nx upgrade` before it (conexus 8.1.0, engine 0.1.186). An engine data-move wait inside the ladder
-  step shows up on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s, by estimate), and the rung stays
+  a 528 s `nx upgrade` before it (conexus 8.1.0, engine 0.1.186). The engine data-move wait runs inside the
+  ladder step, and the reading now takes it out (the step less the `data-move wait total` `nx upgrade` prints;
+  a wait longer than the step by more than its printed rounding, or one that opened and printed no total, reads `unreadable`). Before that the wait showed up on the rung: engine 0.1.208's
+  accepted 448 s upgrade put its rung near 428 s, by estimate, and the 7.76.0 start read 826 s on 2026-12-16. The rung stays
   report only: Sam's line is revisited after two releases of readings before any move out of report mode. Read the
   line `pre-PCI rung (report only): N s ...` and judge it yourself. Owner: halcyon (release conductor).
 - `nx doctor` 60 s (7.5 s), `nx search` 30 s (2.8 s), package upgrade 120 s (0.4 s).
@@ -407,8 +409,47 @@ a PG start and stop, and a catalog rewrite). Once a start's store is prepared, t
 saves it on the run host under `~/.cache/lab-remote/upgrade-rehearsal-seeds/`
 (`$NEXUS_UPGRADE_REHEARSAL_SEED_CACHE` moves the root; it is never the work dir or the repo),
 keyed on the previous release, the engine tag that release pins, the platform, the Python, the
-prepare command and its collection arguments, and the sha256 of the seeder scripts. A later
-run with the same key restores that store, its PG cleanly stopped, in place of running the
+prepare command and its collection arguments, and `SEED_FORMAT` (it was the sha256
+of the seeder scripts until the 8.10.2 6e seeded every start, 1680 s from 8.10.1 and 1656 s
+from 7.99.0, because the cache was per host and any seeder edit missed it in silence). The
+entry records the seeder files' hashes, and a hit whose files differ names it on the prepare
+row ("seeder changed since bake <date>; bump SEED_FORMAT and rebake if its output changed").
+A shared baked store on chas, `scripts/upgrade_rehearsal_seed_store.py`, holds one entry per
+platform and start; the parallel script fetches each start's entry into the cache of the
+start's planned host and of the other Linux hosts in `--hosts` (lab-remote moves a plain
+`--host` run only within an OS family), and into hellmini only for a start planned there,
+before it dispatches (the launcher relays, since hellmini cannot ssh to chas), and `bake`
+makes them.
+The 7.76.0 start's `install-prev` ran past its 900 s ceiling twice on chas (2026-12-16, torch
+at 260 of 847 MB; a bake of the same version earlier that night got through), so a slow PyPI
+download failed the start as non-vacuity. A bake now also keeps the uv wheel cache of its cold
+install as a second store entry, `<version>-install-<hash>`, with a digest of its files. A run
+seeds the throwaway HOME's own uv cache from it (hardlinks and copies; the entry is never
+written) and runs the same `uv tool install`, leaving `UV_CACHE_DIR` unset: a first version
+pointed `UV_CACHE_DIR` at the entry, which left HOME's cache empty, so the judged
+`package-upgrade` step (a 120 s ceiling) would have downloaded torch cold.
+
+Measured on chas (lab-s, 2026-12-16, 7.76.0, uv 0.12.24, a scratch install root; PyPI was fast that
+night, a cold install took 44 s): digest check of the 8,090 MB entry 8.7 s, seeding HOME's cache 1.4 s
+(41,708 `archive-v0` files hardlinked, none of them refused; the other files of the tree are copies),
+`install-prev` itself 0.9 s with 0.0 MB from PyPI. The whole step took 11.5 s: the 11.0 s of those three
+and about 0.5 s for the entry lookup, two short uv calls and the manifest touch. The step's worst case is
+2100 s (a cached attempt's 600 s ceiling, the retry's 600 s, the plain install's 900 s), plus the 10 s above. A `package-upgrade`-shaped `uv tool install --force` of 7.99.0 in that HOME took 1.5 s and
+fetched 45.9 MB; the same command on an empty HOME cache fetched 793.6 MB (3.8 s that night). The slow
+download that broke the 900 s ceiling did not recur, so the slow case itself is not measured.
+
+Timings on record, each with its host. Seeding, a cache miss: 2721 s for 7.76.0 on hellmini,
+and 6050 s for the three cache-miss starts of the 8.10.2 serial run there (2026-12-16), which
+lab-run ended at its 7200 s cap; the 13 and 20 minute figures above are from the first measured
+parts and the host they were taken on is not recorded. Whole runs, both 2026-12-14 on the 8.8.0
+tree at lab-m (T2 `nexus/6e-parallel-first-runs-2026-12-14`): all five starts in one part on
+qwent took 37 minutes with the seed cache restoring the stores, and the first two-host run
+(chas: 7.76.0 and 8.2.0; qwent: the other three) took 49 minutes wall. The record does not say
+whether each part of the two-host run started from a cache that held its starts, so 49 minutes
+is that run's wall time and not a hit-run figure. A parallel run whose starts all come from the
+shared store: 1513 s (25 minutes) on chas and qwent, 2026-12-16, with a candidate bumped to 8.10.3 for the measurement. Each restore took 5 to 10 s. The bound is `nx upgrade` itself: about 500 s from 7.99.0, 8.2.0 and 8.2.0+engine-first, and 7 s from 8.10.2. In a kept 7.99.0 run on qwent, 608 of its 728 s were the `rdr229-stamp-chunks` data move (861 batches, every chunk), which every start from before RDR-229 pays. The 7.76.0 start never reached its restore in that run or a rerun: its install of conexus 7.76.0 ran past the 900 s setup ceiling while downloading torch (260 of 847 MB), so the figure has no 7.76.0 upgrade in it.
+
+A later run with the same key restores that store, its PG cleanly stopped, in place of running the
 seeder, and goes on to start-old as before. One entry is kept per start and per prepare
 family (real or `--standin`), and an entry unused for 30 days is removed by the next run, so
 the host holds the starts of the releases cut in the last 30 days, about 2.4 to 2.6 GB each
@@ -439,3 +480,24 @@ GATE; a custom `--prepare-cmd` bypasses the cache.
 
 The plugin-only fast lane does not run it: the wheel and engine that lane ships are the
 base tag's, apart from the version, so there is nothing new to rehearse.
+
+
+## The 2026-12-15 deep cut: what left the checklist and why
+
+Sam approved the cut on 2026-12-15 (T2 `nexus/sam-ruling-release-deep-cut-approve-all-2026-12-15`), from the analysis of the 8.9.0 cut and the 24 release PRs since 2026-11-15 (T2 `nexus/release-process-deep-cut-analysis-2026-12-15`, which holds the evidence cited here). The 8.9.0 go came at 01:40 and the tag at 11:36 the same day, 9 h 56 min later. Gate machine time on the path was about 3 hours. The rest was waiting: 4.4 hours of engine content still landing on develop after the go, a 48-minute Service CI queue behind a superseded develop run, and four release-PR CI restarts that cost two hours. The skill's rules of a cut answer those; the removals below answer the gates that caught nothing the rest of the path did not.
+
+The removals, each with its reason:
+
+- The hand preflight (0c). It ran in a few minutes and reran on all five release shas of 8.9.0, with no catch in the 8.4.0 to 8.9.0 records (the last was a 7.98.0 lint finding, since moved to PR CI). Its legs overlapped `release-ledger-gate` (merge-blocking CI), the nightly's mandatory pins and PR CI's pin tests. The two legs nothing else ran, `wire-ledger-shipped` and `mineru-weights-published`, became the `release-preflight-unique` job on a PR into main, which is report-only, so the skill reads its summary before the merge. The live branch-protection pin needs an admin token, so it is a hand step before the merge, run as the `mandatory-pins` leg: the `ci-evidence-contexts` leg records PASS on pytest exit 0 and so passes when its pin skips, while `mandatory-pins` holds a zero skip budget and an exact count of 4.
+- The old Step 8 greps and its two pytest lines. About 3 seconds, no catch recorded (8.8.0's pin miss was outside them). They are legs of stage 0, with the floor check, the first-run gate and the plugins static pass, so one report lists every red.
+- 8a, the post-merge `source.sha` PR. A second PR cycle on main that voided the preflight and the plugins leg, with no recorded use, and a window in which main named a `vX.Y.Z` that was not tagged yet.
+- 6d, the migration-release branch. 6e is the representative-scale rehearsal such a release needs, so the rollback decision, the freeze window and the post-deploy row-count reconciliation moved into 6e's text and the step number went.
+- 6f before the tag. It needed a Sam window and a deployed engine, and a paired release could not drive its own routes before the tag. No product catch since 8.5.0: the reds from 8.5.2 to 8.9.0 were probe or harness faults. 3e guards the 8.5.0 header class before the tag and 6.1 guards the edge contracts after the deploy. 6f now runs once, after the deploy, with `--require-deployed`.
+- The battery's lsg, dual, resolve and pkgup legs. lsg (about 5 minutes) had one catch, a harness race in 8.0.0, and boots the gate jar and not the shipped native engine. dual caught only its own flakes. resolve is `constraints-resolve-gate` in PR CI on the same inputs. pkgup (1 to 5 minutes) had no catch since September, on a toy seed; 6e upgrades the package from five real starts, and 11c keeps the published-bytes form. lsg and dual run in the nightly local-service workflow.
+- The plugin canary before the tag. The plugins leg's static pass is deterministic and caught the 8.5.9 `RELATIVE-DEAD` promotion; the canary (six `claude -p` runs) had no recorded catch, so it runs once at 11c against the plugins as the marketplace installed them.
+- The engine side (3i, the 5c re-read, the paired 5b.1, and leg B of 3h for a paired cut) is in the engine-release skill and its own history. Sam, 2026-12-16 (T2 `nexus/sam-ruling-engine-skill-legb-relay-2026-12-16`): leg B returns for an unpaired engine cut only, and a paired cut with a schema change holds its engine relay until the client's 6e passes.
+- Superseded 2026-12-17 (Sam, T2 `nexus/sam-ruling-drop-7760-from-6e-2026-12-17`, nexus-uy54u): leg B of 3h now runs on every engine cut, paired or unpaired, because 6e no longer has a 7.76.0 start and its PCI keep check (the graceful restart with an index build in flight) is gone from the default gate. The line above is the 2026-12-16 state.
+
+- The prep commit. The 8.9.0 go preceded the client content, and a paired cut has no green release commit at its go because the pin needs a published engine tag. A paired cut may open its PR on a prep commit, the release commit without the pin, `tests/ddl_ceiling.toml`, the new pairing line and the relay attestation; the pin commit adds them after the tag. `test_pinned_floor_is_current` reads the first engine tag the newest released section names, so the prep commit's pairing line names the engine the tree still pins.
+
+Two additions came with the cut. Step 11d rebuilds `tests/meta_surfaces.json.gz` once per release, after the back-merge, on a clean tree and a Linux host, so a stale entry does not make a meta-test run on every push. The rules of a cut state what 8.9.0 cost: the go means both commits are frozen and green, release fixes go on the release branch, develop pushes wait during release-PR CI, a push to the release PR reruns failed jobs where the carry allows it, and new tests are stressed before they are pushed.

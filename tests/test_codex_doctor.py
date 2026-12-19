@@ -152,7 +152,6 @@ def test_desktop_setup_without_codex_on_path_preserves_approval_state(
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     monkeypatch.setattr(cd, "MAC_APP_CODEX", (bundle,))
     monkeypatch.setattr(cd, "_run", _run())
-    monkeypatch.setattr(_first_run, "stranded_notice", lambda: None)
     monkeypatch.setattr(setup_tools, "usable_service", lambda: True)
     monkeypatch.setattr(setup_tools, "setup_script", lambda: None)
     assert cd.find_codex() == bundle
@@ -221,7 +220,6 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
     monkeypatch.setattr(plugin_lockstep, "wheel_version", lambda: "8.10.1")
     monkeypatch.setattr(cd, "find_codex", lambda: Path("/bin/codex"))
     monkeypatch.setattr(cd, "_run", _run())
-    monkeypatch.setattr(_first_run, "stranded_notice", lambda: "stranded notice")
     assert "5 conexus hooks trusted" in cd.render(cd.check(codex=cd.find_codex()))
     new = root / "8.10.1"
 
@@ -244,7 +242,6 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
     assert "--idle-only --check" in first and "--idle-only --catch-up" in first
     assert (new / "hooks/hooks.json").read_bytes() == hooks
     answer = _first_run.codex_status_answer(setup_tools.NOTHING_MISSING)
-    assert "stranded notice" in answer
     for text in (first, upgrade(), answer, cd.render(cd.check(codex=cd.find_codex()))):
         _assert_review(text or "", "5 changed since trusted")
     assert "service unavailable" in _first_run.codex_status_answer("service unavailable")

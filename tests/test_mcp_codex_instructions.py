@@ -42,21 +42,18 @@ print(json.dumps({"instructions": core.mcp._lowlevel_server.instructions, "tools
 """
 
 
-# the worst case: every notice state at once, each as long as the longest the code can write (the stranded redirect
-# is 1.3 KB, the embedder advisory a few hundred bytes), delivered the way core.main and catalog.main deliver them
+# the worst case: every notice state at once, each as long as the longest the code can write (the embedder advisory is a
+# few hundred bytes), delivered the way core.main and catalog.main deliver them
 _WORST = """
-import asyncio, json, types
-from nexus import config
+import asyncio, json
 from nexus.mcp import _first_run, catalog, core
 
-config.detect_stranded_install_default = lambda: types.SimpleNamespace(message="S" * 1300)
 _first_run.embedder_startup_notice = lambda: "E" * 600
 
 async def wire(server):
     return [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in await server.list_tools()]
 
 for server in (core.mcp, catalog.mcp):
-    _first_run.apply_stranded_notice(server)
     _first_run.apply_embedder_notice(server)
     _first_run.apply_setup_notice(server)
 print(json.dumps({name: {"instructions": server._lowlevel_server.instructions, "tools": asyncio.run(wire(server))}
@@ -151,10 +148,10 @@ def test_the_text_rules_change_only_what_they_name() -> None:
 
 @pytest.mark.expects_unresolvable_endpoint
 def test_the_claude_server_writes_every_notice_state_into_its_instructions(claude_worst) -> None:
-    # Non-vacuity: the worst case is real. On the Claude host the three notices are in the instructions, so the
+    # Non-vacuity: the worst case is real. On the Claude host the two notices are in the instructions, so the
     # same measure that passes the Codex server below fails this one.
     text = claude_worst["nexus"]["instructions"] or ""
-    assert "STRANDED INSTALL" in text and "E" * 600 in text and "no usable service" in text
+    assert "E" * 600 in text and "no usable service" in text
     over = sum(gate.tool_size("nexus", text, t).spec_bytes for t in claude_worst["nexus"]["tools"])
     assert over > gate.MAX_TOTAL_BYTES
 
@@ -171,44 +168,14 @@ def test_a_codex_server_in_the_worst_notice_state_carries_no_instructions_and_fi
     assert sum(s.spec_bytes for tools in sizes.values() for s in tools) < 60_000 - 2_500
 
 
-def test_a_codex_server_with_a_stranded_install_says_so_in_the_status_tool_only(codex_worst) -> None:
-    status = next(t for t in codex_worst["nexus"]["tools"] if t["name"] == "setup_status")
-    assert _first_run.STRANDED_STATUS_POINTER in status["description"]
-    # the pointer is short, and the description stays inside the 1,000 bytes Codex keeps of a tool description
-    assert len(_first_run.STRANDED_STATUS_POINTER) < 200
-    assert len(status["description"].encode()) <= gate.MAX_TOOL_DESCRIPTION_BYTES
-    assert not any(_first_run.STRANDED_STATUS_POINTER in t["description"] for t in codex_worst["nexus"]["tools"]
-                   if t["name"] != "setup_status")
-    assert not any("STRANDED" in t["description"] for t in codex_worst["nexus-catalog"]["tools"])
-
-
-class _Stranded:
-    message = "pre-PG data from conexus 7.0.0; install conexus==8.4.0 then run nx upgrade"
-
-
-@pytest.mark.parametrize(("host", "carried"), [("codex", True), (None, False)])
-def test_the_status_answer_carries_the_stranded_notice_only_under_codex(monkeypatch, host, carried) -> None:
+def test_the_status_answer_is_unchanged_when_codex_is_not_found(monkeypatch) -> None:
     monkeypatch.setattr("nexus.codex_doctor.find_codex", lambda: None)
-    monkeypatch.setattr("nexus.config.detect_stranded_install_default", lambda: _Stranded())
-    if host:
-        monkeypatch.setenv("NX_MCP_HOST", host)
-    else:
-        monkeypatch.delenv("NX_MCP_HOST", raising=False)
-    out = _first_run.codex_status_answer("No usable Nexus service was found.")
-    assert out.startswith("No usable Nexus service was found.")
-    assert (_Stranded.message in out) is carried
-
-
-def test_the_status_answer_is_unchanged_when_nothing_is_stranded(monkeypatch) -> None:
-    monkeypatch.setattr("nexus.codex_doctor.find_codex", lambda: None)
-    monkeypatch.setattr("nexus.config.detect_stranded_install_default", lambda: None)
     monkeypatch.setenv("NX_MCP_HOST", "codex")
     assert _first_run.codex_status_answer("Nothing is missing.") == "Nothing is missing."
 
 
 def test_the_status_answer_under_codex_adds_the_codex_rows_and_elsewhere_adds_none(monkeypatch, tmp_path) -> None:
     """RDR-268 Step 4: Codex's version and the conexus hooks' trust ride on setup_status under a Codex host."""
-    monkeypatch.setattr("nexus.config.detect_stranded_install_default", lambda: None)
     monkeypatch.setattr(codex_doctor, "find_codex", lambda: tmp_path / "codex")
     monkeypatch.setattr(codex_doctor, "check", lambda **_: [codex_doctor.Row("ok", "Codex 0.177.4 (floor 0.177.4)"),
                                                              codex_doctor.Row("warn", "Codex hooks: 5 untrusted (stop)")])

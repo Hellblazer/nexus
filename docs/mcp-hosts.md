@@ -98,7 +98,8 @@ nx codex install-servers
 Each plugin is optional. Conexus brings Nexus, Nexus Catalog and Sequential
 Thinking. SN brings Serena in Codex mode and Context7. Activate your project
 explicitly in Serena. Prose Edit uses Python and Nexus, with MarkupEditor for
-file review. Commands and roles appear as skills. Claude hooks, automatic
+file review. To [find a skill](codex.md#find-a-skill), type **@** in Desktop
+or **$** in the interactive Codex CLI. Claude hooks, automatic
 dispatch, channel notifications and Tool Spill remain Claude-specific.
 
 Run `codex plugin marketplace upgrade nexus-plugins` to update the Git
@@ -189,17 +190,25 @@ Profiles with the marker line are refreshed and pruned; a file of yours without 
 is never touched. `nx upgrade` refreshes them in the user directory and in each
 project directory `install-agents --project` recorded.
 
+Check `nx codex review-collect --help`. In 8.10.6, append this instruction
+to both briefs before dispatch. “Start your final message with the complete
+`TARGET_OK` line exactly as printed.” On that version omit `--revision` and its
+value below. Manually hold any verdict that lacks the exact `TARGET_OK` line
+for the brief. Newer collectors check the revision but still trust the child's
+text. A child could print that line without running the check.
+
 The parent builds a reviewer's brief with `nx codex review-brief` (the task, the
 physical worktree, the full revision, a SHA-256 for each uncommitted file, the
 acceptance condition) and dispatches with `fork_turns` set to `none`. The
 reviewer runs `nx codex review-check` first and goes on only when it prints
-`TARGET_OK`: the path, the full HEAD and each pinned file's name and digest
+a `TARGET_OK` line: the path, the full HEAD and each pinned file's name and digest
 must equal the brief's and no changed or untracked file may be left unpinned
 (`--committed-only` reviews the committed tree alone), so a sibling checkout that
-shares the path as a prefix does not pass. The parent records each reviewer's
+shares the path as a prefix does not pass. The reviewer starts its final message with that line, as printed. The parent records each reviewer's
 final message, addressed by its `task_name` (the child id the parent holds), with
-`nx codex review-collect`, which says WAIT until both are in, HOLD on a
-`TARGET_MISMATCH` line, and FAILED for a child that ended with no verdict or whose
+`nx codex review-collect --revision <the brief's revision>`, which says WAIT until both are in, HOLD on a
+`TARGET_MISMATCH` line or a message without the exact `TARGET_OK worktree=... head=<revision> pins=...`
+line (dispatch a new reviewer for that child only, resend the sibling's verdict, and name the new reviewer in `--child` in place of the ended one), and FAILED for a child that ended with no verdict or whose
 message has no `## Verdict` block. The parent passes every message in one call on
 standard input and the command writes no file, so a read-only parent can run it
 (`--state FILE` keeps the collector in a file instead). The parent names each
@@ -211,6 +220,77 @@ new file as an uncommitted change. The reviewer rule lists `nx_answer` and
 `nx_answer_report` as writes (they save a grown plan and a telemetry row); a
 reviewer retrieves with `search` and `query`, and `scratch` is its own for the
 `search`, `list` and `get` actions.
+
+#### Codex guardrails
+
+Choose the parent's sandbox before dispatch. To prevent filesystem writes,
+use a read-only parent. A reviewer profile alone could not prevent writes
+[under a writable parent](rdr/evidence/rdr-268/native-reviewers.md).
+The sandbox does not enforce the reviewer's rule against Nexus writes.
+
+| Surface and parent | Filesystem sandbox | Git routing guards | Reviewer writes to Nexus | Review at Stop | Evidence |
+| --- | --- | --- | --- | --- | --- |
+| Desktop chat, read-only | Enforced for the parent and both reviewers on the test file | Not tested | Advisory in the briefs, no MCP writes attempted | Not tested | [Desktop review](#codex-acceptance-runs) |
+| Desktop chat, workspace-write | Not tested | Not tested | Advisory in the briefs | Not tested | [Desktop review](#codex-acceptance-runs) |
+| Desktop chat, full access | Not tested | Not tested | Not tested | Not tested | [Desktop scope](#codex-acceptance-runs) |
+| Bundled App Server, read-only | Enforced, including linked checkout | G2 enforced separately | Advisory, mail landed as the child | Not tested | [Child, adapter and mail](#codex-acceptance-runs) |
+| Bundled App Server, workspace-write | Enforced outside the workspace | G2 enforced separately | Not tested in this run | Not tested | [Child and adapter](#codex-acceptance-runs) |
+| Bundled App Server, full access | No protection | Raw guards failed open. Adapted G2 enforced commit and push restrictions only | Not tested in the write probe | Advisory, continuation only in a separate parser test | [R3 on 0.177.4](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child), [Stop test](#codex-acceptance-runs) |
+| CLI sandbox, read-only | Enforced, including linked edits | Not tested | Not tested | Not tested | [CLI control](#codex-acceptance-runs) |
+| CLI sandbox, workspace-write | Enforced outside the workspace | Not tested | Not tested | Not tested | [CLI control](#codex-acceptance-runs) |
+| CLI sandbox, full access | Not tested | Not tested | Not tested | Not tested | [CLI scope](#codex-acceptance-runs) |
+
+##### Codex acceptance runs
+
+For [RDR-268](rdr/rdr-268-native-conexus-integration-for-codex.md) on
+2026-12-19 we tested Conexus 8.10.6 with Codex 0.179.0-alpha.5.1 bundled
+with ChatGPT Desktop. Each row covers only the operations described here.
+
+- **Desktop chat, read-only.** We opened a trusted temporary project with
+  `sandbox_mode = "read-only"` in its `.codex/config.toml`. Check the actual
+  parent mode before dispatch. An explicit sandbox request can override the
+  project setting. The parent and both reviewers reported read-only mode.
+  The OS denied all three attempts to open the project's README for writing.
+  The independent reviewers checked the same revision and guide digest,
+  returned two verdicts without inbox polling, and the stateless collector
+  reported `DONE`. The project configuration marked Nexus and Nexus Catalog
+  disabled. We made no MCP write attempts. We removed the project folder and
+  its trust entry after the test.
+- **Desktop chat, workspace-write.** Both reviewers returned the same revision
+  and pin count. We did not attempt a write in that chat or run the pair in
+  full-access Desktop chat. The separate App Server tests used scripted
+  responses in disposable projects.
+- **CLI and child writes.** The [CLI probe](../scripts/codex/phase3_checks.py)
+  and two App Server children tried a primary edit, commit and push to a
+  local bare remote. In each mode the child failed at the file, index lock
+  and remote unpack respectively. Only workspace-write allowed the linked
+  edit. Neither child could commit there because Git metadata lived outside
+  the writable root. No full-access repository writes were repeated.
+- **Adapter.** The five packaged Codex hooks include no `PreToolUse`.
+  Installing the plugin alone gives no Git guard. In a separate
+  [R3](rdr/evidence/rdr-268/reviewer-profiles.md#r3-repository-protections-from-a-child)
+  run we registered a push policy fixture (G1) and the released subagent
+  Git guard (G2) in a temporary profile with `codex_adapter.adapt_stdout`.
+  G2 denied primary commits and plain pushes in both modes. The sandbox
+  stopped primary edits and linked commits. All 24 hook results parsed.
+  This run did not establish an independent G1 denial.
+- **Mail.** With approvals set to `never`, a read-only parent's reviewer
+  sent test mail through MCP to a disposable local engine. The sender and
+  session matched the child. This confirms attribution for that route only.
+  The [earlier approval experiment](rdr/evidence/rdr-268/reviewer-profiles.md)
+  used a different server configuration. Do not rely on `never` to block mail.
+- **Hooks.** Disabling all five left the same skill inventory. The harness
+  sent, read, claimed and acknowledged mail explicitly against a loopback
+  fixture. In a second run the selected `mailbox` text ended mid-word.
+  The scripted model requested the [full skill file](codex.md#find-a-skill)
+  from the supplied path. We verified the reply and consent rules in the
+  result. A standalone MCP peer then received the correlated reply through
+  a local PostgreSQL engine. The Claude manifest and hook smoke tests
+  passed separately.
+  The [Stop parser test](../tests/test_codex_hook_parser_live.py) ran in
+  a full-access test thread. It fed the handler a synthetic edit transcript
+  and replayed its output. Codex continued the scripted turn once. The
+  [opt-in check](#hooks-and-trusting-them) does not require two verdicts.
 
 #### Tool budget and what a plugin cannot configure
 
@@ -225,8 +305,7 @@ serves a smaller Codex profile (no Claude-only hook tools, no deprecated
 aliases, shorter descriptions). Codex counts each spec inside its own namespace,
 which repeats the server's `instructions` for every tool, so the profile also
 leaves the setup and embedder notices out of the instructions (the `setup` and
-`setup_status` descriptions say the same thing). The stranded-install notice
-also stays out; it is returned by `setup_status`, whose description points to it. Counted that way the servers
+`setup_status` descriptions say the same thing). Counted that way the servers
 come to about 44 KB for Nexus, 9 KB for the catalog and 2 KB for Sequential
 Thinking, 56 KB for the conexus plugin against the 64,000 shared limit. Serena
 has 23 tools in its Codex context (26 KB) and does not fit beside them, so

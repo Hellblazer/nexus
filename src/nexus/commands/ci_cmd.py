@@ -31,6 +31,13 @@ def _store():
     return HttpTupleStore()
 
 
+def _groups_client():
+    """The engine client ``record-push --join-group`` joins through, on a short timeout (a seam for tests)."""
+    from nexus import ci_push_join  # noqa: PLC0415 — deferred: CLI startup cost
+    from nexus.groups import GroupsClient  # noqa: PLC0415 — deferred: CLI startup cost
+    return GroupsClient.from_config(timeout=ci_push_join.CLIENT_TIMEOUT_S)
+
+
 @click.group(name="ci")
 def ci_group() -> None:
     """CI results for a branch: from the CI board where the branch has a topic, otherwise from GitHub's check-runs."""
@@ -51,7 +58,7 @@ def ci_group() -> None:
                    "Ignored in GitHub-only mode, which reads the latest attempts already.")
 @click.option("--repo", default=None,
               help="Repository part of the board topic [default: the repository name of the origin remote; "
-                   "the wait refuses when there is none].")
+                   "the wait refuses when there is none, and when this checkout does not hold SHA].")
 @click.option("--branch", default=None,
               help="Branch part of the board topic. Only the branches the board tracks have one; any other branch "
                    "(a release or feature branch) is waited on through GitHub's check-runs, not the board. "
@@ -87,7 +94,9 @@ def ci_wait_cmd(
     conclusion could not be read, the board's outcome disagrees with the
     conclusions, or the row lists fewer runs than its count (the board's
     size cap) and GitHub's runs for the sha are not exactly the missing ones,
-    and 5 when the wait could not run (a bad SHA, no tuple store, a refused
+    and 5 when the wait could not run (a bad SHA, a SHA this checkout does not
+    hold while --repo or --gh-repo would come from its origin, a SHA GitHub's
+    repository answers 404 or 422 for (board mode), no tuple store, a refused
     board read, or the board unreachable until the deadline).
     Click's own usage errors (a missing SHA, --timeout out of range) exit 2.
 
@@ -125,6 +134,16 @@ def ci_wait_cmd(
     sha = sha.lower()
     # No default repo and no default owner: the origin remote names both, and when it cannot the flag is named.
     origin = _slug_from_origin(_origin_url())
+    # The origin speaks for the sha only when this checkout holds it: run from another repository, the wait parked an
+    # hour on a board topic and a GitHub repository that could never list the sha (halcyon, 2026-12-16). The check runs
+    # only where the origin would choose: the board's repo when --repo is absent and the wait may use the board (a
+    # GitHub-only wait reads no board), and every wait with no --gh-repo. A --repo the user names is taken as named.
+    board_repo_from_origin = repo is None and (branch is None or branch in ci_wait.BOARD_BRANCHES)
+    if (board_repo_from_origin or (repo is None and gh_repo is None)) and not _has_commit(sha):
+        click.echo(f"{sha[:12]} unusable: {sha} is not a commit in this checkout (or is an ambiguous prefix), so its "
+                   "origin remote does not say which repository the sha is in; run from a checkout of that repository "
+                   "(fetch first), or give --repo NAME --gh-repo OWNER/NAME")
+        raise SystemExit(ci_wait.EXIT_UNUSABLE)
     if repo is None:
         if origin is None:
             click.echo(f"{sha[:12]} unusable: cannot tell which repo's board to wait on: no origin remote with a repo "
@@ -172,6 +191,13 @@ def _wait_for_ci(sha: str, timeout_min: float, fresh: bool, latest_attempt: bool
     """The wait itself, after ``nx ci wait`` has checked its arguments: always ends in ``SystemExit``."""
     if branch not in ci_wait.BOARD_BRANCHES:
         _github_only(sha, gh, branch, timeout_min * 60)
+    if _gh_commit_absent(gh, sha):
+        # The precise check behind the local one: a sha GitHub's repository does not have (a commit never pushed, a
+        # fork's origin) gets no CI row on this board, so parking on it could only end at the deadline.
+        click.echo(f"{sha[:12]} unusable: GitHub's {gh} has no commit {sha}, so no CI runs for it will reach "
+                   f"board/ci/{repo}-{branch}; push it first, or run from a checkout of the sha's repository, or give "
+                   "--repo NAME --gh-repo OWNER/NAME")
+        raise SystemExit(ci_wait.EXIT_UNUSABLE)
     subspace = ci_wait.done_subspace(repo, branch)
     try:
         store = _store()
@@ -279,6 +305,18 @@ def _origin_url(cwd: Any = None) -> str:
     is none, no git, or no repository. A seam: a test replaces it. Read by :mod:`nexus.ci_base`, which every ``nx ci``
     command shares."""
     return ci_base.remote_url("origin", cwd=cwd)
+
+
+def _gh_commit_absent(gh_repo: str, sha: str) -> bool:
+    """Whether GitHub's *gh_repo* answers that it has no commit *sha* (:func:`nexus.ci_wait.gh_commit_absent`). A seam:
+    a test replaces it."""
+    return ci_wait.gh_commit_absent(gh_repo, sha)
+
+
+def _has_commit(sha: str) -> bool:
+    """Whether *sha* (full or a prefix) names a commit in the repository the current directory is in. A seam: a test
+    replaces it."""
+    return ci_base.has_commit(sha)
 
 
 def _slug_from_origin(url: str) -> tuple[str, str] | None:
@@ -488,18 +526,42 @@ def _base_options(fn: Any) -> Any:
     return fn
 
 
-def _report_release_pr_ci() -> None:
-    """Print the release-PR CI report lines of ``nx ci check-hold --release-pr-ci``; a read that fails warns and goes on."""
+#: When this module was imported, which is when ``nx ci check-hold`` starts running: the command's own clock for the budget the
+#: push script gives it (``NX_PUSH_GATE_BUDGET_S``), measured by :func:`_report_release_pr_ci`.
+_STARTED = time.monotonic()
+
+
+def _gate_budget() -> float | None:
+    """The push script's bound on this whole command, in seconds, from ``NX_PUSH_GATE_BUDGET_S``; None when not given or unusable."""
+    import os  # noqa: PLC0415 -- used here only
+
     from nexus import ci_release_pr  # noqa: PLC0415 -- deferred: CLI startup cost
 
     try:
-        running = ci_release_pr.probe()
-    except Exception as exc:  # noqa: BLE001 -- report mode: a probe that fails never holds or breaks a push
+        value = float(os.environ.get(ci_release_pr.BUDGET_ENV, ""))
+    except ValueError:
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _report_release_pr_ci() -> None:
+    """Print the release-PR CI report lines of ``nx ci check-hold --release-pr-ci``, then one count line (so a quiet pass says
+    what it read); a read that fails warns and goes on. The probe gets what is left of the push script's bound on the command, up
+    to its own 5 s, so a slow red read before it cannot get the command killed."""
+    from nexus import ci_release_pr  # noqa: PLC0415 -- deferred: CLI startup cost
+
+    deadline = ci_release_pr.probe_deadline(_gate_budget(), time.monotonic() - _STARTED)
+    if deadline <= 0:
+        click.echo("PUSH_GATE_UNCHECKED release-pr-ci no time left in the push gate's bound; the release-PR CI report was not made", err=True)
+        return
+    try:
+        probed = ci_release_pr.probe(deadline_s=deadline)
+        for line in ci_release_pr.report_lines(probed.running):
+            click.echo(line)
+        click.echo(f"{ci_release_pr.REPORT} {ci_release_pr.COUNT_TOPIC} {probed.count_line()}")
+    except Exception as exc:  # noqa: BLE001 -- report mode: a probe or a print that fails never holds or breaks a push
         seen = (f"{type(exc).__name__}: {exc}".splitlines() or [""])[0][:300]
         click.echo(f"PUSH_GATE_UNCHECKED release-pr-ci could not be read ({seen}); the release-PR CI report was not made", err=True)
-        return
-    for line in ci_release_pr.report_lines(running):
-        click.echo(line)
 
 
 @ci_group.command(name="check-hold")
@@ -523,7 +585,9 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
     could not be read, warns (PUSH_GATE_UNCHECKED on standard error) and exits 0.
 
     `--release-pr-ci` also prints a PUSH_HOLD_REPORT release-pr-ci line for each queued or running CI run of an open release/*
-    PR into main, whose runners this push would take. Report mode, owner release: it never refuses.
+    PR into main, whose runners this push would take, then one `PUSH_HOLD_REPORT release-pr-ci-count` line (release PRs, runs
+    examined, runs in flight). Report mode, owner release: it never refuses. The verdict's lines are printed before the probe runs,
+    and the probe gets at most what is left of `NX_PUSH_GATE_BUDGET_S` (the push script's bound on this command) less a margin.
     """
     from nexus import ci_push_gate, ci_push_record  # noqa: PLC0415 -- deferred: CLI startup cost
 
@@ -548,10 +612,20 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
         if red_fix is not None:
             click.echo(f"{ci_push_gate.RED_FIX_UNNEEDED} {reason} (not needed: the red could not be read)")
         return
-    # The report runs after the red read, so its gh calls never spend the hold's time bound, and before the verdict's lines,
-    # so a refused push still shows it.
+    # The verdict's lines are printed (click.echo flushes each) before the report's gh calls run, so a probe that runs long
+    # cannot take a computed refusal with it when the push script's bound ends the command.
+    refused = _emit_hold(verdict, identity, identity_error, base, tips, red_fix, reason, blank_red_fix)
     if release_pr_ci:
         _report_release_pr_ci()
+    if refused:
+        raise SystemExit(CHECK_HOLD_REFUSED)
+
+
+def _emit_hold(verdict: Any, identity: str, identity_error: Exception | None, base: str, tips: tuple[str, ...],
+               red_fix: str | None, reason: str, blank_red_fix: bool) -> bool:
+    """Print what the hold's verdict says; True when the push is refused (the caller exits 13 once it has run the rest)."""
+    from nexus import ci_push_gate  # noqa: PLC0415 -- deferred: CLI startup cost
+
     who = f"{verdict.owner or 'no owner'}" + (f" ({verdict.owner_alias})" if verdict.owner_alias else "")
     if verdict.refuse and identity_error is not None:
         seen = (f"{type(identity_error).__name__}: {identity_error}".splitlines() or [""])[0][:300]
@@ -559,10 +633,10 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
                    f"({seen}); the hold was not applied. `nx identity show` says what this process holds", err=True)
         if red_fix is not None:
             click.echo(f"{ci_push_gate.RED_FIX_UNNEEDED} {reason} (not needed: the caller's identity could not be read)")
-        return
+        return False
     if verdict.refuse and red_fix is not None:
         click.echo(f"{ci_push_gate.RED_FIX_APPLIED} {reason} ({base} is red at {verdict.sha}, owned by {who}; the hold was overridden)")
-        return
+        return False
     if verdict.refuse:
         ending = f" ({tips[-1][:12]})" if tips else ""
         click.echo(f"PUSH_REFUSED_DEVELOP_RED {base} is red at {verdict.sha} and owned by {who}; this push{ending} is from neither the "
@@ -579,11 +653,12 @@ def ci_check_hold_cmd(base: str | None, remote: str, branch: str | None, tips: t
                        "--red-fix '<reason>', so the push is on the record.")
         click.echo("Hold your pushes until the red clears, or hand the fix to the owner. A push that is the fix: "
                    "--red-fix '<reason>', on the record.")
-        raise SystemExit(CHECK_HOLD_REFUSED)
+        return True
     if verdict.unchecked:
         click.echo(f"PUSH_GATE_UNCHECKED {verdict.detail}", err=True)
     if red_fix is not None:
         click.echo(f"{ci_push_gate.RED_FIX_UNNEEDED} {reason} (not needed: {verdict.detail})")
+    return False
 
 
 _SKIP_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
@@ -626,11 +701,17 @@ def _parse_proofs(values: tuple[str, ...]) -> dict[str, dict[str, Any]]:
               help="CHECK=REASON (repeatable): a push-time check the push overrode, written into the record body under skips.")
 @click.option("--proof-info", "proofs", multiple=True, callback=lambda _ctx, _param, values: _parse_proofs(values),
               help="LEG=TREE12,STARTED,SECONDS,HOST (repeatable): a heavy-leg proof the push relied on, written under proofs.")
+@click.option("--release-ci", default=None, help="The release-PR CI count line the push saw (release PRs, runs examined, in flight): "
+              "written into the record body as release_ci, report data for a later hold decision.")
+@click.option("--join-group", "join_group", default=None, metavar="GROUP",
+              help="After the record is written, join the caller to GROUP when GROUP is a live group serving the base, the caller is a "
+              "seat and it is not a member yet, so the red of this push is the caller's and not the leader's.")
 def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_sha: str, to_sha: str, count: int | None,
-                       red_fix: str | None, skips: dict[str, str], proofs: dict[str, dict[str, Any]]) -> None:
+                       red_fix: str | None, skips: dict[str, str], proofs: dict[str, dict[str, Any]],
+                       release_ci: str | None, join_group: str | None) -> None:
     """Write the push record of a push that landed: one tuple on board/ci/<BASE>--push.
 
-    The record's dims are from=<your identity id, or unknown>, kind=push, sha=<TO_SHA>; its body {base: FROM_SHA, n, proofs, skips, red_fix} (each only when given).
+    The record's dims are from=<your identity id, or unknown>, kind=push, sha=<TO_SHA>; its body {base: FROM_SHA, n, proofs, skips, release_ci, red_fix} (each only when given).
     The owner stamper links base to tip to order the branch's tips and maps the record's sender-session stamp to the pusher.
     A failed stamped write is retried once as a minimal unstamped record (base, tip, from), so the chain keeps its link. The
     red_fix reason (the push script passes it when --red-fix overrode the hold), each --skip CHECK=REASON (a push-time check
@@ -639,9 +720,19 @@ def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_s
     status line on standard output: PUSH_RECORD_OK (stamped), PUSH_RECORD_UNSTAMPED (written with no session stamp),
     PUSH_RECORD_FALLBACK or PUSH_RECORD_FAILED. Exit 0 whatever it says: the push has landed and the
     record never fails it (only a base that cannot be derived is refused).
+
+    With --join-group GROUP, the command then joins the caller to GROUP (nexus.ci_push_join): the owner of a red is the
+    earliest suspect's pusher only when it is on the roster of the live group serving the base, and pushing joins no one. It joins
+    only the caller itself, a seat, not yet a member, and only when GROUP is live and serves the base; it prints
+    PUSH_GROUP_JOINED when it did, PUSH_GROUP_JOIN_FAILED when it could not (a bad GROUP name included: the record is already
+    written) and PUSH_GROUP_JOIN_SKIPPED when the command had already run more than 5 s; a GROUP that is missing, disbanded or
+    serves something else is one PUSH_GROUP_NOT_JOINED line on standard error; a caller that is already a member, is not a
+    seat or holds no identity gets nothing. It runs after the record is written and on a short budget, so a slow or failing
+    engine never costs the record.
     """
     from nexus import ci_push_record  # noqa: PLC0415 -- deferred: CLI startup cost
 
+    started = _now()
     base = _push_base(base, remote, branch)
     try:
         label = ci_ack.own_identity() or "unknown"
@@ -651,5 +742,22 @@ def ci_record_push_cmd(base: str | None, remote: str, branch: str | None, from_s
         store = _store()
     except Exception as exc:  # noqa: BLE001 -- the push landed
         click.echo(f"PUSH_RECORD_FAILED the tuple store could not be opened: {type(exc).__name__}: {exc} (the push stands, no record was written)")
-        return
-    click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs))
+    else:
+        click.echo(ci_push_record.write(store, base, from_sha, to_sha, count, label, red_fix, skips, proofs, release_ci))
+    if join_group is not None:
+        _join_push_group(join_group, base, _now() - started)
+
+
+def _join_push_group(group: str, base: str, elapsed: float) -> None:
+    """The ``--join-group`` step of ``record-push``: after the record, so a slow engine never costs it; its line, if any."""
+    from nexus import ci_push_join  # noqa: PLC0415 -- deferred: CLI startup cost
+
+    try:
+        who = ci_ack.own_identity()   # the token's own id: the join is the caller's, never another identity's
+    except Exception:  # noqa: BLE001 -- no identity to join
+        who = ""
+    result = ci_push_join.join_push_group(_groups_client, group, base, who, elapsed=elapsed)
+    if result.line:
+        click.echo(result.line)
+    if result.note:
+        click.echo(result.note, err=True)

@@ -31,6 +31,16 @@ from tests._module_seam import setattr_in
 
 # A repo-structure census in the default loop: scripts/meta_tests.py runs it before a push
 # when the diff reaches what it scans.
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the two hook harnesses it
+#: loads by path and stages (importlib.util.spec_from_file_location and the python blocks it extracts from run.sh are
+#: invisible to the trace), and the manifests it reads.
+META_SCANS = (
+    "tests/e2e/hook-cli-skew",
+    "tests/e2e/hook-surface-shakeout",
+    "conexus/hooks/hooks.json",
+    "conexus/.mcp.json",
+)
+
 pytestmark = pytest.mark.census
 
 REPO = pathlib.Path(__file__).resolve().parents[2]

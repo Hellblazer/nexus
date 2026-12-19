@@ -69,9 +69,16 @@ hazard RDR-206 Step 1 closed inside the engine, appearing here between
 two HTTP calls where no transaction can close it -- so the fix is to
 trust only what ``ack`` confirmed.
 
-Stdlib only, no ``nexus`` import, endpoint through the shared
+Stdlib only for the drain itself, endpoint through the shared
 ``_endpoint_resolve`` sibling (nexus-aginu): a hook runs on boxes where the
 client package may be mid-upgrade.
+
+THE BOARD REMINDER (nexus-xmqr2) rides this hook so a prompt costs one process. A daemon thread (``_board_reminder._Board``),
+started before the drain and joined after it, reads the session's threads-board entry with this script's own stdlib HTTP.
+This file imports no ``nexus``; the thread's module imports one thing from it (the parsing and wording), only for a prompt the
+user typed and only when the ``board_reminder`` setting is on, and any failure there leaves the reminder silent and never
+touches mail. Mail is written and flushed first; the join then holds the hook's exit by up to the board budget (2.5 s by
+default, 4.5 s at most) when the board is slow, and the reminder prints after the mail, or alone when there is none.
 """
 from __future__ import annotations
 
@@ -113,7 +120,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # or `nexus` is imported. See _interpreter.py for what is at stake.
 import _interpreter  # noqa: E402 -- must follow the sys.path insert
 
-_interpreter.reexec_if_needed()
+import _board_reminder  # noqa: E402 -- the board reminder thread; its one import of nexus is guarded there
+
+# The board thread imports nexus, so a venv on our own base python is not us; the gate (reminder on, an identity on this machine)
+# keeps every other machine on the cheap rule. It cannot read stdin first: the exec would take the payload with it.
+_interpreter.reexec_if_needed(needs_nexus=_board_reminder.wants_nexus())
 
 import _endpoint_resolve as _ep  # noqa: E402
 import _identity_lookup  # noqa: E402 -- RDR-253 Step 5: the session's identity, stdlib only
@@ -590,7 +601,11 @@ def _post(base_url: str, token: str, route: str, body: dict[str, Any],
             f"engine returned HTTP {outcome['status']} on {route}; the outcome is "
             f"UNKNOWN, so nothing is treated as confirmed and any pending record is kept",
         )
-    return outcome.get("body")
+    if "body" not in outcome:
+        # nexus-xmqr2: the thread ended on an exception outside its except tuple (a RecursionError from the Windows
+        # ssl class swap): no answer, so not the 404 that ``None`` stands for.
+        raise _Skip(f"{route}: the request thread ended with no result; the outcome is UNKNOWN")
+    return outcome["body"]
 
 
 def _get(base_url: str, token: str, route: str, params: dict[str, str],
@@ -632,12 +647,14 @@ def _get(base_url: str, token: str, route: str, params: dict[str, str],
         raise _Skip(f"transport failure on {route}: {_transport_error_text(outcome['error'])}")
     if "status" in outcome:
         raise _Skip(f"engine returned HTTP {outcome['status']} on {route}")
-    return outcome.get("body")
+    if "body" not in outcome:
+        raise _Skip(f"{route}: the request thread ended with no result; the outcome is UNKNOWN")  # nexus-xmqr2, as in _post
+    return outcome["body"]
 
 
 # --- the ask branch (RDR-245 Step 4) --------------------------------------------------------------
 #
-# This file is stdlib-only and cannot import nexus, so the answer-mail grammar and the record title
+# This file imports no nexus (the board thread's one import lives in _board_reminder.py), so the answer-mail grammar and the record title
 # are carried here as a copy of what src/nexus/console/threads.py and tests/fixtures/asks/ define.
 # tests/hooks/test_mailbox_drain_ask_grammar.py runs both over the same fixtures and mutations.
 
@@ -1342,6 +1359,27 @@ def _resolve_endpoint(config_dir: Path) -> tuple[str, str, bool]:
 _SESSION_MARKER_PREFIX = "session."
 
 
+def _board_reads(config_dir: Path) -> _board_reminder.OpenReads:
+    """The board thread's two reads, over this script's own HTTP: the ``threads`` search and one ``asks`` record by title."""
+    def open_reads(left: Callable[[], float]) -> tuple[Callable[[str], Any], Callable[[str], Any]]:
+        base_url, token, is_local = _resolve_endpoint(config_dir)
+
+        def search(query: str) -> Any:
+            body = {"query": query, "access": "silent", "project": "threads"}
+            rows = _post(base_url, token, "/v1/memory/search", body, is_local=is_local, budget_s=left())
+            return rows if isinstance(rows, list) else []
+
+        def record(title: str) -> Any:
+            try:
+                return _get(base_url, token, "/v1/memory/get", {"project": _ASK_PROJECT, "title": title}, is_local=is_local, budget_s=left())
+            except Exception:  # noqa: BLE001 -- an unreadable record reads as open; nothing may reach the caller's logging, which prints to stdout
+                return None
+
+        return search, record
+
+    return open_reads
+
+
 def main() -> int:
     """The hook entry point. NEVER raises, and never exits non-zero.
 
@@ -1388,11 +1426,23 @@ def _drain_all() -> int:
         )
         return 0
 
+    board = _board_reminder._Board(payload, identity, _board_reads(config_dir))
+    try:
+        _drain_mail(config_dir, addresses)
+    except Exception as exc:  # noqa: BLE001 -- a drain failure must not take the reminder with it
+        _log_skip(f"unexpected {type(exc).__name__} while draining: {exc}")
+    reminder = board.finish()
+    if reminder:
+        _say(reminder)
+    return 0
+
+
+def _drain_mail(config_dir: Path, addresses: list[str]) -> None:
     try:
         base_url, token, is_local = _resolve_endpoint(config_dir)
     except _Skip as exc:
         _log_skip(f"no reachable tuple space: {exc}")
-        return 0
+        return
 
     deadline = time.monotonic() + _TOTAL_BUDGET_S
     out = _Out()
@@ -1423,8 +1473,6 @@ def _drain_all() -> int:
             # than being quietly indistinguishable from a planned skip.
             _log_skip(f"mailbox/{address}: unexpected {type(exc).__name__}: {exc}")
             continue
-
-    return 0
 
 
 if __name__ == "__main__":

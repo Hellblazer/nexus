@@ -323,9 +323,11 @@ def test_the_dev_venv_match_uses_claude_project_dir_never_the_process_cwd(
     directory, and has no project to compare against when it is unset."""
     mod = _load(_SCRIPTS / "_interpreter.py", "_interpreter_projectdir")
     probes: list[str] = []
+    asked: list[bool] = []
 
-    def fake_runs(exe: str, *, probe: str = "") -> bool:
+    def fake_runs(exe: str, *, probe: str = "", needs_nexus: bool = False) -> bool:
         probes.append(probe)
+        asked.append(needs_nexus)
         return True
 
     monkeypatch.setattr(mod, "_runs", fake_runs)
@@ -336,6 +338,7 @@ def test_the_dev_venv_match_uses_claude_project_dir_never_the_process_cwd(
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))
     assert mod._venv_python_for_this_checkout() is not None
     assert repr(str(project)) in probes[0] and "getcwd" not in probes[0], probes
+    assert asked == [False], "the default rule is passed down unless the caller asked for needs_nexus"
     monkeypatch.delenv("CLAUDE_PROJECT_DIR")
     probes.clear()
     assert mod._venv_python_for_this_checkout() is None

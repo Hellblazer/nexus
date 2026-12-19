@@ -39,6 +39,10 @@ import types
 import pytest
 from tests._module_seam import module_time, setattr_in
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: run_ladder.py run as a script,
+#: and the plan files and probe server beside it.
+META_SCANS = ("tests/cc-validation/connection-race-ladder",)
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent

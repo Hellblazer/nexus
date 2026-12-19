@@ -91,6 +91,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -309,17 +310,26 @@ def converge_codex(*, dry_run: bool, home: Path | None = None, run: Runner = run
     from nexus.codex_agents import refresh_agents  # noqa: PLC0415 — deferred, CLI cold start
     from nexus.codex_servers import refresh_servers  # noqa: PLC0415
 
-    notices = [_converge_codex_plugins(dry_run=dry_run, home=home, run=run, codex_path=codex_path),
-               refresh_servers(home, which=which, dry_run=dry_run),
-               refresh_agents(home, dry_run=dry_run)]
-    if not dry_run:
+    result = _converge_codex_plugins(dry_run=dry_run, home=home, run=run, codex_path=codex_path)
+    notices = [refresh_servers(home, which=which, dry_run=dry_run), refresh_agents(home, dry_run=dry_run)]
+    if isinstance(result, str):
+        # An unverified install must never be followed by instructions to trust it.
+        notices.insert(0, result)
+    elif not dry_run:
         from nexus.codex_doctor import review_notice  # noqa: PLC0415
 
+        if result:
+            notices.insert(0, result.notice)
         notices.append(review_notice(home))
     return "\n".join(n for n in notices if n) or None
 
 
-def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_path: str | None) -> str | None:
+@dataclass(frozen=True)
+class _VerifiedUpdate:
+    notice: str
+
+
+def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_path: str | None) -> str | _VerifiedUpdate | None:
     """The marketplace half of :func:`converge_codex`."""
     import tomllib  # noqa: PLC0415
 
@@ -359,25 +369,71 @@ def _converge_codex_plugins(*, dry_run: bool, home: Path, run: Runner, codex_pat
                    env={**os.environ, "CODEX_HOME": str(home.resolve())},
                    timeout=UPDATE_TIMEOUT_S).stdout
 
-    def installed() -> dict[str, tuple[int, int, int]]:
+    from nexus.codex_installation import ahead, inspect_skills, warnings  # noqa: PLC0415
+
+    def installed() -> dict[str, dict]:
         rows = json.loads(invoke("list", "--marketplace", MARKETPLACE_NAME, "--json"))["installed"]
-        return {p["pluginId"]: v for p in rows if p["pluginId"] in enabled and (v := parse_version(p["version"]))}
+        found = {}
+        for row in rows:
+            key = row["pluginId"]
+            if key in enabled and parse_version(row["version"]):
+                if key in found:
+                    raise ValueError("ambiguous plugin")
+                found[key] = row
+        return found
+
+    def behind(rows: dict[str, dict]) -> list[str]:
+        return sorted(key for key in enabled if (parse_version(rows.get(key, {}).get("version")) or (0, 0, 0)) < target)
+
+    def mismatch(rows: dict[str, dict]) -> str:
+        return "\n".join(note for key, row in rows.items() if (note := ahead(key, row["version"])))
 
     try:
-        before = installed()
-        if unknown := sorted(enabled - before.keys()):
+        current = installed()
+        if unknown := sorted(enabled - current.keys()):
             return f"Codex could not match enabled plugins to installed versions ({', '.join(unknown)}). Check with {manual}"
-        behind = {key for key, version in before.items() if version < target}
-        if not behind:
-            return None
-        invoke("marketplace", "upgrade", MARKETPLACE_NAME)
-        after = installed()
+        if warning := mismatch(current):
+            return warning  # a marketplace-wide refresh could downgrade one of these
+        refreshed = bool(behind(current))
+        if refreshed:
+            invoke("marketplace", "upgrade", MARKETPLACE_NAME)
+            current = installed()
+            if warning := mismatch(current):
+                return warning
+            if missing := behind(current):
+                return f"Codex plugins still behind or missing after refresh: {', '.join(missing)}. Check with {manual}"
+
+        repaired = []
+        for key in sorted(enabled):
+            row = current[key]
+            version = row["version"]
+            issue = inspect_skills(home, key, version, time.monotonic() + 3)
+            if issue is None:
+                continue
+            # Marketplace upgrade leaves damaged same-version copies alone. Add only the exact upstream release.
+            name = key.partition("@")[0]
+            expected = {"source": "git-subdir", "url": "https://github.com/Hellblazer/nexus.git",
+                        "path": f"codex/{name}", "ref": "v" + version}
+            if issue.inventory is None or row.get("enabled") is not True or row.get("source") != expected:
+                return issue.warning()
+            invoke("add", key)
+            current = installed()
+            if warning := mismatch(current):
+                return warning
+            if behind(current) or current[key].get("enabled") is not True or current[key].get("source") != expected:
+                return f"Codex could not verify {key} after reinstall. Check with {manual}"
+            if problem := inspect_skills(home, key, version, time.monotonic() + 3, original=issue.inventory):
+                return problem.warning()
+            repaired.append(key)
+        if (refreshed or repaired) and (issues := warnings(home, time.monotonic() + 3)):
+            return "\n".join(issues)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return f"Codex plugin update could not be verified. Check with {manual}"
-    missing = sorted(key for key in enabled if after.get(key, (0, 0, 0)) < target)
-    if missing:
-        return f"Codex plugins still behind or missing after refresh: {', '.join(missing)}. Check with {manual}"
-    return ("Codex plugin files updated. Review the hooks and restart Codex Desktop before verifying a receiving thread. "
+    if not refreshed and not repaired:
+        return None
+    action = f"repaired ({', '.join(repaired)})" if repaired else "updated"
+    return _VerifiedUpdate(
+            f"Codex plugin files {action}. Review the hooks and restart Codex Desktop before verifying a receiving thread. "
             "For mail, stop any old watcher, run a normal turn and confirm tuple_subscriptions. "
             "Run nx codex wake --idle-only --check --thread UUID --identity ID. "
             "To include waiting mail, start nx codex wake --idle-only --catch-up --thread UUID --identity ID "

@@ -58,7 +58,13 @@ fired; the post-tag bare re-run of this script is the human VERIFY, and it is
 required.
 
 **Ledger-only mode** (``--ledger-only``, nexus-55r6o): just the tree-static
-ledger read, for release-branch PR CI.
+ledger read, for release-branch PR CI. It reads ``## Unshipped`` only, on every tree: the release PR is the client half
+shipping, so a non-additive paired cut's own ``## Shipped`` entries must not block its merge. On a release tree
+(pyproject's version newer than the newest ``v*`` tag, the test of ``check_wire_contract_pairing.release_tree_verdict``)
+it prints ``N Unshipped examined; M Shipped for v<pyproject version>, judged at Step 9``: those Shipped entries are judged
+at the deploy gate, ``--client-precondition <tag> --release vA.B.C`` (:func:`_check_release_tree_ledger`), which decides
+whether the engine may deploy before the client tag. The version comes from pyproject, never from the branch name
+(:func:`check_ledger_only`, nexus-zzbtl.22).
 
 **Note-URI floor** (RDR-231, nexus-bivz3.15/.16): ``--ledger-only`` and the bare/auto-paired forms
 also fail when ``REQUIRED_ENGINE_VERSION`` is below ``NOTE_URI_MIN_ENGINE_VERSION``
@@ -76,6 +82,10 @@ currently empty), the DATA EFFECT relay, and the same wire-contract ledger.
 Exit ``1`` when a required client commit is missing from the latest ``v*``
 tag or the ledger has a blocking entry; ``2`` when git cannot be interrogated.
 It gates the DEPLOY, never the tag cut.
+``--release vX.Y.Z`` (nexus-zzbtl.22) is for the run in the client release's own tree, where Step 4b has moved that
+release's ledger entries to ``## Shipped``: the ledger read also judges the entries tagged ``shipped in `vX.Y.Z```, prints
+how many entries it examined, and refuses when the text holds tagged lines the parser did not read. Without it the
+read is ``## Unshipped`` only.
 
 **Windows-assets mode** (``--require-windows [TAG]``, nexus-f9bgu.28,
 RDR-224 critique S4): an OPT-IN check that the engine release TAG (default: the
@@ -101,12 +111,14 @@ Usage::
     uv run python scripts/check_engine_release_floor.py --paired-deploy-auto
     uv run python scripts/check_engine_release_floor.py --ledger-only
     uv run python scripts/check_engine_release_floor.py --client-precondition engine-service-v0.1.61
+    uv run python scripts/check_engine_release_floor.py --client-precondition engine-service-v0.1.61 --release v7.73.0
 """
 from __future__ import annotations
 
 import argparse
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -597,7 +609,30 @@ def _floor_vs_pin(name: str, floor: tuple[int, int, int], label: str, banner: st
     return 0
 
 
-def check_client_lag_ledger() -> int:
+_RELEASE_RE = re.compile(r"^v?(\d+\.\d+\.\d+)$")
+
+
+def _release_tag(value: str) -> str:
+    """``9.9.9`` or ``v9.9.9`` as the ``v9.9.9`` the ledger's ``shipped in`` tag spells; ``ValueError`` otherwise."""
+    m = _RELEASE_RE.match(value.strip())
+    if not m:
+        raise ValueError(f"{value!r} is not a release version (vX.Y.Z)")
+    return f"v{m.group(1)}"
+
+
+def _tagged_shipped_lines(path: pathlib.Path, release: str) -> int:
+    """Raw count of ledger bullets carrying ``shipped in `<release>```, whatever the parser made of them. The
+    non-vacuity cross-check of :func:`check_client_lag_ledger`: a bullet the parser drops is still counted here."""
+    if not path.is_file():
+        return 0
+    needle = f"shipped in `{release}`"
+    return sum(
+        1 for line in path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("- ") and needle in line
+    )
+
+
+def check_client_lag_ledger(release: str | None = None) -> int:
     """The both-halves wire-contract ledger gate (nexus-1vogq). The engine-side
     complement to ``scripts/check_wire_contract_pairing.py``'s static tripwire:
     this is where the DEPLOY relay itself surfaces an unshipped client half BY
@@ -610,10 +645,22 @@ def check_client_lag_ledger() -> int:
     ``check_wire_contract_pairing.classify_unshipped`` (nexus-hcdk3), shared
     by every mode of this script.
 
+    ``release`` (``vX.Y.Z``, nexus-zzbtl.22) is the release-tree reading, for the
+    run in the client release's own tree. That release's Step 4b moved its
+    entries from ``## Unshipped`` to ``## Shipped`` tagged ``shipped in
+    `vX.Y.Z```, so the Unshipped-only reading finds nothing and judges nothing.
+    With ``release`` the ``## Shipped`` entries tagged with it are judged too, by
+    the same token rule, and the run refuses when the text holds more tagged
+    bullets than the parser read (:func:`_tagged_shipped_lines`). Without it the
+    reading is the Unshipped-only one, so a run on develop never judges an older
+    release's Shipped entries.
+
     Returns ``0`` (ledger empty, or every entry additive) or ``1`` (blocking
-    entries present -- named in the message).
+    entries present -- named in the message, or a tagged line the parser did not read).
     """
     ledger = _wire_ledger.parse_ledger(_wire_ledger.DEFAULT_LEDGER_PATH)
+    if release is not None:
+        return _check_release_tree_ledger(ledger, release)
     if not ledger.unshipped:
         print(
             "client-lag ledger clean: 0 unshipped both-halves commits in "
@@ -654,6 +701,94 @@ def check_client_lag_ledger() -> int:
             "every unshipped both-halves commit carries the [additive] token; the "
             "deploy is authorized on that token alone, with no paired client tag "
             "verified",
+        ),
+    )
+    return 0
+
+
+def check_ledger_only(repo_root: pathlib.Path | None = None) -> int:
+    """The ``--ledger-only`` ledger read (nexus-zzbtl.22): ``## Unshipped`` alone, on every tree.
+
+    ``--ledger-only`` is release-branch PR CI, and the release PR is the client half shipping: a non-additive paired cut's
+    own ``## Shipped`` entries must not block it from merging. Whether the engine may deploy before the client tag is
+    decided at the deploy gate, Step 9's ``--client-precondition <tag> --release vA.B.C``
+    (:func:`_check_release_tree_ledger`). On a release tree (:func:`check_wire_contract_pairing.release_tree_verdict`,
+    for reporting only) this prints how many ``## Unshipped`` entries it examined and how many ``## Shipped`` entries
+    carry pyproject's version, which Step 9 judges. The version is pyproject's, not the branch name's. When release
+    status cannot be established (no ``v*`` tag, no pyproject version) the run says so and reads ``## Unshipped`` alone
+    all the same: it needs no release status to judge that section.
+    """
+    verdict = _wire_ledger.release_tree_verdict(repo_root=repo_root)
+    if verdict is _wire_ledger.GIT_UNAVAILABLE:
+        print("ledger-only: release status not established (no readable pyproject version or v* tag); reading ## Unshipped only")
+        return check_client_lag_ledger()
+    assert isinstance(verdict, _wire_ledger.ReleaseTreeVerdict)
+    if not verdict.applicable:
+        print(f"ledger-only: not a release tree ({verdict.reason}); reading ## Unshipped only")
+        return check_client_lag_ledger()
+    release = _release_tag(_wire_ledger.pyproject_version(repo_root) or "")
+    ledger = _wire_ledger.parse_ledger(_wire_ledger.DEFAULT_LEDGER_PATH)
+    shipped = sum(1 for e in ledger.shipped_entries if e.shipped_in == release)
+    print(f"ledger-only: release tree ({verdict.reason}); reading ## Unshipped only")
+    print(f"{len(ledger.unshipped)} Unshipped examined; {shipped} Shipped for {release}, judged at Step 9")
+    print(
+        f"  Step 9: check_engine_release_floor.py --client-precondition <engine tag> --release {release} judges those "
+        "Shipped entries before the engine deploys"
+    )
+    return check_client_lag_ledger()
+
+
+def _check_release_tree_ledger(ledger: _wire_ledger.Ledger, release: str) -> int:
+    """The ``release`` branch of :func:`check_client_lag_ledger`: Unshipped plus this release's tagged Shipped."""
+    path = _wire_ledger.DEFAULT_LEDGER_PATH
+    tagged = [e for e in ledger.shipped_entries if e.shipped_in == release]
+    raw = _tagged_shipped_lines(path, release)
+    if raw != len(tagged):
+        print(
+            f"LEDGER READ REFUSED: {path} holds {raw} line(s) tagged shipped in `{release}` but {len(tagged)} parsed. "
+            "A tagged line the parser dropped is an entry nobody judged (a malformed bullet: the `-- ` separators, "
+            "the bead or the backticked sha). Fix the line, then rerun.",
+            file=sys.stderr,
+        )
+        return 1
+    entries = [*ledger.unshipped.values(), *tagged]
+    print(
+        f"client-lag ledger: {len(entries)} entries examined ({len(ledger.unshipped)} in ## Unshipped, "
+        f"{len(tagged)} in ## Shipped tagged shipped in `{release}`)",
+    )
+    if not entries:
+        print(
+            f"0 entries examined is legitimate here: {path} has no entry tagged shipped in `{release}` and "
+            "its ## Unshipped section is empty, so this release carries no wire-contract entry to judge.",
+        )
+        return 0
+    verdict = _wire_ledger.classify_entries(entries)
+    if verdict.blocking:
+        lines = "\n".join(
+            f"  {e.sha}  bead {e.bead}  "
+            f"({'shipped in ' + e.shipped_in if e.shipped_in else 'unshipped'}; {e.note[:160]})"
+            for e in verdict.blocking
+        )
+        print(
+            f"PAIRED DEPLOY BLOCKED: {len(verdict.blocking)} both-halves commit(s) in {path} for {release} "
+            "carry no [additive] direction-safety token:\n"
+            f"{lines}\n"
+            "\n"
+            "The engine cannot deploy ahead of the client tag for this release. Pair the deploy with the client "
+            "tag (the non-additive branch of the engine-release skill's Step 6).",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"client-lag ledger: {len(verdict.additive)} both-halves commit(s) examined for {release}, all marked "
+        "[additive] (old client + new engine safe) -- deploy authorized ahead of the client tag (nexus-1emxn "
+        "choreography (a)).",
+    )
+    print(
+        passed_by_default(
+            "check_client_lag_ledger",
+            f"every entry examined for {release} carries the [additive] token; the deploy is authorized on that "
+            "token alone, with no paired client tag verified",
         ),
     )
     return 0
@@ -955,7 +1090,7 @@ def _paired_below_floor_path(
     print(
         f"PAIRED MODE: cloud reports release_version {deployed_version!r}, behind "
         f"floor v{floor}. Expected pre-deploy under the paired-release "
-        "choreography -- the deploy fires at client-tag push (AGENTS.md § Cutting "
+        "choreography -- on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it (AGENTS.md § Cutting "
         "a release, step 0), not before this tag exists. Pairing AUTO-derived "
         "from REQUIRED_ENGINE_VERSION (--paired-deploy-auto, nexus-gc9ir) -- no "
         "explicit --paired-deploy given.\n"
@@ -1175,7 +1310,7 @@ def check_floor(
             print(
                 f"PAIRED MODE: cloud reports release_version {deployed!r}, behind floor v"
                 f"{floor}. Expected pre-deploy under the paired-release choreography -- "
-                "the deploy fires at client-tag push (.claude/rules/releases-and-engine.md § Cutting a release, step "
+                "on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it (.claude/rules/releases-and-engine.md § Cutting a release, step "
                 "0), not before this tag exists. Pairing named via --paired-deploy.\n"
                 "POST-TAG VERIFY REQUIRED: re-run this script WITHOUT --paired-deploy "
                 "once the deploy lands, to confirm the cloud engine actually converged -- "
@@ -1218,7 +1353,7 @@ def check_floor(
             print(
                 f"PAIRED MODE: cloud reports release_version {caps.release_version!r}, "
                 f"behind floor v{floor}. Expected pre-deploy under the paired-release "
-                "choreography -- the deploy fires at client-tag push (AGENTS.md § Cutting "
+                "choreography -- on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it (AGENTS.md § Cutting "
                 "a release, step 0), not before this tag exists. Pairing named via "
                 "--paired-deploy.\n"
                 "POST-TAG VERIFY REQUIRED: re-run this script WITHOUT --paired-deploy "
@@ -1265,7 +1400,7 @@ _PRECONDITION_REMEDY = (
     "Remedy: this blocks the DEPLOY only -- the engine tag cuts whenever the "
     "tree is green (a tag gates delivery, not work). Pair the deploy with the "
     "conexus release that carries the listed commit(s) AND bumps the floor to "
-    "this tag: deploy fires at client-tag push, in parallel with the PyPI "
+    "this tag: on a non-additive paired cut the deploy fires at the client-tag push, and on an additive one the engine may deploy before it, in parallel with the PyPI "
     "publish (docs/agents/engine-service-release.md, paired-release "
     "choreography). Then re-run this check."
 )
@@ -1298,7 +1433,7 @@ def is_ancestor(commit: str, tag: str) -> bool:
     )
 
 
-def check_client_precondition(engine_tag: str) -> int:
+def check_client_precondition(engine_tag: str, release: str | None = None) -> int:
     """Are the client commits ``engine_tag`` requires already released?
 
     Gates the DEPLOY, never the tag cut. The DATA EFFECT relay is checked
@@ -1307,6 +1442,11 @@ def check_client_precondition(engine_tag: str) -> int:
     which is NOT tag-scoped -- a blocking ``## Unshipped`` entry means some
     client half is missing from every released version, so an unpaired deploy
     of ANY engine tag risks carrying that gap live.
+
+    ``release`` (``vX.Y.Z``) is the run in that client release's own tree: the
+    ledger read also judges the ``## Shipped`` entries tagged with it
+    (:func:`check_client_lag_ledger`). Without it nothing changes. A precondition row compares its commits
+    against the newest released client (``latest``), a different value; it never replaces ``release``.
     """
     relay_rc = check_data_effect_relay(engine_tag)
     if relay_rc != 0:
@@ -1315,19 +1455,19 @@ def check_client_precondition(engine_tag: str) -> int:
     required = ENGINE_CLIENT_PRECONDITIONS.get(engine_tag, {})
     if required:
         try:
-            release = latest_release_tag()
+            latest = latest_release_tag()
         except RuntimeError as e:
             print(f"CANNOT VERIFY: {e}", file=sys.stderr)
             return 2
         missing = []
         for commit, why in required.items():
             try:
-                ok = is_ancestor(commit, release)
+                ok = is_ancestor(commit, latest)
             except RuntimeError as e:
                 print(f"CANNOT VERIFY {commit}: {e}", file=sys.stderr)
                 return 2
             status = "in" if ok else "MISSING FROM"
-            print(f"  {commit}  {status} {release}  ({why.splitlines()[0]}...)")
+            print(f"  {commit}  {status} {latest}  ({why.splitlines()[0]}...)")
             if not ok:
                 missing.append((commit, why))
         if missing:
@@ -1335,17 +1475,20 @@ def check_client_precondition(engine_tag: str) -> int:
             print(
                 "\n"
                 f"BLOCKED: {engine_tag} must not deploy -- {len(missing)} required client "
-                f"commit(s) absent from the latest release {release}:\n"
+                f"commit(s) absent from the latest release {latest}:\n"
                 f"{commits}\n"
                 "\n"
                 f"{_PRECONDITION_REMEDY}",
                 file=sys.stderr,
             )
             return 1
-        print(f"OK: all client preconditions for {engine_tag} are in {release}")
+        print(f"OK: all client preconditions for {engine_tag} are in {latest}")
 
-    ledger_vacuous = not _wire_ledger.parse_ledger(_wire_ledger.DEFAULT_LEDGER_PATH).unshipped
-    ledger_rc = check_client_lag_ledger()
+    parsed = _wire_ledger.parse_ledger(_wire_ledger.DEFAULT_LEDGER_PATH)
+    ledger_vacuous = not parsed.unshipped and not (
+        release is not None and any(e.shipped_in == release for e in parsed.shipped_entries)
+    )
+    ledger_rc = check_client_lag_ledger(release)
     if ledger_rc != 0:
         return ledger_rc
     if not required and ledger_vacuous:
@@ -1354,7 +1497,9 @@ def check_client_precondition(engine_tag: str) -> int:
         # (nexus-f9z84).
         print(
             f"OK (VACUOUS -- 0 preconditions registered for {engine_tag} AND 0 entries "
-            f"in {_wire_ledger.DEFAULT_LEDGER_PATH}'s ## Unshipped section): this run "
+            f"in {_wire_ledger.DEFAULT_LEDGER_PATH}'s ## Unshipped section"
+            + (f" or tagged shipped in `{release}`" if release is not None else "")
+            + "): this run "
             "verified NOTHING from EITHER source, so it is not evidence the deploy "
             "is safe.",
         )
@@ -1534,6 +1679,15 @@ def main(argv: list[str] | None = None) -> int:
         "DEPLOY, never the tag cut. Mutually exclusive with every other mode.",
     )
     parser.add_argument(
+        "--release",
+        metavar="vX.Y.Z",
+        default=None,
+        help="Only with --client-precondition (nexus-zzbtl.22): the client release being cut. Run in that release's "
+        "own tree, the ledger read also judges the ## Shipped entries tagged `shipped in `vX.Y.Z``, which the "
+        "release's Step 4b moved out of ## Unshipped, and refuses when the text holds tagged lines the parser did "
+        "not read. Without it the read is Unshipped-only, as on develop.",
+    )
+    parser.add_argument(
         "--require-windows",
         nargs="?",
         const="",
@@ -1548,6 +1702,13 @@ def main(argv: list[str] | None = None) -> int:
         "behaviour changes.",
     )
     args = parser.parse_args(argv)
+    if args.release is not None:
+        if args.client_precondition is None:
+            parser.error("--release is only valid with --client-precondition")
+        try:
+            args.release = _release_tag(args.release)
+        except ValueError as e:
+            parser.error(str(e))
     if args.require_windows is not None:
         if (
             args.ledger_only
@@ -1581,9 +1742,9 @@ def main(argv: list[str] | None = None) -> int:
                 "--client-precondition is mutually exclusive with --url, "
                 "--paired-deploy, --paired-deploy-auto and --ledger-only"
             )
-        return check_client_precondition(args.client_precondition or _pinned_engine_tag())
+        return check_client_precondition(args.client_precondition or _pinned_engine_tag(), args.release)
     if args.ledger_only:
-        ledger_rc = check_client_lag_ledger()
+        ledger_rc = check_ledger_only()
         floor_rc = check_feature_floors_vs_pin()
         return ledger_rc or floor_rc
     # RDR-231: tree-static and local, so it runs before the network probe (a failure here is actionable alone).

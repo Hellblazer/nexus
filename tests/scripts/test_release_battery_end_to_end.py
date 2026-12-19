@@ -24,17 +24,23 @@ E2E = REPO_ROOT / "tests" / "e2e"
 
 #: leg -> the verdict line the stub prints when it passes (the battery's own verdict regexes).
 _PASS_LINE = {
+    "mvv": "FRESH-INSTALL MVV PASSED",
+    "plugins": "PLUGIN OUT-OF-REPO GATE PASSED",
+}
+#: nexus-zzbtl.15: the legs the battery dropped. Their stubs stay in the fixture and print a passing line, so a
+#: battery that still ran one shows in ``ran_legs()`` instead of passing unseen. lsg and dual live in the nightly
+#: local-service gate workflow, pkgup's published form in Step 11c, resolve in PR CI's constraints-resolve-gate,
+#: and the preflight's two unique legs in the release-preflight-unique CI job.
+_REMOVED = {
     "preflight": "PREFLIGHT PASSED",
     "lsg": "LOCAL-SERVICE GATE PASSED",
     "pkgup": "PACKAGE-UPGRADE CONVERGENCE MVV PASSED",
-    "mvv": "FRESH-INSTALL MVV PASSED",
     "dual": "DUAL-EMBEDDER GATE PASSED",
     "resolve": "CONSTRAINTS RESOLVE GATE PASSED",
-    "plugins": "PLUGIN OUT-OF-REPO GATE PASSED",
 }
-#: the five legs ``--plugin-only`` skips by design, and the leg it keeps (nexus-z7ddd: the plugin
+#: the one leg ``--plugin-only`` skips by design, and the leg it keeps (nexus-z7ddd: the plugin
 #: out-of-repo gate runs in both modes, because the plugin trees are what a plugin-only release changes).
-_FULL = ("lsg", "pkgup", "mvv", "dual", "resolve")
+_FULL = ("mvv",)
 _ALWAYS = ("plugins",)
 _GROUP = (*_FULL, *_ALWAYS)
 
@@ -96,7 +102,7 @@ class _Battery:
         subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
              "commit", "-q", "-m", "fixture"], cwd=self.root, check=True)
-        for leg, line in _PASS_LINE.items():
+        for leg, line in {**_PASS_LINE, **_REMOVED}.items():
             self.set_leg(leg, line + "\n", 0)
         self.set_leg("elig", f"{_ELIGIBLE}\n", 0)
 
@@ -129,13 +135,6 @@ class _Battery:
     def ran_legs(self) -> set[str]:
         return {p.name for p in self.ran.iterdir()}
 
-    def record_preflight_pass(self, *, head: str | None = None, clean: str = "yes") -> None:
-        """Write the verdict marker release-preflight.sh writes on a PASS (nexus-jh1f2 review r1)."""
-        def git(*a: str) -> str:
-            return subprocess.run(["git", *a], cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
-        marker = Path(git("rev-parse", "--path-format=absolute", "--git-path", "release-preflight-verdict"))
-        marker.write_text(f"head={head or git('rev-parse', 'HEAD')}\nclean={clean}\n")
-
 
 @pytest.fixture()
 def battery(tmp_path: Path) -> _Battery:
@@ -148,13 +147,64 @@ def _row(out: str, leg: str) -> str:
     return m.group(1)
 
 
-def test_a_clean_run_passes_and_runs_the_preflight_and_every_leg(battery: _Battery) -> None:
+def test_a_clean_run_passes_and_runs_exactly_the_kept_legs(battery: _Battery) -> None:
     """The control case for everything below: stub legs print their pass lines and the battery ends
-    PASSED. The battery is exactly the preflight plus the four legs."""
+    PASSED. The battery is mvv and plugins, and nothing else: no preflight, lsg, pkgup, dual or resolve
+    (nexus-zzbtl.15)."""
     r = battery.run()
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert r.stdout.rstrip().splitlines()[-1] == "RELEASE BATTERY PASSED", r.stdout
-    assert battery.ran_legs() == {"preflight", *_GROUP}, "every leg ran, and nothing else"
+    assert battery.ran_legs() == {"mvv", "plugins"}, "every kept leg ran, and nothing else"
+    for leg in _REMOVED:
+        assert not re.search(rf"^{leg}\s", r.stdout, re.M), f"{leg} has no row in the table:\n{r.stdout}"
+
+
+def test_plan_lists_exactly_the_kept_legs(battery: _Battery) -> None:
+    """nexus-zzbtl.15 acceptance: ``--plan`` names mvv and plugins, both pending, and runs no leg. Mutation
+    (put a dropped leg back in the table): the plan grows a row."""
+    r = battery.run("--plan")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    plan = [tuple(m.groups()) for m in re.finditer(r"^PLAN (\S+) (\S+) (.*)$", r.stdout, re.M)]
+    assert plan == [("mvv", "group", "PENDING"), ("plugins", "group", "PENDING")], plan
+    assert battery.ran_legs() == set(), "--plan runs no leg"
+
+
+@pytest.mark.parametrize("leg", sorted(_REMOVED))
+def test_a_removed_leg_is_unknown_to_only(battery: _Battery, leg: str) -> None:
+    """A name that left the table is a usage error, never a silent no-op that still prints PASSED. Mutation
+    (keep the leg defined): the run starts."""
+    r = battery.run("--only", leg)
+    assert r.returncode == 2 and f"unknown leg '{leg}'" in r.stderr, (r.stdout, r.stderr)
+    assert battery.ran_legs() == set()
+
+
+@pytest.mark.parametrize("args", [("--skip-preflight",), ("--skip-preflight", "--only", "mvv"),
+                                  ("--plugin-only", _TAG, "--skip-preflight")])
+def test_skip_preflight_is_gone_and_runs_nothing(battery: _Battery, args: tuple[str, ...]) -> None:
+    """nexus-zzbtl.15: the battery has no preflight and no HEAD-bound verdict marker, so the flag that
+    trusted the marker is an unknown argument in both modes. Mutation (restore the flag): it parses."""
+    r = battery.run(*args)
+    assert r.returncode == 2 and "unknown arg: --skip-preflight" in r.stderr, (r.stdout, r.stderr)
+    assert battery.ran_legs() == set()
+
+
+def test_the_battery_never_reads_or_writes_a_preflight_marker() -> None:
+    """The marker release-preflight.sh used to write and the battery used to check is gone from both."""
+    for script in ("release-battery.sh", "release-preflight.sh"):
+        text = (E2E / script).read_text(encoding="utf-8")
+        assert "release-preflight-verdict" not in text, script
+    assert "tests/e2e/release-preflight.sh" not in (E2E / "release-battery.sh").read_text(encoding="utf-8").split("set -uo pipefail", 1)[1], \
+        "the battery's code never calls the preflight"
+
+
+def test_the_header_says_where_the_plugin_only_lane_gets_its_full_tree_coverage() -> None:
+    """nexus-zzbtl.15: the preflight was the lane's only full-tree gate in the battery. The header of the
+    script, which ``--help`` prints, says the coverage moved: PR CI and the release-preflight-unique job."""
+    header = (E2E / "release-battery.sh").read_text(encoding="utf-8").split("set -uo pipefail", 1)[0]
+    assert "release-preflight-unique" in header and "PR CI" in header
+    help_out = subprocess.run(["bash", str(E2E / "release-battery.sh"), "--help"], capture_output=True, text=True,
+                              cwd=REPO_ROOT, timeout=60, check=False).stdout
+    assert "release-preflight-unique" in help_out and "--skip-preflight" not in help_out
 
 
 def test_only_names_a_real_leg_and_skips_the_rest(battery: _Battery) -> None:
@@ -162,57 +212,32 @@ def test_only_names_a_real_leg_and_skips_the_rest(battery: _Battery) -> None:
     PARTIAL marker."""
     r = battery.run("--only", "mvv")
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert battery.ran_legs() == {"preflight", "mvv"}
-    assert _row(r.stdout, "lsg").startswith("SKIPPED")
+    assert battery.ran_legs() == {"mvv"}
+    assert _row(r.stdout, "plugins").startswith("SKIPPED")
     assert "PARTIAL" in r.stdout.rstrip().splitlines()[-1], r.stdout
-
-
-def test_a_red_preflight_is_a_red_and_does_not_stop_the_legs(battery: _Battery) -> None:
-    """The preflight reports every red and the battery carries on: its red ends the battery FAILED
-    while the four legs still ran. Mutation (abort the battery on a preflight red): the legs never
-    run."""
-    battery.set_leg("preflight", "PREFLIGHT FAILED -- fix ALL of the above\n", 1)
-    r = battery.run()
-    assert r.returncode == 1 and battery.ran_legs() == {"preflight", *_GROUP}, (r.stdout, r.stderr)
-    assert _row(r.stdout, "preflight").startswith("FAILED")
 
 
 def test_a_red_leg_makes_the_battery_exit_nonzero(battery: _Battery) -> None:
     """M12. Mutation (``exit $?`` -> ``exit 0`` after battery_verdict): the verdict line says FAILED
-    and the process exits 0, which a CI step or a wrapper reads as a pass."""
-    battery.set_leg("pkgup", "PACKAGE-UPGRADE CONVERGENCE MVV FAILED: a hop did not converge\n", 1)
+    and the process exits 0, which a CI step or a wrapper reads as a pass. The other leg still runs."""
+    battery.set_leg("mvv", "FRESH-INSTALL MVV FAILED: the install did not converge\n", 1)
     r = battery.run()
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert "RELEASE BATTERY FAILED: 1 red leg(s)" in r.stdout
-    assert _row(r.stdout, "pkgup").startswith("FAILED")
-
-
-def test_a_red_dual_embedder_gate_fails_the_battery_and_a_green_one_is_required_to_pass(battery: _Battery) -> None:
-    """nexus-oc2bk (RDR-210 P5.2). The dual-embedder gate is a battery leg: a gate that fails (an absent
-    Voyage key included, which the gate reports as a failure and never a skip) makes the battery FAILED,
-    and ``--only dual`` runs it alone. Mutation (drop the leg from the battery): the first run never
-    runs it and the second names an unknown leg."""
-    battery.set_leg("dual", "dual-embedder gate: FAIL no Voyage API key\n", 1)
-    r = battery.run()
-    assert r.returncode == 1, (r.stdout, r.stderr)
-    assert "RELEASE BATTERY FAILED: 1 red leg(s)" in r.stdout
-    assert _row(r.stdout, "dual").startswith("FAILED") and "dual" in battery.ran_legs()
-    battery.set_leg("dual", _PASS_LINE["dual"] + "\n", 0)
-    r = battery.run("--only", "dual")
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert _row(r.stdout, "dual").startswith("PASSED") and _row(r.stdout, "lsg").startswith("SKIPPED"), r.stdout
+    assert _row(r.stdout, "mvv").startswith("FAILED")
+    assert battery.ran_legs() == {"mvv", "plugins"}, "a red leg does not stop the group"
 
 
 def test_a_leg_that_exits_zero_without_its_verdict_line_is_missing_not_passed(battery: _Battery) -> None:
     """nexus-f2g8u. Mutation (treat rc 0 as a pass): a leg that printed nothing reads PASSED."""
-    battery.set_leg("lsg", "no verdict here\n", 0)
+    battery.set_leg("mvv", "no verdict here\n", 0)
     r = battery.run()
     assert r.returncode == 1, (r.stdout, r.stderr)
-    assert _row(r.stdout, "lsg").startswith("MISSING")
+    assert _row(r.stdout, "mvv").startswith("MISSING")
 
 
 # ── nexus-rbmja.3: --plugin-only vX.Y.Z ─────────────────────────────────────────────────────────────
-_SKIPPED_LEGS = _FULL  # lsg, pkgup, mvv, dual, resolve: shown SKIPPED, never omitted
+_SKIPPED_LEGS = _FULL  # mvv: shown SKIPPED, never omitted
 
 
 def _plugin(battery: _Battery, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -232,7 +257,7 @@ def _plugin(battery: _Battery, *args: str, env: dict[str, str] | None = None) ->
 )
 def test_plugin_only_refuses_before_any_leg_unless_eligible(battery: _Battery, text: str, rc: int) -> None:
     """(a) and the silent-pass edge. Mutation (drop the eligibility refusal): the battery runs the
-    preflight, skew and lockstep legs on a tree the gate refused, and exits 0."""
+    plugins, skew and lockstep legs on a tree the gate refused, and exits 0."""
     battery.set_leg("elig", text, rc)
     r = _plugin(battery)
     assert r.returncode == 2, (r.stdout, r.stderr)
@@ -255,19 +280,19 @@ def test_plugin_only_wants_a_client_tag(battery: _Battery, spelling: tuple[str, 
     assert r.returncode == 2 and battery.ran_legs() == set(), (r.stdout, r.stderr)
 
 
-def test_plugin_only_skips_the_heavy_legs_by_design_and_runs_skew_and_lockstep(battery: _Battery) -> None:
-    """(b) Mutation (run the five legs anyway, or omit them from the table): the ran set grows or the
-    SKIPPED rows vanish. Mutation (bare closing line): a plugin-only run reads as a full release verdict."""
+def test_plugin_only_skips_mvv_by_design_and_runs_plugins_skew_and_lockstep(battery: _Battery) -> None:
+    """(b) Mutation (run mvv anyway, or omit it from the table): the ran set grows or the SKIPPED row
+    vanishes. Mutation (bare closing line): a plugin-only run reads as a full release verdict. The lane
+    has no battery preflight (nexus-zzbtl.15): its full-tree coverage is PR CI plus release-preflight-unique."""
     r = _plugin(battery)
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert battery.ran_legs() == {"elig", "preflight", *_ALWAYS, *_PLUGIN_GROUP}, \
-        "only preflight, plugins, skew, lockstep run"
+    assert battery.ran_legs() == {"elig", *_ALWAYS, *_PLUGIN_GROUP}, "only plugins, skew, lockstep run"
     for leg in _SKIPPED_LEGS:
         assert _row(r.stdout, leg).startswith(_SKIP_STATUS), r.stdout
-    for leg in ("preflight", *_ALWAYS, *_PLUGIN_GROUP):
+    for leg in (*_ALWAYS, *_PLUGIN_GROUP):
         assert _row(r.stdout, leg).startswith("PASSED"), r.stdout
     closing = r.stdout.rstrip().splitlines()[-1]
-    assert closing == f"RELEASE BATTERY PASSED (PLUGIN-ONLY vs {_TAG}: 5 leg(s) skipped by design)", closing
+    assert closing == f"RELEASE BATTERY PASSED (PLUGIN-ONLY vs {_TAG}: 1 leg(s) skipped by design)", closing
 
 
 @pytest.mark.parametrize("leg", _PLUGIN_GROUP)
@@ -296,8 +321,7 @@ def test_plan_lists_the_plugin_only_statuses(battery: _Battery) -> None:
     r = _plugin(battery, "--plan")
     assert r.returncode == 0, (r.stdout, r.stderr)
     plan = {m.group(1): m.group(3) for m in re.finditer(r"^PLAN (\S+) (\S+) (.*)$", r.stdout, re.M)}
-    assert list(plan) == ["preflight", *_GROUP, *_PLUGIN_GROUP], plan
-    assert plan["preflight"] == "PENDING"
+    assert list(plan) == [*_GROUP, *_PLUGIN_GROUP], plan
     for leg in _SKIPPED_LEGS:
         assert plan[leg] == _SKIP_STATUS, plan
     for leg in (*_ALWAYS, *_PLUGIN_GROUP):
@@ -310,7 +334,7 @@ def test_the_default_battery_has_no_skew_or_lockstep_leg(battery: _Battery) -> N
     the full-release leg set changes."""
     r = battery.run()
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert battery.ran_legs() == {"preflight", *_GROUP}, "no eligibility gate, skew or lockstep in the default battery"
+    assert battery.ran_legs() == set(_GROUP), "no eligibility gate, skew or lockstep in the default battery"
     assert not re.search(r"^(skew|lockstep)\s", r.stdout, re.M), r.stdout
     assert r.stdout.rstrip().splitlines()[-1] == "RELEASE BATTERY PASSED"
     plan = battery.run("--plan").stdout
@@ -324,7 +348,7 @@ def test_only_composes_with_plugin_only_and_the_verdict_names_both(battery: _Bat
     the mode exists to skip."""
     r = _plugin(battery, "--only", "skew")
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert battery.ran_legs() == {"elig", "preflight", "skew"}
+    assert battery.ran_legs() == {"elig", "skew"}
     assert _row(r.stdout, "lockstep").startswith("SKIPPED(--only)")
     closing = r.stdout.rstrip().splitlines()[-1]
     assert closing.startswith("RELEASE BATTERY PASSED (PARTIAL:") and "PLUGIN-ONLY" in closing, closing
@@ -359,7 +383,7 @@ def test_the_equals_spelling_of_plugin_only_is_the_same_mode(battery: _Battery) 
     r = battery.run(f"--plugin-only={_TAG}")
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert (battery.out / "elig.args").read_text() == f"--base {_TAG}"
-    assert battery.ran_legs() == {"elig", "preflight", *_ALWAYS, *_PLUGIN_GROUP}
+    assert battery.ran_legs() == {"elig", *_ALWAYS, *_PLUGIN_GROUP}
     assert r.stdout.rstrip().splitlines()[-1].startswith(f"RELEASE BATTERY PASSED (PLUGIN-ONLY vs {_TAG}")
     assert battery.run("--plugin-only=7.86.3").returncode == 2
 
@@ -415,46 +439,7 @@ def test_a_dirty_tree_does_not_stop_the_full_battery(battery: _Battery) -> None:
     _dirty(battery, "untracked")
     r = battery.run()
     assert r.returncode == 0, (r.stdout, r.stderr)
-    assert battery.ran_legs() == {"preflight", *_GROUP}
-
-
-def test_skip_preflight_does_not_compose_with_plugin_only(battery: _Battery) -> None:
-    """The preflight is the only full-tree gate the mode keeps; without it the closing line would
-    read like a full-preflight run. Mutation (drop the refusal)."""
-    r = _plugin(battery, "--skip-preflight")
-    assert r.returncode == 2, (r.stdout, r.stderr)
-    assert "--skip-preflight does not compose with --plugin-only" in r.stderr
-    assert battery.ran_legs() == set()
-    r = battery.run("--skip-preflight", "--plugin-only", _TAG)  # either order
-    assert r.returncode == 2 and battery.ran_legs() == set(), (r.stdout, r.stderr)
-    battery.record_preflight_pass()
-    r = battery.run("--skip-preflight", "--only", "mvv")  # the full battery still allows it
-    assert r.returncode == 0, (r.stdout, r.stderr)
-
-
-# ── nexus-jh1f2 review r1: --skip-preflight needs a preflight PASS on this HEAD, clean ─────────────────
-
-
-def test_skip_preflight_runs_after_a_pass_on_this_head(battery: _Battery) -> None:
-    battery.record_preflight_pass()
-    r = battery.run("--skip-preflight", "--only", "mvv")
-    assert r.returncode == 0, (r.stdout, r.stderr)
-    assert "preflight" not in battery.ran_legs()
-
-
-@pytest.mark.parametrize("how", ["no-marker", "other-head", "dirty-at-preflight", "dirty-now"])
-def test_skip_preflight_refuses_without_a_pass_on_this_clean_head(battery: _Battery, how: str) -> None:
-    if how == "other-head":
-        battery.record_preflight_pass(head="0" * 40)
-    elif how == "dirty-at-preflight":
-        battery.record_preflight_pass(clean="no")
-    elif how == "dirty-now":
-        battery.record_preflight_pass()
-        (battery.root / "scripts" / "check_plugin_only_eligibility.py").write_text("# changed after the preflight\n")
-    r = battery.run("--skip-preflight", "--only", "mvv")
-    assert r.returncode == 2, (how, r.stdout, r.stderr)
-    assert "no passing preflight is recorded" in r.stderr
-    assert battery.ran_legs() == set()
+    assert battery.ran_legs() == set(_GROUP)
 
 
 # ── nexus-z7ddd: the plugin out-of-repo gate leg ──────────────────────────────────────────────────────
@@ -527,3 +512,29 @@ def test_the_plugins_leg_reports_a_static_only_pass_in_the_table(battery: _Batte
     battery.set_leg("plugins", "PLUGIN OUT-OF-REPO GATE PASSED (static pass only) -- all: 2 passed, 2 not applicable, 1s\n", 0)
     r = battery.run()
     assert "PASSED (static pass only)" in _row(r.stdout, "plugins"), r.stdout
+
+
+def test_a_battery_whose_mvv_leg_ran_on_a_draft_engine_says_so_on_its_closing_line(battery: _Battery) -> None:
+    """Emergency patch release (Sam, 2026-12-19): the mvv leg may install the engine from the draft release. The
+    table row carries the leg's own label; the LAST line is what a reader keeps, so it names the draft too.
+    Mutation (drop the draft mode from battery_verdict): the draft pass closes on a bare PASSED."""
+    note = "mvv leg on the DRAFT engine release"
+    battery.set_leg(
+        "mvv", "FRESH-INSTALL MVV PASSED [engine from DRAFT release engine-service-v0.1.9, gate-only]\n", 0
+    )
+    r = battery.run()
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    closing = r.stdout.rstrip().splitlines()[-1]
+    assert closing.startswith("RELEASE BATTERY PASSED (") and note in closing and "--acquire" in closing, closing
+    r = battery.run("--only", "mvv")
+    assert "PARTIAL" in r.stdout.rstrip().splitlines()[-1] and note in r.stdout.rstrip().splitlines()[-1]
+    # the variable alone (a leg that lost its label) also names it
+    battery.set_leg("mvv", "FRESH-INSTALL MVV PASSED\n", 0)
+    r = battery.run(env={"NX_ENGINE_FROM_DRAFT": "engine-service-v0.1.9"})
+    assert note in r.stdout.rstrip().splitlines()[-1], r.stdout
+    # and the default closing line is still bare
+    r = battery.run()
+    assert r.stdout.rstrip().splitlines()[-1] == "RELEASE BATTERY PASSED", r.stdout
+    battery.set_leg("mvv", "FRESH-INSTALL MVV FAILED [engine from DRAFT release engine-service-v0.1.9, gate-only]\n", 1)
+    r = battery.run()
+    assert r.stdout.rstrip().splitlines()[-1] == "RELEASE BATTERY FAILED: 1 red leg(s)"

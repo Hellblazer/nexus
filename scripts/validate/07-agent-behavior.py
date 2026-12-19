@@ -136,7 +136,7 @@ def _run_claude_p(system_prompt: str, user_prompt: str, timeout: float = 90.0) -
     Overrides HOME to the caller's real $HOME (via ORIG_HOME) so claude
     can reach its login state (macOS keychain lookup is tied to user
     context, but config-file paths are not).  Nexus storage paths are
-    set via explicit env vars (NX_LOCAL_CHROMA_PATH, NEXUS_CATALOG_PATH)
+    set via explicit env vars (NEXUS_CATALOG_PATH)
     so we don't lose sandbox isolation by flipping HOME here.
     """
     env = os.environ.copy()

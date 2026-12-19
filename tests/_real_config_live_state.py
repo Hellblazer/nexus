@@ -40,6 +40,25 @@ could write by accident is still reported. ``tests/test_real_config_dir_mutation
     file lands there; the writer resolves through ``nexus_config_dir()``.
     Incident: a peer session rewrote it at 02:46 on 2026-11-28 (``logs/deferred_labeling.log``: "Relabeled 67/67
     topics" against the real catalog, which no test does).
+
+``codex-compact-checkpoints/<thread>.g<generation>.md`` and ``.injected`` (and the ``.<thread>.<8 chars>.tmp`` sibling).
+    Writer: ``nexus.hooks.codex_checkpoint``. A live Codex thread's PreCompact hook runs ``write``, which makes the
+    ``.tmp`` with ``tempfile.mkstemp(prefix=".<thread>.", suffix=".tmp")``, renames it to the ``.md`` and prunes old
+    generations and stale files. The restore after compaction runs ``inject_text``, which writes the ``.injected``
+    sidecar. ``<thread>`` is the module's ``_SESSION`` shape and ``<generation>`` its ``_GENERATION`` shape (digits,
+    ``none`` or ``unknown``).
+    Why no test writes it: ``checkpoint_dir()`` resolves through ``nexus_config_dir()``, which the autouse fixture
+    points at tmp, and ``tests/hooks/test_codex_session_hooks.py`` runs the hooks under its own ``home`` fixture.
+    Incident: nexus-m8fak, 2026-12-18 16:23 PST. Astra's 524 Phase 3 tests all passed, and pytest returned 1 because
+    the active Desktop thread compacted mid-run and wrote its ``.g12.md``, then ``.g12.injected`` at 16:25.
+
+``codex-mail-wake-context/<thread uuid>`` (and the ``tmp<8 chars>`` sibling).
+    Writer: ``nexus.codex_wake_context.record``, from a live Codex thread's SessionStart (a start, resume or restore).
+    The name is the thread id in canonical lowercase UUID form. The temporary file is a ``NamedTemporaryFile`` in the
+    same directory, which is then renamed over the receipt.
+    Why no test writes it: the module's own ``nexus_config_dir()`` reads ``NEXUS_CONFIG_DIR``, which the autouse
+    fixture sets, and ``tests/test_codex_wake_context.py`` pins it to the same answer as ``nexus.config``.
+    Incident: nexus-m8fak, the same restore at 16:25:22.
 """
 from __future__ import annotations
 
@@ -55,6 +74,14 @@ LIVE_SESSION_STATE_FILE = re.compile(
     r"deferred_labeling\.pid"
     r"|identity/work-owners/[0-9a-f]{64}\.(?:json|[0-9]+\.tmp)"
     r"|auras/loaded-[0-9]+\.[0-9]+\.json(?:\.[0-9]+\.[0-9a-f]{32}\.tmp)?"
+    r"|codex-compact-checkpoints/(?:"
+    r"[0-9a-fA-F][0-9a-fA-F-]{7,63}\.g(?:[0-9]+|none|unknown)\.(?:md|injected)"
+    r"|\.[0-9a-fA-F][0-9a-fA-F-]{7,63}\.[a-z0-9_]{8}\.tmp"
+    r")"
+    r"|codex-mail-wake-context/(?:"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"|tmp[a-z0-9_]{8}"
+    r")"
 )
 
 

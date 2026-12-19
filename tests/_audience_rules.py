@@ -69,6 +69,7 @@ READER_SETTING: dict[str, str] = {
     "telemetry_enabled": "telemetry",
     "session_state_post_enabled": "session_state_post",
     "t1_nudge_enabled": "t1_nudge",
+    "board_reminder_enabled": "board_reminder",
     "advice_blocked": "advice_block",
     "project_text": "preflight",
     "project_brief_questions": "brief_questions",

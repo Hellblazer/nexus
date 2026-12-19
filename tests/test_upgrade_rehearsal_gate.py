@@ -707,10 +707,8 @@ def _wrapper_tree(tmp_path: Path, driver_body: str) -> tuple[Path, dict[str, str
     (tree / "tests" / "e2e" / "lib").mkdir(parents=True)
     (tree / "scripts").mkdir()
     shutil.copy(WRAPPER, tree / "tests" / "e2e" / "upgrade-rehearsal.sh")
-    shutil.copy(
-        ROOT / "tests" / "e2e" / "lib" / "python.sh",
-        tree / "tests" / "e2e" / "lib" / "python.sh",
-    )
+    for lib in ("python.sh", "engine_draft.sh"):
+        shutil.copy(ROOT / "tests" / "e2e" / "lib" / lib, tree / "tests" / "e2e" / "lib" / lib)
     (tree / "scripts" / "upgrade_rehearsal.py").write_text(driver_body)
     tmpdir = tmp_path / "tmp"
     tmpdir.mkdir()

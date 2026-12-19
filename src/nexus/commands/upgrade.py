@@ -1128,9 +1128,9 @@ def _run_upgrade(*, dry_run: bool, auto_mode: bool, skip_t3: bool = False) -> No
     migration story is the two-hop redirect: install the last
     migration-capable 6.x release, migrate there, upgrade back.
 
-    The resolver call is retained on purpose: a stranded shell's
+    The resolver call is retained on purpose: a stale shell's
     ``NX_STORAGE_BACKEND=sqlite`` export must fail LOUD with the
-    stranded-install redirect (``StorageModeFlagError`` rendered by the CLI
+    pre-Postgres runbook pointer (``StorageModeFlagError`` rendered by the CLI
     boundary as exit 2), never be silently ignored — pinned by
     ``TestUpgradeRetiredSqliteOptOut``.
 

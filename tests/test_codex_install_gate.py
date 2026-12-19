@@ -373,6 +373,7 @@ def required_codex() -> Path:
 def test_the_install_gate_passes_on_a_real_codex(tmp_path: Path, required_codex: Path) -> None:
     report = gate.run_gate(tmp_path / "work", required_codex)
     assert report.ok, report.render()
+    print(report.counts)  # noqa: T201 — release evidence under pytest -s
     # a gate that examined nothing passes on nothing: every count below is what a full run looks at
     assert report.counts["plugins installed"] == 3
     assert report.counts["hooks listed"] == 5 and report.counts["hook scripts run"] == 4

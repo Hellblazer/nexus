@@ -18,7 +18,7 @@ What is flagged, by AST walk over every ``*.py`` under ``src/nexus``:
   (nexus-bivz3.15, code review S1): ``r"^(?:chroma|nx-note)://"``, ``startswith("chroma:")``;
 * a ``Constant`` exactly equal to ``"chroma"`` (a scheme key: dict key, set member, ``== "chroma"``,
   ``"scheme": "chroma"``) unless it is an operand of ``/`` (``config_dir / "chroma"`` is a directory
-  name: ``config.py``, ``stranded_install.py``, ``db/minilm_direct.py``).
+  name: ``db/minilm_direct.py``).
 
 What is not flagged, and why:
 
@@ -223,8 +223,8 @@ def test_the_scan_is_not_vacuous() -> None:
     assert scanned >= _MIN_FILES_SCANNED, f"scanned only {scanned} files; the walk is broken"
     for owner in _ALLOWED:
         assert found.get(owner, 0) >= 1, f"the scan must see the definitions in {owner}"
-    # A path part named chroma is a directory, never a scheme: all three sites exist and none is flagged.
-    for dirname_site in ("src/nexus/config.py", "src/nexus/stranded_install.py", "src/nexus/db/minilm_direct.py"):
+    # A path part named chroma is a directory, never a scheme: the site exists and is not flagged.
+    for dirname_site in ("src/nexus/db/minilm_direct.py",):
         assert '"chroma"' in (REPO / dirname_site).read_text(encoding="utf-8"), (
             f"{dirname_site} no longer names the chroma directory; the negative control below lost its subject"
         )

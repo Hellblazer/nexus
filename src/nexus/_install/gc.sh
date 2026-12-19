@@ -24,7 +24,7 @@
 # is still retained.
 #
 # ── THE DATA-LOSS HAZARD IS THE PARENT DIRECTORY ─────────────────────────────
-# ~/.local/share/nexus/ also holds chroma/ (stranded_install.py) and
+# ~/.local/share/nexus/ also holds chroma/ (a frozen pre-PG relic) and
 # fastembed_cache/ (config.py) — user data that `nx uninstall` deliberately
 # does not remove. This sweep is scoped to <tools>/gen-* and touches nothing
 # else, not even the pointers that live beside them. A glob that walked the

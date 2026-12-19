@@ -268,8 +268,7 @@ class TestDiscoverLease:
 class TestMigrationHintOnFailure:
     """RDR-155 P4b: the nexus-0rwwv endpoint-failure migration hint died
     with the migration module — the wall keeps its stock message in every
-    state; stranded pre-PG installs are redirected by the stranded-install
-    detector at startup, not from this error path."""
+    state."""
 
     @pytest.mark.t2_tenant
     def test_unresolvable_endpoint_keeps_stock_message(self, monkeypatch, tmp_path):

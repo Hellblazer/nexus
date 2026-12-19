@@ -69,7 +69,10 @@ jobs:
     # 3226 s on 2026-11-15; the engine-free pins step slowed 75 s -> 95 s the
     # same nights, so the spread is runner speed, not new tests. On
     # 2026-11-15 this job's steps ended 71 minutes in, 4 under 75.
-    timeout-minutes: 90
+    #
+    # 100 (nexus-zzbtl.15): the dual-embedder gate is the job's last step (1-9 minutes on a warm gate jar); the steps
+    # before it end 71 minutes in on the slowest recent night, so 90 left under ten minutes for it.
+    timeout-minutes: 100
     env:
       # Pinned for determinism — MUST match ci.yml's CA-3 job so the cache
       # key resolves the bundle pg-bundle-cache-seed.yml seeds on main.
@@ -107,6 +110,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
           python-version: "3.12"
           enable-cache: false
 
@@ -195,6 +200,7 @@ jobs:
         uses: ./.github/actions/prime-bge-onnx
 
       - name: Run the local-service functional gate
+        id: lsg
         env:
           VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
           # Pinned from the first green linux baseline (nexus-f4wcg, run
@@ -338,6 +344,26 @@ jobs:
               sys.exit(1)
           PY
 
+      - name: Dual-embedder gate (keyed bge + Voyage engine, nexus-zzbtl.15)
+        # The release battery's dual leg moved here (nexus-zzbtl.15, Sam's deep-cut ruling 2026-12-15): in the battery it
+        # caught only its own flakes (lpu6e, the rank fix, the i5mbq jar race), and RDR-210 P5.2's "release battery and
+        # by hand only, never nightly" had left it with no scheduled run at all. It boots the engine KEYED, which no other
+        # gate does (RDR-210 Gap 6): bge-768 and Voyage side by side, a restart between two passes, the re-embed
+        # scenarios, and the three keyed_voyage tests. A scheduled run executes from main, so this step starts running
+        # after the next client release puts the workflow on main; a dispatch from a branch runs it earlier.
+        #
+        # Reuses what the gate step above primed: the stamped gate jar through build-gate-jar.sh's cache (a HIT, not a
+        # rebuild), the PG bundle (NEXUS_PG_BIN) and the bge-768 ONNX model. It is the last step of the job, so a red
+        # dual gate hides none of the steps before it. It runs even when one of them was red, and not at all when a
+        # setup step failed before the gate ran (no jar, no bundle: the dual gate would only repeat that failure). The script fails on an absent key and has
+        # no skip path (the nexus-moht0 vacuous-gate doctrine), so a missing secret reds the nightly, here as in the gate.
+        if: ${{ !cancelled() && steps.lsg.conclusion != 'skipped' }}
+        env:
+          VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
+        run: |
+          set -euo pipefail
+          tests/e2e/dual-embedder-gate.sh
+
   slow:
     # nexus-f3yqd.2 follow-on (2026-11-15): the slow-marked leg (nexus-s6dei) is
     # its own job, not the tail of `gate`. Sharing one 75-minute budget, the
@@ -387,6 +413,8 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7
         with:
+          # uv is pinned: a bump is a deliberate change (0.14.0 changed cache prune, 2026-12-17)
+          version: "0.14.0"
           python-version: "3.12"
           enable-cache: false
 
@@ -602,6 +630,7 @@ jobs:
             --require tests/test_mode_string_site_census=2 \
             --require tests/test_nexus_config_dir_setattr_lint=24 \
             --require tests/test_vw594_fence_coverage_gate=58 \
+            --require "tests/test_upgrade_rehearsal_seed_format_pin::test_the_live_seeder_is_reported_against_its_pin=1" \
             --require "tests/catalog/test_rdr_dependency_edges::TestRealRepoNonVacuityFloor::test_real_tree_produces_the_exact_known_supersedes_edges_and_a_relates_floor=1" \
             --require "tests/test_llm_backend::TestProbeSites::test_all_five_call_sites_exist=1" \
             --require "tests/test_llm_backend::TestProbeSites::test_doctor_and_index_use_the_delegating_probes=1" \

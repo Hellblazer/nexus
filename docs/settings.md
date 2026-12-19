@@ -9,6 +9,7 @@ The conexus plugin runs one development process for every user: worktree isolati
 - **Subagent git guard.** A short deny list: force pushes, `branch -D`, reflog and gc pruning, writes to hook paths and global git config, discarding uncommitted work. A subagent may commit, add, push, rebase and merge. `subagent_git: "target"` adds one rule to that list: a git command that runs in the primary checkout may only read, and the rest is left alone; `"strict"` runs the full guard instead.
 - **Advice rows warn.** A pattern kill, a bulk branch delete and the other rows below advise before the command runs. `advice_block` turns a row into a deny.
 - **Nothing is sent to your engine.** `telemetry` is off. The routing events the guards write and the agent-dispatch record leave the machine only when you turn it on.
+- **Sessions that keep a threads board are reminded of a stale `needs_sam:` line** on each prompt you type (the mailbox-drain hook carries it), and SessionStart names the board lines that name no open ask. `board_reminder: false` turns the prompt reminder off.
 - **Subagents get the generic brief.** The search-scope row, the four implementer brief questions and the T1 reminder when a named agent stops with nothing written. `t1_nudge: false` turns the reminder off.
 - **The nexus tools are auto-approved**, destructive ones included (`memory_delete`, `plan_delete`, `answer_plan_delete`, `memory_consolidate`, `nx_tidy`, `tuple_in`, `mailbox_send`). To be asked first, see [Prompts](#prompts).
 - **The compaction checkpoint** counts work not yet landed against the repository's default branch.
@@ -67,6 +68,7 @@ Example user file:
 | `telemetry` | boolean | `false` | no | yes | user only | `false` |
 | `session_state_post` | boolean | `false` | no | yes | user only | `false` |
 | `t1_nudge` | boolean | `true` | no | yes | user only | `true` |
+| `board_reminder` | boolean | `true` | no | yes | user only | `true` |
 
 Every limit is in bytes of the UTF-8 encoding. The table is generated from `SETTINGS` in `conexus/hooks/scripts/_audience.py`, and `tests/test_settings_docs_lint.py` fails when it and the table in the code disagree. The last column is the value a key falls to when its value is bad (see [When a file is wrong](#when-a-file-is-wrong)).
 
@@ -85,6 +87,7 @@ Every limit is in bytes of the UTF-8 encoding. The table is generated from `SETT
 - `telemetry`: sends the routing events and the agent-dispatch record to your own engine. One key covers both: they answer the same question, whether your hooks may record what your agents did.
 - `session_state_post`: lets the tmux state hook post each Claude session's state (working, waiting, needs, held, clear) to your own engine, as the `session/state` tuple the board reads. Off, the hook posts nothing and sends no request. The helper finds the engine and the credential the way the telemetry senders do: from the files under `.config/nexus` in your account's home (the saved `service_url` and its token, else the running local engine's lease), never from `NX_SERVICE_URL`, `NX_SERVICE_TOKEN`, `NEXUS_CONFIG_DIR`, `HOME` or a proxy variable, which a repository can set. With the key on and no engine configured there, no credential for it, or a bearer that would go over plain http off this machine, the helper writes one line to `.config/nexus/logs/session_state_post.log` (in your account's home, mode 0600) and sends nothing.
 - `t1_nudge`: the reminder, when a named agent stops with no T1 write, to write its findings. Off means off for every agent type. The dispatch record is governed by `telemetry` alone.
+- `board_reminder`: the reminder, on a prompt you type, that your session's threads-board entry has a `needs_sam:` line that names no open ask (free text, or a pointer to an ask that is answered or gone), so the session clears it. A pointer to an open ask gets no reminder. It fires only on a prompt you type into that session. An answer a peer relays, or one you type into a different session, reaches the board only if the relaying session runs `nx ask answer` on the asker's ask, which closes it and clears the red; a free-text `needs_sam:` line has no such path. It rides the mailbox-drain hook: a thread beside the drain reads one entry from the `threads` project (plus the answer record of each ask a line names) and the line is printed after any mail, which is written first; a slow board holds the hook's exit for up to its budget (`NX_BOARD_NEEDS_BUDGET_S`, 2 s by default, at most 4 s, plus 0.5 s). With no identity, no board entry or no such line, it prints nothing. Off, it reads nothing.
 
 ### Advice row ids
 
@@ -125,7 +128,7 @@ Before any of it is printed it is cleaned: control characters removed, one line 
 | `advice_block` | The union over the same project copies and your user file. A file can add a row and none can remove one another added. |
 | `brief_questions` | Generic questions first, then the project's, then yours. |
 | `preflight`, `ci_wait`, `commit_scope_audit`, `release_tag_check`, `credential_helper`, `integration_branch`, `subagent_rules`, `subagent_rules_agents` | Project only. In the user file they are reported and ignored. |
-| `telemetry`, `session_state_post`, `t1_nudge` | User only. In a project file they are reported and ignored: a repository cannot turn data leaving your machine on. |
+| `telemetry`, `session_state_post`, `t1_nudge`, `board_reminder` | User only. In a project file they are reported and ignored: a repository cannot turn data leaving your machine on. |
 
 The project file is also read at `HEAD` for `subagent_git` and `advice_block` only. A subagent in the shared checkout could delete or edit the working-tree file, and the next command would then run under the short deny list; the committed copy is what the strict guard protects, because committing is what it denies. A maintainer's own edit that loosens either key takes effect once it is committed, and `show` says so: it prints that the working copy is looser than `HEAD` for that key and that the committed value holds until the change is committed (and "no committed copy" when `HEAD` has none). The text keys are read from the working-tree file. The `HEAD` read runs git only when the guard or the advice hook is about to decide something the committed copy could change, and a repository with no project file anywhere runs no git for settings.
 
@@ -146,7 +149,7 @@ A key that guards something fails toward the protection; every other key falls t
 | a list key is not a list | key empty | key empty |
 | a list item of the wrong type, or an unknown advice row id | item dropped | item dropped |
 | text over its limit, on more than one line, or with control characters | key absent | project-only keys are ignored here |
-| `telemetry`, `session_state_post` or `t1_nudge` is not a boolean | cannot be set | `telemetry` and `session_state_post` false, `t1_nudge` true |
+| `telemetry`, `session_state_post`, `t1_nudge` or `board_reminder` is not a boolean | cannot be set | `telemetry` and `session_state_post` false, `t1_nudge` and `board_reminder` true |
 | unknown key (the report suggests the closest name) | ignored | ignored |
 | a key in the wrong file | ignored | ignored |
 | `version` newer than known | known keys read | known keys read |

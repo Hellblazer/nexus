@@ -458,8 +458,7 @@ def test_infer_repo_git_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 @pytest.mark.t2_tenant
 def test_session_start_carries_no_migration_notice(monkeypatch):
     """The bridge died with the migration machinery: SessionStart is the
-    plain ready line — stranded pre-PG installs are redirected by the
-    stranded-install detector at CLI/MCP startup instead."""
+    plain ready line."""
     from unittest.mock import patch as _patch
 
     output = session_start(claude_session_id="s-0rwwv")

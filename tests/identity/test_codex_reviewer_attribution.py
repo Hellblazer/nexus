@@ -15,15 +15,17 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from nexus.db.t2.http_memory_store import HttpMemoryStore
 from nexus.identity import token_contract, token_header
-from nexus.mcp import thread_identity
+from nexus.mcp import core, thread_identity
 from tests._mcp_inproc import call_tool
 from tests.identity.codex_machine import THREAD_A, THREAD_B, THREAD_C, Machine, release
 
@@ -106,13 +108,109 @@ def test_a_write_of_another_root_thread_is_not_attributed_to_this_trees_reviewer
     assert child != unrelated
 
 
+# --- a real write tool, called from a child thread --------------------------------------------------------------------
+
+
+class _RecordingEngine:
+    """The engine's memory routes over ``httpx.MockTransport``: it keeps every request it is sent, and answers a put and the
+    read-back that follows it."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.rows: dict[tuple[str, str], str] = {}
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == "/v1/memory/put":
+            body = json.loads(request.content)
+            self.rows[body["project"], body["title"]] = body["content"]
+            return httpx.Response(200, json={"id": 7})
+        if request.url.path == "/v1/memory/resolve":
+            key = request.url.params["project"], request.url.params["title"]
+            return httpx.Response(200, json={"entry": {"id": 7, "content": self.rows[key]}, "candidates": []})
+        return httpx.Response(404, json={"error": request.url.path})
+
+    def puts(self) -> list[httpx.Request]:
+        return [r for r in self.requests if r.url.path == "/v1/memory/put"]
+
+
+@pytest.fixture
+def memory_write_server(machine: Machine, monkeypatch: pytest.MonkeyPatch):
+    """The Codex probe server with the real ``memory_put`` registered on it, writing through a real ``HttpMemoryStore``
+    whose transport is a recording engine; ``whoami`` is the identity each call carries."""
+    engine = _RecordingEngine()
+    store = HttpMemoryStore(base_url="http://engine.test", _token="data-token")
+    store._client = httpx.Client(transport=httpx.MockTransport(engine))  # noqa: SLF001
+
+    class _Db:
+        memory = store
+
+        def put(self, **kwargs):
+            return store.put(**kwargs)
+
+        def resolve_title(self, **kwargs):
+            return store.resolve_title(**kwargs)
+
+    @contextmanager
+    def t2_ctx():
+        yield _Db()
+
+    monkeypatch.setattr(core, "_t2_ctx", t2_ctx)
+    monkeypatch.setattr(core, "_record_tier_write", lambda **_: None)
+    server = machine.process()
+    server.tool()(core.memory_put)
+    return server, engine
+
+
+def _memory_put(server: MCPServer, thread: str, title: str) -> None:
+    result = call_tool(server, "memory_put", {"content": "a record", "project": "p", "title": title},
+                       meta={"threadId": thread, "sessionId": THREAD_A})
+    assert not result.is_error and result.content[0].text.startswith("Stored:"), result.content
+
+
+def _sent_token(request: httpx.Request) -> str | None:
+    return request.headers.get(token_contract.IDENTITY_TOKEN_HEADER)
+
+
+def test_a_memory_put_from_a_child_thread_reaches_the_engine_under_the_childs_token_and_the_parents_under_its_own(
+        machine: Machine, memory_write_server) -> None:
+    """The write tool itself, not a probe: the request ``memory_put`` sends carries the identity token of the thread that
+    called it, which the engine stamps on the row. A reviewer's stray write is therefore the reviewer's, never its parent's."""
+    server, engine = memory_write_server
+    parent, child = _whoami(server, THREAD_A), _whoami(server, THREAD_C)
+    assert parent["token"] and child["token"] and parent["token"] != child["token"]
+    _memory_put(server, THREAD_C, "stray")
+    _memory_put(server, THREAD_A, "parents")
+    _memory_put(server, THREAD_C, "stray again")
+    sent = [_sent_token(r) for r in engine.puts()]
+    assert sent == [child["token"], parent["token"], child["token"]]
+    assert child["identity"] in sent[0] and parent["identity"] in sent[1]
+
+
+def _whoami(server: MCPServer, thread: str) -> dict:
+    """The identity and token a call from *thread* carries, read by the probe's ``whoami`` on the same server."""
+    result = call_tool(server, "whoami", meta={"threadId": thread, "sessionId": THREAD_A})
+    assert not result.is_error, result.content
+    return json.loads(result.content[0].text)
+
+
 # --- the route is the rule in the profile (Open Question 6: advisory, attributable) --------------------------------------
 
 @pytest.mark.parametrize("role", ["code-review-expert", "substantive-critic"])
 def test_the_reviewer_profile_states_the_advisory_rule_and_the_attribution(role: str) -> None:
     text = tomllib.loads((ROOT / f"codex/conexus/agents/nexus-{role}.toml").read_text(encoding="utf-8"))["developer_instructions"]
-    rule = text.split("## Codex role context", 1)[0]
-    assert "advisory" in rule and "recorded under your own identity" in rule and "never your parent's" in rule
+    rule = " ".join(text.split("## Codex role context", 1)[0].split())
+    assert "advisory" in rule
+    stamped, unstamped = rule.split("carry your thread's identity, never your parent's.", 1)
+    # the routes the engine stamps with the calling thread's identity are named, and only those
+    assert "`memory_put` row" in stamped and "`mailbox_send` or `tuple_out`" in stamped
+    # every other route is said to be indistinguishable from the parent's, not attributed
+    unstamped = unstamped.split("Check your target", 1)[0]
+    for route in ("`store_put` row", "`scratch` write", "`nx`"):
+        assert route in unstamped, route
+    assert "none of those can be told from your parent's" in unstamped
+    assert "`NX_AGENT` or `mcp`" in unstamped and 'default session scope lands in your parent\'s scratch (`scope="identity"` is your own)' in unstamped
+    assert "recorded under your own identity" not in rule
     assert "Make no Nexus write" in rule and "Your parent stores every record" in rule
     for tool in ("memory_put", "store_put", "tuple_out", "mailbox_send", "scratch_manage"):
         assert re.search(rf"mcp__nexus__{tool}\b", rule), tool
@@ -122,11 +220,3 @@ def test_the_other_roles_carry_no_such_rule() -> None:
     for name in ("developer", "debugger", "test-validator"):
         text = tomllib.loads((ROOT / f"codex/conexus/agents/nexus-{name}.toml").read_text(encoding="utf-8"))["developer_instructions"]
         assert "Make no Nexus write" not in text
-
-
-def test_the_build_and_the_probe_agree_on_the_tool_names_the_rule_forbids() -> None:
-    sys.path.insert(0, str(ROOT / "scripts"))
-    import build_codex_plugins as builder  # noqa: PLC0415
-
-    forbidden = set(re.findall(r"`mcp__nexus__(\w+)`", builder.reviewer_rule(builder.nexus_write_tools())))
-    assert {"memory_put", "memory_delete", "store_put", "scratch_manage", "tuple_out", "mailbox_send"} <= forbidden

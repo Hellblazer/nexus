@@ -47,6 +47,10 @@ from pathlib import Path
 
 import pytest
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the vendored Ant jars the JVM
+#: it starts runs, and the antrun steps taken from service/pom.xml.
+META_SCANS = ("tests/fixtures/ant-1.10.12", "service/pom.xml", "service/src/build")
+
 pytestmark = pytest.mark.lint
 
 _POM = Path(__file__).resolve().parents[1] / "service" / "pom.xml"

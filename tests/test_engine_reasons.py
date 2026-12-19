@@ -46,6 +46,20 @@ def test_the_quarantine_restore_busy_reason_equals_the_engines() -> None:
     assert match.group(1) == QUARANTINE_RESTORE_BUSY_REASON
 
 
+def test_the_quarantine_sibling_not_quarantine_reason_equals_the_engines() -> None:
+    """nexus-p2m1x.39: the 409 a SQL quarantine mover's sibling refusal is answered with; its body is built in
+    ``QuarantineSiblingRefusalBody`` (not HttpUtil, which is at its size cap), and the vocabulary lists it."""
+    from nexus.db.engine_reasons import QUARANTINE_SIBLING_NOT_QUARANTINE_REASON  # noqa: PLC0415 — test-local import
+
+    engine = _HTTP_UTIL.parent / "QuarantineSiblingRefusalBody.java"
+    match = re.search(r'REASON\s*=\s*"([a-z_]+)"', engine.read_text())
+    assert match, "QuarantineSiblingRefusalBody no longer declares REASON"
+    assert match.group(1) == QUARANTINE_SIBLING_NOT_QUARANTINE_REASON
+    assert "quarantine_sibling_not_quarantine" in _HTTP_UTIL.read_text(), "sendTypedDbError's javadoc dropped the value"
+    architecture = (Path(__file__).resolve().parents[1] / "docs/architecture.md").read_text()
+    assert "`quarantine_sibling_not_quarantine` (409)" in architecture, "docs/architecture.md rule 7 dropped the value"
+
+
 def test_the_search_statement_timeout_reason_equals_the_engines() -> None:
     from nexus.db.engine_reasons import SEARCH_STATEMENT_TIMEOUT_REASON  # noqa: PLC0415 — test-local import
 

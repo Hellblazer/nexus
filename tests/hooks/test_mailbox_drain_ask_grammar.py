@@ -396,6 +396,33 @@ def test_get_gives_up_on_a_hung_call_within_its_timeout(hook: ModuleType, monkey
     assert time.monotonic() - started < 2.0
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the dying thread is the point
+def test_a_request_thread_that_dies_outside_the_except_tuple_is_a_skip_not_a_negative(
+        hook: ModuleType, monkeypatch, tmp_path, capsys) -> None:
+    """nexus-xmqr2: a RecursionError (the Windows ssl class swap) is outside ``_do``'s except tuple, so the thread died with the
+    outcome empty and ``outcome.get("body")`` returned None, which ``_post`` and ``_get`` document as the engine's 404: a mailbox
+    read as empty and a pending ack read as cleared. An empty outcome is now a ``_Skip`` on both, and on the drain's own path
+    nothing is delivered and the pending record is left alone."""
+    def dies(_req):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    _opener(monkeypatch, hook, dies)
+    with pytest.raises(hook._Skip, match="no result"):
+        hook._get("http://127.0.0.1:1", "t", "/r", {}, is_local=True, budget_s=5.0)
+    with pytest.raises(hook._Skip, match="no result"):
+        hook._post("http://127.0.0.1:1", "t", "/r", {}, is_local=True, budget_s=5.0)
+
+    pending = hook._pending_path(tmp_path, "an-identity")
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text('{"entries": [{"id": "ghost", "rendered": "- earlier"}]}', encoding="utf-8")
+    capsys.readouterr()
+    with pytest.raises(hook._Skip):
+        hook._drain_address("http://127.0.0.1:1", "t", "an-identity", is_local=True, config_dir=tmp_path,
+                            deadline=time.monotonic() + 5, out=hook._Out())
+    assert capsys.readouterr().out == "", "mail was printed from a request that never answered"
+    assert pending.exists(), "the pending-ack record was cleared on a request that never answered"
+
+
 def test_get_refuses_a_userinfo_url_before_building_a_request(hook: ModuleType, monkeypatch) -> None:
     def boom(*_a, **_k):
         raise AssertionError("a request was built for a userinfo URL")
@@ -529,7 +556,8 @@ def test_pending_drops_a_matched_entry_with_bad_fields_and_keeps_the_rest(hook: 
 
 _BANNED_MODULES = {"subprocess", "pty", "termios", "resource", "pwd"}
 _ALLOWED_PLATFORM_MODULES = {"fcntl", "msvcrt"}
-_SIBLINGS = {"_interpreter", "_endpoint_resolve", "_identity_lookup", "_tuple_size_limits", "_tuple_sender"}
+_SIBLINGS = {"_interpreter", "_endpoint_resolve", "_identity_lookup", "_tuple_size_limits", "_tuple_sender", "_board_reminder"}
+_BOARD = _SCRIPT.with_name("_board_reminder.py")
 
 
 def _tree() -> ast.Module:
@@ -552,11 +580,30 @@ def test_the_hook_imports_no_process_or_posix_only_module() -> None:
     assert not {n.split(".")[0] for n in names} & _BANNED_MODULES
 
 
-def test_the_hook_imports_only_the_standard_library_and_its_four_siblings() -> None:
+def test_the_hook_imports_only_the_standard_library_and_its_five_siblings() -> None:
+    """This file imports no ``nexus`` and no ``_audience``: the board thread's module does (next test)."""
     tops = {n.split(".")[0] for n, _l in _imports(_tree())}
-    assert "re" in tops
+    assert "re" in tops and "_board_reminder" in tops
     assert tops <= set(sys.stdlib_module_names) | _SIBLINGS, tops - set(sys.stdlib_module_names) - _SIBLINGS
-    assert not any(t == "nexus" for t in tops)
+
+
+def test_the_board_thread_imports_nexus_once_inside_its_read() -> None:
+    """The one exception (Sam's decision, 2026-12-15, nexus-xmqr2): ``_board_reminder._Board._read`` imports the ``nexus``
+    package (first, so its Windows ssl class swap is over before the drain starts) and ``nexus.hooks.board_needs``, and
+    ``_reminder_on`` imports the plugin's ``_audience`` setting reader; nothing else in the file names either."""
+    tree = ast.parse(_BOARD.read_text(encoding="utf-8"), filename=str(_BOARD))
+    tops = {n.split(".")[0] for n, _l in _imports(tree)}
+    assert tops - {"nexus", "_audience", "_endpoint_resolve"} <= set(sys.stdlib_module_names), tops  # the sibling gives wants_nexus the config dir
+    read = next(
+        n for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == "_Board"
+        for n in c.body if isinstance(n, ast.FunctionDef) and n.name == "_read"
+    )
+    setting = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_reminder_on")
+    inside = {(n, line) for n, line in _imports(read) + _imports(setting)}
+    outside = [(n, line) for n, line in _imports(tree) if n.split(".")[0] in {"nexus", "_audience"} and (n, line) not in inside]
+    assert outside == [], f"imports of nexus or _audience outside _Board._read and _reminder_on: {outside}"
+    assert sorted(n for n, _l in _imports(read) if n.split(".")[0] == "nexus") == ["nexus", "nexus.hooks.board_needs"]
+    assert sorted(n for n, _l in _imports(setting)) == ["_audience"]
 
 
 def _functions(tree: ast.Module) -> dict[str, ast.AST]:

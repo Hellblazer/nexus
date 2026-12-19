@@ -185,8 +185,9 @@ def key(**over) -> object:
         python="3.12",
         prepare_template="{uv} run python scripts/upgrade_boot_writes.py --prepare-only --work {work}",
         collections=5,
-        seeder=(("upgrade_boot_seed.py", "aa"), ("upgrade_boot_writes.py", "bb")),
+        seed_format=1,
         platform="linux-x86_64",
+        seeder=(("upgrade_boot_seed.py", "aa"), ("upgrade_boot_writes.py", "bb")),
     )
     base.update(over)
     return sc.KeyInputs(**base)
@@ -267,13 +268,21 @@ def test_the_key_is_stable_and_names_its_start_and_family() -> None:
             "prepare_template": "{uv} run python scripts/upgrade_boot_writes.py --prepare-only --no-pci-wait"
         },
         {"collections": 3},
-        {"seeder": (("upgrade_boot_seed.py", "aa"), ("upgrade_boot_writes.py", "cc"))},
-        {"seeder": (("upgrade_boot_seed.py", "aa"),)},
+        {"seed_format": 2},
         {"platform": "darwin-arm64"},
     ],
 )
 def test_each_key_input_changes_the_key(over: dict) -> None:
     assert key(**over).name != key().name
+
+
+def test_the_seeders_files_are_recorded_with_the_key_inputs_and_are_not_part_of_the_key() -> None:
+    """A seeder edit used to change the key and miss silently (8.10.2 6e seeded every start, 1680 s from 8.10.1):
+    the files are observed and written to the manifest, and only SEED_FORMAT keys the entry."""
+    edited = key(seeder=(("upgrade_boot_seed.py", "aa"), ("upgrade_boot_writes.py", "cc")))
+    assert edited.name == key().name and edited.digest() == key().digest()
+    assert key(seeder=()).name == key().name
+    assert "seeder" not in key().as_dict() and key().as_dict()["seed_format"] == 1
 
 
 def test_hashing_the_seeder_files_follows_their_content(tmp_path: Path) -> None:

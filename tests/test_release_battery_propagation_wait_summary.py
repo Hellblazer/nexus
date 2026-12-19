@@ -35,6 +35,10 @@ import subprocess
 
 import pytest
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: finish_leg() extracted from
+#: release-battery.sh and run under bash.
+META_SCANS = ("tests/e2e/release-battery.sh",)
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent

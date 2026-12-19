@@ -14,7 +14,10 @@ Follow in order. The releaser is **Sam**: AI preps + validates; Sam pushes the t
 **Removed in cleanup step 11 (nexus-0r1uz), numbering left as it was:** Step 3
 (the local-candidate `--shakeout` gate and the `--candidate-migration` populated-store
 rehearsal) and Step 3c (the published-client write leg) went with the scripts and
-harness modes they ran. Steps that remain: 1, 1b, 2, 2b, 3b, 3e, 3f, 3g, 3h, 3i, 3j, 4, 5, 5b, 5c, 6, 6.1, 6.2, 7.
+harness modes they ran. The release-process cut of 2026-12-15 (nexus-zzbtl.22) removed two more: the pre-tag cloud leg
+(the cloud leg runs once, after the deploy, see Step 6.1) and the post-publish size check (promotion already blocks on
+it, see Step 5). Steps that remain: 1, 1b, 2, 2b, 3b, 3e, 3f, 3g,
+3h, 3j, 4, 5, 5b, 6, 6.1, 6.2, 7.
 
 ### 1. Decide whether a cut is needed (drift check)
 
@@ -27,12 +30,15 @@ Cut a fresh engine when `service/` has accumulated **cloud-relevant** work: pool
 
 **Size every open engine bead before recommending a cut.** A cut is about two hours of wall clock and three premium native builds. List `bd ready` plus the in-progress engine beads, size each in minutes, fold everything under a few hours into the cut, and say the sizing out loud; only a bead that genuinely needs design or measurement waits. v0.1.97 was cut for one bead while a twenty-line sibling was already filed and rode a second cut (Sam, 2026-09-03: "wtf did we do that for when we know we had more to do?"). Source: memory `feedback_release_and_develop_ci` § engine_cut_discipline.
 
-### 1b. Freeze the tag commit when the cut starts (Sam, 2026-11-19)
+### 1b. Freeze the tag commit at the go (Sam, 2026-11-19 and 2026-12-15)
 
-Pick the commit you will tag when the cut starts, record it on the cut bead as `TAG_SHA`, and make a clean worktree at it (`TAG_TREE`). Every gate below runs on that one tree. A fix that lands on develop after the freeze goes to the next cut: do not move the tag commit to chase develop. Only a red gate on the frozen tree moves it, and then you freeze a new commit and every gate starts again on it, because a gate's result is about the tree it ran on. On 0.1.196 the Step 3h legs ran three times because the tag commit moved twice while they ran.
+The go is Sam's instruction to cut a named release (Step 4), and the freeze happens then. `TAG_SHA` is the commit the go names: a develop commit whose CI and Service CI are already green, so the clock starts on content that is on develop and passing, and work still landing waits for the next cut. When origin/develop's tip is not green, the go names the newest green commit; a red or pending commit is never tagged. Read CI on it from its latest check-runs (`filter=latest`: a check that failed and was rerun green reads green), every page. Green is every latest check-run `success` or `skipped` and a `total_count` above 0, so the first read below comes back empty and the second comes back above 0; Step 2 reads Service CI. Record `TAG_SHA` on the cut bead, with whether the cut is paired (Step 5b.1 defines it; the owner decides it now and records it), and make a clean worktree at it (`TAG_TREE`). Every gate below runs on that one tree. A fix that lands on develop after the freeze goes to the next cut: do not move the tag commit to chase develop. Only a red gate on the frozen tree moves it, and then you freeze a new commit and every gate starts again on it, because a gate's result is about the tree it ran on; the exception is a leg whose gated inputs the move left unchanged, as `scripts/gate_equivalence.py` reads them (Step 2b). On 0.1.196 the Step 3h legs ran three times because the tag commit moved twice while they ran.
 
 ```bash
-TAG_SHA=$(git rev-parse origin/develop)      # or the develop commit the cut is sized for (Step 1)
+TAG_SHA=$(git rev-parse origin/develop)      # the tip, only when it is green; else the newest green commit the go names
+gh api --paginate "repos/Hellblazer/nexus/commits/$TAG_SHA/check-runs?filter=latest&per_page=100" \
+  -q '.check_runs[] | select(.conclusion != "success" and .conclusion != "skipped") | .name + " " + (.conclusion // .status)'   # empty = green
+gh api "repos/Hellblazer/nexus/commits/$TAG_SHA/check-runs?filter=latest&per_page=1" -q .total_count   # 0 = CI has not queued yet: not green
 git worktree add --detach ../nexus-wt/engine-cut-"$TAG_SHA" "$TAG_SHA"
 TAG_TREE=$(cd ../nexus-wt/engine-cut-"$TAG_SHA" && pwd)
 ```
@@ -41,13 +47,22 @@ TAG_TREE=$(cd ../nexus-wt/engine-cut-"$TAG_SHA" && pwd)
 
 The version is **tag-stamped** — there is NO manifest to bump (`release.properties` `release_version` is blank in source, stamped at native-build time from the tag; the Maven pom stays `1.0-SNAPSHOT`).
 
-Confirm the full Java suite (main and integration group) and the native build passed on the frozen `service/` tree. Service CI's `Java tests + jOOQ codegen drift guard` job runs both suites; when it concluded success on a commit whose `service/` tree equals `TAG_SHA`'s, that run is the gate and no chas suite runs (a second run of the same tree finds nothing the first did not). The job must have RUN: Service CI skips it when it decides `service/` did not change, and a skipped, cancelled or timed-out job covers nothing. The native build is CI's `engine-service native build (PR trip-wire)` check concluded `success` (not `skipped`: since suite audit item 8 the trip-wire skips a push that changes none of its inputs, and a skipped check builds nothing) on a commit whose `service/` tree, `.github/workflows/ci.yml`, `.github/actions/maven-cache/` and `scripts/check_native_embedded_resources.py` equal `TAG_SHA`'s (the trip-wire's inputs, `scripts/native_trip_wire_svc.py`), or the Step 3f dispatch run, which builds every native platform.
+Confirm the full Java suite (main and integration group) and the native build passed on the frozen `service/` tree. Service CI's `Java tests + jOOQ codegen drift guard` job runs both suites. Read Service CI through `ci_service_verdict.java_green_for_tree`: a completed develop push or dispatched run on a commit, walked back along `TAG_SHA`'s first parents, whose `service/` tree equals `TAG_SHA`'s, whose Java job concluded success (the job, not the run conclusion; a cancelled run is no verdict). At the freeze cancel the older develop runs so the cut's run never queues behind them (from a clone with `TAG_SHA` fetched: `cancel` exits 3 when it cannot read the freeze, whether the cause is GitHub's run list, a clone without `TAG_SHA` or a failing git, and exits 4 for a `TAG_SHA` that is not a full 40-hex sha; neither is "nothing to cancel"), then make sure `TAG_SHA`'s run exists: a `TAG_SHA` that touches `service/` has its own push run; one that does not is covered by an earlier same-tree run, or, when none is green or in flight, gets a dispatched run. Green: no dispatch, no chas suite (a second run of the same tree finds nothing the first did not). Pending and not found are the exception path: Step 1b names only a green commit, so they arise when `TAG_SHA` has no run of its own to read (a commit that touches no `service/` file, or a run that expired). Pending: wait; a pending run older than 24 h is stuck, so cancel it by hand and read the verdict again. Not found: dispatch. The job must have RUN: Service CI skips it when it decides `service/` did not change, and a skipped, cancelled or timed-out job covers nothing. The native build is CI's `engine-service native build (PR trip-wire)` check concluded `success` (not `skipped`: since suite audit item 8 the trip-wire skips a push that changes none of its inputs, and a skipped check builds nothing) on a commit whose `service/` tree, `.github/workflows/ci.yml`, `.github/actions/maven-cache/` and `scripts/check_native_embedded_resources.py` equal `TAG_SHA`'s (the trip-wire's inputs, `scripts/native_trip_wire_svc.py`), or the Step 3f dispatch run, which builds every native platform.
 
 ```bash
-# the run that covers the frozen tree: Java tests job concluded success, not skipped
-git diff --stat <service-ci-sha> "$TAG_SHA" -- service/    # empty = same engine tree
-gh api "repos/Hellblazer/nexus/commits/<service-ci-sha>/check-runs" \
-  -q '.check_runs[] | select(.name=="Java tests + jOOQ codegen drift guard") | .conclusion'   # success
+# the freeze: cancel develop Service CI runs in progress or pending on strict ancestors of TAG_SHA whose service/ tree differs from
+# TAG_SHA's (never ci.yml, never TAG_SHA's own run; a same-tree ancestor run is "kept: covers the tree"). A run over 24 h old is
+# flagged stale=yes, and a refused cancel of a stale run does not fail the command.
+uv run python -m nexus.ci_service_verdict cancel "$TAG_SHA" --dry-run
+uv run python -m nexus.ci_service_verdict cancel "$TAG_SHA"
+# the verdict: exit 0 green (no dispatch), 5 pending (a same-tree run is in flight: wait), 1 red, 2 not found (dispatch), 3 unreadable
+uv run python -m nexus.ci_service_verdict green "$TAG_SHA"
+# exit 2 (not found): dispatch on a branch pinned to TAG_SHA (the sha input fails the run if the ref is elsewhere);
+# a 422 or no run appearing means GitHub will not dispatch: wait for or rerun the push run, or fall back to the chas suite below
+git push origin "$TAG_SHA:refs/heads/cut/engine-$TAG_SHA"
+gh workflow run service-ci.yml --ref "cut/engine-$TAG_SHA" -f sha="$TAG_SHA"
+# at the end of the cut, and on abort:
+git push origin --delete "cut/engine-$TAG_SHA"
 # the native build of that tree: the trip-wire concluded success, not skipped (find the commit that built it)
 git diff --stat <trip-wire-sha> "$TAG_SHA" -- service/ .github/workflows/ci.yml .github/actions/maven-cache/ scripts/native_trip_wire_svc.py scripts/check_native_embedded_resources.py   # empty
 gh api "repos/Hellblazer/nexus/commits/<trip-wire-sha>/check-runs" \
@@ -59,13 +74,17 @@ scripts/mvnw-leased.sh --lab-run lab-m -B test -Dnexus.ddl.suite=integration -Dt
 
 The Java CI (`service-ci.yml`) is a required check on `main`, but nothing gates a push to `develop` on it, and a develop run can be cancelled or time out — so verify it actually passed on this tree rather than assuming.
 
-### 2b. Start the pre-tag gates together on the frozen tree
+### 2b. Start the gates together at the go
 
-The gates that take machine time start at the same time on `TAG_SHA`, not one after another: the chas suite of Step 2 when one is needed, the Windows dispatch run of Step 3f, the three legs of Step 3h, the candidate route sweep of Step 3j, and the cloud leg once it is part of the cut. Step 3j's gate-jar build (on the pool host's copy) must not overlap Step 3i's local `scripts/build-gate-jar.sh`: the jar build stamps `release.properties` while it runs, and a copy taken mid-stamp is refused, so start Step 3j before Step 3i's build starts or after it ends. Steps 3e and 3g are reads of the tree and take seconds. None of these gates reads another's result, so running them together changes when each finishes, not what it checks. The cut waits for all of them; any red stops it (see Step 1b for what a red means for the tag commit). On 0.1.196 the gates were about two hours of machine time, and the wall clock went to serial waits for a green develop and to reruns after the tree moved.
+The gates that take machine time start at the go, on `TAG_SHA`, not one after another: the chas suite of Step 2 when one is needed, the Service CI run of Step 2 (already green at the go under Step 1b, so usually a read; a dispatch only when `TAG_SHA` has no run of its own), the Windows dispatch run of Step 3f, the legs of Step 3h (A, B and C, on every cut) and the candidate route sweep of Step 3j. Steps 3e and 3g are reads of the tree and take seconds. None of these gates reads another's result, so running them together changes when each finishes, not what it checks.
 
-When the cut changes the cut or release machinery itself (the engine release workflow, the promote and floor scripts, the rehearsal harness), rehearse the whole flow end to end in isolation first, as the `release` skill's Step 0c paragraph describes; build the missing rehearsal when you find the gap, do not file it.
+They are two kinds. The tag gates are Step 2, Steps 3e, 3f and 3g, and the wire-pairing check in Step 4: the engine tag waits for them. The deploy gates are Steps 3h and 3j, and Step 3b's client precondition is read at the relay beside them. 3h and 3j start at the go with the tag gates, run while the tag and the engine workflow run, and block the Step 6 relay and the client tag; they do not block the engine tag. A red tag gate stops the tag; Step 1b's rule applies (fix on develop, freeze a new commit, run the gates on it). A red deploy gate holds the deploy and the client tag, whether the engine tag exists yet or not. What fixes it depends on the red. An engine regression rides a successor cut (Step 4, "A shipped defect found during cut prep re-cuts"). A stale probe in Step 3j, or a harness failure with no measurement, is fixed and the gate is rerun against the same engine tag. On 0.1.196 the gates were about two hours of machine time, and the wall clock went to serial waits for a green develop and to reruns after the tree moved.
 
-Engine work is tested on develop before any cut: `scripts/mvnw-leased.sh test`, the Python substrate tests, and the local-service gate (`tests/e2e/local-service-gate.sh`) against a dev jar.
+A gate already green on a tree whose gated inputs are unchanged is not run again. `scripts/gate_equivalence.py` lists the inputs of four engine legs (nexus-zzbtl.16): `engine-java` and `engine-native` (Step 2's Java verdict and native trip-wire), `engine-3h` and `engine-3j`, and `engine`, their union, for a whole cut. `uv run python scripts/gate_equivalence.py --leg <leg> <green-commit> "$TAG_SHA"` prints EQUIVALENT or the inputs that differ (report mode, owner release: read the verdict, never the exit status; UNVERIFIED exits 2). EQUIVALENT carries the leg's green result to the new `TAG_SHA` only when that result was a complete green run of the same leg with the same external inputs (the host's PostgreSQL and pgvector, the JDK, uv and Python, the published clients 3h upgrades from, the leg's start and options), which the script does not check. Name the commit the result came from and paste the verdict line on the cut bead. Every other gate, and a leg that reads DIFFERS, reruns on a new `TAG_SHA`. (The other approved case is the docs proof after a rebase, which belongs to the push, not the cut.)
+
+When the cut changes the cut or release machinery itself (the engine release workflow, the promote and floor scripts, the rehearsal harness), rehearse the whole flow end to end in isolation first, as the `release` skill's paragraph on changes to the cut or release machinery describes; build the missing rehearsal when you find the gap, do not file it.
+
+Engine work is tested on develop before any cut: `scripts/mvnw-leased.sh test`, the Python substrate tests, and the local-service gate (`tests/e2e/local-service-gate.sh`) against a dev jar. Engine commits reach develop through one integration branch per batch: one census regen (the rewrite of the committed census rows the census checks compare), one proof set (the proofs the push gate asks for) and one push, not a push per commit.
 
 **Measure throughput before cutting a change to the thread model, admission, pool sizes, batch shape or planner GUCs.** Correctness gates do not measure it: v0.1.99 capped the shared ONNX session at two threads on a sixteen-core box, passed every suite, both reviewers and both rehearsal legs, and stalled the client shakedown for thirty minutes (Sam, 2026-09-04: "not testing this, which apparently was about 1/2 hour, cost us 8"). The A/B is one dev jar, two scratch installs, the old behaviour forced through its env override, and `nx index rdr` on thirty files; compare the elapsed times and record them on the bead. A reviewer's "unmeasured" on such a change is a red. A gate-latency shift that coincides with such a change is that change until proven otherwise; "inside bound" is not "not caused by us". Source: memory `feedback_release_and_develop_ci` § engine_cut_discipline.
 
@@ -100,9 +119,9 @@ cut the engine tag whenever the tree is green. On a red exit here, the tag
 still cuts; the DEPLOY waits for the client tag that carries the listed
 commits. The paired-release choreography (`docs/agents/engine-service-release.md`)
 closes the gap: the client release bumps the floor to this tag IN
-the same release, and the deploy fires at client-tag push, in parallel with
+the same release. On the non-additive paired branch the deploy fires at client-tag push, in parallel with
 the PyPI publish — satisfied the instant the client tag exists, live before
-any user can install the client that requires it.
+any user can install the client that requires it; on the additive paired branch (Step 6) the engine deploys before the client tag.
 
 ### 3e. PRE-TAG check: new `/version` fields need a PAIRED conexus edge-allowlist change (nexus-04sff)
 
@@ -126,8 +145,8 @@ v0.1.162 cut (conexus caught it at image-smoke). For every
 field ADDED, surface a REQUEST relay to conexus naming the field and the
 engine tag ("add `<field>` to the edge /version allowlist, mirror-don't-invent:
 absent on older engines stays absent") and record the conexus bead id on the
-nexus bead before the tag — the edge half must be live before Step 6.1 can
-pass, and Step 6.1 is what gates the paired client release.
+nexus bead before the tag — the edge half must be live before the cloud leg can
+pass: Step 6.1's run on an unpaired cut, the client release's Step 6f on a paired cut (which never blocks the client tag).
 
 **Request headers too (2026-11-19).** The edge also filters what reaches the engine: CloudFront's origin request
 policy forwards an allowlist of request headers, and a header not on it is dropped silently. RDR-253's
@@ -172,7 +191,7 @@ Two more things must hold, and neither can be read from the variable:
   switch on was GREEN on a commit whose Windows surface (the Windows jobs of that
   workflow and of `pg-bundle-cache-seed.yml`, `scripts/*windows*`,
   `scripts/windows_*.py`, `.github/actions/*windows*`, `service/pom.xml`) equals the
-  commit being tagged. Start it when the cut starts (Step 2b), on `develop` while its
+  commit being tagged. Start it at the go (Step 2b), on `develop` while its
   Windows surface still equals `TAG_SHA`'s
   (`git diff --stat "$TAG_SHA" origin/develop -- <the Windows surface above>` is empty);
   on develop the run also builds the POSIX native jobs. Do not dispatch on an
@@ -202,15 +221,22 @@ uv run python scripts/check_release_holds.py --root "$TAG_TREE"   # exit 0 = REL
 
 `scripts/release-holds.txt` lists changesets that have landed on develop ahead of their release gates, and Java boolean constants (`const:<path>:<NAME>=<value>`) a tag may not carry at that value; a tag from develop would ship them to the cloud and, through the pin, to every local install. Exit 1 names each held changeset or constant and its bead: do not tag. (Exit 2: the holds file is malformed, or a hold names a changeset, file or constant the tree does not have.) Either cut from a commit without the changeset, or release it by deleting its line in a reviewed commit once its bead says it may ship (the hold's bead says what it waits for; `vectors-030-1` was the first changeset hold, held in dbd9513600 and lifted in c857a33e14 once RDR-225's .19 closed, the PITR-fork rehearsal was recorded and Sam gave his go). The release workflow's `create-release` job runs the same check on the tagged tree and refuses to create the release, so a tag pushed past this step builds nothing.
 
-### 3h. PRE-TAG check: an upgrade does not rewrite user data at boot (nexus-f3yqd.1)
+### 3h. DEPLOY gate: an upgrade does not rewrite user data at boot (nexus-f3yqd.1)
 
 Sam's release criterion of 2026-11-10 (halcyon): an upgrade's first engine boot
 writes at most 64 MiB over its migrate and ready phases; on the normal upgrade, a
 plain same-version reboot writes at most 64 MiB over the same phases; and an
-engine restart during a background index build never throws the build away. Run
-the three legs of `scripts/upgrade_boot_writes.py` from INSIDE a clean worktree
-at the exact commit you will tag (`TAG_TREE`, frozen in Step 1b), all three legs
-started together (Step 2b). Each leg builds the
+engine restart during a background index build never throws the build away. Since
+2026-12-15 (Sam) this is a deploy gate: it starts at the go with the tag gates
+(Step 2b), runs beside the tag and the engine workflow, and its result blocks the
+Step 6 relay and the client tag, not the engine tag. Run the legs of
+`scripts/upgrade_boot_writes.py` from INSIDE a clean worktree at the exact commit
+you will tag (`TAG_TREE`, frozen in Step 1b), all started together (Step 2b): legs A,
+B and C, on every cut, paired or unpaired (Sam, 2026-12-17, T2
+`nexus/sam-ruling-drop-7760-from-6e-2026-12-17`, nexus-uy54u: the client release's Step 6e no longer
+has a 7.76.0 start, so its PCI keep check is gone and leg B is the only graceful-restart check with an
+index build in flight; it was an unpaired-only leg from 2026-12-16 to then). A slip changes nothing here:
+leg B already ran at the go. Each leg builds the
 gate jar in that tree and the harness boots it (`--new-jar` left at its default,
 the service jar the same tree just built), so the jar under test is
 the tag commit's. Run each leg on a Linux pool host, chas or qwent, named
@@ -229,29 +255,32 @@ PREV=8.5.5       # the newest released conexus client (it pins the published eng
 TAG=$(git rev-parse HEAD)
 H=chas           # the laptop remote; its ssh host is $H-test (chas-test, or qwent and qwent-test); legs may split across both
 git push -q "$H" "$TAG:refs/heads/engine-cut-$TAG"
-ssh "$H-test" "cd ~/src/nexus && for L in A B C; do git worktree add -q --detach ../nexus-wt/engine-cut-$TAG-\$L $TAG; done"
+LEGS="A B C"     # every cut, paired or unpaired
+ssh "$H-test" "cd ~/src/nexus && for L in $LEGS; do git worktree add -q --detach ../nexus-wt/engine-cut-$TAG-\$L $TAG; done"
 # Leg A: the normal upgrade, then a plain reboot
 ssh "$H-test" 'cd ~/src/nexus-wt/engine-cut-'"$TAG"'-A && uv sync -q && NX_BUILD_LEASE_WAIT=28800 NX_GATE_JAR_CACHE=off scripts/build-gate-jar.sh --lab-run lab-m && mkdir -p output/gate && \
   lab-run -c lab-m -- uv run python scripts/upgrade_boot_writes.py --prev-client '"$PREV"' --new-jar-commit '"$TAG"' \
   --ceiling-boot 67108864 --ceiling-reboot 67108864 --json output/gate/A.json'
-# Leg B: from before per-collection indexes, queued aspect rows, graceful restart mid-queue
+# Leg B (every cut): from before per-collection indexes, queued aspect rows, graceful restart mid-queue
 ssh "$H-test" 'cd ~/src/nexus-wt/engine-cut-'"$TAG"'-B && uv sync -q && NX_BUILD_LEASE_WAIT=28800 NX_GATE_JAR_CACHE=off scripts/build-gate-jar.sh --lab-run lab-m && mkdir -p output/gate && \
   lab-run -c lab-m -- uv run python scripts/upgrade_boot_writes.py --prev-client 7.76.0 --new-jar-commit '"$TAG"' --no-pci-wait \
   --collections 7 --rows 30000 --rot pending_aspect_queue \
-  --restart-mid-queue 3 --restart-mode graceful --ceiling-boot 67108864 --json output/gate/B.json'
+  --restart-mid-queue 3 --restart-mode graceful --ceiling-boot 67108864 --max-wait 7200 --json output/gate/B.json'
 # Leg C: as Leg B, with a forced kill of the supervisor and engine (PostgreSQL stays up)
 ssh "$H-test" 'cd ~/src/nexus-wt/engine-cut-'"$TAG"'-C && uv sync -q && NX_BUILD_LEASE_WAIT=28800 NX_GATE_JAR_CACHE=off scripts/build-gate-jar.sh --lab-run lab-m && mkdir -p output/gate && \
   lab-run -c lab-m -- uv run python scripts/upgrade_boot_writes.py --prev-client 7.76.0 --new-jar-commit '"$TAG"' --no-pci-wait \
   --collections 7 --rows 30000 --rot pending_aspect_queue \
-  --restart-mid-queue 3 --restart-mode kill --ceiling-boot 67108864 --json output/gate/C.json'
+  --restart-mid-queue 3 --restart-mode kill --ceiling-boot 67108864 --max-wait 7200 --json output/gate/C.json'
 ```
 
 `NX_GATE_JAR_CACHE=off` makes each leg build its own jar: the gate-jar cache keys on build inputs, so it can hand back a jar stamped with another commit whose build inputs match (on 0.1.202 leg A the tag commit differed from the cached one only in `service/src/test`), and the leg's jar-identity check refuses that jar with exit 2.
 
+Legs B and C pass `--max-wait 7200`. Since the bundle refresh lets the data moves run (nexus-c3y18.12, 2026-12-18), leg B's resume boot took 2,862 s to reach idle, most of it autovacuum on the 215k-row chunks partition, and the 2,400 s default ends the leg with exit 2.
+
 Start each leg as a background command (`run_in_background`) with its output
 redirected to a file: the ssh session holds until the leg exits, so the session is woken
 on exit with no polling. Then fetch its report: `scp "$H-test:src/nexus-wt/engine-cut-$TAG-A/output/gate/A.json" output/gate/`
-(and `-B`, `-C`). To run the three legs together (Step 2b), each has its own worktree
+(and `-B`, `-C`). To run the legs together (Step 2b), each has its own worktree
 on the host, so their work dirs do not collide. Legs on one host share
 that host's build lease for `scripts/build-gate-jar.sh` (the wait setting keeps them
 queued, not refused), so their jar builds take turns; the legs themselves run
@@ -274,11 +303,11 @@ stamp (a plain `mvnw package`).
   and is no reference for it: the first leg A run with the completed stamps sets
   one. A vacuum of the moves' dead tuples that starts after idle can land in the
   reboot's migrate and ready; read `boots[1].phases` before trusting a red or a green.
-- **Leg B** starts from 7.76.0, the newest release before per-collection
+- **Leg B** (every cut, paired or unpaired) starts from 7.76.0, the newest release before per-collection
   indexes (`--no-pci-wait`: the old engine builds none), with rows left in the
   retired aspect queue, and restarts the engine while the third index build
   runs. `--ceiling-boot` bounds the UPGRADE boot only, over migrate and ready
-  (measured 2.95 MB). The index builds after ready are expected work and carry
+  (measured 16,511,072 bytes on the refreshed bundle: 15,427,584 in migrate, 1,083,488 in ready; the increase over the 2.95 MB of the unrefreshed boot sits in the migrate phase). The index builds after ready are expected work and carry
   no byte bound on this leg. Later boots are reported in `boots[]`, not gated:
   on an engine that keeps builds across restarts, the kept build finishes while
   the next boot migrates, so that boot's migrate phase can carry about 100 MB of
@@ -286,7 +315,25 @@ stamp (a plain `mvnw package`).
   right is the restart rule: the build in flight survives (same backend pid), is
   adopted (`pci_anchor_adopted`), is never rebuilt, and no index is built twice.
 - **Leg C** is Leg B with a forced kill, under the same upgrade-boot bound and the
-  restart rule.
+  restart rule. It runs on every cut.
+
+Bundle refresh (nexus-c3y18.12; no flag on the legs). The 7.76.0 install's PG bundle has no
+pg_background, and the harness boots the new engine without `nx upgrade`, so every RDR-229
+move parks, the chunk stamp never runs, and the PCI count (it reads `chunks.collection_id`
+since cb0c62da7d) builds nothing: Legs B and C then time out. Between the old stop and the
+first new boot the harness therefore gives the old install the
+bundle of the engine tag this checkout's client pins (`--bundle-tag` names another), using
+the `prepare_refresh` / `apply_refresh` of `nx upgrade`'s engine convergence. That is
+`REQUIRED_ENGINE_VERSION`'s bundle, which at Step 3h time is the previous engine's, so a
+candidate that changes the bundle is measured on the old one. The refresh follows `nx upgrade`'s
+digest decision: it swaps whenever the pinned archive's digest differs from the one in place,
+pg_background or not, so Leg A swaps too when the 8.6.0 bundle is not the pinned one. The WAL baseline is read from the stopped
+cluster after the swap, so the refresh never counts against `--ceiling-boot`.
+`--no-bundle-refresh` reproduces the old no-refresh boot on purpose. Check `bundle_refresh`
+in each report: `ran` true with `after.pg_background` true and `after.archive_tag` the pinned
+tag when the digest differed, `ran` false with reason "already current" only when `nx upgrade`
+would swap nothing either; a refresh that leaves no pg_background, an archive of another tag, or
+any WAL (PG is stopped) is exit 2.
 
 Data moves (Sam, T2 `nexus/sam-ruling-upgrade-gate-move-pacing-2026-11-23`). The
 harness sets `NX_DATA_MOVE_SLEEP_MS` for every boot of the new engine (`--data-move-sleep-ms`,
@@ -311,11 +358,12 @@ when it is stuck: no working move's done count advanced over the last 150 s of s
 One that is still advancing is exit 2 ("still progressing"): raise `--max-wait` or lower
 `--data-move-sleep-ms`, and rerun. The state comes from the last status read that succeeded.
 
-Every leg must exit 0. Exit 1 is a red (a bound tripped, a boot failed, or the
-restart rule failed): do not tag. Exit 2 is a harness failure with no measurement: fix the
-run and repeat it, never tag on it. Paste each fetched `output/gate/*.json`'s
+Every leg that runs must exit 0. Exit 1 is a red (a bound tripped, a boot failed, or the
+restart rule failed): do not deploy and do not tag the client release; the engine tag is
+not held. A red that is an engine regression rides a successor cut (Step 2b). Exit 2 is a harness failure with no measurement:
+fix the run and repeat it against the same engine tag, never deploy or tag the client on it. Paste each fetched `output/gate/*.json`'s
 `verdict`, `boot_wal_bytes`, `reboot_wal_bytes` (Leg A), `total_wal_bytes`, `pre_move_wal_bytes`,
-`move_wal_bytes`, `data_move_sleep_ms`, `pacing_note`,
+`move_wal_bytes`, `data_move_sleep_ms`, `pacing_note`, `bundle_refresh`,
 `ceilings_tripped`, `new_jar_sha256`, `new_jar_commit`, `new_jar_identity` and the
 `resume` block on the cut bead, and check that `new_jar_identity` shows the jar's
 engine tree equals the tag commit's. Not covered by this step: background work
@@ -327,48 +375,17 @@ red control in Leg A's shape from 7.72.1 (engine 0.1.149, before the vectors-030
 walk) exits 1 with `boot-over-ceiling`: 846,283,216 bytes over migrate, 12.6
 times the bound (marginalia, on nexus-f3yqd.1).
 
-### 3i. PRE-TAG: cloud leg on the client candidate (BLOCKING; the cloud test tenant only)
+### 3j. DEPLOY gate: every cloud-leg route against the candidate engine (BLOCKING; local, no cloud, no window)
 
-Say it plainly: a pre-tag run tests the candidate CLIENT against the OLD cloud engine, because the tag is what arms the
-deploy. Anything this cut itself fixes (self-seat in 0.1.197, a new route, a new header the edge must pass) can only
-read red here. Run it inside an announced cloud window, against the cloud test tenant only (release skill Step 6f has
-the full text):
-
-```bash
-rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/   # a candidate wheel of the tree you will tag, when only the engine is cut
-scripts/build-gate-jar.sh
-tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-*.whl --window <id> \
-    --expect-red identity-seat-create@403:"cloud self-seat ships in 0.1.197" \
-    --expect-red identity-seat-show@404:"the seat was never created"
-```
-
-The cut's new routes answer 404 at the edge until the deploy, so the leg reads the engine release the cloud runs
-(`GET /version`) and skips each ledger route whose engine tag is later ("SKIPPED, engine tag ... not deployed",
-nexus-h4hge), so `--core-only` is no longer needed here. An unmapped route still fails, and a run with any such skip
-ends `CLOUD LEG PASSED (NOT A RELEASE PASS: ...)`: it is not the gating run.
-
-Each `--expect-red <step>@<status>:<reason>` pins the cloud-only status the step may show (a comma
-list such as `@401,403` pins several): that step is reported EXPECTED-RED with its status and reason and does not fail the
-run. Any other failure on it (another status, a blind tap, no HTTP, a route never called, a round-trip miss) stays FAIL, and a
-PASS on it fails the run ("expected red but passed": remove the flag). `nx identity show` of a missing seat answers 404 through
-the client (`GET /v1/identity/alias/<name>`), which is why the show step pins 404 when the create step is red. After Step 6's
-deploy relay confirms the tag is live, rerun it without those flags and with `--require-deployed` (`--release vX.Y.Z`
-for the client's own ledger entries), which fails on any route the cloud still lacks: that rerun is the real test. It
-gates the client tag push when every paired ledger entry is `[additive]` (the engine deploys first); when a
-non-additive entry holds the deploy for the client tag, it runs right after the deploy and a red is a release fault
-(release skill Step 6f). Paste both reports, from the
-`examined` line to the verdict line, onto the cut bead.
-
-### 3j. PRE-TAG: every cloud-leg route against the candidate engine (BLOCKING; local, no cloud, no window)
-
-Step 3i runs the candidate client against the OLD cloud engine, and the leg drives a route only when a wire-ledger entry
-names it, so a probe written against an old schema never meets the new engine's constraints before the tag. 0.1.203's
-live-tuple unique index and validated `collection_id` check met the old probes for the first time in production
-(2026-11-25, nexus-clfse.1). This step runs every route probe in the leg's `ROUTE_MAP`, plus the fixed core, against the
-JVM gate jar built from the tag tree. That is not the native binary that ships: native packaging is not exercised here
-(nexus-clfse.4 owns it), and the jar is stamped with the tree's engine floor, `max(REQUIRED_ENGINE_VERSION, NOTE_URI_MIN_ENGINE_VERSION, RESOLVE_SENSITIVE_MIN_ENGINE_VERSION)` (`scripts/build-gate-jar.sh`), not the candidate tag. Start it
-with the other gates in Step 2b, from `TAG_TREE`. The jar build is Maven plus PostgreSQL and is too heavy for the laptop,
-so run the whole step on a pool host through `lab-remote` (default host selection, class `lab-m`), as a background
+The cloud leg drives a route only when a wire-ledger entry names it, so a probe written against an old schema never meets
+the new engine's constraints before the deploy. 0.1.203's live-tuple unique index and validated `collection_id` check met
+the old probes for the first time in production (2026-11-25, nexus-clfse.1). This step runs every route probe in the leg's
+`ROUTE_MAP`, plus the fixed core, against the JVM gate jar built from the tag tree. That is not the native binary that
+ships: native packaging is not exercised here (nexus-clfse.4 owns it), and the jar is stamped with the tree's engine floor,
+`max(REQUIRED_ENGINE_VERSION, NOTE_URI_MIN_ENGINE_VERSION, RESOLVE_SENSITIVE_MIN_ENGINE_VERSION)` (`scripts/build-gate-jar.sh`),
+not the candidate tag. Like Step 3h it starts at the go with the other gates (Step 2b), from `TAG_TREE`, and its result blocks
+the Step 6 relay and the client tag, not the engine tag. The jar build is Maven plus PostgreSQL and is too heavy for the
+laptop, so run the whole step on a pool host through `lab-remote` (default host selection, class `lab-m`), as a background
 command with its output redirected to a file:
 
 ```bash
@@ -380,23 +397,19 @@ lab-remote -c lab-m -- bash -c '
 ```
 
 Both builds happen in the host's copy of the tree, so they write nothing under `TAG_TREE`: the wheel goes to `output/`,
-which is git-ignored, and Step 3g's `git status --short` stays clean. Step 3i builds its own wheel in `TAG_TREE` into the
-same git-ignored path, one build per tree, so the two legs never write the same files. The copy has its own `.git`
-(lab-remote's header), so its build lease is its own: it does not queue behind Step 3h's legs, which build in the host's
-clone, and it needs no `--lab-run`, because `lab-remote` already runs the command in a lab-run grant (its header) and the copy's lease is its own. `lab-remote` copies the tree as it stands when you launch it, and
-`build-gate-jar.sh` stamps the engine's `release.properties` while it builds (it restores the file on exit), so launch this
-step before Step 3i's local `scripts/build-gate-jar.sh` starts, or after it ends; a copy taken mid-stamp is refused by
-the jar build's stamp guard.
+which is git-ignored, and Step 3g's `git status --short` stays clean. The copy has its own `.git` (lab-remote's header), so
+its build lease is its own: it does not queue behind Step 3h's legs, which build in the host's clone, and it needs no
+`--lab-run`, because `lab-remote` already runs the command in a lab-run grant (its header).
 
 `--all-routes` needs `--local-vs-local` and refuses `--core-only`, `--require-deployed`, `--release`, `--ledger`,
 `--accept-skip`, `--no-ledger-entries-ok` and `--expect-red`: it reads no ledger and has no way to skip or excuse a route.
 Two tenants share one loopback engine, so nothing leaves the machine and no window or credential is involved. Any `FAIL`,
-a route the client never called, or a report that ends `CLOUD LEG FAILED` blocks the tag, and Step 1b's red rule applies
-(fix on develop, freeze a new commit, run every gate again). A probe that fails here is a stale probe or an engine
-regression: read the step's status before deciding which, and fix the probe in
-`tests/e2e/lib/cloud_leg_route_snippets.py` rather than excusing it. Paste the report, from the `examined` line to the
-verdict line, onto the cut bead. This step does not replace Step 3i: the edge, the CDN and the deployed engine are still
-the cloud leg's to test.
+a route the client never called, or a report that ends `CLOUD LEG FAILED` holds the deploy and the client tag, not the
+engine tag. That line is the script's one failure line and it prints on this local-against-local sweep too: here it is the LOCAL 3j sweep failing, not the cloud leg of Step 6.1 or the client's Step 6f. A probe that fails here is a stale probe or an engine regression: read the step's status before deciding
+which. A stale probe is fixed in `tests/e2e/lib/cloud_leg_route_snippets.py`, never excused, and 3j is rerun against
+the same engine tag. An engine regression rides a successor cut (Step 4). Paste the report, from the `examined` line to the
+verdict line, onto the cut bead. This step does not test the edge, the CDN or the deployed engine: the release skill's
+Step 6f runs the cloud leg against them once, after the deploy, with `--require-deployed`.
 
 ### 4. Push the tag (Sam, or the AI on Sam's go for the release)
 
@@ -404,9 +417,11 @@ The releaser is **Sam**. His go for a named release ("7.95.0 let's get that out
 the door", 2026-11-04; "tag and push engine-service-vX.Y.Z", 2026-10-27) lets the
 AI push every tag that release needs, its engine tag and its client tag, without
 asking again (nexus-e74o6: asking again stalled 7.95.0 for half a day). The AI
-pushes each tag only once every gate named before its push is green, and records
-Sam's words, the session and time he said them, and the gate evidence on the cut
-bead. A session driving the release for the one Sam told holds the same go, quoted
+pushes the engine tag once the tag gates are green (Step 2, Steps 3e, 3f and 3g, and
+the wire-pairing check below). A deploy gate, Step 3h or 3j, that is still running or
+red does not hold the engine tag; it holds the deploy and the client tag. The AI pushes
+the client tag only when the tag gates and both deploy gates are green. The AI records Sam's words, the session and time he said them,
+and the gate evidence on the cut bead. A session driving the release for the one Sam told holds the same go, quoted
 the same way. The go covers the release it names, not the next one; an instruction
 that names no release is not a go.
 
@@ -444,6 +459,8 @@ NEXUS_SERVICE_TAG=engine-service-vX.Y.Z tests/e2e/migration-rehearsal/run.sh --a
 Must end `ACQUIRE GATE PASSED`. Standalone — do not combine with other legs. The
 tag is REQUIRED and never defaulted (the point is a specific published artifact);
 `run.sh` exits 2 without it.
+
+**Emergency patch release (Sam, 2026-12-19).** The client release's pkgup, mvv and 6e legs may install the engine from this tag's DRAFT release before it is published (the release skill, Step 6e, has the commands); that never replaces this step. `--acquire` runs on the published bytes and must end `ACQUIRE GATE PASSED` before the client tag is pushed, and `run.sh --acquire` refuses `NX_ENGINE_FROM_DRAFT`.
 
 What it does on a bare box: quarantine asserts (no `nx` binary pre-staged, no
 system PostgreSQL) -> `nx daemon service install-binary <tag>` cold-acquires the
@@ -504,15 +521,20 @@ acquire half as `--acquire` and it gated `engine-service-v0.1.55` in production
 (11 PASS / 0 FAIL). Hal REFUSED "accept the gap" on 2026-07-24 — do not
 re-propose it. Instance of `nexus-1e2eh` (release-only procedures rot silently).
 
+The binaries' size ceilings are enforced before publication, not after it. `scripts/promote_engine_release.sh`, the
+draft-to-published step of the release workflow's `promote-release` job, runs `scripts/check_engine_cut_riders.py sizes`
+(the one place the ceilings live, Windows archive included) and leaves an oversized release a DRAFT that no consumer can
+resolve, so a post-publish read would only find the problem on an immutable tag (nexus-ujbz8). The check is BLOCKING, and nothing here reads the sizes again. When it leaves a DRAFT, rerun the failed legs, or fix and re-cut.
+
 ### 5b. Migration-release branch (CONDITIONAL — this tag carries schema or data DDL)
 
-Trigger: `service/` since the last engine tag includes a new Liquibase changeset, or any change to a data shape existing rows already have to conform to (T2 [22511] gap 9). Skip this step entirely when the cut carries no such change.
+Trigger: `service/` since the last engine tag includes a new Liquibase changeset, or any change to a data shape existing rows already have to conform to (T2 [22511] gap 9). Skip this step entirely when the cut carries no such change. Whether item 1 runs here depends on whether the cut is paired (defined there).
 
-1. **Representative-scale rehearsal: the upgrade rehearsal from the user's seat** (the `release` skill's Step 6e; audit cut 7, Sam 2026-11-10 by dialog, nexus-jh1f2: it replaces the `--package-upgrade` leg here, whose 10-30 document seed was never representative). Run it from a tree whose `REQUIRED_ENGINE_VERSION` names THIS tag, so the candidate's `nx upgrade` installs the tag's published, signed binary: the paired client release's branch, or a scratch worktree off `develop` with two one-line edits, the pin bumped to this tag and `pyproject.toml`'s version bumped to the next unpublished patch (so the first start is the hop users make, from the newest release, and the gate reads a plain `PASSED`). Check the pin before you start: `grep -n '^REQUIRED_ENGINE_VERSION' src/nexus/engine_version.py` shows this tag's tuple. Never `--engine-jar`, and no `NEXUS_SERVICE_JAR` in the environment: either swaps in a jar built from a tree, not the published bytes, and marks the run `NOT THE RELEASE GATE`.
+1. **5b.1. Representative-scale rehearsal: the upgrade rehearsal from the user's seat** (the `release` skill's Step 6e; audit cut 7, Sam 2026-11-10 by dialog, nexus-jh1f2: it replaces the `--package-upgrade` leg here, whose 10-30 document seed was never representative). A cut is paired when a client release will pin this tag; when none will, the cut is unpaired. The owner decides which at the go and records it on the cut bead (Step 1b); the client branch does not have to set the pin yet. A paired cut skips this item: that client release runs Step 6e on its own gated sha, and that run is the engine's rehearsal too (Sam, 2026-12-15). The Step 6 relay of a paired cut that meets this step's trigger then goes in two parts, and its deploy request waits until that 6e has passed and carries its figures (Sam, 2026-12-16, ruled that a paired cut with a schema change waits for 6e; the wider trigger and the two parts are halcyon (coordinator), 2026-12-16, under Sam's approve-all of the deep cut; Step 6 lists the figures). If the client release slips after this item was skipped (it no longer pins this tag, or it will not go out with this engine), the cut is unpaired: this item runs before the relay (Step 3h's leg B already ran at the go, on every cut). An unpaired cut runs it. Run it from a tree whose `REQUIRED_ENGINE_VERSION` names THIS tag, so the candidate's `nx upgrade` installs the tag's published, signed binary: a scratch worktree off `develop` with two one-line edits, the pin bumped to this tag and `pyproject.toml`'s version bumped to the next unpublished patch (so the first start is the hop users make, from the newest release, and the gate reads a plain `PASSED`). Check the pin before you start: `grep -n '^REQUIRED_ENGINE_VERSION' src/nexus/engine_version.py` shows this tag's tuple. Never `--engine-jar`, and no `NEXUS_SERVICE_JAR` in the environment: either swaps in a jar built from a tree, not the published bytes, and marks the run `NOT THE RELEASE GATE`.
    ```bash
    lab-remote -c lab-m -- tests/e2e/upgrade-rehearsal.sh --expect-engine X.Y.Z > /tmp/upgrade-rehearsal-engine-vX.Y.Z.out 2>&1   # run_in_background
    ```
-   It installs the previous releases from PyPI and runs five starts one after another: the newest below the tree's version, the last 7.x, 7.76.0, 8.2.0 and `8.2.0+engine-first` (the last two are the bundle starts of Step 6e). It seeds each store above the `DEFAULT_ROWS_FLOOR` of 50,000 rows (86,000; 140,000 from 7.76.0), and times `nx upgrade` (1200 s for every start), `nx doctor` and `nx search` against the Step 6e limits, failing on 10 s of silence, on a lost row (`nexus.chunks` counted before and after) or on a missed sentinel. `--expect-engine X.Y.Z` makes the driver refuse before any start when the candidate wheel pins another engine (the forgotten pin bump), and each start fails unless `nx doctor` reports the install converged on that engine; each `UPGRADE REHEARSAL START (from X)` line ends with the engine the install converged on, and every line must name this tag. The seeder fills chunks (and aspects from 7.76.0); when this tag's changeset touches a table the seeder leaves empty (a T2 store, the catalog, a queue), the pass says nothing about that table at scale: say so in the relay. This engine-time run is iteration: it proves the engine and its changeset before the relay fires, and the release's own Step 6e run, made on the gated client sha, is the gate that clears the tag (the release skill's "Iterate, then gate"). Name the floor, the actual seed count, each start's `nx upgrade` time and WAL figure, and the engine on each start line in the deploy relay. For a local install, an upgrade ceiling this tag's changeset blows is a finding about the changeset: a data move belongs in a visible, resumable job, never in the engine's boot (Sam 2026-11-10); the managed deployment's migration window is items 2 and 3. RDR-191's cloud 385,484-row unify-chunks migration (T2 [22485]) remains the only at-scale proof this project has produced for a chunk-table DDL change — and it ran in PRODUCTION. If the rehearsal cannot be brought to a genuinely representative scale before the deploy relay fires, say so explicitly rather than letting a toy-scale pass stand in for one.
+   It installs the previous releases from PyPI and runs three starts one after another: the newest below the tree's version, 8.2.0 and `8.2.0+engine-first` (the last two are the bundle starts of Step 6e). It seeds each store above the `DEFAULT_ROWS_FLOOR` of 50,000 rows (86,000), and times `nx upgrade` (1200 s for every start), `nx doctor` and `nx search` against the Step 6e limits, failing on 10 s of silence, on a lost row (`nexus.chunks` counted before and after) or on a missed sentinel. `--expect-engine X.Y.Z` makes the driver refuse before any start when the candidate wheel pins another engine (the forgotten pin bump), and each start fails unless `nx doctor` reports the install converged on that engine; each `UPGRADE REHEARSAL START (from X)` line ends with the engine the install converged on, and every line must name this tag. The seeder fills chunks; when this tag's changeset touches a table the seeder leaves empty (a T2 store, the catalog, a queue), the pass says nothing about that table at scale: say so in the relay. On an unpaired cut no client release follows, so this run is the whole rehearsal. Quote the figures Step 6 lists in the deploy relay. For a local install, an upgrade ceiling this tag's changeset blows is a finding about the changeset: a data move belongs in a visible, resumable job, never in the engine's boot (Sam 2026-11-10); the managed deployment's migration window is items 2 and 3. RDR-191's cloud 385,484-row unify-chunks migration (T2 [22485]) remains the only at-scale proof this project has produced for a chunk-table DDL change — and it ran in PRODUCTION. If the rehearsal cannot be brought to a genuinely representative scale before the deploy relay fires, say so explicitly rather than letting a toy-scale pass stand in for one.
 
 2. **Rollback decision point, settled before the relay fires.** Determine whether this migration can be rolled back after it commits on the managed deployment. Non-transactional DDL (`CREATE INDEX CONCURRENTLY`, any Liquibase changeset that cannot run inside a transaction) forfeits the free atomic rollback a transactional migration gets — `nexus-o8dil.22`'s own wording: "CIC, non-blocking, +11%, cannot run in a transaction, and therefore forfeits the free atomic rollback that the local path gets." When the answer is no, write **IRREVERSIBLE** in the deploy relay verbatim, and have the substitute in hand before the operator opens the window: a written rollback/abort runbook with exact statements and named abort criteria.
 
@@ -522,17 +544,9 @@ Trigger: `service/` since the last engine tag includes a new Liquibase changeset
 
 Full rationale and evidence citations: `docs/contributing.md` § Schema/data-migration releases.
 
-### 5c. The binaries are the fixed size (nexus-ujbz8): blocking at promotion, re-read after publish
-
-The size ceilings are enforced BLOCKING in `scripts/promote_engine_release.sh`, the draft-to-published step of the release workflow's `promote-release` job: an oversized binary leaves the release a DRAFT (re-run the failed legs, or fix and re-cut), and no consumer ever resolves it. A check that ran only after the publish would find the problem on an immutable tag, where the only remedy is another cut. After the release publishes, read it a second time:
-
-```bash
-uv run python scripts/check_engine_cut_riders.py sizes engine-service-vX.Y.Z
-```
-
-Add `--windows on` when the Windows legs were on for the cut (repo variable `NX_WINDOWS_RELEASE_LEGS`): the Windows engine archive `nexus-service-windows-x64.txz` is then required and held to its own ceiling (55 MiB; measured 32.1 MiB for an `-Ob` build, the `-O2` release build not yet measured), as `promote_engine_release.sh` already did. Must end `PASSED`. It reads the release's asset sizes (`gh release view`) and fails when a binary is at or near its pre-fix size: v0.1.142 shipped `nexus-service-linux-amd64` at 231.8 MiB, `linux-arm64` at 227.0 and `mac-arm64` at 193.3; nexus-lhr6a measured the fixed build at 150 (amd64) and 154 (mac). engine-service-v0.1.202 published at 174.0 (linux-amd64), 172.4 (linux-arm64) and 177.2 (mac-arm64), a uniform +5 MiB of RDR-229 engine code over v0.1.201, and the ceilings are 185, 185 and 185 (Sam, T2 `nexus/sam-ruling-0202-manual-promote-and-size-ceiling-2026-11-24`): still under mac-arm64's pre-fix 193.3, so a lost dedup trips every binary. A size back near the old values means the dedup did not take effect in the release build, which the size gate catches after the fact and the embedded-resources checker catches earlier: it now runs as a step on every native release leg (`scripts/check_native_embedded_resources.py --platform <arch>`, nexus-zz2w7), so a build with a doubled or foreign library fails the leg before publish. Step 1b freezes `TAG_SHA` and Step 2 gates that exact tree, so the fix is in the tagged commit only if it is in that tree (Step 2b itself starts gates and checks no ancestry); the size gate proves it shipped. Close nexus-ujbz8 after a pass.
-
 ### 6. Relay deploy + post-deploy cloud validation to conexus
+
+**A paired cut that meets Step 5b's trigger (a changeset or a data-shape change) sends its relay in two parts** (halcyon (coordinator), 2026-12-16, under Sam's approve-all of the deep cut: the trigger and the two parts are the coordinator's. Sam's own 2026-12-16 ruling is narrower: a paired cut with a schema change waits for 6e). Part 1 is the DATA EFFECTS table of item (b) below. It goes out at the engine tag, before the client release's pin commit, and `list_data_effects.py ... --record-relay-attestation` runs right after the table is pasted, in the client release worktree (the tree the pin commit is made in, so the file is in a tree the commit carries), so the client release's stage 0 (`--paired-deploy`) finds `docs/data-effect-relay/<tag>.json` and the release skill's Step 5a stages it. Without Part 1 that stage 0 check refuses, and 6e waits for a green stage 0 (an emergency cut's draft-engine 6e and mvv do not wait: they run on a locally committed pin before publish, release skill Step 6e). Part 2 is the deploy relay itself, the request to deploy: it waits for 6e and quotes 6e's figures (below). If the client release slips, Part 1 stands: it is not withdrawn, and the unpaired cut's single relay reuses its table. The attestation does not travel with it, and `--client-precondition` (below) refuses without one. **An unpaired cut, and a paired cut whose client release slipped, records the attestation in the engine checkout.** On an unpaired cut this step runs right after the single relay's DATA EFFECTS paste; on a slipped two-part cut it runs at slip time, because that cut's DATA EFFECTS paste was Part 1. Either way, before it runs `--client-precondition`, it runs `uv run python scripts/list_data_effects.py <previous-engine-tag> <this-tag> --record-relay-attestation` in the engine checkout and commits `docs/data-effect-relay/<tag>.json` there. Reason: `--client-precondition` runs `list_data_effects.verify_relay_attestation` for every tag, and that function reads the file from the working tree of the checkout the script runs in, so the engine checkout needs its own. It passes the file only when its `engine_tag` is this tag, its `from_tag` is the previous published engine tag, and its changeset set equals what the range computes now; with no data-effecting changeset in the range it passes as not-applicable without opening any file, so a cut like that records nothing. A slipped cut whose Part 1 was already recorded in the client release worktree records again: that file is committed on the release branch, so the engine checkout does not carry it and the check refuses with `no relay attestation`. The second record is the same range and the same changeset set, and it leaves the release worktree's copy alone; when the release branch later takes the engine checkout's commit, the two files differ only in `recorded_at`, so keep either. Any other cut, paired or not, sends one relay.
 
 Deploy and cloud-validation are **conexus-side operations**. Send the relay to
 the conexus instance DIRECTLY — the RDR-205 tuple mailbox (`tuple_out` to
@@ -554,15 +568,19 @@ both directions). Say the deploy is theirs; do not say it is happening:
 >
 > Also confirm with conexus before the window opens: (a) the per-release PRE-DEPLOY prerequisites table — some changesets need a Crunchy-superuser grant to EXIST before boot migration, and its absence is a loud failure on the live engine; (b) the per-release DATA EFFECTS table — anything the walk deletes is acknowledged in advance, never discovered mid-deploy; (c) the image is cosign-signed, since under `enable_image_verification=true` an unsigned image BRICKS BOOT; (d) the current image tag is captured FIRST as the rollback target, and the rollback floor is `nexus-service-0.1.84`.
 >
-> **The DATA EFFECTS table in (b) is produced mechanically, not written by hand** (nexus-f7dwp — before this, a destructive changeset's effect reached conexus only because someone typed it into the handoff, and tuples-003-2 / tuples-004-1 shipped in v0.1.118 that way). Run `uv run python scripts/list_data_effects.py <previous-engine-tag> <this-tag>` and paste its markdown table verbatim into the relay — it lists every changeset added in this range that modifies or removes existing rows, each carrying its `DATA EFFECT:` line and a CENSUS PREDICATE column (the exact matched SQL statement). For each row, ask conexus to turn that predicate into a `SELECT count(*) FROM ... WHERE ...` probe against the PITR fork BEFORE the walk. **Only when the changeset's own comment or a paired changeset documents a RAISE NOTICE'd count** (e.g. tuples-003-2, paired with tuples-003-1's logged count) compare the probe to that RAISE NOTICE count — the two must agree, or the row's disposition needs a second look before the window closes. Most data-effecting changesets carry no such count at all (22 of the 38 files nexus-f7dwp backfilled emit zero RAISE NOTICE — single-changeset ALTER COLUMN TYPE rewrites, backfills, and drops, tuples-004-1 itself included): for those, there is nothing to compare the probe against, so just confirm the probe's count is plausible against the DATA EFFECT prose's own stated scope (e.g. "every existing row", "the N rows measured at census time") before the walk runs. A non-zero exit from the script (a row shown `MISSING`) means a changeset in this range modifies rows with no disclosure at all — fix it (add the `DATA EFFECT:` line to the changeset's `<comment>`, checksum-neutral per `scripts/data_effect_lint.py`'s own docstring) before cutting the tag, not after. **After pasting the table into the relay, machine-check that it actually landed there rather than trusting the paste** (nexus-iu43o — before this, the paste itself was a prose step with nothing checking it happened): `uv run python scripts/list_data_effects.py <previous-engine-tag> <this-tag> --record-relay-attestation` writes `docs/data-effect-relay/<this-tag>.json`; `list_data_effects.py ... --verify-relay-attestation` (same two refs; `check_engine_release_floor.py` runs it in its paired modes, not the release battery) refuses if that attestation is missing or stale, and passes as not-applicable when the range carries no data-effecting changesets at all — both halves nexus-side, since the relay's sender and its own record live in one repo.
+> **The DATA EFFECTS table in (b) is produced mechanically, not written by hand** (nexus-f7dwp — before this, a destructive changeset's effect reached conexus only because someone typed it into the handoff, and tuples-003-2 / tuples-004-1 shipped in v0.1.118 that way). Run `uv run python scripts/list_data_effects.py <previous-engine-tag> <this-tag>` and paste its markdown table verbatim into the relay — it lists every changeset added in this range that modifies or removes existing rows, each carrying its `DATA EFFECT:` line and a CENSUS PREDICATE column (the exact matched SQL statement). For each row, ask conexus to turn that predicate into a `SELECT count(*) FROM ... WHERE ...` probe against the PITR fork BEFORE the walk. **Only when the changeset's own comment or a paired changeset documents a RAISE NOTICE'd count** (e.g. tuples-003-2, paired with tuples-003-1's logged count) compare the probe to that RAISE NOTICE count — the two must agree, or the row's disposition needs a second look before the window closes. Most data-effecting changesets carry no such count at all (22 of the 38 files nexus-f7dwp backfilled emit zero RAISE NOTICE — single-changeset ALTER COLUMN TYPE rewrites, backfills, and drops, tuples-004-1 itself included): for those, there is nothing to compare the probe against, so just confirm the probe's count is plausible against the DATA EFFECT prose's own stated scope (e.g. "every existing row", "the N rows measured at census time") before the walk runs. A non-zero exit from the script (a row shown `MISSING`) means a changeset in this range modifies rows with no disclosure at all — fix it (add the `DATA EFFECT:` line to the changeset's `<comment>`, checksum-neutral per `scripts/data_effect_lint.py`'s own docstring) before cutting the tag, not after. **After pasting the table into the relay (Part 1, on a two-part cut), machine-check that it actually landed there rather than trusting the paste** (nexus-iu43o — before this, the paste itself was a prose step with nothing checking it happened): `uv run python scripts/list_data_effects.py <previous-engine-tag> <this-tag> --record-relay-attestation` writes `docs/data-effect-relay/<this-tag>.json`, so on a two-part cut run it in the client release worktree, the tree the pin commit is made in (a file written in the tag tree is not in a tree the pin commit carries, and stage 0 then refuses), and on an unpaired or slipped cut run it in the engine checkout (Step 6, first paragraph); `list_data_effects.py ... --verify-relay-attestation` (same two refs; `check_engine_release_floor.py` runs it in `--client-precondition` and in its paired modes, not the release battery) refuses if that attestation is missing or stale, and passes as not-applicable when the range carries no data-effecting changesets at all — both halves nexus-side, since the relay's sender and its own record live in one repo.
 >
 > What conexus does NOT have is a staged/shadow deploy of the BINARY — one environment, and it is the live estate (conexus-vbti). State that narrowly. On 2026-08-27 this checklist's post-deploy-only gate list was read as "the cutover is unvalidated by construction" and reported to Hal; the binary half was right and the WALK half was wrong.
 
 > relay: deploy `engine-service-vX.Y.Z` to `api.conexus-nexus.com` + re-run the cloud gate (recall + hybrid parity, xr7.8.9-style).
 
-**THIS is where 3b's precondition check blocks.** Re-run `check_engine_release_floor.py --client-precondition <tag>` before surfacing the relay: a red exit means the deploy waits for the client tag carrying the listed commits. In the paired-release choreography that is not a long wait — the deploy relay fires at client-tag push, in parallel with the client's PyPI publish, so the precondition is satisfied the instant the client tag exists and the engine is live before any user can install the client that requires it.
+Steps 3h and 3j block the relay too (on a two-part cut, Part 2, the deploy request; Part 1 carries no deploy request). Both started at the go and ran beside the tag and the engine workflow, so their results are normally in hand by now. Surface the relay only when every Step 3h leg (A, B and C, on every cut) and Step 3j's report are green, with their evidence on the cut bead. A red or a missing result holds the deploy. An engine regression rides a successor cut (Step 4); a stale Step 3j probe or a harness failure is fixed and rerun against the same engine tag (Step 2b).
 
-**nexus-1emxn refinement — prefer deploying BEFORE the client tag when the ledger allows it.** When every wire-ledger `## Unshipped` entry carries the `[additive]` direction-safety token (old client + new engine safe), `check_engine_release_floor.py --client-precondition` accepts the unpaired deploy by name — surface the relay and get the engine LIVE ahead of the client tag, so the tag can never open a refusal window (the v7.23.0 window sat open 48+ minutes because "fires at tag push" was an unsent human relay). When any entry is not additive, the client release's Step 9 does not tag until conexus has the redeploy staged (image built, a named tag trigger) and has confirmed it back.
+A paired cut that meets Step 5b's trigger (a changeset or a data-shape change) has one more hold (halcyon (coordinator), 2026-12-16, under Sam's approve-all of the deep cut, widening Sam's 2026-12-16 ruling that a paired cut with a schema change waits for 6e to the Step 5b trigger): Part 2 of the relay waits until the client release's Step 6e has passed on its gated sha, and quotes 6e's figures: the floor, the seed count, the row-count reconciliation, the `nx upgrade` time and WAL figure, the wall time of each start, and the engine named on each start line. An unpaired cut quotes the same figures from its own Step 5b.1 run. A paired cut that does not meet the trigger, such as an additive one, does not wait for 6e and sends one relay.
+
+**THIS is where 3b's precondition check blocks.** Re-run `check_engine_release_floor.py --client-precondition <tag>` before surfacing the relay (on a two-part cut, before Part 2). A red exit holds the deploy, not the relay, and on a non-additive paired cut it is the expected result: the relay goes out with a named trigger before the client tag, and the deploy fires at the client tag, in parallel with the client's PyPI publish, so the precondition is satisfied the instant the client tag exists and the engine is live before any user can install the client that requires it. The client tag itself waits for conexus to confirm the redeploy is staged (next paragraph). An unpaired cut has no client tag of its own to wait for, so a red from a non-additive `## Unshipped` entry is not waited out on it: that cut is paired with the client release that ships the entry (the owner records it at the go, Step 1b), or the entry is shipped or marked `[additive]` first and the ledger is clean before the relay.
+
+**nexus-1emxn refinement — prefer deploying BEFORE the client tag when the ledger allows it.** When every wire-ledger `## Unshipped` entry carries the `[additive]` direction-safety token (old client + new engine safe), `check_engine_release_floor.py --client-precondition` accepts the unpaired deploy by name — surface the relay and get the engine LIVE ahead of the client tag, so the tag can never open a refusal window (the v7.23.0 window sat open 48+ minutes because "fires at tag push" was an unsent human relay). Which entries that test judges: it reads the tree the client release names as its release commit, which is after that release's Step 4b, so the entries are the `## Shipped` entries tagged `shipped in vX.Y.Z` with this release (4b moved them there in the release commit), not `## Unshipped`, which 4b has emptied of them. Run in that tree, the script is given the release: <code>uv run python scripts/check_engine_release_floor.py --client-precondition engine-service-vX.Y.Z --release vA.B.C</code>, where `vA.B.C` is the client release being cut. With `--release` it judges the `## Shipped` entries tagged <code>shipped in `vA.B.C`</code> together with `## Unshipped`, takes the additive branch only when every one of them leads with `[additive]`, prints how many entries it examined, and refuses when the ledger text holds a line tagged with that release that the parser did not read. A release with no tagged entry and an empty `## Unshipped` passes with `0 entries examined`. Without `--release`, as on develop for an unpaired deploy, it reads `## Unshipped` only and never judges an older release's `## Shipped` entries. When any entry is not additive, the client release's Step 9 does not tag until conexus has the redeploy staged (image built, a named tag trigger) and has confirmed it back.
 
 For cross-repo gate / deploy status, **read the authoritative bead + the conexus bus, not memory** — cross-repo state goes stale fast (2026-06-26: a `luxe6` condition had been cleared a week earlier than memory implied).
 
@@ -591,6 +609,16 @@ Two legs added by nexus-wbfpw.50 cover the RDR-192 surface through the same edge
 
 Client version to run it from: the working tree (`HEAD`) — this script has no separate published-client mode. This step's job is edge-contract visibility, not client-write compatibility.
 
+An unpaired cut also runs the cloud leg once, now (a paired cut's client release runs it as its Step 6f, after this deploy): no client release follows to run it, and a pre-tag run cannot show a route or header the cut adds. Run it in an announced window against the cloud test tenant only, with the candidate wheel and gate jar built from the tag tree. `--require-deployed` fails on any route the cloud still lacks. Without `--release` the leg reads every `## Unshipped` entry of the wire ledger, the `[additive]` ones included (`cloud_leg.ledger_entries` with no release returns them all), and drives each entry's routes; a route with no mapped client call fails the run unless `--accept-skip` names it with a reason. When the ledger lists no entry for this cut, the leg drives only the fixed core and needs `--no-ledger-entries-ok` with that reason; drop the flag when it lists entries. Paste the report, from the `examined` line to the verdict line, onto the cut bead:
+
+```bash
+cd "$TAG_TREE"
+rm -rf output/candidate-wheel && uv build --wheel -o output/candidate-wheel/
+scripts/build-gate-jar.sh
+tests/e2e/cloud-leg.sh --wheel output/candidate-wheel/conexus-*.whl --window <id> --require-deployed \
+  --no-ledger-entries-ok "unpaired cut: no Unshipped ledger entry for this engine"
+```
+
 ### 6.2. Post-deploy cloud backup round trip (MANDATORY, in the deploy window)
 
 Sam, 2026-11-15 (RDR-248 close, finding 4): "Add it to the engine release". After Step 6.1, still inside the
@@ -613,8 +641,14 @@ header the import routes send. A new import request header must be added to the 
    variable, remove it from the file, and pass it as `NX_SERVICE_TOKEN` with its own `NEXUS_CONFIG_DIR`. Leave
    `OPERATOR_TOKEN` unset, so no control-plane bearer is issued. Then `nx backup restore <dir>/fresh.nxtenant`.
 3. With the same credential, export the restored tenant to `<dir>/restored.nxtenant`. Run `nx backup --check`
-   on both files; a non-zero exit from either fails the step. Then
-   `uv run python tests/e2e/backup_roundtrip_compare.py <dir>/fresh.nxtenant <dir>/restored.nxtenant > <dir>/compare.json`.
+   on both files; a non-zero exit from either fails the step. The restore relabels minted-form `c<id>` collection
+   labels (RDR-229 P3.11), so the compare needs the throwaway tenant's import marker (`GET /v1/tenant/import-marker`);
+   without `--relabels` the registry name and note `source_uri` columns differ and the verdict is FAIL. Fetch the
+   marker with the same credential, keeping the token off the command line, then compare:
+   ```bash
+   printf 'header = "Authorization: Bearer %s"\n' "$NX_SERVICE_TOKEN" | curl -sS -K - https://api.conexus-nexus.com/v1/tenant/import-marker > <dir>/marker.json
+   uv run python tests/e2e/backup_roundtrip_compare.py <dir>/fresh.nxtenant <dir>/restored.nxtenant --relabels <dir>/marker.json > <dir>/compare.json
+   ```
    Exit 0 is PASS. Exit 1 (FAIL) or 3 (REVIEW) holds the release's sign-off until it is read. Expected and not a
    finding: `catalog_meta` is not judged and the restored export is one row larger (the restore's
    `rdr248_restore` marker); `tenant_id` and reassigned keys differ.
@@ -649,7 +683,7 @@ files at 0600 until recorded, then delete them. The worked run is RDR-248 Activa
   **The unit is RELEASES, not engine tags — a SKIPPED engine tag is skipped by the derivation** (2026-08-11). `PREV_ENGINE_TAG` is the engine the PREVIOUS RELEASE PINNED. An engine tag that is cut, published, and gated but never pinned by any release (v0.1.70: a defect was found after the cut, so 7.6.0 shipped v0.1.71) is a skipped version. If you set the override by hand, never point `PREV_ENGINE_TAG` at it: that would aim the rehearsal's "previous install" at a hop no user ever made. At the 7.6.0 bump the right values were `7.5.0` / `engine-service-v0.1.69` while the newest published engine tag moved to v0.1.71. The guard does not catch an override set onto a tag no release shipped.
 - `SchemaUpgradeRehearsalIntegrationTest.OLD_TAG` does NOT move: it stays pinned at `engine-service-v0.1.17`, kept by Sam's decision as a long real upgrade path for a dormant install (Sam 2026-10-17, nexus-dodjd; the nexus-7z6s7 rotation step is retired). The rationale lives on the constant.
 - **`REQUIRED_ENGINE_VERSION` (`src/nexus/engine_version.py`) MUST move to this tag** — unconditionally, not "only if the release needs the features". There is ONE engine identity per release: the engine it was built and gated with, on EVERY install path (Hal directive 2026-07-15, after the 14h GH #1402 incident). It is NOT a compatibility minimum. For local-mode installs this constant is the ONLY delivery vehicle — an engine tag that is cut, gated, and never pinned reaches nobody. `PINNED_SERVICE_TAG` is DERIVED from it, so the one edit moves both.
-  Sequencing — PAIRED release (Hal directive 2026-08-02, supersedes "bump lands with the NEXT release AFTER deploy"): the bump rides the client release PAIRED with this engine's deploy — same release, not the next one (floor-lag ships a client whose pinned engine lacks the engine halves of its own features: the 7.1.0/v0.1.62 inversion). The deploy relay fires at client-tag push, parallel with the PyPI publish (Step 6), so the engine is live before any user can install the floor-bumped client — UNLESS every wire-ledger `## Unshipped` entry leads with `[additive]`, in which case deploy BEFORE the client tag instead (nexus-1emxn, Step 6's refinement: the preferred branch whenever the ledger allows it — no window can open at all). GH #1402's lesson stands as: never publish a floor-bumped client with NO deploy armed — the deploy fires at tag push (or already fired, on the additive branch), not "eventually". `scripts/check_engine_release_floor.py` fails the release if a gated tag was never pinned. The client-side `release` skill's Step 0 runs this gate with `--paired-deploy engine-service-vX.Y.Z` (nexus-k1c08) to distinguish the expected pre-deploy cloud-behind state from real drift — this skill only needs to ensure the tag it just cut is what that flag names.
+  Sequencing — PAIRED release (Hal directive 2026-08-02, supersedes "bump lands with the NEXT release AFTER deploy"): the bump rides the client release PAIRED with this engine's deploy — same release, not the next one (floor-lag ships a client whose pinned engine lacks the engine halves of its own features: the 7.1.0/v0.1.62 inversion). On the non-additive paired branch the deploy relay fires at client-tag push, parallel with the PyPI publish (Step 6), so the engine is live before any user can install the floor-bumped client; on the additive paired branch, where every wire-ledger `## Unshipped` entry leads with `[additive]`, the engine deploys BEFORE the client tag instead (nexus-1emxn, Step 6's refinement: the preferred branch whenever the ledger allows it — no window can open at all). GH #1402's lesson stands as: never publish a floor-bumped client with NO deploy armed — the deploy fires at tag push (or already fired, on the additive branch), not "eventually". `scripts/check_engine_release_floor.py` fails the release if a gated tag was never pinned. The client-side `release` skill's Step 0 runs this gate with `--paired-deploy engine-service-vX.Y.Z` (nexus-k1c08) to distinguish the expected pre-deploy cloud-behind state from real drift — this skill only needs to ensure the tag it just cut is what that flag names.
 
 ## Relationship to the PyPI release
 

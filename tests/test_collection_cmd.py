@@ -1646,7 +1646,7 @@ def test_reembed_no_dry_run_writes_via_server(
     upsert_calls: list[dict] = []
 
     def _capture_upsert(collection, ids, documents, metadatas=None, *,
-                        force_re_embed=None, embeddings=None, skip_existing=None):
+                        force_re_embed=None, embeddings=None):
         upsert_calls.append({
             "collection_name": collection, "ids": ids,
             "documents": documents, "metadatas": metadatas,
@@ -1703,7 +1703,7 @@ def test_reembed_cce_collection_recomputes_server_side(runner, env_creds, cloud_
     upsert_calls: list[dict] = []
 
     def _capture_upsert(collection, ids, documents, metadatas=None, *,
-                        force_re_embed=None, embeddings=None, skip_existing=None):
+                        force_re_embed=None, embeddings=None):
         upsert_calls.append({"ids": ids, "documents": documents,
                              "force_re_embed": force_re_embed, "embeddings": embeddings})
 
@@ -1778,7 +1778,7 @@ def test_reembed_upserts_in_batches_inside_the_edge_deadline(runner, env_creds, 
     seen: list[str] = []
 
     def _capture_upsert(collection, ids, documents, metadatas=None, *,
-                        force_re_embed=None, embeddings=None, skip_existing=None):
+                        force_re_embed=None, embeddings=None):
         sizes.append(len(ids))
         seen.extend(ids)
         assert force_re_embed is True and embeddings is None

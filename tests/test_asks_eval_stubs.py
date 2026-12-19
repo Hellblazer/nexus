@@ -34,6 +34,10 @@ import pytest
 import yaml
 
 # O(corpus) meta-test like test_eval_corpus_lint.py: it changes with conexus/evals, so it runs in the lint bucket.
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the fixture.sh scaffolds of
+#: the asks evals it runs (conexus/evals o06 to o14).
+META_SCANS = ("conexus/evals",)
+
 pytestmark = pytest.mark.lint
 
 REPO = Path(__file__).resolve().parents[1]

@@ -10,6 +10,12 @@ the pytest command that runs it: the command's output streams as usual, then eve
 and its message (a census names its offenders in the message), once as an Actions ``::warning::`` annotation and once in the job
 summary, and the exit is 0.
 
+Failure text. After the item lines, a ``CLASS_A_FAIL_BLOCK <n>`` line and ``n`` ``CLASS_A_FAIL <node id><TAB><its assertion text on one line, at most 4000
+characters, control characters turned to spaces><TAB><the distinct path-like tokens of the WHOLE text>`` lines (prefixes that ``CLASS_A_ITEM `` readers do not
+match). This is how a reader learns which files a failure names when the item is the test's own node id: the push job (``scripts/class_a_bg.py``) marks such an
+item ``[in a file you changed]`` when a path the push changed is one of the tokens. A reader takes the lines after the LAST block marker only: a failing test's
+own output cannot inject one.
+
 Items. Each failing test yields one ``CLASS_A_ITEM <check> <id>[<TAB><detail>]`` line on stdout and one row of the
 ``--items-out`` JSON (the job uploads it: the 2-week review and the 60-day guard-catch rule read it). ``<check>`` is
 the test file's stem. ``<id>`` is what the test's message lists, one line each: a ``CLASS_A_ITEM <id>[<TAB><detail>]`` line the
@@ -48,6 +54,20 @@ MAX_MESSAGE_CHARS = 6000
 #: One annotation: the Actions UI cuts a longer message anyway, and the full text is in the log and the summary.
 ANNOTATION_CHARS = 1200
 ITEM_TOKEN = "CLASS_A_ITEM"
+#: ``CLASS_A_FAIL <node id><TAB><the assertion text on one line>``: one per failing test, after the item lines, so a reader can see which files the
+#: failure names even when an item is the test's own node id (the push job marks an item by the changed paths it finds there). Not an item line.
+FAIL_TOKEN = "CLASS_A_FAIL"
+#: ``CLASS_A_FAIL_BLOCK <n>``, printed once right before the ``n`` ``CLASS_A_FAIL`` lines, so a reader takes those lines and no others: a failing test's own output
+#: can start a line with ``CLASS_A_FAIL``, but it is printed before this block, and the reader uses the LAST marker.
+FAIL_BLOCK_TOKEN = "CLASS_A_FAIL_BLOCK"
+MAX_FAIL_CHARS = 4000
+_PATHISH = re.compile(r"[A-Za-z0-9_./\-]+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def path_tokens(text: str) -> list[str]:
+    """The distinct path-like tokens of the WHOLE *text* (no clip), in order: runs of ``[A-Za-z0-9_./-]`` that hold a ``/`` or a ``.``."""
+    return list(dict.fromkeys(t for t in _PATHISH.findall(text) if "/" in t or "." in t))
 #: A line the test wrote for the reporter: ``CLASS_A_ITEM <id>`` or ``CLASS_A_ITEM <id><TAB><detail>`` (an id may hold spaces:
 #: a parametrized node id does).
 _EXPLICIT = re.compile(rf"^\s*{ITEM_TOKEN} ([^\t]+?)(?:\t(.*))?$")
@@ -220,6 +240,12 @@ def run_report(name: str, min_tests: int, command: list[str], summary: Path | No
     _say(log)
     for line in lines:
         _say(line)
+    fails = [(it.nodeid, it.summary or it.message) for it in items if (it.summary or it.message).strip()]
+    if fails:
+        _say(f"{FAIL_BLOCK_TOKEN} {len(fails)}")
+        for nodeid, text in fails:
+            human = " ".join(_CONTROL.sub(" ", text).split())[:MAX_FAIL_CHARS]     # the clip is for the human text only; the tokens below read all of it
+            _say(f"{FAIL_TOKEN} {nodeid}\t{human}\t{' '.join(path_tokens(text))}")
     if summary is not None:
         try:
             with summary.open("a", encoding="utf-8") as fh:

@@ -83,6 +83,13 @@ REQUIRED |= {"escape-never", "escape-ruled", "physical:-C", "physical:env-C", "p
 # round 4 (nexus-h0krx.4): text the reader cannot follow is denied when it holds a git word
 REQUIRED |= {"r4:" + t for t in ("alias", "trap", "command-word", "word-split", "cluster-o", "wrapper-cluster", "core-worktree")}
 REQUIRED |= {"r5:" + t for t in ("quoted-git", "command-word", "not-a-command-word", "assembled-git")}  # round 5: a quote-split git word, `[[` as an argument
+REQUIRED |= {"h14:array-word", "h14:array-word-primary", "h14:array-control", "h15:subst-flag", "h15:subst-flag-primary", "h15:subst-control",
+             "h16:moves-dir", "h16:chdir-model", "h16:after-git", "h16:alone", "h17:sudo-dir", "h17:sudo-control", "h18:option-after-word",
+             "h18:option-control"}  # nexus-h0krx.14 to .18: words the reader took for something else
+REQUIRED |= {"r6:known-start", "r6:known-start-control", "r6:name-after-dash", "r6:name-changed-unseen", "r6:not-a-heredoc", "r6:heredoc-body", "r6:valued-n", "r6:marker-byte", "h14:array-spelling", "h14:unknown-control", "h14:unknown-quoted", "h15:brace-and-ansi", "h15:data-list-control", "h15:data-list-edge",
+             "h15:data-list-shadowed", "h15:exempt-verb", "h15:exempt-verb-primary", "h15:process-substitution", "h15:quoted-after-equals",
+             "h15:subst-names-a-flag", "h15:subst-splits", "h17:env-split", "h17:prefix", "h17:prefix-control", "h18:command-word",
+             "h18:command-word-control"}  # the fix round for the two reviews of ab7a19d85d
 
 
 if WINDOWS:
@@ -191,6 +198,9 @@ def world(tmp_path_factory: pytest.TempPathFactory):
     assert not moved, f"the table moved the primary's {moved}: a deny must run nothing, and an allow runs nothing here either"
 
 
+FLAG_TEXT = "a word the shell fills in may be an --output flag"
+
+
 @pytest.mark.parametrize("case", PARAMS)
 def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
     row, text, took = world.run(case)
@@ -203,7 +213,11 @@ def test_the_case_table_through_the_hook(world: World, case: C.Case) -> None:
         low = text.lower()
         assert "stop and hand back" in low, f"{row}: {text}"
         assert not any(w in low for w in ("rephrase", "run it again", "spell it", "try again")), f"{row}: {text}"
-    if row == "A":
+    if row == "A" and FLAG_TEXT in text:  # a word the shell fills in may be a flag: the fix is to write the flag out, and git -C would not help (nexus-h0krx.14)
+        assert "main checkout" in text and "putting -- before the word" in text and "do not reroute" in text.lower(), text
+        assert "reword" not in text.lower() and " it." not in text.split("Change the command")[1].split("for anything else")[0], "the fix is named once, and the word is not called 'it'"
+        assert "git -C" not in text and "&&" not in text, "the cd advice is not the fix for a word the shell fills in"
+    elif row == "A":
         assert "main checkout" in text and ("not a linked worktree" in text or "lost in a subagent" in text), "row A says its target counts as a main checkout, not a linked worktree"
         assert "do not reword or reroute" in text.lower(), "row A says not to reword or reroute, as the failure path does"
         assert "use && after cd or git -C" in text or "lost in a subagent" in text, "row A names the fix for a cd that was not chained (nexus-h0krx.7), or says a cd from an earlier call is not kept (nexus-h0krx.22)"

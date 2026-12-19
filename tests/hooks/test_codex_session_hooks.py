@@ -307,3 +307,16 @@ def test_nx_hook_codex_compaction_cycle_end_to_end(tmp_path: Path) -> None:
                         tmp_path, {"PLUGIN_ROOT": str(_plugin(tmp_path))})
     assert parser_verdict("SessionStart", restored.stdout) is None
     assert "trigger: auto" in json.loads(restored.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_session_start_names_the_plugin_ahead_of_the_wheel(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from nexus.plugin_lockstep import wheel_version  # noqa: PLC0415
+
+    root = _plugin(tmp_path)
+    monkeypatch.setenv("PLUGIN_ROOT", str(root))
+    manifest = root / "plugin.json"
+    manifest.write_text(json.dumps({"name": "conexus", "version": "999.0.1"}), encoding="utf-8")
+    text = start.session_text({"source": "startup"})
+    assert all(s in text for s in ("999.0.1", wheel_version(), "nx self install", "Nexus mail wake"))
+    manifest.write_text(json.dumps({"name": "conexus", "version": wheel_version()}), encoding="utf-8")
+    assert "nx self install" not in start.session_text({"source": "startup"})

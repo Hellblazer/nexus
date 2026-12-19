@@ -28,9 +28,11 @@ def test_the_relay_text_asks_for_the_image_smoke_with_the_production_mode() -> N
 
 
 def test_the_size_ceilings_are_named_as_blocking_at_promotion() -> None:
-    section = SKILL.split("### 5c.")[1].split("### 6.")[0]
+    """Step 5c's post-publish re-read is gone (Sam 2026-12-15); the blocking check at promotion stays in Step 5."""
+    assert "### 5c." not in SKILL
+    section = SKILL.split("### 5.")[1].split("### 5b.")[0]
     assert "promote_engine_release.sh" in section
-    assert "BLOCKING" in section
+    assert "DRAFT" in section
 
 
 # --------------------------------------------------------------------------- #
@@ -226,6 +228,7 @@ _BOUND = "67108864"  # 64 MiB, Sam 2026-11-10 (halcyon)
 
 
 def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
+    """Leg B runs on every cut (Sam 2026-12-17): the release skill's 6e has no 7.76.0 PCI keep check any more."""
     legs = _legs()
     assert sorted(legs) == ["A", "B", "C"], f"Step 3h legs: {sorted(legs)}"
     old = {
@@ -248,8 +251,8 @@ def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
             "--ceiling-reboot": _BOUND,
             "--json": "output/gate/A.json",
         },
-        "B": {**old, "--restart-mode": "graceful", "--json": "output/gate/B.json"},
-        "C": {**old, "--restart-mode": "kill", "--json": "output/gate/C.json"},
+        "B": {**old, "--restart-mode": "graceful", "--max-wait": "7200", "--json": "output/gate/B.json"},
+        "C": {**old, "--restart-mode": "kill", "--max-wait": "7200", "--json": "output/gate/C.json"},
     }
     for name, leg in legs.items():
         host, steps, opts = _leg_parts(leg)
@@ -263,11 +266,23 @@ def test_step_3h_has_exactly_the_three_legs_each_with_its_own_bound() -> None:
         assert opts == expected[name], f"Leg {name} harness options differ:\n{opts}\n!=\n{expected[name]}"
 
 
+def test_step_3h_runs_leg_b_on_every_cut_and_makes_its_worktree_for_it() -> None:
+    raw = _step_3h_raw()
+    leg_b_line = next(ln for ln in raw.splitlines() if re.match(r"\s*# Leg B\b", ln))
+    assert "every cut" in leg_b_line and "UNPAIRED" not in leg_b_line, leg_b_line
+    assert 'LEGS="A B C"' in raw and 'LEGS="A C"' not in raw and "for L in $LEGS" in raw, (
+        "the host worktrees are made for A, B and C on every cut"
+    )
+    s = " ".join(raw.split())
+    assert "B and C, on every cut, paired or unpaired" in s and "skips leg B" not in s and "UNPAIRED cut only" not in s
+
+
 def test_step_3h_scopes_the_bounds_and_names_what_it_does_not_cover() -> None:
     s = _step_3h()
     assert "64 MiB" in s and "UPGRADE boot only" in s
     assert "not gated" in s and "kept build" in s, "say why later boots are reported, not gated"
-    assert "do not tag" in s and "Exit 2" in s, "red stops the tag; a harness failure is rerun, never tagged on"
+    assert "do not deploy" in s and "do not tag the client release" in s and "Exit 2" in s, "red stops the deploy and the client tag"
+    assert "engine tag is\nnot held" in s or "engine tag is not held" in s, "3h is a deploy gate (Sam 2026-12-15): a red does not hold the engine tag"
     assert "TAG_TREE" in s and "engine tree equals the tag commit's" in s and "new_jar_identity" in s
 
 
@@ -290,3 +305,51 @@ def test_each_step_3h_leg_parses_under_the_harnesss_own_argument_parser(leg_name
     proc = subprocess.run(argv, capture_output=True, text=True, timeout=120, cwd=tmp_path)
     assert proc.returncode == 2 and "no engine jar" in proc.stderr, (
         f"Leg {leg_name}: the harness did not accept the skill's command.\n{proc.stderr}")
+
+
+# Phase 4 review of the release deep cut (2026-12-16): the cloud backup round trip and the cloud leg's ledger reading.
+
+S62 = SKILL.split("### 6.2.")[1].split("### 7.")[0]
+
+
+def test_step_6_2_compare_takes_the_import_marker_of_the_throwaway_tenant() -> None:
+    """Walk B2: the restore relabels minted-form collection labels, so the compare without --relabels reads FAIL. The step
+    fetches the marker (GET /v1/tenant/import-marker) and hands that file to the compare."""
+    block = re.findall(r"```bash\n(.*?)```", S62.split("3. With the same credential")[1].split("4. Tear")[0], re.S)[0]
+    lines = [ln.strip() for ln in block.splitlines()]
+    fetch = next(ln for ln in lines if "/v1/tenant/import-marker" in ln)
+    compare = next(ln for ln in lines if "backup_roundtrip_compare.py" in ln)
+    assert "curl" in fetch and "> <dir>/marker.json" in fetch
+    assert "$NX_SERVICE_TOKEN" in fetch and "-H " not in fetch, "the token stays off the command line"
+    assert "--relabels <dir>/marker.json" in compare, "the compare reads the file the fetch wrote"
+    assert compare.index("restored.nxtenant") < compare.index("--relabels"), "the script takes SOURCE RESTORED, then --relabels"
+    script = (REPO_ROOT / "tests" / "e2e" / "backup_roundtrip_compare.py").read_text()
+    assert '"--relabels" in args' in script, "the script still takes --relabels"
+    assert "GET /v1/tenant/import-marker" in script
+
+
+def _load_cloud_leg():
+    import importlib.util
+
+    path = REPO_ROOT / "tests" / "e2e" / "lib" / "cloud_leg.py"
+    spec = importlib.util.spec_from_file_location("cloud_leg_skill_commands", path)
+    mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules["cloud_leg_skill_commands"] = mod
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def test_step_6_1_says_an_unpaired_cut_drives_every_unshipped_entry_additive_ones_included(tmp_path: Path) -> None:
+    """Review S1: cloud_leg.ledger_entries with no release returns ALL `## Unshipped` entries, additive included."""
+    step = " ".join(SKILL.split("### 6.1.")[1].split("### 6.2.")[0].split())
+    assert "the `[additive]` ones included" in step and "`--accept-skip`" in step
+    assert "has no `## Unshipped` entry, or only `[additive]` ones" not in step, "the old explanation was wrong"
+    ledger = tmp_path / "wire-contract-pending.md"
+    ledger.write_text(
+        "## Unshipped\n"
+        "- `fd085981d88fbb8905196e9267f2002ffbe376f4` -- bead nexus-x1 -- engine tag `engine-service-vNEXT` -- [additive] "
+        "adds `GET /v1/tenant/import-marker`, safe both ways.\n\n## Shipped\n",
+        encoding="utf-8",
+    )
+    entries = _load_cloud_leg().ledger_entries(ledger)
+    assert len(entries) == 1 and entries[0].bead == "nexus-x1", "an additive entry is returned, not filtered"

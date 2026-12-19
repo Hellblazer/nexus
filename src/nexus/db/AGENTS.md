@@ -38,7 +38,7 @@ persisted data format (RDR-169 G3), not a dependency. Pinned by
 All nine are HTTP clients over the engine's PG tables. The SQLite store
 classes are DELETED (RDR-158 P4, nexus-i711w), and the
 `NX_STORAGE_BACKEND[_<store>]=sqlite` opt-out that selected them
-hard-errors with the stranded-install redirect (P3, nexus-7bomn).
+hard-errors with a pointer to the runbook's "Installs that predate Postgres" (P3, nexus-7bomn).
 
 `T2Database` is the only thing other modules should hold. Stores are accessed via `t2.memory`, `t2.plans`, etc.
 
@@ -53,7 +53,7 @@ writes. There is no path back to the Chroma/SQLite era. Do not add a migration h
 changeset in the engine, and a new DATA-convergence axis is an upgrade-ladder
 rung (`src/nexus/upgrade_ladder/rungs/`, registered in `registry.py`).
 Installs still carrying pre-PG local data migrate via the pinned last
-migration-capable 6.x release (the stranded-install two-hop redirect).
+migration-capable 6.x release (`docs/migration-runbook.md`, "Installs that predate Postgres"). Nothing treats leftover files as a migration signal: no detector, no banner. `nx doctor` may list them as relics.
 
 ## Collection registration precedes chunk writes (RDR-156 P0.2, RDR-204, RDR-229)
 

@@ -35,9 +35,8 @@ things to avoid carefully; they are impossible.
 
 4. **The release battery runs IN THE RELEASE WORKTREE, never the primary**
    (nexus-57cvk; this said "in the primary" until 2026-09-22). The battery
-   is three legs behind one preflight — the fresh-install MVV, the
-   package-upgrade MVV and the local-service gate — and each builds and
-   gates the checkout it runs in, so the tree must not move underneath an
+   is two legs, the fresh-install MVV and the plugin out-of-repo gate, and
+   each builds and gates the checkout it runs in, so the tree must not move underneath an
    hour-long run — and the primary moves by construction, because rule 9
    fast-forwards it on every push to `develop`. On 2026-09-22 that ended
    7.57.0's battery on its twelfth leg with a tree-identity mismatch
@@ -190,7 +189,9 @@ things to avoid carefully; they are impossible.
    `board_done_no_verdict` with `reason=carry_failed` (null, unreadable or
    trimmed carry data), `carried_not_green` (a carried entry is present and
    not success, so develop holds a red), `cancelled` or `unknown`; a per-sha
-   failure still counts. For a truncated
+   failure still counts. A `carry_failed` row is read again from the settled
+   rows of the shas before it, and can clear later (see `LateCarry`);
+   `carried_not_green` is not. For a truncated
    list, or a missing conclusion, read the `kind=run` rows or the check runs,
    and a cancelled run per the rule below. The
    wake is best-effort: the adapter drops it without retry on a GitHub or

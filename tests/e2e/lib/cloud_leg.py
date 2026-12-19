@@ -404,8 +404,8 @@ def build_plan(run: str, ledger: Path | None, release: str | None, *, core_only:
     given, a ledger route whose engine tag is later is skipped rather than driven (nexus-h4hge), so a run before the
     deploy needs no ``--core-only``. ``None`` (the local-vs-local self-test) drives every mapped route. *require_deployed*
     (the gating rerun after the deploy) makes any such skip a failure of the plan. *all_routes* (nexus-clfse.1, the local
-    pre-tag sweep) is the fixed core plus one step per route in ROUTE_MAP, whatever the ledger names: a probe written
-    against an old schema meets the candidate engine's constraints before the tag, not when some unrelated ledger entry
+    deploy-gate sweep) is the fixed core plus one step per route in ROUTE_MAP, whatever the ledger names: a probe written
+    against an old schema meets the candidate engine's constraints before the deploy, not when some unrelated ledger entry
     happens to name its route. It is never a cloud run, so it refuses the cloud and ledger options."""
     if all_routes and (why := _all.beside_options(**{
             "--cloud-engine": cloud_engine is not None, "--require-deployed": require_deployed, "--core-only": core_only,
@@ -869,7 +869,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-ledger-entries-ok", default=""); p.add_argument("--out", required=True)
     p.add_argument("--cloud-engine")  # X.Y.Z from `cloud-engine`; unset = drive every mapped route (local-vs-local)
     p.add_argument("--require-deployed", action="store_true")
-    p.add_argument("--all-routes", action="store_true")  # the local pre-tag sweep: every ROUTE_MAP route, no ledger, no cloud
+    p.add_argument("--all-routes", action="store_true")  # the local deploy-gate sweep: every ROUTE_MAP route, no ledger, no cloud
     ce = sub.add_parser("cloud-engine"); ce.add_argument("--cred-dir", required=True)  # prints the cloud's X.Y.Z
     r = sub.add_parser("run-slot"); r.add_argument("--plan", required=True); r.add_argument("--slot", required=True)
     r.add_argument("--sandbox", required=True); r.add_argument("--host", required=True); r.add_argument("--workdir", required=True)

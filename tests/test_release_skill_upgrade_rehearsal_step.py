@@ -55,12 +55,14 @@ def test_the_rehearsal_sits_after_the_release_commit_and_before_the_push() -> No
         < text.index("### 7b. Push, open the release PR")
         < text.index("Part 2. When the gates are green")
     )
-    # the run order is the Order table's: the cheap checks and the push that opens the PR come before 0c and 6e
+    # the run order is the Order table's: stage 0 and the push that opens the PR come before the battery and 6e; 6f left the
+    # pre-tag run (it runs once after the deploy, in the last row)
     table = text[text.index("## Order: one gated sha") : text.index("## What a change voids")]
-    assert table.index("| 8, 7b (push and open) |") < table.index("| 0c, 8b, 1 |") < table.index("| 6d, 6e, 6f |") < table.index(
-        "| 7b (merge), 8a, 9 |"
+    assert table.index("| 8, 7b (push and open) |") < table.index("| 8b, 1 |") < table.index("| 6e |") < table.index(
+        "| 7b (merge), 9 |"
     )
-    assert re.search(r"\| 6d, 6e, 6f \|", text), "the order table names 6e (and 6f, the step after it)"
+    assert re.search(r"^\| 7 \| 6e \|", table, re.M), "the order table names 6e alone in its row"
+    assert "6f" in table.split("| 7b (merge), 9 |")[1], "6f comes after the tag"
 
 
 def test_the_numbering_note_lists_the_steps_in_the_order_tables_run_order() -> None:
@@ -78,14 +80,21 @@ def test_the_numbering_note_lists_the_steps_in_the_order_tables_run_order() -> N
     assert [s.strip() for s in listed.group(1).split(",")] == from_table
 
 
-def test_the_step_states_the_five_starts_for_the_serial_run_and_the_parallel_form() -> None:
+def test_the_step_states_the_three_starts_for_the_serial_run_and_the_parallel_form() -> None:
     step = _step()
-    assert "The five starts" in step and "one after another in the serial run and split over hosts in the parallel form" in step
+    assert "The three starts" in step and "one after another in the serial run and split over hosts in the parallel form" in step
     assert "until the parallel form lands" not in step and "lands with the nexus-6e-parallel branch" not in step
-    for start in ("the newest published version below the candidate", "the last published 7.x", "7.76.0",
+    for start in ("the newest published version below the candidate",
                   "8.2.0, the last release whose PostgreSQL bundle has no pg_background", "`8.2.0+engine-first`"):
         assert start in step, start
     assert "0.1.187" not in step, "the dead engine-version branch is gone"
+    three = step.split("**The three starts.**")[1].split("Each start whose old bundle")[0]
+    assert "7.76.0" not in three and "7.99.0" not in three and "last published 7.x" not in three, (
+        "neither 7.76.0 nor the last 7.x is a default start (Sam 2026-12-17, nexus-uy54u)")
+    ur0 = _driver()
+    assert ur0.resolve_from_versions("both", ["7.76.0", "7.99.0", "8.2.0", "8.7.1"], candidate="8.8.0") == [
+        "8.7.1", "8.2.0", "8.2.0+engine-first"], "the default set has no 7.76.0 and no 7.x, which still resolve by name"
+    assert ur0.resolve_from_versions("7.76.0,7.99.0", ["7.76.0", "7.99.0"], candidate="8.8.0") == ["7.76.0", "7.99.0"]
     ur = _driver()
     assert ur.start_kind("8.2.0") == ur.start_kind("8.2.0+engine-first") == "newest-below"
 
@@ -159,11 +168,13 @@ def test_the_step_states_the_pre_pci_rung_line_as_sams_and_report_only() -> None
     assert "adds no finding and fails no start" in step
     assert "stays report only: Sam's line is revisited after two releases of readings" in step
     assert "before any move out of report mode" in step
-    assert "An engine data-move wait inside the ladder step shows up on the rung" in step
+    assert "the reading takes it out: the rung is the step less the `data-move wait total`" in step
+    assert "shows up on the rung" not in step
     assert "pre-PCI rung (report only): N s" in step
     # the measurements it rests on, both on the same fixture, are in the history file
     history = _history()
     assert "103 s inside a 128 s `nx upgrade`" in history and "513 s inside" in history
+    assert "the 7.76.0 start read 826 s on 2026-12-16" in history and "the reading now takes it out" in history
     assert "nexus-mjmjl" in history and "halcyon" in step
     # every mention of the line is one of the three known ones: the two above and the earlier-values list
     assert step.count(line) == 3, [m for m in step.split("\n") if line in m]
@@ -359,17 +370,29 @@ def test_the_step_names_the_parallel_form_and_what_clears_it() -> None:
     assert "exit 75, 97, 98, 130 or 137, or with 255 (an ssh drop)" in step and "rerun that part" in step
     assert "a failed fetch shows as the part's exit 2 with no verdict file" in step
     assert "never rerun only the failed part, on any host, to turn the merge green" in step
-    assert "goes to Sam" not in step.split("The parallel form")[1].split("The five starts")[0]
+    assert "goes to Sam" not in step.split("The parallel form")[1].split("The three starts")[0]
     assert "commands.txt" in step and "keeps the run id" in step
     # the void rule is checked by the merge, which is given the worktree
     assert "the merge is given the worktree the script ran from" in step
     assert "voids on ANY new commit or tracked change, so it is stricter than the void table" in step
     assert "uncommitted bump" not in step and "Record the merge's last line and `merged.json` on the bead" in step
-    assert "goes to the first host in `--hosts`, chas by default" in step
+    assert "default `chas=1,qwent=1,hellmini=1`" in step and "each start to the first host with a free slot" in step
+    assert "Slots are placement only" in step and "every part is dispatched at once, the longest first" in step
+    assert "chas gets 8.2.0, qwent 8.2.0+engine-first and hellmini the newest-below start (three starts on three slots)" in step
+    parallel = step.split("**The parallel form.**")[1].split("**The three starts.**")[0]
+    for stale in ("one after another", "would wait for the first", "longer than 7.76.0 alone"):
+        assert stale not in parallel, stale
+    assert "the rest are placed in a second round by the same rule and the script says so in one line" in step
+    assert "Each start is a part" in step and "its own stable detached worktree, `<main checkout>/../nexus-wt/.6e-parts/part-N`" in step
     # evidence stays on each part's host; the cut bead gets every part's lines
     assert "stays on that part's host" in step and "read every `part-N.out`" in step
     assert "per-part lines (host, lab-remote exit, starts, wheel digest)" in step
-    assert "`--host chas!`" in step and "--class chas=lab-m,qwent=lab-4c8g" in step
+    assert "lab-remote moves a plain `--host` run only to a host of the same OS family" in step and "so dropping the pin helps only a part whose copy is cold" in step
+    assert "A moved part keeps the class of the host it was planned on" in step and "`git worktree remove --force <dir>`" in step
+    assert "one lock covers every release worktree that uses that root" in step and "`TRUNCATED.txt`" in step and "--class chas=lab-m,qwent=lab-4c8g" in step
+    assert "`part-N/evidence`" in step and "`NEXUS_6E_PARTS_ROOT` moves the root" in step
+    assert "no uncommitted change to a tracked file" in step and "prints `RELEASE_SHA` and each part's HEAD" in step
+    assert "then its `collect N` line, then the merge line" in step
     assert "AGENTS.md rule 12" in step
 
 
@@ -386,3 +409,53 @@ def test_the_step_records_qwents_first_readings_of_the_ceiling() -> None:
 def test_a_hand_from_version_run_stays_a_trial() -> None:
     text = " ".join(SKILL.read_text(encoding="utf-8").split())
     assert "A hand `--from-version` run carries no run id and never merges, so it stays a trial" in text
+
+
+def test_the_release_runs_the_parallel_form_because_a_grant_ends_at_7200_s() -> None:
+    """The 8.10.2 serial run on hellmini was ended at lab-run's 7200 s cap, its three cache-miss seeds having used 6050 s (nexus-w7df4)."""
+    step = _step()
+    assert "**Which form the release runs.** The parallel form below" in step and "lab-run ends a grant at 7200 s" in step
+    assert "the 8.10.2 serial run on hellmini was ended at that cap" in step and "6050 s of the 7200" in step
+    assert "The script makes one part per start, so a grant holds one start and no more" in step
+    assert "spread over chas, qwent and hellmini (the `--hosts` default, with three slots on chas and one each on qwent and hellmini" in step
+    assert "The serial command above is for iterating on one start" in step
+    # the time of a run is said for a miss and for a hit, each with its host, and no total nobody measured is claimed
+    assert "**What a run takes.**" in step and "6050 s together, 7.76.0 alone 2721 s (hellmini, 2026-12-16, nexus-w7df4)" in step
+    assert "the host those were taken on is not recorded" in step
+    assert "A hit replaces the seed with a copy" in step and "puts each start's entry in the cache of its planned host and of the other Linux hosts in `--hosts` before the parts are dispatched" in step
+    assert "all five starts in one part on qwent took 37 minutes" in step and "so it is not a hit-run figure" in step
+    assert "Measured wall time of a parallel run whose starts are all hits from the shared store: 1513 s (25 minutes) on chas and qwent" in step
+    assert "rdr229-stamp-chunks" in step and "no 7.76.0 upgrade in it" in step
+    assert "30 minutes" not in step.split("**What a run takes.**")[1].split("**The parallel form.**")[0], "no unmeasured total is claimed"
+    assert "about an hour" not in step
+    assert "about an hour" not in (SKILL.parent.parent.parent.parent / "tests" / "e2e" / "upgrade-rehearsal.sh").read_text(encoding="utf-8")
+
+
+def test_a_drift_label_is_a_finding_and_a_pass_that_carries_one_does_not_clear_6e() -> None:
+    step = _step()
+    assert "**A drift label is a finding.**" in step
+    assert "seeder changed since bake <date>; bump SEED_FORMAT and rebake if its output changed" in step
+    assert "A pass that carries a drift label on any prepare row does not clear 6e: rebake, then run the gate again" in step
+    assert "says so when the pin was updated without a `SEED_FORMAT` bump" in step
+
+
+def test_the_first_use_of_the_store_has_its_exact_commands() -> None:
+    step = _step()
+    assert "**First use of the store, and after a bump.**" in step
+    assert "lab-remote --host chas! -c lab-m -- uv run python scripts/upgrade_rehearsal_seed_store.py bake --from-version <newest published below the candidate>,8.2.0 --platform linux-x86_64" in step
+    assert "--platform linux-x86_64" in step and "--host hellmini! -c lab-mac-m" in step and "--platform darwin-arm64" in step
+    assert "it ends with exit 3 (`SAVED ..., NOT PUBLISHED`)" in step
+    assert "publish --from-version <start> --from hhildebrand@hellmini --to nxtest@chas" in step
+    assert "fetch --from-version <starts> --to <user@host>" in step
+    assert "`NEEDS BAKE: <start> <platform> (store holds SEED_FORMAT n, tree has m)` in one block before it dispatches" in step
+    assert "chas, hellmini and qwent have default destinations" in step
+
+
+def test_a_published_version_is_baked_for_both_platforms_after_publish() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    step = " ".join(text[text.index("### 11e. ") : text.index("### 6f. ")].split())
+    assert text.index("### 11d. ") < text.index("### 11e. ") < text.index("### 6f. ")
+    assert "bake --from-version X.Y.Z --platform linux-x86_64" in step and "bake --from-version X.Y.Z --platform darwin-arm64" in step
+    assert "publish --from-version X.Y.Z --from hhildebrand@hellmini --to nxtest@chas" in step
+    assert "never blocks" in step and "1680 s" in step
+    assert "per-start runs on different hosts" not in _step(), "a part is one host's run of some of the starts"

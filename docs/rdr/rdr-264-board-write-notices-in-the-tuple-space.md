@@ -2,7 +2,8 @@
 title: "Board write notices in the tuple space: the engine announces each write to the threads and asks projects"
 id: RDR-264
 type: Feature
-status: accepted
+status: closed
+closed_date: 2026-12-16
 accepted_date: 2026-12-06
 priority: medium
 author: Hal Hildebrand
@@ -50,7 +51,8 @@ write path.
 
 `board-read` admits only GET on three memory routes. A reader that waits for
 notices needs a blocking read on the notice subspace and nothing else in the
-tuple space.
+tuple space. (RDR-265 Step 3 later added `session/state` to the admitted
+subspaces.)
 
 ## Relationship to Prior RDRs
 
@@ -81,7 +83,8 @@ author sent the consumer constraints on 2026-12-06; they are recorded in T2
 `nexus_rdr/264-research-1` and this design honours each of them:
 
 - one subspace per project, `threads` and `asks`, named exactly, so `board-read`
-  can admit those two and nothing else;
+  can admit those two and nothing else (RDR-265 Step 3 later added
+  `session/state`);
 - a notice carries project, title, operation and the row's server timestamp at
   full precision (the `/list` timestamp is whole seconds), and never content: a
   notice is a trigger, not data;
@@ -315,9 +318,22 @@ files (`AuthFilter`, `BoardReadGuard`), `MemoryHandler` (the board-read refusal 
   notice's `created_at` is not earlier than its write's last statement. The
   consumer's first-week reconcile is the production check. **Method**: Spike
   (Phase 1 Step 4 and the first-week reconcile)
-- [ ] The extra statements on a `threads` or `asks` write cost little. —
-  **Status**: Unverified; measured in Phase 1 Step 4, reported, with no target
-  set in advance. — **Method**: Spike
+  **Evidence at close (2026-12-16)**: still open as a verified claim. The Step 4
+  bench (nexus-mm7xj.4 comment, one run, one host) puts the tail bound at 3.09 s
+  (1,002 notices at 1.09 ms plus the 2 s lock wait; 3.29 s at the put's 1.285 ms
+  per notice) against the 35 s allowed. No production commit-latency datum
+  exists. The first-week report (nexus-mm7xj.9) found one change in 124 hourly
+  reconciles, at 2026-12-16 03:21:38Z, which the next ordinary notice pass named
+  1 to 3 s later: the reconcile ran ahead of delivery, which is not the
+  late-commit window. The bench is the only support for this assumption.
+  **Disposition**: accepted unverified at close by Sam, 2026-12-16 (in session, ask rdr264-assumption4: "Accept unverified"), on the bench's margin (3.09 s against 35 s) and a first week with no skipped notice.
+- [x] The extra statements on a `threads` or `asks` write cost little. —
+  **Status**: Measured in Phase 1 Step 4 (`MemoryNoticesMeasurementTest`, one run
+  on chas `lab-m`, 2026-12-06; nexus-mm7xj.4 comment): a `threads` put with a
+  notice took 1.905 ms against 0.620 ms with none, 1.285 ms added (300
+  interleaved warm puts each); one 500-notice import took 585.6 ms against
+  40.7 ms without, 1.09 ms per notice (median of 3). There was no target set in
+  advance. One run on one host. — **Method**: Spike
 
 **Method definitions**:
 
@@ -338,7 +354,10 @@ transaction, whoever made the write. A notice says which row changed and how,
 and nothing about its content. Notices go to two subspaces, one per project,
 under a new engine-only template with a 10-minute lifetime. The `board-read`
 token is widened to admit a blocking read with a since cursor on exactly those
-two subspaces, and nothing else in the tuple space. Readers that miss a notice
+two subspaces, and nothing else in the tuple space. (Later widened: RDR-265
+Step 3, nexus-9hs8z.3, added `session/state` to the admitted subspaces; see
+`BoardReadGuard.ADMITTED_SUBSPACES` on develop. This RDR's admission is the
+two notice subspaces.) Readers that miss a notice
 recover by reconciling with `/v1/memory/list`, as they do now.
 
 Terms: an *upsert notice* means "re-read this title"; a *delete notice* means
@@ -693,7 +712,9 @@ should hold to it.
 
 On develop (kp0xx, `1de72d4a2d`) the `board-read` scope admits GET on three memory routes
 (264-research-9). This RDR adds two tuple routes, judged in two places as the
-memory routes are:
+memory routes are. The subspace list below is this RDR's two notice subspaces; RDR-265 Step 3
+(nexus-9hs8z.3) later added `session/state` to `BoardReadGuard.ADMITTED_SUBSPACES`, whose
+javadoc names the two notice subspaces and, since RDR-265 Step 3, `session/state`:
 
 - `AuthFilter` (through `BoardReadGuard.admits`) admits `POST /v1/tuples/rd`
   and `POST /v1/tuples/wait`, with no query string. Every other tuple route
@@ -774,7 +795,7 @@ from ever happening, at the price of a rare logged write with no notice, which
 the reader's reconcile covers. Writing through the tuple repository keeps one
 writer of `nexus.tuples` with one id derivation and one set of template checks.
 Two subspaces and one engine-only template give `board-read` an exact, small
-surface to admit (Gap 3). The 10-minute life matches what a running reader
+surface to admit (Gap 3; RDR-265 Step 3 later added `session/state` to it). The 10-minute life matches what a running reader
 needs and keeps the table small.
 
 Settled with the consumer on 2026-12-06 (264-research-13), and no longer open:
@@ -906,8 +927,13 @@ fallback and until this ships.
 
 ### Consequences
 
-- A board reader learns of a change within a second of its commit, and a quiet
-  board costs a parked read instead of a list call a minute (positive).
+- A board reader learns of a change within about a second of its commit
+  (positive). The delivered benefit is latency, and the evidence is one
+  observation: labrun_79e's board write at 16:34:13Z on 2026-12-09 reached the
+  panel on chas at 16:34:14Z (nexus-mm7xj.9 comment, 2026-12-09 16:34). Call
+  volume against the one-minute poll was not measured. The reader's look-back
+  `rd` after every return (reader step 4) means its call count can rise even
+  though each call is cheaper than a list, so Gap 1's cost half is not shown.
 - Every write the census lists is covered, old clients and engine-internal paths included,
   because the engine posts (positive; the source scan in Phase 1 Step 4 keeps the census complete).
 - Each `threads` or `asks` write does a few more statements in its
@@ -918,7 +944,8 @@ fallback and until this ships.
 - A reader that parks holds one of the engine's 16 global park slots, and a `board-read` bearer holds at most two of them
   (negative; see Risks).
 - `board-read` gains two routes, each held to two named subspaces (neutral;
-  the surface is still read-only).
+  the surface is still read-only; RDR-265 Step 3 later added `session/state`
+  to the admitted subspaces).
 
 ### Risks and Mitigations
 
@@ -940,6 +967,8 @@ fallback and until this ships.
   default, shared with session channel waits.
   **Mitigation**: one `/wait` per reader for both subspaces; a full engine
   answers 429 and the reader backs off; `NX_TUPLE_PARK_CAP_GLOBAL` can be raised. A `board-read` bearer may hold at most two parked calls and a third gets 429 (Admission), so one read-only token cannot hold the pool. A tenant token can still park the pool; that is unchanged.
+- **Risk**: the cloud edge's own long-poll admission, which sits in front of the engine and is separate from its park slots. With 24 edge permits, a parked `/wait` past the 24th was refused 503 with `Retry-After: 2` at the edge on 2026-12-12 (Validation, item 3).
+  **Mitigation**: the reader reconciles at once after an error (reader step 6); in the 12-12 stretch notices resumed without a restart (nexus-mm7xj.9). conexus-oqed raised the edge pool to 48 and the engine park cap to 64 on 2026-12-13; the rollout record shows no `edge_admission_refused` from 14:18:06Z to 14:40Z after it. The limit is an edge setting, outside this RDR's code.
 - **Risk**: a new write path added to `MemoryRepository`, `IdentityBoard` or another class that writes `nexus.memory` later posts nothing.
   **Mitigation**: the source scan and the reflection test fail on any `nexus.memory` writer they cannot classify (Phase 1 Step 4).
 - **Risk**: access tracking posting notices would make every reader's read wake
@@ -976,7 +1005,7 @@ fallback and until this ships.
 
 ### Prerequisites
 
-- [ ] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window, whose bound is 1,002 (501 to each subspace) times the per-notice cost that Step 4 records, and the write-path cost)
+- [x] All Critical Assumptions verified, or assigned a measurement in Phase 1 Step 4 (the look-back window, whose bound is 1,002 (501 to each subspace) times the per-notice cost that Step 4 records, and the write-path cost). Step 4 recorded both measurements on nexus-mm7xj.4 (2026-12-06): 1.09 ms per notice and a tail bound of 3.09 s against the 35 s the premise allows, and 1.285 ms added per put. Assumption 4 is not verified in production; see its status.
 - [x] nexus-kp0xx merged to develop: `1de72d4a2d` is an ancestor of `origin/develop` (264-research-21). This RDR extends its `BoardReadGuard` and its board-read check in `AuthFilter` (`AuthFilter.java:348-356`). This RDR adds no changeset, but it ships no earlier than the first engine tag that carries `service-tokens-008`, which is after the `catalog-054-1` hold lifts (Activation Step 1).
 
 ### Minimum Viable Validation
@@ -1045,7 +1074,7 @@ regeneration named in Step 1 runs again here.
 #### Step 5: The board-read admission, tests first
 
 `BoardReadGuardTest` cases for the two new paths (POST only, no query string)
-and `BoardReadTokenScopeTest` cases end to end: `/rd` and `/wait` on the two
+and `BoardReadTokenScopeTest` cases end to end (written before RDR-265 Step 3 added `session/state` to the admitted subspaces): `/rd` and `/wait` on the two
 subspaces admitted; another subspace, a mismatched `keys_pattern`, an
 `announce` spec, `/rdp`, `/out`, `/in` and `/subspace_list` refused with 403
 naming `board-read`; `timeout_s` above the cap gets the existing 400. A third parked call by one board-read bearer gets 429 `BoardReadParkCap` naming the limit, and a test parks the two-call limit against the per-bearer key from `RequestContext.Principal`. The
@@ -1153,8 +1182,10 @@ None.
 - **Scenario**: a `board-read` bearer parks three calls, and a tenant token parks three: **Verify**: the third `board-read` call gets 429 `BoardReadParkCap` naming the limit, and a `board-read` call that returns at once (no park) is not counted; the tenant's third call parks normally: `rd` and `wait` park with no claimant, so the per-claimant cap of four (which applies to `in`) does not apply to them, and only the global cap of 16 does.
 - **Scenario**: each notice of a write, against the write's last statement: **Verify**: each notice's `created_at` is not earlier than the `clock_timestamp()` that `NoticeStampOrderListener` reads on the same connection at the end of the write's last non-notice statement (statement order, not a clock read after the HTTP call).
 - **Scenario**: an import of 501 notices in one transaction, to `threads`; **Verify**: 500 upsert notices, then one `op: reconcile` notice with a null title and `ts`, and one `memory_notice_cap` line with `reason=write_limit`.
-- **Scenario**: a look-back window of 601 notices (two full pages and a short third); **Verify**: the reader reads all 601 through three pages, dedupes on tuple id, and does not re-list.
-- **Scenario**: a look-back window of 1,000 notices (more than the budget of three full pages); **Verify**: the reader stops after the third page, re-lists the project with `GET /v1/memory/list`, and moves its cursor to the newest row it has read.
+- **Scenario** (consumer-owned; not run in the engine suite): a look-back window of 601 notices (two full pages and a short third); **Verify**: the reader reads all 601 through three pages, dedupes on tuple id, and does not re-list.
+- **Scenario** (consumer-owned; not run in the engine suite): a look-back window of 1,000 notices (more than the budget of three full pages); **Verify**: the reader stops after the third page, re-lists the project with `GET /v1/memory/list`, and moves its cursor to the newest row it has read.
+
+The two reader scenarios above belong to the consumer, the labrun board panel, whose reader this RDR does not build. They are `host.test_lab_sessions` `NoticeWindowTest` in labrun (labrun-916r.24, PR #262): `test_601_notices_are_read_through_three_pages_deduped_and_not_re_listed` and `test_1000_notices_stop_after_page_three_re_list_and_the_cursor_goes_to_the_newest_row_read`, as nexus-mm7xj.9 assigned them. Every other scenario in this plan is an engine test.
 - **Scenario**: two notices from one write: **Verify**: they are compared as a set; their order is asserted only against notices of a second write.
 
 ## Validation
@@ -1163,20 +1194,40 @@ None.
 
 1. **Scenario**: the Minimum Viable Validation.
    **Expected**: passes against Postgres in the engine suite.
-2. **Scenario**: every Test Plan case.
+2. **Scenario**: every engine-owned Test Plan case (all but the 601- and
+   1,000-notice reader scenarios, which are the consumer's, labrun PR #262).
    **Expected**: passes; the source scan and the reflection test classify
    every `nexus.memory` writer.
 3. **Scenario**: the deployed engine with the panel reading.
    **Expected**: over the first week the panel's hourly reconcile finds no
    change the notices missed, or each one it finds is explained by a
    `memory_notice_failed` line, a `memory_notice_cap` line, or the late-commit window.
+   **Status at close (2026-12-16)**: met. The week-one report is recorded on
+   nexus-mm7xj.9. Over 124 hourly reconciles one found changes (2026-12-16
+   03:21:38Z, six writes), and the next ordinary notice pass named all six 1 to
+   3 s later: the reconcile ran ahead of delivery, and no notice was missed. The
+   cloud engine log (CloudWatch `/conexus/dev/engine`, 2026-12-09 14:37Z to
+   2026-12-16 16:00Z, read in a window Sam opened) has 0 `memory_notice_failed`
+   and 0 `memory_notice_cap` lines; the positive control, the engine's boot line
+   `tuple_template_registry_loaded`, appears 8 times in the same window. The
+   panel's 505 503s of 2026-12-12 10:06Z-23:04Z did not come from the engine:
+   its access log for that span shows 45,585 `POST /v1/tuples/wait` answered
+   200, 3 answered 401 and none answered 503. They were the edge's own
+   long-poll admission refusals (conexus-oqed): with 24 edge permits, a
+   parked `/wait` past the 24th was refused 503 with `Retry-After: 2` without
+   reaching the engine. The fix (edge pool 48, engine park cap 64) went live
+   2026-12-13 14:18Z (T2 conexus/oqed-longpoll-rollout-2026-12-13). Nothing
+   in this RDR's code caused them.
 
 ### Performance Expectations
 
 No target is set. Phase 1 Step 4 measures the added time of a `threads` write
 with notices and records it with the review. The comparison that motivates the
-change is not a throughput claim: a quiet board costs the reader a parked read
-instead of a list call a minute.
+change is latency, not throughput: a change reaches the reader about a second
+after its commit instead of at the next one-minute poll (one observation,
+2026-12-09, nexus-mm7xj.9). Call volume was not measured. The reader's look-back
+`rd` after each return (reader step 4) means the call count can rise even though
+each call is cheaper than a list call.
 
 ## Finalization Gate
 
@@ -1188,6 +1239,7 @@ instead of a list call a minute.
 
 No conflict was found between a research record and a design statement, but
 four points need the reader's attention, and one is a tension inside the RDR.
+(Gate-time record; measured at close, see Critical Assumption 5.)
 
 1. Prerequisites says "All Critical Assumptions verified", while two Critical
    Assumptions (the look-back window and the write-path cost) are marked
@@ -1228,7 +1280,7 @@ sequence behaviour (264-research-7, used only to reject an option).
 
 ### Assumption Verification
 
-Of the five Critical Assumptions, three are verified by source search
+(Gate-time record; measured at close, see Critical Assumption 5.) Of the five Critical Assumptions, three are verified by source search
 (in-transaction tuple write, savepoint recovery, completeness of the write
 census; 264-research-2, -3, -4) and two are not:
 
@@ -1245,7 +1297,8 @@ census; 264-research-2, -3, -4) and two are not:
   and without notices, and one 500-notice import, and records the numbers in the bead before review.
 
 These two will be measured during implementation, not before it begins; the
-Prerequisites checkbox says so and names them.
+Prerequisites checkbox says so and names them. (Gate-time record; measured at
+close, see Critical Assumption 5.)
 
 Research records that are documented, not verified (classification
 `documented`, method `docs_only`): 264-research-1 (the consumer's constraints),
@@ -1307,8 +1360,12 @@ Validation and is not a substitute for it.
 - **Licensing**: N/A. No third-party code or library is added.
 - **Deployment model**: engine-service release through the `engine-release`
   skill, in the first tag after `engine-service-v0.1.208` that carries this work, with no client release needed to serve (Phase 2 Activation Step 1).
-  Both modes (local and cloud) run the same engine, so the behaviour is the
-  same in each. Rollback is an engine rollback; nothing in the database needs
+  Both modes (local and cloud) run the same engine, so the engine's behaviour is
+  the same in each. The cloud edge sits in front of the engine and has its own
+  long-poll admission: it had 24 permits on 2026-12-12, and a parked `/wait`
+  past the 24th got 503 with `Retry-After: 2` at the edge, never reaching the
+  engine. conexus-oqed raised the edge pool to 48 on 2026-12-13 (Validation,
+  item 3). Rollback is an engine rollback; nothing in the database needs
   undoing (Failure Modes).
 - **IDE compatibility**: N/A. No editor or IDE surface is touched.
 - **Incremental adoption**: the panel keeps polling until the engine tag is
@@ -1318,7 +1375,7 @@ Validation and is not a substitute for it.
   onward, with no per-reader switch.
 - **Secret/credential lifecycle**: no new credential. The existing `board-read`
   token (kp0xx) is widened to two read-only tuple routes held to two named
-  subspaces; its issue, storage and rotation are kp0xx's and are unchanged. A
+  subspaces (RDR-265 Step 3 later added `session/state`); its issue, storage and rotation are kp0xx's and are unchanged. A
   `board-read` token still cannot write (no `out`, no `announce`). A `board-read` bearer may hold at most two parked calls at once, and a third gets 429; the count is kept per bearer, keyed on the `credentialHash` of `RequestContext.Principal` (264-research-32). Notices carry
   titles but no content; a title can still be sensitive, and the tenant scoping
   in 264-research-9 keeps another tenant from reading it.
@@ -1358,7 +1415,7 @@ to Prior RDRs table carries several lines that restate the Research Findings.
 - `service/src/test/java/dev/nexus/service/TupleAnnounceTest.java:425` (the late-commit skip), `MemoryRepositoryQuarantineReadPathTest.java` (the reflection-derived path test)
 - nexus-kp0xx, merged to develop as `1de72d4a2d` (its branch was `origin/feature/nexus-kp0xx-board-read-scope` `189c297b63`): `BoardReadGuard.java`, `AuthFilter.java:348-356` on develop (the branch lines were 337-347), `docs/wire-contract-pending.md` board-read entry
 - `scripts/file_size_ratchet.py`, `scripts/file-size-exceptions.txt`
-- T2 `nexus_rdr/264-research-1` to `264-research-36` (the table in Investigation lists each)
+- T2 `nexus_rdr/264-research-1` to `264-research-55`, 55 records (the table in Investigation lists each)
 - Beads: nexus-mm7xj (this RDR), nexus-kp0xx (the board-read scope)
 
 ## Revision History
@@ -1366,3 +1423,16 @@ to Prior RDRs table carries several lines that restate the Research Findings.
 - 2026-12-06: Gate round 1 — PASSED (0 Critical, 7 Significant, 0 ship-blocker(s)); blob `ea4ccee4f87e`; critique `nexus_rdr/264-gate-critique-2026-12-06-r1`.
 - 2026-12-06: Gate round 2 — PASSED (0 Critical, 3 Significant, 0 ship-blocker(s)); blob `4bbf042f9992`; critique `nexus_rdr/264-gate-critique-2026-12-06-r2`.
 - 2026-12-06: Gate round 3 — PASSED (0 Critical, 0 Significant, 0 ship-blocker(s)); blob `eb504f0feac7`; critique `nexus_rdr/264-gate-critique-2026-12-06-r3`.
+- 2026-12-09: Post-gate amendments follow, one line each. They were made against the gated blob `eb504f0feac7` while Phase 1 was built (wording list on nexus-mm7xj.6 and .7, T2 `nexus_rdr/264-close-critique-2026-12-16` Significant 1) and landed on develop with the RDR in `f2a714e8a3`. They are not a gate round.
+- 2026-12-09: `MemoryNotices.post` catches only `TupleException` and `DataAccessException`, inside its savepoint, so the "never throws" claim is gone and any other exception propagates and rolls the write back. One savepoint covers every notice of one `post` call, and a reconcile notice takes its own (`f2a714e8a3`).
+- 2026-12-09: A client `/wait` with `announce` (row-level or per-subscriber) on `notice/memory/<project>` is refused 403 `reserved_template` before the repository stamps a row, as `out` and `ack` are. Round 1 review finding CR-S1; code in `32d4a07726`.
+- 2026-12-09: A `board-read` `/rd` or `/wait` admits an empty `keys_pattern` `{}` as equal to an absent or null one (code in `938bebf988`, `BoardReadGuard.admitsTupleBody`). The gated text said the pattern is absent or exactly `{"project": <that project>}`.
+- 2026-12-09: The per-write limit is stated per subspace, and the latency bound is 1,002 inserts across the two subspaces (500 notices and one reconcile to each), not 501. The premise that each census path writes one project is dropped: `importBatch`, `expire` and `mergeMemories` can name both (`f2a714e8a3`). The measured bound is under Critical Assumptions.
+- 2026-12-09: The park-cap refusal text says that only `BoardReadParkCapException` renders the empty probe shape, and that `ParkCapExceeded` has no such catch and is unchanged. The gated text said the refusal returns the empty probe shape "as `ParkCapExceeded` does" (`f2a714e8a3`).
+- 2026-12-09: The client gains a typed error, `BoardReadParkCapError`, for the 429, and the `TupleError` classes move to `nexus.db.t2.tuple_errors`, which `http_tuple_store` re-exports. The gated text said the client changes help text only (`f2a714e8a3`; code in `1b6f1c4fa6` and `12363a27de`).
+- 2026-12-09: The 2 s `lock_timeout` covers the whole `post()` call, the main notice inserts included, and stays through the reconcile insert; reconcile locks are taken in sorted project order; `maintainTenant` is a write that serialises a tenant's writers on one row (`f2a714e8a3`; code in `0652fb3e1c`).
+- 2026-12-09: The release-hold wording is dropped. `service-tokens-008` and `catalog-054-1` both shipped in `engine-service-v0.1.208`, so the engine tag is the first one after it that carries this work (`f2a714e8a3`).
+- 2026-12-09: Built facts added to the design: `DrainWrite` is package-private in `TupleWritesWithin`; two test seams live in production classes (`ExecuteListenerSeam`, `MemoryNotices.Probe`); three signatures change beyond the import move (`MemoryHandler`'s constructor, `TenantDataRoutes.register`, `IdentityRepository`'s constructors) (`f2a714e8a3`).
+- 2026-12-09: The reader's loop takes the tail cursor first and reconciles second, so a write between the two is read by the first wait and not left to the look-back. This matches the panel's reviewed reader (labrun PR #262) and gate round 3 observation 6; the "restarted reader reconciles and reads from the tail" sentence changes to match (`e66ab3f5e3`).
+- 2026-12-16: Close edits: Critical Assumption 5 and the Prerequisites box ticked from the nexus-mm7xj.4 measurement; Assumption 4 stays open with its evidence stated; the 601- and 1,000-notice reader scenarios marked consumer-owned; the References count corrected to 55; a pointer to RDR-265 Step 3 added where the admission is said to cover exactly the two notice subspaces; the week-one status recorded under Validation item 3.
+- 2026-12-16: Second close edits: Gap 1's delivered benefit restated as latency, with call volume stated as unmeasured; the edge's long-poll admission added to Deployment model and Risks; RDR-265 Step 3 pointers added at the remaining admission sites; gate-time text marked as such; Critical Assumption 4's disposition recorded as pending.

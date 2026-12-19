@@ -41,6 +41,11 @@ import pytest
 from nexus.cli import main
 from tests.test_cli_reference_coverage import walk
 
+#: Roots this file reads that scripts/meta_tests.py's trace cannot see: a python -c taken from lesson 8, run on a
+#: temporary directory (the lesson files are its subject), and the MCP tool and CLI modules it loads by import
+#: (importlib.import_module of nexus.mcp.*, the click tree), which the trace leaves out.
+META_SCANS = ("conexus/skills/tutorial/lessons", "src/nexus")
+
 pytestmark = pytest.mark.lint
 
 _REPO = Path(__file__).resolve().parents[1]

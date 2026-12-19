@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -95,6 +96,17 @@ _WAIT = ("then call `wait_agent`: it sleeps until a message arrives or its timeo
          "because the child's final answer comes to you as a message (if it woke without one, call it again)")
 
 
+def _parent_stores(role: str) -> str:
+    """What the parent does with a reviewer's record: the reviewer writes none, so the parent builds it and stores it as itself."""
+    return (f"A `{role}` reviewer writes no record to Nexus (it returns one in its final message), so once you accept its verdict "
+            f"you store the record yourself, as you: build it from that message's `## Gate record` section with "
+            f"`mcp__nexus__procedure_run(name=\"gate_record\", args={{...}})` (the section's `kind`, `bead`, `sha`, `outcome` and "
+            f"`round`, its record text as `body`, `rdr` when the bead serves one, and `role` set to `{role}`, which keeps the two "
+            f"reviewers' round-2 records under different titles), then write it with `mcp__nexus__memory_put` passing the returned "
+            f"`project`, `title`, `tags` and `content` unchanged and no `ttl`. When a reviewer's final message has no `## Gate record` "
+            f"section, build the record from that reviewer's Verdict and findings, still passing `role`.")
+
+
 def _spawn(role: str | None, roles: dict[str, tuple[str, ...]]) -> str:
     """The Codex form of dispatching a role: independent child, agent profile or role skill, brief, restrictions, wait."""
     base = 'call `spawn_agent` with `fork_turns` set to `"none"` (the default forks your whole conversation and ends independence)'
@@ -112,16 +124,17 @@ def _spawn(role: str | None, roles: dict[str, tuple[str, ...]]) -> str:
              f"pass `--committed-only` for a review of the committed tree alone, and the child checks all of it before it "
              f"reviews; a tracked file you deleted is pinned with `--pin` as DELETED). The reviewers may share the worktree, "
              f"so leave nothing in it while they run. When you dispatch both reviewers, pass what has come back to `nx codex "
-             f"review-collect --child <task_name> --child <task_name> --sent <task_name>...` with every final message on standard "
+             f"review-collect --revision <the full revision the brief names> --child <task_name> --child <task_name> --sent <task_name>...` with every final message on standard "
              f"input, each after a header line `=== verdict <task_name> ===` (`=== failed <task_name> ===` for a child that closed "
              f"or errored with no verdict). Name with `--sent` each child whose message you pipe in, and no other: the command "
              f"refuses input whose headers are not exactly those children, because a child's own text may contain a line that "
              f"imitates another child's header. Pipe it with `printf %s '<text>' | nx codex review-collect ...` (write each `'` inside the text as "
              f"`'\\''`; use no here document, because a read-only parent's shell cannot create the temporary file it needs). It "
              f"writes no file, so it runs in a read-only parent; call "
-             f"it again with all the messages known each time. Act on the first word it prints: HOLD (a target mismatch), "
+             f"it again with all the messages known each time. Act on the first word it prints: HOLD (a target mismatch, or a verdict without the exact `TARGET_OK` line review-check prints for that revision: dispatch "
+             f"a new reviewer for that child only, resend the sibling's verdict, and call again with the new reviewer named in `--child` and `--sent` in place of the ended one), "
              f"FAILED (no verdict, or no `## Verdict` block), WAIT (call `wait_agent` again) or DONE. Hold on every verdict "
-             f"until it prints DONE. " if role in READ_ONLY_ROLES else "")
+             f"until it prints DONE. {_parent_stores(role)} " if role in READ_ONLY_ROLES else "")
     return (base + f", a unique `task_name` (lowercase letters, digits and underscores only; a finished child keeps its name, "
             f"so each dispatch needs its own) that begins `{name}_` and ends with the round number, `{name}_r1` for the first "
             f"dispatch and `{name}_r2` for a confirmation pass (never reuse a name){effort}, and a `message` as follows. "
@@ -131,9 +144,65 @@ def _spawn(role: str | None, roles: dict[str, tuple[str, ...]]) -> str:
             f"the profile is already the child's whole role, so the message carries the brief alone and does not name a role "
             f"skill. When `spawn_agent` does not list it, omit `agent_type` and have the message tell the child to open and "
             f"follow the `{plugin}:{role}` role skill (Codex reads no `$skill` mention in a spawn message, so name the skill, "
-            f"give the path of that skill's SKILL.md from your own skill list, and have the child read it), then carry the "
+            f"give the path of that skill's SKILL.md from your own skill list, and have the child read its SKILL.md and every "
+            f"`full-skill-N.md` it lists), then carry the "
             f"brief. Either way the message states the role's tool restrictions as text (the child has all your tools; "
             f"{restrict}), {_WAIT}")
+
+
+#: A reviewer writes no record in Codex, so a skill that tells its reader what the reviewer produces says that the reader, its parent,
+#: stores it. Each entry is an exact replacement; the build fails when the source no longer holds the text (nexus-c6t9v.2.18).
+_PARENT_HEADER = ("The substantive-critic agent writes nothing to Nexus in Codex; it returns these in its final message and you, "
+                  "its parent, store them as yourself")
+PARENT_STORES: dict[str, list[tuple[str, str]]] = {
+    "substantive-critique": [
+        ("Outputs generated by the substantive-critic agent:", _PARENT_HEADER + ":"),
+        ("and `role` as the value you pass as `agent=`;", "and `role` set to `substantive-critic`;"),
+        ("the critique as `body`", "the `## Gate record` section of the critic's final message as `body`"),
+        ('- **T1 scratch**: Critique notes during analysis via scratch tool: action="put", content="Critique note: {finding}", '
+         'tags="critique,review" (promoted to T2 on completion)',
+         "- **T1 scratch**: none from the critic, which writes no scratch note"),
+        ("- [ ] T2 memory updated with session findings (if multi-session work)",
+         "- [ ] The gate record is stored by you from the critic's `## Gate record` section (the critic stores none)"),
+        ("**Session Scratch (T1)**: Agent uses scratch tool for ephemeral working notes during the session. Flagged items "
+         "auto-promote to T2 at session end.",
+         "**Session Scratch (T1)**: the critic only reads it."),
+    ],
+    "rdr-gate-checklist": [("Outputs generated by the substantive-critic agent (Layer 3):", _PARENT_HEADER + " (Layer 3):")],
+    "rdr-fix-checklist": [("Outputs generated by the substantive-critic agent (fix check):", _PARENT_HEADER + " (fix check):")],
+    "orchestration": [
+        ("Each reviewer's confirmation is its own T2 record: the reviewers pass `role` to `gate_record`, so the two titles differ "
+         "and both stay readable.",
+         "Each reviewer's confirmation is its own T2 record, which you store from the reviewer's `## Gate record` section (a Codex "
+         "reviewer writes none): pass `role` (`code-review-expert` or `substantive-critic`) to `gate_record`, so the two titles "
+         "differ and both stay readable.")],
+    "orchestration/reference.md": [
+        ("(the value the writer passes as `agent=`)", "(the reviewer's role name, `code-review-expert` or `substantive-critic`)"),
+        ("because the code reviewer and the critic each write a round-2 confirmation of one commit",
+         "because you store one round-2 confirmation for the code reviewer and another for the critic on one commit")],
+}
+
+
+#: The keys of ``PARENT_STORES`` that a build has applied; a build of this repository refuses to finish with one
+#: missing (a renamed skill). A build of another tree (a test fixture) carries only some skills, so it is not checked.
+_PARENT_APPLIED: set[str] = set()
+
+
+def _assert_parent_stores_applied() -> None:
+    unused = sorted(set(PARENT_STORES) - _PARENT_APPLIED)
+    if unused:
+        raise ValueError(f"PARENT_STORES entries that no rendered file used: {unused}; the skill or file was renamed or removed")
+
+
+def _parent_stores_text(key: str, text: str) -> str:
+    """*text* of the skill (or file) *key* with its reviewer-writes sentences turned into 'you, the parent, store it'."""
+    for old, new in PARENT_STORES.get(key, ()):
+        if text.count(old) != 1:
+            raise ValueError(f"expected one {old!r} in {key}, found {text.count(old)}: the source moved, update PARENT_STORES")
+        text = text.replace(old, new)
+    if key in PARENT_STORES:
+        _PARENT_APPLIED.add(key)
+    return text
 
 
 def _by_role(template: str):
@@ -388,6 +457,125 @@ def _board_lesson(body: str) -> str:
         "mail alone if it was not acknowledged.")
 
 
+#: Codex 0.179.0-alpha.5.1 injects a selected plugin skill as its first 8,000 BYTES (frontmatter included) and says nothing when it
+#: cuts, and one shell tool call returns at most 40,000 characters of output (measured on this build with gpt-5.5: a 32 KB file comes
+#: back whole, a 48 KB one is cut to 40,000 with a "Warning: truncated output" line at the head of the output; the cap is unverified
+#: for other models; nexus-kw1qs, tests/test_codex_skill_window.py). ``PART_BYTES`` is 16,000 because three parts of that size in one
+#: command would pass the cap, so the stub says to read each part on its own. So a skill whose rendered text is over
+#: ``SKILL_TARGET_BYTES`` (the first cap less a margin) is written as a stub SKILL.md, the same frontmatter and an instruction to
+#: read its parts in order, and the rendered text goes unchanged into parts of at most ``PART_BYTES`` each (the framing lines below
+#: included), split at a heading, else a blank line, else a line end. The parts sit beside SKILL.md, not under ``references/``, so
+#: every relative link in the text still resolves; Codex lists a skill only by its SKILL.md.
+SKILL_INJECT_CAP_BYTES: int = 8000
+SKILL_TARGET_BYTES: int = 7000
+PART_BYTES: int = 16000
+PART_NAME: str = "full-skill-{n}.md"
+#: A region of a skill's rendered text between these two lines is copied into its stub (the rules that must hold even when the model
+#: reads nothing else). The markers stay in the text: an HTML comment.
+#: ``scripts/codex/hard-stops/<skill>.md`` holds a region (markers included) that the renderer puts at the head of that skill's text. A
+#: skill's rules are marked here, on the Codex side, so the Claude skill sources stay as they are.
+HARD_STOPS_DIR: Path = ADAPTERS / "hard-stops"
+HARD_STOPS_OPEN: str = "<!-- hard-stops -->\n"
+HARD_STOPS_CLOSE: str = "<!-- /hard-stops -->\n"
+_HARD_STOPS = re.compile(re.escape(HARD_STOPS_OPEN) + r"(.*?)" + re.escape(HARD_STOPS_CLOSE), re.S)
+
+
+def _tail_line(name: str, k: int, n: int) -> str:
+    return f"Next: {PART_NAME.format(n=k + 1)}" if k < n else f"End of skill {name}"
+
+
+def _part_head(name: str, k: int, n: int) -> str:
+    """The two lines that open part *k* of *n*, and the blank line after them."""
+    return (f"Part {k} of {n} of {name}\nThis part ends with the line `{_tail_line(name, k, n)}`. If this output begins with "
+            f"`Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.\n\n")
+
+
+def _part_tail(name: str, k: int, n: int) -> str:
+    return f"\n\n{_tail_line(name, k, n)}\n"
+
+
+def _frame(payload: str, name: str, k: int, n: int) -> str:
+    return _part_head(name, k, n) + payload + _part_tail(name, k, n)
+
+
+def _split_parts(text: str, limit: int = PART_BYTES) -> list[str]:
+    """``text`` as consecutive pieces of at most ``limit`` UTF-8 bytes whose concatenation is ``text``. A piece ends before a heading
+    line when one falls in its second half, else after a blank line, else after any line end, else at a character boundary."""
+    lines = text.splitlines(keepends=True)
+    parts: list[str] = []
+    piece: list[str] = []
+    size = 0
+
+    def flush(upto: int) -> None:
+        nonlocal piece, size
+        parts.append("".join(piece[:upto]))
+        piece = piece[upto:]
+        size = sum(len(x.encode("utf-8")) for x in piece)
+
+    for line in lines:
+        while len(line.encode("utf-8")) > limit:  # a single line longer than a part: cut it at a character boundary
+            room = limit - size
+            cut = len(line.encode("utf-8")[:max(room, 0)].decode("utf-8", "ignore")) if room > 0 else 0
+            if cut == 0:
+                flush(len(piece))
+                continue
+            piece.append(line[:cut])
+            flush(len(piece))
+            line = line[cut:]
+        n = len(line.encode("utf-8"))
+        while piece and size + n > limit:
+            sizes = [len(x.encode("utf-8")) for x in piece]
+            heads = [i for i, x in enumerate(piece) if i and x.startswith("#") and sum(sizes[:i]) * 2 >= limit]
+            blanks = [i + 1 for i, x in enumerate(piece) if x.strip() == "" and i + 1 < len(piece) and sum(sizes[:i + 1]) * 2 >= limit]
+            flush(heads[-1] if heads else blanks[-1] if blanks else len(piece))
+        piece.append(line)
+        size += n
+    if piece:
+        flush(len(piece))
+    return [x for x in parts if x]
+
+
+def _hard_stops(text: str) -> str:
+    """The regions of *text* marked as hard stops, in order, one blank line apart ("" when it has none)."""
+    return "\n".join(m.strip("\n") + "\n" for m in _HARD_STOPS.findall(text))
+
+
+def _skill_files(text: str) -> dict[str, str]:
+    """The files of one rendered skill, by name: SKILL.md alone when it fits, else its stub and the numbered parts."""
+    if len(text.encode("utf-8")) <= SKILL_TARGET_BYTES:
+        return {"SKILL.md": text}
+    raw = text.split("---\n", 2)[1]
+    front = "---\n" + raw + "---\n"
+    name = next(line.removeprefix("name: ").strip() for line in raw.splitlines() if line.startswith("name: "))
+    # the framing of a part is at most this long (a three-digit number of parts is far past what a skill reaches)
+    overhead = max(len((_part_head(name, k, 999) + _part_tail(name, k, 999)).encode("utf-8")) for k in (998, 999))
+    payloads = _split_parts(text, PART_BYTES - overhead)
+    assert len(payloads) < 100, f"{name}: {len(payloads)} parts"
+    parts = {PART_NAME.format(n=i): _frame(payload, name, i, len(payloads)) for i, payload in enumerate(payloads, 1)}
+    listed = ", ".join(f"`{n}`" for n in parts)
+    first = next(iter(parts))
+    many = len(parts) > 1
+    where = (f"{'these files, which sit' if many else 'this file, which sits'} in the directory that contains this SKILL.md "
+             "(the `<path>` line above this text gives this SKILL.md's path)")
+    if many:
+        how = (f"Read every part, in that order, from the first line to the last, with a shell command of its own for each, such as "
+               f"`cat <that directory>/{first}`, before you act on this skill. Never read two parts in one command: the tool cuts a long "
+               f"output. Each part starts with `Part k of {len(parts)} of {name}` and ends with `Next: full-skill-<k+1>.md`, or with "
+               f"`End of skill {name}` for the last.")
+    else:
+        how = (f"Read it from the first line to the last, with a shell command such as `cat <that directory>/{first}`, before you act "
+               f"on this skill. It starts with `Part 1 of 1 of {name}` and ends with `End of skill {name}`.")
+    stub = (f"This skill is long, and Codex shows only the start of a long skill file, so its full text is in {where}: {listed}. {how} "
+            "Output that begins with `Warning: truncated output`, or that does not end with that last line, is cut: read the part again "
+            "in line ranges, such as `sed -n '1,100p' <file>`, then 101 to 200, and so on. If you cannot read every part, or a part "
+            "still shows a truncation marker, stop and tell the user, or, as a spawned child with no user, report it as your result: "
+            "take no action this skill describes (no write, send, push, delete, install or Nexus claim or acknowledge). Do not act on "
+            "the description alone.\n")
+    if stops := _hard_stops(text):
+        stub += f"\nHard stops, which hold whatever else you read (they are repeated in the full text):\n\n{stops}"
+    return {"SKILL.md": front + "\n" + stub, **parts}
+
+
 def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]]) -> str:
     _, raw, body = path.read_text(encoding="utf-8").split("---\n", 2)
     # Command argument hints follow Claude syntax and can be invalid YAML.
@@ -425,20 +613,22 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]])
         body = body.rstrip() + "\n" + (ADAPTERS / "setup-servers.md").read_text(encoding="utf-8")
     header = _adapt(json.dumps(description, ensure_ascii=False), roles).strip()
     guidance = (ADAPTERS / "guidance.md").read_text(encoding="utf-8")
-    body = _adapt(body.lstrip(), roles)
+    body = _parent_stores_text(name, _adapt(body.lstrip(), roles))
     if name == "orchestration":
         body = _host_line(body, "To send a directive or other message",
             "For your own active Codex child use `send_message` with its task name or agent ID, then `wait_agent` "
             "for its reply. For Nexus mail, have the recipient confirm its own `mailbox/i…` with "
             "`mcp__nexus__tuple_subscriptions`. Never address Nexus mail to a Codex task name or thread UUID. "
             "Follow `$conexus:peer-messaging` for host delivery and `$conexus:mailbox` for claims.")
+    if (stops := HARD_STOPS_DIR / f"{name}.md").exists():
+        body = stops.read_text(encoding="utf-8") + "\n" + body
     if role:
         guidance += (f"\n**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** "
                      f"{roles[name][1]}.\n")
     if role and name in READ_ONLY_ROLES:
         # The skill is the fallback when no profile is installed, so it carries the profile's rule and trims, not a mandatory write.
         assert PERSIST_SENTENCE in guidance, "the shared guidance no longer says how a note is kept; update PERSIST_SENTENCE"
-        guidance = guidance.replace(PERSIST_SENTENCE, READ_ONLY_SCRATCH) + "\n" + reviewer_rule(nexus_write_tools())
+        guidance = guidance.replace(PERSIST_SENTENCE, READ_ONLY_SCRATCH) + "\n" + reviewer_rule(nexus_write_tools(), marked=True)
         body = _reviewer_trim(body)
     return f"---\nname: {name}\ndescription: {header}\n---\n\n{guidance}\n{body}"
 
@@ -494,15 +684,18 @@ def nexus_write_tools(root: Path = ROOT) -> tuple[str, ...]:
     return tuple(sorted("mcp__" + server.replace("-", "_") + "__" + tool for server, tools in served.items() for tool in tools))
 
 
-def reviewer_rule(write_tools: tuple[str, ...]) -> str:
-    """The read-only rule of the two reviewer profiles; the tools it forbids are the servers' non-read-only ones."""
+def reviewer_rule(write_tools: tuple[str, ...], marked: bool = False) -> str:
+    """The read-only rule of the two reviewer profiles; the tools it forbids are the servers' non-read-only ones. With *marked*,
+    the paragraphs that must hold when nothing else is read sit between hard-stop markers (a skill's stub copies them)."""
+    assert write_tools, "no Nexus write tool was listed: the reviewer rule would forbid nothing"
     mixed_names = {f"mcp__nexus__{name}" for name in READ_ACTIONS}
     listed = ", ".join(f"`{t}`" for t in write_tools if t not in mixed_names)
     mixed = "; ".join(f"`mcp__nexus__{name}` has read and write actions: its {', '.join(f'`{a}`' for a in actions)} actions are yours "
                       f"and every other action is not" for name, actions in READ_ACTIONS.items())
+    o, c = (HARD_STOPS_OPEN, HARD_STOPS_CLOSE) if marked else ("", "")
     return f"""{REVIEWER_RULE_TITLE}
 
-You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, `push`, `stash`, `checkout` or `reset`, no
+{o}You are a read-only reviewer. Change no file: no edits, no `git add`, `commit`, `push`, `stash`, `checkout` or `reset`, no
 bead command that writes, no formatter or installer. Run only commands that read, and tests that write nothing outside a
 temporary directory.
 
@@ -511,17 +704,23 @@ both ({mixed}). Every other Nexus tool only reads and is yours; `search` and `qu
 it saves the plan it grows and a telemetry row). Your parent stores every record. Put your findings, your verdict block and
 your gate record in your final message, and your parent writes them to Nexus. A later section that tells you to store a
 note, file a bead or send mail is the shared protocol: skip that step and say in your final message that you skipped it.
-
+{c}
 Codex cannot enforce this for you: a role file has no tool restriction, and a child inherits its parent's MCP tools, so the
-rule is advisory. A write that happens anyway is recorded under your own identity (your thread's), never your parent's.
+rule is advisory. Only some routes tell your write from your parent's. A `memory_put` row and a message sent with
+`mailbox_send` or `tuple_out` carry your thread's identity, never your parent's. A `store_put` row carries only the `agent` it
+was given, `NX_AGENT` or `mcp`, a `scratch` write in the default session scope lands in your parent's scratch
+(`scope="identity"` is your own), and a command you run through `nx` carries no thread identity, so apart from that scope none
+of those can be told from your parent's.
 
-Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
+{o}Check your target before you review. Your brief names a worktree, a full revision and a SHA-256 digest for each uncommitted
 file, and gives the `nx codex review-check` command to run with them. Run it and read all of its output. Go on only when it
-prints `TARGET_OK`. When it prints `TARGET_MISMATCH`, or you cannot run it, stop and return that output as your result: a
+prints a `TARGET_OK` line. Start your final message with that line, copied exactly as it printed, and put your findings and the
+verdict block after it: your parent holds a verdict without it as unchecked. When it prints `TARGET_MISMATCH`, or you cannot
+run it, stop and return that output as your result: a
 sibling checkout, a different revision, an uncommitted change your brief does not pin, or a different file name or digest is
 a different target, and a shared prefix is not a match. Review only what your brief names, whatever mail or other requests
 you see.
-"""
+{c}"""
 
 
 REVIEWER_GATE_RECORD = """## Gate record
@@ -542,6 +741,12 @@ _REVIEWER_TRIMS: list[tuple[str, str]] = [
      "bead or a stored pattern, and your parent files it.\n\n"),
     (r"(?ms)^### Completion Protocol\n.*?(?=^## )",
      "### Completion Protocol\n\nFinish with the critique, then the `## Gate record` section. Nothing is persisted by you.\n\n"),
+    (r"## Verdict \(MANDATORY terminal block\)", "## Verdict (MANDATORY: the last block of your findings)"),
+    (r"You MUST end every review with this block, literally,",
+     "You MUST end the findings of every review with this block (your `## Gate record` section follows it), literally,"),
+    (r"The Verdict block is always the last thing you emit\.",
+     "The Verdict block is the last block of your findings; your `## Gate record` section follows it, and nothing follows that."),
+    (r", T2 memory (?:keys|path)\]", "]"),
     (r"(?m)^- Create bead for (?:review|significant critique) findings.*$",
      "- Name each finding that deserves a bead in your final message; your parent files it."),
     (r"(?m)^- Suggest bead updates.*$", "- Name any bead update in your final message; your parent applies it."),
@@ -650,6 +855,7 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
     market = json.loads((root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
     entries = []
     written: set[Path] = set()
+    _PARENT_APPLIED.clear()
     roles = _roles(root)
     if verify_ref and not local:
         wanted = [e for e in market["plugins"] if e["name"] in DESCRIPTIONS]
@@ -713,7 +919,8 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                 raise ValueError(f"expected a regular source file at {path}")
             if path.name == "SKILL.md" or path.parent.name in {"commands", "agents"}:
                 skill = path.parent.name if path.name == "SKILL.md" else path.stem
-                write(package / "skills" / skill / "SKILL.md", _skill(path, skill, path.parent.name == "agents", roles))
+                for file, text in _skill_files(_skill(path, skill, path.parent.name == "agents", roles)).items():
+                    write(package / "skills" / skill / file, text)
                 if path.parent.name == "agents":
                     write(package / "agents" / f"{ROLE_PREFIX}{skill}.toml", _role_toml(path, skill, roles, f"{source['path']}/{rel}"))
                 # Claude keeps a user-only skill out of the model's list; Codex does that through this policy file.
@@ -729,7 +936,7 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                 data = _board_lesson(data)
             # The orchestration and RDR skills link to the pipeline order in registry.yaml.
             if path.suffix == ".md" or path.name in {"registry.yaml", "sequential_thinking.py"}:
-                data = _adapt(data, roles if path.suffix != ".py" else None)
+                data = _parent_stores_text(rel.removeprefix("skills/"), _adapt(data, roles if path.suffix != ".py" else None))
             if path.name == "brief.py":
                 # The Codex setup workflow has no Claude settings dependency.
                 start = data.index("def allow_rules()")
@@ -741,8 +948,17 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
                 data = data[:start] + ready + data[end:]
             write(package / rel, data, bool(path.stat().st_mode & 0o111))
 
+    if root.resolve() == ROOT.resolve():
+        _assert_parent_stores_applied()
     if {e["name"] for e in entries} != DESCRIPTIONS.keys():
         raise ValueError("missing Claude marketplace entry for a Codex package")
+    # Hash only the generated entry points and parts, never stale files from a previous render.
+    for name in DESCRIPTIONS:
+        package = output / "codex" / name
+        files = {p.relative_to(package).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                 for p in sorted(written) if p.is_relative_to(package / "skills")
+                 and (p.name == "SKILL.md" or p.match("full-skill-*.md"))}
+        write(package / "skill-files.json", _json(files))
     title = ("nexus-local", "Nexus Local") if local else (market["name"], "Nexus Plugins")
     write(output / CATALOG, _json({"name": title[0], "interface": {"displayName": title[1]},
                                   "plugins": entries}))

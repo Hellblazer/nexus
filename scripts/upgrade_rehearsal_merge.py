@@ -14,9 +14,14 @@ because the serial wrapper fails a run (a surviving postmaster, a failed wheel b
 line) that its verdict.json does not show.
 
     upgrade_rehearsal_merge.py plan --parts 2 [--candidate X.Y.Z] [--published-versions CSV]
+    upgrade_rehearsal_merge.py plan --per-start --hosts 3 [--slots 3,1,1] [--candidate X.Y.Z] [--published-versions CSV]
     upgrade_rehearsal_merge.py merge [--run-id ID] [--expect-starts CSV] [--worktree DIR] [--json-out FILE] part-1.json ...
 
-``plan`` prints one comma list per part for ``--from-version``. ``merge`` prints every start's step
+``plan`` prints one comma list per part for ``--from-version``; with ``--per-start`` it prints one
+``<host index> <start> <seconds>`` line per start (one part per start, ``seconds`` the weight the placement used;
+``--slots 3,1,1`` is how many parts the plan puts on each host: longest start first, each to the first host with
+a free slot, and a second round by the same rule when the starts outnumber the slots, said on one ``#`` line).
+Slots are placement only: every part is dispatched at once. ``merge`` prints every start's step
 table and the usual ``UPGRADE REHEARSAL GATE: <word> ...`` last line, and exits with its code. PASSED,
 exit 0, only when all of these hold:
 
@@ -76,7 +81,8 @@ _GATE_LINE = re.compile(
     r"^UPGRADE REHEARSAL GATE: (PASSED|FAILED|NOT RUN|NOT THE RELEASE GATE)\b.*$", re.M
 )
 #: Relative cost of a start, for splitting them over hosts: the 7.76.0 start prepares five large
-#: collections and waits for every pci_ build, about twice the others (release skill, Step 6e).
+#: collections and waits for every pci_ build, about twice the others (release skill, Step 6e). It is no longer a
+#: default start (nexus-uy54u) and only weighs a part someone names with ``--from-version 7.76.0``; the last 7.x is not one either.
 PRE_PCI_WEIGHT, DEFAULT_WEIGHT = 2, 1
 
 
@@ -173,6 +179,51 @@ def part_record(
 
 def start_weight(start: str) -> int:
     return PRE_PCI_WEIGHT if _driver().start_kind(start) == "pre-pci" else DEFAULT_WEIGHT
+
+
+#: Approximate seconds of one start on a lab-m host, for placing one part per start (``pre-pci`` only for a named 7.76.0): the totals of the five starts of
+#: run 144dd14eb722-20261216-170726 with the seed restored from cache (T2 ``nexus/upgrade-rehearsal-time-breakdown-
+#: 2026-12-16``): 7.76.0 927 s, the last 7.x (7.99.0) 823 s, 8.2.0 541 s, 8.2.0+engine-first 484 s, and the newest-below
+#: start (8.10.1, with ``nx upgrade`` at 6 s) about 100 s once its seed is a hit. Only the order and rough ratios matter.
+PLAN_SECONDS: dict[str, int] = {"pre-pci": 930, "last-7x": 820, "old-bundle": 540, "old-bundle+engine-first": 485, "newest-below": 100}
+
+
+def plan_weight(start: str) -> int:
+    drv = _driver()
+    kind = drv.start_kind(start)
+    if kind in ("pre-pci", "last-7x"):
+        return PLAN_SECONDS[kind]
+    base, variant = drv.split_start(start)
+    if base == drv.OLD_BUNDLE_VERSION:
+        return PLAN_SECONDS["old-bundle+engine-first" if variant else "old-bundle"]
+    return PLAN_SECONDS["newest-below"]
+
+
+def rounds(starts: int, slots: Sequence[int]) -> int:
+    """How many passes over the slots ``starts`` parts take."""
+    return -(-starts // sum(slots))
+
+
+def assign(
+    starts: Sequence[str], slots: Sequence[int], weight: Callable[[str], int] | None = None
+) -> list[int]:
+    """The host index of each start (in the order given). ``slots[i]`` is how many parts the plan puts on host ``i``
+    before it uses a later host: it is placement only, and every part is dispatched at once. Longest start first,
+    each to the first host, in the order given, that has a free slot; when every slot is taken a second round starts
+    with the slots free again, by the same rule. The first hosts are the preferred ones, so the longest starts land
+    there."""
+    weight = weight or plan_weight
+    if not slots or min(slots) < 1:
+        raise ValueError("every host needs at least one slot")
+    used = [0] * len(slots)
+    got = [0] * len(starts)
+    for pos in sorted(range(len(starts)), key=lambda p: -weight(starts[p])):
+        if all(u >= c for u, c in zip(used, slots, strict=True)):
+            used = [0] * len(slots)
+        i = next(i for i, (u, c) in enumerate(zip(used, slots, strict=True)) if u < c)
+        got[pos] = i
+        used[i] += 1
+    return got
 
 
 def partition(
@@ -508,6 +559,25 @@ def _plan(args: argparse.Namespace) -> int:
     except drv.RehearsalError as exc:
         sys.stderr.write(f"upgrade rehearsal plan: {exc}\n")
         return 2
+    if args.per_start:
+        if not args.hosts:
+            sys.stderr.write("upgrade rehearsal plan: --per-start needs --hosts N\n")
+            return 2
+        try:
+            slots = [int(x) for x in args.slots.split(",")] if args.slots else [1] * args.hosts
+            if len(slots) != args.hosts or min(slots) < 1:
+                raise ValueError
+        except ValueError:
+            sys.stderr.write(f"upgrade rehearsal plan: --slots needs {args.hosts} positive numbers, one per host\n")
+            return 2
+        for start, host in zip(starts, assign(starts, slots), strict=True):
+            sys.stdout.write(f"{host} {start} {plan_weight(start)}\n")
+        if rounds(len(starts), slots) > 1:
+            sys.stdout.write(
+                f"# {len(starts)} starts over {sum(slots)} slots: a second round of placement put more parts on a "
+                f"host than it has slots\n"
+            )
+        return 0
     for part in partition(starts, args.parts):
         sys.stdout.write(",".join(part) + "\n")
     return 0
@@ -546,6 +616,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     plan = sub.add_parser("plan", help="print one --from-version list per part")
     plan.add_argument("--parts", type=int, default=2, help="how many hosts (default 2)")
+    plan.add_argument(
+        "--per-start", action="store_true",
+        help="one part per start: print '<host index> <start> <seconds>' per start, in the serial order (needs --hosts)",
+    )
+    plan.add_argument("--hosts", type=int, help="with --per-start: how many hosts the parts are spread over")
+    plan.add_argument("--slots", help="with --per-start: how many parts the plan puts on each host before a later one, a comma list of --hosts numbers (default 1 each)")
     plan.add_argument("--candidate", help="candidate version (default: this tree's pyproject version)")
     plan.add_argument("--published-versions", help="comma-separated override for the PyPI listing (offline)")
     plan.set_defaults(run=_plan)

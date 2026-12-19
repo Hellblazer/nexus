@@ -459,6 +459,7 @@ def _parity(nexus_path: pathlib.Path, harness_path: pathlib.Path) -> tuple[list[
     reimplements guard resolution, and this is the check that the two keep agreeing."""
     va = _version_answers_module()
     table = load_table(nexus_path)
+    harness_table = va.load(str(harness_path))   # read once: re-parsing the TOML for each of the 46656 lookups was 97% of the run
     names = sorted(table.dimensions)
     disagreements: list[str] = []
     reached: set[str] = set()
@@ -470,7 +471,7 @@ def _parity(nexus_path: pathlib.Path, harness_path: pathlib.Path) -> tuple[list[
         examined += 1
         res = resolve(table, assignment)
         try:
-            theirs: object = va.lookup(str(harness_path), scenario, version, answer)
+            theirs: object = va.lookup_in(harness_table, str(harness_path), scenario, version, answer)
         except SystemExit as exc:   # the harness found no single row
             theirs = f"harness refused: {exc}"
         if res.row is None:

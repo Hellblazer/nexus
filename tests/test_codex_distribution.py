@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 import pytest
 import yaml
+from tests._codex_skills import skill_text
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ".agents/plugins/marketplace.json"
@@ -37,7 +38,7 @@ def delivered_skills(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.mark.parametrize("name", ["mailbox", "peer-messaging"])
 def test_codex_mail_distinguishes_waiting_from_waking(delivered_skills: Path, name: str) -> None:
-    _, header, body = (delivered_skills / name / "SKILL.md").read_text().split("---", 2)
+    _, header, body = skill_text(delivered_skills / name / "SKILL.md").split("---", 2)
     assert "Codex" in yaml.safe_load(header)["description"]
     mail = body.split("## Two-way mail", 1)[1]
     for step in ("tuple_subscriptions", "mailbox_send", "mailbox_peek", "tuple_rd", "tuple_in", "tuple_ack", "tuple_release"):
@@ -84,7 +85,7 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
                NX_ALLOW_PROD_WRITE="only the loopback tenant of the Codex communication skill test")
     params = StdioServerParameters(command=sys.executable, args=["-c", "from nexus.mcp.core import main; main()"], env=env)
     sender, owner = str(uuid.uuid4()), str(uuid.uuid4())
-    example = (delivered_skills / "mailbox/SKILL.md").read_text().split("```json\n", 1)[1].split("```", 1)[0]
+    example = skill_text(delivered_skills / "mailbox/SKILL.md").split("```json\n", 1)[1].split("```", 1)[0]
 
     async def exercise() -> None:
         async with asyncio.timeout(60), stdio_client(params) as (read, write), ClientSession(read, write) as client:
@@ -118,19 +119,19 @@ def test_delivered_read_example_can_find_a_reply_behind_unrelated_mail(
 
 
 def test_codex_children_and_tutorial_use_the_right_destination(delivered_skills: Path) -> None:
-    orchestration = (delivered_skills / "orchestration/SKILL.md").read_text()
+    orchestration = skill_text(delivered_skills / "orchestration/SKILL.md")
     section = orchestration.split("## Sending a Mid-Turn Message", 1)[1].split("## ", 1)[0]
     assert "send_message" in section and "wait_agent" in section and "tuple_subscriptions" in section
     assert "mailbox/<agent id>" not in section
     tutorial = delivered_skills / "tutorial"
-    main = (tutorial / "SKILL.md").read_text()
+    main = skill_text(tutorial / "SKILL.md")
     assert "CODEX_THREAD_ID" in main and "Nexus ready (session:" not in main
     for lesson in ("04-a-second-session-and-mail.md", "05-the-board-and-asks.md"):
         text = (tutorial / "lessons" / lesson).read_text()
         assert "mcp__nexus__tuple_subscriptions" in text and "mcp__nexus__tuple_ack" in text
         assert "mcp__nexus__tuple_release" in text and "dims.correlation_id" in text
         assert "drain hook" not in text and "launch flag" not in text
-    asks = (delivered_skills / "asks/SKILL.md").read_text()
+    asks = skill_text(delivered_skills / "asks/SKILL.md")
     assert "drain hook" not in asks and "nx ask show" in asks
 
 

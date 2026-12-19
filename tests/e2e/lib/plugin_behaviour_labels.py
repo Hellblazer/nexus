@@ -40,6 +40,7 @@ USER_SETTINGS: dict[str, Any] = {
     "version": 1,
     "subagent_git": "strict",
     "t1_nudge": True,
+    "board_reminder": True,
     "advice_block": ["whole_disk_scan"],
     "brief_questions": ["Is the rollback tested in every environment we run?"],
 }

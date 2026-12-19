@@ -213,6 +213,10 @@
       "sha256": "7f0cdc8d8133447924ffbb3597eb6bda3515b3bdb5bddb2785c4d31fbf82ba9a"
     },
     {
+      "path": "src/nexus/collection_route.py",
+      "sha256": "3bc7a68e5c1116089e9668f1ef46f298d26f574a0d70c6f6771ffbb3c8809dd2"
+    },
+    {
       "path": "src/nexus/commands/catalog_cmds/report.py",
       "sha256": "c39343eb0d638b6c694215075ce2b601d125a8e74a8856bf79c9176b9f6e38de"
     },
@@ -319,10 +323,6 @@
     {
       "path": "src/nexus/mcp/setup_tools.py",
       "sha256": "a9323faafabdb3767f9bce8192d5dfae03af3ddbe79c58c61d4df1b5698e3e0a"
-    },
-    {
-      "path": "src/nexus/migration/state.py",
-      "sha256": "34de237c3b0e8162f759ad45f16a070b9d9e2f257193d4fd1cd0e1b7797d7540"
     },
     {
       "path": "src/nexus/plans/loader.py",

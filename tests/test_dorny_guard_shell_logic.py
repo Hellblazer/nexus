@@ -204,11 +204,12 @@ class TestServiceCiChangesGuard:
     this test covers the guard's own logic regardless)."""
 
     @staticmethod
-    def _script(service: str, same: str = "false") -> str:
+    def _script(service: str, same: str = "false", event: str = "push") -> str:
         doc = _load(SERVICE_CI_YML)
         step = _find_step(doc, "changes", "Report the decision")
         return _render(step["run"], {"steps.filter.outputs.service": service,
-                                     "steps.release_tag.outputs.same": same})
+                                     "steps.release_tag.outputs.same": same,
+                                     "github.event_name": event})
 
     @pytest.mark.parametrize("bad", MALFORMED_INPUTS)
     def test_rejects_malformed_service(self, bad: str) -> None:

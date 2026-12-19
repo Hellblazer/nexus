@@ -16,6 +16,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from tests._codex_skills import skill_text
 from click.testing import CliRunner
 
 from nexus import codex_servers as servers
@@ -263,18 +264,19 @@ def test_every_nx_codex_command_the_skills_and_docs_name_exists() -> None:
     for path in files:
         for sub in re.findall(r"\bnx codex ([a-z][a-z-]*)", path.read_text(encoding="utf-8")):
             named.setdefault(sub, set()).add(path)
-    assert "install-servers" in named and root / "codex/conexus/skills/setup/SKILL.md" in named["install-servers"]
+    setup = root / "codex/conexus/skills/setup"
+    assert "install-servers" in named and {p for p in setup.glob("*.md")} & named["install-servers"]
     assert set(named) <= set(main.commands["codex"].commands), named
 
 
 def test_the_codex_setup_skill_tells_a_user_with_no_cli_to_install_it_first() -> None:
-    text = (Path(__file__).resolve().parents[1] / "codex/conexus/skills/setup/SKILL.md").read_text(encoding="utf-8")
+    text = skill_text(Path(__file__).resolve().parents[1] / "codex/conexus/skills/setup/SKILL.md")
     assert "uv tool install conexus" in text and text.index("uv tool install conexus") < text.index("## Step 1")
     assert "nx codex install-servers --dry-run" in text
 
 
 def _setup_skill() -> str:
-    return (Path(__file__).resolve().parents[1] / "codex/conexus/skills/setup/SKILL.md").read_text(encoding="utf-8")
+    return skill_text(Path(__file__).resolve().parents[1] / "codex/conexus/skills/setup/SKILL.md")
 
 
 def test_the_setup_skill_names_the_install_servers_fix_for_a_cli_that_works_in_a_terminal_but_is_missing_in_codex() -> None:

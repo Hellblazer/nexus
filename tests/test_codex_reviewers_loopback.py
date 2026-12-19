@@ -133,7 +133,7 @@ def run_pair(fx: Fixture, *, before_children: object = None, sandbox: str = "rea
         # the stateless form the rendered skills use: every message in one call, piped with printf (zsh makes a temporary file
         # for a here document, and a read-only sandbox refuses it), no file written
         body = "".join(f"=== verdict {agent} ===\n{finals[agent].strip()}\n" for agent in ids)
-        cmd = f"printf %s {shlex.quote(body)} | nx codex review-collect{''.join(f' --child {i} --sent {i}' for i in ids)}"
+        cmd = f"printf %s {shlex.quote(body)} | nx codex review-collect --revision {fx.target.revision}{''.join(f' --child {i} --sent {i}' for i in ids)}"
         return [lb.call("exec_command", {"cmd": cmd, "workdir": str(fx.work), "login": False, "yield_time_ms": 20000}, None)]
 
     def child(role: str, request: dict) -> list[dict]:

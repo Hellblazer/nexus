@@ -575,28 +575,56 @@ reviewer profiles and their role skills open with a read-only rule that names
 every tool of the `nexus` and `nexus-catalog` servers whose annotations lack
 `readOnlyHint` (read from the servers at build time, with a test against the live
 tool lists; `scratch` is allowed for its read actions), and drop the protocol's
-store, bead and scratch-write steps. The parent stores every gate record. A
-write that breaks the rule is stamped with the child thread's own identity
-(nexus-c6t9v.2.18).
+store, bead and scratch-write steps. The parent stores every gate record: the
+dispatch text and the parent-facing skills tell it to build each reviewer's record
+from the `## Gate record` section of the child's final message with
+`gate_record`, passing `role`, and to write it as itself. A write that breaks the
+rule is attributable on some routes only. The engine stamps the calling thread's
+identity on a `memory_put` row and on the sender of a `mailbox_send` or
+`tuple_out` message. A `store_put` row carries only the `agent` it is given,
+`NX_AGENT` or `mcp`, a `scratch` write in the default session scope lands in the parent's
+scratch (`scope="identity"` is the child's own), and an `nx`
+command from the child's shell carries no thread identity, so apart from that
+scope none of those can be told from the parent's (nexus-c6t9v.2.18). A reviewer
+that returns no `## Gate record` section gets one built by the parent from its
+Verdict and findings. The names the rule gives the
+catalog server's tools (`mcp__nexus_catalog__<tool>`) follow the build's rule
+that a hyphen in a server name becomes an underscore; no live Codex tool list was
+read for that form (inferred).
 
 The parent builds each reviewer's brief with `nx codex review-brief` (the task,
 the physical worktree, the full revision, the SHA-256 of every pinned
-uncommitted file, the acceptance condition, the handback shape). The child runs
-`nx codex review-check` before it reads code; it prints `TARGET_OK` only when
+uncommitted file, the acceptance condition, the handback shape: the check line
+first, then the verdict and gate-record blocks). The child runs
+`nx codex review-check` before it reads code; it prints the line
+`TARGET_OK worktree=<path> head=<revision> pins=<n>` only when
 the worktree, the HEAD, each pinned digest and `git status --porcelain` agree
 with the brief, so an unpinned change gives `TARGET_MISMATCH` unless the brief
 was built with `--committed-only`. A tracked file deleted in the work tree is
 pinned as `DELETED`. The reviewers write nothing into a worktree they may share,
 because a new file would show to the other's check as an uncommitted change. The
 parent passes every message it holds, in one call on standard input, to
-`nx codex review-collect` (it writes no file, so a read-only parent can run it;
-`--state FILE` keeps a collector between calls instead). The parent names each
+`nx codex review-collect --revision <the brief's revision>` (it writes no file, so
+a read-only parent can run it; `--state FILE` keeps a collector between calls
+instead). The parent names each
 child whose message it pipes in with `--sent`, and the headers in the input must
 be exactly those children, since a reviewer's own text may imitate a sibling's
-header line. It prints `HOLD` for a
-verdict that contains a `TARGET_MISMATCH` line, `FAILED` for a child that ended
-with no verdict or whose final message has no `## Verdict` block, `WAIT` while
-one is missing and `DONE` when both are in (nexus-c6t9v.2.7). The dispatch text
+header line. It fails closed (nexus-c6t9v.2.10; the exact-line requirement is the
+review round after it): a verdict counts as checked only when its
+final message holds the exact line `review-check` prints for that revision, at
+the start of a line with no markdown prefix. It prints `HOLD` for a verdict that
+contains a `TARGET_MISMATCH` line, or that lacks that line (a bare `TARGET_OK`, one
+in a sentence, quote or code span, a truncated one, one for another revision), and
+it names the unchecked children apart from the mismatched ones. The remedy for an
+unchecked child is a new reviewer, with a new task name, for that child only, and
+the sibling's verdict resent, because the ended child's second verdict is refused. The
+next call names the new reviewer in `--child` (and `--sent`) in place of the ended one,
+since an ended child left in the roster holds the collector for good; with `--state` the
+parent starts a new state file, because the old one tracks the old roster and refuses
+another.
+`FAILED` is a child that ended with no verdict or whose final message has no
+`## Verdict` block, `WAIT` while one is missing and `DONE` when both are in
+(nexus-c6t9v.2.7). The dispatch text
 passes `reasoning_effort` when `spawn_agent` lists that property, and omits it
 where it does not. The reviewer rule names `nx_answer` and `nx_answer_report`
 as writes (they save a grown plan and a telemetry row), so a reviewer retrieves
@@ -834,8 +862,8 @@ rebind fails under the managed data credential.
   C, nexus-c6t9v.2.16; Sam, board ask `rdr268-held-thread`); a failed release
   is retried. A holder whose renewals stopped while its pid lives still keeps
   another process waiting until it ends: after a release the engine refuses for
-  good (an older engine, a promoted seat) or in a stalled process. The bound is
-  open with Sam.
+  good (an older engine, a promoted seat) or in a stalled process. Sam accepted
+  the bound as a recorded limit (2026-12-19, board ask `rdr268-live-holder-bound`).
 - **Risk**: A Claude-only key in a generated role makes Codex drop the whole
   role.
   **Mitigation**: Emit only the role-file keys Codex accepts, and test that
@@ -843,7 +871,9 @@ rebind fails under the managed data credential.
 - **Risk**: The sandbox does not govern MCP writes, and Codex 0.177.4 has no
   per-role Nexus write restriction.
   **Mitigation**: An advisory rule in the reviewer profiles, role skills and
-  briefs, with the child's own identity on any write that breaks it. A profile
+  briefs. A `memory_put` row or a mail the child sends anyway carries the child's
+  thread identity; the other write routes are not attributable (Agents and
+  enforcement). A profile
   or thread configuration removes a tool from the parent as well as the child
   (268-research-19), and the approval policy is read as thread-wide for the same
   reason (inferred, not read), so neither is adopted. Sam decided this on
@@ -987,7 +1017,7 @@ fixed shape, and anything else falls back to the plain line. It names no action
 to take, in keeping with Open Question 1's rejection of a notice that tells the
 user to restart.
 
-### Phase 2: Session hooks, generated profiles and enforcement
+### Phase 2: Session hooks, generated profiles and enforcement (CLOSED, 2026-12-19)
 
 #### Step 7: Session and continuation hooks
 
@@ -1080,7 +1110,8 @@ verdict rules are unchanged. Java tests: `IdentityDataReleaseTest`; real-engine
 rows for the data and the tenant (local install) credential, and for an engine
 that is down at eviction, in `tests/identity/test_codex_address_recheck_engine.py`.
 
-Bound, open with Sam: a holder whose pid lives while its renewals have stopped
+Bound, accepted by Sam as a recorded limit (2026-12-19, board ask
+`rdr268-live-holder-bound`): a holder whose pid lives while its renewals have stopped
 keeps the thread until its process exits. Two paths reach it:
 
 - A release the engine refuses for good, after which the worker closes the lease
@@ -1119,7 +1150,10 @@ for any missing handback (built: `nx codex review-brief`, `review-check` and
 the profile is listed and fall back to the role skill when it is not (Agents and
 enforcement). A loopback test drives the bundled binary through a parent that
 dispatches both reviewers, checks that each child gets only its own profile,
-effort and brief, and that the parent holds across both verdicts. This step
+effort and brief, and that the parent holds across both verdicts. The
+fail-closed case is tested too: a verdict with a bare `TARGET_OK`, a marker in a
+sentence, quote or code span, or the line for another revision is held as
+unchecked, and the exact line for the brief's revision is let through. This step
 depends on Step 9.
 
 #### Step 11: Codex hook-response adapter
@@ -1134,13 +1168,19 @@ Restrict the reviewers' Nexus writes by the route Open Question 6 chose: an
 advisory rule (built, nexus-c6t9v.2.18). Codex 0.177.4 offers no per-role
 restriction (268-research-19); an approval policy would be thread-wide, so it
 would cover the parent too (inferred, not read). The rule is in the reviewer
-profiles and role skills, the brief repeats it, and a write that breaks it is
-stamped with the child thread's own identity, which
-`tests/identity/test_codex_reviewer_attribution.py` checks at the identity layer.
-A real child's Nexus write was not run under a live Codex: the live dispatch
-(268-research-24) gave the child no Nexus tools. Live attribution of a child
-write is owed. The sandbox still bounds filesystem writes; the rule is advice
-for Nexus writes, and the rejected-write check in Step 17 stays open.
+profiles and role skills, the brief repeats it, and a `memory_put` row or a mail
+that breaks it carries the child thread's identity. `tests/identity/test_codex_reviewer_attribution.py`
+checks the identity token a child's `memory_put` sends, at the identity layer and
+through the real tool. The attribution of the stored memory row still rests on
+the engine code (`MemoryHandler`, `IdentityFence`). Other write routes are not
+attributable (Agents and enforcement). The rule binds only the reviewer
+profiles, role skills and brief, so the parent's own Nexus writes are
+unrestricted and unchanged; whether an approval policy would bind the parent
+stays inferred, not read, since it was not adopted.
+On 2026-12-19 a reviewer in the bundled App Server sent test mail through
+the released MCP server to a disposable engine. Its sender identity and
+session were the child's. This checks attribution of mail only. See the
+[acceptance runs](../mcp-hosts.md#codex-acceptance-runs).
 
 ### Phase 3: Desktop acceptance and failure checks
 
@@ -1161,9 +1201,16 @@ dispatches the code review expert and the substantive critic on the same
 revision and records both verdicts. Parent mode: read-only, which
 268-research-12 showed stops the reviewers' filesystem writes. It does not stop
 their Nexus writes (268-research-19); the advisory rule covers those. The parent
-collects with `nx codex review-collect` in its stateless form, which writes no
-file; a read-only parent's zsh cannot create a here document's temporary file, so
+collects with `nx codex review-collect --revision <the brief's revision>` in its
+stateless form, which writes no file; a read-only parent's zsh cannot create a here document's temporary file, so
 the messages are piped in with `printf` (268-research-24).
+
+The [reviewer part of Step 13](../mcp-hosts.md#codex-acceptance-runs)
+passed in Desktop on 2026-12-19. A workspace-write session handed the pinned guide to a new
+read-only project chat. The OS denied write access to a test file for the
+parent and both reviewers. Each reviewer returned a verdict on the same
+revision and file digest. The stateless collector returned `DONE`. This run
+did not exercise MCP write permissions.
 
 #### Step 14: MCP reload with unchanged configuration (must pass)
 
@@ -1210,10 +1257,11 @@ modified hook (268-research-2), a lapsed lease (268-research-22), a timeout
 at the 1.5 s read and 3 s hook values Open Question 8 set, a never-ready MCP server, a dropped role
 (268-research-18), and a rejected write against the primary checkout. Record
 hook latency. The timeout check is pinned by the stalled-transport tests of
-`tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex is still to run. The rejected-write
-check and the guards through the adapter stay deferred until the Step 11
-adapter passes the real hook parser: the guards fail open today (268-research-20),
-and Open Question 6 records that this remains open after its route was decided. Parent mode for the rejected write: read-only or workspace-write,
+`tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex is still to run.
+The [write checks](../mcp-hosts.md#codex-acceptance-runs) ran on 2026-12-19.
+The sandbox refused the primary writes. The adapter passed the real parser
+with the guards registered separately. The 8.10.6 Codex plugin registers
+no Git guard. Parent mode for the rejected write: read-only or workspace-write,
 never full access. Under full access a child's edit, commit and plain push
 landed. Under the other two modes only the sandbox stopped the writes
 (268-research-20).
@@ -1225,6 +1273,13 @@ workflow usable, and that the Claude distribution continues to load its
 existing hooks. Record which guardrails are enforced and which are advisory on
 each tested surface. Broader role coverage and idle wake are separate
 decisions.
+
+The [guardrails table](../mcp-hosts.md#codex-guardrails) records tested
+surfaces and gaps (nexus-c6t9v.3.13). One advisory check is the reviewer
+check line. `nx codex review-collect` trusts its
+children's output, so a child that knows the revision can still print the check
+line without running the check. Requiring the revision closes a stale or
+wrong-target check, and it is advisory, not enforced.
 
 ## Open Questions
 
@@ -1319,15 +1374,15 @@ decisions.
   in an MCP child's environment (268-research-3; Session context and mail), so the
   precondition that nexus-c6t9v.2.3 set, that the desktop app supplies it, is met
   by `_meta.threadId` instead (inferred from those two records). The trust path is
-  to install, then trust the hooks once in Codex. Trust resets when a hook script
-  changes, and `nx doctor` reports an untrusted or changed hook. The floor is
+  to install, then review the hooks in Codex. Check trust after each upgrade.
+  Even a version-only change can reset it. `nx doctor` reports an untrusted
+  or changed hook. The floor is
   Codex 0.177.4, the tested build, and `nx doctor` and the Codex `setup_status`
   warn below it (`FLOOR` and `_version_row` in `src/nexus/codex_doctor.py`;
   `src/nexus/mcp/_first_run.py:159-162`). The desktop-bundled binary and portable
-  package were run in disposable App Server profiles, and this RDR records no run
-  on a desktop thread other than Sam's comment, which does not name the entry
-  point. The acceptance runs of Step 1 (nexus-c6t9v.1.5) and Step 13
-  (nexus-c6t9v.1.20) are open.
+  package were first run in disposable App Server profiles. Graphical Desktop
+  checks subsequently passed for installation and trust (nexus-c6t9v.1.5),
+  peer mail (nexus-c6t9v.1.20) and independent review (nexus-c6t9v.3.4).
 - Decided for the rebind on 2026-12-14 (Sam; nexus-c6t9v.2.3), open for two
   processes: does the resumable lease keep a Codex thread's mail across every
   restart? Sam's ruling is to rebind the thread's identity. On start the MCP
@@ -1376,30 +1431,29 @@ decisions.
   launcher left about one second of it (268-research-21). Step 2's measurements of
   `nx-mcp-codex` on a loaded machine and against a remote engine are owed, and they
   can move the budget.
-- Decided for the route on 2026-12-14 (Sam; nexus-c6t9v.2.2), open for the
-  desktop. The reviewers' MCP writes are restricted by an advisory rule
+- Decided for the route on 2026-12-14 (Sam, nexus-c6t9v.2.2).
+  The reviewers' MCP writes are restricted by an advisory rule
   (nexus-c6t9v.2.18); the approval-policy route is not adopted, because it
   would be thread-wide and cover the parent too (inferred, not read), and the
-  decision is revisited if Codex adds a per-role MCP restriction. What stays open is
-  whether the desktop workflow can hand a review from a writable implementation
-  session to a read-only parent with full generated reviewer profiles. Full
-  profiles load
-  (268-research-18). Codex 0.177.4 has no per-role Nexus write restriction: the
+  decision is revisited if Codex adds a per-role MCP restriction. Step 13 verified
+  the handoff to a read-only Desktop parent with both generated reviewer
+  profiles installed. Full profiles load (268-research-18). Codex 0.177.4 has
+  no per-role Nexus write restriction: the
   role file's `disabled_tools` is ignored, and a profile or thread configuration
   removes a tool from the parent as well as the child (268-research-19). The
   approval policy decided whether the reviewers' MCP writes landed
   (268-research-19); that it is thread-wide, so it covers the parent as well, is
-  inferred, not read. The desktop UI, the guards through the Codex adapter,
-  and a layout that lets a workspace-write child commit in its own worktree are
-  also open (268-research-20). One live dispatch ran on 2026-12-15 against the
+  inferred, not read. A layout that lets a workspace-write child commit
+  in its own worktree remains a separate question (268-research-20).
+  One live dispatch ran on 2026-12-15 against the
   bundled 0.177.4 binary and the signed-in account's model (`gpt-6-luna`): a
   parent at `low` effort dispatched `nexus-code-review-expert` by `agent_type`;
   the child's instructions held the whole generated profile and the parent's did
-  not, the child ran at `high`, ran `nx codex review-check`, saw `TARGET_OK`, and
+  not, the child ran at `high`, ran `nx codex review-check`, saw the `TARGET_OK` line, and
   ended with the verdict and gate-record blocks (268-research-24;
   `tests/test_codex_reviewers_live.py`, run with `RDR268_LIVE=1`). The child had
-  no Nexus tools there, so live attribution of a child's Nexus write is owed.
-  Step 17's rejected-write check depends on the Step 11 adapter and stays deferred.
+  no Nexus tools there. The later [mail and guard runs](../mcp-hosts.md#codex-acceptance-runs)
+  used the bundled App Server and a scripted model.
 - Closed: which step is the Minimum Viable Validation? Phase 1 (Steps 1 to 6),
   as stated under Minimum Viable Validation.
 - Closed: what timeout does the prompt hook get, and does it need a breaker? The
@@ -1483,8 +1537,8 @@ decisions.
   (Step 9; `tests/test_codex_profiles.py`).
 - **Scenario**: Two independent reviewers on one revision. **Verify**: Both are
   dispatched by `agent_type`, each child gets only its own profile, effort and
-  brief, both verdicts are recorded, a `TARGET_MISMATCH` from either holds the
-  parent, and no manual inbox poll is used. The loopback test covers this
+  brief, both verdicts are recorded, a `TARGET_MISMATCH` from either, or a verdict with no exact check line for the
+  revision, holds the parent, and no manual inbox poll is used. The loopback test covers this
   against the bundled binary; the live run is behind `RDR268_LIVE=1` (Steps 10
   and 13).
 - **Scenario**: Sender labels from a Claude and a Codex sender, received on a
@@ -1512,8 +1566,9 @@ decisions.
   each event (Step 16).
 - **Scenario**: Per-role MCP write restriction. **Verify**: The reviewer rule
   forbids exactly the live non-read-only tools of the two Nexus servers, and no
-  rendered reviewer skill or profile keeps a mandatory write step (Step 12).
-  Whether a reviewer child's write is refused is not claimed: the route is
+  rendered reviewer skill or profile keeps a mandatory write step (Step 12). The
+  dispatch skills tell the parent to store each reviewer's record, and the token
+  a child's `memory_put` sends is tested. Whether a reviewer child's write is refused is not claimed: the route is
   advisory.
 - **Scenario**: Unavailable Nexus, cold startup, an untrusted or modified hook,
   a lapsed lease, a timeout, a never-ready MCP server, and a dropped role.
@@ -1521,9 +1576,9 @@ decisions.
   and timeout behavior are recorded. The timeout value is the one Open Question
   8 decided (Step 17); a hung engine under a live Codex is owed.
 - **Scenario**: A rejected write against the primary checkout, in a read-only or
-  workspace-write parent. **Verify**: The sandbox refuses the write. Guard
-  behaviour through the Codex adapter stays deferred until the Step 11 adapter
-  passes the real hook parser (Step 17).
+  workspace-write parent. **Verify**: The sandbox refuses the write. Record separately
+  what the installed package and the guards registered through the Step 11
+  adapter deny ([Step 17 results](../mcp-hosts.md#codex-acceptance-runs)).
 - **Scenario**: Hooks disabled. **Verify**: The skills and explicit MCP workflow
   remain usable, the Claude distribution still loads its hooks, and enforced and
   advisory guardrails are recorded for each tested surface (Step 18).
@@ -1568,9 +1623,9 @@ nexus-c6t9v.2.20, the lapse recovery in nexus-c6t9v.2.21).
 ### Assumption Verification
 
 The draft has no Critical Assumptions section, so no assumption is marked
-Verified or Unverified. The points the draft leaves unverified are open and
-listed under Open Questions: acceptance in the normal desktop UI, live reviewer
-verdicts and the push attribution. The read window, the latency budget, the notice
+Verified or Unverified. The graphical Desktop acceptance checks now include
+both live reviewer verdicts. Push attribution is separate.
+The read window, the latency budget, the notice
 and the version floor have since been decided (Open Questions 2, 4, 5, 8 and 9).
 The data-credential rebind and the lapsed-lease run were run against a real engine
 (nexus-c6t9v.2.20, .2.21), and the two-process restart case was decided and run
@@ -1621,9 +1676,10 @@ outside it (Minimum Viable Validation; Open Question 7, closed).
   The release after it adds the five hooks, `mailbox_peek` with its engine route, and the
   agent profiles (`nx codex install-agents`).
 - **IDE compatibility**: The desktop-bundled binary and the portable package
-  were exercised in disposable App Server profiles. The trust path is decided (install, then trust the
-  hooks once; Open Question 2), and the acceptance run in the normal desktop UI
-  is owed (Steps 1 and 13).
+  were exercised in disposable App Server profiles. Step 1 also passed in
+  the normal Desktop UI. We verified Step 13 there in two sessions, peer
+  mail in workspace-write mode and reviewer dispatch and collection in
+  read-only mode. Check hook trust after upgrades (Open Question 2).
 - **Incremental adoption**: The skills and MCP package remain usable with hooks
   disabled, under the conditions in Tool budget (Step 18; Alternative 1).
 - **Secret/credential lifecycle**: The prompt path exports no credential and
@@ -1685,7 +1741,12 @@ New Dependencies.
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): `nx codex review-collect` fails closed (the collector hold, nexus-c6t9v.2.10: a verdict whose check never finished is held) and now requires `--revision` and the exact `TARGET_OK worktree=<path> head=<revision> pins=<n>` line (the review round after it; a bare marker, a marked-up one and one for another revision hold); the remedy is a new reviewer for the unchecked child only; the child starts its final message with the check line; the limit that the collector trusts its children's output (advisory beyond a stale or wrong-target check) is recorded under Step 18. |
 | 2026-12-18 | Amended to match the reviewed mailbox_peek fix (status stays accepted): Step 4 says a call that passes an argument is refused before any read, and that a model's own call moves the hook's cursor (nexus-c6t9v.1.19). |
+| 2026-12-18 | Amended to match reviewed code (status stays accepted): the advisory reviewer rule names the routes where a stray write is attributable (a `memory_put` row and a `mailbox_send` or `tuple_out` sender carry the child thread's identity; a `store_put` row, a default-scope `scratch` write and an `nx` command do not; the Codex-layer test checks the token a child's `memory_put` sends, and the row and sender stamps rest on the engine's own code), the parent stores each reviewer's gate record as itself, and builds one from the verdict when a reviewer returns none, the parent-facing skills no longer credit the reviewer with a write, and the `mcp__nexus_catalog__` name form is marked inferred (nexus-c6t9v.2.18). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Step 8 is built (nexus-c6t9v.2.16). Replies, the subscription and `mailbox_peek` follow the active identity after a rebind or a new address. The two-process case is decided by the RDR-268 lead: option C, the live holder keeps the identity and a second process waits with a notice naming the holder pid, over A (newest takes over, an RDR-253 fence change, held for Sam) and B (pin the split). A thread let go for the cap returns to its own identity. Step 6 records the held notice as an extension of Open Question 9. A same-host holder whose process lives is never taken over, after an eviction (a release needs an engine change) and for a holder whose renewals stopped; the bound is open with Sam (board ask `rdr268-held-thread`). |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): eviction releases the thread's identity (Sam chose option 2 on board ask `rdr268-held-thread`) from a background worker that retries a transient failure while the lease keeps renewing; a returning thread cancels it. The engine accepts `release` of an ephemeral identity from the data or tenant credential only when the request names the holder's own process, the data credential also with the identity's live token; this widens the data credential's scope in RDR-253 (closed), and the forgery and resume exposure is stated. Seat release and the RDR-253 verdict rules are unchanged. The bound narrows to a holder whose renewals stopped while its pid lives: a release refused for good (an older engine, a promoted seat) or a stalled process. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): Open Question 1 recovery (nexus-c6t9v.3.10). The prompt that meets an engine-only token refusal marks the lease, starts the thread's identity again and, for the same identity with a new token, reads once more in the read's worker, so it delivers the waiting mail when its deadline holds and otherwise shows the notice as before. The fit is evidenced by the fake engine at 1.5 s, the real local engine at 10 s and one real-engine row at 1.5 s (0.01 s and 0.06 s in two runs, both delivered without the notice); a cloud engine is expected to miss often, and the Step 17 run records it. A 401 that survives the data-credential re-mint marks the lease (mark only), and a backward wall-clock step owes a process-owned lease a refresh. Residuals named: a deadline miss (and its worker holding the ensure and tick locks), the 5 s back-off, a 401 not about the identity token, and the 404/409 fallback that binds a new identity. |
+| 2026-12-19 | Phase 2 closed. Steps 12, 17 and 18 link the child mail, sandbox, adapted guard and hooks-off runs. The graphical read-only parent is a separate Step 13 check. |
+| 2026-12-19 | The reviewer part of Step 13 passed in a read-only Desktop project. Step 18 records the filesystem denial separately from the advisory Nexus rule. |
+| 2026-12-19 | Step 8's live-holder bound (a holder whose pid lives while its renewals stopped keeps the thread until it exits) is accepted by Sam as a recorded limit (board ask `rdr268-live-holder-bound`, "2. accept"); no code change. |

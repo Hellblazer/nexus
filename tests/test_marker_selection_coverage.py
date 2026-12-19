@@ -309,14 +309,18 @@ def test_acknowledged_dark_entries_are_still_dark(marker: str) -> None:
     )
 
 
-@pytest.mark.parametrize("marker", _declared_markers())
+#: The declared markers less the acknowledged-dark ones, which test_acknowledged_dark_entries_are_still_dark covers.
+#: They used to be parametrized here and skipped, which left this file's traced run incomplete for
+#: scripts/meta_tests.py.
+_WIRING_MARKERS = [m for m in _declared_markers() if m not in _ACKNOWLEDGED_DARK]
+
+
+@pytest.mark.parametrize("marker", _WIRING_MARKERS)
 def test_marker_is_wired_to_a_real_invocation(marker: str) -> None:
     """Every marker declared in pyproject.toml is AFFIRMATIVELY selected or
     programmatically consumed somewhere real — never dark-by-construction
     (nexus-s6dei), and never WIRED-by-deselection (nexus-vqnls: a negated
     or collect-only reference proves awareness, not execution)."""
-    if marker in _ACKNOWLEDGED_DARK:
-        pytest.skip(f"acknowledged dark: {_ACKNOWLEDGED_DARK[marker]}")
     wired = _marker_is_selected(marker) or _marker_is_consumed_programmatically(
         marker
     )

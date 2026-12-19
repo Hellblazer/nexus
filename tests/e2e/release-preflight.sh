@@ -40,6 +40,12 @@
 #
 # NON-VACUITY: a check whose dependency is absent reports SKIP and the run
 # ends UNVERIFIED (exit 2), never PASSED. "Could not check" is not "fine".
+#
+# --only <leg>[,<leg>]  (nexus-zzbtl.14): run exactly the named legs and nothing else. The CI job
+# release-preflight-unique runs `--only wire-ledger-shipped,mineru-weights-published` on PRs into main:
+# those two legs have no other home, the rest of this file is covered by stage-0 --release and PR CI.
+# An unknown name exits 64 before any leg runs and names the bad leg and the known ones. Exit codes otherwise
+# as for a full run: 0 passed, 1 a leg failed, 2 unverified.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
@@ -156,6 +162,48 @@ mineru_weights_record () {
 # stops (tests/test_release_preflight_lease_detail.py drives `check` that way).
 [ "${RELEASE_PREFLIGHT_SOURCE_ONLY:-}" = 1 ] && [ "${BASH_SOURCE[0]}" != "$0" ] && return 0
 
+# Every leg this script can run, in run order. --only is validated against this list.
+KNOWN_LEGS=(wire-contract-ledger ci-evidence-contexts mandatory-pins pin-tests wire-contract-pairing
+            wire-ledger-shipped mineru-weights-published ruff-src)
+ONLY=()   # the legs --only named; empty means every leg
+
+usage_error () { # message
+  printf 'release-preflight: %s\n' "$1" >&2
+  printf 'usage: release-preflight.sh [--only <leg>[,<leg>]]\n  known legs: %s\n' "${KNOWN_LEGS[*]}" >&2
+  exit 64
+}
+
+parse_only () { # the value of --only
+  local value="$1" name known found
+  [ -n "$value" ] || usage_error "--only needs a leg name"
+  local IFS=,
+  local -a names=($value)
+  unset IFS
+  [ "${#names[@]}" -gt 0 ] || usage_error "--only needs a leg name"
+  for name in "${names[@]}"; do
+    found=0
+    for known in "${KNOWN_LEGS[@]}"; do [ "$name" = "$known" ] && found=1; done
+    [ "$found" = 1 ] || usage_error "unknown leg '$name' for --only"
+    ONLY+=("$name")
+  done
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --only) [ $# -ge 2 ] || usage_error "--only needs a leg name"; parse_only "$2"; shift 2 ;;
+    --only=*) parse_only "${1#--only=}"; shift ;;
+    *) usage_error "unknown argument '$1'" ;;
+  esac
+done
+
+# want LEG: 0 when LEG is to run (every leg without --only, else only the named ones).
+want () {
+  local leg
+  [ "${#ONLY[@]}" -gt 0 ] || return 0
+  for leg in "${ONLY[@]}"; do [ "$leg" = "$1" ] && return 0; done
+  return 1
+}
+
 # Step 0: refresh remote refs. ci-evidence reads origin/main's live branch
 # protection and the ledger check reads tags; release.yml checks out with
 # fetch-depth:0, so CI sees origin's refs. A tag published since your last
@@ -164,23 +212,20 @@ mineru_weights_record () {
 # remedy is a whole new tag rather than a retry.
 git fetch --tags --force --quiet origin 2>/dev/null || echo "  [warn] could not fetch remote refs -- tag/branch checks may be stale"
 
-# The verdict marker (nexus-jh1f2 review r1): a PASS records the HEAD it judged and whether the
-# tree was clean, and the battery's --skip-preflight refuses unless that HEAD is the one it is
-# about to test on a clean tree. Cleared first, so a red or an interrupted run leaves no pass behind.
-VERDICT_MARKER="$(git rev-parse --path-format=absolute --git-path release-preflight-verdict 2>/dev/null || true)"
-[ -z "$VERDICT_MARKER" ] || rm -f "$VERDICT_MARKER"
+# No verdict marker: the release battery used to trust a HEAD-bound pass written here, and both left with the
+# battery's preflight leg (nexus-zzbtl.15). This script is a hand check and the source of the CI job's two legs.
 
-echo "== release preflight =="
+if [ "${#ONLY[@]}" -gt 0 ]; then echo "== release preflight (only: ${ONLY[*]}) =="; else echo "== release preflight =="; fi
 
 # 1. Merge-blocking on EVERY PR to main -- an unacknowledged ## Unshipped entry
 #    blocks the release PR itself, not just the tag.
-check "wire-contract-ledger"      uv run python scripts/check_engine_release_floor.py --ledger-only
+want wire-contract-ledger && check "wire-contract-ledger"      uv run python scripts/check_engine_release_floor.py --ledger-only
 # 2. THE 13.5-MINUTE ONE. Markers disabled so the integration-marked live
 #    branch-protection drift test actually RUNS -- under default selection it
 #    is deselected and this proves nothing.
 #    NX_TEST_T2_SUBSTRATE=none: it needs no engine (40 passed, 0 skipped under none,
 #    2026-10-25), so it takes no suite lease and never queues behind another run.
-check "ci-evidence-contexts"      env NX_TEST_T2_SUBSTRATE=none uv run pytest tests/scripts/test_check_release_ci_evidence.py -q -m ""
+want ci-evidence-contexts && check "ci-evidence-contexts"      env NX_TEST_T2_SUBSTRATE=none uv run pytest tests/scripts/test_check_release_ci_evidence.py -q -m ""
 
 # 3. The GitHub-backed `mandatory_regression_pin` tests (nexus-z0o2p.41), run
 #    here under the operator's REAL HOME where gh auth exists. They need `gh`
@@ -212,7 +257,7 @@ mandatory_pins_run () {
     || { echo "FATAL: collected $collected mandatory_regression_pin test(s), expected exactly $MANDATORY_PIN_EXPECTED (a new pin must bump MANDATORY_PIN_EXPECTED in tests/e2e/lib/mandatory_pins.sh)"; return 1; }
   uv run pytest -o addopts="" -m "$MANDATORY_PIN_MARK_EXPR" -q -rs --color=no
 }
-check "mandatory-pins"            mandatory_pins_run
+want mandatory-pins && check "mandatory-pins"            mandatory_pins_run
 
 # 4. The pin sweep: the cheap ratchet, ledger, parity and reference-rot checks
 #    that are NOT lint-marked. The lint-marked ones run in PR CI's test-lint job
@@ -224,11 +269,11 @@ check "mandatory-pins"            mandatory_pins_run
 #    NX_LEDGER_MODE=block (RDR-258 Phase 4): the plugin ledger is a release gate, so a
 #    NX_LEDGER_MODE=report left exported by another session must not turn its findings
 #    into a listing here.
-check "pin-tests"                 env NX_TEST_T2_SUBSTRATE=none NX_LEDGER_MODE=block uv run pytest -q -p no:cacheprovider \
+want pin-tests && check "pin-tests"                 env NX_TEST_T2_SUBSTRATE=none NX_LEDGER_MODE=block uv run pytest -q -p no:cacheprovider \
                                     tests/test_engine_version.py tests/test_plugin_release_drift_ledger.py \
                                     tests/test_ci_release_ledger_gate.py tests/test_pg_bundle_version_parity.py \
                                     tests/test_embed_deadline_default_ordering.py
-check "wire-contract-pairing"     uv run python scripts/check_wire_contract_pairing.py
+want wire-contract-pairing && check "wire-contract-pairing"     uv run python scripts/check_wire_contract_pairing.py
 
 # 5. A release tree (pyproject newer than the newest v* tag) must already have moved every
 #    ## Unshipped wire-ledger entry it carries to ## Shipped (release skill Step 4b): the entry
@@ -253,7 +298,7 @@ wire_ledger_shipped_leg () {
       record FAIL "wire-ledger-shipped" "$(first_line "$out")" ;;
   esac
 }
-wire_ledger_shipped_leg
+want wire-ledger-shipped && wire_ledger_shipped_leg
 
 # 6. The MinerU pipeline weights a fresh install downloads (F35, nexus-7t3w1) live on the immutable
 #    release tag mineru-pipeline-ed6b654c. A client cut from a tree whose pinned tag is absent, or
@@ -265,8 +310,8 @@ mineru_weights_published_leg () {
   out="$(uv run python scripts/publish-mineru-weights.py --check-published 2>&1)"; rc=$?
   mineru_weights_record "$rc" "$out"
 }
-mineru_weights_published_leg
-check "ruff-src"                  uv run ruff check src
+want mineru-weights-published && mineru_weights_published_leg
+want ruff-src && check "ruff-src"                  uv run ruff check src
 
 echo
 echo "== preflight summary: $PASS passed, $FAIL failed, $SKIP skipped =="
@@ -282,9 +327,5 @@ fi
 if [ "$SKIP" -gt 0 ]; then
   echo "PREFLIGHT UNVERIFIED -- a dependency was absent; 'could not check' is not 'fine'."
   exit 2
-fi
-if [ -n "$VERDICT_MARKER" ]; then
-  if [ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then clean=yes; else clean=no; fi
-  printf 'head=%s\nclean=%s\n' "$(git rev-parse HEAD)" "$clean" > "$VERDICT_MARKER"
 fi
 echo "PREFLIGHT PASSED"

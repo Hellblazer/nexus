@@ -172,6 +172,12 @@ def test_the_detector_finds_the_known_historical_members() -> None:
         # covered only by the structural http_ naming rule, not _CLIENT_FILE_SUBSTRINGS (T2 [22513])
         ("client", "src/nexus/db/t2/http_aspect_queue.py", True),
         ("client", "src/nexus/db/t2/http_taxonomy_store.py", True),
+        # nexus-p2m1x.39: the chunk-key plan's key table and the nx t3 verbs that send it are client halves too
+        ("client", "src/nexus/tables/chunk_metadata_keys.py", True),
+        ("client", "src/nexus/tables/chunk-metadata-keys.toml", True),
+        ("client", "src/nexus/commands/t3_cmds/quarantine.py", True),
+        ("client", "src/nexus/tables/review_rounds.py", False),  # a table the engine never sees
+        ("client", "src/nexus/commands/rdr.py", False),
         ("client", "src/nexus/cli.py", False),
         ("client", "docs/architecture.md", False),
         ("client", "tests/test_indexer.py", False),  # tests/ is content-based
@@ -185,6 +191,21 @@ def test_the_detector_finds_the_known_historical_members() -> None:
 def test_path_classification(classifier: str, path: str, expected: bool) -> None:
     fn = wctp._is_client_module_path if classifier == "client" else wctp._is_engine_path
     assert fn(path) is expected
+
+
+def test_a_commit_that_changes_the_engines_accepted_plan_and_the_clients_rendered_one_is_both_halves() -> None:
+    """nexus-p2m1x.39: the commit that dropped the taxonomy prefix from the engine's bypass set touched the engine, the
+    client's key table and the verb that prints the engine's reasons. Before the table and the t3 verbs counted as client
+    files it was classified engine-only and the ledger check reported 'clean' over a change that made both directions 400."""
+    paths = [
+        "service/src/main/java/dev/nexus/service/vectors/ChunkKeyPlan.java",
+        "src/nexus/tables/chunk-metadata-keys.toml",
+        "src/nexus/tables/chunk_metadata_keys.py",
+        "src/nexus/commands/t3_cmds/quarantine.py",
+        "docs/cli-reference.md",
+    ]
+    assert _is_both_halves(paths)
+    assert not _is_both_halves([p for p in paths if wctp._is_engine_path(p)] + ["src/nexus/tables/review_rounds.py"])
 
 
 def test_the_client_coverage_drift_guard_detects_a_real_gap(tmp_path: pathlib.Path) -> None:

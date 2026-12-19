@@ -10,7 +10,7 @@
 #
 #   audience  EVERY-USER       the product; fires always (a data gate only on the user's own content)
 #             SETTING:<key>    fires when the project's .nexus/project.json (tighten-only) or the user's conexus.json sets <key>:
-#                              subagent_git, telemetry, session_state_post, t1_nudge, advice_block, preflight, ci_wait, commit_scope_audit,
+#                              subagent_git, telemetry, session_state_post, t1_nudge, board_reminder, advice_block, preflight, ci_wait, commit_scope_audit,
 #                              release_tag_check, credential_helper, brief_questions, integration_branch, subagent_rules,
 #                              subagent_rules_agents
 #             REMOVE           never
@@ -318,9 +318,10 @@ registrations:
   - hooks/scripts/mailbox_drain.py
   modules:
   - hooks/scripts/mailbox_drain.py
+  - hooks/scripts/_board_reminder.py
   audience: EVERY-USER
   gate: data
-  evidence: 'G2: the mailbox drain, existing data gates'
+  evidence: 'G2: the mailbox drain, existing data gates; its board reminder (nexus-xmqr2) is on by default and the user''s board_reminder setting turns it off'
   target_state: as is
   phase: '-'
 - key: UserPromptSubmit hooks/scripts/settings_notice.py
@@ -467,6 +468,9 @@ modules:
   nexus.hooks.board_due:
     wrapper: none
     predicates: []
+  nexus.hooks.board_needs:
+    wrapper: none
+    predicates: []
   nexus.hooks.identity_bind:
     wrapper: none
     predicates: []
@@ -490,6 +494,10 @@ modules:
     - integration_branch
     - note_problems
     - release_tag_check
+  hooks/scripts/_board_reminder.py:
+    wrapper: local_try
+    predicates:
+    - board_reminder_enabled
   hooks/scripts/mailbox_drain.py:
     wrapper: none
     predicates: []
@@ -587,6 +595,9 @@ modules:
       _APPLY: the flag names of a read-only allowlist row; matched against the command, never injected
       _MERGE_FILE: the flag names of a read-only allowlist row; matched against the command, never injected
       _MERGE_TREE: the flag names of a read-only allowlist row; matched against the command, never injected
+  hooks/scripts/routing/_git_target_words.py:
+    wrapper: none
+    predicates: []
   hooks/scripts/_audience.py:
     wrapper: none
     predicates: []
@@ -893,6 +904,18 @@ constants:
   audience: EVERY-USER
   gate: data
   evidence: 'product: printed only when a board entry of this session has a due thread'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.board_due:FREE_TEXT_HEADING
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: printed only when a board entry of this session has a needs_sam line that names no open ask'
+  target_state: as is
+  phase: '-'
+- id: nexus.hooks.board_needs:REMINDER
+  audience: EVERY-USER
+  gate: data
+  evidence: 'product: one line on a real user prompt, only where this session''s board entry has a needs_sam line that names no open ask; turned off by the user''s board_reminder setting'
   target_state: as is
   phase: '-'
 - id: nexus.hooks.identity_bind:_PENDING_NOTICE

@@ -138,7 +138,9 @@ def _clean_path() -> str:
 
 
 def _env(work: Path, nx_dir: Path | None, log: Path, env: dict | None = None) -> dict[str, str]:
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("NX_PUSH_", "FAKE_NX_"))}
+    # NX_PUSH_SUPERSEDED_CHECK passes through: tests/scripts/conftest.py sets it to 0 for every test (a refused hold asks this
+    # checkout's nexus.ci_red_superseded, which reads the board of whatever service the environment names)
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("NX_PUSH_", "FAKE_NX_")) or k == "NX_PUSH_SUPERSEDED_CHECK"}
     path = _clean_path()
     if nx_dir is not None:
         path = f"{nx_dir}{os.pathsep}{path}"

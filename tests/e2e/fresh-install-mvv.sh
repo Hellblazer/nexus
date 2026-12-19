@@ -111,6 +111,8 @@ set -euo pipefail
 # helpers that run it); never a bare python3 (nexus-u67ow).
 # shellcheck source=lib/python.sh disable=SC1091
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/python.sh"
+# shellcheck source=lib/engine_draft.sh disable=SC1091
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine_draft.sh"
 e2e_python_resolve || exit 2
 
 # ── pure helper functions (exercised directly by --self-test) ──────────────
@@ -482,6 +484,13 @@ if [ "$SELF_TEST" = 1 ]; then
     exit $?
 fi
 
+# Gate-only opt-in (emergency patch release): NX_ENGINE_FROM_DRAFT + NX_ENGINE_DRAFT_DIR, see lib/engine_draft.sh.
+engine_draft_check || exit 2
+if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ] && [ "$PUBLISHED_MODE" = 1 ]; then
+    echo "--published installs the PUBLISHED artifact: NX_ENGINE_FROM_DRAFT does not apply to it" >&2
+    exit 2
+fi
+
 # nexus-tr1rj.20: the formula-PDF check is default-on. FORMULA_PDF_CHECK_ON is the one switch
 # every later site reads (1 = run it). Turning it off takes NX_MVV_FORMULA_PDF_CHECK=0 AND a
 # non-empty NX_MVV_FORMULA_PDF_SKIP_REASON; a skip with no reason is refused here, before any
@@ -535,6 +544,7 @@ else
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+engine_draft_check_pin "$REPO_ROOT" "$E2E_PYTHON" || exit 2
 # nexus-0tqr7: the bulky work tree (venv, wheel, model cache, PG cluster:
 # ~2.5 GB) goes under the operator's TMPDIR, not a hardcoded /tmp (hellmini
 # points TMPDIR at /Volumes/Bulk to keep this off the internal SSD). A
@@ -678,6 +688,8 @@ _nx() {
         NX_LOCAL=1 \
         ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} \
         ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} \
+        ${NX_ENGINE_FROM_DRAFT:+NX_ENGINE_FROM_DRAFT="$NX_ENGINE_FROM_DRAFT"} \
+        ${NX_ENGINE_FROM_DRAFT:+NX_ENGINE_DRAFT_DIR="$NX_ENGINE_DRAFT_DIR"} \
         ${MINERU_WEIGHTS_BASE_URL:+NX_MINERU_WEIGHTS_BASE_URL="$MINERU_WEIGHTS_BASE_URL"} \
         ${MINERU_WEIGHTS_BASE_URL:+NO_PROXY="127.0.0.1,localhost"} \
         "$BIN_DIR/nx" "$@"
@@ -1692,7 +1704,7 @@ PROPAGATION_WAIT_SUFFIX=""
 echo "FRESH-INSTALL MVV formula-PDF check (MinerU, $FORMULA_PDF_LAYER): $FORMULA_PDF_STATUS"
 echo "FRESH-INSTALL MVV leg 9b (slim generation): $SLIM_LEG"
 if [ "$PUBLISHED_MODE" = 1 ]; then
-    echo "FRESH-INSTALL MVV PASSED — conexus $VERSION_STRING (PUBLISHED artifact, uv-tool resolution layer)$PROPAGATION_WAIT_SUFFIX"
+    echo "FRESH-INSTALL MVV PASSED — conexus $VERSION_STRING (PUBLISHED artifact, uv-tool resolution layer)$PROPAGATION_WAIT_SUFFIX$ENGINE_DRAFT_NOTE"
 else
-    echo "FRESH-INSTALL MVV PASSED — conexus $VERSION_STRING (LOCAL WHEEL, release-battery layer)"
+    echo "FRESH-INSTALL MVV PASSED — conexus $VERSION_STRING (LOCAL WHEEL, release-battery layer)$ENGINE_DRAFT_NOTE"
 fi

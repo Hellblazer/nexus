@@ -94,11 +94,6 @@ TOPIC_ROUTE_CAPABILITY_FLAG = "vector_topic_route_supported"
 #: Env var for the vector backend flag.
 _VECTORS_BACKEND_ENV = "NX_STORAGE_BACKEND_VECTORS"
 
-#: RDR-181 bead nexus-f0r8p.5: log the ``skip_existing`` deprecation notice
-#: once per process rather than once per call. Tests reset this directly
-#: (module attribute, not a public API).
-_skip_existing_deprecation_logged: bool = False
-
 #: nexus-5xn3k.5 (substantive-critic follow-up): log ``update_chunks``'s
 #: "engine omitted the missing field" notice once per process rather than
 #: once per call. Without this, a full-repo reindex against a pre-fence
@@ -106,16 +101,14 @@ _skip_existing_deprecation_logged: bool = False
 #: this WARNING once per file — drowning the rarer, more actionable
 #: ``update_chunks_missing_reported`` / ``update_chunks_missing_rerouted``
 #: signals in the same log stream. Tests reset this directly (module
-#: attribute, not a public API) — same shape as
-#: ``_skip_existing_deprecation_logged`` above.
+#: attribute, not a public API).
 _update_chunks_missing_unreported_logged: bool = False
 
 
 def _warn_update_chunks_missing_unreported(collection: str, count: int) -> None:
     """Log-once notice: the engine's update-metadata response omitted
     "missing" — cannot tell whether a stale ``existing_ids`` probe hit was
-    silently left un-repaired. See ``_skip_existing_deprecation_logged``
-    above for the identical once-per-process shape.
+    silently left un-repaired. Logged once per process.
     """
     global _update_chunks_missing_unreported_logged
     if _update_chunks_missing_unreported_logged:
@@ -268,42 +261,6 @@ def _warn_store_get_truncated_at_limit(collection: str, limit_sent: int, request
     )
 
 
-def _warn_skip_existing_deprecated() -> None:
-    """Log-once notice: ``skip_existing`` no longer filters the batch.
-
-    RDR-181 made the server's existence-partition
-    (``PgVectorRepository.upsertChunksInternal``) authoritative, so the
-    client-side probe this flag used to drive is redundant — and worse,
-    it silently skipped the ON CONFLICT metadata refresh that the
-    server-side check performs. The kwarg / env var are kept readable
-    for one deprecation cycle (bead nexus-f0r8p.5) but have no effect
-    on what is sent; this is the only remaining observable effect.
-    """
-    global _skip_existing_deprecation_logged
-    if _skip_existing_deprecation_logged:
-        return
-    _skip_existing_deprecation_logged = True
-    _log.warning(
-        "http_vector_skip_existing_deprecated",
-        # NOTE: kwarg is "detail", not "message" — stdlib logging's
-        # LogRecord reserves the "message" attribute name (set internally
-        # by getMessage()); passing message= as an extra kwarg raises
-        # KeyError("Attempt to overwrite 'message' in LogRecord") the
-        # moment structlog is configured to render through stdlib logging
-        # (structlog.stdlib.render_to_log_kwargs), which production
-        # configs do (nexus-z0idx; twin of the fix already applied to
-        # _warn_update_chunks_missing_unreported above).
-        detail=(
-            "skip_existing / NX_UPSERT_SKIP_EXISTING=1 is deprecated "
-            "(RDR-181): the client-side existence probe it drove is "
-            "redundant now that server-side embed-skip is authoritative. "
-            "This flag no longer filters the outgoing batch; use "
-            "force_re_embed / NX_UPSERT_SKIP_EXISTING=0 to change what "
-            "the server does with existing chashes."
-        ),
-    )
-
-
 # ── Endpoint resolution (nexus-pebfx.1) ──────────────────────────────────────
 #
 # The supervisor (``nx daemon service start``) publishes ``{host, port,
@@ -402,8 +359,7 @@ def _resolve_endpoint() -> tuple[str, str]:
             token = picked[0]
     if url is None or token is None:
         # RDR-155 P4b: the nexus-0rwwv migration-hint bridge died with the
-        # migration module; stranded pre-PG installs are redirected by the
-        # stranded-install detector at CLI/MCP startup.
+        # migration module.
         # nexus-sis0m.1: the named not-resolvable type (a RuntimeError
         # subclass, so existing catchers still match) lets the CLI render
         # it as one line instead of a traceback.
@@ -1650,6 +1606,7 @@ def _request(
         schedule: tuple[float | None, ...] = (*_GATEWAY_RETRY_SLEEPS, None)
         on_floor_schedule = False   # RDR-229 P4.0: a boot_floor 503 swaps in the longer, Retry-After-paced schedule once
         i = -1   # the index into schedule, and the attempt count the log lines show less one
+        fanout_resends = 0   # RDR-270: fan-out cuts resent so far in this call, counted apart from the ladder index and the boot-floor reset
         while True:
             i += 1
             delay = schedule[i]
@@ -1674,8 +1631,11 @@ def _request(
                     raise   # RDR-229 P4.0: the engine names a cause no wait lifts (pg_background); the typed error carries it to the CLI
                 if reason == SEARCH_STATEMENT_TIMEOUT_REASON:
                     raise   # a search statement ran to the engine's bound: a resend runs the same statement to the same bound, and the typed error carries it on
-                if reason == SEARCH_FANOUT_EXHAUSTED_REASON and i >= SEARCH_FANOUT_MAX_RESENDS:
-                    raise   # RDR-270: out of fan-out can clear as permits free up, so it is resent, but each attempt can cost the whole fan-out budget: the typed error carries it on
+                if reason == SEARCH_FANOUT_EXHAUSTED_REASON:
+                    # RDR-270: out of fan-out can clear as permits free up, so it is resent, but each attempt can cost the whole fan-out budget: the typed error carries it on
+                    if fanout_resends >= SEARCH_FANOUT_MAX_RESENDS:
+                        raise
+                    fanout_resends += 1
                 if reason == BOOT_FLOOR_REASON and not on_floor_schedule and not no_auto_retry:
                     # nexus-p2m1x.35: a call before this one already waited out a floor; one status read says whether it is still up.
                     if boot_floor_still_held(_attempt_url()):
@@ -3765,9 +3725,8 @@ class HttpVectorClient:
         documents: list[str],
         metadatas: list[dict] | None = None,
         *,
-        force_re_embed: bool | None = None,
+        force_re_embed: bool = False,
         embeddings: list[list[float]] | None = None,
-        skip_existing: bool | None = None,
         delete_keys: list[str] | None = None,
     ) -> None:
         """Embed + write via the Java service.
@@ -3797,33 +3756,15 @@ class HttpVectorClient:
         (Note: :meth:`upsert_chunks_with_embeddings` deliberately still DISCARDS
         its vectors — indexers re-embed server-side as the single authority.)
 
-        ``skip_existing`` (or env ``NX_UPSERT_SKIP_EXISTING=1``): DEPRECATED
-        (RDR-181, bead nexus-f0r8p.5) — kept readable for one deprecation
-        cycle only, no longer changes what is sent. It used to pre-filter
-        ids through :meth:`existing_ids` (a client-side round-trip) and
-        drop chunks the collection already held (nexus-7zuzz orphan
-        remediation), but that pre-filter also silently skipped the ON
-        CONFLICT DO UPDATE metadata refresh — the "metadata caveat" RDR-181
-        closed. Server-side embed-skip
-        (``PgVectorRepository.upsertChunksInternal``'s existence-partition,
-        beads .1/.2) now does the equivalent filtering losslessly and
-        universally, with no extra round-trip and no opt-in required.
-        Setting this kwarg (or the env var) is now a no-op on the outgoing
-        batch — the whole batch is always sent — and only triggers a
-        one-time deprecation log line (see
-        :func:`_warn_skip_existing_deprecated`).
-
-        ``force_re_embed`` (RDR-181, bead nexus-f0r8p.3; or the deprecated
-        env escape ``NX_UPSERT_SKIP_EXISTING=0``): tells the SERVER to bypass
+        ``force_re_embed`` (RDR-181, bead nexus-f0r8p.3): tells the SERVER to bypass
         its own existence-partition entirely (``PgVectorRepository``'s
         RDR-181 embed-skip optimization) and re-embed every chunk in the
         batch, even ones whose chash already has a stored vector — the rare
         model-drift-within-a-collection recompute, and the escape for the
         (0%-hit) first-index path so it never pays for the server-side
-        existence SELECT with no offsetting benefit. This is now the ONLY
-        kwarg/env lever on this method that changes what is sent or how the
-        server treats existing chashes — ``skip_existing`` above no longer
-        does. Sending it is a no-op when ``embeddings`` is supplied (the
+        existence SELECT with no offsetting benefit. This is the only
+        lever on this method that changes how the server treats existing
+        chashes. Sending it is a no-op when ``embeddings`` is supplied (the
         migration passthrough already skips the server's existence check
         unconditionally).
         """
@@ -3842,12 +3783,6 @@ class HttpVectorClient:
         # actual fix for callers that relied on the retired
         # auto-registration.
         from nexus.corpus import write_with_registration_retry  # noqa: PLC0415 — circular-dep avoidance (corpus)
-        if skip_existing is None:
-            skip_existing = os.environ.get("NX_UPSERT_SKIP_EXISTING", "") == "1"
-        if force_re_embed is None:
-            force_re_embed = os.environ.get("NX_UPSERT_SKIP_EXISTING", "") == "0"
-        if skip_existing:
-            _warn_skip_existing_deprecated()
         # nexus-nf3n7: page an oversize id set into <=cap sub-POSTs so no single
         # request exceeds the control-plane requestTimeout (a large CCE upsert
         # 504s otherwise). This is the ONE choke point — the ChunkBatcher already
@@ -4508,6 +4443,7 @@ class HttpVectorClient:
         include_source_uri: bool = False,
         rerank: bool = False,
         rerank_top_k: int | None = None,
+        rerank_skip_ids: Sequence[str] | None = None,
         rerank_meta_out: dict | None = None,
         chash_allow: Sequence[str] | None = None,
         sensitivity: Sensitivity,
@@ -4566,6 +4502,14 @@ class HttpVectorClient:
         (``VectorHandler#sendSearchResult``) and the envelope that returns is
         byte-identical — see :func:`_unpack_rerank_envelope`, which both
         callers share for that reason.
+
+        ``rerank_skip_ids`` (GH #1716) lists chunk ids the caller already holds
+        from another leg and will drop from these rows: the engine does not
+        score them (they come back after every scored row, unscored) and, on
+        its local reranker, scores at most ``NX_RERANK_MAX_LEXICAL_EXTRAS`` of
+        the rest. Sent only with ``rerank``; ``None`` leaves the request as it
+        was, and an engine that predates the field ignores it and scores every
+        row.
         """
         body: dict[str, Any] = {
             "query": query,
@@ -4584,6 +4528,8 @@ class HttpVectorClient:
             body["rerank"] = True
             if rerank_top_k is not None:
                 body["rerank_top_k"] = rerank_top_k
+            if rerank_skip_ids is not None:
+                body["rerank_skip_ids"] = list(rerank_skip_ids)
             # Same shared brake as search()'s rerank path, and for the same
             # reason: the reranker is the one upstream the brake trips on, and
             # a per-collection fan-out would otherwise keep hitting a

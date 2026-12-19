@@ -27,7 +27,7 @@ Assertion strategy (19svb 2026-07-23 correction):
 Exemption classes (persisted-data / heritage, locked in [21094]/[21096]):
 chroma:// URI literals (aspect_readers.py — persisted catalog data,
 forever; ChromaSchemeHandler.java was removed with the resolve route,
-nexus-3t0jv), stranded_install.py filename strings,
+nexus-3t0jv), pre-PG filename strings,
 Liquibase changelog comments (checksum-locked), OnnxEmbedder's
 ~/.cache/chroma artifact path, db/t3.py + chroma_quotas.py (die at P3
 with the chromadb dependency, not at P2).
@@ -88,6 +88,13 @@ DELETED_SRC = [
     "migration/guided_upgrade.py",
     "migration/remap_client.py",
     "migration/etl_ports.py",
+    # nexus-uy54u: the last of the package, the RDR-159 migration.state
+    # sentinel, its read-surface banner and the hidden `nx migration` verb
+    # (nothing wrote the sentinel after 6.x).
+    "migration/__init__.py",
+    "migration/state.py",
+    "migration/banner.py",
+    "commands/migration_cmd.py",
     # commands
     "commands/storage_cmd.py",
     "commands/migrate_cmd.py",
@@ -128,6 +135,9 @@ DELETED_MODULE_IMPORTS = [
     "nexus.migration.guided_upgrade",
     "nexus.migration.remap_client",
     "nexus.migration.etl_ports",
+    "nexus.migration.state",
+    "nexus.migration.banner",
+    "nexus.commands.migration_cmd",
     "nexus.commands.storage_cmd",
     "nexus.commands.migrate_cmd",
     "nexus.commands.guided_upgrade_cmd",
@@ -335,7 +345,7 @@ def test_no_chromadb_import_anywhere_in_src() -> None:
     The gate's PRIMARY claim — "zero live chromadb imports in src/" — was
     verified by hand at every gate pass and asserted by NOTHING. The only
     chromadb-import bans in the suite were single-file scoped (health.py just
-    below; stranded_install.py via its own AST test), and
+    below), and
     ``test_no_imports_of_deleted_modules`` bans ~30 named dead ``nexus.*``
     modules, never ``chromadb`` itself.
 
@@ -456,17 +466,6 @@ def test_survivor_symbols_present() -> None:
         assert missing == set(), (
             f"{path.relative_to(REPO_ROOT)} lost rehomed survivor symbols: {sorted(missing)}"
         )
-
-
-def test_surviving_migration_modules_present() -> None:
-    # The migration PACKAGE survives the wave (state sentinel, banner,
-    # hidden state verbs). Deleting the package wholesale per the STALE
-    # 2026-06 bead text must fail here. (pg_read.py left this list when it
-    # was deleted, nexus-nhym2; DELETED_SRC now pins its absence.)
-    for rel in ("state.py", "banner.py", "__init__.py"):
-        assert (SRC / "migration" / rel).exists(), f"migration/{rel} must survive P2"
-    for rel in ("migration_cmd.py",):
-        assert (SRC / "commands" / rel).exists(), f"commands/{rel} must survive P2"
 
 
 def test_ladder_registry_is_rung_less() -> None:

@@ -41,16 +41,11 @@ DELETED_TOP_LEVEL = (
     "guided-upgrade",      # deleted with migration/guided_upgrade.py
     "migrate-to-service",  # deleted with migration/vector_etl.py + driver
     "migration-audit",     # deleted with migration/collision_audit.py
+    "migration",           # deleted with migration/state.py (nexus-uy54u)
 )
 
-#: Verbs still demoted (hidden, callable): sentinel crash-recovery plumbing.
-DEMOTED_TOP_LEVEL = (
-    "migration",           # sentinel recovery    -> crash-recovery plumbing
-)
-
-#: Union for the advertisement census: neither a hidden verb nor a deleted
-#: one may ever be advertised as a remedy in everyday output.
-_UNADVERTISABLE = DELETED_TOP_LEVEL + DEMOTED_TOP_LEVEL
+#: A deleted verb may never be advertised as a remedy in everyday output.
+_UNADVERTISABLE = DELETED_TOP_LEVEL
 
 #: The ENTIRE user-facing upgrade story (RDR-185 Success Criterion).
 USER_FACING_UPGRADE_SURFACE = ("upgrade", "doctor")
@@ -74,24 +69,6 @@ def test_the_upgrade_story_is_one_verb(runner: CliRunner) -> None:
     out = _help(runner)
     for verb in USER_FACING_UPGRADE_SURFACE:
         assert f"\n  {verb}" in out, f"{verb} must stay user-facing"
-
-
-def test_demoted_verbs_are_not_in_the_user_facing_help(runner: CliRunner) -> None:
-    out = _help(runner)
-    for verb in DEMOTED_TOP_LEVEL:
-        assert f"\n  {verb}" not in out, (
-            f"{verb} still appears in `nx --help` — its job is the ladder's now"
-        )
-
-
-@pytest.mark.parametrize("verb", DEMOTED_TOP_LEVEL)
-def test_demoted_verbs_remain_callable_as_internal_primitives(
-    runner: CliRunner, verb: str
-) -> None:
-    """Demoted, NOT deleted: surgical/dev use keeps working."""
-    result = runner.invoke(main, [verb, "--help"])
-    assert result.exit_code == 0
-    assert "Usage:" in result.output
 
 
 @pytest.mark.parametrize("verb", DELETED_TOP_LEVEL)
@@ -145,7 +122,7 @@ def test_restart_stale_stays_user_facing(runner: CliRunner) -> None:
 #
 # (RDR-155 P4b: `nx storage migrate vectors --rollback` died with the
 # storage group — Chroma-era rollback now goes through the
-# LAST_MIGRATION_CAPABLE pinned release, per the stranded-install redirect.)
+# last migration-capable release, conexus==6.18.1.)
 
 
 def test_storage_group_is_gone(runner: CliRunner) -> None:

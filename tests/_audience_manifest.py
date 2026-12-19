@@ -9,7 +9,7 @@ way the manifest and the code disagree, and the lint test and the behaviour leg 
 
 The checks, each a way a rule can reach the wrong audience unnoticed:
 
-* every ``hooks.json`` registration has an entry, keyed on event plus argv (24 registrations, 24 distinct argv: auto-approve
+* every ``hooks.json`` registration has an entry, keyed on event plus argv (25 registrations, 25 distinct argv: auto-approve
   is registered on PreToolUse only), and an entry names a registration that exists;
 * every value is in its vocabulary, and an audience agrees with its gate (``SETTING:<key>`` <-> ``setting``, EVERY-USER <->
   none or a gate on the user's data);
@@ -46,6 +46,7 @@ PREDICATES: dict[str, str] = {
     "session_state_post_enabled": "False",
     "telemetry_child_env": "None",
     "t1_nudge_enabled": "True",
+    "board_reminder_enabled": "True",
     "project_text": "None",
     "project_brief_questions": "[]",
     "user_brief_questions": "[]",
@@ -70,6 +71,7 @@ SETTING_READERS: dict[str, tuple[str, ...]] = {
     "telemetry": ("telemetry_enabled",),
     "session_state_post": ("session_state_post_enabled",),
     "t1_nudge": ("t1_nudge_enabled",),
+    "board_reminder": ("board_reminder_enabled",),
     "advice_block": ("advice_blocked",),
     "preflight": ("project_text",),
     "ci_wait": ("project_text",),

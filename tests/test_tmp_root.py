@@ -196,15 +196,6 @@ class TestRunDirs:
         tr.make_run_dir(root)
         assert root.stat().st_mode & 0o077 == 0
 
-    def test_a_script_that_cannot_run_fails_the_probe_and_leaves_no_dir(self, tmp_path, monkeypatch) -> None:
-        def refuse(*_a, **_k):
-            return subprocess.CompletedProcess([], 126)
-
-        setattr_in(monkeypatch, tr, "subprocess.run", refuse)
-        with pytest.raises(PermissionError, match="cannot run"):
-            tr.make_run_dir(tmp_path / "root")
-        assert list((tmp_path / "root").iterdir()) == []
-
 
 def _dead_pid() -> int:
     p = subprocess.Popen([sys.executable, "-c", "pass"])

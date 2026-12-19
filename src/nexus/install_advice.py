@@ -15,14 +15,12 @@ holders. Telling such a user to run the generation installer is a different
 wrong answer. So the advice follows the layout the box actually has.
 
 WHY THIS IS A LEAF MODULE. The rule was born inside ``health.py`` (.11), which
-is fine for ``health`` and ``doctor`` and useless to everyone else:
-``stranded_install.py`` records at its own line 102 that it cannot import
-``upgrade_finish`` and duplicates a constant under a test-enforced parity
-check instead, so routing it through a 5000-line ``health`` is worse, not
-better. This module imports only :mod:`nexus.install_layout` (stdlib plus
-``nexus.errors``), so every caller can use it and there is ONE answer to "how
-do I upgrade this box" rather than one implementation and three hardcoded
-copies of a different one.
+is fine for ``health`` and ``doctor`` and useless to everyone else: a caller
+that cannot import a 5000-line ``health`` still needs the answer. This module
+imports only :mod:`nexus.install_layout` (stdlib plus ``nexus.errors``), so
+every caller can use it and there is ONE answer to "how do I upgrade this
+box" rather than one implementation and three hardcoded copies of a different
+one.
 
 WHY ``nx self install`` AND NOT ``scripts/reinstall-tool.sh``. .11 chose the
 script because .14 had not landed yet. ``nx self install`` is the packaged
@@ -88,23 +86,6 @@ def upgrade_advice(legacy: str, *, note: str = "") -> str:
     """
     command = upgrade_command(legacy)
     return f"{command}    # {note}" if note else command
-
-
-def pinned_install_command(pin: str, *, legacy: str) -> str:
-    """Install a SPECIFIC version -- the first hop of the stranded-install
-    two-hop recovery (pin to the last migration-capable release, run the
-    ladder, upgrade back).
-
-    Deliberately not :func:`upgrade_command`: that would drop the pin and
-    install the newest release, which is the exact hop the procedure exists to
-    avoid. ``nx self install --version`` installs "this version instead of
-    whatever the source resolves to", and under side-by-side a downgrade is
-    safe by construction -- it builds a new generation and flips, leaving the
-    old tree for its holders.
-    """
-    if has_generation_layout():
-        return f"{GENERATION_INSTALLER} --version {pin}"
-    return legacy
 
 
 def local_extra_advice(

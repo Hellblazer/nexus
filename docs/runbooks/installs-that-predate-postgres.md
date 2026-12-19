@@ -1,17 +1,18 @@
 # Installs that predate Postgres
 
-A pre-PG install is DETECTED and refused with a two-hop redirect, because the
-machinery that performed that migration no longer ships:
+A current release does not migrate a pre-PG install, because the machinery
+that performed that migration no longer ships, and nothing treats leftover
+files as a migration signal. A box that holds the old files and no Postgres
+data reads as empty, and `nx doctor` may list the files as relics; they are
+untouched. The data moves in two hops
+through the last release that can migrate it:
 
-1. install the pinned last migration-capable release, `conexus==6.18.1`
-   (`nexus.stranded_install.LAST_MIGRATION_CAPABLE`). The command depends on
-   the layout this box has: `nx self install --version 6.18.1` on a
-   generation install (one where `~/.local/share/nexus/tools/current`
+1. install the pinned last migration-capable release, `conexus==6.18.1`. The
+   command depends on the layout this box has: `nx self install --version
+   6.18.1` on a generation install (one where `~/.local/share/nexus/tools/current`
    resolves), `uv tool install conexus==6.18.1` on a box still on the legacy
-   uv tree — which is the usual state for one carrying unmigrated pre-PG
-   data. `nexus.install_advice.pinned_install_command` is what picks between
-   them, so the refusal banner that sent you here already names the right
-   one. The pin has to be IN the command: a bare `nx self install` installs
+   uv tree, which is the usual state for one carrying unmigrated pre-PG
+   data. The pin has to be IN the command: a bare `nx self install` installs
    the newest release, which is the hop this procedure exists to avoid
 2. `nx upgrade` there, which performs the Chroma to PG copy (copy-not-move;
    the Chroma directory is left on disk afterward, untouched). Three
@@ -167,13 +168,7 @@ engine's data is unreachable from the client.
    `unset NX_LOCAL` (and drop it from your shell profile if you added it
    there): `NX_LOCAL=1` wins over `service_url` in current clients too, so with
    it set the client would stay local after you set the endpoint.
-4. **Clear the stranded banner.** The pre-PG files from hop 1 are still on
-   disk (copy-not-move), and in cloud mode the stranded-install detector
-   cannot trust the engine's migration record, so every command banners and
-   `nx doctor` fails until you either run `nx stranded ack` (attests that this
-   machine's pre-PG data was migrated) or move the pre-PG files the banner names
-   aside. They are relics (Sam, 2026-08-29).
-5. **Re-index from source first, then load.** `nx index repo` / `nx index pdf`
+4. **Re-index from source first, then load.** `nx index repo` / `nx index pdf`
    for the content you are re-indexing; then `nx store import FILE` for each
    `.nxexp` you are carrying; then `nx catalog import recovery.jsonl` LAST. The
    bundle's links resolve by `source_uri` against documents the target already

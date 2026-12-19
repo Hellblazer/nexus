@@ -32,6 +32,11 @@ from tests.conftest import (
     _snapshot_real_autostart_units,
 )
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: a child pytest session in the
+#: repo: its conftest chain, the helpers and nexus modules those import, the pytest config and the scripts/
+#: pythonpath.
+META_SCANS = ("tests", "src", "scripts", "pyproject.toml")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _UNIT = ".config/systemd/user/nexus-service.service"

@@ -14,19 +14,11 @@ Resolution precedence (narrowest wins), unchanged from the selector era:
   3. Hard default       ``'service'``
 
 ``=service`` (any case) still resolves — it matches the default.
-``=sqlite`` raises :exc:`StorageModeFlagError` pointing at the
-stranded-install redirect (see :mod:`nexus.stranded_install`): silently
+``=sqlite`` raises :exc:`StorageModeFlagError` pointing at the manual
+pre-Postgres upgrade path in ``docs/migration-runbook.md``: silently
 handing the engine to an operator who explicitly asked for the old
 SQLite baseline would be the silent-fallback class the project bans.
 Any other value raises the generic invalid-value error.
-
-Namespace note
---------------
-The env var prefix ``NX_STORAGE_BACKEND`` (not ``NX_STORAGE_MODE``) is
-intentional.  The legacy ``NX_STORAGE_MODE`` env var is used by
-``nexus.config.storage_mode()`` with completely different semantics
-(``daemon|direct``; RDR-120).  ``NX_STORAGE_BACKEND`` is the RDR-152
-namespace; ``NX_STORAGE_MODE`` is the RDR-120 namespace.
 """
 from __future__ import annotations
 
@@ -103,12 +95,11 @@ T2_FACADE_STORES: tuple[str, ...] = (
 )
 
 #: Accepted backend value strings. ``sqlite`` is recognised-but-retired:
-#: it gets the dedicated stranded-install redirect, not the generic
+#: it gets the dedicated runbook pointer, not the generic
 #: invalid-value error.
 _VALID_BACKENDS: frozenset[str] = frozenset({"service"})
 
-#: Global env-var name (no per-store suffix).  ``NX_STORAGE_BACKEND`` to avoid
-#: collision with the legacy ``NX_STORAGE_MODE`` (RDR-120, daemon|direct).
+#: Global env-var name (no per-store suffix).
 _GLOBAL_ENV: str = "NX_STORAGE_BACKEND"
 
 #: Format string for per-store env vars.  ``{store}`` is upper-cased at call time.
@@ -142,7 +133,7 @@ def storage_backend_for(store: str) -> StorageBackend:
     StorageModeFlagError
         If *store* is not in :data:`VALID_STORE_NAMES`; if any relevant env
         var says ``sqlite`` (the retired opt-out — the message carries the
-        stranded-install redirect); or if any relevant env var holds a value
+        pre-Postgres runbook pointer); or if any relevant env var holds a value
         other than ``service``.
     """
     canonical = store.lower()
@@ -170,13 +161,10 @@ def storage_backend_for(store: str) -> StorageBackend:
 def _retired_sqlite_message(env_key: str) -> str:
     """The hard-error text for the retired ``=sqlite`` opt-out.
 
-    Points at the stranded-install redirect (:mod:`nexus.stranded_install`,
-    Hal-confirmed two-hop contract): the remedy for a box that still holds
-    unmigrated SQLite data is a round-trip through the last migration-capable
-    release, never unset-and-continue.
+    Points at the manual two-hop path in the migration runbook: the remedy for
+    a box that still holds unmigrated SQLite data is a round-trip through the
+    last migration-capable release, never unset-and-continue.
     """
-    from nexus.stranded_install import LOCAL_ENGINE_CLAUSE  # noqa: PLC0415 — stdlib-only leaf, deferred so this module stays import-light
-
     return (
         f"{env_key}=sqlite selects the retired SQLite storage backend. "
         f"The SQLite T2 stores and the local SQLite catalog were deleted "
@@ -186,12 +174,14 @@ def _retired_sqlite_message(env_key: str) -> str:
         f"\n"
         f"If this install still holds unmigrated SQLite data (memory.db / "
         f"catalog/.catalog.db under ~/.config/nexus), do NOT just unset the "
-        f"variable and continue on this version: install the last "
-        f"migration-capable 6.x release, run `nx upgrade` there "
-        f"({LOCAL_ENGINE_CLAUSE}; the ladder migrates copy-not-move; the "
-        f"SQLite files stay behind as rollback sources), then upgrade "
-        f"back. `nx doctor` runs the stranded-install detector and names the "
-        f"exact pinned release."
+        f"variable and continue on this version: install conexus==6.18.1, the "
+        f"last migration-capable release, run `nx upgrade` there against a "
+        f"LOCAL engine (clear NX_SERVICE_URL and the service_url key in "
+        f"config.yml, and export NX_LOCAL=1, which is needed in addition; the "
+        f"ladder migrates copy-not-move; the SQLite files "
+        f"stay behind as rollback sources), then upgrade back. Steps: "
+        f"https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md, "
+        f"'Installs that predate Postgres'"
     )
 
 
@@ -199,7 +189,7 @@ def _parse_backend(raw: str, env_key: str) -> StorageBackend:
     """Validate *raw* and return the corresponding :class:`StorageBackend`.
 
     Raises :exc:`StorageModeFlagError` for ``sqlite`` (retired, with the
-    stranded-install redirect) and for unrecognised values.
+    pre-Postgres runbook pointer) and for unrecognised values.
     """
     normalized = raw.strip().lower()
     if normalized == "service":

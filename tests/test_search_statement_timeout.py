@@ -154,10 +154,6 @@ def _fanout_error(body: dict | None = None, retry_after: str | None = "7") -> ur
     )
 
 
-def test_the_fanout_reason_is_the_wire_string() -> None:
-    assert SEARCH_FANOUT_EXHAUSTED_REASON == "search_fanout_exhausted"
-
-
 def test_a_fanout_503_is_resent_once_paced_by_retry_after_holds_no_one_and_is_typed(monkeypatch, tmp_path) -> None:
     """Every attempt answers search_fanout_exhausted. One resend, at the engine's Retry-After (7 s beats the 2 s step),
     then the typed error: the 2/5/10 s ladder would spend four fan-out budgets (up to ~80 s) on a deterministically slow search."""
@@ -288,8 +284,81 @@ def test_a_fanout_cut_through_the_real_client_is_two_requests_and_typed(monkeypa
     assert not (tmp_path / gateway_hold.HOLD_FILENAME).exists()
 
 
-def test_the_shared_hold_ignores_a_fanout_reason(tmp_path, monkeypatch) -> None:
+def _reasonless_503() -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(url="http://svc/v1/vectors/search", code=503, msg="x", hdrs={}, fp=io.BytesIO(b""))
+
+
+def test_a_fanout_cut_after_a_reasonless_503_is_still_resent_once(monkeypatch, tmp_path) -> None:
+    """The one resend is counted in fan-out cuts, not in ladder attempts: a gateway 503 that came first does not spend it."""
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
-    slept = gateway_hold.record_503(2.0, retry_after=None, url="https://api.example.com", reason=SEARCH_FANOUT_EXHAUSTED_REASON)
-    assert slept == 2.0
-    assert not (tmp_path / gateway_hold.HOLD_FILENAME).exists()
+    calls: list[int] = []
+
+    def fake_once(*_a, **_k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise _reasonless_503()
+        if len(calls) == 2:
+            raise _fanout_error()
+        return [{"id": "a"}]
+
+    monkeypatch.setattr(hvc, "_request_once", fake_once)
+    module_time(monkeypatch, hvc).sleep = lambda _s: None
+
+    assert hvc._post("/v1/vectors/search", {"query": "q"}) == [{"id": "a"}]
+    assert len(calls) == 3
+
+
+def test_two_fanout_cuts_after_a_reasonless_503_raise_after_the_second_cut(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    calls: list[int] = []
+
+    def fake_once(*_a, **_k):
+        calls.append(1)
+        raise _reasonless_503() if len(calls) == 1 else _fanout_error()
+
+    monkeypatch.setattr(hvc, "_request_once", fake_once)
+    module_time(monkeypatch, hvc).sleep = lambda _s: None
+
+    with pytest.raises(hvc.SearchFanoutExhausted):
+        hvc._post("/v1/vectors/search", {"query": "q"})
+
+    assert len(calls) == 3, "the gateway 503, the first cut, and the one resend of it"
+
+
+def test_the_fanout_resend_allowance_is_per_call(monkeypatch, tmp_path) -> None:
+    """Two sequential calls each get their own resend: the counter lives in the call, not on the client or the module."""
+    monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
+    calls: list[int] = []
+
+    def fake_once(*_a, **_k):
+        calls.append(1)
+        raise _fanout_error()
+
+    monkeypatch.setattr(hvc, "_request_once", fake_once)
+    module_time(monkeypatch, hvc).sleep = lambda _s: None
+
+    for _ in range(2):
+        with pytest.raises(hvc.SearchFanoutExhausted):
+            hvc._post("/v1/vectors/search", {"query": "q"})
+
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("reason", [SEARCH_STATEMENT_TIMEOUT_REASON, SEARCH_FANOUT_EXHAUSTED_REASON])
+def test_an_enormous_integer_in_the_body_reads_as_absent_and_the_factory_never_raises(reason) -> None:
+    """``bound_ms / 1000`` overflows a float for a 309-digit integer; a hostile or corrupt body must not turn into an OverflowError."""
+    from nexus.db.engine_errors.vector_errors import (  # noqa: PLC0415 — test-local import
+        search_fanout_exhausted_from_body,
+        search_statement_timeout_from_body,
+    )
+
+    factory = {
+        SEARCH_STATEMENT_TIMEOUT_REASON: search_statement_timeout_from_body,
+        SEARCH_FANOUT_EXHAUSTED_REASON: search_fanout_exhausted_from_body,
+    }[reason]
+    body = {"reason": reason, "cut": "fanout_budget", "bound_ms": 10**400, "collection_count": 10**400}
+
+    exc = factory("/v1/vectors/search", 503, body)
+
+    assert exc is not None
+    assert (exc.bound_ms, exc.collection_count) == (None, None)

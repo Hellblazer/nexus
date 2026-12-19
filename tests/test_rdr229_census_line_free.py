@@ -53,6 +53,26 @@ def test_identical_files_are_not_stale():
     assert census_rows.compare(_HEAD + "a\t1\tx\nb\t2\ty\n", _HEAD + "b\t2\ty\na\t1\tx\n", _strip_line) == (True, 0)
 
 
+def test_a_red_census_prints_the_first_differing_rows_not_just_exit_1(tmp_path: Path, capsys) -> None:
+    """A red that names no row sent the reader to re-run the census and diff it by eye. It prints the first five differing rows, normalised."""
+    path = tmp_path / "census.tsv"
+    path.write_text(_HEAD + "a\t1\tx\nb\t2\ty\n")
+    fresh = _HEAD + "a\t9\tx\nb\t2\tCHANGED\n" + "".join(f"extra\t{i}\tz{i}\n" for i in range(8))
+    assert census_rows.check_exit([(path, fresh, _strip_line)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("CENSUS_DIFF ") and str(path) in out[0]
+    assert out[1] == "  - committed only: b |  | y" and any("+ fresh only: b |  | CHANGED" in ln for ln in out)
+    assert not any(ln.startswith(("  - committed only: a ", "  + fresh only: a ")) for ln in out), "a row that only moved is not a difference"
+    assert len(out) == 1 + census_rows.MAX_DIFF_ROWS + 1 and out[-1].startswith("  ... ") and "more differing row" in out[-1]
+
+
+def test_a_changed_header_or_comment_line_is_named(tmp_path: Path, capsys) -> None:
+    path = tmp_path / "census.tsv"
+    path.write_text(_HEAD + "a\t1\tx\n")
+    assert census_rows.check_exit([(path, "# another comment\nkind\tline\tname\na\t1\tx\n", _strip_line)]) == 1
+    assert "header/comment differs" in capsys.readouterr().out
+
+
 def test_a_row_count_is_part_of_the_multiset():
     two = _HEAD + "a\t1\tx\na\t5\tx\n"
     one = _HEAD + "a\t5\tx\n"
@@ -95,6 +115,22 @@ def test_only_the_primary_files_count_in_the_lines_stale_report(tmp_path, capsys
     assert rc == 0
     assert capsys.readouterr().out.splitlines() == ["CENSUS_LINES_STALE 1", "CENSUS_SIDECAR_STALE 2"]
     assert census_rows.check_exit([(primary, _HEAD + "a\t1\tx\n", _strip_line)], [(sidecar, _HEAD + "a\t7\tx\n", _strip_line)]) == 1
+
+
+def test_moved_rows_above_the_alarm_line_print_the_alarm_and_still_exit_zero(tmp_path, capsys):
+    line = census_rows.MOVED_ALARM_LINE
+    primary = tmp_path / "p.tsv"
+    for moved, fires in ((line, False), (line + 1, True)):
+        primary.write_text(_HEAD + "".join(f"r{i}\t{i}\tx\n" for i in range(moved)))
+        fresh = _HEAD + "".join(f"r{i}\t{i + 1000}\tx\n" for i in range(moved))
+        assert census_rows.check_exit([(primary, fresh, _strip_line)], []) == 0
+        out = capsys.readouterr().out.splitlines()
+        assert out[0] == f"CENSUS_LINES_STALE {moved}"
+        alarms = [o for o in out if o.startswith(census_rows.STALE_ALARM + " ")]
+        if fires:
+            assert alarms and alarms[0].startswith(f"{census_rows.STALE_ALARM} {moved} alarm_line={line} owner=release"), out
+        else:
+            assert not alarms, out
 
 
 # ---- rdr229_p31_writer_census.py -----------------------------------------------------------------------------------------------

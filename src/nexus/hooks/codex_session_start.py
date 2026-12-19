@@ -82,7 +82,9 @@ def _session_text(payload: dict | None, root: Path | None, mail_wake: str) -> st
     data = payload if isinstance(payload, dict) else {}
     session_id = data.get("session_id")
     source = data.get("source")
-    parts = [mail_wake, guidance_text(root), _FIXED_LINES.strip()]
+    from nexus.codex_installation import startup_warning  # noqa: PLC0415
+
+    parts = [mail_wake, startup_warning(root), guidance_text(root), _FIXED_LINES.strip()]
     # A thread that starts fresh has made no nexus call, so it has no identity, entry or checkpoint: no engine read.
     if source != "startup" and isinstance(session_id, str) and session_id:
         state = codex_binding.thread_state(session_id)

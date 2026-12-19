@@ -134,9 +134,9 @@ class Scene:
 
 @contextlib.contextmanager
 def _scene(world: World, *, members: tuple[str, ...], desktop: tuple[str, ...] = (), outsiders: tuple[str, ...] = (),
-           deadline: int = 20, pid: int = 100, uuid_sessions: bool = False) -> Iterator[Scene]:
+           ephemerals: tuple[str, ...] = (), deadline: int = 20, pid: int = 100, uuid_sessions: bool = False) -> Iterator[Scene]:
     """A real group ``alpha`` leads, serving one topic, with *members* (seats) and *desktop* seats (unleased) joined, and
-    *outsiders*: live leased seats that never join the group. *uuid_sessions* binds every seat under a UUID session id, as a
+    *outsiders*: live leased seats that never join the group, and *ephemerals*: identities with no seat (a plain session). *uuid_sessions* binds every seat under a UUID session id, as a
     real Claude session has: the client commands that map a push record's stamp to an identity (``nx ci check-hold``) ask the
     session index only about a UUID."""
     with contextlib.ExitStack() as stack:
@@ -148,6 +148,8 @@ def _scene(world: World, *, members: tuple[str, ...], desktop: tuple[str, ...] =
             actors[name] = _actor(world, stack, name, pid + 50 + j, entrypoint="claude-desktop", tuples=store, uuid_session=uuid_sessions)
         for k, name in enumerate(outsiders, start=1):
             actors[name] = _actor(world, stack, name, pid + 80 + k, tuples=store, uuid_session=uuid_sessions)
+        for m, name in enumerate(ephemerals, start=1):
+            actors[name] = _actor(world, stack, None, pid + 90 + m, tuples=store, uuid_session=uuid_sessions)
         group, topic = world.q("train"), world.q("topic")
         formed = _cli(actors["alpha"], "form", group, "--serves", topic, "--ack-deadline", str(deadline))
         assert formed.exit_code == 0, formed.output
@@ -374,6 +376,59 @@ def row_check_hold_and_record_push_commands_run_against_the_engine_with_an_open_
         assert row.sender_session is not None, "the engine stamped the stranger's own session on the record"
 
 
+def _record_push_status(result: Any) -> list[str]:
+    """The lines ``nx ci record-push`` printed that are its own status lines (a write may log a guard warning before them)."""
+    return [line for line in result.stdout.splitlines() if line.startswith(("PUSH_RECORD_", "PUSH_GROUP_"))]
+
+
+def _roster(s: Scene) -> list[str]:
+    return [m["identity"] for m in s.actors["alpha"].client.roster(s.group)]
+
+
+def row_record_push_joins_an_outsider_seat_so_its_red_is_its_own_not_the_leaders(world: World) -> None:
+    """The inverse of ``owner_not_member`` (the red on e8d27bcc93, 2026-12-17): ``out`` is a live, leased seat that never ran
+    ``nx group join``. It pushes through the real ``nx ci record-push --join-group``, which writes the record and then joins it
+    to the group serving the base (one ``PUSH_GROUP_JOINED`` line). The tip then goes red and the engine names ``out`` the
+    owner (``earliest_suspect``), with the leader next up, where the same push by an outsider who did not join hands the red to
+    the leader. A second push by the same seat joins nothing and prints no group line."""
+    with _scene(world, members=("beta",), outsiders=("out",), uuid_sessions=True) as s:
+        out = s.actors["out"]
+        p0, p1 = _sha(0xA01), _sha(0xA02)
+        assert out.identity not in _roster(s), "the outsider starts outside the group"
+
+        recorded = _command(out, world, "record-push", "--base", s.topic, "--from-sha", _sha(0x1), "--to-sha", p0, "--count", "1",
+                            "--join-group", s.group)
+        status = _record_push_status(recorded)
+        assert recorded.exit_code == 0 and len(status) == 2, recorded.output
+        assert status[0].startswith("PUSH_RECORD_OK ") and status[0].endswith(" stamped"), status
+        assert status[1].startswith(f"PUSH_GROUP_JOINED {s.group} {out.identity} "), status
+        assert out.identity in _roster(s), f"the roster now holds the pusher: {_roster(s)}"
+
+        s.verdict(p0, "failure")
+        rows = s.wait_for_rows(1)
+        s.expect_row(rows[0], sha=p0, reason="earliest_suspect", owner=out.identity, next_up=_alpha(s), suspects=[p0])
+
+        again = _command(out, world, "record-push", "--base", s.topic, "--from-sha", p0, "--to-sha", p1, "--count", "1",
+                         "--join-group", s.group)
+        assert again.exit_code == 0 and [line.split()[0] for line in _record_push_status(again)] == ["PUSH_RECORD_OK"], again.output
+        assert _roster(s).count(out.identity) == 1
+
+
+def row_record_push_does_not_join_an_ephemeral_caller_and_still_writes_the_record(world: World) -> None:
+    """An identity with no seat is never joined (the engine refuses it with ``seat_required``): ``nx ci record-push
+    --join-group`` says nothing about the group, exits 0, and the push record is on the board, stamped, naming the caller."""
+    with _scene(world, members=("beta",), ephemerals=("eph",), uuid_sessions=True) as s:
+        eph = s.actors["eph"]
+        p0 = _sha(0xB01)
+        recorded = _command(eph, world, "record-push", "--base", s.topic, "--from-sha", _sha(0x1), "--to-sha", p0, "--count", "1",
+                            "--join-group", s.group)
+        status = _record_push_status(recorded)
+        assert recorded.exit_code == 0 and len(status) == 1 and status[0].startswith("PUSH_RECORD_OK "), recorded.output
+        assert eph.identity not in _roster(s), f"an ephemeral identity is not on the roster: {_roster(s)}"
+        written = [r for r in s.store.rd(f"board/ci/{s.topic}--push", {"topic": f"{s.topic}--push"}, n=50) if r.dims.get("sha") == p0]
+        assert len(written) == 1 and written[0].dims["from"] == eph.identity, written
+
+
 ROWS = (
     row_no_record_a_red_tip_with_no_push_record_hands_the_red_to_the_leader_not_the_earliest_suspect,
     row_chain_gap_a_break_in_the_push_chain_gives_the_red_to_the_leader,
@@ -383,4 +438,6 @@ ROWS = (
     row_escalated_an_unacknowledged_red_is_handed_on_once_and_then_escalated_by_the_deadline_timer,
     row_owner_not_member_an_earliest_suspect_who_is_not_in_the_group_hands_the_red_to_the_leader,
     row_check_hold_and_record_push_commands_run_against_the_engine_with_an_open_red,
+    row_record_push_joins_an_outsider_seat_so_its_red_is_its_own_not_the_leaders,
+    row_record_push_does_not_join_an_ephemeral_caller_and_still_writes_the_record,
 )

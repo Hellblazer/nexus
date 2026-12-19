@@ -16,6 +16,7 @@ import sys
 import textwrap
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -23,7 +24,11 @@ from nexus.mcp_client import core
 
 _SERVER = textwrap.dedent(
     """
+    import socket
     import sys
+    from pathlib import Path
+
+    import uvicorn
     from mcp.server.mcpserver import MCPServer
 
     m = MCPServer("open-session-probe")
@@ -36,35 +41,42 @@ _SERVER = textwrap.dedent(
     def boom() -> str:
         raise ValueError("expected failure")
 
-    m.run("streamable-http", host="127.0.0.1", port=int(sys.argv[1]))
+    # Keep the socket bound from allocation through serving. A port probed
+    # and released by the parent can be taken by another worker (nexus-6tmll).
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port_file = Path(sys.argv[1])
+        pending = port_file.with_suffix(".tmp")
+        pending.write_text(str(listener.getsockname()[1]), encoding="utf-8")
+        pending.replace(port_file)
+        uvicorn.Server(uvicorn.Config(m.streamable_http_app())).run(sockets=[listener])
     """
 )
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture
-def server_url() -> Iterator[str]:
-    port = _free_port()
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _SERVER, str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+def server_url(tmp_path: Path) -> Iterator[str]:
+    port_file = tmp_path / "probe.port"
+    log = tmp_path / "probe.log"
+    with log.open("wb") as stderr:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _SERVER, str(port_file)], stdout=subprocess.DEVNULL, stderr=stderr,
+        )
     try:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if proc.poll() is not None:
-                pytest.fail(f"the probe server exited early with {proc.returncode}")
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-                break
-            except OSError:
-                time.sleep(0.1)
+                pytest.fail(f"the probe server exited early with {proc.returncode}: {log.read_bytes()[-2000:]!r}")
+            if port_file.exists():
+                port = int(port_file.read_text(encoding="utf-8"))
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                    break
+                except OSError:
+                    pass  # bound, but the ASGI app may still be starting
+            time.sleep(0.1)
         else:
-            pytest.fail("the probe server never listened")
+            pytest.fail(f"the probe server never listened: {log.read_bytes()[-2000:]!r}")
         yield f"http://127.0.0.1:{port}/mcp"
     finally:
         proc.terminate()
@@ -72,6 +84,7 @@ def server_url() -> Iterator[str]:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
 
 
 @pytest.mark.asyncio

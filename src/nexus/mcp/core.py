@@ -44,7 +44,6 @@ from nexus.catalog.rows.legacy_names import is_conformant_collection_name, split
 from nexus.catalog.rows.resolve import embedding_model_for
 from nexus.db.t2.records import ReplySpec
 from nexus.db.t3 import verify_collection_deep
-from nexus.migration.banner import degrade_loud_when_migrating
 from nexus import sensitivity as _sensitivity  # reads go through the module so one test patch reaches every entry point
 from nexus.label_quote import unquote_label  # nexus-o5vbo: a quoted corpus part names a label exactly
 from nexus.sensitivity import ReadSensitivity, bound_to
@@ -2013,7 +2012,7 @@ async def _t1_lifespan_body(_app: Any):
     # RDR-158 P3 (nexus-7bomn): validation only — the non-service tail of
     # this lifespan died with the =sqlite opt-out; a stale
     # NX_STORAGE_BACKEND[_T1]=sqlite export hard-errors here with the
-    # stranded-install redirect instead of being silently ignored.
+    # pre-Postgres runbook pointer instead of being silently ignored.
     from nexus.db.storage_mode import storage_backend_for  # noqa: PLC0415 — deferred for startup cost (heavy nexus submodule, rare/branch-local)
     storage_backend_for("t1")
     import structlog as _structlog  # noqa: PLC0415 — branch-local logging in fallback/best-effort path
@@ -3365,7 +3364,6 @@ def _structured_no_results(diagnostics: list, *, base: str = "No results.") -> d
 # Note: catalog server also registers a "search" tool. No collision — Claude Code
 # disambiguates by server prefix (mcp__plugin_conexus_nexus__search vs
 # mcp__plugin_conexus_nexus-catalog__search).
-@degrade_loud_when_migrating
 def _search_render(
     query: str,
     corpus: str = "knowledge,code,docs",
@@ -6606,7 +6604,6 @@ def store_put(
     annotations={"readOnlyHint": True},
     structured_output=False,
 )
-@degrade_loud_when_migrating
 def store_get(
     doc_id: Annotated[str, Field(
         description=(
@@ -7261,7 +7258,6 @@ def display_truncation_marker(cap: int) -> str:
     annotations={"readOnlyHint": True},
     structured_output=False,
 )
-@degrade_loud_when_migrating
 def store_get_many(
     ids: Annotated[str | list, Field(
         description=(
@@ -13673,7 +13669,6 @@ NX_ANSWER_CONTINUATION_REPORT_MARKER_PREFIX: str = "[continuation completed"
     annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     structured_output=False,
 )
-@degrade_loud_when_migrating
 @bound_to("nx_answer_operators")
 async def nx_answer(
     question: Annotated[str, Field(description="Natural-language question to answer.")],
@@ -17151,7 +17146,6 @@ def main():
     from nexus.mcp._first_run import (  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
         apply_embedder_notice,
         apply_setup_notice,
-        apply_stranded_notice,
     )
     from nexus.mcp_infra import check_version_compatibility  # noqa: PLC0415 — circular-dep avoidance (mcp package import deferred)
 
@@ -17186,14 +17180,6 @@ def main():
     # .mcpb and a CLI simulation with the same credentials. See
     # _resolve_mode_diagnostics' docstring for the field evidence.
     log.info("mcp_server_mode_resolved", **_resolve_mode_diagnostics())
-    # nexus-gynt2: stranded-install detector. Disarmed (constant-check
-    # no-op) on every migration-capable release; at N+1 an MCP host booting
-    # over unmigrated pre-PG data logs the two-hop redirect at ERROR and
-    # surfaces it through the server `instructions` channel (the LOUD
-    # surface for MCP-only users — see apply_stranded_notice). Detection-
-    # only: the server still serves (the doctor check and `nx init`
-    # refusal carry the blocking surface).
-    apply_stranded_notice(mcp)
     # NO first-run daemon install here: RDR-126 P2's ensure_installed_and_running
     # installed the T2 daemon's autostart unit and started it, and both retired
     # with the daemon (nexus-i711w Stage 2 sub-stage B). It had already stopped

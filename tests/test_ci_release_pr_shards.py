@@ -72,4 +72,6 @@ def test_the_shard_runner_label(ctx: dict[str, str], label: str) -> None:
 def test_only_the_shard_job_takes_the_release_set() -> None:
     jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
     takers = sorted(job_id for job_id, job in jobs.items() if "lab-6c18g-release" in str(job.get("runs-on", "")))
-    assert takers == ["test"], takers
+    # nexus-zzbtl.9: test-carry-changed (the changelog readers of a carried release-PR push) runs the shard legs' substrate on the
+    # shard legs' own runner label, copied from the `test` job.
+    assert takers == ["test", "test-carry-changed"], takers

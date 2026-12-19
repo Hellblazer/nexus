@@ -9,6 +9,9 @@ a script that needs a third-party module (or ``nexus``) breaks for the user befo
 read the scripts' import lines; they start them the way the user's machine does, under ``python -I -S`` (isolated mode,
 no ``site``), so an import the bare interpreter cannot satisfy is an ``ImportError`` here too.
 
+Three guarded fallbacks name ``nexus`` (``_GUARDED_NEXUS_IMPORTS``): ``_audience``, ``_hook_logging`` and ``_board_reminder``, whose
+thread for the mailbox drain imports it (``nexus.hooks.board_needs``, in ``_Board._read``) and stays silent when it cannot.
+
 * ``test_every_entry_script_runs_on_a_bare_interpreter``: each hook script that Claude Code starts runs with a minimal
   payload, exits 0, and prints no ``ImportError``. The run goes through a recorder on ``sys.meta_path``, so an import that
   fails and is swallowed (most hooks catch every exception and exit 0) is still reported, whatever scope it sits in.
@@ -72,10 +75,17 @@ def test_the_walks_find_the_scripts() -> None:
     assert len(_every_script()) >= 30, len(_every_script())
 
 
-#: The two guarded fallbacks that name ``nexus``: ``_audience`` takes the wheel's copy of a helper when the plugin's own sibling is
-#: not importable, and ``_hook_logging`` tries the wheel's logging setup and swallows any failure (nexus-4ti7e). Every other
+#: The three guarded fallbacks that name ``nexus``: ``_audience`` takes the wheel's copy of a helper when the plugin's own sibling is
+#: not importable, ``_hook_logging`` tries the wheel's logging setup and swallows any failure (nexus-4ti7e), and ``_board_reminder``
+#: (the mailbox drain's board thread) imports ``nexus.hooks.board_needs`` inside ``_Board._read``, after the prompt gate and the
+#: ``board_reminder`` setting; an ImportError or any other
+#: failure there leaves the reminder silent and never reaches the drain (Sam's decision, 2026-12-15, nexus-xmqr2). Every other
 #: script and scope is standard library and plugin files only.
-_GUARDED_NEXUS_IMPORTS: dict[str, frozenset[str]] = {"_audience.py": frozenset({"nexus"}), "_hook_logging.py": frozenset({"nexus"})}
+_GUARDED_NEXUS_IMPORTS: dict[str, frozenset[str]] = {
+    "_audience.py": frozenset({"nexus"}),
+    "_hook_logging.py": frozenset({"nexus"}),
+    "_board_reminder.py": frozenset({"nexus"}),
+}
 
 #: Runs a script as ``__main__`` with a finder first on ``sys.meta_path`` that records every import of a module that is neither
 #: the standard library nor a file of the plugin, whether or not it succeeds (a hook that swallows the ImportError still exits 0).

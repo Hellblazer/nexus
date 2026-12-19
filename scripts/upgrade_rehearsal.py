@@ -32,7 +32,9 @@ measured MB/s a store of S GB spends about S*1024*r/MBps seconds on that work, r
 WAL bytes over store bytes (also recorded; r = 1 gives S*1024/MBps). The 2.4 GB fixture bounds only
 itself, and a step of a couple of seconds gives a noisy rate.
 
-PCI keep check (user's-seat proof of the restart fix). A start from a release that predates the
+PCI keep check (user's-seat proof of the restart fix). It runs only on an explicit ``--from-version 7.76.0``: the
+``both`` set no longer includes that start (Sam 2026-12-17, nexus-uy54u), so engine-release Step 3h Leg B is the
+graceful-restart-with-a-build-in-flight check on every engine cut. A start from a release that predates the
 per-collection indexes (``PRE_PCI_VERSION``, pins engine 0.1.156) has its upgrade boot build every
 ``pci_`` index, and ``nx upgrade`` waits for every build before it returns, so a restart AFTER it
 proves nothing. Sam's case is a restart while the long upgrade is still running. A watcher polls
@@ -89,7 +91,8 @@ engine before its tag).
 Seed cache (``upgrade_rehearsal_seed_cache.py``, preparation only). Each start's prepared store is kept on
 the run host (``~/.cache/lab-remote/upgrade-rehearsal-seeds/``, ``$NEXUS_UPGRADE_REHEARSAL_SEED_CACHE``) and
 restored in place of the seeder when the key matches (previous release, its engine pin, platform, prepare
-template and the sha256 of the seeder files). A restore is checked (an empty destination, a manifest inventory
+template and SEED_FORMAT, which a person bumps when the seeder's output changes; a seeder edit shows as "seeder
+changed since bake" on the prepare row, not as a miss). A restore is checked (an empty destination, a manifest inventory
 that hashes every file, clean shutdown, a PG-alone row count at or above the floor and equal to the manifest's)
 and any doubt seeds in full. A hit gives the store a fresh PG port and moves the old run dir to the new one in
 text files and the catalog's path columns. The cache is never a judged step: the prepare row of the table is a
@@ -108,6 +111,7 @@ passed under a flag that changes what is judged: --standin, --rows-floor, --sile
 from __future__ import annotations
 
 import argparse
+import calendar
 import contextlib
 import dataclasses
 import errno
@@ -131,7 +135,7 @@ import threading
 import time
 import urllib.request
 import zipfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 
@@ -151,6 +155,9 @@ def _load_sibling(name: str):
 
 
 seed_cache = _load_sibling("upgrade_rehearsal_seed_cache")
+seed_format = _load_sibling("upgrade_rehearsal_seed_format")
+seed_store = _load_sibling("upgrade_rehearsal_seed_store")
+install_cache = _load_sibling("upgrade_rehearsal_install_cache")
 
 # --- named limits, from the 2026-11-10 real-store runs (slowest measured in brackets) ---------
 DEFAULT_SILENCE_LIMIT_S: float = (
@@ -195,10 +202,13 @@ UPGRADE_CEILINGS_S: dict[str, float | None] = {
 #: 420 s is twice the 209-211 s the whole upgrade took with the fix, a whole-upgrade figure. The rung itself,
 #: same fixture (140,042 rows in five collections), chas lab-m, one run each, 2026-12-10: 103 s with the fix
 #: (conexus 8.7.1, engine 0.1.209) and 513 s before it (conexus 8.1.0, engine 0.1.186; the whole upgrade 528 s).
-#: Alarm value: none beyond that pair; the line sits between 103 s and 513 s. An engine data-move wait
-#: inside the ladder step lands on the rung (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s,
-#: by estimate), so a rung over the line is a reading to look at before it is called the regression.
+#: Alarm value: none beyond that pair; the line sits between 103 s and 513 s. An engine data-move wait runs
+#: inside the ladder step (engine 0.1.208's accepted 448 s upgrade put its rung near 428 s, by estimate), so the
+#: reading is the step less the wait's own ``data-move wait total`` line (nexus-zzbtl): the rung scan alone. A
+#: wait that printed no total, or a total the step cannot hold, makes the reading ``unreadable`` and names why.
 PRE_PCI_RUNG_STEP: str = "Run the upgrade ladder's data steps"
+#: The line ``nx upgrade``'s data-move wait prints when it opens (``nexus.upgrade_data_move_wait.ENGAGED_OPENING``; a test pins them equal).
+DATA_MOVE_WAIT_OPENING: str = "the engine is still moving collections to ids (RDR-229)"
 PRE_PCI_RUNG_CEILING_S: float = 420.0
 UPGRADE_CEILING_PENDING_NOTE: str = (
     "upgrade ceiling PENDING (the start's UPGRADE_CEILINGS_S entry is None: set it from a measurement "
@@ -604,6 +614,7 @@ def run_step(
             )
             + "\n"
         )
+        chunkf.flush()  # as the log: a kill from outside must not lose the timeline's tail
 
     exited_at: float | None = None
     with open(log_path, "wb") as logf, open(chunks_path, "w") as chunkf:
@@ -843,8 +854,9 @@ def _vkey(version: str) -> tuple[tuple[int, ...], int] | None:
 def resolve_from_versions(
     spec: str, published: Sequence[str], *, candidate: str
 ) -> list[str]:
-    """``both`` is [newest published below the candidate, last published 7.x, PRE_PCI_VERSION],
-    deduplicated: the third is the start whose upgrade boot builds every pci_ index (the PCI check)."""
+    """``both`` is [newest published below the candidate], then the two old-bundle starts. Neither PRE_PCI_VERSION
+    nor the last published 7.x is in it (Sam 2026-12-17, nexus-uy54u); each is still a valid explicit
+    ``--from-version`` for a hand run."""
     finals = {v: _vkey(v) for v in published}
     finals = {v: k for v, k in finals.items() if k is not None}
     if spec != "both":
@@ -873,16 +885,6 @@ def resolve_from_versions(
             f"no published conexus version below {candidate}: nothing to upgrade from"
         )
     out = [below[-1]]
-    sevens = [v for v in below if finals[v][0][0] == 7]
-    if sevens and sevens[-1] not in out:
-        out.append(sevens[-1])
-    pre = _vkey(PRE_PCI_VERSION)
-    if pre is not None and pre < ckey and PRE_PCI_VERSION not in out:
-        if PRE_PCI_VERSION not in published:
-            raise RehearsalError(
-                f"{PRE_PCI_VERSION}, the pre-PCI start of the keep check, is not a published conexus version"
-            )
-        out.append(PRE_PCI_VERSION)
     old = _vkey(OLD_BUNDLE_VERSION)
     if old is not None and old < ckey and OLD_BUNDLE_VERSION in published:
         # nexus-f3yqd.2.23: an install first set up before pg_background shipped in the bundle (see
@@ -1170,32 +1172,139 @@ def upgrade_ceiling_for(
 _SUMMARY_DURATION_RE = re.compile(r"^\s*(?:(\d+) h (\d+) m|(\d+) m (\d+) s|(\d+(?:\.\d+)?) s)\s*(?:\(failed\))?\s*$")
 
 
-def rung_seconds(upgrade_text: str) -> float | None:
-    """The seconds ``nx upgrade`` spent in the rung step, read from its summary row (``  3. <what>  3 m 15 s``;
-    ``step_report.format_duration``: ``12.0 s``, ``1 m 05 s``, ``1 h 02 m``). ``None`` when no row names it."""
+#: How far the step summary's duration can read under the true time (``progress.step_report.format_duration``): a tenth of a second
+#: under a minute, the second to the hour, and from an hour up the seconds are dropped after rounding to the second, so up to 59.5 s.
+_ROUNDING_S = {"plain": 0.05, "minutes": 0.5, "hours": 60.0}
+_SUMMARY_ROW_RE = re.compile(
+    r"^\s*\d+\.\s+(?P<what>.+?)\s{2,}(?P<dur>\d+ h \d+ m|\d+ m \d+ s|\d+(?:\.\d+)? s)\s*(?:\(failed\))?\s*$"
+)
+
+
+def _duration_reading(text: str) -> tuple[float, float] | None:
+    """A summary duration (``12.0 s``, ``1 m 05 s``, ``1 h 02 m``) as (seconds, the rounding it carries), or ``None``."""
+    d = _SUMMARY_DURATION_RE.match(text)
+    if d is None:
+        return None
+    hours, minutes, m2, s2, plain = d.groups()
+    if hours is not None:
+        return int(hours) * 3600.0 + int(minutes) * 60.0, _ROUNDING_S["hours"]
+    if m2 is not None:
+        return int(m2) * 60.0 + int(s2), _ROUNDING_S["minutes"]
+    return float(plain), _ROUNDING_S["plain"]
+
+
+def rung_reading(upgrade_text: str) -> tuple[float, float] | None:
+    """The rung step's time from ``nx upgrade``'s summary row (``  3. <what>  3 m 15 s``), as (seconds, the rounding the form carries);
+    ``None`` when no row names it."""
     for line in strip_ansi(upgrade_text).splitlines():
         m = re.match(r"^\s*\d+\.\s+" + re.escape(PRE_PCI_RUNG_STEP) + r"(?=\s)(.*)$", line)
         if m is None:
             continue
-        d = _SUMMARY_DURATION_RE.match(m.group(1))
-        if d is None:
-            continue
-        hours, minutes, m2, s2, plain = d.groups()
-        if hours is not None:
-            return int(hours) * 3600.0 + int(minutes) * 60.0
-        if m2 is not None:
-            return int(m2) * 60.0 + int(s2)
-        return float(plain)
+        if (read := _duration_reading(m.group(1))) is not None:
+            return read
     return None
 
 
+def rung_seconds(upgrade_text: str) -> float | None:
+    """The seconds ``nx upgrade`` spent in the rung step, read from its summary row (``step_report.format_duration``: ``12.0 s``,
+    ``1 m 05 s``, ``1 h 02 m``). ``None`` when no row names it."""
+    read = rung_reading(upgrade_text)
+    return None if read is None else read[0]
+
+
+def step_rows(upgrade_text: str) -> dict[str, float]:
+    """Every row of ``nx upgrade``'s step summary, step title to seconds (a title seen twice adds up). Empty when there is no summary."""
+    rows: dict[str, float] = {}
+    for line in strip_ansi(upgrade_text).splitlines():
+        m = _SUMMARY_ROW_RE.match(line)
+        read = None if m is None else _duration_reading(m.group("dur"))
+        if m is not None and read is not None:
+            rows[m.group("what")] = rows.get(m.group("what"), 0.0) + read[0]
+    return rows
+
+
+_DATA_MOVE_PHASE_RE = re.compile(r"^data-move phase (?P<name>.+): (?P<secs>\d+\.\d)s$")
+_DATA_MOVE_TOTAL_RE = re.compile(r"^data-move wait total: (\d+\.\d)s$")
+#: The split's own rounding: each line and the total are to a tenth, so N phases sum to within 0.05 * (N + 1) s of the total. A gap
+#: over that, or over this floor when N is small, is a split that does not add up (lines missing, or from another wait).
+DATA_MOVE_SPLIT_TOLERANCE_S: float = 1.0
+
+
+def _wait_lines(upgrade_text: str) -> list[str]:
+    return [ln.strip() for ln in strip_ansi(upgrade_text).splitlines() if ln.strip().startswith("data-move ")]
+
+
+def data_move_wait_opened(upgrade_text: str) -> bool:
+    """Whether the data-move wait opened (printed its opening line): it then owes a ``data-move wait total`` line."""
+    return DATA_MOVE_WAIT_OPENING in strip_ansi(upgrade_text)
+
+
+def data_move_wait_seconds(upgrade_text: str) -> float | None:
+    """The seconds ``nx upgrade``'s data-move wait took, from its ``data-move wait total: N.Ns`` line (nexus-zzbtl). The wait runs inside
+    the ladder step, so this is the part of that step the rung scan did not spend. ``None`` when no total line was printed: the wait
+    had nothing to wait for, or it opened and its total is missing (:func:`data_move_wait_opened` tells which)."""
+    found = [m.group(1) for ln in _wait_lines(upgrade_text) if (m := _DATA_MOVE_TOTAL_RE.match(ln))]
+    return float(found[-1]) if found else None
+
+
+def data_move_phases(upgrade_text: str) -> dict[str, float]:
+    """The wait's ``data-move phase <name>: N.Ns`` lines, by phase name, in print order (a name printed twice adds up); empty when it
+    printed none. The name is everything between ``phase `` and the last ``: N.Ns``, so a name with spaces or colons is kept."""
+    out: dict[str, float] = {}
+    for ln in _wait_lines(upgrade_text):
+        if (m := _DATA_MOVE_PHASE_RE.match(ln)) is not None:
+            out[m.group("name")] = round(out.get(m.group("name"), 0.0) + float(m.group("secs")), 1)
+    return out
+
+
+def data_move_split_check(upgrade_text: str) -> dict | None:
+    """The split read back against its own total: ``{phases_sum_s, total_s, mismatch, unparsed}``, or ``None`` when the wait printed
+    neither phases nor a total. ``mismatch`` is true when the phases do not add up to the total within
+    :data:`DATA_MOVE_SPLIT_TOLERANCE_S`, when a ``data-move phase`` line has the wrong shape (listed in ``unparsed``, never dropped), or
+    when one of the two halves is missing. Record only: it fails nothing."""
+    phases = data_move_phases(upgrade_text)
+    total = data_move_wait_seconds(upgrade_text)
+    unparsed = [
+        ln for ln in _wait_lines(upgrade_text)
+        if ln.startswith("data-move phase") and _DATA_MOVE_PHASE_RE.match(ln) is None
+    ]
+    if not phases and total is None and not unparsed:
+        return None
+    total_sum = round(sum(phases.values()), 1)
+    mismatch = bool(unparsed) or total is None or not phases or abs(total_sum - total) > max(DATA_MOVE_SPLIT_TOLERANCE_S, 0.05 * (len(phases) + 1))
+    return {"phases_sum_s": total_sum, "total_s": total, "mismatch": mismatch, "unparsed": unparsed}
+
+
 def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: bool) -> dict | None:
-    """The pre-PCI rung's reading for the verdict, in report mode: ``{step, seconds, ceiling_s, state}`` with
-    ``state`` ``within`` or ``over`` the ceiling, or ``unreadable`` (``seconds`` is then ``None``).
-    ``None`` for any other start and for a failed ``nx upgrade`` (a failure already). Never a finding."""
+    """The pre-PCI rung's reading for the verdict, in report mode: ``{step, seconds, step_seconds, data_move_wait_s, reason, ceiling_s,
+    state}`` with ``state`` ``within`` or ``over`` the ceiling, or ``unreadable`` (``seconds`` is then ``None`` and ``reason`` says why).
+    ``None`` for any other start and for a failed ``nx upgrade`` (a failure already). Never a finding.
+
+    ``nx upgrade`` runs its data-move wait inside the ladder step (nexus-zzbtl), so the step's printed time is the wait plus the rung
+    scan. ``seconds`` is the step less the wait's own ``data-move wait total`` line, which is the rung scan alone, the thing the
+    nexus-mjmjl regression slowed; ``step_seconds`` and ``data_move_wait_s`` keep both figures (``data_move_wait_s`` is ``None`` when the
+    wait printed no total). The step is printed rounded (a tenth of a second, the second, or the minute from an hour up), so a wait
+    longer than the step by no more than that rounding clamps to zero. Anything beyond it is not a rung scan of zero: the wait ran
+    outside the step, or the lines are not this step's, so the reading is ``unreadable``. So is a wait that opened and printed no
+    total (a wait cut short): its length is unknown, and treating it as zero would read the whole step as the scan."""
     if start_kind(from_version) != "pre-pci" or not upgrade_ok:
         return None
-    seconds = rung_seconds(upgrade_text)
+    read = rung_reading(upgrade_text)
+    step_seconds = None if read is None else read[0]
+    wait_s = data_move_wait_seconds(upgrade_text)
+    seconds: float | None = None
+    reason: str | None = None
+    if read is None:
+        reason = "no summary row names the step"
+    elif wait_s is None and data_move_wait_opened(upgrade_text):
+        reason = "the data-move wait opened and printed no `data-move wait total` line, so how much of the step it took is unknown"
+    elif wait_s is not None and wait_s - read[0] > read[1] + 0.05:
+        reason = (
+            f"the data-move wait total ({wait_s:g} s) is longer than the ladder step ({read[0]:g} s, rounded to {read[1]:g} s), "
+            "so it did not run inside this step"
+        )
+    else:
+        seconds = max(0.0, read[0] - (wait_s or 0.0))
     state = (
         "unreadable"
         if seconds is None
@@ -1204,6 +1313,9 @@ def pre_pci_rung_report(from_version: str, upgrade_text: str, *, upgrade_ok: boo
     return {
         "step": PRE_PCI_RUNG_STEP,
         "seconds": seconds,
+        "step_seconds": step_seconds,
+        "data_move_wait_s": wait_s,
+        "reason": reason,
         "ceiling_s": PRE_PCI_RUNG_CEILING_S,
         "state": state,
     }
@@ -1213,9 +1325,15 @@ def format_pre_pci_rung(rung: dict) -> str:
     """The table line for the rung reading (report only: it judges nothing)."""
     c = f"{rung['ceiling_s']:g} s"
     if rung["state"] == "unreadable":
+        why = rung.get("reason")
+        if why and why != "no summary row names the step":
+            return f"pre-PCI rung (report only): not readable ({why}), so its time is unproven"
         return "pre-PCI rung (report only): not readable from nx upgrade's summary, so its time is unproven"
     word = "OVER" if rung["state"] == "over" else "within"
-    return f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the {c} ceiling"
+    line = f"pre-PCI rung (report only): {rung['seconds']:g} s, {word} the {c} ceiling"
+    if rung.get("data_move_wait_s"):
+        line += f" (the ladder step took {rung['step_seconds']:g} s, less the {rung['data_move_wait_s']:g} s data-move wait inside it)"
+    return line
 
 
 def pci_check_enabled(flag: bool | None, version: str, *, standin: bool) -> bool:
@@ -1267,8 +1385,12 @@ PROGRESS_SQL = (
     "select index_relid::regclass::text, pid, phase, blocks_done, blocks_total, tuples_done, "
     "tuples_total from pg_stat_progress_create_index"
 )
+#: The third column says whether the index is id-keyed: its predicate is ``(collection_id = '<id>'::bigint)``; a name-keyed
+#: index's is ``(collection = '<name>'::text)`` (``PciCatalog.COLLECTION_ID_PREDICATE``).
 VALIDITY_SQL = (
-    "select c.relname, i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid "
+    "select c.relname, i.indisvalid, "
+    "coalesce(pg_get_expr(i.indpred, i.indrelid) like '(collection\\_id = %' escape '\\', false) "
+    "from pg_index i join pg_class c on c.oid = i.indexrelid "
     "where c.relname like 'pci\\_%' escape '\\'"
 )
 
@@ -1286,10 +1408,23 @@ def parse_progress(rows: Sequence[Sequence[str]], t: float) -> list[PciObs]:
 
 def parse_validity(rows: Sequence[Sequence[str]]) -> dict[str, bool]:
     out: dict[str, bool] = {}
-    for name, ok in rows:
-        m = PCI_INDEX_RE.match(name)
+    for row in rows:
+        m = PCI_INDEX_RE.match(row[0])
         if m:
-            out[m.group(1)] = ok == "t"
+            out[m.group(1)] = row[1] == "t"
+    return out
+
+
+def parse_id_keyed(rows: Sequence[Sequence[str]]) -> set[str]:
+    """The ``pci_`` indexes whose predicate is on ``collection_id`` (third column of ``VALIDITY_SQL``). A row without
+    the column is an error, never "name-keyed": the key-aware judgement must not pass on a read that cannot tell."""
+    out: set[str] = set()
+    for row in rows:
+        m = PCI_INDEX_RE.match(row[0])
+        if m and len(row) > 2 and row[2] == "t":
+            out.add(m.group(1))
+        elif m and len(row) <= 2:
+            raise ValueError(f"validity row for {row[0]} has no key column")
     return out
 
 
@@ -1304,9 +1439,11 @@ class PciWatcher:
         *,
         poll_s: float = PCI_POLL_S,
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self._sql, self._poll_s, self._clock = sql, poll_s, clock
         self._t0 = clock()
+        self._wall0 = wall()   # the UTC epoch at ``now() == 0``: how a sighting is tied to an engine-log stamp
         self._lock = threading.Lock()
         self._history: list[PciObs] = []
         self._latest: list[PciObs] = []
@@ -1316,6 +1453,10 @@ class PciWatcher:
 
     def now(self) -> float:
         return self._clock() - self._t0
+
+    def wall_at(self, t: float) -> float:
+        """UTC epoch seconds of watcher time ``t``."""
+        return self._wall0 + t
 
     def poll_once(self) -> list[PciObs]:
         try:
@@ -1488,6 +1629,16 @@ class EngineLog:
         files.append(path.name)
         return True
 
+    def all_lines(self) -> list[str]:
+        """Every line both stems still hold: the rotated ``.1`` file, then the current one. The judge of a name-keyed
+        index needs the line its build began on, which the pre-restart engine wrote (read from no mark)."""
+        lines: list[str] = []
+        for stem in ENGINE_LOG_STEMS:
+            path = self._dir / f"{stem}.log"
+            self._read(Path(f"{path}.1"), 0, lines, [])
+            self._read(path, 0, lines, [])
+        return lines
+
     def lines_since(self, marks: dict[str, int]) -> tuple[list[str], list[str]]:
         lines: list[str] = []
         files: list[str] = []
@@ -1519,6 +1670,40 @@ def _find_events(lines: Sequence[str], needles: tuple[str, ...]) -> list[str]:
     return [ln.strip()[:300] for ln in lines if all(n in ln for n in needles)]
 
 
+EVENT_INDEX_RETIRED: tuple[str, ...] = ("event=pci_index_dropped", "reason=replaced_by_id")
+
+
+def retired_indexes(lines: Sequence[str]) -> set[str]:
+    """Name-keyed indexes the engine log says the gate-3 retire dropped (``REPLACED_BY_ID``)."""
+    out: set[str] = set()
+    for ln in lines:
+        if all(n in ln for n in EVENT_INDEX_RETIRED):
+            out.update(_INDEX_FIELD_RE.findall(ln))
+    return out
+
+
+EVENT_BUILD_START: str = "event=pci_build_start"
+_BY_ID_RE = re.compile(r"\bby_id=(true|false)\b")
+_GATE2_RE = re.compile(r"\bgate2=(true|false)\b")
+
+
+def name_build_starts(lines: Sequence[str]) -> dict[str, list[bool | None]]:
+    """For each name-keyed index, the ``gate2`` value of every ``event=pci_build_start`` line naming it: True when gate 2
+    held when the build began (the engine reads it just before the statement goes out), False when it did not, None
+    when the line has no ``gate2`` field. An id-keyed build (``by_id=true``) is not listed."""
+    out: dict[str, list[bool | None]] = {}
+    for ln in lines:
+        if EVENT_BUILD_START not in ln:
+            continue
+        idx = _INDEX_FIELD_RE.search(ln)
+        by_id = _BY_ID_RE.search(ln)
+        if idx is None or by_id is None or by_id.group(1) == "true":
+            continue
+        g = _GATE2_RE.search(ln)
+        out.setdefault(idx.group(1), []).append(None if g is None else g.group(1) == "true")
+    return out
+
+
 def adopted_indexes(lines: Sequence[str]) -> set[str]:
     """Indexes the engine log says it adopted (a build kept through the restart)."""
     out: set[str] = set()
@@ -1526,6 +1711,191 @@ def adopted_indexes(lines: Sequence[str]) -> set[str]:
         if all(n in ln for n in EVENT_INDEX_ADOPTED):
             out.update(_INDEX_FIELD_RE.findall(ln))
     return out
+
+
+#: The engine's line for builders ended by a data move's completion (``PciBuilders.terminateOrThrow``, from
+#: ``VerifyingFinisher``): ``event=pci_builders_terminated count=<n> reason=data_move_on_complete move=<label>``.
+EVENT_BUILDERS_TERMINATED: str = "event=pci_builders_terminated"
+DATA_MOVE_TERMINATION_REASON: str = "reason=data_move_on_complete"
+_TERMINATED_COUNT_RE = re.compile(r"\bcount=(\d+)\b")
+_TERMINATED_MOVE_RE = re.compile(r"\bmove=(\S+)")
+_RERUN_SUFFIX_RE = re.compile(r"-rerun-[0-9]+$")
+#: The moves whose first run's completion locks no chunk leaf, so it must end no build: the four foreign-key-table stamp and
+#: validation moves (``ChunkFamily.FK_TABLE_NO_CONFLICT_LABELS``) and the three P4.1 id NOT NULL moves
+#: (``ChunkFamily.ID_NOT_NULL_LABELS``), each of which only validates a constraint of its own table. Matched by exact label: a
+#: ``-rerun-N`` registers after gate 2, when an id-unique build can be running on that table, and ends builders by the engine's rule.
+NO_CONFLICT_MOVES: frozenset[str] = frozenset(
+    {
+        "rdr229-stamp-catalog_document_chunks",
+        "rdr229-stamp-topic_assignments",
+        "rdr229-stamp-chunk_orphaned_at",
+        "rdr229-fkvalidate-topic_assignments",
+        "rdr229-p41-idnn-chunk_orphaned_at",
+        "rdr229-p41-idnn-catalog_document_chunks",
+        "rdr229-p41-idnn-topic_assignments",
+    }
+)
+#: The one move family whose completion reaches every chunk leaf and so legitimately ends the builders: it validates on
+#: ``nexus.chunks``. A ``-rerun-N`` of it is the same move.
+LEGIT_KILL_MOVE: str = "rdr229-stamp-chunks"
+#: A kill is tied to a build by time within this slack: the watcher stamps a sighting after its query returns, the engine
+#: stamps the kill as it logs it, and both read one host's clock.
+PCI_KILL_TIE_TOLERANCE_S: float = 1.0
+#: How long after an index's last sighting under its old pid a kill may fall and still have ended it: the build leaves
+#: ``pg_stat_progress_create_index`` as it ends, so the watcher misses it within two polls, plus the tolerance. A slower
+#: watcher (a gap, a slow query) puts the kill outside the window and the build stays unexplained: the check fails closed.
+PCI_KILL_AFTER_LAST_SIGHTING_S: float = 2 * PCI_POLL_S + PCI_KILL_TIE_TOLERANCE_S
+_LOG_STAMP_RE = re.compile(r"^\s*(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)(?:[,.](\d{1,3}))?")
+
+
+def log_epoch(line: str) -> float | None:
+    """UTC epoch seconds of the engine-log stamp a line starts with (``%d{ISO8601, UTC}``: ``2026-12-17 22:34:58,559``), or None
+    when it has none."""
+    m = _LOG_STAMP_RE.match(line)
+    if m is None:
+        return None
+    y, mo, d, h, mi, s = (int(g) for g in m.groups()[:6])
+    ms = m.group(7)
+    return float(calendar.timegm((y, mo, d, h, mi, s))) + (int(ms.ljust(3, "0")) / 1000.0 if ms else 0.0)
+
+
+@dataclasses.dataclass(frozen=True)
+class DataMoveKill:
+    """One ``pci_builders_terminated`` line that ended at least one builder, the data move that did it, and when (UTC epoch
+    seconds from the line's stamp; None when it has none)."""
+
+    move: str
+    count: int
+    line: str
+    ts: float | None = None
+
+    @property
+    def no_conflict(self) -> bool:
+        """True when the move is one whose completion conflicts with no build: ending builders for it is the bug."""
+        return self.move in NO_CONFLICT_MOVES
+
+    @property
+    def legit(self) -> bool:
+        """True for ``rdr229-stamp-chunks`` and its ``-rerun-N``: it reaches the leaves, so ending the builders is its rule."""
+        return _RERUN_SUFFIX_RE.sub("", self.move, count=1) == LEGIT_KILL_MOVE
+
+
+def data_move_terminations(lines: Sequence[str]) -> list[DataMoveKill]:
+    """Every ``pci_builders_terminated ... reason=data_move_on_complete move=<label>`` line with ``count`` above 0.
+    A count of 0 ended nothing; another reason (the boot's) is not a data move's."""
+    out: list[DataMoveKill] = []
+    for ln in lines:
+        if EVENT_BUILDERS_TERMINATED not in ln or DATA_MOVE_TERMINATION_REASON not in ln:
+            continue
+        n = _TERMINATED_COUNT_RE.search(ln)
+        mv = _TERMINATED_MOVE_RE.search(ln)
+        if n is None or mv is None or int(n.group(1)) == 0:
+            continue
+        out.append(DataMoveKill(mv.group(1), int(n.group(1)), ln.strip()[:300], log_epoch(ln)))
+    return out
+
+
+def builders_kept(lines: Sequence[str]) -> bool:
+    """True when the boot kept at least one builder: a ``pci_builders_kept`` line whose parsed ``count`` is above 0. A line
+    with no count, or ``count=0`` (``SchemaMigrator`` logs it when there was nothing to keep), kept nothing."""
+    for ln in lines:
+        if all(n in ln for n in EVENT_BUILDERS_KEPT):
+            n = _TERMINATED_COUNT_RE.search(ln)
+            if n is not None and int(n.group(1)) > 0:
+                return True
+    return False
+
+
+def failed_build_drops(lines: Sequence[str]) -> dict[str, list[float | None]]:
+    """For each index the engine log says it dropped as ``failed_build`` (an INVALID index no build is making), the stamp
+    of each such line (None when a line has none)."""
+    out: dict[str, list[float | None]] = {}
+    for ln in lines:
+        if all(n in ln for n in PCI_FAILURE_EVENTS["pci_index_dropped"]):
+            for idx in _INDEX_FIELD_RE.findall(ln):
+                out.setdefault(idx, []).append(log_epoch(ln))
+    return out
+
+
+@dataclasses.dataclass
+class KillTies:
+    """What ``in_flight_kills`` tied: index to the kills that ended it, split by what the move may do (``blamed``,
+    ``legit``), and for each legit index the watcher-log time span of its death (``windows``, UTC epoch seconds)."""
+
+    blamed: dict[str, list[DataMoveKill]]
+    legit: dict[str, list[DataMoveKill]]
+    windows: dict[str, tuple[float, float]]
+
+
+def in_flight_kills(
+    in_flight: Sequence[PciObs],
+    adopted: AbstractSet[str],
+    kills: Sequence[DataMoveKill],
+    kept: bool,
+    *,
+    history: Sequence[PciObs] = (),
+    present: AbstractSet[str] = frozenset(),
+    drops: Mapping[str, Sequence[float | None]] | None = None,
+    wall_of: Callable[[float], float] | None = None,
+) -> KillTies:
+    """Which in-flight indexes a data move ended. Needs positive evidence, never mere absence: the boot kept builders
+    (``kept``: a ``pci_builders_kept`` line with count above 0), the index was never adopted, and a data move's completion
+    ended builders after the restart AND the kill is tied to this index's death by time. The termination line names no
+    index, so the tie is the clock: the engine logs UTC and ``wall_of`` maps a watcher time to it. A build the kill ended
+    leaves the progress view at the kill, so the kill must fall at ``PCI_KILL_TIE_TOLERANCE_S`` before the index's last
+    sighting under its old pid at the earliest and ``PCI_KILL_AFTER_LAST_SIGHTING_S`` after it at the latest (two polls
+    and the tolerance: a watcher gap makes the kill fall outside, and the index stays unexplained). Within that window
+    the kill must also fit the index's fate: it falls no later than the new pid's first sighting when the index was
+    rebuilt, or, when the index is absent at the end, a ``failed_build`` drop line of the engine's follows at or after it
+    (``present`` holds the indexes in pg_index at the end). An index still present under its original pid is never tied:
+    nothing ended it. A kill with no stamp, or with no ``wall_of``, ties to nothing. Each kill excuses at most its
+    ``count`` indexes, the ones whose last sighting is nearest the kill first, and an index is excused by one kill only
+    (kills are assigned in time order, every kill taking its indexes, whatever its label). Of the kills that took an
+    index: a move whose completion conflicts with no build did it (``blamed``: a product bug), or ``rdr229-stamp-chunks``
+    (or its re-run) did (``legit``: it reaches the leaves, so ending the builders is its rule). A kill by any other
+    label explains nothing. ``windows`` gives, for each legit index, the span of watcher-log time its death covers (the
+    last old sighting less the tolerance, to the new pid's first sighting or the drop line, plus the tolerance): the
+    judge excuses that index's failure events inside it and no others."""
+    ties = KillTies({}, {}, {})
+    if not kills or not kept or wall_of is None:
+        return ties
+    tol = PCI_KILL_TIE_TOLERANCE_S
+    taken: set[str] = set()
+    for k in sorted((k for k in kills if k.ts is not None), key=lambda k: k.ts or 0.0):
+        assert k.ts is not None
+        near: list[tuple[float, str, float, float]] = []
+        for o in in_flight:
+            if o.index in adopted or o.index in taken:
+                continue
+            mine = [h for h in history if h.index == o.index]
+            last_old = max((h.t for h in mine if h.pid == o.pid), default=o.t)
+            new_first = min((h.t for h in mine if h.pid != o.pid and h.t > last_old), default=None)
+            after = k.ts - wall_of(last_old)
+            if after < -tol or after > PCI_KILL_AFTER_LAST_SIGHTING_S:
+                continue
+            if new_first is not None:
+                if k.ts > wall_of(new_first) + tol:
+                    continue
+                until = wall_of(new_first) + tol
+            elif o.index in present:
+                continue   # still there under its own pid: nothing ended it
+            else:
+                dropped = [d for d in (drops or {}).get(o.index, ()) if d is not None and d >= k.ts - tol]
+                if not dropped:
+                    continue
+                until = min(dropped) + tol
+            near.append((abs(after), o.index, wall_of(last_old) - tol, until))
+        for _, idx, lo, until in sorted(near)[: k.count]:
+            taken.add(idx)
+            if k.no_conflict:
+                ties.blamed.setdefault(idx, []).append(k)
+            elif k.legit:
+                ties.legit.setdefault(idx, []).append(k)
+                ties.windows[idx] = (lo, until)
+    for idx in ties.blamed:
+        ties.legit.pop(idx, None)
+        ties.windows.pop(idx, None)
+    return ties
 
 
 def judge_pci(
@@ -1541,6 +1911,13 @@ def judge_pci(
     restart_t: float = 0.0,
     stopped_t: float | None = None,
     probe_errors: int = 0,
+    id_keyed: AbstractSet[str] | None = None,
+    retired: AbstractSet[str] = frozenset(),
+    build_starts: Mapping[str, Sequence[bool | None]] | None = None,
+    data_move_kills: Sequence[DataMoveKill] = (),
+    boot_kept: bool = False,
+    failed_build_drops: Mapping[str, Sequence[float | None]] | None = None,
+    wall_of: Callable[[float], float] | None = None,
 ) -> list[str]:
     """The pass rule. By pid: a build is identified by (index, backend pid); a new pid for the same
     index is a rebuild (what the restart fix must prevent). The same pid is not enough to call a
@@ -1559,9 +1936,59 @@ def judge_pci(
     What the sighting proves: a pid still in the progress view after the stop finished survived the stop (a build the
     stop killed leaves the view at once). It does not prove the build kept running to the end. A kill that a later
     sighting could hide, or a rebuild, is caught by the other rules: the adoption line, a second pid for the index, the
-    failure events and the index being valid at the end."""
+    failure events and the index being valid at the end.
+
+    ``id_keyed`` (nexus-zzbtl) is the set of ``pci_`` indexes whose predicate is on ``collection_id``; None means the
+    read could not tell and the count rule below stays the floor it was (a PCI-era start, which holds name indexes its
+    old engine built). Given, the rule is exact: ``expected`` id-keyed indexes are valid, not "at least ``expected``
+    indexes of either key", and every name-keyed index is judged by WHEN ITS BUILD BEGAN. An engine that holds the
+    singleton lock builds no name index once gate 2 holds (it re-reads the gate before each name build), so a name
+    build is legitimate only if it began before gate 2, however many there were (a first pass builds them one by one
+    while the stamp runs) and whether the index is still valid or the gate-3 retire has dropped it
+    (``retired``: the engine log's ``reason=replaced_by_id``). ``build_starts`` (``name_build_starts``) is each name
+    index's ``event=pci_build_start`` lines, each with the ``gate2`` value the engine read as the build began. A name
+    index with no start line, or a start line with no ``gate2`` field, is a finding, never a pass: the check does not
+    pass on an absent line. A name index began after gate 2 is a finding wherever it ended.
+
+    Data moves (nexus-zzbtl). A data move's completion ends every in-flight builder when it reaches the chunk leaves
+    (``rdr229-stamp-chunks``), and the engine logs ``pci_builders_terminated ... reason=data_move_on_complete move=<label>``
+    (``data_move_kills``, count above 0 only). An in-flight index the boot kept (``boot_kept``: a ``pci_builders_kept`` line
+    with count above 0) and that no adoption line names was then ended by a move, not by the boot: the finding names the
+    move, provided the kill is tied to the index's death (``in_flight_kills``: it falls from ``PCI_KILL_TIE_TOLERANCE_S``
+    before the index's last sighting under the old pid to ``PCI_KILL_AFTER_LAST_SIGHTING_S`` after it, and no later than
+    the new pid's first sighting, or, for an index absent at the end, a ``failed_build`` drop line after it; an index
+    still present under its original pid is never tied; a kill excuses at most ``count`` indexes, nearest first;
+    ``wall_of`` maps watcher time to the log's UTC stamps). A kill tied to the index is held against the build when the
+    move is one whose completion conflicts with no build (``NO_CONFLICT_MOVES``: ending anything for it is the product
+    bug). A tied kill by ``rdr229-stamp-chunks`` or its re-run reaches the leaves and is legitimate for that one death:
+    the index may then be absent at the end (with the drop line) or rebuilt under ONE new pid (the report names the
+    move); a second new pid is a finding, and so is every failure event of the index outside the death's window (from the
+    tolerance before its last old sighting to the new pid's first sighting or the drop line) or with no log stamp. An
+    INVALID leftover is still reported by the end-state rule. A kill by any other label, or one the clock does not tie to
+    the index, explains nothing: the unexplained-kill finding stands. The exemption is separate from ``retired``, which is
+    the gate-3 retire (``replaced_by_id``) alone: it rests on a tied kill, never on absence. A no-conflict move's kill is
+    a finding whether or not an in-flight index is tied to it. Failure events count only for the in-flight indexes: a
+    later, legitimate kill of an unrelated build is not this check's business."""
     anchor = restart_t if stopped_t is None else stopped_t
+    ties = in_flight_kills(
+        in_flight,
+        adopted,
+        data_move_kills,
+        boot_kept,
+        history=history,
+        present=set((valid or {}).keys()),
+        drops=failed_build_drops,
+        wall_of=wall_of,
+    )
+    blamed, legit = ties.blamed, ties.legit
     why: list[str] = []
+    for k in data_move_kills:
+        if k.no_conflict:
+            why.append(
+                f"data move {k.move} ended {k.count} index build(s) when it completed ({k.line}): its completion only "
+                "validates a constraint of its own table and conflicts with no build on a chunk leaf, so it must end none "
+                "(ChunkFamily.validatesWithoutConflict)"
+            )
     pids: dict[str, list[int]] = {}
     for o in history:
         if o.pid not in pids.setdefault(o.index, []):
@@ -1569,7 +1996,13 @@ def judge_pci(
     still = {o.index: o.pid for o in still_building}
     for o in in_flight:
         seen = pids.get(o.index, [o.pid])
-        if len(seen) > 1:
+        if o.index in legit and len(seen) > 2:   # the one rebuild after its death is excused; a further pid is not
+            why.append(
+                f"{o.index} was building under pid {o.pid} at the restart, was ended by "
+                f"{', '.join(sorted({k.move for k in legit[o.index]}))} and rebuilt under pid {seen[1]}, and was then built "
+                f"again under pid(s) {seen[2:]}: the excuse covers that one death only"
+            )
+        elif len(seen) > 1 and o.index not in legit:
             why.append(
                 f"{o.index} was building under pid {o.pid} at the restart and was then built "
                 f"under pid(s) {[p for p in seen if p != o.pid]}: the restart killed the build "
@@ -1583,7 +2016,16 @@ def judge_pci(
                 f"{o.index} (pid {o.pid}) was not seen building again after the restart: it left the "
                 "progress view during the stop"
             )
-        if o.index not in adopted:
+        if o.index in blamed:
+            moves = ", ".join(sorted({k.move for k in blamed[o.index]}))
+            why.append(
+                f"{o.index} (pid {o.pid}) was in flight at the restart and the boot kept it "
+                f"({' '.join(EVENT_BUILDERS_KEPT)}), then data move {moves} ended it when it completed "
+                f"({EVENT_BUILDERS_TERMINATED} {DATA_MOVE_TERMINATION_REASON}), not the restart"
+            )
+        elif o.index in legit:
+            pass  # a move that reaches the chunk leaves ended it: the kill is the engine's rule, not a failure
+        elif o.index not in adopted:
             why.append(
                 f"{o.index} (pid {o.pid}) was in flight at the restart but the engine log carries no "
                 f"{' '.join(EVENT_INDEX_ADOPTED)} line with index={o.index}: a build that leaves the "
@@ -1591,19 +2033,49 @@ def judge_pci(
                 "not kept"
             )
     for idx, ps in sorted(pids.items()):
-        if len(ps) > 1 and not any(f"{idx} was building" in w for w in why):
+        if len(ps) > (2 if idx in legit else 1) and not any(f"{idx} was building" in w for w in why):
             why.append(f"{idx} was built by {len(ps)} pids {ps}")
     v = valid or {}
-    n_valid = sum(1 for ok in v.values() if ok)
     bad = sorted(i for i, ok in v.items() if not ok)
-    if n_valid < expected or bad:
-        part = (
-            f"only {n_valid} of {expected} expected pci_ indexes were valid at the end"
-        )
-        if bad:
-            part += f"; invalid: {bad}"
-        why.append(part)
+    if id_keyed is None:
+        n_valid = sum(1 for ok in v.values() if ok)
+        if n_valid < expected or bad:
+            part = f"only {n_valid} of {expected} expected pci_ indexes were valid at the end"
+            if bad:
+                part += f"; invalid: {bad}"
+            why.append(part)
+    else:
+        n_id = sum(1 for i, ok in v.items() if ok and i in id_keyed)
+        if n_id != expected or bad:
+            part = f"{n_id} id-keyed pci_ indexes were valid at the end, expected exactly {expected}"
+            if bad:
+                part += f"; invalid: {bad}"
+            why.append(part)
+        name_keyed = {i for i, ok in v.items() if ok and i not in id_keyed} | set(retired)
+        for idx in sorted(name_keyed):
+            gates = list((build_starts or {}).get(idx) or [])
+            gone = " (dropped by the gate-3 retire)" if idx in retired and idx not in v else ""
+            if not gates:
+                why.append(
+                    f"name-keyed {idx}{gone}: the engine log has no {EVENT_BUILD_START} line naming it, so when its "
+                    "build began against gate 2 cannot be told; not passed on an absent line"
+                )
+            elif any(g is None for g in gates):
+                why.append(
+                    f"name-keyed {idx}{gone}: its {EVENT_BUILD_START} line carries no gate2 field, so when its build "
+                    "began against gate 2 cannot be told; not passed on an absent field"
+                )
+            elif any(gates):
+                why.append(
+                    f"name-keyed {idx}{gone} began building after gate 2 held ({EVENT_BUILD_START} gate2=true): the "
+                    "engine builds no name index once the stamp is complete"
+                )
     for o in in_flight:
+        if o.index in legit and o.index not in v:
+            continue   # ended by a move that reaches the leaves, tied by time to the engine's own drop: the absence is what that leaves
+                       # (a rebuilt index is in v and is judged below; an INVALID row is reported by the end-state rule)
+        if id_keyed is not None and o.index in retired and o.index not in v:
+            continue   # dropped by the gate-3 retire, named in the engine log: a name index that did its job
         if not v.get(o.index):
             why.append(
                 f"{o.index}, in flight at the restart under pid {o.pid}, is not valid at the end "
@@ -1614,10 +2086,22 @@ def judge_pci(
                 f"{o.index} was still building under pid {still[o.index]} at the end of the bound "
                 f"({'its original pid' if still[o.index] == o.pid else 'not its original pid'})"
             )
-    for name, lines in failure_events.items():
+    in_flight_idx = {o.index for o in in_flight}
+
+    def counts(ln: str) -> bool:
+        """A failure line counts when it names an in-flight index it is not excused for. A legit index is excused only for
+        the lines inside its one death (its window); a line outside it, or with no stamp, is judged like any other."""
+        for idx in set(_INDEX_FIELD_RE.findall(ln)) & in_flight_idx:
+            win, ts = ties.windows.get(idx), log_epoch(ln)
+            if idx not in legit or win is None or ts is None or not (win[0] <= ts <= win[1]):
+                return True
+        return False
+
+    for name, all_lines in failure_events.items():
+        lines = [ln for ln in all_lines if counts(ln)]
         if lines:
             why.append(
-                f"engine log carries {len(lines)} {name} event(s) after the restart, e.g. {lines[0]}"
+                f"engine log carries {len(lines)} {name} event(s) after the restart for an in-flight index, e.g. {lines[0]}"
             )
     if not log_files:
         why.append(
@@ -1645,12 +2129,18 @@ def run_pci_check(
     sleep: Callable[[float], None] = time.sleep,
     note: Callable[[str], None] = lambda _msg: None,
     upgrade: dict | None = None,
+    key_aware: bool = False,
 ) -> PciReport:
     """Judge a restart made DURING nx upgrade. ``record`` is what the trigger did (None: it never saw
     a build in flight while nx upgrade ran, a vacuous FAILURE). After a restart, wait for every pci_
     index to be valid, then judge by pid and by the engine log. ``watcher`` must still be polling (a
     thread in production). ``upgrade`` is nx upgrade's own outcome after the restart, recorded as
-    evidence (the step's own rules judge it)."""
+    evidence (the step's own rules judge it).
+
+    ``key_aware`` (a pre-PCI start, nexus-zzbtl) judges the end state by key: exactly ``expected`` id-keyed
+    indexes are valid, and every name-keyed index (valid, or dropped by the retire) began building before gate 2,
+    which the engine log's ``pci_build_start`` lines say (``judge_pci``). The wait for the end state counts id-keyed
+    indexes only."""
     start = clock()
     evidence: dict = {"expected_pci_indexes": expected}
     if upgrade is not None:
@@ -1692,6 +2182,7 @@ def run_pci_check(
 
     deadline = clock() + end_bound_s
     valid: dict[str, bool] | None = None
+    keyed: set[str] | None = set() if key_aware else None   # a read that never answered tells no key: judged as none id-keyed
     reached = False
     while True:
         try:
@@ -1700,11 +2191,16 @@ def run_pci_check(
             rows = None
         if rows is not None:
             valid = parse_validity(rows)
-            if (
-                sum(1 for ok in valid.values() if ok) >= expected
-                and all(valid.values())
-                and not watcher.latest()
-            ):
+            try:
+                keyed = parse_id_keyed(rows) if key_aware else None
+            except ValueError as exc:
+                return done([f"the validity read cannot tell the key of an index: {exc}"])
+            counted = (
+                sum(1 for ok in valid.values() if ok)
+                if keyed is None
+                else sum(1 for i, ok in valid.items() if ok and i in keyed)
+            )
+            if counted >= expected and all(valid.values()) and not watcher.latest():
                 reached = True
                 break
         if clock() >= deadline:
@@ -1715,21 +2211,59 @@ def run_pci_check(
     note(
         f"end state {'reached' if reached else 'NOT reached'} at {evidence['end_state_s']} s: "
         f"{sum(1 for ok in (valid or {}).values() if ok)}/{expected} valid"
+        + (
+            ""
+            if keyed is None
+            else f" ({sum(1 for i, ok in (valid or {}).items() if ok and i in keyed)} id-keyed)"
+        )
     )
     lines, files = engine_log.lines_since(record.marks)
+    kills = data_move_terminations(lines)
     failure_events = {
         name: _find_events(lines, needles)
         for name, needles in PCI_FAILURE_EVENTS.items()
     }
     evidence["valid_at_end"] = sorted(i for i, ok in (valid or {}).items() if ok)
     evidence["invalid_at_end"] = sorted(i for i, ok in (valid or {}).items() if not ok)
+    if keyed is not None:
+        ok_at_end = {i for i, ok in (valid or {}).items() if ok}
+        evidence["id_keyed_valid_at_end"] = sorted(ok_at_end & keyed)
+        evidence["name_keyed_valid_at_end"] = sorted(ok_at_end - keyed)
     evidence["log"] = {
         "files": list(files),
         "failure_events": [ln for evs in failure_events.values() for ln in evs],
         "kept": _find_events(lines, EVENT_BUILDERS_KEPT),
         "adopted": _find_events(lines, EVENT_INDEX_ADOPTED),
         "adopted_indexes": sorted(adopted_indexes(lines)),
+        "retired_indexes": sorted(retired_indexes(lines)),
+        "data_move_terminations": [k.line for k in kills],
     }
+    boot_kept = builders_kept(lines)
+    drops = failed_build_drops(lines)
+    ties = in_flight_kills(
+        in_flight,
+        adopted_indexes(lines),
+        kills,
+        boot_kept,
+        history=watcher.history(),
+        present=set((valid or {}).keys()),
+        drops=drops,
+        wall_of=watcher.wall_at,
+    )
+    new_pids = _builders(watcher.history())
+    blamed, legit = ties.blamed, ties.legit
+    evidence["in_flight_ended_by_data_move"] = {
+        "no_conflict_move": {i: sorted({k.move for k in ks}) for i, ks in sorted(blamed.items())},
+        "reaches_the_leaves": {i: sorted({k.move for k in ks}) for i, ks in sorted(legit.items())},
+        "rebuilt_after": {
+            o.index: [p for p in new_pids.get(o.index, []) if p != o.pid]
+            for o in in_flight
+            if o.index in legit and len(new_pids.get(o.index, [])) > 1
+        },
+    }
+    starts = name_build_starts(engine_log.all_lines()) if key_aware else None
+    if starts is not None:
+        evidence["log"]["name_build_starts"] = {i: list(g) for i, g in sorted(starts.items())}
     why = judge_pci(
         in_flight=in_flight,
         history=watcher.history(),
@@ -1742,6 +2276,13 @@ def run_pci_check(
         restart_t=record.restarted_s if record.restarted_s is not None else record.t_s,
         stopped_t=record.outcome.stopped_s if record.outcome is not None else None,
         probe_errors=watcher.errors,
+        id_keyed=keyed,
+        retired=retired_indexes(lines),
+        build_starts=starts,
+        data_move_kills=kills,
+        boot_kept=boot_kept,
+        failed_build_drops=drops,
+        wall_of=watcher.wall_at,
     )
     return done(why)
 
@@ -1865,6 +2406,10 @@ def build_verdict(
     engine: str | None = None,
     setup: dict | None = None,
     pre_pci_rung: dict | None = None,
+    data_move_phases: dict | None = None,
+    data_move_wait_s: float | None = None,
+    upgrade_step_seconds: dict | None = None,
+    data_move_split_check: dict | None = None,
 ) -> dict:
     """One start's verdict. ``state`` is FAILED (a breach, a failed step, any finding, or no steps),
     else PENDING (a step whose ceiling is not set yet: never a pass), else PASSED; ``passed`` is true
@@ -1896,10 +2441,24 @@ def build_verdict(
         "write_rate": write_rate,
         "pci_check": pci_check,
         "pre_pci_rung": pre_pci_rung,
+        # ``nx upgrade``'s data-move wait on this start (nexus-zzbtl), record only, judged by nothing. ``data_move_wait_s`` is its total
+        # (``None``: the wait did not engage); ``upgrade_step_seconds`` is every row of ``nx upgrade``'s step summary; ``data_move_phases``
+        # is the wait split by phase, with ``data_move_phases_sum_s`` beside the total and ``data_move_phases_mismatch`` true when they
+        # differ by more than a second or a phase line was malformed. The named-move time is a LOWER BOUND on the engine's move work:
+        # a move that runs after the floor opens is outside the wait, and the engine-first leg drains its moves in the driver's own idle
+        # wait outside ``nx upgrade``. The rehearsal's injected PCI restart is inside the wait too and is not subtracted: its
+        # ``restart_s`` and ``restarted_s`` are in ``pci_check``, on the same clock as ``nx upgrade``'s start, for a reader to place.
+        "data_move_wait_s": data_move_wait_s,
+        "upgrade_step_seconds": dict(upgrade_step_seconds or {}),
+        "data_move_phases": dict(data_move_phases or {}),
+        "data_move_phases_sum_s": None if data_move_split_check is None else data_move_split_check["phases_sum_s"],
+        "data_move_phases_mismatch": None if data_move_split_check is None else data_move_split_check["mismatch"],
     }
     if setup is not None:
         # How the store came to be (restored or seeded): never a judged step, never in ``steps``.
         verdict["setup"] = setup
+    if os.environ.get("NX_ENGINE_FROM_DRAFT"):
+        verdict["engine_from_draft"] = os.environ["NX_ENGINE_FROM_DRAFT"]  # gate-only source of the engine, named in the gate line
     return verdict
 
 
@@ -1940,6 +2499,14 @@ def format_pci(pci: dict | None) -> list[str]:
             f" ({f['phase']}; blocks {f['blocks_done']}/{f['blocks_total']},"
             f" tuples {f['tuples_done']}/{f['tuples_total']}) at {f['t_s']} s"
         )
+    ended = pci.get("in_flight_ended_by_data_move") or {}
+    for idx, moves in sorted((ended.get("reaches_the_leaves") or {}).items()):
+        then = (ended.get("rebuilt_after") or {}).get(idx)
+        out.append(
+            f"pci restart check: {idx} ended by {', '.join(moves)}, then rebuilt (pid(s) {then})"
+            if then
+            else f"pci restart check: {idx} ended by {', '.join(moves)} (a move that reaches the chunk leaves)"
+        )
     if not pci.get("in_flight_at_restart"):
         out.append(
             "pci restart check: no pci_ build was in flight while nx upgrade ran "
@@ -1969,7 +2536,13 @@ def format_pci(pci: dict | None) -> list[str]:
         return out
     log = pci.get("log") or {}
     out.append(
-        f"pci restart check: valid at end {len(pci.get('valid_at_end') or [])}/{pci.get('expected_pci_indexes')};"
+        f"pci restart check: valid at end {len(pci.get('valid_at_end') or [])}/{pci.get('expected_pci_indexes')}"
+        + (
+            f" ({len(pci['id_keyed_valid_at_end'])} id-keyed, {len(pci.get('name_keyed_valid_at_end') or [])} name-keyed);"
+            if "id_keyed_valid_at_end" in pci
+            else ";"
+        )
+        +
         f" engine log after restart: failure events {len(log.get('failure_events') or [])},"
         f" builders_kept {len(log.get('kept') or [])}, index_adopted {len(log.get('adopted') or [])}"
     )
@@ -1980,6 +2553,12 @@ def format_table(verdict: dict) -> str:
     head = f"upgrade rehearsal: from {verdict['from_version']} to {verdict['target']}"
     cols = f"{'step':<19}{'status':<9}{'wall s':>9}{'longest gap s':>15}{'out bytes':>11}{'exit':>6}  note"
     lines = [head, cols, "-" * len(cols)]
+    inst = (verdict.get("setup") or {}).get("install")
+    if inst:
+        # a setup row: how the previous client was installed (a baked wheel cache or PyPI); it judges nothing
+        lines.append(
+            f"{'install (setup)':<19}{'setup':<9}{inst.get('wall_s', 0.0):>9.1f}{'':>15}{'':>11}{'':>6}  {inst['label']}"
+        )
     prep = (verdict.get("setup") or {}).get("prepare")
     if prep:
         # a setup row: it says how the store was prepared and judges nothing
@@ -1998,6 +2577,12 @@ def format_table(verdict: dict) -> str:
     rung = verdict.get("pre_pci_rung")
     if rung:
         lines.append(format_pre_pci_rung(rung))
+    if verdict.get("data_move_phases_mismatch"):
+        lines.append(
+            f"data-move split (record only): the phases add up to {verdict.get('data_move_phases_sum_s'):g} s "
+            + ("and the wait printed no total" if verdict.get("data_move_wait_s") is None else f"and the wait's total is {verdict['data_move_wait_s']:g} s")
+            + ", or a phase line was malformed"
+        )
     sr = verdict.get("store_rows")
     if sr:
         lines.append(
@@ -2081,7 +2666,9 @@ def gate_result(
             f"non-default settings to {target}",
             EXIT_NOT_RUN,
         )
-    return ("PASSED", f"{GATE_MARK} PASSED: from {names} to {target}", EXIT_PASSED)
+    drafts = sorted({d for v in verdicts if (d := v.get("engine_from_draft"))})
+    source = f" [engine from DRAFT release {', '.join(drafts)}, gate-only]" if drafts else ""
+    return ("PASSED", f"{GATE_MARK} PASSED: from {names} to {target}{source}", EXIT_PASSED)
 
 
 def combined_line(verdicts: Sequence[dict], flags: Sequence[str] = ()) -> str:
@@ -2159,6 +2746,10 @@ class Config:
     seed_cache_dir: Path | None = None
     seed_cache_off: str | None = None
     seed_inputs: tuple[Path, ...] = ()
+    # The install cache (``install-prev`` only; see upgrade_rehearsal_install_cache.py). None: the plain install, and
+    # ``install_cache_off`` says why for the setup row.
+    install_cache_dir: Path | None = None
+    install_cache_off: str | None = None
 
 
 def _ambient_uv_dir() -> str:
@@ -2184,6 +2775,12 @@ def build_env(home: Path, config: Path) -> dict[str, str]:
         "COLUMNS": str(TERM_COLUMNS),
         "LINES": str(TERM_LINES),
     }
+    # Gate-only draft-engine opt-in (emergency patch release; src/nexus/daemon/draft_engine.py): the tag and the
+    # directory of fetched assets, never a token.
+    if os.environ.get("NX_ENGINE_FROM_DRAFT"):
+        for k in ("NX_ENGINE_FROM_DRAFT", "NX_ENGINE_DRAFT_DIR"):
+            if os.environ.get(k):
+                env[k] = os.environ[k]
     # A user's shell always carries its login name; without it getpass and the engine's PG
     # provisioning disagree on the cluster superuser (first measuring run, 2026-11-10).
     for k in (
@@ -2451,7 +3048,7 @@ def seed_plan(cfg: Config, from_version: str, home: Path, log: Callable[[str], N
     if not cfg.seed_inputs:
         return "no seeder files to key on"
     try:
-        seeder = seed_cache.hash_inputs(cfg.seed_inputs)
+        seeder = seed_cache.hash_inputs(cfg.seed_inputs)  # recorded in the entry, not part of its key
     except OSError as exc:
         return f"the seeder's files cannot be read: {exc}"
     inputs = seed_cache.KeyInputs(
@@ -2463,8 +3060,9 @@ def seed_plan(cfg: Config, from_version: str, home: Path, log: Callable[[str], N
             from_version, cfg.prepare_cmd, standin=cfg.standin
         ),
         collections=cfg.pci_collections,
-        seeder=seeder,
+        seed_format=seed_format.SEED_FORMAT,
         platform=seed_cache.platform_tag(),
+        seeder=seeder,
     )
     cache = seed_cache.SeedCache(
         cfg.seed_cache_dir,
@@ -2507,6 +3105,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
     write_rate_info: dict | None = None
     store_rows: dict | None = None
     setup_prepare: dict | None = None
+    setup_install: dict | None = None
     pci_evidence: dict | None = None
     why_not_run = (
         "an earlier step failed"  # the real reason, set where a step stops the run
@@ -2525,12 +3124,15 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         ceiling: float,
         where: Path = cwd,
         judged: bool = True,
+        env_extra: dict[str, str] | None = None,
+        record: bool = True,
     ) -> StepResult:
-        say(f"[{from_version}] {name}: {' '.join(shlex.quote(a) for a in argv)}")
+        shown = "".join(f"{k}={shlex.quote(v)} " for k, v in (env_extra or {}).items())
+        say(f"[{from_version}] {name}: {shown}{' '.join(shlex.quote(a) for a in argv)}")
         r = run_step(
             name,
             argv,
-            env=cur["env"],
+            env={**cur["env"], **(env_extra or {})},
             cwd=where,
             silence_limit_s=silence,
             ceiling_s=ceiling,
@@ -2541,7 +3143,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         )
         if judged:
             steps.append(r)
-        elif not r.ok:
+        elif not r.ok and record:
             findings.append(
                 f"setup step {name} {r.status}: {r.reason}; tail: {r.tail[-200:]}"
             )
@@ -2598,22 +3200,46 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 stopped_s = watcher.now()   # the anchor of "seen after the restart" (judge_pci)
         return RestartOutcome(None, done, stopped_s)
 
+    def install_step(name, argv, env_extra, ceiling_s, record) -> StepResult:
+        return go(name, argv, silence=None, ceiling=ceiling_s, judged=False, env_extra=env_extra, record=record)
+
+    def uv_says(*args: str, timeout: float = 30.0) -> str | None:
+        """One short uv command in the step environment (its HOME is the throwaway one); None when it does not answer."""
+        try:
+            out = subprocess.run(
+                ["uv", *args], env=cur["env"], capture_output=True, text=True, timeout=timeout, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    def home_uv_cache() -> Path | None:
+        said = uv_says("cache", "dir")
+        return Path(said) if said else None
+
+    def clean_tool_dir() -> None:
+        """After an install that did not finish: no half-made conexus tool left for the next one to trip over."""
+        uv_says("tool", "uninstall", "conexus")
+        shutil.rmtree(home / ".local" / "share" / "uv" / "tools" / "conexus", ignore_errors=True)
+
     try:
-        r = go(
-            "install-prev",
-            [
-                "uv",
-                "tool",
-                "install",
-                "--python",
-                cfg.python,
-                f"conexus=={version}",
-            ],
-            silence=None,
-            ceiling=INSTALL_PREV_CEILING_S,
-            judged=False,
+        installed = install_cache.install_prev(
+            install_step,
+            version=version,
+            python=cfg.python,
+            root=cfg.install_cache_dir,
+            platform=seed_cache.platform_tag(),
+            off_reason=cfg.install_cache_off,
+            ceiling_s=INSTALL_PREV_CEILING_S,
+            log=lambda m: say(f"[{from_version}] {m}"),
+            home_cache=home_uv_cache,
+            host_uv=lambda: uv_says("--version"),
+            clean=clean_tool_dir,
         )
-        stop = not r.ok
+        setup_install = installed.as_row()
+        say(f"[{from_version}] install-prev: {installed.label} ({installed.seconds:.1f}s)")
+        r = installed.result
+        stop = not installed.ok
         if stop:
             why_not_run = f"setup step install-prev {r.status}: {r.reason}"
         elif not Path(nx).exists():
@@ -2628,6 +3254,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 cfg, version, home, lambda m: say(f"[{from_version}] {m}")
             )
             rejected: str | None = None
+            missed: str | None = None
             if not isinstance(plan, str):
                 cache_, key_ = plan
                 res = cache_.restore(key_, run_dir, floor=cfg.rows_floor)
@@ -2639,6 +3266,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                         "label": (
                             f"store restored from cache {key_.name}"
                             + (f" (saved {res.saved_at[:10]})" if res.saved_at else "")
+                            + (f"; {res.seeder_drift}" if res.seeder_drift else "")
                         ),
                         "saved_at": res.saved_at,
                         "pg_port": res.port,
@@ -2653,6 +3281,10 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                         f"{res.seconds:.1f}s, {res.relocated.files} files and {res.relocated.links} "
                         "links rewritten to this run dir)"
                     )
+                elif res.reason.startswith("no entry for this key"):
+                    # nothing was rejected: the cache holds another key (a bumped SEED_FORMAT, a new engine pin)
+                    missed = res.reason
+                    say(f"[{from_version}] seed cache: {res.reason}: seeding in full")
                 elif res.reason != "no entry":
                     rejected = res.reason
                     say(
@@ -2709,12 +3341,31 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                 elif not stop and prepare is not None:
                     cache_, key_ = plan
                     saved = cache_.save(key_, run_dir, floor=cfg.rows_floor)
-                    why = f"rejected: {rejected}; " if rejected is not None else ""
+                    why = (
+                        f"rejected: {rejected}; "
+                        if rejected is not None
+                        else f"{missed}; "
+                        if missed is not None
+                        else ""
+                    )
                     label = (
                         f"seeded (cache miss, {why}saved {key_.name})"
                         if saved.saved
                         else f"seeded (cache miss, {why}not saved: {saved.reason})"
                     )
+                    if saved.saved:  # a full seed on the host that holds the shared store also publishes it
+                        try:
+                            pub = seed_store.publish_after_save(
+                                cfg.seed_cache_dir, key_.name, lambda m: say(f"[{from_version}] {m}")
+                            )
+                        except Exception as exc:  # noqa: BLE001 - a publish never fails a start
+                            pub = seed_store.Published("failed", key_.name, f"{type(exc).__name__}: {exc}")
+                        if pub is not None:
+                            label += (
+                                "; published to the shared store"
+                                if pub.status in ("published", "exists")
+                                else f"; not published: {pub.reason}"
+                            )
                     setup_prepare = {
                         "source": "seeded",
                         "key": key_.name,
@@ -2974,6 +3625,7 @@ def rehearse(from_version: str, cfg: Config) -> dict:
                     end_bound_s=cfg.pci_end_bound_s,
                     note=lambda m: say(f"[{from_version}] {PCI_STEP}: {m}"),
                     upgrade=upgrade_info,
+                    key_aware=is_pre_pci(from_version),
                 )
                 pci_evidence = rep_.evidence
                 steps.append(
@@ -3081,8 +3733,12 @@ def rehearse(from_version: str, cfg: Config) -> dict:
         engine_jar=cfg.engine_jar,
         store_rows=store_rows,
         engine=serving_engine_from_doctor(texts.get("doctor", "")),
-        setup={"prepare": setup_prepare} if setup_prepare is not None else None,
+        setup={k: v for k, v in (("install", setup_install), ("prepare", setup_prepare)) if v is not None} or None,
         pre_pci_rung=pre_pci_rung_report(from_version, texts.get("upgrade", ""), upgrade_ok=upgrade_ok),
+        data_move_phases=data_move_phases(texts.get("upgrade", "")),
+        data_move_wait_s=data_move_wait_seconds(texts.get("upgrade", "")),
+        upgrade_step_seconds=step_rows(texts.get("upgrade", "")),
+        data_move_split_check=data_move_split_check(texts.get("upgrade", "")),
     )
     write_verdict(verdict, run_dir / "verdict.json")
     say(format_table(verdict))
@@ -3125,10 +3781,11 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="X.Y.Z[+engine-first]|both",
         help="previous release to start from, or a comma list of them (a part of the parallel gate: "
         "upgrade_rehearsal_merge.py combines the parts). 'both' (the release-gate default) runs the newest published "
-        f"version below the candidate, the last published 7.x, {PRE_PCI_VERSION} (the PCI keep check) and, for "
+        f"version below the candidate and, for "
         f"a candidate above {OLD_BUNDLE_VERSION}, the two old-bundle starts ({OLD_BUNDLE_VERSION}, then "
         f"{OLD_BUNDLE_VERSION}+{ENGINE_FIRST}: install-binary of the candidate's pinned engine without its "
-        "bundle, then nx upgrade), each in its own work dir with its own table and verdict",
+        "bundle, then nx upgrade), each in its own work dir with its own table and verdict. "
+        f"Neither {PRE_PCI_VERSION} (the PCI keep check) nor the last published 7.x is in 'both' (Sam 2026-12-17); name one to run it by hand",
     )
     ap.add_argument(
         "--expect-engine",
@@ -3215,6 +3872,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="seed every start in full instead of restoring a cached prepared store (the cache is "
         "on by default; it changes only the preparation, never what is judged, and a run that "
         "turns it off is not the release gate like any other non-default setting)",
+    )
+    ap.add_argument(
+        "--no-install-cache",
+        action="store_true",
+        help="install each previous client from PyPI with uv's own cache only, instead of from a baked wheel cache "
+        "when this host holds one (the cache is on by default; install-prev is a setup step and the same published "
+        "version is installed either way, but a run that turns it off is not the release gate like any other "
+        "non-default setting, as with --no-seed-cache)",
     )
     ap.add_argument(
         "--keep-work",
@@ -3313,6 +3978,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "REQUIRED_ENGINE_VERSION in the tree first (engine-release Step 5b.1)"
                 )
             expected_engine = want
+        if (draft := os.environ.get("NX_ENGINE_FROM_DRAFT")) and draft != f"engine-service-v{expected_engine}":
+            raise RehearsalError(  # a draft of any other tag goes unused, and the line would still name it
+                f"NX_ENGINE_FROM_DRAFT names {draft}, but the candidate wheel pins "
+                f"{'engine v' + expected_engine if expected_engine else 'no engine this run can read (give --target-wheel)'}"
+            )
     except RehearsalError as exc:
         say(f"{GATE_MARK} NOT RUN: {exc}", err=True)
         return EXIT_NOT_RUN
@@ -3335,14 +4005,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         query = args.sentinel_query or SENTINEL_QUERY
         expect = args.sentinel_expect or SENTINEL_EXPECT
 
-    scripts_dir = Path(__file__).resolve().parent
-    if args.standin:
-        seed_inputs = (scripts_dir / "upgrade_rehearsal_standin_prepare.py",)
-    else:
-        seed_inputs = (
-            scripts_dir / "upgrade_boot_writes.py",
-            scripts_dir / "upgrade_boot_seed.py",
-        )
+    seed_inputs = seed_format.seeder_files(Path(__file__).resolve().parent, standin=args.standin)
     seed_off: str | None = None
     if args.no_seed_cache:
         seed_off = "--no-seed-cache"
@@ -3377,6 +4040,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed_cache_dir=None if seed_off else seed_cache.default_cache_root(),
         seed_cache_off=seed_off,
         seed_inputs=seed_inputs,
+        install_cache_dir=None if args.no_install_cache else install_cache.default_root(),
+        install_cache_off="--no-install-cache" if args.no_install_cache else None,
     )
     cfg.work.mkdir(parents=True, exist_ok=True)
     say(f"upgrade rehearsal: candidate {label}; starting from {', '.join(versions)}")

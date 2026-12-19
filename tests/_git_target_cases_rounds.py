@@ -218,7 +218,7 @@ for _c in ("OPTS=\"-C <primary>\"\ncd <sibling>\ngit $OPTS add f", "OPTS=\"-C <p
            "cd <sibling> && git \"$@\" status"):
     D4(_c, "word-split")
 for _c in ("cd <sibling> && W=<sibling>; git -C $W status", "cd <sibling> && W=<sibling>; git -C \"$W\" status", "cd <sibling> && git commit -m \"$MSG\"",
-           "cd <sibling> && git add \"$F\"", "cd <sibling> && git log \"$REV\"", "cd <sibling> && for f in a b; do git add \"$f\"; done",
+           "cd <sibling> && git add \"$F\"", "cd <sibling> && git status \"$REV\"", "cd <sibling> && for f in a b; do git add \"$f\"; done",
            "cd <sibling> && git log $(git rev-parse HEAD)", "cd <sibling> && B=main && git log $B..HEAD"):
     A4(_c, "word-split", ("sibling",))
 A4("W=<sibling>; git -C $W status", "word-split")

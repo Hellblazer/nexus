@@ -78,6 +78,16 @@ def remote_url(remote: str = "origin", *, cwd: str | Path | None = None) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def has_commit(sha: str, *, cwd: str | Path | None = None) -> bool:
+    """Whether *sha* (full or an unambiguous prefix) names a commit in the repository *cwd* (default: the current
+    directory) is in; False when it does not, there is no git, or no repository."""
+    try:
+        done = run_bounded(["git", "cat-file", "-e", f"{sha}^{{commit}}"], timeout=10, cwd=cwd)
+    except Exception:  # noqa: BLE001 -- no git, a timeout: the commit is not known here
+        return False
+    return done.returncode == 0
+
+
 def derive(remote: str, branch: str | None, *, cwd: str | Path | None = None) -> str:
     """``<repo>-<branch>`` for the URL of *remote* (run in *cwd*) and *branch*. Raises :class:`BaseUnderivableError` for no
     branch, a branch that is no topic part, no such remote, or a URL with no repo name."""

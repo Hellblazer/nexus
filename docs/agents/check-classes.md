@@ -229,6 +229,9 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `scripts/rdr229_p35c_i8_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
 | `scripts/rdr229_p35c_java_reader_census.py` | A | engine | ledger-freshness census: a red is fixed by regenerating its TSV; A on Sam's ruling 2026-12-04 (its engine sites are covered by behaviour tests) |
 | `scripts/scrub_check.py` | A | release | the premise 'guards nothing published' is false as worded (it scans src/nexus, conexus and web); A on the one class test: a home path or tailnet host is maintainer data, not a failure a user receives; Sam may flip it |
+| `scripts/stage0_checks.py` | A | release | the pre-push runner of the seconds-scale checks (report mode): each leg takes the class of the check it runs, and the runner itself guards no product path |
+| `scripts/stage0_handover.py` | A | release | the hand-over file between stage 0 and the push gate: a rerun-avoidance cache, no verdict of its own |
+| `scripts/stage0_meta_bg.py` | A | release | the detached meta-tests job of the push (report mode): started by `git-push-develop.sh` after PUSH_OK, it judges the tip's tree under a held `flock` and writes a verdict file nothing waits on or refuses by; the next stage 0 prints it as `PUSH_STAGE0_LAST_BACKGROUND`. On a laptop (no `lab-run`, no `NX_LOCAL_HEAVY=1`) it runs the meta-tests through `lab-remote`, and a lab-remote that did not run them writes an `unverified` verdict, neither green nor red. Only an empty range skips it |
 | `scripts/select_docs_reader_tests.py` | U | ci | the push gate takes the class of the CI job it feeds, and the docs-readers job runs 8 class-U checks; the class-A tests inside it are demoted by removing them from this selection, not by demoting the job |
 | `scripts/skill_routing_census.py` | A | plugin | a measurement instrument for which skills the model loads; it gates nothing a user receives |
 | `scripts/sleep_ratchet.py` | A | test-harness | RDR-258 table: A, hygiene (sleep ratchet) |
@@ -277,7 +280,7 @@ batches: in report mode the floor would let the U gate skip-pass.
 | `tests/scripts/test_ci_install_ripgrep.py` | A | ci | tests of a CI helper script |
 | `tests/scripts/test_ci_pyc_shm_lint.py` | A | ci | CI wiring pin for the lab-pool pytest job |
 | `tests/scripts/test_ci_shard_count_lint.py` | A | ci | CI shard count kept in four places |
-| `tests/scripts/test_cloud_leg.py` | A | release | offline plumbing tests of the pre-tag cloud leg harness |
+| `tests/scripts/test_cloud_leg.py` | A | release | offline plumbing tests of the cloud leg harness, which runs once after the deploy (release Step 6f) |
 | `tests/scripts/test_cloud_leg_header_census.py` | A | release | coverage census of the cloud leg's header drive; the leg is the gate, this keeps it complete |
 | `tests/scripts/test_context_budgets.py` | A | plugin | tests of the context-size ceiling script: repo shape |
 | `tests/scripts/test_context_budgets_report_mode.py` | A | plugin | tests of the context-size report mode and its total-bytes alarm line: repo shape |

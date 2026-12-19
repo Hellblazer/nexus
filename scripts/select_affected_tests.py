@@ -28,7 +28,11 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    (``docs/*.md``, ``rdr-*.md``); a bare extension glob (``*.py``) counts only in a test that walks the tree
    (``rglob``, ``**``), which is a lint over every file of that type; a regex is not a glob.
 3. **Meta-tests.** ``scripts/meta_tests.py``'s selection (the lint and census tests the diff reaches), and
-   ``scripts/select_docs_reader_tests.py``'s (the tests that read ``docs/``) when a docs path changed.
+   ``scripts/select_docs_reader_tests.py``'s (the tests that read ``docs/``) when a ``docs/`` path changed. A file only
+   the meta-tests rule picked is not printed (``Selection.meta_run``): ``scripts/meta_tests.py run --base <ref>`` runs
+   it, develop CI's lint job runs every lint-marked test and its shards every census test (pinned in
+   tests/scripts/test_select_affected_tests_fanout.py). Not on a docs-only diff: develop CI runs neither then
+   (``ci_docs_only``, ci.yml's ``code=false``), so they stay in the list. ``--include-meta-always`` prints them.
 4. **Run-everything.** A change to ``tests/conftest.py``, ``pyproject.toml`` or ``uv.lock``, or to a helper that
    a conftest imports (so every test loads it), prints ``tests`` and says why on stderr. A nested conftest
    selects the tests below its directory. This narrows the blunt "any ``tests/_*.py`` selects everything" to the
@@ -50,6 +54,15 @@ A test file is selected when ANY of these holds (over-selecting is fine, under-s
    directory in the scan's own ``SKIP_DIRS`` (read from the scan's source, never copied here). Selected in both
    tiers and left out of the size the cutoff judges (nexus-kp0xx: develop red on 78a8b679c5).
 
+8. **Manifest readers.** A checker that opens, by name, the files a manifest lists (``tests/plugin-audience.yaml`` and its hook
+   modules) is reached by no import or path literal: a changed path the manifest names selects the tests that import the checker
+   (``MANIFEST_READERS``), in both tiers, left out of the size the cutoff judges.
+
+9. **Directory and glob readers are left to develop CI under the cap too.** Tests that name a changed path only through a
+   directory or a glob are printed only by ``--full-closure``; the cap no longer decides whether they are in (it did: a small
+   non-src diff selected more than a larger one, 5264eb0f1e). The src scans (rule 5), the table readers, the engine-booting set
+   and every explicit rule are as before.
+
 **Cutoff (Sam 2026-11-23).** When that selection is more than ``DEFAULT_CAP_PCT`` (30%) of the suite's test files,
 the direct tier is printed instead and stderr says so: the changed test files, the tests that import a changed
 module themselves (one hop, not through a conftest), the tests that name a changed file by path or basename, the
@@ -60,7 +73,7 @@ change, the engine-booting set. ``--full-closure`` prints the whole closure as b
 Selected paths go to stdout, one per line; every note goes to stderr, so ``pytest $(...)`` is clean. An empty
 stdout means nothing was selected (do not run a bare ``pytest``, which runs everything). The index is cached
 per file (path, size, mtime) in ``.pytest_cache/``. pytest's default ``-m`` deselects integration, slow and
-lint tests: a selected file runs only its default-marker tests, and the lint and census tests need the
+lint tests: a selected file runs only its default-marker tests, and the lint tests need the
 ``scripts/meta_tests.py run`` invocation.
 
 Stdlib only.
@@ -77,96 +90,62 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 import warnings
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:  # a replay loads this file by path: its siblings must import as when run as a script
+    sys.path.insert(0, str(SCRIPTS_DIR))
+import select_scan_roots  # noqa: E402
+from select_estimate import CI_WALL_FIT, DURATIONS, LAB_RUN_MULTIPLE, LAB_RUNS, describe, estimate  # noqa: E402,F401  (re-exported)
+from select_explicit_rules import (  # noqa: E402,F401  (re-exported)
+    CENSUS_TESTS,
+    MANIFEST_READERS,
+    RENDER_TESTS,
+    _CODEX_PLUGIN_SOURCES,
+    _census,
+    _manifest_paths,
+    _manifest_readers,
+    census_covers,
+)
 SCAN_ROOTS = ("src/nexus", "tests", "scripts", "conexus")
 SKIP_DIRS = {"__pycache__", ".venv", "node_modules", ".git", "output", ".pytest_cache", "fixtures_big"}
 CACHE_REL = ".pytest_cache/select_affected_index.json"
-CACHE_VERSION = 15
+CACHE_VERSION = 19
 #: Paths whose change selects every test.
 RUN_EVERYTHING = ("tests/conftest.py", "pyproject.toml", "uv.lock", "pytest.ini", "tox.ini", "setup.cfg")
 #: A single-segment directory literal selects only for these (a bare ``"docs"`` or ``"src"`` is a collection
 #: name or a tmp_path subdirectory in too many tests; docs have their own selector).
-SINGLE_DIRS = {"scripts", "conexus", "service", "changelog", ".github", "mcpb", "infra", "third_party"}
-DOCS_TRIGGERS = ("docs/", "changelog/")
+#: Single-segment directory names a bare string literal may name (``"service"``). ``scripts`` and ``conexus`` are not in it:
+#: ``pyproject["project"]["scripts"]`` or a ``"conexus"`` plugin name is not a read of the directory, and with them in, any change
+#: under ``scripts/`` or ``conexus/`` selected every test that spelled the word (a codex render edit selected 723 files).
+SINGLE_DIRS = {"service", "changelog", ".github", "mcpb", "infra", "third_party"}
+#: A change under one of these wakes the docs readers (``select_docs_reader_tests.py``). ``changelog/`` is not one: its
+#: readers name it by path, so the file-read rule finds them (a fragment alone woke 49 to 71 docs readers on a src push).
+DOCS_TRIGGERS = ("docs/",)
+#: A directory a non-test module reads whole, whose change makes that module changed (its importers are selected, in both
+#: tiers). Every other directory a helper names stays a plain name (a helper that scans ``docs/`` would seed its whole closure
+#: on every docs edit). ``tests/_changelog.py`` reads every fragment, and the doc-pin tests that import it were found only by the
+#: ``changelog/`` docs trigger that step 4 took away.
+DIR_READER_SEEDS = ("changelog/unreleased/",)
 DOCS_FILES = ("README.md", "CHANGELOG.md", "LICENSE", "LICENSING.md")
-#: The recorded per-test seconds, for the time estimate.
-DURATIONS = ".test_durations.json"
-#: Tests that scan the engine tree from a subprocess (RDR-229 censuses): the test names its script and its
-#: committed census, never the Java or SQL the script walks, so neither the import closure nor the file-read
-#: rule reaches them (nexus-bocft). test -> path patterns: a trailing "/" is a directory prefix, anything else
-#: an exact file. Taken from each script's own roots; tests/scripts/test_select_affected_tests.py fails when a
-#: script names a ``service/`` path or imports a sibling script that no pattern covers.
-_CENSUS_OUT = "service/src/test/resources/rdr229/"
-CENSUS_TESTS: dict[str, tuple[str, ...]] = {
-    "tests/test_rdr229_p31_writer_census.py": (
-        "service/src/main/java/",
-        "service/src/main/resources/",
-        "scripts/rdr229_p31_writer_census.py",
-        "scripts/_census_rows.py",
-        "scripts/rdr229_p31_move_template_census.py",
-        "scripts/changelog_text.py",
-        _CENSUS_OUT + "p31-writer-census.tsv",
-    ),
-    "tests/test_rdr229_p35b_reader_census.py": (
-        "service/src/main/resources/",
-        "scripts/rdr229_p35b_reader_census.py",
-        "scripts/_census_rows.py",
-        "scripts/changelog_text.py",
-        _CENSUS_OUT + "p35b-reader-census.tsv",
-    ),
-    "tests/test_rdr229_p35c_java_reader_census.py": (
-        "service/src/main/java/",
-        "service/src/main/resources/db/rdr229/p31-checks.tsv",
-        "scripts/rdr229_p35c_java_reader_census.py",
-        "scripts/_census_rows.py",
-        _CENSUS_OUT + "p35c-java-reader-census.tsv",
-        _CENSUS_OUT + "p35c-java-reader-census-excluded.tsv",
-        _CENSUS_OUT + "p35c-java-reader-census-anchors.tsv",
-    ),
-    # Derived from the committed writer census, so it drifts whenever that one does: the writer census's roots too
-    # (a regenerated p31-writer-census.tsv failed it on develop 392ea5e528).
-    "tests/test_rdr229_p35c_i8_census.py": (
-        "service/src/main/java/",
-        "service/src/main/resources/",
-        "scripts/rdr229_p35c_i8_census.py",
-        "scripts/_census_rows.py",
-        _CENSUS_OUT + "p31-writer-census.tsv",
-        _CENSUS_OUT + "p35c-i8-stored-label-census.tsv",
-    ),
-}
-#: Tests that render ``codex/`` with ``scripts/build_codex_plugins.py`` and compare or walk the result (nexus-47zbg:
-#: develop went red on 9e6ebf8c2e, a ``conexus/resources/agent-shared/`` edit that left ``codex/`` stale). The tests name
-#: the builder and ``codex/``, never the source trees it renders, so neither the import closure nor the file-read rule
-#: reaches them. Taken from ``build()`` and ``_roles()``: per plugin in ``DESCRIPTIONS`` the files ``git ls-files`` lists
-#: under ``skills commands agents resources mcp registry.yaml`` of its marketplace ``source.path`` (``conexus``, ``prose-edit``),
-#: ``conexus/launch/_stdio_loop.py``, ``sn/.mcp.json``, the adapters in ``scripts/codex/``, the Claude marketplace and
-#: ``pyproject.toml`` (version); ``src/nexus/mcp/`` is the Nexus server tool list the reviewer rule is read from. The
-#: rendered ``codex/`` and ``.agents/plugins/marketplace.json`` are what the tests compare against. A sibling of
-#: CENSUS_TESTS, not an entry in it: that map's invariant reads each test's census script for ``service/`` paths.
-_CODEX_PLUGIN_SOURCES = ("skills/", "commands/", "agents/", "resources/", "mcp/")
-RENDER_TESTS: dict[str, tuple[str, ...]] = {
-    test: (
-        "codex/",
-        ".agents/plugins/marketplace.json",
-        ".claude-plugin/marketplace.json",
-        "scripts/build_codex_plugins.py",
-        "scripts/codex/",
-        "src/nexus/mcp/",
-        "pyproject.toml",
-        "conexus/.mcp.json",
-        "conexus/registry.yaml",
-        "conexus/launch/_stdio_loop.py",
-        "prose-edit/registry.yaml",
-        "sn/.mcp.json",
-        *(f"{plugin}/{sub}" for plugin in ("conexus", "prose-edit") for sub in _CODEX_PLUGIN_SOURCES),
-    )
-    for test in ("tests/test_codex_residue.py", "tests/test_codex_distribution.py")
-}
+#: ci.yml's ``changes`` job sets ``code=false`` when EVERY changed path matches one of these arms, first match wins (the ``case``
+#: in its "Compute the doc-only predicate" step; tests/scripts/test_select_affected_tests_fanout.py runs that step's arms against
+#: this list). With ``code=false`` neither the lint job nor the pytest shards run, so a lint or census file only the meta rule picked
+#: would run in no develop job: the list keeps it then.
+CI_DOC_ARMS: tuple[tuple[str, bool], ...] = (
+    ("docs/*", True), ("web/install.*", False), ("web/*", True), ("conexus/CHANGELOG.md", True),
+    ("changelog/unreleased/*/*", False), ("changelog/unreleased/*.md", True), ("*/*", False),
+    ("README.md", True), ("CHANGELOG*", True), ("LICENSE*", True), ("*", False),
+)
+
+
+def ci_docs_only(changed: list[str]) -> bool:
+    """True when develop CI reads this diff as docs-only (``code=false``): every path matches a doc arm of ``CI_DOC_ARMS``."""
+    return bool(changed) and all(next(doc for pat, doc in CI_DOC_ARMS if fnmatch.fnmatchcase(c, pat)) for c in changed)
 #: An engine source file as a scan's allowed set names it, and how many of them make a set an allowed set (a dict of
 #: fixture files or a lone pinned path is not one).
 _ENGINE_SOURCE_RE = re.compile(r"service/src/(?:main|test)/\S+\.java")
@@ -181,7 +160,6 @@ NAMING_SCAN_PROSE = ".md"
 _WALK_FROM = {"os": {"walk"}, "glob": {"glob", "iglob"}}
 _NOT_FILE_WALKERS = {"ast"}
 _GIT_LIST_RE = re.compile(r"git\s+(?:ls-files|grep)\b")
-DEFAULT_WORKERS = 8
 #: A closure larger than this share of the suite's test files is not printed: the direct tier is (Sam 2026-11-23,
 #: "why would we do the expensive horrible thing"). Develop CI runs the whole suite after every push, so the hand
 #: run is a smoke run of what the diff most likely breaks. ``--full-closure`` turns the cap and the clumping off.
@@ -433,7 +411,7 @@ def _scan_skip_dirs(tree: ast.AST) -> list[str]:
 
 def extract_facts(text: str, rel: str) -> dict:
     """Imports, dotted-module strings and path-ish tokens of one Python file."""
-    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False, "walks_engine_sources": False, "scan_skip_dirs": []}
+    facts: dict = {"imports": [], "modrefs": [], "tokens": [], "mentions": [], "scans": False, "spawns_nx": False, "words": [], "idents": [], "registrar": {}, "substrate": False, "walks_engine_sources": False, "scan_skip_dirs": [], "scan_globs": []}
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -459,6 +437,14 @@ def extract_facts(text: str, rel: str) -> dict:
     symmod: dict[str, str] = {}
     adds: list[tuple[str, str | None]] = []
     uses_subprocess = "subprocess" in text
+    #: a bare-extension scan whose root the source spells out: its pattern constant -> the root-scoped patterns
+    scoped: dict[int, list[str]] = {}
+    if is_test:
+        try:
+            scoped = select_scan_roots.scan_globs(tree, rel)
+        except Exception:  # noqa: BLE001 - a root the reader chokes on (a deep expression, a bug) leaves the scan repo-wide
+            scoped = {}
+    scan_tokens: set[str] = set()
     for node in ast.walk(tree):
         if is_test and isinstance(node, (ast.Name, ast.Attribute, ast.keyword)):
             ident = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else node.arg
@@ -489,7 +475,11 @@ def extract_facts(text: str, rel: str) -> dict:
             if _DOTTED_RE.match(s) and s.split(".", 1)[0] in ("nexus", "tests", "conexus"):
                 modrefs.add(s)
             literal = _is_path_literal(s)
-            for tok in () if id(node) in in_run else _tokens_of(s):
+            if id(node) in scoped:
+                tokens.update(scoped[id(node)])
+                literal_tokens.update(scoped[id(node)])
+                scan_tokens.update(scoped[id(node)])
+            for tok in () if id(node) in in_run or id(node) in scoped else _tokens_of(s):
                 ct = _clean_token(tok)
                 if ct:
                     tokens.add(ct)
@@ -537,9 +527,11 @@ def extract_facts(text: str, rel: str) -> dict:
     facts["substrate"] = is_test and bool(_SUBSTRATE_RE.search(text))
     facts["walks_engine_sources"] = is_test and _walks_engine_sources(tree)
     facts["scan_skip_dirs"] = _scan_skip_dirs(tree) if facts["walks_engine_sources"] else []
+    facts["scan_globs"] = sorted(scan_tokens)
     facts["imports"] = sorted(imports)
     facts["modrefs"] = sorted(modrefs)
-    facts["tokens"] = sorted(tokens)[:600]
+    # a scan's root-scoped pattern is kept whatever the cap: it is what selects the scan
+    facts["tokens"] = [*sorted(tokens - scan_tokens)[:600], *sorted(scan_tokens)]
     # a token seen only inside sentences: it selects a test file that names it, but a helper that merely mentions
     # a file reads nothing, so it must not count as changed and drag in every importer
     facts["mentions"] = sorted(prose - literal_tokens)
@@ -567,6 +559,8 @@ class Index:
     by_last: dict[str, set[str]] = field(default_factory=dict)
     globs: list[tuple[str, str]] = field(default_factory=list)
     nx_spawners: set[str] = field(default_factory=set)
+    #: (pattern, test file) of a whole-tree scan whose root the test's source spells out (``SRC.rglob("*.py")``)
+    scan_globs: set[tuple[str, str]] = field(default_factory=set)
     substrate: set[str] = field(default_factory=set)
     #: registrar file -> {command module -> words that name its commands}
     registrars: dict[str, dict[str, set[str]]] = field(default_factory=dict)
@@ -589,6 +583,7 @@ class Index:
             for n in names:
                 for p in _prefixes(n):
                     self.importers.setdefault(p, set()).add(rel)
+            self.scan_globs.update((tok, rel) for tok in f.get("scan_globs", ()))
             for tok in f["tokens"]:
                 if "*" in tok or "?" in tok:
                     # a bare extension glob (``*.py``) names no file, but a test that walks the whole tree for
@@ -683,6 +678,9 @@ class Selection:
     #: They carry marks pytest's default -m deselects, so a bare ``pytest <files>`` would run none of them;
     #: ``scripts/meta_tests.py run`` runs them, and ``--include-meta-always`` lists them here.
     meta_always: dict[str, str] = field(default_factory=dict)
+    #: lint/census files that only the meta-tests rule picked for this diff: left out of ``files``, because
+    #: ``scripts/meta_tests.py run`` runs them (and develop CI's lint job and shards run every one of them)
+    meta_run: dict[str, str] = field(default_factory=dict)
 
     def add(self, rel: str, why: str) -> None:
         reasons = self.files.setdefault(rel, [])
@@ -805,24 +803,6 @@ def _service_tables(repo: Path, sources: list[str], tables: set[str]) -> dict[st
     return found
 
 
-def census_covers(patterns: tuple[str, ...], path: str) -> bool:
-    """True when ``path`` is one of ``patterns`` (an exact file) or sits under one (a pattern ending in "/")."""
-    return any(path.startswith(p) if p.endswith("/") else path == p for p in patterns)
-
-
-def _census(changed: list[str], sel: Selection) -> None:
-    for test, patterns in CENSUS_TESTS.items():
-        for c in changed:
-            if census_covers(patterns, c):
-                sel.add(test, f"census: {c} changed and this test's script scans it from a subprocess")
-                break
-    for test, patterns in RENDER_TESTS.items():
-        for c in changed:
-            if census_covers(patterns, c):
-                sel.add(test, f"render: {c} changed and scripts/build_codex_plugins.py renders it into codex/")
-                break
-
-
 def _naming_scans(idx: Index, changed: list[str], tbl: Selection) -> None:
     """Rule 7: a changed path a naming scan reads (not ``.md``, not under its own SKIP_DIRS) selects that scan."""
     for f, facts in sorted(idx.files.items()):
@@ -869,7 +849,7 @@ def _service(
         sel.notes.append(
             "service/ changed: run the touched engine classes (never a heavy run unwrapped): "
             "scripts/mvnw-leased.sh --lab-run lab-m -q test -Dsurefire.failIfNoSpecifiedTests=false "
-            f"-Dtest={shlex.quote(','.join(classes))}"
+            f"-Dsurefire.skipAfterFailureCount=5 -Dtest={shlex.quote(','.join(classes))}"
         )
     else:
         sel.notes.append(
@@ -992,13 +972,18 @@ def select(
         if c in RUN_EVERYTHING:
             sel.everything = sel.everything or f"{c} changed"
 
-    #: tests the full selection keeps and the direct tier leaves to develop CI: those that name a changed file only
-    #: through a directory or a glob (lints that walk the tree), and every test that boots the engine substrate
+    #: tests the full selection keeps and the direct tier leaves to develop CI: every test that boots the engine substrate
     #: when service/src/main changed (a few hundred files; the wire-route readers stay in the direct tier)
     wide = Selection()
+    #: the tests that name a changed path only through a directory or a glob (rule 9): printed by ``--full-closure`` alone
+    globs = Selection()
     #: the tests that name a table a changed engine file reads or writes (nexus-8ps97), and the naming scans (rule 7):
     #: in both tiers, and not part of the size the cutoff judges, or a few of them tip a selection over it and drop the whole engine-booting set
     tbl = Selection()
+    #: the tests that scan ``src/`` whole (``SRC.rglob("*.py")``, the root read from their source) when a changed file lies
+    #: under it: the lints a src change breaks (a new ``lock_fd`` the flock allowlist does not know). In both tiers; they are
+    #: in ``globs`` too
+    src_scans = Selection()
     seeds: dict[str, str] = {}
     #: the seeds that are themselves changed (a changed module, a module beside changed package data). The rest
     #: of ``seeds`` are non-test modules that read a changed file or serve a changed route: changed for the full
@@ -1024,16 +1009,22 @@ def select(
                 continue
             why = f'names "{tok}" ({c} changed)'
             if is_test_file(f):
-                (sel if _specific(tok) else wide).add(f, why)
+                (sel if _specific(tok) else globs).add(f, why)
+                if tok.startswith("src/") and (tok, f) in idx.scan_globs:
+                    src_scans.add(f, why)
             elif _specific(tok) and tok not in idx.files[f].get("mentions", ()) and ("/" in tok or c.startswith(f.rsplit("/", 1)[0] + "/")):
                 # A module that reads the exact file (by path, or by basename from its own directory tree) is
                 # itself changed. One that scans a directory, a glob or a bare "README.md" is not: that would
                 # seed its whole import closure on every docs or plugin edit.
                 seeds.setdefault(f, why)
+            elif tok in DIR_READER_SEEDS and f.startswith("tests/"):  # a scripts/ module that names the dir would seed its fan-in
+                own.setdefault(f, why)
+                seeds.setdefault(f, why)
 
     _service(repo, idx, changed, sel, seeds, service_substrate, wide, tbl)
     _census(changed, sel)
     _naming_scans(idx, changed, tbl)
+    _manifest_readers(repo, idx, changed, tbl, is_test_file)
 
     cl_files, cl_everything = _closure_tier(idx, seeds, max_depth, direct=False)
 
@@ -1049,13 +1040,21 @@ def select(
     if use_meta:
         _meta(repo, changed, base, late, include_always)
 
-    def assemble(tier: dict[str, list[str]], everything: str | None, with_wide: bool, with_tables: bool = True) -> Selection:
+    def assemble(
+        tier: dict[str, list[str]], everything: str | None, with_wide: bool, with_tables: bool = True, with_globs: bool = False
+    ) -> Selection:
         out = Selection(files={f: list(w) for f, w in sel.files.items()}, everything=sel.everything or everything,
                         notes=list(sel.notes), changed=changed)
         for f, whys in tbl.files.items() if with_tables else ():
             for why in whys:
                 out.add(f, why)
+        for f, whys in src_scans.files.items():
+            for why in whys:
+                out.add(f, why)
         for f, whys in wide.files.items() if with_wide else ():
+            for why in whys:
+                out.add(f, why)
+        for f, whys in globs.files.items() if with_globs else ():
             for why in whys:
                 out.add(f, why)
         for f, whys in tier.items():
@@ -1072,16 +1071,54 @@ def select(
                 del out.files[f]
         return out
 
-    full = assemble(cl_files, cl_everything, True)
+    def finish(out: Selection) -> Selection:
+        """Rule 3: a file only the meta-tests rule picked is not printed (``include_always`` prints it); the cap has judged
+        the size with it in, so a selection does not move under the cap because they left the list. A docs-only diff (develop CI's
+        ``code=false``: no lint job, no shards) keeps them: nothing else would run them."""
+        if include_always:
+            return out
+        only = [f for f, whys in out.files.items() if all(w.startswith("meta-test: ") for w in whys)]
+        if only and ci_docs_only(changed):
+            out.notes.append(
+                f"docs-only diff (develop CI runs neither its lint job nor its shards): {len(only)} meta-test file(s) selected only by "
+                f"the lint/census rule stay in the list; pytest's default -m deselects their lint-marked tests, so "
+                f"`scripts/meta_tests.py run --base {base or 'origin/develop'}` is the run that covers them"
+            )
+            return out
+        for f in only:
+            out.meta_run[f] = out.files.pop(f)[0].removeprefix("meta-test: ")
+        if only:
+            out.notes.append(
+                f"{len(only)} meta-test file(s) selected only by the lint/census rule are not in the list: "
+                f"`scripts/meta_tests.py run --base {base or 'origin/develop'}` runs them; develop CI's lint job runs every "
+                "lint test and its shards every census test"
+            )
+        return out
+
+    #: Rule 9: the tests that name a changed path only through a directory or a glob are printed only by ``--full-closure``
+    #: (no cap): under the cap they were kept and over it dropped, so a small non-src diff selected more than a larger one
+    #: (5264eb0f1e: 898 files against 292). Develop CI runs them either way. The engine-booting set (``wide``) still goes by size.
+    keep_globs = cap_pct is None
+    full = assemble(cl_files, cl_everything, True, with_globs=keep_globs)
+    if not keep_globs:
+        n = sum(1 for f in globs.files if f not in full.files and (repo / f).is_file())
+        if n:
+            full.notes.append(
+                f"{n} file(s) that name a changed path only through a directory or a glob are left to develop CI "
+                "(--full-closure prints them)"
+            )
     total = sum(1 for f in idx.files if is_test_file(f))
     # the cutoff judges the selection without the table readers: they are chosen by name, not by reach
-    size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False).files)
+    # the cutoff still counts the directory and glob readers (they are what makes a closure large), so dropping them from the
+    # printed list never moves a selection from the capped tier to a bigger one: the engine-booting set rides the full tier
+    size = total if full.everything else len(assemble(cl_files, cl_everything, True, with_tables=False, with_globs=True).files)
     if cap_pct is None or not total or size * 100 <= cap_pct * total:
-        return full
+        return finish(full)
     d_files, _ = _closure_tier(idx, own, 1, direct=True)
     # The run-everything triggers (a root conftest, pyproject.toml, uv.lock) are not honoured in the direct tier.
     direct = assemble(d_files, None, False)
     direct.everything = None
+    finish(direct)
     direct.capped = (
         f"closure is {size * 100 / total:.0f}% of the suite ({size} of {total} test files), over the {cap_pct:g}% cap; "
         f"printing the direct tier ({len(direct.files)} files); develop CI runs the full suite "
@@ -1161,31 +1198,9 @@ def _meta(repo: Path, changed: list[str], base: str | None, sel: Selection, incl
         cmd = mt.java_command(ms)
         sel.notes.append(f"{len(ms.java)} Java meta-test(s) selected (engine source walkers): {cmd}")
     sel.notes.append(
-        f"{len(ms.always)} lint/census test(s) run whatever the diff (the meta_tests manifest is stale for them) and "
+        f"{len(ms.always)} lint/census test(s) run whatever the diff (a stale or missing manifest entry, an incomplete trace, or a subprocess the trace cannot see) and "
         f"carry marks pytest's default -m deselects: run `scripts/meta_tests.py run --base {base}` beside the list"
     )
-
-
-# ── cost estimate ────────────────────────────────────────────────────────────
-
-
-def estimate(repo: Path, files: list[str], everything: bool) -> dict[str, float]:
-    per_file: dict[str, list[float]] = {}
-    try:
-        data = json.loads((repo / DURATIONS).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    for node, secs in data.items():
-        f = node.split("::", 1)[0]
-        e = per_file.setdefault(f, [0.0, 0])
-        e[0] += float(secs)
-        e[1] += 1
-    pick = per_file if everything else {f: per_file[f] for f in files if f in per_file}
-    return {
-        "files": float(len(files)),
-        "tests": float(sum(v[1] for v in pick.values())),
-        "serial_s": sum(v[0] for v in pick.values()),
-    }
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -1221,10 +1236,11 @@ def main(argv: list[str] | None = None) -> int:
                          "nexus_rdr/258-research-17; --no-service-substrate takes the cheap route derivation instead)")
     ap.add_argument("--no-meta", action="store_true")
     ap.add_argument("--include-meta-always", action="store_true",
-                    help="also list the lint/census tests meta_tests.py runs whatever the diff (default: left to meta_tests.py run)")
+                    help="also list the lint/census files meta_tests.py picks, those selected only by it and those that run whatever "
+                         "the diff (default: left to meta_tests.py run)")
     ap.add_argument("--no-docs", action="store_true")
     ap.add_argument("--no-cache", action="store_true")
-    ap.add_argument("--workers", type=int, default=DEFAULT_WORKERS, help="workers assumed by the time estimate")
+    ap.add_argument("--workers", type=int, help="accepted and ignored: the time estimate is CI's fit (CI_WALL_FIT), not a division by workers")
     args = ap.parse_args(argv)
     repo = args.repo.resolve()
 
@@ -1277,10 +1293,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"select_affected_tests: {n}\n")
     est = estimate(repo, files, bool(sel.everything))
     if est:
-        sys.stderr.write(
-            f"select_affected_tests: {len(files)} file(s), ~{int(est['tests'])} test(s); recorded time "
-            f"{est['serial_s']:.0f}s serial, ~{est['serial_s'] / max(args.workers, 1):.0f}s at {args.workers} workers\n"
-        )
+        sys.stderr.write(describe(len(files), est))
     if files and not sel.everything:
         sys.stderr.write(
             f"select_affected_tests: run: uv run pytest -n auto <the {len(files)} path(s) on stdout> "

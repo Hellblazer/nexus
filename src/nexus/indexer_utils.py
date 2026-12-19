@@ -1513,7 +1513,7 @@ def resolve_index_concurrency() -> int:
     made safe — is dead code-provably. ``storage_backend_for()``
     (``db/storage_mode.py``) has resolved to exactly one backend
     (``StorageBackend.SERVICE``) since RDR-158 P3 (nexus-7bomn); a
-    ``=sqlite`` opt-out now fails loud with a stranded-install redirect
+    ``=sqlite`` opt-out now fails loud with a pre-Postgres runbook pointer
     instead of selecting a divergent backend, so no supported
     configuration can produce the hazard this gate was once extended for.
     Every T2 write from every hook already goes through

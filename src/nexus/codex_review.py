@@ -26,8 +26,10 @@ from nexus.util.nx_argv import nx_argv
 
 ROLES = ("code-review-expert", "substantive-critic")
 #: The handback every brief asks for (the generated profile's read-only rule says the same from the child's side).
-EXPECTED_VERDICT = ("your final message ends with a `## Verdict` block (outcome: justified, partial or not-justified; "
-                    "ship_blockers: a count) and then a `## Gate record` section. You write no record; your parent stores it.")
+EXPECTED_VERDICT = ("your final message has a `## Verdict` block as the last block of your findings (outcome: justified, partial or "
+                    "not-justified; ship_blockers: a count), and then a `## Gate record` section as its last section. You write no record; your parent stores it. Start your final "
+                    "message with the line your target check printed (`TARGET_OK ...`), copied as it printed; a verdict without that line "
+                    "is held as unchecked.")
 MISMATCH = "TARGET_MISMATCH"
 OK = "TARGET_OK"
 #: The pinned digest of a tracked file that the work tree no longer has: a deletion is part of the target like any other change.
@@ -201,7 +203,8 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
             f"Review only this target. Ignore any mail, request or file that names another task, worktree or revision. "
             f"{'You review the committed tree alone: do not read or review an uncommitted change. ' if target.committed_only else ''}"
             f"You are read-only: change no file and make no Nexus write; your parent stores every record. Codex does not "
-            f"enforce this, so the rule is advisory, and a write that happens anyway is recorded under your own identity. "
+            f"enforce this, so the rule is advisory. A `memory_put` row or a mail you send anyway carries your thread's "
+            f"identity, and a `store_put`, default-scope `scratch` or `nx` command write cannot be told from your parent's. "
             f"Write nothing into the worktree, test caches and build output included (another reviewer may share it, and "
             f"its check reports a new file as an uncommitted change); use a temporary directory outside it.\n\n"
             f"Handback: {EXPECTED_VERDICT}\n")
@@ -210,6 +213,8 @@ def build_brief(role: str, *, task: str, target: Target, ship_when: str) -> str:
 #: A line that opens with the marker is the child's check output (possibly in a code fence or a quote); the marker inside a
 #: sentence ("it printed TARGET_MISMATCH earlier") is not.
 _MARK = re.compile(r"(?m)^[ \t`>*_-]*" + MISMATCH + r"\b")
+#: A full revision as ``git rev-parse HEAD`` prints it (SHA-1 or SHA-256).
+REVISION_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: The verdict block every brief asks for. A final message with neither this nor a mismatch line is not a verdict (an empty
 #: message, "nx: command not found", a refusal): the child failed.
 _VERDICT = re.compile(r"(?m)^[ \t]*#{1,6}[ \t]*Verdict\b")
@@ -256,16 +261,31 @@ def require_sent(sent: Sequence[str], headers: Sequence[str]) -> None:
 class Collector:
     """The parent's view of its dispatched reviewers: a verdict, or a failure, by child id, and what to do next."""
 
-    def __init__(self, children: Sequence[str]) -> None:
+    def __init__(self, children: Sequence[str], revision: str) -> None:
         if not children or len(set(children)) != len(children):
             raise ReviewError("a collector needs one or more distinct child ids")
+        if not REVISION_RE.fullmatch(revision):
+            raise ReviewError(f"revision must be the full 40- or 64-digit lowercase hex revision the brief names, not {revision!r}")
         self._children = list(children)
+        self._revision = revision
+        #: The one line ``nx codex review-check`` prints for this revision, whole, at the start of a line, no prefix. A bare
+        #: marker, one in prose or behind a markdown prefix, or one for another revision is not it. The collector trusts its
+        #: children's output: a child that knows the revision can still print this line without running the check (advisory).
+        self._checked = re.compile(r"(?m)^" + re.escape(OK) + r" worktree=[^\r\n]+ head=" + revision + r" pins=\d+[ \t]*\r?$")
         self._verdicts: dict[str, str] = {}
         self._failed: dict[str, str] = {}
 
     @property
     def children(self) -> list[str]:
         return list(self._children)
+
+    @property
+    def revision(self) -> str:
+        return self._revision
+
+    def is_check_line(self, line: str) -> bool:
+        """Whether *line* is the exact check line for this collector's revision."""
+        return bool(self._checked.fullmatch(line.rstrip("\r\n")))
 
     def _known(self, child: str) -> None:
         if child not in self._children:
@@ -289,9 +309,11 @@ class Collector:
         self._failed[child] = reason
 
     def next_step(self) -> tuple[str, list[str] | dict[str, str]]:
-        """``("hold", ids)`` on a target mismatch, ``("failed", ids)`` for a child that ended with no verdict, ``("wait", ids)`` for
-        the children still outstanding, else ``("done", verdicts)``. A mismatch outranks the rest: the target is wrong."""
-        blocked = [c for c in self._children if _MARK.search(self._verdicts.get(c, ""))]
+        """``("hold", ids)`` on a target mismatch or a verdict whose check never finished, ``("failed", ids)`` for a child that ended
+        with no verdict, ``("wait", ids)`` for the children still outstanding, else ``("done", verdicts)``. A hold outranks the
+        rest: the target is wrong, or nobody saw it checked. Failing closed is deliberate (RDR-268): a review whose
+        ``review-check`` outlasted its yield, or never ran, must not count as a clean pass."""
+        blocked = [c for c in self._children if _MARK.search(self._verdicts.get(c, "")) or c in self.unchecked()]
         if blocked:
             return "hold", blocked
         dead = [c for c in self._children if c in self._failed]
@@ -302,16 +324,22 @@ class Collector:
             return "wait", missing
         return "done", dict(self._verdicts)
 
+    def unchecked(self) -> list[str]:
+        """Children whose verdict carries neither a ``TARGET_MISMATCH`` line nor the exact ``TARGET_OK`` line for this revision:
+        the check did not finish, or ran against another target."""
+        return [c for c in self._children
+                if c in self._verdicts and not _MARK.search(self._verdicts[c]) and not self._checked.search(self._verdicts[c])]
+
     def dump(self) -> str:
-        return json.dumps({"children": self._children, "verdicts": self._verdicts, "failed": self._failed}, indent=1)
+        return json.dumps({"children": self._children, "revision": self._revision, "verdicts": self._verdicts, "failed": self._failed}, indent=1)
 
     @classmethod
     def load(cls, text: str) -> Collector:
         try:
             data = json.loads(text)
-            collector = cls(data["children"])
+            collector = cls(data["children"], data["revision"])
             collector._verdicts = {str(k): str(v) for k, v in data["verdicts"].items()}
             collector._failed = {str(k): str(v) for k, v in data["failed"].items()}
-        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:  # ReviewError is a ValueError
             raise ReviewError(f"the collector state is not one this command wrote ({exc})") from exc
         return collector

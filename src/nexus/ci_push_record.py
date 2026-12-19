@@ -15,7 +15,8 @@ did land is not doubled) is tried so the chain keeps its link. Only the T1 sessi
 still rides the write, so a process that holds one gets the record stamped by it, and one that does not writes it unstamped;
 the status line says which was written, and which of the two it is. A push that
 overrode the develop-red hold carries the reason in the body as ``red_fix``, on either record, so the board shows every
-escape, and so does each push-time check it overrode (``skips``, a name to reason map: ``--skip CHECK=REASON``, nexus-igea9).
+escape, and so does each push-time check it overrode (``skips``, a name to reason map: ``--skip CHECK=REASON``, nexus-igea9). A ``docs-readers-carried`` entry in ``skips`` records a carried proof (the docs-readers proof of the pre-rebase
+commit stood for the tip), not an override.
 The whole body stays under the template's cap (:data:`BODY_MAX_BYTES`, ``max_body_bytes`` in ``board-ci.yaml``), so
 the reason is cut by serialized UTF-8 bytes, never by characters, and control characters and newlines in it become spaces.
 Nothing here raises: the caller's push has already landed.
@@ -38,6 +39,8 @@ SKIP_MAX = 200
 SKIPS_BUDGET_BYTES = 400
 #: The most characters of a proof's ``host`` the body carries.
 HOST_MAX = 40
+#: The most characters of the ``release_ci`` count line the body carries (nexus-zzbtl.11).
+RELEASE_CI_MAX = 120
 
 _CONTROL_RUNS = re.compile(r"[\s\x00-\x1f\x7f-\x9f  ]+")
 
@@ -84,7 +87,7 @@ def _proofs_for(fields: dict[str, Any], proofs: Mapping[str, Mapping[str, Any]] 
 
 
 def body(from_sha: str, count: int | None, red_fix: str | None, skips: Mapping[str, str] | None = None,
-         proofs: Mapping[str, Mapping[str, Any]] | None = None) -> str:
+         proofs: Mapping[str, Mapping[str, Any]] | None = None, release_ci: str | None = None) -> str:
     """The record body as JSON: ``base`` (the tip the push replaced), ``n`` when given, ``skips`` (the push-time checks the
     push overrode, name to reason) and ``proofs`` (the heavy-leg runs it relied on) when any, ``red_fix`` when given and not empty after cleaning. The skips are fitted first
     (:func:`_skips_for`), then the reason is cut to the longest prefix with which the whole body fits :data:`BODY_MAX_BYTES`."""
@@ -92,6 +95,8 @@ def body(from_sha: str, count: int | None, red_fix: str | None, skips: Mapping[s
     if count is not None:
         fields["n"] = count
     fields = _skips_for(_proofs_for(fields, proofs), skips)
+    if note := clean_reason(release_ci)[:RELEASE_CI_MAX].rstrip():
+        fields["release_ci"] = note   # the release-PR CI count line the push saw: report data, never a reason to drop a field
     reason = clean_reason(red_fix)[:RED_FIX_MAX]
     if not reason:
         return _dumps(fields)
@@ -133,7 +138,8 @@ def _stamp_state(store: Any) -> tuple[bool, bool, int, int]:
 
 
 def write(store: Any, base: str, from_sha: str, to_sha: str, count: int | None, label: str, red_fix: str | None,
-          skips: Mapping[str, str] | None = None, proofs: Mapping[str, Mapping[str, Any]] | None = None) -> str:
+          skips: Mapping[str, str] | None = None, proofs: Mapping[str, Mapping[str, Any]] | None = None,
+          release_ci: str | None = None) -> str:
     """Write the push record; the one status line: ``PUSH_RECORD_OK`` (stamped), ``PUSH_RECORD_UNSTAMPED`` (written, with no
     session stamp), ``PUSH_RECORD_FALLBACK`` (the stamped write failed, the minimal unstamped record stands) or
     ``PUSH_RECORD_FAILED`` (neither landed). Never raises."""
@@ -144,7 +150,7 @@ def write(store: Any, base: str, from_sha: str, to_sha: str, count: int | None, 
     nonce = f"push-{to_sha}"
     session, identity, retries, id_drops = _stamp_state(store)
     try:
-        store.out(subspace, {"topic": topic}, dims, body(from_sha, count, red_fix, skips, proofs), nonce=nonce)
+        store.out(subspace, {"topic": topic}, dims, body(from_sha, count, red_fix, skips, proofs, release_ci), nonce=nonce)
     except Exception as first:  # noqa: BLE001 -- the push landed; a record fault is reported, never raised
         why = _why(first)
     else:
@@ -166,7 +172,7 @@ def write(store: Any, base: str, from_sha: str, to_sha: str, count: int | None, 
     _, _, _, drops_before = _stamp_state(store)
     try:
         with without_session_header():
-            store.out(subspace, {"topic": topic}, dims, body(from_sha, None, red_fix, skips, proofs), nonce=nonce)
+            store.out(subspace, {"topic": topic}, dims, body(from_sha, None, red_fix, skips, proofs, release_ci), nonce=nonce)
     except Exception as second:  # noqa: BLE001
         return f"PUSH_RECORD_FAILED {why}; the minimal unstamped retry failed too ({_why(second)}) (the push stands, no record was written)"
     _, _, _, drops_after = _stamp_state(store)

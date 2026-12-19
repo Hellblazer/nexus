@@ -39,6 +39,11 @@ import pytest
 
 from tests.test_storage_touch_guard import assert_exit_failed_for
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: a child pytest session in the
+#: repo: its conftest chain, the helpers and nexus modules those import, the pytest config and the scripts/
+#: pythonpath.
+META_SCANS = ("tests", "src", "scripts", "pyproject.toml")
+
 pytestmark = pytest.mark.lint
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

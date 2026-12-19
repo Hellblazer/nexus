@@ -296,8 +296,7 @@ def _upgrade_advice(fallback: str) -> str:
     """How to upgrade THIS box. MOVED to :mod:`nexus.install_advice` (.13).
 
     The rule was born here in .11 and is needed by callers that cannot import
-    ``health`` — ``stranded_install`` records at its own line 102 that it is a
-    leaf with import constraints, and ``pdf_extractor`` and ``mcp_infra`` were
+    ``health``: ``pdf_extractor`` and ``mcp_infra`` were
     each carrying their own hardcoded uv string. One answer, one module.
 
     This wrapper stays because it reads better at the call sites here. Note the
@@ -759,8 +758,8 @@ def _check_process_skew() -> list[HealthResult]:
         # nexus-bawvu: a bare `return []` here made the row VANISH on probe
         # failure — indistinguishable from "no stale processes found", which
         # is exactly the state the oyo2g stall diagnosis depends on this row
-        # NOT being in. Same no-silent-fallback posture as the stranded-
-        # install / legacy-catalog checks below: report "could not check"
+        # NOT being in. Same no-silent-fallback posture as the legacy-catalog
+        # check below: report "could not check"
         # loudly instead of disappearing.
         _log.warning("doctor_process_freshness_check_failed", error=str(exc))
         return [HealthResult(
@@ -996,8 +995,8 @@ def _check_t3_local(collections: object = _ENGINE_STATUS_UNSET) -> list[HealthRe
     # Chroma serving path — T3 serving routes through the pgvector-backed
     # nexus-service, so the collection census queries it via ``make_t3()``.
     # (P4b: the legacy Chroma disk-usage report died with the migration
-    # machinery; Chroma-era salvage goes through the LAST_MIGRATION_CAPABLE
-    # release.)
+    # machinery; Chroma-era salvage goes through the last migration-capable
+    # release, conexus==6.18.1.)
     #
     # The GH-1061 E1 dimension-mismatch probe retired with the serving path
     # too: it dummy-queried raw Chroma collections to catch stored-vs-active
@@ -3525,7 +3524,9 @@ def _check_t2_schema_applied() -> list[HealthResult]:
                 f"pre-migration SQLite file present at {db_path} — a relic: "
                 "nothing reads it and there is no path back to it; "
                 "T2 is Postgres in every mode. "
-                "Delete it when convenient."
+                "If this install was never migrated, do NOT delete it: see "
+                "'Installs that predate Postgres' in https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md . "
+                "On a migrated install, delete it when convenient."
             ),
         ))
 
@@ -5246,7 +5247,7 @@ _PROFILE_FAMILY_PREFIX = {"voyage": "voyage", "bge": "bge"}
 
 
 #: Per-attempt socket budget for the Embedding family row's ``GET /version`` (``_get`` defaults to 30 s,
-#: which would stall ``nx doctor`` on a hung engine; same order as config.py's ``_LADDER_PROBE_TIMEOUT_S``).
+#: which would stall ``nx doctor`` on a hung engine; same order as the other best-effort doctor probes).
 _EMBEDDING_FAMILY_PROBE_TIMEOUT_S = 3.0
 
 
@@ -7069,8 +7070,8 @@ def _check_migration_state(
                 "anything — that is what caused GH #1390.",
                 "The will-not-boot class ONLY (service crash-looping at "
                 "startup on a pre-v0.1.48 engine) recovers on the "
-                "LAST_MIGRATION_CAPABLE pinned release (this version no "
-                "longer ships the rollback tooling) — see \"If the "
+                "last migration-capable release, conexus==6.18.1 (this "
+                "version no longer ships the rollback tooling) — see \"If the "
                 "service will not start\" in "
                 "https://github.com/Hellblazer/nexus/blob/main/docs/"
                 "migration-runbook.md",
@@ -7910,63 +7911,12 @@ def _check_catalog_legacy_file(*, config_dir: Path | None = None) -> list[Health
             fix_suggestions=[
                 "Nothing to restore or recover from this file. Use `nx catalog "
                 "stats` for the real counts and delete the file when convenient. "
-                "If this install was never migrated, the stranded-install row is "
-                "the one to follow.",
+                "If this install was never migrated, see 'Installs that predate "
+                "Postgres' in https://github.com/Hellblazer/nexus/blob/main/docs/migration-runbook.md .",
             ],
         ))
 
     return results
-
-
-def _check_stranded_install() -> list[HealthResult]:
-    """nexus-gynt2: stranded-install detector (N+1 P4b prerequisite).
-
-    Disarmed (``LAST_MIGRATION_CAPABLE is None``) on every
-    migration-capable release — reported as an ok row so the check is
-    visibly wired. At N+1 the stamped constant arms it: unmigrated pre-PG
-    data (chroma.sqlite3 / t2.db / memory.db / .catalog.db present, no
-    verified migration report) is a FATAL ✗ carrying the literal two-hop
-    redirect. Pure file stats — see :mod:`nexus.stranded_install`.
-    """
-    label = "Stranded pre-PG install"
-    from nexus.config import detect_stranded_install_default  # noqa: PLC0415 — deferred to avoid circular import
-    from nexus.stranded_install import LAST_MIGRATION_CAPABLE, LOCAL_ENGINE_CLAUSE  # noqa: PLC0415 — leaf module, deferred for symmetry
-
-    if LAST_MIGRATION_CAPABLE is None:
-        return [HealthResult(
-            label=label,
-            ok=True,
-            detail="detector disarmed — this release ships the migration tool",
-        )]
-    stranded = detect_stranded_install_default()
-    if stranded is None:
-        return [HealthResult(label=label, ok=True, detail="no unmigrated pre-PG data")]
-    # THE PIN IS THE POINT. The detail used to come from stranded.message,
-    # whose first hop is uv-shaped because that module is a stdlib-only leaf,
-    # and the suggestion used to route the whole sentence through
-    # _upgrade_advice — which on a generation box replaced it wholesale with
-    # the generic installer, dropping both the pinned version and the "last
-    # migration-capable release" framing, and so advising the NEWEST release:
-    # the exact hop this procedure exists to avoid. doctor can ask which
-    # layout the box has, so it asks, once, and the banner and the suggestion
-    # now name the same command (nexus-utpuw.13).
-    first_hop = _install_advice().pinned_install_command(
-        stranded.pinned_release,
-        legacy=f"uv tool install conexus=={stranded.pinned_release}",
-    )
-    return [HealthResult(
-        label=label,
-        ok=False,
-        fatal=True,
-        detail=stranded.message_for(first_hop),
-        fix_suggestions=[
-            f"Install the last migration-capable release: {first_hop}",
-            f"Run: nx upgrade there (the ladder converges the pre-PG data migration) {LOCAL_ENGINE_CLAUSE}",
-            "Then upgrade back to this version",
-        ],
-    )]
-
-
 
 
 # ── RDR-205 Phase 2 Step 2 (bead nexus-em75s.10): tuple-space doctor rows ────
@@ -13348,25 +13298,10 @@ def run_health_checks(
     # migration-divergence doctor rows died with the migration machinery;
     # reports on disk remain as inert artifacts.
 
-    # nexus-gynt2: stranded-install detector (disarmed no-op until the N+1
-    # cut stamps LAST_MIGRATION_CAPABLE). A crash here must not take down
-    # `nx doctor` — but unlike the best-effort checks above, a check
-    # failure surfaces as a WARN, not a silent ok: this is the
-    # data-loss-shaped class (no silent fallbacks for correctness).
-    try:
-        results.extend(_step("_check_stranded_install", lambda: _check_stranded_install()))
-    except Exception as exc:  # noqa: BLE001 — must not crash `nx doctor`; degraded to WARN, never silent-ok
-        _log.warning("doctor_stranded_install_check_failed", error=str(exc))
-        results.append(HealthResult(
-            label="Stranded pre-PG install", ok=False, warn=True,
-            detail=f"check failed ({exc}) — could not verify pre-PG data state",
-        ))
-
     # nexus-aoqnb (GH #1419 Issue 4): label any orphaned catalog SQLite file
-    # as a frozen migration source. Same WARN-on-failure posture as the
-    # stranded check above and for the same reason — the guarded failure is
-    # a human restoring from a stale-but-plausible store, so "could not
-    # check" must never render as "nothing to see".
+    # as a frozen migration source. WARN-on-failure posture, for the reason:
+    # the guarded failure is a human restoring from a stale-but-plausible
+    # store, so "could not check" must never render as "nothing to see".
     try:
         results.extend(_step("_check_catalog_legacy_file", lambda: _check_catalog_legacy_file()))
     except Exception as exc:  # noqa: BLE001 — must not crash `nx doctor`; degraded to WARN, never silent-ok

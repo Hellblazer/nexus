@@ -16,7 +16,9 @@ from nexus.db.minilm_direct import MiniLMDirectEmbeddingFunction as DefaultEmbed
 from nexus.db.t2 import T2Database
 from nexus.db.t3 import T3Database
 
-from tests import _signal_fence, _storage_touch_guard
+from tests import _bounded_ps, _signal_fence, _storage_touch_guard
+from tests._manager_probe import diff_manager_state, snapshot_manager_state
+from tests._start_reap import drain_stale_roots_at_start
 from tests._pytest_args import is_full_suite as _is_full_suite
 from tests._real_config_live_state import EXEMPTION_HOMES, is_live_session_state
 
@@ -923,6 +925,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     """One line answering "where did this run's clusters go" (nexus-vo9qn)."""
     if hasattr(config, "workerinput"):
         return
+    _bounded_ps.write_notices(terminalreporter)  # a probe give-up shows on a passing run; first, so a failure below cannot hide it
     try:
         from tests._engine_substrate import pg_root_run_summary
 
@@ -931,6 +934,12 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         return
     if line:
         terminalreporter.write_line(line)
+
+
+@pytest.hookimpl(optionalhook=True)  # an xdist hook: unknown (and an error) under -p no:xdist
+def pytest_testnodedown(node, error):
+    """Collect an xdist worker's probe notices (``pytest_sessionfinish`` puts them in ``workeroutput``)."""
+    _bounded_ps.collect_worker_notices(node)
 
 
 def pytest_unconfigure(config):
@@ -1133,6 +1142,7 @@ def _check_fixture_cache_leaks(session) -> None:
 
 
 def pytest_sessionfinish(session, exitstatus):
+    _bounded_ps.publish_worker_notices(session.config)
     _release_suite_lease()
     _check_fixture_cache_leaks(session)
     _check_scenario_non_vacuity(session)
@@ -2282,80 +2292,11 @@ def _capture_real_manager_env() -> None:
 
 
 def _snapshot_manager_state() -> dict[str, str]:
-    """Read-only state of the operator's real ``nexus-service`` unit, as the
-    service MANAGER reports it, which a file hash cannot see: ``bootout`` and
-    ``disable --now`` leave the unit file intact.
-
-    systemd: ``systemctl --user show nexus-service.service -p
-    NRestarts,UnitFileState,FragmentPath``. launchd: ``launchctl print
-    gui/<uid>/com.nexus.service`` (loaded or not, and its ``state``). Both are
-    read-only verbs. Absence (no manager, no user bus, label not loaded) is a
-    value, not an error: ``{"systemd": "unavailable"}`` before and after is no
-    change, and "tolerated if absent" is the contract."""
-    import shutil  # noqa: PLC0415 — session-guard only
-    import subprocess  # noqa: PLC0415 — session-guard only
-
-    if os.environ.get(_MANAGER_PROBE_OPT_OUT):
-        return {}
-    env = dict(os.environ)
-    env.update(_real_manager_env)
-    state: dict[str, str] = {}
-    if shutil.which("systemctl", path=env.get("PATH")):
-        try:
-            r = subprocess.run(
-                ["systemctl", "--user", "show", "nexus-service.service",
-                 "-p", "NRestarts,UnitFileState,FragmentPath"],
-                capture_output=True, text=True, timeout=10, env=env, check=False,
-            )
-            if r.returncode == 0:
-                for line in r.stdout.splitlines():
-                    key, _, value = line.partition("=")
-                    if key in ("NRestarts", "UnitFileState", "FragmentPath"):
-                        state[f"systemd:{key}"] = value
-            if not any(k.startswith("systemd:") for k in state):
-                state["systemd"] = "unavailable"
-        except (OSError, subprocess.SubprocessError):
-            state["systemd"] = "unavailable"
-    if shutil.which("launchctl", path=env.get("PATH")):
-        try:
-            r = subprocess.run(
-                ["launchctl", "print", f"gui/{os.getuid()}/com.nexus.service"],
-                capture_output=True, text=True, timeout=10, env=env, check=False,
-            )
-            if r.returncode != 0:
-                state["launchd"] = "absent"
-            else:
-                state["launchd"] = "loaded"
-                for line in r.stdout.splitlines():
-                    stripped = line.strip()
-                    if stripped.startswith("state = "):
-                        state["launchd:state"] = stripped[len("state = "):]
-                        break
-        except (OSError, subprocess.SubprocessError):
-            state["launchd"] = "unavailable"
-    return state
+    """The real ``nexus-service`` unit as its manager reports it (``tests/_manager_probe.py``)."""
+    return snapshot_manager_state(real_env=_real_manager_env, opted_out=bool(os.environ.get(_MANAGER_PROBE_OPT_OUT)))
 
 
-def _diff_manager_state(
-    before: dict[str, str], after: dict[str, str],
-) -> tuple[list[str], list[str]]:
-    """``(changes, notes)``. A changed ``UnitFileState`` / ``FragmentPath`` /
-    loaded-or-not / launchd ``state`` is a CHANGE. A rising ``NRestarts`` is only
-    a NOTE: a unit that was already crash-looping when the session started (the
-    qwentescence unit, restarting every 5 s) keeps counting for reasons that are
-    not this session's, so failing the run on it would be wrong, but the
-    number is exactly what pointed at the hijacked unit and is worth printing."""
-    changes: list[str] = []
-    notes: list[str] = []
-    for key in sorted(before.keys() | after.keys()):
-        b, a = before.get(key), after.get(key)
-        if b == a:
-            continue
-        if key == "systemd:NRestarts":
-            notes.append(f"{key} {b} -> {a}")
-        else:
-            changes.append(f"{key} {b!r} -> {a!r}")
-    return changes, notes
+_diff_manager_state = diff_manager_state
 
 
 def _check_real_autostart_unit_mutations(session) -> None:
@@ -3145,46 +3086,13 @@ def _no_live_structured_extraction(monkeypatch: pytest.MonkeyPatch) -> None:
     reach the coverage boundary on every run: the refusal below would turn each into a failed assessment (state
     ``unassessed``, an extra call per stream), changing outputs that hundreds of tests assert on for no reason of
     theirs. A test about the boundary opts in with ``monkeypatch.setenv("NX_ANSWER_COVERAGE", "1")``, or
-    ``delenv`` to read the shipped default; the refusal below stays as the backstop for those tests."""
-    import functools  # noqa: PLC0415 — test-only import
+    ``delenv`` to read the shipped default; the refusal below stays as the backstop for those tests.
 
-    from nexus.operators import dispatch as _dispatch  # noqa: PLC0415 — test-only import
-    from nexus.plans import eligibility as _eligibility  # noqa: PLC0415 — test-only import
-    from nexus.plans import switches as _switches  # noqa: PLC0415 — test-only import
+    The body lives in ``tests/_lazy_stubs.py`` and never imports ``nexus.plans.request_coverage`` (it reads
+    the lifecycle table at import); the failure-run reset reaches that module only when it is already loaded."""
+    from tests import _lazy_stubs  # noqa: PLC0415 — test-only import
 
-    monkeypatch.delenv("NX_ANSWER_STRUCTURED_EXTRACT", raising=False)
-    monkeypatch.delenv("NX_ANSWER_KIND_ELIGIBILITY", raising=False)
-    monkeypatch.delenv("NX_ANSWER_RESOLUTION_REPAIR", raising=False)  # RDR-147: tests read the shipped default (on since Phase 2); a developer's export must not change it
-    monkeypatch.delenv("NX_ANSWER_POOL_KEY_SCAN", raising=False)  # RDR-250: ships off; a developer's export must not turn the pool scan on in a test
-    monkeypatch.setenv("NX_ANSWER_COVERAGE", "0")
-    real = _dispatch.claude_dispatch
-
-    @functools.wraps(real)
-    async def _guarded(*args, **kwargs):
-        if kwargs.get("operator") == "request_coverage_extract":
-            raise RuntimeError("a unit test must not make the live structured extraction call; patch claude_dispatch")
-        # RDR-232 Phase 3 (nexus-jypmj.3.3): nx_answer now hands the runner a coverage boundary, whose facet
-        # assessment is an operator_check call. A unit test that drives the real runner with its own operator stubs
-        # must not reach a live model through it either: the call fails the way an assessor outage does (state
-        # unassessed). A test about the assessment stubs the dispatcher or patches claude_dispatch, as the ledger tests do.
-        prompt = str(args[0]) if args else str(kwargs.get("prompt", ""))
-        # The marker is the ledger module's own constant, so retuning the prompt cannot silently unguard the suite
-        # (tests/test_rdr232_coverage_ledger.py pins that the built instruction carries it).
-        from nexus.plans.coverage_ledger import INSTRUCTION_MARKER  # noqa: PLC0415 — test-only import, taken when an operator_check is dispatched
-
-        if kwargs.get("operator") == "operator_check" and INSTRUCTION_MARKER in prompt:
-            raise RuntimeError("a unit test must not make the live coverage assessment call; stub the dispatcher or patch claude_dispatch")
-        return await real(*args, **kwargs)
-
-    monkeypatch.setattr(_dispatch, "claude_dispatch", _guarded)
-    _eligibility.reset_library_memo()
-    _eligibility._warned_libraries.clear()
-    _switches.reset_warned()
-    # nexus-jypmj.16: the guard above makes every extraction in the suite fail (outcome ``error``), which is the
-    # failure run the process-level warning counts; each test starts with no run counted and the warning unspent.
-    from nexus.plans import request_coverage as _request_coverage  # noqa: PLC0415 — test-only import
-
-    _request_coverage.reset_extraction_health()
+    _lazy_stubs.guard_live_structured_extraction(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -3976,7 +3884,7 @@ def _isolate_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture(autouse=True)
-def _stub_plan_grow_generalizer(request, monkeypatch: pytest.MonkeyPatch) -> None:
+def _stub_plan_grow_generalizer(request, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Stub the grow-time match-text generalizer (nexus-93cc6 D2).
 
     nx_answer's plan-grow path now awaits ``_generalize_grown_match_description``
@@ -3991,15 +3899,14 @@ def _stub_plan_grow_generalizer(request, monkeypatch: pytest.MonkeyPatch) -> Non
     Tests of the generalizer itself opt out with
     ``@pytest.mark.plan_grow_generalizer`` — they patch ``claude_dispatch``
     directly and never reach a real subprocess either.
-    """
-    if request.node.get_closest_marker("plan_grow_generalizer"):
-        return
-    from unittest.mock import AsyncMock  # noqa: PLC0415 — test-only import
 
-    monkeypatch.setattr(
-        "nexus.mcp.core._generalize_grown_match_description",
-        AsyncMock(return_value=None),
-    )
+    The stub never imports ``nexus.mcp.core`` itself (it reads the ``.lua`` procedures at import and every
+    meta-test surface would record them); ``tests/_lazy_stubs.py`` patches a loaded module at once and a
+    module imported later in the test body right after its exec.
+    """
+    from tests import _lazy_stubs  # noqa: PLC0415 — test-only import
+
+    yield from _lazy_stubs.stub_plan_grow_generalizer(request, monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -4665,22 +4572,8 @@ _LEAK_SPECS: tuple[tuple[str, str, str], ...] = (
 
 
 def _ps_all() -> list[tuple[int, str]]:
-    """(pid, cmdline) for every live process. Never raises."""
-    import subprocess  # noqa: PLC0415 -- deferred; teardown-only path
-
-    out = subprocess.run(
-        ["ps", "-ww", "-eo", "pid=,command="], capture_output=True, text=True, timeout=10,
-    ).stdout
-    rows: list[tuple[int, str]] = []
-    for line in out.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        pid_s, _, cmd = line.partition(" ")
-        if not pid_s.isdigit():
-            continue
-        rows.append((int(pid_s), cmd))
-    return rows
+    """(pid, cmdline) for every live process; ``[]`` if the listing does not answer in time (``tests/_bounded_ps.py``)."""
+    return _bounded_ps.bounded_ps_all()
 
 
 # Back-compat alias: the reaper's own tests import this name.
@@ -4911,6 +4804,13 @@ def stale_pytest_roots(basetemp: Path, *, extra_tempdirs: Sequence[Path] = ()) -
     return sorted(sibs, key=lambda d: d.name, reverse=True)
 
 
+def _drain_stale_roots_at_start(basetemp: Path) -> list[tuple[str, int]]:
+    """The START pass of the reaper fixture (``tests/_start_reap.py``); names resolve here so a test can patch them."""
+    return drain_stale_roots_at_start(
+        basetemp, stale_roots_of=stale_pytest_roots, list_procs=_ps_all, reap=reap_leaked_test_daemons,
+    )
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _reap_leaked_test_daemons(tmp_path_factory):
     """Drain the backlog at START; catch this run's own leaks at END.
@@ -4928,21 +4828,7 @@ def _reap_leaked_test_daemons(tmp_path_factory):
     # and there were 21 stale roots on the dev box when this landed -- 21 process
     # listings before the first test runs. The snapshot going stale mid-scan is
     # harmless: killing an already-exited pid raises, and that is caught.
-    orig_tmp = os.environ.get("NX_TEST_TMP_ORIG")  # tests/_tmp_root.py moved TMPDIR (nexus-kyujr)
-    stale_roots = stale_pytest_roots(basetemp, extra_tempdirs=[Path(orig_tmp)] if orig_tmp else [])
-    drained: list[tuple[str, int]] = []
-    if stale_roots:
-        try:
-            snapshot = _ps_all()
-        except Exception:  # noqa: BLE001 -- a startup probe is never a verdict
-            snapshot = []
-        # nexus-xzorj: these kills target an earlier, dead session's daemons on purpose; the signal fence counts
-        # them sanctioned, not foreign.
-        with _signal_fence.sanctioned("conftest START stale-daemon reaper"):
-            for stale in stale_roots:
-                drained.extend(
-                    reap_leaked_test_daemons(tmp_root=stale, _list_procs=lambda: snapshot)
-                )
+    drained = _drain_stale_roots_at_start(basetemp)
     if drained:
         print(f"\n[nexus-1odsl] reaped {len(drained)} daemon(s) stranded by "
               f"earlier runs: {drained}")

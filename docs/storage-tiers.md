@@ -4,7 +4,7 @@ Nexus organizes data across three tiers with increasing durability. Data flows u
 
 **Two access paths**: Humans use the `nx` CLI. Agents use MCP tools (`mcp__plugin_conexus_nexus__*`) which call the same Python APIs directly. MCP tools that return lists (`search`, `store_list`, `memory_search`) are paged: pass `offset=N` for subsequent pages. See [conexus/README.md](../conexus/README.md#mcp-servers) for MCP tool details.
 
-**One arbitrator per tier**: Since RDR-152, T2 hard-defaults to the **service backend** (the native `nexus-service` over Postgres 17), and since RDR-155, T3 serving routes through that same service (pgvector). Every consumer routes through the same arbitrator: the host CLI, the MCP server, multiple Claude Code sessions, Claude Cowork agents (via SDK transport) and dev containers. Start it via `nx daemon service start`. The SQLite+FTS5 substrate is GONE (RDR-158 P4, nexus-i711w): the stores were deleted and the `NX_STORAGE_BACKEND[_<store>]=sqlite` opt-out that used to select them now hard-errors with the stranded-install redirect (RDR-158 P3). Pre-migration SQLite files on disk are frozen migration sources only. Migrate via the last migration-capable 6.x release.
+**One arbitrator per tier**: Since RDR-152, T2 hard-defaults to the **service backend** (the native `nexus-service` over Postgres 17), and since RDR-155, T3 serving routes through that same service (pgvector). Every consumer routes through the same arbitrator: the host CLI, the MCP server, multiple Claude Code sessions, Claude Cowork agents (via SDK transport) and dev containers. Start it via `nx daemon service start`. The SQLite+FTS5 substrate is GONE (RDR-158 P4, nexus-i711w): the stores were deleted and the `NX_STORAGE_BACKEND[_<store>]=sqlite` opt-out that used to select them now hard-errors with a pointer to the pre-Postgres runbook (RDR-158 P3). Pre-migration SQLite files on disk are frozen migration sources only. Migrate via the last migration-capable 6.x release.
 
 | Tier | Storage | Arbitrator | Transport | Durability | Use |
 |------|---------|------------|-----------|------------|-----|
@@ -257,8 +257,8 @@ start` to bring the stack up and `nx daemon service status` to verify health
 > `aspect-worker` and `restart-stale`). `db/t3.py` survives as `T3Database`, a facade over an
 > injected client that only tests use, not a Chroma-backed serving path; the in-process
 > `InMemoryVectorClient` test double is in `db/inmemory_vector_store.py`. A pre-PG install upgrading straight
-> to a current release is detected and refused with a two-hop redirect rather
-> than migrated automatically — see [Getting Started § Upgrading an existing
+> to a current release is not migrated and is not detected: it reads as empty.
+> Migrate it by the two-hop path in "Installs that predate Postgres" — see [Getting Started § Upgrading an existing
 > install](getting-started.md#upgrading-an-existing-install-skip-this-if-this-is-your-first-install).
 > Frozen Chroma directories on disk are relics, not a live migration source:
 > nothing reads them, and there is no path back to that era (Sam, 2026-08-29).

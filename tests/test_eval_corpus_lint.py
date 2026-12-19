@@ -50,6 +50,10 @@ import yaml
 
 from tests import _count_report as count
 
+#: Roots this file's subprocesses read, which scripts/meta_tests.py's trace cannot see: the fixture.sh of each eval
+#: case it runs; the corpus is conexus/evals.
+META_SCANS = ("conexus/evals",)
+
 pytestmark = pytest.mark.lint
 
 REPO = Path(__file__).resolve().parents[1]

@@ -9,7 +9,8 @@
    "brief_questions": [],
    "telemetry": false,
    "session_state_post": false,
-   "t1_nudge": true
+   "t1_nudge": true,
+   "board_reminder": true
   },
   "telemetry": false,
   "t1_nudge": true,
@@ -66,7 +67,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -149,7 +151,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -290,7 +293,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -385,7 +389,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -461,7 +466,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -622,7 +628,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -671,7 +678,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "remote_test_hosts": []
    },
@@ -1861,7 +1869,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -1895,7 +1904,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -1941,7 +1951,8 @@
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "posix_only": true,
@@ -1981,7 +1992,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2022,7 +2034,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2064,7 +2077,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2105,7 +2119,8 @@
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -2139,7 +2154,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2179,7 +2195,8 @@
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -2209,7 +2226,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2276,7 +2294,8 @@
      ],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "brief_questions": [
      "U1?"
@@ -2562,7 +2581,8 @@
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -2625,7 +2645,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2662,7 +2683,8 @@
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2699,7 +2721,8 @@
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -2744,7 +2767,8 @@
      ],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "brief_questions": [
      "U1?",
@@ -2801,7 +2825,8 @@
      ],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "brief_questions": [
      "Q1?",
@@ -2845,7 +2870,8 @@
      ],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "brief_questions": [
      "P1?",
@@ -2880,7 +2906,8 @@
      ],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "brief_questions": [
      "U2?"
@@ -2931,7 +2958,8 @@
      "brief_questions": [],
      "telemetry": true,
      "session_state_post": false,
-     "t1_nudge": false
+     "t1_nudge": false,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -2971,7 +2999,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "advice_blocked": [
      "pattern_kill",
@@ -3618,7 +3647,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "advice_blocked": [
      "hook_verb_by_hand",
@@ -4223,7 +4253,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -4251,7 +4282,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -4361,7 +4393,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -4397,7 +4430,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [
@@ -4507,7 +4541,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     }
    },
    "prev_release": false
@@ -4543,7 +4578,8 @@
      "brief_questions": [],
      "telemetry": false,
      "session_state_post": false,
-     "t1_nudge": true
+     "t1_nudge": true,
+     "board_reminder": true
     },
     "problems": [
      [

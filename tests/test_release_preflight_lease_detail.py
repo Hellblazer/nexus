@@ -138,11 +138,10 @@ def test_no_pytest_leg_of_the_preflight_can_queue_behind_another_run(tmp_path: P
     proc = subprocess.run(["bash", str(root / "tests" / "e2e" / "release-preflight.sh")],
                           capture_output=True, text=True, env=env, timeout=120, cwd=str(root))
     assert "PREFLIGHT PASSED" in proc.stdout, proc.stdout + proc.stderr
-    # nexus-jh1f2 review r1: a PASS records the HEAD it judged, for the battery's --skip-preflight.
-    git_dir = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", "release-preflight-verdict"],
-                             cwd=str(root), capture_output=True, text=True, check=True).stdout.strip()
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True).stdout.strip()
-    assert Path(git_dir).read_text(encoding="utf-8") == f"head={head}\nclean=yes\n"
+    # nexus-zzbtl.15: the HEAD-bound verdict marker is gone with the battery's preflight leg; a PASS writes nothing.
+    marker = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", "release-preflight-verdict"],
+                            cwd=str(root), capture_output=True, text=True, check=True).stdout.strip()
+    assert not Path(marker).exists(), "a preflight PASS must not leave a verdict marker"
     calls = [line.split("|", 2) for line in log.read_text(encoding="utf-8").splitlines()]
     pytest_calls = [(sub, wait, args) for sub, wait, args in calls if "pytest" in args.split()]
     # ci-evidence-contexts, mandatory-pins (collect + run), pin-tests: four calls, counted so a leg

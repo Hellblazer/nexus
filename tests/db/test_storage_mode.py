@@ -7,7 +7,7 @@ Since P3 removed the ``=sqlite`` opt-out there is exactly one backend:
   * the hard default (service, every store);
   * ``=service`` still resolving at both env layers, any case;
   * ``=sqlite`` HARD-ERRORING at both env layers with the
-    stranded-install redirect (never resolving, never silently ignored);
+    pre-Postgres runbook pointer (never resolving, never silently ignored);
   * precedence (narrowest wins) surviving the collapse: a per-store
     ``=service`` shields exactly that store from a global ``=sqlite``;
   * the generic invalid-value error and the unknown-store error;
@@ -81,7 +81,7 @@ def test_env_value_case_insensitive(monkeypatch: pytest.MonkeyPatch) -> None:
     assert storage_backend_for("memory") == StorageBackend.SERVICE
 
 
-# ── =sqlite is a HARD ERROR with the stranded-install redirect ───────────────
+# ── =sqlite is a HARD ERROR with the pre-Postgres runbook pointer ────────────
 #
 # RDR-158 P3 (nexus-7bomn): the opt-out is removed, and it must fail LOUD —
 # silently resolving to the engine would hand an operator who explicitly
@@ -115,16 +115,15 @@ def test_sqlite_error_case_insensitive(monkeypatch: pytest.MonkeyPatch) -> None:
         storage_backend_for("memory")
 
 
-def test_sqlite_error_carries_the_stranded_install_redirect(
+def test_sqlite_error_carries_the_runbook_pointer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The message must carry the two-hop redirect, not just a refusal.
+    """The message must carry the two-hop path, not just a refusal.
 
     Pins the load-bearing content: the env key (so the operator can find
     the setting), the migration verb (``nx upgrade`` — the ladder verb a
-    user can find in ``--help``, per the RDR-185 verb demotion), the
-    round-trip through the last migration-capable release, and the
-    ``nx doctor`` detector pointer.
+    user can find in ``--help``, per the RDR-185 verb demotion), the pinned
+    last migration-capable release, and the runbook section.
     """
     _clear_env(monkeypatch)
     monkeypatch.setenv("NX_STORAGE_BACKEND", "sqlite")
@@ -134,12 +133,15 @@ def test_sqlite_error_carries_the_stranded_install_redirect(
     assert "NX_STORAGE_BACKEND" in msg
     assert "nx upgrade" in msg
     assert "migration-capable" in msg
-    assert "nx doctor" in msg
-    # The hop runs against a LOCAL engine: the message names the config key and the
-    # runbook, not just the env var (nexus-z0o2p.27 round 2).
+    assert "conexus==6.18.1" in msg
+    assert "LOCAL engine" in msg
+    # The hop runs against a LOCAL engine: the message names the config key and
+    # the env var, not just the env var that tripped it (nexus-z0o2p.27 round 2).
     assert "service_url" in msg
-    assert "migration-runbook.md" in msg
+    assert "export NX_LOCAL=1" in msg
     assert "or export NX_LOCAL=1" not in msg
+    assert "migration-runbook.md" in msg
+    assert "Installs that predate Postgres" in msg
 
 
 def test_per_store_sqlite_error_names_the_per_store_key(
@@ -208,15 +210,6 @@ def test_empty_per_store_env_is_treated_as_default(
 ) -> None:
     _clear_env(monkeypatch)
     monkeypatch.setenv("NX_STORAGE_BACKEND_MEMORY", "")
-    assert storage_backend_for("memory") == StorageBackend.SERVICE
-
-
-def test_nx_storage_mode_daemon_does_not_collide(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Legacy NX_STORAGE_MODE=daemon (RDR-120) must NOT affect this resolver."""
-    _clear_env(monkeypatch)
-    monkeypatch.setenv("NX_STORAGE_MODE", "daemon")
     assert storage_backend_for("memory") == StorageBackend.SERVICE
 
 

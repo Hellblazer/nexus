@@ -61,6 +61,8 @@ HERE="tests/e2e/migration-rehearsal"
 # shellcheck source=lib/python.sh disable=SC1091
 source "$SCRIPT_DIR/../lib/python.sh"
 e2e_python_resolve || exit 2
+# shellcheck source=../lib/engine_draft.sh disable=SC1091
+source "$SCRIPT_DIR/../lib/engine_draft.sh"
 IMAGE="nexus-migration-rehearsal"
 ACQUIRE=0
 PACKAGE_UPGRADE=0
@@ -162,6 +164,17 @@ done
 { [ "$PACKAGE_UPGRADE" = 1 ] || [ "$ACQUIRE" = 1 ]; } || { echo "name a journey: --package-upgrade | --acquire" >&2; exit 2; }
 [ "$PACKAGE_UPGRADE" = 1 ] && [ "$ACQUIRE" = 1 ] && { echo "--package-upgrade and --acquire are standalone journeys (each its own entrypoint); do not combine them" >&2; exit 2; }
 
+# Gate-only opt-in (emergency patch release), checked before PREV_RELEASE is derived from the published tags so an
+# operator error is refused on its own, whatever tags this checkout carries: the engine this leg upgrades TO comes from the draft release's
+# fetched assets (lib/engine_draft.sh). --acquire is the published-bytes gate and never takes it; a draft of any
+# other tag than the one the upgrade acquires would go unused, so it is refused rather than run vacuously.
+engine_draft_check || exit 2
+if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ]; then
+  [ "$ACQUIRE" = 1 ] && { echo "--acquire exercises the PUBLISHED artifact: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
+  [ -z "$NEXUS_TARGET_RELEASE" ] || { echo "NEXUS_TARGET_RELEASE installs the PUBLISHED wheel: NX_ENGINE_FROM_DRAFT does not apply to it" >&2; exit 2; }
+  [ "$NX_ENGINE_FROM_DRAFT" = "$NEW_ENGINE_TAG" ] || { echo "NX_ENGINE_FROM_DRAFT=$NX_ENGINE_FROM_DRAFT is not the engine this upgrade acquires ($NEW_ENGINE_TAG): it would go unused" >&2; exit 2; }
+fi
+
 if [ "$PACKAGE_UPGRADE" = 1 ]; then
   PREV_RELEASE="${NEXUS_PREV_RELEASE:-$(_derive_prev_release)}"
   PREV_ENGINE_TAG="${NEXUS_PREV_ENGINE_TAG:-$(_derive_prev_engine_tag "$PREV_RELEASE")}"
@@ -175,6 +188,7 @@ fi
 # never a default.
 [ "$ACQUIRE" = 1 ] && [ -z "${NEXUS_SERVICE_TAG:-}" ] && { echo "--acquire requires NEXUS_SERVICE_TAG=<published tag>, e.g. NEXUS_SERVICE_TAG=engine-service-v0.1.55 (it exercises the PUBLISHED artifact, not a local build)" >&2; exit 2; }
 [ -z "$NEXUS_TARGET_RELEASE" ] || [ "$PACKAGE_UPGRADE" = 1 ] || { echo "NEXUS_TARGET_RELEASE only applies to --package-upgrade" >&2; exit 2; }
+
 
 LEG="package-upgrade"
 [ "$ACQUIRE" = 1 ] && LEG="acquire"
@@ -412,6 +426,12 @@ if [ "$PACKAGE_UPGRADE" = 1 ]; then
   # vs worktree build) so rehearse_package_upgrade.sh's own logging + verdict
   # line can NAME it — a log reader must never have to guess which axis ran.
   [ -n "$NEXUS_TARGET_RELEASE" ] && run_env+=(-e "TARGET_RELEASE=$NEXUS_TARGET_RELEASE")
+fi
+
+if [ -n "${NX_ENGINE_FROM_DRAFT:-}" ]; then
+  # The fetched draft assets, read-only: the token that fetched them stays on this machine.
+  run_env+=(-e "NX_ENGINE_FROM_DRAFT=$NX_ENGINE_FROM_DRAFT" -e "NX_ENGINE_DRAFT_DIR=/draft-engine" \
+    -e "ENGINE_DRAFT_NOTE=$ENGINE_DRAFT_NOTE" -v "$NX_ENGINE_DRAFT_DIR:/draft-engine:ro")
 fi
 
 # NOT `exec` — exec replaces this shell and would suppress the EXIT trap that

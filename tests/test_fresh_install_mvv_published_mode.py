@@ -913,6 +913,9 @@ def test_propagation_probe_argv_loses_no_cache_would_fail_this_test(tmp_path) ->
     py_line = 'source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/python.sh"'
     assert py_line in text, "python.sh sourcing changed; update this control"
     text = text.replace(py_line, f'source "{REPO_ROOT}/tests/e2e/lib/python.sh"', 1)
+    draft_line = 'source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine_draft.sh"'
+    assert draft_line in text, "engine_draft.sh sourcing changed; update this control"
+    text = text.replace(draft_line, f'source "{REPO_ROOT}/tests/e2e/lib/engine_draft.sh"', 1)
     patched.write_text(text)
     patched.chmod(0o755)
 
@@ -1008,6 +1011,9 @@ def _patched_script(tmp_path, old: str, new: str) -> Path:
     py_line = 'source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/python.sh"'
     assert py_line in text
     text = text.replace(py_line, f'source "{REPO_ROOT}/tests/e2e/lib/python.sh"', 1)
+    draft_line = 'source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine_draft.sh"'
+    assert draft_line in text, "engine_draft.sh sourcing changed; update this control"
+    text = text.replace(draft_line, f'source "{REPO_ROOT}/tests/e2e/lib/engine_draft.sh"', 1)
     patched = tmp_path / "fresh-install-mvv-patched.sh"
     patched.write_text(text)
     patched.chmod(0o755)

@@ -69,7 +69,7 @@ def _manifest(repo: Path, **surfaces: dict) -> dict:
         test = f"tests/{name}.py"
         tests[test] = {"sha256": mt.surface_hash(repo, test), "opened": [], "statted": [], "listed": [],
                        "prefixes": [], "opaque": [], **entry}
-    return {"tests": tests}
+    return {"trace_version": mt.trace_version(repo), "tests": tests}
 
 
 def test_discovery_finds_lint_and_census_files_and_no_plain_test(repo: Path) -> None:
@@ -214,6 +214,70 @@ def test_the_tracer_records_reads_listings_stats_and_git_enumerations_and_skips_
     assert not any(p.endswith(".pyc") or p == "tests/_surface_trace.py" for p in got["opened"])
 
 
+def test_a_module_loaded_by_file_path_is_in_the_surface_and_a_plain_import_is_not(
+    repo: Path, tmp_path: Path
+) -> None:
+    _write(repo, {
+        "tests/__init__.py": "",
+        "tests/_surface_trace.py": (REPO_ROOT / "tests/_surface_trace.py").read_text(),
+        "scripts/by_path.py": "import helperpkg_nested\nVALUE = 1\n",
+        "scripts/in_test.py": "VALUE = 2\n",
+        "scripts/in_collection.py": "VALUE = 3\n",
+        "helperpkg_nested.py": "VALUE = 4\n",
+        "plainmod.py": "VALUE = 5\n",
+        "tests/test_helper_plain.py": "VALUE = 6\n",  # rewrite-eligible: pytest's own hook finds its spec by path
+        "tests/test_traced.py": (
+            "import importlib.util\nfrom pathlib import Path\nimport pytest\n"
+            "import plainmod\n"
+            "from tests import test_helper_plain\n"
+            "pytestmark = pytest.mark.lint\n"
+            "def _load(name, rel):\n"
+            "    spec = importlib.util.spec_from_file_location(name, Path(rel))\n"
+            "    mod = importlib.util.module_from_spec(spec)\n"
+            "    spec.loader.exec_module(mod)\n"
+            "    return mod\n"
+            "COLLECTED = _load('in_collection', 'scripts/in_collection.py')\n"
+            "def test_loads():\n"
+            "    assert _load('by_path', 'scripts/by_path.py').VALUE == 1\n"
+            "    assert _load('in_test', 'scripts/in_test.py').VALUE == 2\n"
+            "    import importlib\n"
+            "    assert importlib.import_module('helperpkg_nested').VALUE == 4\n"
+            "    assert plainmod.VALUE == 5\n"
+            "    assert test_helper_plain.VALUE == 6\n"
+        ),
+    })
+    out = tmp_path / "trace"
+    env = {**os.environ, "NX_TEST_T2_SUBSTRATE": "none", "NX_SURFACE_TRACE_OUT": str(out),
+           "PYTHONPATH": str(repo / "src") + os.pathsep + str(repo)}
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", "-p", "no:cacheprovider", "-p", "tests._surface_trace",
+         "--rootdir", str(repo), "-c", os.devnull, "tests/test_traced.py"],
+        cwd=repo, env=env, capture_output=True, text=True,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    [frag] = list(out.glob("trace-*.json"))
+    opened = json.loads(frag.read_text())["tests/test_traced.py"].get("opened", [])
+    for loaded in ("scripts/by_path.py", "scripts/in_test.py", "scripts/in_collection.py"):
+        assert loaded in opened, opened  # loaded by path, at collection and in the test
+    # An ordinary import stays out: the selector reads it from the test's import statements.
+    assert "plainmod.py" not in opened
+    assert "tests/test_helper_plain.py" not in opened  # pytest's rewrite hook calls spec_from_file_location itself
+    assert "helperpkg_nested.py" not in opened  # imported by the path-loaded module's own body
+
+
+def test_the_spec_wrapper_calls_the_real_function_for_a_location_it_cannot_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sys.path.insert(0, str(REPO_ROOT))
+    from tests import _surface_trace as st  # noqa: PLC0415
+
+    calls: list[tuple] = []
+    wrapped = st._wrap_spec_from_file_location(lambda name, location=None, **kw: calls.append((name, location)) or "spec")
+    monkeypatch.setattr(st, "_current", "tests/test_x.py")
+    assert wrapped("m", "a\0b") == "spec"  # an embedded NUL fails the path lookup, not the load
+    assert calls == [("m", "a\0b")]
+
+
 @pytest.mark.parametrize(
     ("spec", "root"),
     [
@@ -262,17 +326,57 @@ def test_a_meta_test_whose_trace_recorded_nothing_or_did_not_finish_runs_whateve
     assert sel.always["tests/test_census.py"].endswith("pytest exit 1: x")
 
 
-def test_a_changed_conftest_or_imported_tests_helper_makes_the_surface_stale(repo: Path) -> None:
+def test_a_changed_imported_tests_helper_makes_the_surface_stale_and_a_changed_conftest_does_not(repo: Path) -> None:
     _write(repo, {"tests/_helper.py": "ROOT = 'docs'\n", "tests/test_scan.py": LINT + "from tests._helper import ROOT\n"})
     manifest = _manifest(repo, test_scan={"opened": ["docs/a.md"]})
     assert "tests/_helper.py" in mt.tests_closure(repo, "tests/test_scan.py")
-    assert "tests/conftest.py" in mt.tests_closure(repo, "tests/test_scan.py")
+    assert "tests/conftest.py" not in mt.tests_closure(repo, "tests/test_scan.py")
+    assert mt.conftests_above(repo, "tests/test_scan.py") == ["tests/conftest.py"]
     assert "tests/test_scan.py" not in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always
     (repo / "tests/_helper.py").write_text("ROOT = 'src'\n")
     assert "changed since the manifest" in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always["tests/test_scan.py"]
     _write(repo, {"tests/_helper.py": "ROOT = 'docs'\n"})
     (repo / "tests/conftest.py").write_text(CONFTEST + "# edited\n")
-    assert "changed since the manifest" in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always["tests/test_scan.py"]
+    sel = mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest)
+    assert "tests/test_scan.py" not in sel.always and "tests/test_scan.py" not in sel.stale
+
+
+def test_a_manifest_traced_by_another_recipe_is_stale_for_every_entry(repo: Path) -> None:
+    """The tracing command, its environment and tests/_surface_trace.py decide what a trace records; none of them
+    is in a test file's hash, so the manifest carries a version of them and a mismatch moves every entry."""
+    manifest = _manifest(repo, test_scan={"opened": ["docs/a.md"]}, test_census={"opened": ["docs/a.md"]})
+    assert "tests/test_scan.py" not in mt.select(repo, ["src/nexus/pkg/a.py"], "base", manifest).always
+    for moved in ({**manifest, "trace_version": "0" * 64}, {k: v for k, v in manifest.items() if k != "trace_version"}):
+        sel = mt.select(repo, ["src/nexus/pkg/a.py"], "base", moved)
+        assert set(sel.always) >= {"tests/test_scan.py", "tests/test_census.py"}
+        assert sel.stale >= {"tests/test_scan.py", "tests/test_census.py"}
+        assert "trace recipe" in sel.always["tests/test_scan.py"]
+
+
+def test_the_trace_version_moves_with_the_tracer_the_command_and_the_environment(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = mt.trace_version(repo)
+    _write(repo, {"tests/_surface_trace.py": "# tracer\n"})
+    with_tracer = mt.trace_version(repo)
+    assert with_tracer != base
+    _write(repo, {"tests/_surface_trace.py": "# tracer, edited\n"})
+    assert mt.trace_version(repo) != with_tracer
+    before_command = mt.trace_version(repo)
+    monkeypatch.setattr(mt, "TRACE_RUN", mt.TRACE_RUN + " -x")
+    edited = mt.trace_version(repo)
+    assert edited != before_command
+    monkeypatch.setattr(mt, "ENV", {**mt.ENV, "X": "1"})
+    assert mt.trace_version(repo) != edited
+
+
+def test_opaque_reasons_carry_no_host_path(repo: Path) -> None:
+    real = os.path.realpath(repo)
+    text = f"{real}/.venv/bin/python {real}/scripts/x.py /dev/shm/nexus-tmp-1002/r57/p/pytest-0/t/bin/ -o /tmp/pytest-of-u/a"
+    assert mt.scrub_opaque(repo, text) == "<repo>/.venv/bin/python <repo>/scripts/x.py <tmp> -o <tmp>"
+    assert mt.scrub_opaque(repo, "bash -c true") == "bash -c true"
+    assert mt.scrub_opaque(repo, 'CC_DEBUG_FILE="/dev/shm') == 'CC_DEBUG_FILE="<tmp>'  # cut mid-path
+    assert mt.scrub_opaque(repo, "cat /tmpfile /tmp") == "cat /tmpfile <tmp>"
 
 
 @pytest.fixture
@@ -302,7 +406,8 @@ def _with_tracer(repo: Path) -> None:
 
 def test_build_traces_each_file_for_real_and_marks_a_failed_run_incomplete(
     repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str]
-) -> None:
+, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(mt.BUILD_ANY_HOST_ENV, "1")  # a fixture repo; the committed manifest is built on Linux
     _with_tracer(repo)
     assert mt.main(["build", "--repo", str(repo), "--jobs", "2"]) == 0
     tests = mt.load_manifest(repo / mt.MANIFEST)["tests"]
@@ -316,7 +421,8 @@ def test_build_traces_each_file_for_real_and_marks_a_failed_run_incomplete(
 
 def test_run_selects_from_the_built_manifest_runs_the_pick_and_says_what_it_does_not_cover(
     repo: Path, uv_is_pytest: None, capsys: pytest.CaptureFixture[str]
-) -> None:
+, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(mt.BUILD_ANY_HOST_ENV, "1")  # a fixture repo; the committed manifest is built on Linux
     _with_tracer(repo)
     mt.main(["build", "--repo", str(repo), "--jobs", "2"])
     _git(repo, "add", "-A")
@@ -377,8 +483,44 @@ def test_every_repeat_offender_has_a_replay() -> None:
     assert all((REPO_ROOT / r["file"]).is_file() for r in REPLAYS)
 
 
+def test_a_shared_imports_memo_changes_no_selection_over_two_different_base_trees(repo: Path) -> None:
+    manifest = _manifest(repo, test_imports=READS, test_scan={**READS, "listed": ["docs"]})
+    base = mt.base_tree(repo, "base")
+    without_docs_a = mt.BaseTree(dirs=base.dirs, files=base.files - {"docs/a.md"})   # docs/a.md was added since the base
+    shared: mt.ImportsMemo = {}
+    picks = []
+    for tree in (base, without_docs_a):
+        changed = ["src/nexus/mod.py", "docs/a.md"]
+        with_memo = mt.select(repo, changed, "base", manifest, tree=tree, imports_memo=shared)
+        assert with_memo == mt.select(repo, changed, "base", manifest, tree=tree)
+        picks.append(dict(with_memo.selected))
+    assert picks[0] != picks[1], "the two trees must select differently, or the comparison says nothing"
+    assert shared, "the memo was never used"
+
+
+def test_one_imports_memo_over_two_repos_with_the_same_relative_path_keeps_each_repos_imports(tmp_path: Path) -> None:
+    first, second = tmp_path / "one", tmp_path / "two"
+    for root, module in ((first, "mod"), (second, "other")):
+        _write(root, {"tests/test_imports.py": f"from nexus.{module} import X\n", "src/nexus/__init__.py": "",
+                      f"src/nexus/{module}.py": "X = 1\n"})
+    shared: mt.ImportsMemo = {}
+    assert mt.module_files(first, "tests/test_imports.py", shared) == {"src/nexus/mod.py", "src/nexus/__init__.py"}
+    assert mt.module_files(second, "tests/test_imports.py", shared) == {"src/nexus/other.py", "src/nexus/__init__.py"}
+    assert mt.surface_hash(first, "tests/test_imports.py", shared) != mt.surface_hash(second, "tests/test_imports.py", shared)
+    assert len(shared) == 2 and {repo_key for repo_key, _ in shared} == {str(first), str(second)}
+
+
+@pytest.fixture(scope="module")
+def checkout_imports() -> mt.ImportsMemo:
+    """What each test file of THIS checkout imports, read once for every replay below: they select over the same unchanged
+    tree, and parsing its ~3000 test files is the whole cost of a selection (22 s each, serial, before it was shared)."""
+    return {}
+
+
 @pytest.mark.parametrize("replay", REPLAYS, ids=[r["offender"] for r in REPLAYS])
-def test_the_diff_of_a_push_that_reddened_develop_selects_the_meta_test_it_broke(replay: dict) -> None:
+def test_the_diff_of_a_push_that_reddened_develop_selects_the_meta_test_it_broke(
+    replay: dict, checkout_imports: mt.ImportsMemo
+) -> None:
     """Each replay is a develop push (its CI run is named) whose own change turned the offender
     red, checked to fail at the red commit and pass at its base. Selection runs today's script
     and committed manifest over that push's changed paths, with the push's added files absent
@@ -388,7 +530,7 @@ def test_the_diff_of_a_push_that_reddened_develop_selects_the_meta_test_it_broke
     files = (now - added) | deleted
     tree = mt.BaseTree(dirs={""} | {d for f in files for d in mt._ancestors(f)}, files=files,
                        now=(now | added) - deleted)
-    sel = mt.select(REPO_ROOT, replay["changed"], "HEAD", tree=tree)
+    sel = mt.select(REPO_ROOT, replay["changed"], "HEAD", tree=tree, imports_memo=checkout_imports)
     picked = {**sel.selected, **sel.always, **sel.java}
     assert replay["file"] in picked, f"{replay['offender']} (CI run {replay['ci_run']}) not selected"
 
@@ -551,3 +693,36 @@ def test_a_relative_import_resolves_from_the_test_package(repo: Path) -> None:
                   "tests/auras/pkg/__init__.py": "", "tests/auras/pkg/mod.py": "M = 1\n"})
     assert mt.module_files(repo, "tests/auras/deep/test_b.py") == {
         "tests/auras/_support.py", "tests/auras/pkg/__init__.py", "tests/auras/pkg/mod.py"}
+
+
+def test_every_declared_meta_scans_root_exists() -> None:
+    """A declared root that was renamed or deleted matches no changed path, so its test is silently never selected."""
+    repo = Path(__file__).resolve().parents[2]
+    declared = {t: mt.declared_scans(repo, t) for t in mt.python_meta_tests(repo)}
+    declared = {t: roots for t, roots in declared.items() if roots}
+    assert declared, "no meta-test declares META_SCANS: the check examined nothing"
+    missing = [f"{t}: {r}" for t, roots in sorted(declared.items()) for r in roots if not (repo / r).exists()]
+    assert not missing, "META_SCANS roots that do not exist:\n" + "\n".join(missing)
+
+
+def test_build_refuses_a_host_that_is_not_linux_unless_told() -> None:
+    """A manifest traced on macOS reads every git call as an opaque subprocess; build refuses there so it is never committed."""
+    assert mt.build_host_problem("linux", {}) is None
+    problem = mt.build_host_problem("darwin", {})
+    assert problem is not None and "darwin" in problem and "--host chas" in problem
+    assert mt.build_host_problem("darwin", {mt.BUILD_ANY_HOST_ENV: "1"}) is None
+    assert mt.build_host_problem("win32", {mt.BUILD_ANY_HOST_ENV: "0"}) is not None
+
+
+def test_build_refuses_a_tree_with_untracked_or_modified_files(repo: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               capsys: pytest.CaptureFixture[str]) -> None:
+    """The manifest names the commit it was built from; a stray file in a lab copy must not be traced into it."""
+    monkeypatch.setenv(mt.BUILD_ANY_HOST_ENV, "1")
+    assert mt.build_tree_problem(repo) is None
+    (repo / "status.json").write_text("{}\n")
+    assert mt.main(["build", "--repo", str(repo)]) == 2
+    assert "1 untracked or modified file(s) (?? status.json)" in capsys.readouterr().err
+    (repo / "status.json").unlink()
+    (repo / "src/nexus/mod.py").write_text("X = 2\n")
+    assert "M src/nexus/mod.py" in (mt.build_tree_problem(repo) or "")
+    assert not (repo / mt.MANIFEST).exists(), "a refused build writes no manifest"

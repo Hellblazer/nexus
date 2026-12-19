@@ -307,7 +307,7 @@ token itself (RDR-005 bound tokens).
 | `NX_SERVICE_TOKEN` | bearer token (required with `NX_SERVICE_URL`) | lease / `pg_credentials`, host-side only |
 | `NX_SERVICE_HOST` / `NX_SERVICE_PORT` | host + port halves (always `http`); alternative to `NX_SERVICE_URL` for local-supervisor setups | lease |
 | `NX_SERVICE_BIND` | **host-side, read by the Java service**: bind address override (e.g. `0.0.0.0`) for container hosting; non-loopback logs a security warning | `127.0.0.1` |
-| `NX_STORAGE_BACKEND` / `NX_STORAGE_BACKEND_<STORE>` | `service` (the only live value; per-store overrides global). Setting `sqlite` is a **hard error** carrying the stranded-install redirect (RDR-158 P3 — see [Legacy (SQLite backend)](#legacy-sqlite-backend--retired) below) | `service` |
+| `NX_STORAGE_BACKEND` / `NX_STORAGE_BACKEND_<STORE>` | `service` (the only live value; per-store overrides global). Setting `sqlite` is a **hard error** that points at the pre-Postgres runbook (RDR-158 P3 — see [Legacy (SQLite backend)](#legacy-sqlite-backend--retired) below) | `service` |
 | `NX_T1_SESSION` / `NX_T1_SESSION_ID` | join an existing T1 scratch session (exported by a live MCP to its subprocesses) | CLI mints its own dedicated session |
 | `NX_T1_ISOLATED` | retired (nexus-4lkmz) — any truthy value hard-fails with `T1IsolatedLegRetiredError` | unset |
 | `NX_NEXUS_TENANT` | tenant stamped on T1 scratch requests | `default` |
@@ -367,8 +367,8 @@ RUN pip install --no-cache-dir conexus==<host nx --version>
 > **`NX_STORAGE_BACKEND=sqlite` no longer selects anything.** RDR-158 P4
 > (nexus-i711w) deleted the SQLite T2 stores and the local catalog, and
 > P3 (nexus-7bomn) retired the opt-out itself: setting the variable —
-> globally or per-store — is now a **hard error** carrying the
-> stranded-install redirect. Pre-migration SQLite files on disk are
+> globally or per-store — is now a **hard error** that points at the
+> pre-Postgres runbook. Pre-migration SQLite files on disk are
 > frozen migration sources; to migrate them, install the last
 > migration-capable 6.x release, run `nx upgrade` there against a LOCAL
 > engine (stop any running local service, clear `NX_SERVICE_URL` and the

@@ -81,9 +81,10 @@ fits inside it with room.
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from collections.abc import Mapping
+
+from tests._bounded_ps import bounded_run
 
 #: Measured, not assumed (2026-09-12, 16-core macOS box): one Postgres cluster
 #: holds exactly ONE SysV segment, 56 bytes. Modern PG keeps only a tiny
@@ -111,22 +112,17 @@ DEFAULT_RESERVE = 8
 NO_CAP_ENV = "NX_XDIST_NO_CAP"
 
 
+#: Seconds a ``sysctl`` or ``ipcs`` read may take; a read that gives up is "cannot determine" (nexus-zzbtl).
+_PROBE_TIMEOUT_S = 5.0
+
+
 def _sysctl_int(name: str) -> int | None:
     """Read an integer sysctl, or None when it does not exist or does not parse."""
-    try:
-        out = subprocess.run(
-            ["sysctl", "-n", name],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
+    out = bounded_run(["sysctl", "-n", name], timeout=_PROBE_TIMEOUT_S)
+    if out is None or out[0] != 0:
         return None
     try:
-        return int(out.stdout.strip())
+        return int(out[1].strip())
     except ValueError:
         return None
 
@@ -139,16 +135,11 @@ def segments_in_use() -> int | None:
     since assuming zero is assuming the budget is free, which is the exact
     wrong direction.
     """
-    try:
-        out = subprocess.run(
-            ["ipcs", "-m"], capture_output=True, text=True, timeout=5, check=False
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
+    out = bounded_run(["ipcs", "-m"], timeout=_PROBE_TIMEOUT_S)
+    if out is None or out[0] != 0:
         return None
     # Rows for shared-memory segments start with "m " in the ipcs table.
-    return sum(1 for line in out.stdout.splitlines() if line.startswith("m "))
+    return sum(1 for line in out[1].splitlines() if line.startswith("m "))
 
 
 def cap_from_headroom(

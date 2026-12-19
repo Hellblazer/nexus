@@ -378,6 +378,7 @@ def _main_with_stubbed_boots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ar
             boot_new(inst, a, env, rep)
 
     monkeypatch.setattr(_mod, "build_old_state", lambda *_a, **_k: None)
+    monkeypatch.setattr(_mod, "refresh_old_bundle", lambda *_a, **_k: None)   # pinned in test_upgrade_boot_writes_bundle.py
     monkeypatch.setattr(_mod, "boot_new", fake_boot_new)
     monkeypatch.setattr(_mod, "jar_identity", lambda _j: "sha")
     setattr_in(monkeypatch, _mod, "subprocess.run", lambda *_a, **_k: None)

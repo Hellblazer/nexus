@@ -81,7 +81,7 @@ is in this file's git history.
 
 The doctor pre-skips these:
 
-- **`taxonomy__*` collections**: bypass-schema (RDR-070 centroids). Excluded from the `--collections-drift` projection scan and `nx catalog backfill-collections`.
+- **`taxonomy__*` collections**: a retired name from before the taxonomy tables (RDR-070 centroids); the engine no longer exempts it from the chunk-key allow-list (RDR-229 P4.3), and the doctor still skips it. Excluded from the `--collections-drift` projection scan and `nx catalog backfill-collections`.
 - **`x-devonthink-item://` source URIs**: collapsed to a single home bucket (`nexus-n3md` PR #662). Pre-fix every UUID-netlocked DEVONthink import looked like its own home; post-fix the audit treats them as one logical curator.
 - **Empty `source_uri` rows**: knowledge notes (MCP-stored, no source file) bucket separately so they can't flip a small clean collection to "contaminated" via a single self-marker row.
 

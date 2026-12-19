@@ -21,8 +21,10 @@ Entry layout, under the cache root (default ``~/.cache/lab-remote/upgrade-rehear
 
 ``kind`` is ``real`` or ``standin`` (the prepare template family), so a stand-in run never replaces the
 real entry. The key covers the previous release, the engine tag that release pins, the platform, the Python
-of the install, the prepare command template in use and its collection arguments, and the sha256 of every
-file the seeder reads. At most one entry per (``from_version``, ``kind``) is kept: saving a new key evicts
+of the install, the prepare command template in use and its collection arguments, and ``SEED_FORMAT``
+(``upgrade_rehearsal_seed_format.py``), a number a person bumps when the seeder's output changes. The sha256 of
+every file the seeder reads is recorded in the manifest and is not part of the key: a hit whose seeder files
+differ from the entry's says so (``Restore.seeder_drift``) instead of missing. At most one entry per (``from_version``, ``kind``) is kept: saving a new key evicts
 the old one. An entry not used for ``MAX_AGE_S`` (30 days) is evicted by the next save or restore, which
 bounds the entries of releases that are no longer cut. A rejection that may be passing (a lock that was not
 free, a full disk, the ceiling) never evicts; one that names a defect in the entry does.
@@ -75,7 +77,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
-SCHEMA: int = 2
+SCHEMA: int = 3
 CACHE_ENV: str = "NEXUS_UPGRADE_REHEARSAL_SEED_CACHE"
 LOCK_NAME: str = ".lock"
 MANIFEST: str = "manifest.json"
@@ -167,15 +169,19 @@ class KeyInputs:
     python: str
     prepare_template: str  # the command template in use, placeholders unexpanded
     collections: int  # the pci collection argument the template is given
-    seeder: tuple[
-        tuple[str, str], ...
-    ]  # (file name, sha256) of the seeder and its fixture inputs
+    seed_format: int  # bumped by a person when the seeder's output changes (upgrade_rehearsal_seed_format.py)
     platform: str
+    # (file name, sha256) of the seeder and its fixture inputs: recorded in the manifest and compared on a hit,
+    # never part of the key, so a seeder edit that leaves its output alone does not miss the cache.
+    seeder: tuple[tuple[str, str], ...] = ()
 
     def as_dict(self) -> dict:
         d = dataclasses.asdict(self)
-        d["seeder"] = [list(x) for x in self.seeder]
+        del d["seeder"]
         return d
+
+    def seeder_record(self) -> list[list[str]]:
+        return [list(x) for x in self.seeder]
 
     def digest(self) -> str:
         return hashlib.sha256(
@@ -812,6 +818,7 @@ class Restore:
     transient: bool = (
         False  # the rejection says nothing about the entry: it is not evicted
     )
+    seeder_drift: str = ""  # a hit whose seeder files differ from the entry's: what to do about it
 
 
 @dataclasses.dataclass
@@ -867,7 +874,9 @@ class SeedCache:
         t0 = time.monotonic()
         entry = self.entry(inputs)
         if not entry.is_dir():
-            return Restore(False, "no entry", seconds=time.monotonic() - t0)
+            near = self._near_misses(inputs)
+            reason = f"no entry for this key; the cache holds {near}" if near else "no entry"
+            return Restore(False, reason, seconds=time.monotonic() - t0)
         ident = (entry.stat().st_ino, entry.stat().st_mtime_ns)
         undo = _Undo()
         try:
@@ -892,6 +901,26 @@ class SeedCache:
             self._sweep(keep=entry.name)
         res.seconds = time.monotonic() - t0
         return res
+
+    def _near_misses(self, inputs: KeyInputs) -> str:
+        """The entries of this start and template family under another key, and which key inputs differ: a miss
+        beside one is a key that moved (a bumped SEED_FORMAT, another Python or prepare command), and the run
+        says so instead of seeding in silence."""
+        pat = re.compile(rf"^{re.escape(inputs.group)}-[0-9a-f]{{16}}$")
+        want = inputs.as_dict()
+        out: list[str] = []
+        with contextlib.suppress(OSError):
+            for d in sorted(self.root.iterdir()):
+                if not (d.is_dir() and pat.match(d.name)):
+                    continue
+                try:
+                    have = json.loads((d / MANIFEST).read_text(encoding="utf-8"))["key_inputs"]
+                    diff = sorted(k for k in have.keys() | want.keys() if have.get(k) != want.get(k))
+                except (OSError, ValueError, KeyError, AttributeError):
+                    out.append(f"{d.name} (manifest unreadable)")
+                    continue
+                out.append(f"{d.name} (key differs in {', '.join(diff) or 'no input I can name'})")
+        return "; ".join(out)
 
     def _restore_locked(
         self,
@@ -1073,8 +1102,15 @@ class SeedCache:
                 f"the restored cluster is not cleanly shut down after the count: {why}",
             )
         self._touch(entry, man)
+        drift = ""
+        if inputs.seeder and man.get("seeder") not in (None, inputs.seeder_record()):
+            drift = (
+                f"seeder changed since bake {str(man.get('saved_at', ''))[:10]}; bump SEED_FORMAT and rebake "
+                "if its output changed"
+            )
         return Restore(
             True,
+            seeder_drift=drift,
             prepare=prepare,
             rows=got.rows,
             relocated=relocated,
@@ -1175,6 +1211,7 @@ class SeedCache:
                 "kind": inputs.kind,
                 "key_inputs": inputs.as_dict(),
                 "inputs_digest": inputs.digest(),
+                "seeder": inputs.seeder_record(),
                 "source_run_dir": str(run_dir),
                 "source_run_dir_resolved": str(run_dir.resolve()),
                 "paths": relpaths,
@@ -1218,6 +1255,19 @@ class SeedCache:
             if tmp is not None:
                 shutil.rmtree(tmp, ignore_errors=True)
         return Save(True, name=name, rows=read.rows)
+
+    def discard(self, inputs: KeyInputs) -> bool:
+        """Remove this key's entry, so a rebake replaces it. True when there was one."""
+        entry = self.entry(inputs)
+        if not entry.is_dir():
+            return False
+        with _locked(self.root, exclusive=True, timeout_s=min(self.lock_timeout_s, 30.0)) as got:
+            if not got:
+                raise TransientError("the cache lock was not free in time")
+            if not entry.is_dir():
+                return False
+            self._evict(entry)
+            return True
 
     # -- bounded size --------------------------------------------------------------------------
 

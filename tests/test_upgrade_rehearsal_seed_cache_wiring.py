@@ -260,14 +260,38 @@ def test_a_client_whose_engine_pin_cannot_be_read_is_not_cached(
     assert entries(w) == [] and v["state"] == "PASSED"
 
 
-def test_the_key_follows_the_seeders_files(cached: World) -> None:
+def test_a_seeder_edit_is_a_hit_whose_prepare_row_names_the_drift(cached: World) -> None:
     ur.rehearse(FROM, cfg(cached, "w1"))
     (cached.root / "seeder.py").write_text("# the seeder, changed\n")
     v = ur.rehearse(FROM, cfg(cached, "w2"))
-    assert seeded_runs(cached) == 2 and label(v).startswith(
-        "seeded (cache miss, saved "
-    )
-    assert len(entries(cached)) == 1, "the entry for the old seeder was evicted"
+    assert seeded_runs(cached) == 1, "the seeder ran again for an edit that was not a format change"
+    assert re.fullmatch(
+        r"store restored from cache \S+" + SAVED
+        + r"; seeder changed since bake \d{4}-\d{2}-\d{2}; bump SEED_FORMAT and rebake if its output changed",
+        label(v),
+    ), label(v)
+    assert v["state"] == "PASSED" and len(entries(cached)) == 1
+
+
+def test_an_unedited_seeder_hit_names_no_drift(cached: World) -> None:
+    ur.rehearse(FROM, cfg(cached, "w1"))
+    v = ur.rehearse(FROM, cfg(cached, "w2"))
+    assert "seeder changed" not in label(v)
+
+
+def test_a_bumped_seed_format_seeds_in_full_and_replaces_the_entry(
+    cached: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ur.rehearse(FROM, cfg(cached, "w1"))
+    before = [p.name for p in entries(cached)]
+    assert len(before) == 1
+    monkeypatch.setattr(ur.seed_format, "SEED_FORMAT", ur.seed_format.SEED_FORMAT + 1)
+    v = ur.rehearse(FROM, cfg(cached, "w2"))
+    assert seeded_runs(cached) == 2
+    assert f"seeded (cache miss, no entry for this key; the cache holds {before[0]} (key differs in seed_format); saved " in label(v)
+    assert "rejected" not in label(v), "nothing was rejected: the cache holds another key"
+    after = [p.name for p in entries(cached)]
+    assert len(after) == 1 and after != before, "one entry per start: the old format's entry was evicted"
 
 
 # --- main -----------------------------------------------------------------------------------------------------------
@@ -330,6 +354,7 @@ def test_the_cache_is_on_by_default_and_is_not_a_non_default_setting(
     )
     c = main_env[0]
     assert c.seed_cache_dir == tmp_path / "env-cache" and c.seed_cache_off is None
+    assert c.seed_inputs == ur.seed_format.seeder_files(Path(ur.__file__).resolve().parent, standin=False)
     assert [p.name for p in c.seed_inputs] == [
         "upgrade_boot_writes.py",
         "upgrade_boot_seed.py",

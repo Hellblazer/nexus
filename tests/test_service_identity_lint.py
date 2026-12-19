@@ -180,7 +180,7 @@ TEST_SUPPORT_GLOBS = ("tests/conftest.py", "tests/*/conftest.py", "tests/_*.py")
 TEST_SUPPORT_EXEMPT: dict[tuple[str, str], int] = {
     # Inside the `shutil.which("launchctl")` branch: the macOS service-manager snapshot,
     # where the number IS the POSIX uid. Never reached on Windows.
-    ("tests/conftest.py", "_snapshot_manager_state"): 1,
+    ("tests/_manager_probe.py", "snapshot_manager_state"): 1,
 }
 
 #: The sweep must read at least this many helper modules (there are dozens).
