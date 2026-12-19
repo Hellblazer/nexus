@@ -22,6 +22,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * GH #1716: {@link RerankStage#applyUnion} scores at most N lexical-only extras on a local reranker. The lexical
@@ -261,7 +262,8 @@ class RerankStageLexicalCapTest {
 
     @Test
     void theHandlerBuildsItsStageWithTheDefaultCapOf150WhenTheEnvIsUnset() {
-        assertThat(System.getenv("NX_RERANK_MAX_LEXICAL_EXTRAS")).as("the test JVM has no override").isNull();
+        assumeTrue(System.getenv("NX_RERANK_MAX_LEXICAL_EXTRAS") == null,
+                "NX_RERANK_MAX_LEXICAL_EXTRAS is set in this JVM, so the default cannot be observed here");
         var scorer = new CountingReranker(true);
         var handler = new VectorHandler(null, null, scorer, new OwnerlessWritePolicy(OwnerlessWriteMode.ENFORCE),
                 null, new ChunkKeyAllowlistCheck());
