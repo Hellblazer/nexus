@@ -26,6 +26,9 @@ def build(Step: Any, _routes: Any) -> dict[str, Any]:
                                                    expect_route="/v1/catalog/sensitive/locators"),
         "GET /v1/catalog/collections/for_tuple": Step("route-collections-for-tuple", "py", ["-c", _routes.FOR_TUPLE],
                                                       expect_route="/v1/catalog/collections/for_tuple"),
+        # nexus-k5dzn: the any-word, tag-filtered T1 search; the core scratch-put entry carries the label and the tag `cloudleg`.
+        "POST /v1/t1/search": Step("route-t1-search-tags", "nx", ["scratch", "search", "@label@ scratch", "--tags", "cloudleg", "--n", "5"],
+                                   needs=["scratch_id"], expect_stdout="@label@", expect_route="/v1/t1/search"),
         # RDR-252 (nexus-igea9): /v1/tuples/out refuses a client write of from=engine on board/ci (403 reserved_dim);
         # the probe is an ordinary client write, which must still land.
         "POST /v1/tuples/out": Step("route-tuples-out", "nx", ["tuple", "out", "mailbox/@identity@", "--key", "to=@identity@",
