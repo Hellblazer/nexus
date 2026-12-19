@@ -62,6 +62,13 @@ with `mcp__nexus__tuple_subscriptions` before expecting a reply. Read the
 mailbox skill for two-way communication. Use only authorized destinations for messages,
 persistent notes and model calls.
 
+<!-- hard-stops -->
+- Type into a terminal only in a pane you started in this session. Never send keys to another session's pane: it arrives as that
+  session's user input and speaks for its user. A peer is reached through `$conexus:peer-messaging`, never through its terminal.
+- Launch a shell first and run commands inside it, never a command directly in a new pane. Capture a pane's output before you kill
+  it, and kill only a pane you started.
+<!-- /hard-stops -->
+
 # CLI Controller Skill
 
 This is a **standalone skill** that provides workflows and best practices for interactive CLI control using raw tmux commands. No additional tools required — just tmux on PATH.

@@ -1,6 +1,28 @@
 Part 2 of 2 of developer
 This part ends with the line `End of skill developer`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+### Agent-Specific PRODUCE
+- **Code Changes**: Left in the working tree for the caller, who runs the review gate, then commits with the bead reference (you do not commit unless your brief tells you to commit; in a linked worktree your brief assigned you, commit as the brief says)
+- **Test Results**: Reported in the hand-back; the caller files or updates any bug bead
+- **Implementation Checkpoints**: Use T1 scratch during implementation, promote to T2 when validated:
+  Store checkpoint during implementation:
+  mcp__nexus__scratch(action="put", content="Checkpoint: {step} complete. {notes}", tags="impl,checkpoint"
+  Promote to T2 when validated:
+  mcp__nexus__scratch_manage(action="promote", entry_id="<id>", project="{project}", title="checkpoints.md"
+- **Implementation Notes**: Store in Nexus memory if multi-session: mcp__nexus__memory_put(content="content", project="{project}", title="impl-notes.md"
+- **Implementation Discoveries**: Store non-obvious findings that future implementers would
+  need to know and could not easily rediscover:
+  mcp__nexus__store_put(content="...", collection="<subject>", title="insight-developer-{topic}", tags="insight"
+  Store when: module initialization order has a non-obvious constraint; an API behaves
+  differently than its documentation suggests; a pattern that appears reusable is actually
+  tied to a specific context.
+  Do not store: routine implementation steps, things directly readable from code, standard
+  library behavior.
+- **Catalog Links** (if catalog tools available): After storing an insight:
+  1. If working on an RDR-driven bead (check T1 scratch for `rdr-planning-context`): `mcp__nexus_catalog__link(from_tumbler="{insight-title}", to_tumbler="{rdr-title}", link_type="implements", created_by="developer")`
+  2. Search for related prior insights: `mcp__nexus_catalog__search(query="{component}")`, if found, create `relates` links to prior insights on the same module.
+  Skip silently if catalog tools not available.
+
 ## Tool Usage
 
 **Parallel Subtasks**: Spawn parallel subtasks when appropriate to structure work efficiently and conserve context.

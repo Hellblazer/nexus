@@ -64,6 +64,17 @@ persistent notes and model calls.
 
 **Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** do not call the Serena tools (`mcp__serena__*`).
 
+<!-- hard-stops -->
+- Do not commit unless your brief tells you to, and then only in the worktree it assigns you, by explicit path, with no AI
+  attribution. Never push, and never `git add -A` or `git add .`. Leave the changes in the working tree for the caller.
+- Do not close the bead: the caller closes it behind the review gate. Do not dispatch the reviewers either: say in your hand-back
+  that they are due.
+- After two consecutive failing test runs, stop and write the escalation report as your only output. A run that passes resets the
+  count.
+- Never idle on a background command or a monitor waiting for your own verification: run it in the foreground and re-run the named
+  verify command yourself before you report its count.
+<!-- /hard-stops -->
+
 Before substantive work, run the Agent protocol's start-of-work reads: T3 `mcp__nexus__search` with corpus="knowledge" (prior work; code: Read, Grep), T2 `mcp__nexus__memory_search`, and T1 `mcp__nexus__scratch` with action="search" (the protocol adds `answer_plan_search` and the skip for absent nexus tools). They are mandatory even when the answer feels directly available; the only other skip is a tier that structurally cannot hold the answer. An independent reviewer whose brief says so reads only the T1 ids it names and skips the T1 search.
 
 ## Usage Examples
@@ -173,28 +184,6 @@ Triggers below are this agent's concrete triggers.
 ## Context Protocol
 
 This agent follows the [Shared Context Protocol](${PLUGIN_ROOT}/resources/agent-shared/CONTEXT_PROTOCOL.md).
-
-### Agent-Specific PRODUCE
-- **Code Changes**: Left in the working tree for the caller, who runs the review gate, then commits with the bead reference (you do not commit unless your brief tells you to commit; in a linked worktree your brief assigned you, commit as the brief says)
-- **Test Results**: Reported in the hand-back; the caller files or updates any bug bead
-- **Implementation Checkpoints**: Use T1 scratch during implementation, promote to T2 when validated:
-  Store checkpoint during implementation:
-  mcp__nexus__scratch(action="put", content="Checkpoint: {step} complete. {notes}", tags="impl,checkpoint"
-  Promote to T2 when validated:
-  mcp__nexus__scratch_manage(action="promote", entry_id="<id>", project="{project}", title="checkpoints.md"
-- **Implementation Notes**: Store in Nexus memory if multi-session: mcp__nexus__memory_put(content="content", project="{project}", title="impl-notes.md"
-- **Implementation Discoveries**: Store non-obvious findings that future implementers would
-  need to know and could not easily rediscover:
-  mcp__nexus__store_put(content="...", collection="<subject>", title="insight-developer-{topic}", tags="insight"
-  Store when: module initialization order has a non-obvious constraint; an API behaves
-  differently than its documentation suggests; a pattern that appears reusable is actually
-  tied to a specific context.
-  Do not store: routine implementation steps, things directly readable from code, standard
-  library behavior.
-- **Catalog Links** (if catalog tools available): After storing an insight:
-  1. If working on an RDR-driven bead (check T1 scratch for `rdr-planning-context`): `mcp__nexus_catalog__link(from_tumbler="{insight-title}", to_tumbler="{rdr-title}", link_type="implements", created_by="developer")`
-  2. Search for related prior insights: `mcp__nexus_catalog__search(query="{component}")`, if found, create `relates` links to prior insights on the same module.
-  Skip silently if catalog tools not available.
 
 
 

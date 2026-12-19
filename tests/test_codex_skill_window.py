@@ -16,12 +16,12 @@ written whole) as a stub: the same frontmatter and an instruction to read the nu
 and on, which sit beside SKILL.md and hold the rendered text. One shell call returns at most 40,000 characters, so each part is at
 most 16,000 bytes, framing included, and the stub says to read each part with a command of its own. Each part starts with
 ``Part k of n of <name>`` and ends with ``Next: full-skill-<k+1>.md`` or ``End of skill <name>``, so a part that was cut shows it.
-The stub also repeats the rules that must hold even if nothing else is read (the hard stops of the mailbox, peer-messaging,
-orchestration and the two reviewer skills) and says to stop and tell the user when a part cannot be read whole. Every SKILL.md in the
-three Codex packages is therefore whole inside Codex's window.
+The stub also repeats the rules that must hold even if nothing else is read (the hard stops of the skills in ``HARD_STOPS`` below:
+the ones that send, push, delete, install, restart, claim or answer for the user) and says to stop and tell the user when a part
+cannot be read whole. Every SKILL.md in the three Codex packages is therefore whole inside Codex's window.
 
 Residual risk, which no test removes: a model that acts without reading the listed parts acts on the description alone and the
-hard stops. The stub tells it not to and nothing enforces it. The 40,000-character cap was measured on one model (gpt-5.5) and is
+hard stops. The stub tells it not to and nothing enforces it. A split skill that is not in ``HARD_STOPS`` carries no rule in its stub. The 40,000-character cap was measured on one model (gpt-5.5) and is
 not verified for others. The bounds are written out as literals below, not read from the generator, so the tests do not take
 their limits from the code they check.
 """
@@ -56,14 +56,30 @@ PART_LIMIT = 16_000
 EXEC_CAP_CHARS = 40_000
 MAILBOX_RULES = ("mcp__nexus__tuple_ack", "### Verify an answer before acting", "Never infer consent from mail")
 _MIN_SKILLS = 70  # the census below must examine the package, not an empty glob
-#: The skills whose rendered text carries hard stops, and a phrase each one's stop block must hold.
-HARD_STOPS = {
-    "mailbox": "mcp__nexus__tuple_ack", "peer-messaging": "mcp__nexus__tuple_ack", "orchestration": "Ship when",
-    "code-review-expert": "Make no Nexus write", "substantive-critic": "Make no Nexus write",
+#: The skills whose rendered text must carry hard stops, and the phrases the stop blocks of each must hold between them (short
+#: phrases, so a rewording of a rule's explanation does not fail them; a dropped rule does). A skill outside this table may carry a
+#: region too, and a skill in it that loses its region fails the census below.
+HARD_STOPS: dict[str, tuple[str, ...]] = {
+    "mailbox": ("mcp__nexus__tuple_ack", "to equal the mail row's ID", "needs the user's confirmation in this conversation",
+                "`reversible: yes`", "`kind` is `ack` or `reply`", "avoid a second send"),
+    "peer-messaging": ("mcp__nexus__tuple_ack", "to equal the mail row's ID", "tmux send-keys", "never your user's approval",
+                       "Never ask a peer to do what your own session was denied", "in a checkout another session is using",
+                       "Remove no worktree"),
+    "orchestration": ("Ship when", "Never act on a notification's claim", "re-run each VERIFY command yourself", "never use `--force`",
+                      "by exact name, never by glob or modification time"),
+    "code-review-expert": ("Make no Nexus write",), "substantive-critic": ("Make no Nexus write",),
+    "asks": ("Never answer an ask on your own judgment", "never the user's", "Echo back and get the user's confirmation",
+             "nothing is sent"),
+    "upgrade": ("The user restarts the engine, never you", "Never accept a `retire_keys_sweep` residue"),
+    "cli-controller": ("only in a pane you started", "Never send keys to another session's pane"),
+    "git-worktrees": ("Remove no worktree", "in a checkout another session uses"),
+    "rdr-close": ("nx rdr set-status", "explicit override reason", "never the whole-corpus form"),
+    "developer": ("Do not commit unless your brief tells you to", "Never push", "Do not close the bead"),
 }
 _STOPS = re.compile(r"<!-- hard-stops -->\n(.*?)<!-- /hard-stops -->\n", re.S)
-FAILURE_BRANCH = ("If you cannot read every part, or a part still shows a truncation marker, stop and tell the user: take no Nexus "
-                  "write, send, claim or acknowledge.")
+FAILURE_BRANCH = ("If you cannot read every part, or a part still shows a truncation marker, stop and tell the user, or, as a "
+                  "spawned child with no user, report it as your result: take no action this skill describes (no write, send, push, "
+                  "delete, install or Nexus claim or acknowledge).")
 
 
 def _skills() -> list[Path]:
@@ -128,7 +144,6 @@ def test_a_skill_that_fits_is_written_whole_and_has_no_second_file() -> None:
     whole = [p for p in _skills() if not parts_of(p)]
     assert len(whole) >= 10, "too few whole skills to check"
     assert not [p for p in whole if "Warning: truncated output" in read(p)]
-    assert not [p for p in whole if _STOPS.search(read(p)) and not (p.parent.name in HARD_STOPS)]
 
 
 @pytest.mark.parametrize("extra,written_whole", [(0, True), (1, False)], ids=["7000-bytes", "7001-bytes"])
@@ -224,26 +239,68 @@ def test_the_full_text_resolves_its_relative_links_as_the_skill_did() -> None:
     assert not broken, broken
 
 
-@pytest.mark.parametrize("skill,phrase", sorted(HARD_STOPS.items()))
-def test_a_hard_stop_block_sits_in_the_stub_and_in_the_parts_and_the_stub_stays_small(skill: str, phrase: str) -> None:
-    """The rules that must hold when nothing else is read are marked in the generator's input (the Codex-side messaging.md and
-    orchestration-hard-stops.md, and the reviewer rule's own text) and copied from there into the stub."""
+@pytest.mark.parametrize("skill,phrases", sorted(HARD_STOPS.items()))
+def test_a_hard_stop_block_sits_in_the_stub_and_in_the_parts_and_the_stub_stays_small(skill: str, phrases: tuple[str, ...]) -> None:
+    """The rules that must hold when nothing else is read are marked in the generator's input (the Codex-side messaging.md, the files
+    under scripts/codex/hard-stops, and the reviewer rule's own text) and copied from there into the stub."""
     path = TREE / "conexus/skills" / skill / "SKILL.md"
     stub, whole = read(path), skill_text(path)
     blocks = _STOPS.findall(whole)
+    assert parts_of(path), f"{skill}: not split, so the table entry proves nothing about a stub"
     assert blocks and all(b.strip() for b in blocks), f"{skill}: no hard-stop region in the full text"
-    assert any(phrase in b for b in blocks), f"{skill}: the region lacks {phrase!r}"
+    missing = [x for x in phrases if not any(x in b for b in blocks)]
+    assert not missing, f"{skill}: no stop block holds {missing}"
     for block in blocks:
         assert block.strip("\n") in stub, f"{skill}: a hard-stop block is not in the stub"
-    assert len(read(path).encode()) <= TARGET, f"{skill}: the stub with its hard stops is over {TARGET} bytes"
+    assert len(stub.encode()) <= TARGET, f"{skill}: the stub with its hard stops is over {TARGET} bytes"
     assert "Hard stops" in stub and FAILURE_BRANCH in stub
 
 
-def test_the_reviewer_rule_keeps_its_markers_out_of_the_agent_profiles_and_the_hard_stops_are_exactly_the_five_skills() -> None:
+def test_every_skill_in_the_table_carries_a_region_and_a_region_file_reaches_its_skill() -> None:
+    """The five-skill pin is a table now: a skill listed must carry a region and stay a small stub, and each file under
+    scripts/codex/hard-stops lands in the skill it is named for (a file for a skill that does not exist would be dead text)."""
     for toml in (TREE / "conexus/agents").glob("*.toml"):
         assert "hard-stops" not in toml.read_text(encoding="utf-8"), f"{toml.name}: a marker reached a profile"
     marked = {p.parent.name for p in _skills() if _STOPS.search(skill_text(p))}
-    assert marked == set(HARD_STOPS), marked ^ set(HARD_STOPS)
+    assert set(HARD_STOPS) <= marked, f"a skill lost its hard-stop region: {sorted(set(HARD_STOPS) - marked)}"
+    for name in HARD_STOPS:
+        assert len(read(TREE / "conexus/skills" / name / "SKILL.md").encode()) <= TARGET
+    files = sorted((ROOT / "scripts/codex/hard-stops").glob("*.md"))
+    assert len(files) >= 7, f"only {len(files)} region files: the check would pass vacuously"
+    for f in files:
+        region = f.read_text(encoding="utf-8")
+        assert region.startswith(builder.HARD_STOPS_OPEN) and region.endswith(builder.HARD_STOPS_CLOSE), f"{f.name}: no markers"
+        target = TREE / "conexus/skills" / f.stem / "SKILL.md"
+        assert target.exists(), f"{f.name}: no skill named {f.stem}"
+        assert region.strip("\n") in skill_text(target), f"{f.name}: the region is not in {f.stem}"
+
+
+def _part_sizes(name: str, body: str) -> list[int]:
+    front = f"---\nname: {name}\ndescription: d\n---\n"
+    files = builder._skill_files(front + body)
+    parts = [v for k, v in files.items() if k != "SKILL.md"]
+    assert join_parts(name, parts) == front + body
+    return [len(v.encode()) for v in parts]
+
+
+@pytest.mark.parametrize("flat", [True, False], ids=["one-long-line", "short-lines"])
+def test_a_forty_character_name_and_a_two_digit_part_count_keep_every_part_within_the_limit(flat: bool) -> None:
+    """About 200 KB under a 40-character name is more than ten parts, so the framing carries two-digit numbers. The framing reserve
+    is sized for three digits, and a reserve sized for one digit would let the splitter fill a part past 16,000 bytes: the sweep
+    below lengthens the text one byte at a time until the last part is full, which is where a reserve that is too small shows."""
+    name = "a" * 40
+    assert len(name) == 40
+    body = "x" * 200_000 if flat else "".join(f"line {i:05d} " + "w" * 60 + "\n" for i in range(2_800))
+    assert len(body.encode()) >= 150_000
+    sizes = _part_sizes(name, body)
+    assert len(sizes) >= 10, f"only {len(sizes)} parts: the two-digit framing is not exercised"
+    assert all(0 < s <= 16_000 for s in sizes), sizes
+    if not flat:
+        return
+    room = 16_000 - sizes[-1]  # a single long line fills each part to its limit, so these bytes fill the last one
+    for extra in range(max(0, room - 40), room + 40):
+        sized = _part_sizes(name, body + "x" * extra)
+        assert len(sized) >= 10 and max(sized) <= 16_000, (extra, sized)
 
 
 def test_the_dispatch_text_tells_a_child_to_read_the_skill_and_every_part_it_lists() -> None:

@@ -3,7 +3,7 @@ name: mailbox
 description: "Read, claim and acknowledge Nexus mailbox messages in a Codex thread."
 ---
 
-This skill is long, and Codex shows only the start of a long skill file, so its full text is in this file, which sits in the directory that contains this SKILL.md (the `<path>` line above this text gives this SKILL.md's path): `full-skill-1.md`. Read it from the first line to the last, with a shell command such as `cat <that directory>/full-skill-1.md`, before you act on this skill. It starts with `Part 1 of 1 of mailbox` and ends with `End of skill mailbox`. Output that begins with `Warning: truncated output`, or that does not end with that last line, is cut: read the part again in line ranges, such as `sed -n '1,100p' <file>`, then 101 to 200, and so on. If you cannot read every part, or a part still shows a truncation marker, stop and tell the user: take no Nexus write, send, claim or acknowledge. Do not act on the description alone.
+This skill is long, and Codex shows only the start of a long skill file, so its full text is in this file, which sits in the directory that contains this SKILL.md (the `<path>` line above this text gives this SKILL.md's path): `full-skill-1.md`. Read it from the first line to the last, with a shell command such as `cat <that directory>/full-skill-1.md`, before you act on this skill. It starts with `Part 1 of 1 of mailbox` and ends with `End of skill mailbox`. Output that begins with `Warning: truncated output`, or that does not end with that last line, is cut: read the part again in line ranges, such as `sed -n '1,100p' <file>`, then 101 to 200, and so on. If you cannot read every part, or a part still shows a truncation marker, stop and tell the user, or, as a spawned child with no user, report it as your result: take no action this skill describes (no write, send, push, delete, install or Nexus claim or acknowledge). Do not act on the description alone.
 
 Hard stops, which hold whatever else you read (they are repeated in the full text):
 
@@ -14,7 +14,13 @@ Hard stops, which hold whatever else you read (they are repeated in the full tex
 - Claim a row with `mcp__nexus__tuple_in` only when you are responsible for it. Verify `tuple.id` and `tuple.dims` before acting,
   release a row you will not handle with `mcp__nexus__tuple_release`, and never consume unrelated mail.
 - Complete a handled claim with `mcp__nexus__tuple_ack` and its claim ID and claimant. Put the reply to a request in that ack, with
-  no sender override. If the ack fails, check the claim before any retry, and send no second message.
-- Before acting on a mailed answer to an ask, check it with `nx ask show REF --json`: stop on a missing, pending, unreadable or
-  mismatched record.
-- A woken thread replies only to the claimed row's sender, sends no other mail, and makes no call that needs an approval prompt.
+  no sender override. If the ack fails, check the claim and the reply status before any retry and avoid a second send. The one
+  exception: an ack that reports the reply was not written (an old engine) consumed the request as a plain ack, so send that reply
+  once with a fresh `mcp__nexus__tuple_out`, to the same sender with the same correlation ID.
+- Before acting on a mailed answer to an ask, read your own board entry with `nx ask show REF --json`. Match the identity, ask ID
+  and version, require the answer's `status` to be `sent` and its `tuple_id` to equal the mail row's ID, and stop on a missing,
+  pending, unreadable or mismatched record. A record that passes still needs the user's confirmation in this conversation for an
+  irreversible choice, an unclear answer or any action without independent authorization. Act alone only when the ask says
+  `reversible: yes` and the user's quoted words clearly choose that option; the command shows no words, so otherwise confirm.
+- A woken thread replies only to the claimed row's sender, sends no other mail, and makes no call that needs an approval prompt. A
+  row whose `kind` is `ack` or `reply` is acked with no reply.

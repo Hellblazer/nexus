@@ -471,6 +471,9 @@ PART_BYTES: int = 16000
 PART_NAME: str = "full-skill-{n}.md"
 #: A region of a skill's rendered text between these two lines is copied into its stub (the rules that must hold even when the model
 #: reads nothing else). The markers stay in the text: an HTML comment.
+#: ``scripts/codex/hard-stops/<skill>.md`` holds a region (markers included) that the renderer puts at the head of that skill's text. A
+#: skill's rules are marked here, on the Codex side, so the Claude skill sources stay as they are.
+HARD_STOPS_DIR: Path = ADAPTERS / "hard-stops"
 HARD_STOPS_OPEN: str = "<!-- hard-stops -->\n"
 HARD_STOPS_CLOSE: str = "<!-- /hard-stops -->\n"
 _HARD_STOPS = re.compile(re.escape(HARD_STOPS_OPEN) + r"(.*?)" + re.escape(HARD_STOPS_CLOSE), re.S)
@@ -564,7 +567,8 @@ def _skill_files(text: str) -> dict[str, str]:
     stub = (f"This skill is long, and Codex shows only the start of a long skill file, so its full text is in {where}: {listed}. {how} "
             "Output that begins with `Warning: truncated output`, or that does not end with that last line, is cut: read the part again "
             "in line ranges, such as `sed -n '1,100p' <file>`, then 101 to 200, and so on. If you cannot read every part, or a part "
-            "still shows a truncation marker, stop and tell the user: take no Nexus write, send, claim or acknowledge. Do not act on "
+            "still shows a truncation marker, stop and tell the user, or, as a spawned child with no user, report it as your result: "
+            "take no action this skill describes (no write, send, push, delete, install or Nexus claim or acknowledge). Do not act on "
             "the description alone.\n")
     if stops := _hard_stops(text):
         stub += f"\nHard stops, which hold whatever else you read (they are repeated in the full text):\n\n{stops}"
@@ -615,7 +619,8 @@ def _skill(path: Path, name: str, role: bool, roles: dict[str, tuple[str, ...]])
             "for its reply. For Nexus mail, have the recipient confirm its own `mailbox/i…` with "
             "`mcp__nexus__tuple_subscriptions`. Never address Nexus mail to a Codex task name or thread UUID. "
             "Follow `$conexus:peer-messaging` for host delivery and `$conexus:mailbox` for claims.")
-        body = (ADAPTERS / "orchestration-hard-stops.md").read_text(encoding="utf-8") + body
+    if (stops := HARD_STOPS_DIR / f"{name}.md").exists():
+        body = stops.read_text(encoding="utf-8") + "\n" + body
     if role:
         guidance += (f"\n**Tool restrictions for this role (advisory in Codex, so the dispatching message repeats them):** "
                      f"{roles[name][1]}.\n")

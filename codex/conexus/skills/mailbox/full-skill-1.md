@@ -78,10 +78,16 @@ UUID is never a Nexus reply address.
 - Claim a row with `mcp__nexus__tuple_in` only when you are responsible for it. Verify `tuple.id` and `tuple.dims` before acting,
   release a row you will not handle with `mcp__nexus__tuple_release`, and never consume unrelated mail.
 - Complete a handled claim with `mcp__nexus__tuple_ack` and its claim ID and claimant. Put the reply to a request in that ack, with
-  no sender override. If the ack fails, check the claim before any retry, and send no second message.
-- Before acting on a mailed answer to an ask, check it with `nx ask show REF --json`: stop on a missing, pending, unreadable or
-  mismatched record.
-- A woken thread replies only to the claimed row's sender, sends no other mail, and makes no call that needs an approval prompt.
+  no sender override. If the ack fails, check the claim and the reply status before any retry and avoid a second send. The one
+  exception: an ack that reports the reply was not written (an old engine) consumed the request as a plain ack, so send that reply
+  once with a fresh `mcp__nexus__tuple_out`, to the same sender with the same correlation ID.
+- Before acting on a mailed answer to an ask, read your own board entry with `nx ask show REF --json`. Match the identity, ask ID
+  and version, require the answer's `status` to be `sent` and its `tuple_id` to equal the mail row's ID, and stop on a missing,
+  pending, unreadable or mismatched record. A record that passes still needs the user's confirmation in this conversation for an
+  irreversible choice, an unclear answer or any action without independent authorization. Act alone only when the ask says
+  `reversible: yes` and the user's quoted words clearly choose that option; the command shows no words, so otherwise confirm.
+- A woken thread replies only to the claimed row's sender, sends no other mail, and makes no call that needs an approval prompt. A
+  row whose `kind` is `ack` or `reply` is acked with no reply.
 <!-- /hard-stops -->
 
 ### Address and send
@@ -163,7 +169,9 @@ Complete a handled claim with
 `mcp__nexus__tuple_ack` using its claim ID and claimant. For a request, include
 the final reply in that ack, addressed to the verified peer's mailbox with
 the same correlation ID and `kind` `reply` in `dims` and no sender override. If ack fails, check
-the claim and reply status before retrying. Avoid a second send.
+the claim and reply status before retrying. Avoid a second send. If an ack that carried a reply reports the reply was not
+written (an old engine), the request was consumed as a plain ack: send that reply once with a fresh `mcp__nexus__tuple_out`, to the
+same sender with the same correlation ID.
 
 On the threads board follow project naming rules. Put `identity: i…` first
 and update only your entry via this server's `mcp__nexus__memory_put`.
