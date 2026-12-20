@@ -62,4 +62,23 @@ public interface Reranker {
      * @throws RerankUpstreamException  any other scoring failure
      */
     List<Scored> rerank(String query, List<String> documents, Integer topK);
+
+    /**
+     * A time limit for one search's rerank, shared by every call that search makes (GH #1716), or null when
+     * this reranker has no deadline. The stage makes one before its first call and passes it to each
+     * {@link #rerank(String, List, Integer, RerankDeadline)}, so the budget is spent once per search.
+     */
+    default RerankDeadline newDeadline() {
+        return null;
+    }
+
+    /**
+     * {@link #rerank(String, List, Integer)} within a deadline the caller shares across calls. A reranker with
+     * no deadline of its own ignores it.
+     *
+     * @param deadline from {@link #newDeadline()}, or null for a limit of this call alone
+     */
+    default List<Scored> rerank(String query, List<String> documents, Integer topK, RerankDeadline deadline) {
+        return rerank(query, documents, topK);
+    }
 }

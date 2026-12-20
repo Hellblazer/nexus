@@ -68,6 +68,7 @@ the legitimate simplification the RDR exists for.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -342,6 +343,8 @@ _NX_T1 = (
     "- If your brief says you are an independent reviewer, read only its T1 ids and search nothing. "
     "Otherwise get the id it names, mcp__plugin_conexus_nexus__scratch"
     '(action="get", entry_id=...), then search T1 for your task.\n'
+    "- If no `map` entry is copied below, create one first: file:line sites and key finds. Put what you find under tag "
+    "`map`; recheck sites after edits.\n"
     "- Interim findings and working notes go to T1: scratch put, with the tags your "
     'brief names (for example tags="my-task,review-r1") and agent="<your role>".\n'
     "- T2 memory_put only for a record your brief or your agent definition requires "
@@ -351,6 +354,20 @@ _NX_T1 = (
     "an idle session is swept after 24 h, and flagged entries land in T2 at session end "
     "and on a move to a new id.\n\n"
 )
+
+#: The two lines of :data:`_NX_T1` that ask an agent to write to T1. A review role (:func:`nexus.hooks.subagent_stop_t1_nudge.is_review_role`)
+#: hands back its report as the record, so its contract leaves them out; it still gets every entry copied for it.
+_T1_WRITE_LINE_STARTS = ("- If no `map` entry is copied below", "- Interim findings and working notes")
+
+
+def _nx_t1(agent_type: str) -> str:
+    """The T1 contract for *agent_type*: all of it, or without the write-to-T1 lines for a review role (nexus-k5dzn)."""
+    from nexus.hooks.subagent_stop_t1_nudge import is_review_role  # noqa: PLC0415 — stdlib-only module; kept off the import path
+
+    if not is_review_role(agent_type):
+        return _NX_T1
+    return "".join(ln for ln in _NX_T1.splitlines(keepends=True) if not ln.startswith(_T1_WRITE_LINE_STARTS))
+
 
 _NX_TIERS = (
     "\n## Nexus storage (call as mcp__plugin_conexus_nexus__<tool>; paged: footer shows "
@@ -371,7 +388,7 @@ _NX_T3 = (
     "depth, subtree),\n"
     "    store_list, store_get, store_put, collection_list\n"
     "Answer plans (T2, retrieval only, never implementation plans): answer_plan_search, answer_plan_save\n"
-    'Hint: where="section_type!=references" filters noise.\n\n'
+    "\n"
     "WRITE-BACK when your work produced findings: interim findings to "
     "T1 (scratch put, your brief's tags); the record your brief or agent definition requires to T2; only "
     "validated, reusable knowledge to T3. Your brief comes first: when it says not to use tools, or the "
@@ -379,22 +396,19 @@ _NX_T3 = (
 )
 
 _NX_ANSWER = (
-    "\nnx_answer ONLY when the answer must be REDUCED FROM MANY DOCUMENTS "
-    "(cross-corpus\n"
-    "synthesis, ranking/comparing across documents, RDR research). Measured p50 "
-    "80s, p95 217s,\n"
-    "can time out at 300s: budget minutes. File:line, single-fact, already in T2 -> "
-    "search/query (seconds; mean ~8s, tail to ~45s).\n"
+    "\nnx_answer ONLY when the answer must be REDUCED FROM MANY DOCUMENTS (cross-corpus synthesis, "
+    "ranking/comparing across documents, RDR research); it takes minutes and can time out at 300s. "
+    "File:line or single-fact lookups: search/query (seconds).\n"
 )
 
 _NX_AUTOLINK = (
     "\nAUTO-LINK RECIPE (drives store_put -> catalog links):\n"
-    "  1. catalog_search your task references -> get target tumblers\n"
-    '  2. scratch put (tag: "link-context") with target tumblers, as JSON content: '
+    "  1. catalog_search your task references -> target tumblers\n"
+    '  2. scratch put (tag: "link-context"), JSON content: '
     '{"targets": [{"tumbler": "<tumbler>", "link_type": "relates"}], "source_agent": "<your-role>"} '
     "(any other shape is skipped)\n"
-    "  3. store_put -- auto-creates catalog links from scratch context\n\n"
-    "If link-context already in scratch (sibling agent did 1+2), skip to step 3.\n\n"
+    "  3. store_put -- auto-creates the links\n\n"
+    "If a sibling already did 1+2 (link-context in scratch), skip to step 3.\n\n"
     'AGENT TAG: pass agent="<your-role>" to memory_put so nx tier-status slices '
     "writes by agent.\n"
 )
@@ -707,6 +721,28 @@ _T1_INDEX_MAX: int = 8
 #: non-ASCII tag is up to 4 B a character.
 _T1_INDEX_LINE_MAX: int = 100
 
+#: The T1 entries a brief names, and the entries tagged ``map``, are copied into the injection (nexus-k5dzn): at most this
+#: many entries, at most this many content bytes in all, and a seconds bound on the reads, which run side by side.
+#: The first entry the brief names (usually the design of record) keeps its full size up to the total; the others, smallest
+#: first, share what is left evenly, so a short entry keeps all of itself and a long one is cut to its share.
+_T1_NAMED_MAX_ENTRIES: int = 6
+_T1_NAMED_TOTAL_BYTES: int = 6144
+_T1_NAMED_READ_TIMEOUT_S: float = 4.0
+
+#: Bytes read from the head of the agent's transcript to find its brief (the first user entry is the brief).
+_BRIEF_READ_BYTES: int = 262_144
+_BRIEF_ENTRY_LINES: int = 5
+
+_T1_NAMED_HEADING = (
+    "\n## T1 entries your brief names, and `map` entries (copied here, at most 6 KB in all; do not get a copied one again, "
+    "get the id of a cut one for the rest)\n"
+)
+
+_MAP_TAG = "map"
+_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
+_HEX_TOKEN = re.compile(r"\b[0-9a-f]{6,8}\b")
+_INDEX_ID = re.compile(r"\[([0-9a-f]+)\]")
+
 
 def _clamp_index_line(line: str) -> str:
     raw = line.encode("utf-8")
@@ -716,7 +752,173 @@ def _clamp_index_line(line: str) -> str:
     return (raw[: _T1_INDEX_LINE_MAX - len(ellipsis)] + ellipsis).decode("utf-8", errors="ignore")
 
 
-def _t1_scratch_section(env: dict[str, str]) -> str:
+def _index_tags(line: str) -> list[str]:
+    """The tags of a ``nx scratch list`` entry line, ``[id] tag,tag  flagged=False``."""
+    head = line.split("  flagged=", 1)[0]
+    return head.split("] ", 1)[1].split(",") if "] " in head else []
+
+
+def _agent_transcript(session_id: str, agent_id: str) -> Path | None:
+    """The agent's own transcript, ``<projects>/<project>/<session>/subagents/agent-<id>.jsonl``, or ``None``.
+
+    The SubagentStart payload carries no brief text, but the harness has written the brief as the first entry of this file by
+    the time the hook runs. Both ids go into a glob, so each must be a plain token. A home directory or a glob that fails
+    is no transcript: the injection then carries the ids only, never nothing."""
+    if not (_SAFE_ID.match(session_id) and _SAFE_ID.match(agent_id)):
+        return None
+    try:
+        config = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+        base = Path(config) if config else Path.home() / ".claude"
+        for found in (base / "projects").glob(f"*/{session_id}/subagents/agent-{agent_id}.jsonl"):
+            return found
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
+def _entry_text(entry: object) -> str:
+    message = entry.get("message") if isinstance(entry, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+    return ""
+
+
+def _transcript_brief(session_id: str, agent_id: str) -> str:
+    """The first user entry of the agent's transcript, or "" when it cannot be read."""
+    path = _agent_transcript(session_id, agent_id)
+    if path is None:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            head = fh.read(_BRIEF_READ_BYTES)
+    except OSError:
+        return ""
+    for line in head.split("\n")[:_BRIEF_ENTRY_LINES]:
+        if not line.startswith("{"):
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("type") == "user":
+            return _entry_text(entry)
+    return ""
+
+
+def _named_ids(brief: str, listed: list[str]) -> list[str]:
+    """Entry ids from *listed* that *brief* names, in the brief's order, each once.
+
+    A token of 6-8 hex characters with a digit in it names the one entry whose id starts with it; a token that starts two
+    entries, or none, names nothing. Matching against the listed ids is what keeps a hex-looking word or a commit sha from
+    being fetched. A brief that names an id in order to say "do not read it" still gets it copied: the hook reads ids, not
+    sentences."""
+    named: list[str] = []
+    for token in _HEX_TOKEN.findall(brief):
+        if not any(c.isdigit() for c in token):
+            continue
+        hits = [i for i in listed if i.startswith(token)]
+        if len(hits) == 1 and hits[0] not in named:
+            named.append(hits[0])
+    return named
+
+
+def _allocate(sizes: list[int], total: int, *, first_full: bool) -> list[int]:
+    """Bytes of each entry to keep, within *total*.
+
+    With *first_full* the first entry keeps its whole size (up to *total*) before anything else is shared. The rest, smallest
+    first, each take an even share of what is left, or all of themselves when shorter than that share."""
+    keep = [0] * len(sizes)
+    left = total
+    rest = list(range(len(sizes)))
+    if first_full and sizes:
+        keep[0] = min(sizes[0], left)
+        left -= keep[0]
+        rest = rest[1:]
+    rest.sort(key=lambda i: sizes[i])
+    for pos, i in enumerate(rest):
+        keep[i] = min(sizes[i], left // (len(rest) - pos))
+        left -= keep[i]
+    return keep
+
+
+def _cut(text: str, limit: int) -> str:
+    return text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+
+
+def _t1_list_lines(env: dict[str, str]) -> list[str]:
+    """The ``[id] tags  flagged=...`` lines of ``nx scratch list``, unclamped, or [] when there are none."""
+    if shutil.which("nx") is None:
+        return []
+    from nexus.util.nx_argv import nx_argv  # noqa: PLC0415 — stdlib-only; kept off the hook's import path
+
+    t1_entries = _run_captured(nx_argv("scratch", "list"), env=env, timeout=30)
+    if not t1_entries or t1_entries == "No scratch entries.":
+        return []
+    # split("\n"), not splitlines(): splitlines() also breaks on \r, \x0b, \x0c,
+    # \x1c-\x1e, \x85 and U+2028/9, so a content line holding one of them followed
+    # by "[" would surface as an index line and leak the contents this section
+    # exists to keep out.
+    return [ln.rstrip("\r") for ln in t1_entries.split("\n") if ln.startswith("[")]
+
+
+def _t1_copied_section(env: dict[str, str], lines: list[str], data: dict) -> str:
+    """The "## T1 entries your brief names" section, or "": the content of the listed entries the brief names, then those
+    tagged ``map``, under one byte cap.
+
+    nexus-k5dzn: briefs that named a T1 id fell from 61% to 6-16% in six weeks and agents spent about 2,000 ``get`` calls on
+    what a brief pointed at, so the hook delivers the named entries; a ``map`` entry (the file:line sites an earlier agent
+    found) is delivered whether the brief names it or not. The index stays ids and tags only: any other entry is never
+    copied (nexus-mtheb; an independent reviewer reads only the ids it is given). An entry whose read fails or times out is
+    listed as not copied, never dropped without a word. Any failure here leaves the injection with its index and nothing
+    copied."""
+    try:
+        return _copied_section(env, lines, data)
+    except Exception:  # noqa: BLE001 — carried: the copy is an addition; a failure must not cost the rest of the injection
+        return ""
+
+
+def _copied_section(env: dict[str, str], lines: list[str], data: dict) -> str:
+    listed = [m.group(1) for ln in lines if (m := _INDEX_ID.match(ln))]
+    if not listed:
+        return ""
+    brief = " ".join([str(data.get("task") or ""), str(data.get("prompt") or "")])
+    brief += " " + _transcript_brief(str(data.get("session_id") or ""), str(data.get("agent_id") or ""))
+    named = _named_ids(brief, listed)
+    # ``nx scratch list`` is newest first (ts desc), so the entry cap keeps the latest map entries.
+    maps = [i for i, ln in zip(listed, lines) if _MAP_TAG in _index_tags(ln) and i not in named]
+    wanted = named + maps
+    if not wanted:
+        return ""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415 — only a dispatch that copies an entry pays for it
+    from nexus.util.nx_argv import nx_argv  # noqa: PLC0415 — stdlib-only; kept off the hook's import path
+
+    read, over = wanted[:_T1_NAMED_MAX_ENTRIES], wanted[_T1_NAMED_MAX_ENTRIES:]
+    with ThreadPoolExecutor(max_workers=len(read)) as pool:
+        bodies = list(pool.map(
+            lambda i: _run_captured(nx_argv("scratch", "get", i), env=env, timeout=_T1_NAMED_READ_TIMEOUT_S), read,
+        ))
+    got = [(i, b.rstrip("\n")) for i, b in zip(read, bodies) if b.strip()]
+    missed = [i for i, b in zip(read, bodies) if not b.strip()]
+    keep = _allocate([len(b.encode("utf-8")) for _, b in got], _T1_NAMED_TOTAL_BYTES, first_full=bool(got and named and got[0][0] == named[0]))
+    tags_of = {m.group(1): ln for ln in lines if (m := _INDEX_ID.match(ln))}
+    out = [_T1_NAMED_HEADING]
+    for (entry_id, body), n in zip(got, keep):
+        if n == 0:
+            missed.append(entry_id)
+            continue
+        out.append(_clamp_index_line(tags_of[entry_id]).split("  flagged=")[0] + "\n" + _cut(body, n) + "\n")
+        if len(body.encode("utf-8")) > n:
+            out.append(f"... (cut; scratch get {entry_id} for the rest)\n")
+    out += [f"[{i}] not copied, get it\n" for i in missed + over]
+    if len(out) == 1:
+        return ""
+    return "".join(out) + "\n"
+
+
+def _t1_scratch_section(env: dict[str, str], lines: list[str]) -> str:
     """The "## T1 index" section, or "" (subagent-start.sh:390-399).
 
     nexus-mtheb: ids and tags only, never contents. The section used to dump
@@ -724,24 +926,11 @@ def _t1_scratch_section(env: dict[str, str]) -> str:
     once T1 is in use and breaks independent review: a fix-check critic briefed
     to read no sibling findings was handed them anyway. An agent reads the
     entries its brief names, by id or tag, then searches T1 for its task, unless its brief says it is an independent reviewer, who
-    reads only the ids named and searches nothing.
+    reads only the ids named and searches nothing. The entries copied into the injection come from
+    :func:`_t1_copied_section`, right after the T1 contract; naming (or the ``map`` tag) is the one thing that lets content
+    through.
     """
-    if shutil.which("nx") is None:
-        return ""
-    from nexus.util.nx_argv import nx_argv  # noqa: PLC0415 — stdlib-only; kept off the hook's import path
-
-    t1_entries = _run_captured(nx_argv("scratch", "list"), env=env, timeout=30)
-    if not t1_entries or t1_entries == "No scratch entries.":
-        return ""
-    # split("\n"), not splitlines(): splitlines() also breaks on \r, \x0b, \x0c,
-    # \x1c-\x1e, \x85 and U+2028/9, so a content line holding one of them followed
-    # by "[" would surface as an index line and leak the contents this section
-    # exists to keep out.
-    index = [
-        _clamp_index_line(ln.rstrip("\r"))
-        for ln in t1_entries.split("\n")
-        if ln.startswith("[")
-    ]
+    index = [_clamp_index_line(ln) for ln in lines]
     if not index:
         return ""
     shown = index[:_T1_INDEX_MAX]
@@ -774,10 +963,15 @@ def run(payload: dict | None) -> HookResult:
     # nexus-mtheb: first, and for every agent type (reviewers included). A real
     # payload always carries agent_id, so the claimant line goes AFTER the
     # contract or it would open the injection instead.
-    parts.append(_NX_T1)
+    parts.append(_nx_t1(agent_type))
 
     if agent_id:
         parts.append(f"Claimant id: {agent_id} — mailbox: mailbox/{agent_id}\n")
+
+    # nexus-k5dzn: the entries the brief names, and the `map` entries, come next, before the long blocks below, so a
+    # truncation of the injection cuts its tail and never the entries.
+    t1_lines = _t1_list_lines(env)
+    parts.append(_t1_copied_section(env, t1_lines, data))
 
     parts.append(_t2_memory_section(repo_root))
     parts.append(_linked_rdrs_section(task_text, env))
@@ -814,7 +1008,7 @@ def run(payload: dict | None) -> HookResult:
             parts.append(_CATALOG_TOOLS)
             parts.append(_CATALOG_LINKING)
 
-    parts.append(_t1_scratch_section(env))
+    parts.append(_t1_scratch_section(env, t1_lines))
 
     body = "".join(parts)
     return HookResult(stdout=additional_context_utf8("SubagentStart", body))

@@ -71,7 +71,8 @@ class AdmissionControlledRerankerPermitScopeTest {
         }
 
         @Override
-        public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate) {
+        public List<Scored> rerank(String query, List<String> documents, Integer topK, Gate gate,
+                                   RerankDeadline deadline) {
             List<Scored> out = new ArrayList<>();
             for (int i = 0; i < steps; i++) {
                 try (Held permit = gate.acquire(i + 1, steps)) {
@@ -316,6 +317,38 @@ class AdmissionControlledRerankerPermitScopeTest {
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("sub-batch 1 failed");
         assertThat(admission.inFlightCount()).as("the failed sub-batch's permit is back").isZero();
         assertThat(admission.queueLength()).isZero();
+    }
+
+    @Test
+    void closingAHeldPermitTwiceGivesItBackOnceAndDoesNotInflateTheSemaphore() throws Exception {
+        for (boolean interactive : new boolean[]{true, false}) {
+            LocalOnnxAdmission admission = new LocalOnnxAdmission(2, 600_000);
+            List<Integer> heldInside = new ArrayList<>();
+            Reranker twiceClosing = new PermitScopedReranker() {
+                @Override public String modelToken() { return "twice-closing"; }
+                @Override public List<Scored> rerank(String q, List<String> d, Integer k) {
+                    return rerank(q, d, k, Gate.UNGATED);
+                }
+                @Override public List<Scored> rerank(String q, List<String> d, Integer k, Gate gate,
+                                                     RerankDeadline deadline) {
+                    Held held = gate.acquire(1, 1);
+                    heldInside.add(admission.inFlightCount());
+                    held.close();
+                    held.close();
+                    return List.of(new Scored(0, 1.0));
+                }
+            };
+
+            new AdmissionControlledReranker(twiceClosing, admission, interactive).rerank("q", List.of("a"), null);
+
+            assertThat(heldInside).as("one permit inside").containsExactly(1);
+            assertThat(admission.inFlightCount())
+                    .as("interactive=" + interactive + ": permits back to the starting count, not one more").isZero();
+            // The observable harm of an extra release: a third permit would be granted from a 2-permit gate.
+            assertThat(admission.tryAcquire(0)).isTrue();
+            assertThat(admission.tryAcquire(0)).isTrue();
+            assertThat(admission.tryAcquire(0)).as("a third permit is not available").isFalse();
+        }
     }
 
     @Test

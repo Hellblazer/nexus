@@ -115,11 +115,13 @@ def test_the_nx_install_never_runs_uv_cache_clean(crs, monkeypatch, tmp_path) ->
     monkeypatch.setattr(crs, "release_engine_floor", lambda _v, _r: (0, 1, 0))
     setattr_in(monkeypatch, crs, "subprocess.run", lambda cmd, *_a, **_k: ran.append(list(cmd)) or subprocess.CompletedProcess(cmd, 0, "", ""))
     monkeypatch.setattr(crs, "nx_version", lambda: "nx, version 7.93.1")
-    monkeypatch.setattr(crs, "update_plugins", lambda: None)
+    updated = []
+    monkeypatch.setattr(crs, "update_plugins", lambda: updated.append(True))
     monkeypatch.setattr(crs, "plugin_versions", lambda: {p: "7.93.1" for p in crs.nexus_plugins()})
     assert crs.converge("7.93.1", tmp_path, "http://127.0.0.1:1", gate=False, dry=False) is True
+    assert updated == [True]
     assert not [c for c in ran if "cache" in c], ran
-    assert [c[1:] for c in ran] == [["conexus==7.93.1", "--allow-registry-over-dev"]]  # the pinned install still runs
+    assert [c[1:] for c in ran] == [["conexus==7.93.1", "--allow-registry-over-dev", "--reuse-current"]]  # the pinned install still runs
 
 
 # ---- C1: a repeated round re-asks only the sessions that were not ready --------------------------

@@ -233,6 +233,7 @@ def test_a_listed_type_falls_back_to_the_relay_when_the_audience_import_is_broke
     for section in ("_t2_memory_section", "_knowledge_map_section"):
         monkeypatch.setattr(subagent_start, section, lambda *a, **k: "")
     monkeypatch.setattr(subagent_start, "_t1_scratch_section", lambda *a, **k: "")
+    monkeypatch.setattr(subagent_start, "_t1_list_lines", lambda *a, **k: [])
 
     def ctx_of(agent_type: str) -> str:
         result = subagent_start.run({**PROJECT_AGENT_PAYLOAD, "agent_type": agent_type, "cwd": str(rules_repo)})

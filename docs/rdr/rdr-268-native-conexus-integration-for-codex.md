@@ -2,7 +2,8 @@
 title: "Native Conexus Integration for Codex"
 id: RDR-268
 type: Architecture
-status: accepted
+status: closed
+closed_date: 2026-12-19
 accepted_date: 2026-12-14
 priority: medium
 author: colophon
@@ -428,7 +429,8 @@ connection leaves the prompt usable and the message in place
 hook; sender lookups add at most 0.5 s (`mail_peek.READ_DEADLINE_S`, commit
 dd31f48a18). A hung read and a hung probe are each shown to return the fixed notice
 within the deadline (`tests/mcp/test_mailbox_peek.py`, run against a stalled
-transport; the hung-read behaviour under a live Codex was not run). After three
+transport; under a live Codex the held read was run on nexus-c6t9v.1.18: the hook
+completed inside 3 s with the fixed notice). After three
 consecutive failures the tool does not ask the engine for 60 s, and one success
 resets the count (`BREAKER_FAILURES`, `BREAKER_SKIP_S`; a call with no token makes
 no request and does not count). A hung engine therefore costs a prompt about 2 s at most (the 1.5 s read
@@ -440,9 +442,10 @@ budget of nexus-c6t9v.1.2 cannot be declared; Sam approved 3 s on 2026-12-15 on
 nexus-c6t9v.1.2; commit 88524654ea declares it). Open Question 8 records the
 decision. A lapsed identity delivered nothing and, in the preview, said
 nothing (268-research-22). Whether the tool says anything for a lapsed identity is
-inferred, not run: the likely path is a 401 on the read, which reaches the failed-read
-line below, and under `nx-mcp-codex` the next tool call recovers the lease. Both are
-unverified, and the Step 17 lapsed-lease run is owed. When the tool finds no usable
+inferred, not run, when this was written: the likely path is a 401 on the read, which
+reaches the failed-read line below, and under `nx-mcp-codex` the next tool call recovers
+the lease. The Step 17 lapsed-lease run is recorded on nexus-c6t9v.3.10 (closed
+2026-12-18). When the tool finds no usable
 token it returns a fixed notice that mail could not be checked, without a network
 call. The same line covers a failed read, a read past the deadline and an open
 breaker. A hook that is untrusted or edited, a server that never becomes ready and a
@@ -888,7 +891,8 @@ rebind fails under the managed data credential.
   **Mitigation**: Run the engine read under a 1.5 s deadline, probe included,
   below the 3 s hook timeout, with a breaker after three consecutive failures
   (Session context and mail; Open Question 8). Pinned by a stalled-transport test
-  in `tests/mcp/test_mailbox_peek.py`; not run under a live Codex with a hung engine.
+  in `tests/mcp/test_mailbox_peek.py`; run under a live Codex with a held engine
+  response on nexus-c6t9v.1.18 (closed).
 
 ### Failure Modes
 
@@ -897,8 +901,8 @@ rebind fails under the managed data credential.
   restart, which bound a new address and left the old mail at the old address
   (268-research-22). Under `nx-mcp-codex` the next tool call is expected to recover
   the lease (Idle delivery), and the likely result of a prompt on a lapsed identity is a
-  401 on the read, which the tool reports as the failed-read line. Both are inferred, not
-  run; the Step 17 lapsed-lease run is owed.
+  401 on the read, which the tool reports as the failed-read line. Both were inferred,
+  not run, until the Step 17 lapsed-lease run (nexus-c6t9v.3.10, closed 2026-12-18).
 - A refused, hung or failing engine leaves the prompt usable and the mail
   pending. A hang costs the whole budget. A 502 injected at the HTTP transport
   outlived the hook by 14 seconds, because the spike set no deadline
@@ -919,9 +923,10 @@ rebind fails under the managed data credential.
   launcher unchanged, Codex reported the server as starting and never ready, the
   hook failed at once, and the prompt went out without mail
   (`evidence/rdr-268/outage.md:237-241`). That launcher is gone. A never-ready
-  `nx-mcp-codex` was not run. Cold starts delivered within the budget with a
-  stand-in for `nx-mcp`, and the real server's startup was not measured
-  (268-research-21). Step 2 measures it.
+  server was run on a real 0.1.213 engine on nexus-c6t9v.3.8 (closed): the hook
+  ended at 3001 ms with a usable prompt and no reads. Cold starts were first measured
+  with a stand-in for `nx-mcp` (268-research-21), then with the shipped command
+  (nexus-c6t9v.1.6).
 - A synthetic tool call that ran five seconds hit the three-second hook timeout,
   and the prompt continued without its output (268-research-4).
 - A send to an ended ephemeral identity returns success with no notice, and no
@@ -954,7 +959,7 @@ replies through its own mailbox. Reviewers (Step 13), guards (Steps 12 and 17)
 and restart continuity (Steps 8 and 15) are outside it. Steps 3 and 5 depend
 on Open Questions 4 and 8, both decided.
 
-### Phase 1: Prompt hook and owner-only mailbox read (MVV)
+### Phase 1 (CLOSED, 2026-12-18): Prompt hook and owner-only mailbox read (MVV)
 
 #### Step 1: Install and verify trust
 
@@ -1182,7 +1187,7 @@ the released MCP server to a disposable engine. Its sender identity and
 session were the child's. This checks attribution of mail only. See the
 [acceptance runs](../mcp-hosts.md#codex-acceptance-runs).
 
-### Phase 3: Desktop acceptance and failure checks
+### Phase 3 (CLOSED, 2026-12-19): Desktop acceptance and failure checks
 
 #### Step 13: End-to-end workflow in the desktop entry point
 
@@ -1257,7 +1262,7 @@ modified hook (268-research-2), a lapsed lease (268-research-22), a timeout
 at the 1.5 s read and 3 s hook values Open Question 8 set, a never-ready MCP server, a dropped role
 (268-research-18), and a rejected write against the primary checkout. Record
 hook latency. The timeout check is pinned by the stalled-transport tests of
-`tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex is still to run.
+`tests/mcp/test_mailbox_peek.py`; a hung engine under a live Codex was run on nexus-c6t9v.1.18 (closed).
 The [write checks](../mcp-hosts.md#codex-acceptance-runs) ran on 2026-12-19.
 The sandbox refused the primary writes. The adapter passed the real parser
 with the guards registered separately. The 8.10.6 Codex plugin registers
@@ -1364,7 +1369,7 @@ wrong-target check, and it is advisory, not enforced.
     the mail stays at the old address. That is how it was before this change;
     the refused prompt does not read the new, empty mailbox with the old cursor
     (`rebind_current` gives no token when the identity changed).
-  Still owed: the Step 17 lapsed-lease run (nexus-c6t9v.3.10), which checks
+  The Step 17 lapsed-lease run (nexus-c6t9v.3.10, closed 2026-12-18) checks
   recovery where it used to check silence.
 - Closed: can users discover and trust the generated hook in the normal desktop
   UI, and what is the supported version floor? Sam decided on 2026-12-15 (comments
@@ -1429,8 +1434,9 @@ wrong-target check, and it is advisory, not enforced.
   to 40 ms, and a cold hook ran 0.6 to 2.2 seconds by its own duration. The fixture's
   three-second timer starts at `hook/started`, and the stand-in for the earlier
   launcher left about one second of it (268-research-21). Step 2's measurements of
-  `nx-mcp-codex` on a loaded machine and against a remote engine are owed, and they
-  can move the budget.
+  `nx-mcp-codex` on a loaded machine and against a remote engine were run on
+  nexus-c6t9v.1.6 and .1.18 (closed; a lab-host engine and a fixture model). Cloud
+  latency is not measured. The runs can move the budget.
 - Decided for the route on 2026-12-14 (Sam, nexus-c6t9v.2.2).
   The reviewers' MCP writes are restricted by an advisory rule
   (nexus-c6t9v.2.18); the approval-policy route is not adopted, because it
@@ -1468,7 +1474,8 @@ wrong-target check, and it is advisory, not enforced.
   calls nor counts (`mail_peek.py`, dd31f48a18; the declared timeout, 88524654ea).
   A 502 injected at the HTTP transport outlived the hook by 14 seconds because the
   spike set no deadline (268-research-21); stalled-transport tests now bound the
-  read and the probe, and a hung engine under a live Codex was not run. Steps 5
+  read and the probe, and a hung engine under a live Codex was run on
+  nexus-c6t9v.1.18 (closed). Steps 5
   and 17 take these values.
 - Closed: which common notice, order and capability check apply to the paths that
   now deliver nothing silently? Sam decided on 2026-12-14 (nexus-c6t9v.1.3): one
@@ -1574,7 +1581,7 @@ wrong-target check, and it is advisory, not enforced.
   a lapsed lease, a timeout, a never-ready MCP server, and a dropped role.
   **Verify**: The prompt stays usable, the mail stays pending, and hook latency
   and timeout behavior are recorded. The timeout value is the one Open Question
-  8 decided (Step 17); a hung engine under a live Codex is owed.
+  8 decided (Step 17); a hung engine under a live Codex was run on nexus-c6t9v.1.18 (closed).
 - **Scenario**: A rejected write against the primary checkout, in a read-only or
   workspace-write parent. **Verify**: The sandbox refuses the write. Record separately
   what the installed package and the guards registered through the Step 11
@@ -1588,10 +1595,11 @@ wrong-target check, and it is advisory, not enforced.
 ### Testing Strategy
 
 The loopback research covered the engine failure classes, cold start and expiry
-(268-research-21 and -22). Still to run: cold start of the released
-`nx-mcp-codex` on a loaded machine and against a remote engine, a 503 and the shared
-gateway hold, a real sleep, a managed credential through the desktop reconnect
-path, and the guards through the packaged plugin hook with the Codex adapter.
+(268-research-21 and -22). Run since: cold start of the shipped MCP command against
+local and remote engines (nexus-c6t9v.1.6), and the guards through the packaged hook
+with the Codex adapter (nexus-c6t9v.3.11). Cold start on a loaded machine was run on
+nexus-c6t9v.1.6. Not run, and carried by no bead: a 503 and the shared gateway hold,
+a real sleep, and a managed credential through the desktop reconnect path.
 The done condition for the first release is the Minimum Viable Validation
 (Phase 1).
 
@@ -1599,7 +1607,7 @@ The done condition for the first release is the Minimum Viable Validation
 
 The fixture's hook timeout is three seconds (`evidence/rdr-268/run.py:409`);
 the shipped values are a 1.5 s read under a 3 s hook timeout (Open Question 8). The loopback latency
-figures are under Open Questions, and the Step 2 measurements that could move the budget are owed (Open Question 5). The draft sets
+figures are under Open Questions, and the Step 2 measurements that could move the budget were run (nexus-c6t9v.1.6 and .1.18, closed; Open Question 5). The draft sets
 no throughput target.
 
 ## Finalization Gate
@@ -1719,6 +1727,35 @@ New Dependencies.
 - Nexus memory project `nexus_rdr`, records 268 and 268-research-1 to
   268-research-24; catalog note `research-rdr-268-codex-integration`.
 
+## Close Record
+
+Closed 2026-12-19 as Implemented, with named exceptions. Sam decided this on
+2026-12-19 in the colophon session: bead the guard, close with exceptions. Each
+exception is open, carried by the bead named, and does not block the close:
+
+- nexus-e7rm4, the Codex Git guard. Gap 2 requires that repository safeguards
+  still apply when Codex delegates work. The Codex package registers no Git
+  guard (no `PreToolUse` hook), and under a full-access parent nothing stops
+  primary writes or pushes (docs/mcp-hosts.md, Codex acceptance runs, Adapter).
+  This part of Gap 2 is unmet.
+- nexus-o5x5r, push attribution when the shell has no Nexus session stamp.
+  Blocked; the supported route is a design held for a decision.
+- nexus-u7020, eval on the Desktop app's own model.
+- nexus-6n1kh, eval against the real Java engine.
+- nexus-wifcx, the peer-messaging case with relayed consent.
+- nexus-5movx, seat recovery across restarts, deferred by Sam until the engine
+  supports guarded thread operations.
+
+Not run, carried by no bead, and not among the six exceptions: a live run against
+an engine older than v0.1.213; the data-credential rebind against a real engine; a
+503 and the shared gateway hold; a real sleep; a managed credential through the
+desktop reconnect path; cloud-engine latency. This close does not accept them. Sam
+decides whether they become exceptions or beads.
+
+Found and fixed before close: Codex truncated the selected mailbox skill before
+its claim, reply and consent checks. Fixed under nexus-kw1qs (develop d72675c42c),
+with follow-ups ea8d291017 and 903c029138.
+
 ## Revision History
 
 | Date | Change |
@@ -1739,6 +1776,7 @@ New Dependencies.
 | 2026-12-15 | Amended after the review of that round (status stays accepted): the advisory route carries its decision date and bead (2026-12-14, nexus-c6t9v.2.2) and its revisit condition; the approval policy's reach over the parent is marked inferred; a read-only parent filters filesystem writes only; live attribution of a child Nexus write is marked owed; the live dispatch is recorded as 268-research-24; the stateless `nx codex review-collect`, DELETED pins and conditional `reasoning_effort` are described in the sections above. Source: nexus-c6t9v.2.6, .2.7 and .2.18, round 3. |
 | 2026-12-15 | Amended after the merge review (status stays accepted): the shipped route and its probe-and-notice behaviour are described, Open Questions 4 and 9 are closed with Sam's 2026-12-14 decisions (nexus-c6t9v.1.1, nexus-c6t9v.1.3), Open Question 5 is decided with 8, engine-service v0.1.213 is named as the floor, and the text says that conexus 8.9.0 carries the package and the release after it adds the hooks, `mailbox_peek` and the profiles; the lapsed-identity claim is marked inferred, not run, with the Step 17 run owed. Owed live runs stay marked owed. Source: nexus-c6t9v.1.8, .1.9. |
 | 2026-12-15 | Amended to match the reviewed mailbox_peek code (status stays accepted): the prompt hook's read is 1.5 s with the probe included under a declared 3 s timeout (Sam approved 3 s on 2026-12-15), with a breaker after three consecutive failures that skips the engine for 60 s, so Open Question 8 is closed and the text no longer says the design has no breaker or that the bounded read was not run; the 2.5 s is named the design budget. Source: nexus-c6t9v.1.2 and .1.9, dd31f48a18, 88524654ea, 5bad8024ab. |
+| 2026-12-15 | Wording changed in commit b95efe435f (the Gap 1 hooks sentence in 40a29d64b7) and recorded at close. Gap 1 now covers resumed, cleared, forked and compacted threads: the SessionStart and compaction hooks load their threads-board entry (Step 7). A new thread has no identity yet and gets Codex guidance only. Project instructions come from Codex's own `AGENTS.md` load, which no hook repeats. This narrows the accepted Gap 1 scope, which read "a fresh or resumed Codex thread needs ... threads-board entry". Gap 2's own paragraph is unchanged; its Context impact sentence was reflowed in the same commit. The decision to build Step 7 is unchanged. |
 | 2026-12-18 | Amended to record decided Open Questions (status stays accepted): Open Question 1 (rebind in process, Sam 2026-12-14, nexus-c6t9v.3.1), 2 (identity source, trust path and the 0.177.4 floor, Sam 2026-12-15, nexus-c6t9v.2.1 and .1.4) and 3 (rebind the thread's identity, Sam 2026-12-14, nexus-c6t9v.2.3, with the two-process case left undecided); Alternatives 5 and 6 compare claim and acknowledgment at the hook and a named seat per thread with the chosen routes; the never-ready server cites `outage.md:237-241`; the `SubagentStart` claim is dropped, since the package registers no such hook; a new undecided Open Question records the Codex push attribution (nexus-o5x5r). Source: nexus-c6t9v.4 and the beads cited in each place. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): the Lease glossary entry says a 403 `identity_token_required` on refresh stops refreshing only for a Claude-owned lease, and that a Codex process-owned lease starts the same identity again in the same tick; Open Question 1 records the lapse recovery as built and run, and the peek's 401 or 403 `identity_token_required` as the mark that makes the next prompt rebind. Source: nexus-c6t9v.2.21 and its tests. |
 | 2026-12-18 | Amended to match reviewed code (status stays accepted): `nx codex review-collect` fails closed (the collector hold, nexus-c6t9v.2.10: a verdict whose check never finished is held) and now requires `--revision` and the exact `TARGET_OK worktree=<path> head=<revision> pins=<n>` line (the review round after it; a bare marker, a marked-up one and one for another revision hold); the remedy is a new reviewer for the unchecked child only; the child starts its final message with the check line; the limit that the collector trusts its children's output (advisory beyond a stale or wrong-target check) is recorded under Step 18. |
@@ -1750,3 +1788,4 @@ New Dependencies.
 | 2026-12-19 | Phase 2 closed. Steps 12, 17 and 18 link the child mail, sandbox, adapted guard and hooks-off runs. The graphical read-only parent is a separate Step 13 check. |
 | 2026-12-19 | The reviewer part of Step 13 passed in a read-only Desktop project. Step 18 records the filesystem denial separately from the advisory Nexus rule. |
 | 2026-12-19 | Step 8's live-holder bound (a holder whose pid lives while its renewals stopped keeps the thread until it exits) is accepted by Sam as a recorded limit (board ask `rdr268-live-holder-bound`, "2. accept"); no code change. |
+| 2026-12-19 | Closed as Implemented, with named exceptions (see Close Record). The sentences that said the Step 17 lapsed-lease run, the Step 2 measurements and the cold start and guard runs were owed now cite the closed beads that record them (nexus-c6t9v.3.10, .1.6, .1.18, .3.11). The Codex Git guard (nexus-e7rm4) is the unmet part of Gap 2. |

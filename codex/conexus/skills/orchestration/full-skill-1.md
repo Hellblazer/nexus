@@ -103,6 +103,10 @@ There is no orchestrator agent. The caller (main conversation or skill) dispatch
 
 Every subagent dispatch is briefed from a design-of-record written before dispatch, stored in T1, and referenced by id in every downstream brief (developer, both reviewers, every fix round). The agent never re-derives a decision.
 
+Where a dispatch hook runs (the sub-agent start hook in Codex), it copies the T1 entries a brief names by id, and the entries tagged `map`, into the agent's context (up to six entries, 6 KB in all; the first one named is kept whole, a cut one ends with the id to `get` for the rest), so naming the id delivers the text; with no such hook the agent reads the id itself, and the brief names it either way. Text several briefs share (the acceptance bar, locked invariants, verify commands) goes in one T1 entry that every brief names, not pasted into each, so the copies cannot drift apart. Entries a brief does not name stay ids and tags in the agent's index, which keeps an independent reviewer from reading sibling findings.
+
+**Discovery map.** The first agent on a piece of work, or the caller, puts the file:line touch sites and the key search results it found in one T1 entry tagged `map`; every agent is told to create it when none exists. The hook copies `map` entries into each later agent, named or not. Agents read it before they grep, put what they add under the same tag, and recheck the sites after edits. Agents that repeat each other's searches are the cost this removes; a brief that names only decisions does not.
+
 Mandatory-fields skeleton:
 
 ```
@@ -146,7 +150,7 @@ Non-negotiable fields: bead id; design-of-record T1 id (referenced, never restat
 Task notifications are at-least-once, unbounded-delay, and cross session boundaries. A resumed agent re-notifies under the same task-id, and a notification can surface in the NEXT session after the agent already finished.
 
 1. Key on task-id. Maintain a handled set; a repeat notification for a handled id is a no-op unless its content differs.
-2. Never act on a notification's claims directly. Re-derive ground truth first: `git status --porcelain`, file mtimes, and the agent's own T1 write-back (the write-back, not the notification, is the artifact of record). Where to look: T1 has three distinct scopes. MCP-tool `scratch` is scoped to the session id leased at MCP-server spawn and moves only when a `/clear` or `/resume` handoff marker is consumed (the old session's rows strand rather than migrate), so a background agent's write-back lands in the scope that was current when it wrote; a session is swept once it has been idle 24 h, and its flagged rows reach T2 at session end and when the session moves to a new id. `nx` CLI `scratch` is scoped to the current transcript session if a live lease exists, else a shared fallback. A process's session id comes from `NX_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or its own identity token file; there is no machine-wide current-session file. Check the MCP scope before declaring a write-back lost.
+2. Never act on a notification's claims directly. Re-derive ground truth first: `git status --porcelain`, file mtimes, and the agent's own T1 write-back (the write-back, not the notification, is the artifact of record; for a code reviewer or critic the hand-back report is the record, and the stop hook does not ask those roles for a T1 entry). Where to look: T1 has three distinct scopes. MCP-tool `scratch` is scoped to the session id leased at MCP-server spawn and moves only when a `/clear` or `/resume` handoff marker is consumed (the old session's rows strand rather than migrate), so a background agent's write-back lands in the scope that was current when it wrote; a session is swept once it has been idle 24 h, and its flagged rows reach T2 at session end and when the session moves to a new id. `nx` CLI `scratch` is scoped to the current transcript session if a live lease exists, else a shared fallback. A process's session id comes from `NX_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or its own identity token file; there is no machine-wide current-session file. Check the MCP scope before declaring a write-back lost.
 3. Before treating a write-back as missing, confirm the agent has actually terminated. Searching T1 while the agent is still running and treating absence as loss is the recurring false-loss pattern.
 4. A late notification arriving after recovery work is already complete is informational only. Reconcile it, and CORRECT any recovery note that recorded a now-falsified claim.
 5. Never background-dispatch near a session pause; a live agent at session end cannot be recovered except by hand.
@@ -159,28 +163,6 @@ After the session is cleared or restarted, prefer a fresh child over resuming th
 ## Sending a Mid-Turn Message to an Agent
 
 For your own active Codex child use `send_message` with its task name or agent ID, then `wait_agent` for its reply. For Nexus mail, have the recipient confirm its own `mailbox/i…` with `mcp__nexus__tuple_subscriptions`. Never address Nexus mail to a Codex task name or thread UUID. Follow `$conexus:peer-messaging` for host delivery and `$conexus:mailbox` for claims.
-
-## VERIFY Line Convention (MANDATORY)
-
-Every implementation or review hand-back ends with a machine-checkable VERIFY block, one line per claim, never prose (hand-backs can arrive on time and still make false claims: a report can state a change that was never made, and a gate record can omit the one test that would have caught the defect. Delivery was never the gap; verification was).
-
-Three line shapes, any number of lines, in any order:
-
-```
-VERIFY: commit=<sha>
-VERIFY: <exact command> => rc=<code> <count> passed
-VERIFY: t2=<project>/<title>
-```
-
-- `commit=<sha>` names the sha the change actually landed on — never "will land on" or a branch name.
-- `<exact command> => rc=<code> <count> passed` names the command verbatim (copy-pasteable, not paraphrased), its exit code, and the count it reported.
-- `t2=<project>/<title>` names a T2 write-back the orchestrator can `memory_get` to confirm.
-
-An agent with nothing checkable to claim (a pure read, a recommendation with no code touched) says so explicitly rather than omitting the block, so an absent block is never silently indistinguishable from "nothing to verify."
-
-The orchestrator re-runs each reported COMMAND once per round, before accepting the round — it never trusts the reported count. Reading the command line and re-running it yourself is the orchestrator's own job: a fabricated `rc=0 12 passed` line for a command that was never run, or a real but too-narrow command that would not have caught the regression it claims to verify, both read identically from the report alone.
-
-A run that was disturbed (a peer deleted its temp directory, a process under it was killed, a shared path vanished) is killed and rerun clean; its numbers are never quoted, and the hand-back says it was disturbed.
 
 
 

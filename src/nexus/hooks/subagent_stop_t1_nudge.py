@@ -42,7 +42,10 @@ return carries) does not count; a put with no result yet does, because
 absence of a result is not positive evidence of failure. Text an agent merely
 read, inside a ``tool_result``, never counts.
 
-**Settings.** Every agent type is nudged unless the user's ``t1_nudge`` setting is false (default true). The dispatch record
+**Review roles.** A reviewer or critic (:data:`REVIEW_ROLES`, ``nexus-`` copies included) is never nudged:
+its hand-back is its record, and the caller reads that. Its dispatch is still recorded.
+
+**Settings.** Every other agent type is nudged unless the user's ``t1_nudge`` setting is false (default true). The dispatch record
 (:func:`record_dispatch`) sends the agent type and put count to the user's engine, so it is sent only when the user's
 ``telemetry`` setting is true (default false).
 
@@ -58,7 +61,7 @@ from typing import Any
 
 from nexus._hook_runtime._io import HookResult, additional_context, never_fail
 
-__all__ = ["NUDGE", "record_dispatch", "run", "t1_put_count"]
+__all__ = ["NUDGE", "REVIEW_ROLES", "is_review_role", "record_dispatch", "run", "t1_put_count"]
 
 # User settings (stdlib only). The nudge adds a reminder, so a helper that cannot be imported leaves it on; the dispatch record
 # sends data, so an import failure leaves it off.
@@ -100,6 +103,24 @@ NO_T1_AGENTS: frozenset[str] = frozenset({
     "plugin-validator",
     "line-editor",
 })
+
+#: Roles whose hand-back is their record (nexus-k5dzn). A reviewer or critic returns its report to its caller, and what it
+#: writes to T1 is mostly not read. Counts over nine sessions (2026-11-02..12-19), from the per-session tool-call extracts of
+#: T2 ``nexus/t1-leverage-review-2026-12-19`` by the script ``k5_a7.py``, both in T2 ``nexus/k5dzn-review-role-t1-counts-2026-12-19``:
+#: entries written, and of those entries fetched or seen by another agent, by agent type: conexus:substantive-critic 138 and
+#: 47; conexus:code-review-expert 152 and 56; nexus-substantive-critic 26 and 16; nexus-code-review-expert 33 and 20. These
+#: types put in 15%, 20%, 7% and 9% of their dispatches, in that order. A test validator is not a role here: 85-90% of its dispatches put
+#: and nexus-test-validator's 14 entries were fetched 13 times. Developer (665 and 387) and debugger (185 and 74) wrote more and
+#: stay nudged. Named by role, matched on the part after any ``plugin:`` prefix and without a ``nexus-`` copy prefix. The role
+#: also drops the "create a map" and "interim findings go to T1" lines from the SubagentStart contract. Their dispatch is still
+#: recorded when the user has telemetry on.
+REVIEW_ROLES: frozenset[str] = frozenset({"code-review-expert", "substantive-critic"})
+
+
+def is_review_role(agent_type: str) -> bool:
+    role = agent_type.rsplit(":", 1)[-1]
+    return role.removeprefix("nexus-") in REVIEW_ROLES
+
 
 _ERROR_PREFIX = "Error:"
 #: ``nx scratch put`` as a command, at the start of the command line or after
@@ -229,7 +250,7 @@ def _decide(payload: dict | None) -> HookResult:
             record_dispatch(_field(data, "session_id"), _field(data, "agent_id"), agent_type, puts)
         except Exception:  # noqa: BLE001 — a counter must never cost the nudge or the stop
             pass
-    if not nudge or puts > 0 or bool(data.get("stop_hook_active")):
+    if not nudge or puts > 0 or bool(data.get("stop_hook_active")) or is_review_role(agent_type):
         return HookResult()
     return HookResult(stdout=additional_context("SubagentStop", NUDGE))
 

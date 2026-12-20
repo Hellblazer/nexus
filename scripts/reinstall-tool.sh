@@ -37,7 +37,9 @@
 #
 # Usage:
 #   scripts/reinstall-tool.sh [source] [--allow-downgrade]
-#                             [--allow-registry-over-dev]
+#                             [--allow-registry-over-dev] [--reuse-current]
+#     --reuse-current: preserve a matching pinned registry generation during a rollout.
+#     Omit for deliberate repair, even at the same version.
 #     source: install source (default "." for local dev, "conexus" for PyPI)
 set -euo pipefail
 
@@ -62,6 +64,7 @@ NX_LAYOUT_HOME="$_INSTALL"
 
 SOURCE="."
 ALLOW_DOWNGRADE=0
+REUSE_CURRENT=0
 ALLOW_REGISTRY_OVER_DEV=0
 
 _removed() {
@@ -79,6 +82,7 @@ _removed() {
 
 for arg in "$@"; do
     case "$arg" in
+        --reuse-current)           REUSE_CURRENT=1 ;;
         --allow-downgrade)          ALLOW_DOWNGRADE=1 ;;
         --allow-registry-over-dev)  ALLOW_REGISTRY_OVER_DEV=1 ;;
         # Refused BY NAME rather than ignored. A caller passing --force believes
@@ -237,6 +241,22 @@ fi
 [ -n "$EXTRAS" ] && echo "Preserving extras: [$EXTRAS]"
 
 # ── Build the new generation, then flip ──────────────────────────────────────
+# An unnecessary flip invalidates the Desktop receipt and stops its watcher.
+# Compare after normalizing all extras and before creating a generation.
+if [ "$REUSE_CURRENT" = 1 ] && [ -n "$CURRENT_GEN" ] && [ "$BUILD_SOURCE" = conexus ] \
+   && [ -n "$BUILD_VERSION" ] && [ "${NX_INSTALL_UNPINNED:-}" != 1 ] && [ ! -f "$SOURCE/uv.lock" ]; then
+    # The receipt has no Torch backend field. Honor explicit Linux requests.
+    if [ -n "${NX_TORCH_BACKEND:-}" ] && [ "$(uname -s)" = Linux ]; then
+        _reuse=no
+    else
+        _reuse="$(python3 -I "$_here/reuse_nx_release.py" "$CURRENT_GEN" "$BUILD_VERSION" "$EXTRAS")"
+    fi
+    if [ "$_reuse" = yes ]; then
+        echo "Keeping current generation $CURRENT_GEN for conexus==$BUILD_VERSION"
+        exit 0
+    fi
+fi
+
 _build_args=(--source "$BUILD_SOURCE")
 [ -n "$BUILD_VERSION" ] && _build_args+=(--version "$BUILD_VERSION")
 [ -n "$EXTRAS" ] && _build_args+=(--extras "$EXTRAS")

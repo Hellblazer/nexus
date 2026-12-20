@@ -1,6 +1,28 @@
 Part 2 of 3 of orchestration
 This part ends with the line `Next: full-skill-3.md`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## VERIFY Line Convention (MANDATORY)
+
+Every implementation or review hand-back ends with a machine-checkable VERIFY block, one line per claim, never prose (hand-backs can arrive on time and still make false claims: a report can state a change that was never made, and a gate record can omit the one test that would have caught the defect. Delivery was never the gap; verification was).
+
+Three line shapes, any number of lines, in any order:
+
+```
+VERIFY: commit=<sha>
+VERIFY: <exact command> => rc=<code> <count> passed
+VERIFY: t2=<project>/<title>
+```
+
+- `commit=<sha>` names the sha the change actually landed on — never "will land on" or a branch name.
+- `<exact command> => rc=<code> <count> passed` names the command verbatim (copy-pasteable, not paraphrased), its exit code, and the count it reported.
+- `t2=<project>/<title>` names a T2 write-back the orchestrator can `memory_get` to confirm.
+
+An agent with nothing checkable to claim (a pure read, a recommendation with no code touched) says so explicitly rather than omitting the block, so an absent block is never silently indistinguishable from "nothing to verify."
+
+The orchestrator re-runs each reported COMMAND once per round, before accepting the round — it never trusts the reported count. Reading the command line and re-running it yourself is the orchestrator's own job: a fabricated `rc=0 12 passed` line for a command that was never run, or a real but too-narrow command that would not have caught the regression it claims to verify, both read identically from the report alone.
+
+A run that was disturbed (a peer deleted its temp directory, a process under it was killed, a shared path vanished) is killed and rerun clean; its numbers are never quoted, and the hand-back says it was disturbed.
+
 ## Review Gate (caller side, MANDATORY on every implementation)
 
 The reviewers do not dispatch each other and the developer does not commit unless its brief tells it to, so you drive the gate. Do not stop at the developer's return.
@@ -8,7 +30,7 @@ The reviewers do not dispatch each other and the developer does not commit unles
 1. **State the acceptance bar** in the relay's Context Notes before either reviewer runs: "Ship when <X>." X is the condition that ends the gate, never "no criticals" (unfalsifiable). Example: "Ship when an upgrade cannot wedge an install."
 2. **Run both reviewers**; they catch different, non-overlapping classes. `code-review-expert`: line-level bugs, security, missing edge cases, convention violations. `substantive-critic`: unvalidated assumptions, silent scope reduction, vacuous test assertions, spec-vs-implementation drift. A clean code review never excuses skipping the critic.
 3. **Round 1 is a full review and reports everything**: recall is the reviewer's job, triage is yours. Triage each finding as a ship-blocker against the bar, or a bead. Never both, never undecided, never re-litigated by a later round.
-4. **Round 2 only if a ship-blocker was fixed**: ONE confirmation pass per reviewer (template below), never a second full review. Each reviewer's confirmation is its own T2 record, which you store from the reviewer's `## Gate record` section (a Codex reviewer writes none): pass `role` (`code-review-expert` or `substantive-critic`) to `gate_record`, so the two titles differ and both stay readable. Round 3+ needs the human to ask for it by name (§ Review Rounds). Dispatch the confirmation pass as soon as the fix is committed, naming that sha; do not wait for the fix's tests. The two run together and judge the same sha, and the gate ends when the confirmation is clean and the tests are green on it. A red test means another fix, which runs its own targeted tests; the confirmation is repeated only when that fix touched code the confirmation read (a test-only fix falls under step 5). A confirmation verdict on an older sha does not carry to a newer one.
+4. **Round 2 only if a ship-blocker was fixed**: ONE confirmation pass per reviewer (template below), never a second full review. Each reviewer's confirmation is its own T2 record, which you store from the reviewer's `## Gate record` section (a Codex reviewer writes none): pass `role` (`code-review-expert` or `substantive-critic`) to `gate_record`, so the two titles differ and both stay readable. Round 3+ needs the human to ask for it by name (§ Review Rounds). Dispatch the confirmation pass as soon as the fix is committed, naming that sha; do not wait for the fix's tests. The two run together and judge the same sha, and the gate ends when the confirmation is clean and the tests are green on it. A red test means another fix, which runs its own targeted tests; the confirmation is repeated only when that fix touched code the confirmation read (a test-only fix falls under step 5). A confirmation verdict on an older sha does not carry to a newer one. A fix round reruns its reds and the tests that the diff since the reviewed commit selects, not the whole suite or the whole affected set: the tests your project's affected-test selector names for that diff, or the touched modules' tests where it has none. The full affected run (the full suite where the project has no selector), and any full suite the project requires, runs once, on the tree you will push or merge; a red there is fixed like any other finding, and that run repeats on the new tree.
 5. Test-only, comment-only and prose-only fixes do not re-enter review, EXCEPT a test change that weakens, removes or vacuates an assertion: that changes the gate and re-enters as a behavioral fix.
 6. **Answer a finding in the product, not with a new check.** A finding is answered by fixing the behaviour and adding a behaviour test of the product, never by a new check. A new accounting check (a check of the repository, not the product: a count, size, list or exact text of files) lands in report mode (it reports instead of blocking routine pushes; a numeric one fails only past its alarm line), with an owner, the incident it answers and, if it has a numeric value, an alarm line (the value past which it fails). Any new check, gate, census or lint pastes its first live run into its bead before close, with the counts it examined and skipped, so a pass over unexamined input shows.
 7. **Commit only after both reviewers are clean**: explicit paths, never `git add -A`, bead reference, then close the bead.
@@ -104,20 +126,6 @@ blast radius exploding mid-flight (more than about 20 tests broken by one
 change, or a repair fleet forming) is a stop-and-surface point; narrowing
 without a DEVIATION line is still silent scope reduction. Applies to every
 dispatch below.
-
-## Parallel-Orchestration Discipline (MANDATORY, multi-arc sessions)
-
-- Fleet size: more than 3 concurrent agents on one bead is a
-  stop-and-surface event (see § Scope Discipline above), not a scaling
-  decision. It is the signal the change was too big, not a reason to
-  parallelize harder.
-- Parallel arcs: multiple dev arcs may run concurrently ONLY on disjoint file sets, declared in each brief ("touch ONLY: `<files>`"; name what siblings own). One file = one arc, never two writers.
-- Shared files (PENDING_RELEASE.md, CHANGELOG, registration files): the ORCHESTRATOR edits them at commit time; agents never touch them. A per-change changelog fragment (one new file per bead, where the project uses them) is not a shared file: the agent that made the change writes it.
-- Parallel halves of one feature (e.g. engine + client): the wire contract is LOCKED verbatim in the design-of-record BEFORE dispatch; both briefs cite it; reviewers verify contract compatibility across the halves.
-- Design gate first: when a plan marks an item DESIGN DECISION FIRST, the orchestrator locks the design-of-record in T1 before any code dispatch; deviations from a plan's recommendation need the human's nod, named fallbacks do not.
-- Review at every seam: each arc gets the stacked dual review independently; cross-arc integration points get named in reviewer briefs.
-- Commit order: arcs commit pathspec-limited in dependency order (lib contract before doc text referencing it), one arc per commit.
-- service/ builds: one builder at a time. Share a mutable build-output directory across agents and serialize around it, the way you would a database migration or a generated-code directory — parallelizing it corrupts the build mid-way, it doesn't just race harmlessly. If your project has its own build mechanics (a build-lease script, required env vars, a lint that checks coverage), its own rules or contributing docs carry them; follow those.
 
 
 

@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from structlog.testing import capture_logs
 
 from nexus.mcp_client import core
 
@@ -100,4 +101,23 @@ async def test_a_failing_tool_is_none_because_the_real_result_says_is_error(serv
     ``isError`` would see ``False`` here and hand back the error text as a payload."""
     endpoint = core.MCPEndpoint(url=server_url, timeout_s=15.0)
     async with core.open_session(endpoint) as session:
-        assert await core.call_tool(session, "boom", {}) is None
+        with capture_logs() as logs:
+            result = await core.call_tool(session, "boom", {})
+    assert result is None
+    assert [row["event"] for row in logs if row.get("tool") == "boom" and row["log_level"] == "warning"] == [
+        "mcp_call_tool_is_error"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_closed_transport_is_not_a_tool_error(server_url: str) -> None:
+    """The same call after teardown also returns None, but no tool result was received."""
+    endpoint = core.MCPEndpoint(url=server_url, timeout_s=15.0)
+    async with core.open_session(endpoint) as session:
+        pass  # Initialize the real session, then close its streams before calling.
+    with capture_logs() as logs:
+        result = await core.call_tool(session, "boom", {})
+    assert result is None
+    assert [row["event"] for row in logs if row.get("tool") == "boom" and row["log_level"] == "warning"] == [
+        "mcp_call_tool_failed"
+    ]

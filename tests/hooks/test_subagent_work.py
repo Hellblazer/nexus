@@ -63,7 +63,7 @@ def test_a_label_that_fails_is_a_false_never_an_exception(monkeypatch: pytest.Mo
 
 @pytest.fixture
 def start_sections(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("_t2_memory_section", "_linked_rdrs_section", "_knowledge_map_section", "_t1_scratch_section"):
+    for name in ("_t2_memory_section", "_linked_rdrs_section", "_knowledge_map_section", "_t1_scratch_section", "_t1_list_lines"):
         monkeypatch.setattr(subagent_start, name, lambda *a, **k: "")
     monkeypatch.setattr(subagent_start, "_nx_env", lambda sid: {})
     monkeypatch.setattr(subagent_start, "_repo_root", lambda env: "/r")

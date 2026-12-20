@@ -181,11 +181,47 @@ def test_an_agent_with_no_t1_tool_or_a_parsed_return_is_never_nudged(
     assert result.stdout is None
 
 
-@pytest.mark.parametrize("agent_type", ["conexus:developer", "conexus:code-review-expert"])
+@pytest.mark.parametrize("agent_type", ["conexus:developer", "conexus:debugger"])
 def test_an_agent_with_the_t1_tool_is_still_nudged(tmp_path: Path, agent_type: str) -> None:
     """Non-vacuity for the skip list: it names types, it does not silence all. A conexus agent is nudged on a plain account."""
     result = nudge.run(_payload(_no_put_transcript(tmp_path), agent_type=agent_type))
     assert result.stdout is not None
+
+
+#: The roles whose hand-back is their record (nexus-k5dzn); the put and read counts behind the choice are on ``REVIEW_ROLES``.
+_REVIEW_ROLES = [
+    "conexus:code-review-expert",
+    "conexus:substantive-critic",
+    "nexus-code-review-expert",
+    "nexus-substantive-critic",
+    "code-review-expert",
+    "plugin:substantive-critic",
+]
+
+
+@pytest.mark.parametrize("agent_type", _REVIEW_ROLES)
+def test_a_review_role_whose_handback_is_the_record_is_not_nudged(tmp_path: Path, agent_type: str) -> None:
+    assert nudge.run(_payload(_no_put_transcript(tmp_path), agent_type=agent_type)).stdout is None
+
+
+@pytest.mark.parametrize("agent_type", ["conexus:developer", "conexus:debugger", "conexus:deep-analyst", "nexus-deep-analyst",
+                                        "general-purpose", "worktree-developer", "conexus:architect-planner",
+                                        "reviewer-helper", "code-review-expert-extra", "conexus:test-validator", "nexus-test-validator"])
+def test_the_review_exemption_names_roles_and_does_not_silence_other_types(tmp_path: Path, agent_type: str) -> None:
+    """Non-vacuity: only the named roles are exempt, whatever their name resembles."""
+    assert nudge.run(_payload(_no_put_transcript(tmp_path), agent_type=agent_type)).stdout is not None
+
+
+@pytest.mark.parametrize("agent_type", ["conexus:substantive-critic", "nexus-code-review-expert"])
+def test_a_review_role_is_still_recorded_when_telemetry_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, src_user_settings, agent_type: str
+) -> None:
+    """The exemption removes the reminder only; the dispatch's put count still reaches the opt-in measure."""
+    src_user_settings(telemetry=True)
+    calls: list[tuple] = []
+    monkeypatch.setattr(nudge, "record_dispatch", lambda *a: calls.append(a))
+    assert nudge.run(_payload(_no_put_transcript(tmp_path), agent_type=agent_type)).stdout is None
+    assert calls == [("s1", "a1", agent_type, 0)]
 
 
 _BUILT_INS = ["general-purpose", "Explore", "Plan", "claude", "worktree-developer", "developer", "other-plugin:helper"]

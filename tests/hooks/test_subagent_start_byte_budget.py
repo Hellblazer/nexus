@@ -61,6 +61,8 @@ if _t1_seed:
     _real_which = shutil.which
 
     def _run_captured(argv, **kw):
+        if "scratch" in argv and "get" in argv and os.environ.get("NX_BUDGET_T1_GET_BODY"):
+            return os.environ["NX_BUDGET_T1_GET_BODY"]  # nexus-k5dzn: a copied entry's body, at its worst case
         if "scratch" in argv and "list" in argv:
             return _t1_listing
         return _real_run_captured(argv, **kw)
@@ -274,9 +276,12 @@ def _assert_seeds_reached(conexus_ctx: str) -> None:
 
 def _run_conexus(
     *, home: Path, cwd: str | None = None, payload: str = _REAL_SHAPE_PAYLOAD, timeout: float = 15,
-    user_settings: dict | None = None,
+    user_settings: dict | None = None, env_extra: dict[str, str] | None = None, t1_seed: str | None = None,
 ) -> str:
     env = _seeded_env(home, cwd, user_settings)
+    if t1_seed is not None:  # nexus-k5dzn: a T1 listing of its own, read by the driver's stub
+        Path(env["NX_BUDGET_T1_SEED_FILE"]).write_text(t1_seed, encoding="utf-8")
+    env.update(env_extra or {})
     result = subprocess.run(
         [sys.executable, "-c", _CONEXUS_PY_DRIVER],
         input=payload,
@@ -426,4 +431,36 @@ def test_combined_subagent_start_total_under_budget_in_a_worktree(tmp_path) -> N
     assert caps_total < _SUBAGENT_START_WORKTREE_BUDGET_BYTES, (
         f"every key at its cap, worktree: combined total {caps_total}B (conexus {caps_conexus_bytes}B + sn {caps_sn_bytes}B) "
         f">= budget {_SUBAGENT_START_WORKTREE_BUDGET_BYTES}B; the caps shrink, the budget does not rise"
+    )
+
+
+#: nexus-k5dzn: T1 entries copied into the injection, at the worst case the hook allows: six entries, each tagged ``map`` with a
+#: 20 KB body, the first one also named in the brief: it takes the whole 6 KB cap and the other five are marked not copied.
+_T1_COPY_IDS = [f"1000000{n}" for n in range(1, 7)]
+_T1_COPY_SEED = "".join(f"[{i}] design,map  flagged=False\n  a body the index must not print\n" for i in _T1_COPY_IDS)
+_T1_COPY_BODY = "copied entry body, file:line sites " * 600
+
+
+def test_six_copied_entries_stay_inside_the_budget_plus_the_copy_allowance(tmp_path: Path) -> None:
+    """The copied entries are a section of their own: the budget the injection had without them holds, and the copy adds the
+    cap (``_T1_NAMED_TOTAL_BYTES``) plus a heading, six tag lines and six cut markers, no more."""
+    from nexus.hooks import subagent_start  # noqa: PLC0415
+
+    payload = json.dumps({**json.loads(_REAL_SHAPE_PAYLOAD), "prompt": f"design of record {_T1_COPY_IDS[0]}"})
+    ctx = _run_conexus(
+        home=tmp_path / "home-copy", payload=payload, env_extra={"NX_BUDGET_T1_GET_BODY": _T1_COPY_BODY}, t1_seed=_T1_COPY_SEED,
+    )
+    heading = "## T1 entries your brief names"
+    assert heading in ctx, "the copy did not reach the hook's output"
+    section = ctx.split(heading, 1)[1].split("\n## ", 1)[0]
+    entries = [i for i in _T1_COPY_IDS if f"[{i}]" in section]
+    assert len(entries) == 6 == subagent_start._T1_NAMED_MAX_ENTRIES, f"each of the six is copied or marked not copied: {entries}"
+    assert "... (cut; scratch get" in section, "the worst case must reach the cut"
+    copy_bytes = len(section.encode("utf-8"))
+    allowance = subagent_start._T1_NAMED_TOTAL_BYTES + 1200
+    assert copy_bytes <= allowance, f"the copied section is {copy_bytes}B, over its allowance {allowance}B"
+    sn_bytes = len(_run_sn().encode("utf-8"))
+    total = len(ctx.encode("utf-8")) + sn_bytes
+    assert total < _SUBAGENT_START_BUDGET_BYTES + allowance, (
+        f"combined total {total}B with six copied entries >= budget {_SUBAGENT_START_BUDGET_BYTES}B + copy allowance {allowance}B"
     )
