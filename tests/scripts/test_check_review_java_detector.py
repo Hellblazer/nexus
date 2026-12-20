@@ -91,7 +91,8 @@ def test_an_annotation_argument_with_a_closing_parenthesis_in_a_string_does_not_
 
 def _real(name: str) -> tuple[str, str]:
     rel = cr.JAVA_GATE_MODULES[name]
-    return rel, (ROOT / rel).read_text(encoding="utf-8")
+    # A gate already in report mode (batch 5) carries its own class tag; these tests read the source as it was before the tag.
+    return rel, re.sub(r'(?m)^@Tag\("class_a"\)\n', "", (ROOT / rel).read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("name", sorted(cr.JAVA_GATE_MODULES))

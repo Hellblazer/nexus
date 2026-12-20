@@ -379,7 +379,8 @@ cloned from a second template built once per fork). A class that calls `startEmp
 `startDedicated` or `newContainer` is listed in
 `service/src/test/resources/db-start-classification.tsv` with a kind and a reason, and
 `DbStartClassificationGateTest` fails on an unlisted caller, a stale row or a kind that does not fit the
-call (a direct call or a method reference). The gate checks that a row exists and that its kind is in the
+call (a direct call or a method reference); it is a class-A gate in report mode (`@Tag("class_a")`, batch 5, Sam 2026-12-20), so the
+failure is listed by Service CI's "Report the class-A Java gates" step and does not fail develop. The gate checks that a row exists and that its kind is in the
 vocabulary allowed for that call; a kind is a label and a reason is free text, neither is checked against what
 the class does, so the table forces a decision and a place to review it, not a proof of it. The first
 `PgContainerHelper.applyProductSchema` on a clone made by `start()` is a no-op, because the template already

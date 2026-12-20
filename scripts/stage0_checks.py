@@ -37,7 +37,8 @@ The legs, cheap first (the seconds-scale ones run together; the medium ones star
   (``NX_BUILD_LEASE_WAIT`` if smaller); a lease still held then is ``UNVERIFIED`` (neither green nor red, not refused by ``--enforce``: a busy box
   says nothing about the code). Where ``lab-run`` is not on PATH (a laptop) the run goes through ``lab-remote -c <class> -- env
   NX_BUILD_LEASE_WAIT=<n> scripts/mvnw-leased.sh ...`` from the checkout, never as local Maven; a lab-remote exit of 75, 97, 98 or 255 or no lab-remote on
-  PATH is UNVERIFIED, and ``NX_LOCAL_HEAVY=1`` runs Maven here as before;
+  PATH is UNVERIFIED, and ``NX_LOCAL_HEAVY=1`` runs Maven here as before. A walker whose every test is tagged ``@Tag("class_a")`` (report
+  mode, RDR-258) still runs, but when only such classes fail the leg is reported (``PUSH_STAGE0_REPORTED``), never red;
 * with ``--release``: the release Step 0 floor check, Step 8's greps and pytest lines, the first-run triage gate,
   ``plugin-out-of-repo-gate.sh --static-only`` (``.claude/skills/release/SKILL.md``) and the go-freeze report
   (``scripts/check_release_go.py`` on ``--go-tag-sha`` and ``--go-client-sha``, release rule 1). The go-freeze leg is report mode
@@ -82,6 +83,7 @@ from typing import Callable
 import push_check_gate as gate
 import stage0_handover as handover
 import stage0_meta_bg as meta_bg
+from _check_review_java import java_class_a_tests
 
 EXIT_OK = 0
 EXIT_RED = 1
@@ -334,6 +336,35 @@ def java_command(classes: list[str], *, hand: bool, lab_class: str) -> list[str]
     return argv
 
 
+def demoted_walkers(root: Path, classes: list[str]) -> set[str]:
+    """The walker *classes* whose every test is tagged ``@Tag("class_a")`` (a class in report mode, RDR-258 Phase 1). A class tagged on only some of
+    its methods is not here: its untagged tests still block, and surefire's per-class line cannot say which test failed."""
+    base = root / JAVA_TEST_ROOT
+    out: set[str] = set()
+    for name in classes:
+        path = next(base.rglob(f"{name}.java"), None) if base.is_dir() else None
+        try:
+            tagged, untagged = java_class_a_tests(path.read_text(encoding="utf-8", errors="replace")) if path else ([], [])
+        except (OSError, ValueError):
+            continue
+        if tagged and not untagged:
+            out.add(name)
+    return out
+
+
+def failing_walkers(out: str) -> set[str]:
+    """The simple class names surefire's per-class lines show with a failure or an error."""
+    return {fqcn.rsplit(".", 1)[-1] for _run, failures, errors, _skipped, fqcn in _SUREFIRE_CLASS.findall(out) if int(failures) or int(errors)}
+
+
+def demoted_failure_detail(out: str, failing: set[str]) -> str:
+    """What the reported leg shows for demoted walkers that failed: the classes, then Maven's own failure lines that name one of them."""
+    mine = [ln.strip() for ln in out.splitlines() if ln.lstrip().startswith("[ERROR]") and any(name in ln for name in failing)]
+    head = (f"report mode (class_a): {', '.join(sorted(failing))} failed; a walker whose every test is tagged class_a does not refuse the push "
+            "(Service CI's 'Report the class-A Java gates' step lists it too)")
+    return "\n".join([head, *mine[:MAX_REPORTED_LINES]])
+
+
 def lease_wait_s() -> int:
     """How long the Maven run may wait for the build lease: a share of the leg's bound, or the caller's own ``NX_BUILD_LEASE_WAIT`` when smaller."""
     ours = timeout_s(HEAVY) // LEASE_WAIT_SHARE
@@ -409,6 +440,9 @@ def _java_leg() -> Leg:
         if code == LEASE_HELD_EXIT and "build lease" in out and not problems:
             return LegResult(False, f"UNVERIFIED: another build holds the build lease on this box and the wait ended; no Maven ran, so no walker was walked. "
                                     f"Rerun when it is free, or on a lab host (--java-lab-class).\n{_clip(out)}", unverified=True, reproduce=reproduce_here)
+        failing = failing_walkers(out) if code == 1 else set()
+        if code == 1 and failing and not problems and failing <= demoted_walkers(ctx.repo, present) and not walker_problems(out, present):
+            return LegResult(True, demoted_failure_detail(out, failing), reported=True, reproduce=reproduce_here)   # report mode: only demoted walkers failed
         if code != 0:
             problems.append(f"the Maven run exited {code}.\n{_clip(out)}")
         else:

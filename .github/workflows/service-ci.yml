@@ -706,6 +706,8 @@ jobs:
           python3 ../scripts/class_a_report.py \
             --name "class-A Java gates" \
             --min-tests 1 \
+            --require dev.nexus.service.db.SqlStringLiteralGateTest=4 \
+            --require dev.nexus.service.DbStartClassificationGateTest=9 \
             --surefire target/surefire-reports-class-a \
             --items-out target/class-a-items-java.json \
             -- ./mvnw -q test ${excl:+"-Dtest=$excl"} -Dtest.excluded.groups=integration,measurement -Dgroups=class_a -Dnexus.surefire.reports.dir=target/surefire-reports-class-a -Dnexus.test.forks=1 -Dnexus.test.fork.timeout=900
