@@ -479,19 +479,40 @@ else:
     raise SystemExit("doc/register accepted a document under an unregistered collection: the engine does not refuse it")
 """
 
-# RDR-271 (nexus-1gdv0.4.6): `chosen=true` on /get and /resolve. Each probe reads a title no row has, so the route
-# answers with `chosen` set and no stored counter moves (an old engine ignores the parameter and answers the same).
+# RDR-271 (nexus-1gdv0.4.6): `chosen` on /get and /resolve. Each probe first reads a title no row has with chosen=true,
+# which shows only that the value is accepted: a miss counts nothing, so no stored counter moves. Then it sends
+# chosen=maybe: an engine that reads the parameter refuses it 400 before any lookup; one that ignores it, or an edge
+# that strips it, answers a miss and fails the probe. Counting itself is not probed here (MemoryChosenCountTest does).
 MEMORY_GET_CHOSEN = r"""
+import httpx
 from nexus.db.t2.http_memory_store import HttpMemoryStore
-row = HttpMemoryStore().get(project="threads", title="cloudleg-absent-@label@", chosen=True)
+store, title = HttpMemoryStore(), "cloudleg-absent-@label@"
+row = store.get(project="threads", title=title, chosen=True)
 assert row is None, "a title no row has answered a row"
+for params in ({"project": "threads", "title": title}, {"id": "0"}):
+    try:
+        store._get("/v1/memory/get", params={**params, "chosen": "maybe"})
+    except httpx.HTTPStatusError as exc:
+        assert exc.response.status_code == 400, f"chosen=maybe answered {exc.response.status_code}, not 400: {params}"
+        assert "chosen" in exc.response.text, f"the 400 does not name chosen: {exc.response.text[:200]}"
+    else:
+        raise SystemExit(f"chosen=maybe was accepted on /get: the parameter is not read: {params}")
 print("memory get chosen absent:", row)
 """
 
 MEMORY_RESOLVE_CHOSEN = r"""
+import httpx
 from nexus.db.t2.http_memory_store import HttpMemoryStore
-entry, candidates = HttpMemoryStore().resolve_title("threads", "cloudleg-absent-@label@", chosen=True)
+store, title = HttpMemoryStore(), "cloudleg-absent-@label@"
+entry, candidates = store.resolve_title("threads", title, chosen=True)
 assert entry is None and candidates == [], "a title no row has resolved"
+try:
+    store._get("/v1/memory/resolve", params={"project": "threads", "title": title, "chosen": "maybe"})
+except httpx.HTTPStatusError as exc:
+    assert exc.response.status_code == 400, f"chosen=maybe answered {exc.response.status_code}, not 400"
+    assert "chosen" in exc.response.text, f"the 400 does not name chosen: {exc.response.text[:200]}"
+else:
+    raise SystemExit("chosen=maybe was accepted on /resolve: the parameter is not read")
 print("memory resolve chosen absent:", entry, len(candidates))
 """
 

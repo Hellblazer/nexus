@@ -97,7 +97,6 @@ def _real_continuation_output(project, monkeypatch) -> str:
 
     from nexus.cli import main
     from nexus.commands import command_context as cc
-    from tests._module_seam import setattr_in
 
     def check_output(cmd, *a, **k):  # noqa: ANN001
         text = " ".join(str(c) for c in cmd)
@@ -108,7 +107,7 @@ def _real_continuation_output(project, monkeypatch) -> str:
         return ""
 
     monkeypatch.setattr(cc, "_check_output", check_output)
-    setattr_in(monkeypatch, cc, "subprocess.run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
+    monkeypatch.setattr(cc, "run_bounded", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, stdout="", stderr=""))
     monkeypatch.chdir(project)
     return CliRunner().invoke(main, ["command-context", "continuation"]).output
 
