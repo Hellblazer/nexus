@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-# A repo-structure census in the default loop: scripts/meta_tests.py runs it before a push
-# when the diff reaches what it scans.
+# A class-A check in report mode (RDR-258 batch 4): CI's test-class-a-report job runs it and lists
+# what it finds; it fails neither develop nor a push.
 pytestmark = [pytest.mark.lint, pytest.mark.class_a]
 
 REPO = Path(__file__).resolve().parent.parent

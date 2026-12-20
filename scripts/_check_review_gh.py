@@ -33,10 +33,14 @@ RUN_LIST_CAP = 1000
 JOB_PAGES = 10
 ARTIFACT_PREFIX = "class-a-items"
 LOG_JOB = "pytest-gate"
-#: A numeric check that runs inside the blocking lint legs (the collection-name parse census, RDR-258 Phase 0 step 5) prints its
+#: A numeric check that runs inside the blocking lint legs (the walk-site ratchet, RDR-258 Phase 0 step 5) prints its
 #: value line in those jobs' logs, not the gate's: the two ``pytest (lint markers, group N/2)`` jobs.
 LINT_LOG_JOB_PREFIX = "pytest (lint markers"
 LINT_LOG_NAME = "test-lint"
+#: A numeric check marked ``class_a`` (the collection-name parse census, the skip-bound lint) left those legs: it prints its line in
+#: the report job's log. The value is ci.yml's ``name:`` of the ``test-class-a-report`` job.
+CLASS_A_LOG_JOB = "class-A report (lint-marked checks)"
+CLASS_A_LOG_NAME = "test-class-a-report"
 #: Only a job that ran has a log: a skipped one answers 404, and so does one whose logs expired.
 LOG_CONCLUSIONS = ("success", "failure")
 VALUE_RE = re.compile(r"\b(\w+) value=(-?\d+(?:\.\d+)?)\b.*?\balarm_line=(-?\d+(?:\.\d+)?)")
@@ -89,7 +93,7 @@ def _jobs(gh: Callable[..., Any], slug: str, run_id: int) -> tuple[list[Row], bo
 def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable[..., Any] = run_gh,
                     log_job: str | None = LOG_JOB, workflow: str = "ci.yml") -> Row:
     """Download the ``class-a-items*`` artifacts of develop's push runs in the window into ``out/<head sha>/``, and (when
-    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, and those of the lint legs. Writes ``_runs.json`` (head sha and
+    ``log_job`` is set) that job's ``<name> value=...`` lines for the numeric checks, those of the lint legs and those of the class-A report job. Writes ``_runs.json`` (head sha and
     creation time of every run, for the clock) and ``_fetch.json`` (what could not be read: expired artifacts, runs with
     no artifact, a run list at the API's cap, the log ledger and every log that failed) and returns the second as a dict, also printed to stderr."""
     runs_seen: list[Row] = []
@@ -129,7 +133,8 @@ def fetch_artifacts(slug: str, since: date, until: date, out: Path, gh: Callable
                 by_file: dict[str, list[str]] = {}
                 for job in jobs:
                     name = job.get("name", "")
-                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) else ""
+                    stem = log_job if name == log_job else LINT_LOG_NAME if name.startswith(LINT_LOG_JOB_PREFIX) \
+                        else CLASS_A_LOG_NAME if name == CLASS_A_LOG_JOB else ""
                     if not stem:
                         continue
                     ledger["expected"] += 1
