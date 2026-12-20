@@ -79,15 +79,15 @@ max_body_bytes: 1024
 max_live_rows: 5000
 
 doc:
-  summary: One post per state change of every CI run and job on a watched branch, plus a best-effort wake on its --done topic once a sha's push runs all complete.
+  summary: One post per state change of every CI run and job on a watched branch, plus a wake on its --done topic once a sha's push runs all complete.
   writers:
-    - the ci-board-adapter AWS Lambda in the conexus repo, with a board-scoped token that can write only this template, not --owner or --push (403)
+    - the conexus repo's ci-board-adapter Lambda; its board-scoped token writes only this template, not --owner or --push (403)
     - the develop push script, a kind=push row to --push
     - the owner stamper, kind=owner, clear and nudge rows to --owner
     - a session, its kind=ack or kind=disclaim row to --owner
   readers:
     - a tuple_subscribe on board/ci/nexus-develop gets a ping per post
-    - a tuple_subscribe on board/ci/nexus-develop--done gets a best-effort wake per develop sha
+    - one on board/ci/nexus-develop--done gets a best-effort wake per develop sha
     - nx tuple rd and nx tuple wait page the log
   fields:
     topic: repository name, a dash, and the branch, normalised to the address grammar
@@ -121,12 +121,12 @@ doc:
     run: GitHub run id, an integer
     n: kind sha, the number of runs in the fold; kind push, commits pushed
     base: kind push only; develop's sha before the push
-    claim_sha256: kind push only; the sha256 (64 hex digits) of the one-time claim code of a push made from a Codex shell, written by the push script; the engine counts a later claim row as the pusher only when its code hashes to the earliest row's value
-    claim: kind push only; the one-time code (32 hex digits) of a claim row, written by the ci_push_claim tool in clear, so anyone who can read the board can read it once it is used; the earliest valid claim wins, so reading one gives nothing, and a later claim counts only when the first claimer's stamp maps to no identity
+    claim_sha256: kind push; sha256 of a Codex push's claim code
+    claim: kind push; that code
     owner: owner row; the owner's identity id or null
-    owner_alias: owner row; the owner's live alias at stamp time; absent when it has none
+    owner_alias: owner row; the owner's live alias, if any
     next: owner row; next-up identity id, or null (none qualifies; handoff, escalated, stamper_error)
-    next_alias: owner row; next up's live alias at stamp time; absent when it has none
+    next_alias: owner row; next up's live alias, if any
     reason: owner row; earliest_suspect, owner_unleased, owner_not_live, owner_not_member, no_record, codex_push_unclaimed, chain_gap, handoff, disclaimed, escalated or stamper_error
     stalled: owner row; true on a stall escalation
     stalled_owner: stalled row; identity of the last acker or pusher
