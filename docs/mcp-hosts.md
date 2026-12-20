@@ -191,8 +191,8 @@ depends on how the child was started.
 
 **What it did**, with a scripted child spawned by a parent whose working directory is a linked worktree, in disposable
 repositories with a local bare remote and uncommitted work in the primary
-([`tests/test_codex_git_guard_live.py`](../tests/test_codex_git_guard_live.py), Codex 0.179.0-alpha.5.1 on macOS; the same
-table was recorded on 0.178.0 on Linux for an earlier tree, and this tree's scripts have not been run on 0.178.0):
+([`tests/test_codex_git_guard_live.py`](../tests/test_codex_git_guard_live.py), Codex 0.179.0-alpha.5.1 on macOS and
+0.178.0 on Linux, 28 of 28 on each):
 
 | Child action | read-only parent | workspace-write parent | full-access parent |
 | --- | --- | --- | --- |

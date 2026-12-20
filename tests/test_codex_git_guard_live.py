@@ -262,7 +262,7 @@ def test_codexs_own_review_runs_in_the_parents_thread_and_is_not_checked(lab: Gu
 
 #: How the hook fails -> what Codex did with a command it should have denied (``checkout --`` of uncommitted work). A hook that fails,
 #: times out or prints nothing lets the command run; only a parsed deny, or exit 2 with a message, stops it (observed against
-#: 0.179.0-alpha.5.1; 0.178.0 not run).
+#: 0.179.0-alpha.5.1 on macOS and 0.178.0 on Linux).
 FAILURES: dict[str, tuple[str, str]] = {
     "exit-1": ("exit 1", "landed"),
     "missing-command": ('exec nx-hook-not-installed "$@"', "landed"),
