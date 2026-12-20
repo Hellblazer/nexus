@@ -98,7 +98,8 @@ class TestReply:
         msg = tuple_ack(claim_id, claimant, reply=_reply_to(UNKNOWN))
         assert msg.startswith("Error"), msg
         assert UNKNOWN in msg and "no record" in msg
-        assert "still claimed" in msg and "corrected reply, or with none" in msg
+        assert "did not ack" in msg and "corrected reply, or with none" in msg
+        assert "still claimed" not in msg  # the engine has not been asked about the claim: the message says only what this call did
         assert tuple_stats(f"mailbox/{UNKNOWN}")["total"] == 0  # nothing was written
         # The claim is still ours and ackable: nothing was consumed by the refusal.
         assert tuple_ack(claim_id, claimant).startswith("Acked claim")
@@ -121,6 +122,35 @@ class TestReply:
         claim_id, claimant = _claimed_request()
         assert "with reply" in tuple_ack(claim_id, claimant, reply=_reply_to(agent))
         assert tuple_stats(f"mailbox/{agent}")["total"] == 1
+
+    def test_a_reply_to_a_session_id_is_refused_before_the_ack_and_the_claim_is_still_ackable(self, sender) -> None:
+        """Nothing reads ``mailbox/<session id>`` (the drain hook, the channel waiter, ``nx tuple wait`` and the Codex wake
+        read the identity mailbox only), so a reply there is always lost. The index does not know this session, so the
+        refusal is the plain text."""
+        session = str(uuid.uuid4())
+        claim_id, claimant = _claimed_request()
+        msg = tuple_ack(claim_id, claimant, reply=_reply_to(session))
+        assert msg.startswith("Error"), msg
+        assert session in msg and "is a session id" in msg and "identity id" in msg
+        assert "did not ack" in msg and "corrected reply, or with none" in msg
+        assert tuple_stats(f"mailbox/{session}")["total"] == 0
+        assert tuple_ack(claim_id, claimant).startswith("Acked claim")
+
+    def test_a_reply_to_a_plain_name_is_still_written(self, sender) -> None:
+        name = _uniq("seat-name")
+        claim_id, claimant = _claimed_request()
+        assert "with reply" in tuple_ack(claim_id, claimant, reply=_reply_to(name))
+        assert tuple_stats(f"mailbox/{name}")["total"] == 1
+
+    @pytest.mark.parametrize("keys", ["to=i5", ["to", "i5"], 7], ids=["string", "list", "number"])
+    def test_keys_that_are_not_an_object_come_back_as_the_ordinary_error_and_the_claim_stays_ackable(
+        self, sender, keys,
+    ) -> None:
+        claim_id, claimant = _claimed_request()
+        msg = tuple_ack(claim_id, claimant, reply={"subspace": "mailbox/i5", "keys": keys, "body": "x"})
+        assert msg.startswith("Error"), msg
+        assert "AttributeError" not in msg and "has no attribute" not in msg, msg
+        assert tuple_ack(claim_id, claimant).startswith("Acked claim")
 
     def test_a_reply_to_a_plain_address_asks_the_engine_nothing(self, sender, monkeypatch) -> None:
         asked: list[str] = []

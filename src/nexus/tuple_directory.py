@@ -5,7 +5,9 @@
 
 Mail goes to an identity, not to a session (RDR-253 Phase 2, bead nexus-hczdo.2.1). ``to`` resolves as:
 
-  - an identity id (``i`` and digits) goes straight to ``mailbox/<id>``, ``address_kind="identity"``;
+  - an identity id (``i`` and digits) goes straight to ``mailbox/<id>``, ``address_kind="identity"``, after one bounded
+    read of its record: an id the engine has no record of is refused (a known identity nobody holds is delivered to, and a
+    read that cannot answer lets the send through; :func:`identity_is_unknown`);
   - an agent id ("a" + 16 lowercase hex chars -- the ONLY shape the Agent tool's own opaque ``agent_id`` can take)
     goes to ``mailbox/<id>``, ``address_kind="agent"``;
   - a session id (a UUID) is REFUSED, naming the identity the session is bound to when the engine's session index
@@ -17,6 +19,10 @@ Mail goes to an identity, not to a session (RDR-253 Phase 2, bead nexus-hczdo.2.
 
 The ``directory/<name>`` lease (RDR-208) that used to resolve a name to a session is gone, and so is the session
 mailbox it pointed at; :func:`resolve_send` never reads either.
+
+A ``tuple_ack`` reply is checked the same way before the ack (:func:`check_reply_target`): ``mailbox/<identity id>`` for
+an identity the engine has no record of, and ``mailbox/<session id>``, which no reader reads, are refused; a name, an agent
+id and any other subspace are not. Raw ``tuple_out`` and the ``nx tuple`` commands are not checked.
 
 ``from`` resolution: the default is the tuple-watch session marker for this MCP server's claude ancestor
 (``nexus.session_marker._read_session_marker``, written synchronously by SessionStart on every source), falling back
@@ -207,24 +213,46 @@ def refuse_unknown_identity(identity: str, record: AliasLookup | None, message: 
         raise DirectoryResolutionError(message(identity))
 
 
-def check_reply_target(subspace: str, keys: Mapping[str, Any], claim_id: str, record: AliasLookup | None) -> None:
-    """Refuse a ``tuple_ack`` reply to ``mailbox/<identity id>`` for an identity the engine has no record of.
+def _reply_not_acked_text(claim_id: str) -> str:
+    """What a refused reply tells the caller to do. It says only what is known: the engine has not been asked about the
+    claim, so it cannot say the claim is still held."""
+    return (
+        f"This call did not ack request {claim_id}: ack it again with a corrected reply, or with none "
+        "(the sender's id is in `from` on the request)"
+    )
 
-    Run BEFORE the ack, so the request stays claimed and ackable. Only an identity-shaped address is asked about (the
-    subspace's address and the ``to`` key); any other reply (a name, a session id, an agent id, a subspace that is not a
-    mailbox) is not checked, because the engine holds no record to check it against."""
+
+def check_reply_target(
+    subspace: str, keys: Any, claim_id: str, record: AliasLookup | None, session_identity: AliasLookup | None = None,
+) -> None:
+    """Refuse a ``tuple_ack`` reply that mail can never reach: ``mailbox/<identity id>`` for an identity the engine has no
+    record of, and ``mailbox/<session id>``.
+
+    Run BEFORE the ack, so a refusal consumes nothing. The address checked is the subspace's and the ``to`` key's
+    (a ``keys`` that is not an object has no ``to``, and is left for the engine's own validation to answer). A session id
+    is always refused: every reader (the prompt drain hook, the channel waiter, ``nx tuple wait``, the Codex wake) reads
+    the identity mailbox only. *session_identity* (:func:`identity_session_lookup`'s shape) is read only to name the
+    identity the session is bound to, as in :func:`_session_id_refusal`; when it cannot answer the refusal is the plain
+    text. A name, an agent id and a subspace that is not a mailbox are not checked: nothing here can say they are wrong."""
     if not str(subspace).startswith("mailbox/"):
         return
+    to = keys.get("to") if isinstance(keys, Mapping) else None
     seen: list[str] = []
-    for candidate in (subspace.removeprefix("mailbox/"), str(keys.get("to") or "")):
-        if candidate and candidate not in seen and looks_like_identity_id(candidate):
+    for candidate in (subspace.removeprefix("mailbox/"), str(to or "")):
+        if candidate and candidate not in seen:
             seen.append(candidate)
-    for identity in seen:
-        refuse_unknown_identity(identity, record, lambda i: (
-            f"the engine has no record of identity {i[:64]!r}, so the reply to mailbox/{i[:64]} was not written. "
-            f"Request {claim_id} is still claimed (not acked): ack it again with a corrected reply, "
-            "or with none (the sender's id is in `from` on the request)"
-        ))
+    for address in seen:
+        if looks_like_session_id(address):
+            raise DirectoryResolutionError(
+                f"{_session_id_refusal(address, session_identity)}. The reply to mailbox/{address[:64]} was not "
+                f"written. {_reply_not_acked_text(claim_id)}"
+            )
+    for address in seen:
+        if looks_like_identity_id(address):
+            refuse_unknown_identity(address, record, lambda i: (
+                f"the engine has no record of identity {i[:64]!r}, so the reply to mailbox/{i[:64]} was not written. "
+                f"{_reply_not_acked_text(claim_id)}"
+            ))
 
 
 def identity_alias_lookup() -> AliasLookup:
@@ -244,15 +272,16 @@ def identity_alias_lookup() -> AliasLookup:
     return lookup
 
 
-def identity_session_lookup() -> AliasLookup:
+def identity_session_lookup(timeout: float | None = None) -> AliasLookup:
     """``IdentityClient.session`` for this host's engine: the session index, a session id in, ``{"identity": ...}`` out;
     the same index the engine reads to map a row's sender-session stamp. Built, used and closed inside each lookup, like
-    :func:`identity_alias_lookup`. A session the index does not know raises ``IdentityApiError`` 404."""
+    :func:`identity_alias_lookup`. A session the index does not know raises ``IdentityApiError`` 404. *timeout* bounds
+    each phase of the read (the client's own default when None)."""
 
     def lookup(session_id: str) -> Mapping[str, Any]:
-        from nexus.identity.bind_client import IdentityClient  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
+        from nexus.identity.bind_client import DEFAULT_TIMEOUT_S, IdentityClient  # noqa: PLC0415 -- deferred: MCP/CLI startup cost
 
-        client = IdentityClient.from_config()
+        client = IdentityClient.from_config(timeout=DEFAULT_TIMEOUT_S if timeout is None else timeout)
         try:
             return client.session(session_id)
         finally:

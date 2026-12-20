@@ -9471,7 +9471,10 @@ def tuple_ack(
     keys+nonce template (e.g. a mailbox address); a keys-only target (e.g.
     `lock/<resource>`) is refused. A reply that fails validation leaves
     the request still claimed and still ackable — nothing is written on
-    either side.
+    either side. A reply to `mailbox/<identity id>` for an identity the
+    engine has no record of, or to `mailbox/<session id>` (which nothing
+    reads), is refused before the ack; the message says this call did not
+    ack the request, so ack it again with a corrected reply or with none.
 
     The reply's `body` has the same size limit as `tuple_out`: at most
     4096 bytes UTF-8 (a template may set lower), `subspace` at most 256
@@ -9481,9 +9484,10 @@ def tuple_ack(
     """
     try:
         spec = _reply_spec_from_tool_arg(_default_reply_from(reply))
-        if spec is not None:  # nexus-6n1kh: refuse a reply to an identity the engine does not know, before the ack
+        if spec is not None:  # nexus-6n1kh: refuse a reply mail cannot reach (unknown identity, session id), before the ack
             check_reply_target(
                 spec.subspace, spec.keys, claim_id, identity_record_lookup(timeout=RECORD_LOOKUP_TIMEOUT_S),
+                identity_session_lookup(timeout=RECORD_LOOKUP_TIMEOUT_S),
             )
         reply_id = _t2_index_write(
             lambda db: db.tuples.ack(claim_id, claimant, reply=spec), op="tuple_ack",
@@ -9738,9 +9742,9 @@ def mailbox_send(
     seat's identity, whose mailbox holds the mail until the seat binds. A session id is
     refused, naming the identity the session is bound to when the engine
     knows it: a session id changes at every `/clear`, so mail is addressed to
-    the identity, which does not. A name no seat holds is
-    refused; an ephemeral identity is reached by its id, never its display
-    name. A retired alias past its 7-day grace is refused with "renamed to
+    the identity, which does not. A name no seat holds, and an identity id
+    the engine has no record of, are refused (nothing is written); an
+    ephemeral identity is reached by its id, never its display name. A retired alias past its 7-day grace is refused with "renamed to
     <new> on <date>". `from_address`, when given, must be an
     agent id, this server's own session id or its own identity (any other session id or identity is
     refused; `from` is a claim). With no `from_address`, the sender

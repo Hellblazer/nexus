@@ -16,6 +16,8 @@ from nexus.tuple_directory import (
     check_from_address_is_own,
     check_reply_target,
     identity_is_unknown,
+    identity_record_lookup,
+    identity_session_lookup,
     from_address_not_own_message,
     resolve_default_from,
     resolve_default_sender,
@@ -279,7 +281,8 @@ class TestCheckReplyTarget:
         with pytest.raises(DirectoryResolutionError) as raised:
             check_reply_target("mailbox/i999", {"to": "i999"}, "claim-7", self._record({"i999"}, asked))
         text = str(raised.value)
-        assert "'i999'" in text and "claim-7" in text and "still claimed" in text and "corrected reply, or with none" in text
+        assert "'i999'" in text and "claim-7" in text and "did not ack" in text and "corrected reply, or with none" in text
+        assert "still claimed" not in text
         assert asked == ["i999"], "the subspace address and the to key name one identity: one read"
 
     def test_the_to_key_is_checked_when_it_differs_from_the_subspace(self) -> None:
@@ -291,10 +294,9 @@ class TestCheckReplyTarget:
     @pytest.mark.parametrize("subspace, keys", [
         ("mailbox/a0123456789abcdef", {"to": "a0123456789abcdef"}),
         ("mailbox/seat-name", {"to": "seat-name"}),
-        ("mailbox/11111111-2222-4333-8444-555555555555", {"to": "11111111-2222-4333-8444-555555555555"}),
         ("board/ci/i999", {"topic": "i999"}),
         ("lock/i999", {"resource": "i999"}),
-    ], ids=["agent-id", "name", "session-id", "other-subspace", "keys-only-subspace"])
+    ], ids=["agent-id", "name", "other-subspace", "keys-only-subspace"])
     def test_anything_that_is_not_an_identity_mailbox_asks_nothing(self, subspace: str, keys: dict[str, str]) -> None:
         asked: list[str] = []
         check_reply_target(subspace, keys, "c", self._record({"i999"}, asked))
@@ -304,3 +306,94 @@ class TestCheckReplyTarget:
         asked: list[str] = []
         check_reply_target("mailbox/i12", {"to": "i12"}, "c", self._record(set(), asked))
         assert asked == ["i12"]
+
+
+class TestReplyToASessionId:
+    SESSION = "11111111-2222-4333-8444-555555555555"
+
+    def test_the_refusal_names_the_identity_the_index_knows(self) -> None:
+        asked: list[str] = []
+
+        def session(sid: str):
+            asked.append(sid)
+            return {"identity": "i12"}
+
+        with pytest.raises(DirectoryResolutionError) as raised:
+            check_reply_target(f"mailbox/{self.SESSION}", {"to": self.SESSION}, "claim-7", None, session)
+        text = str(raised.value)
+        assert "is a session id" in text and "bound to i12" in text and "send to i12 (mailbox/i12)" in text
+        assert "claim-7" in text and "did not ack" in text and "corrected reply, or with none" in text
+        assert asked == [self.SESSION], "the subspace address and the to key name one session: one read"
+
+    @pytest.mark.parametrize("session", [None, "fails", "unknown"], ids=["no-lookup", "unreachable", "unindexed"])
+    def test_a_session_the_index_cannot_place_is_refused_with_the_plain_text(self, session) -> None:
+        def fails(_sid: str):
+            raise OSError("refused")
+
+        def unknown(_sid: str):
+            raise IdentityApiError(404, "unknown_session", "no such session")
+
+        lookup = {None: None, "fails": fails, "unknown": unknown}[session]
+        with pytest.raises(DirectoryResolutionError) as raised:
+            check_reply_target(f"mailbox/{self.SESSION}", {"to": "x"}, "claim-7", None, lookup)
+        text = str(raised.value)
+        assert "is a session id" in text and "identity id" in text and "bound to" not in text and "did not ack" in text
+
+    def test_the_to_key_alone_is_checked_too(self) -> None:
+        with pytest.raises(DirectoryResolutionError, match="is a session id"):
+            check_reply_target("mailbox/someone", {"to": self.SESSION}, "c", None, None)
+
+    def test_a_subspace_that_is_not_a_mailbox_is_not_checked(self) -> None:
+        check_reply_target(f"board/ci/{self.SESSION}", {"topic": self.SESSION}, "c", None, None)
+
+
+class TestKeysThatAreNotAnObject:
+    @pytest.mark.parametrize("keys", ["to=i5", ["to", "i5"], 7, None])
+    def test_no_attribute_error_and_nothing_is_asked(self, keys: Any) -> None:
+        asked: list[str] = []
+        check_reply_target("mailbox/someone", keys, "c", lambda i: asked.append(i) or {})
+        assert asked == []
+
+
+class TestTheBoundReachesTheClient:
+    """nexus-6n1kh: a lookup built with ``timeout=`` makes its client with it; one built without keeps the client's default.
+    The client is faked on the class for the test's length (``IdentityClient.from_config`` is read at call time)."""
+
+    @staticmethod
+    def _fake_client(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        from nexus.identity.bind_client import IdentityClient  # noqa: PLC0415
+
+        built: list[float] = []
+
+        class _Client:
+            def show(self, identity: str) -> dict[str, Any]:
+                return {"id": identity}
+
+            def session(self, session_id: str) -> dict[str, Any]:
+                return {"identity": "i1"}
+
+            def close(self) -> None:
+                pass
+
+        def from_config(*, timeout: float):
+            built.append(timeout)
+            return _Client()
+
+        monkeypatch.setattr(IdentityClient, "from_config", staticmethod(from_config))
+        return built
+
+    def test_the_record_lookup_passes_its_timeout_to_the_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from nexus.identity.bind_client import DEFAULT_TIMEOUT_S  # noqa: PLC0415
+
+        built = self._fake_client(monkeypatch)
+        identity_record_lookup(timeout=3.0)("i1")
+        identity_record_lookup()("i1")
+        assert built == [3.0, DEFAULT_TIMEOUT_S]
+
+    def test_the_session_lookup_passes_its_timeout_to_the_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from nexus.identity.bind_client import DEFAULT_TIMEOUT_S  # noqa: PLC0415
+
+        built = self._fake_client(monkeypatch)
+        identity_session_lookup(timeout=3.0)("s")
+        identity_session_lookup()("s")
+        assert built == [3.0, DEFAULT_TIMEOUT_S]

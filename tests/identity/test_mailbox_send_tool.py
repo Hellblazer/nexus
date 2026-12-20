@@ -38,6 +38,7 @@ class _Records:
     unknown: set[str] = field(default_factory=set)
     asked: list[str] = field(default_factory=list)
     failure: Exception | None = None
+    built: list[dict[str, Any]] = field(default_factory=list)  # the keyword arguments each lookup was built with
 
     def show(self, identity: str) -> dict[str, Any]:
         self.asked.append(identity)
@@ -74,7 +75,7 @@ def wired(monkeypatch: pytest.MonkeyPatch, records: _Records):
 
     monkeypatch.setattr(core, "identity_alias_lookup", lambda: alias)
     monkeypatch.setattr(core, "identity_session_lookup", lambda: session)
-    monkeypatch.setattr(core, "identity_record_lookup", lambda **_kw: records.show)
+    monkeypatch.setattr(core, "identity_record_lookup", lambda **kw: (records.built.append(kw), records.show)[1])
     monkeypatch.setattr(core, "resolve_default_sender", lambda: SENDER)
     monkeypatch.setattr(core, "_t2_index_write", lambda fn, op="": fn(type("Db", (), {"tuples": tuples})()))
     return tuples, asked, answers, sessions
@@ -194,3 +195,34 @@ def test_a_lookup_that_fails_lets_the_send_through(wired, records: _Records) -> 
     records.failure = TimeoutError("slow")
     assert core.mailbox_send("i998", body="hi")["to"] == "i998"
     assert [w[0] for w in tuples.written] == ["mailbox/i999", "mailbox/i998"]
+
+
+def test_the_send_builds_its_record_lookup_with_the_short_bound(wired, records: _Records) -> None:
+    """nexus-6n1kh: a check must not wait the client's default 10 s. Dropping ``timeout=`` at the call site fails here."""
+    from nexus.identity.bind_client import DEFAULT_TIMEOUT_S  # noqa: PLC0415
+    from nexus.tuple_directory import RECORD_LOOKUP_TIMEOUT_S  # noqa: PLC0415
+
+    assert RECORD_LOOKUP_TIMEOUT_S < DEFAULT_TIMEOUT_S
+    core.mailbox_send("i12", body="hi")
+    assert records.built == [{"timeout": RECORD_LOOKUP_TIMEOUT_S}]
+
+
+def test_the_reply_builds_its_record_and_session_lookups_with_the_short_bound(monkeypatch, records: _Records) -> None:
+    """The same for ``tuple_ack``'s reply check: the record lookup for an identity target, the session lookup for a session
+    id. Each refuses before the ack, so no engine is needed."""
+    from nexus.tuple_directory import RECORD_LOOKUP_TIMEOUT_S  # noqa: PLC0415
+
+    sessions: list[dict[str, Any]] = []
+    records.unknown.add("i5")
+    monkeypatch.setenv("NX_T1_SESSION_ID", SENDER)
+    monkeypatch.setattr(core, "identity_record_lookup", lambda **kw: (records.built.append(kw), records.show)[1])
+    monkeypatch.setattr(core, "identity_session_lookup", lambda **kw: (sessions.append(kw), lambda _sid: {})[1])
+
+    def reply(address: str) -> dict[str, Any]:
+        return {"subspace": f"mailbox/{address}", "keys": {"to": address}, "body": "x"}
+
+    bound = {"timeout": RECORD_LOOKUP_TIMEOUT_S}
+    assert "no record" in core.tuple_ack("claim-1", "me", reply=reply("i5"))
+    assert records.built == [bound] and sessions == [bound]
+    assert "is a session id" in core.tuple_ack("claim-1", "me", reply=reply(OLD_SESSION))
+    assert records.built == [bound, bound] and sessions == [bound, bound]
