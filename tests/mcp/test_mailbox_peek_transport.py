@@ -205,6 +205,7 @@ def workers(monkeypatch: pytest.MonkeyPatch) -> list[threading.Thread]:
 
 
 def peek_timed() -> tuple[str, float]:
+    assert mp.READ_DEADLINE_S == TEST_DEADLINE_S, "a healthy peek's long deadline is still set: the timing below would prove nothing"
     started = time.monotonic()
     result = mp.peek(mp.default_deps())
     return result, time.monotonic() - started
@@ -441,14 +442,15 @@ def test_a_connect_timeout_follows_the_same_rule_as_a_read_timeout(
     """Every ``httpx.TimeoutException`` is covered, not only ``ReadTimeout``: narrowing the rule's ``isinstance`` fails the
     first row; the other two keep the re-send for a ConnectTimeout that the deadline can hold or that has no deadline."""
     store = HttpTupleStore()
-    stalling = StallingConnect(store, stalls=1, timeout_s=0.3)
+    attempt_s = 0.3 if attempts == 1 else RESEND_ATTEMPT_S
+    stalling = StallingConnect(store, stalls=1, timeout_s=attempt_s)
     try:
         with mint_deadline(deadline):
             if attempts == 1:
                 with pytest.raises(httpx.ConnectTimeout):
-                    store._post("/mailbox_peek", {}, mutates=False, timeout=0.3)
+                    store._post("/mailbox_peek", {}, mutates=False, timeout=attempt_s)
             else:
-                answer = store._post("/mailbox_peek", {}, mutates=False, timeout=RESEND_ATTEMPT_S)
+                answer = store._post("/mailbox_peek", {}, mutates=False, timeout=attempt_s)
                 assert answer == {"messages": [reference()]}
     finally:
         store.close()
