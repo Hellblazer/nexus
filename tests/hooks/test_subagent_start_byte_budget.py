@@ -317,7 +317,7 @@ def test_combined_subagent_start_total_under_budget(tmp_path) -> None:
     conexus_payload = json.dumps({**json.loads(_REAL_SHAPE_PAYLOAD), "cwd": str(_REPO_ROOT)})
     conexus_ctx = _run_conexus(home=tmp_path / "home", payload=conexus_payload)
     _assert_seeds_reached(conexus_ctx)
-    assert "| Git |" in conexus_ctx and "| Search scope |" in conexus_ctx and "5. Does it hold in both modes" in conexus_ctx, (
+    assert "| Git |" not in conexus_ctx and "| Search scope |" in conexus_ctx and "5. Does it hold in both modes" in conexus_ctx, (
         "the measured injection is not the full one (every project key on), so the budget bounds a smaller case"
     )
     assert "| Preflight |" in conexus_ctx
@@ -397,7 +397,7 @@ def test_combined_subagent_start_total_under_budget_in_a_worktree(tmp_path) -> N
     conexus_ctx = _run_conexus(home=tmp_path / "home", cwd=str(worktree_dir), payload=worktree_payload)
     _assert_seeds_reached(conexus_ctx)
     assert "| Preflight |" in conexus_ctx, "the worktree Preflight row is not in the measured injection"
-    assert "| Git |" in conexus_ctx and "5. Does it hold in both modes" in conexus_ctx, "the measured injection is not the full one"
+    assert "| Git |" not in conexus_ctx and "5. Does it hold in both modes" in conexus_ctx, "the measured injection is not the full one"
     sn_ctx = _run_sn(payload=worktree_payload)
     assert "worktree" in sn_ctx.lower(), (
         "sn subagent_start.py did not emit worktree-section.md for a real linked "

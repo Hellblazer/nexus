@@ -3,8 +3,8 @@
 
 * Item 3: the reader's file reads (the project file and the user file) stay within the 5 ms design budget.
 * Item 4: the strictness keys' ``HEAD`` read (``head=True``) adds under 50 ms at the median on the guard and advice paths. It is
-  measured twice: at the reader (``head=True`` against ``head=False``) and on the real hook path, where the subagent git guard and
-  the destructive-action advice now ask ``HEAD`` (nexus-sby49.18): the same hook and command, a repository whose ``HEAD`` read
+  measured twice: at the reader (``head=True`` against ``head=False``) and on the real hook path, where the destructive-action advice
+  asks ``HEAD`` (the subagent git guard reads no settings) (nexus-sby49.18): the same hook and command, a repository whose ``HEAD`` read
   runs against one with no settings file (no git process), each a fresh interpreter through ``audience_harness.py``.
 
 Slow-marked (``-m slow``; the default suite does not run it). Run it by hand where the number matters:
@@ -14,7 +14,7 @@ Slow-marked (``-m slow``; the default suite does not run it). Run it by hand whe
 
 It prints a header (machine, versions), a table, and one ``COSTBENCH_JSON`` line, then asserts the bounds. The bounds are the
 RDR's, not tuned to a machine. Every posture runs on a real repository (a real ``git``). The git process count of each posture is
-asserted too: a plain repository runs none, a repository whose settings are already strict runs none, and a read that does run
+asserted too: a plain repository runs none, a user file with no project file in the repository runs none, and a read that does run
 spends exactly one (``git cat-file --batch``).
 
 Cold means the first call in a fresh interpreter (the OS file cache is warm: dropping it needs privileges the hand run lacks).
@@ -44,8 +44,8 @@ HEAD_RUNS = 60  # head=False / head=True pairs for the postures where git runs
 COLD_RUNS = 25  # fresh interpreters
 
 PROJECT_NONSTRICT = {"version": 1, "advice_block": ["whole_disk_scan"], "brief_questions": ["Which test command did you run?"]}
-PROJECT_STRICT = {"version": 1, "subagent_git": "strict", "advice_block": ["whole_disk_scan"]}
-USER_STRICT = {"version": 1, "subagent_git": "strict", "advice_block": ["pattern_kill"]}
+PROJECT_STRICT = {"version": 1, "advice_block": ["whole_disk_scan"]}
+USER_STRICT = {"version": 1, "advice_block": ["pattern_kill"]}
 PLUGIN_COPY = Path(__file__).resolve().parents[2] / "conexus" / "hooks" / "scripts" / "_audience.py"
 
 
@@ -67,7 +67,7 @@ def _postures(root: Path) -> "dict[str, tuple[Path, Path, bool]]":
         h.mkdir()
     out["plain"] = (init_repo(root / "plain", {"README.md": "x\n"}), homes["plain"], False)
     out["project-strict"] = (
-        init_repo(root / "project-strict", {".nexus/project.json": json.dumps(PROJECT_STRICT)}), homes["project-strict"], False)
+        init_repo(root / "project-strict", {".nexus/project.json": json.dumps(PROJECT_STRICT)}), homes["project-strict"], True)
     out["user-strict"] = (init_repo(root / "user-strict", {"README.md": "x\n"}), homes["user-strict"], False)
     _write(homes["user-strict"] / ".config" / "nexus" / "conexus.json", USER_STRICT)
     out["project-committed"] = (
@@ -239,7 +239,7 @@ def test_the_reader_stays_within_the_file_read_and_head_read_budgets(tmp_path: P
         with _GitCounter(mod) as counter:
             mod.read_settings(payload, head=True)
         git_counts[name] = counter.count
-        for fname, fn in (("guard_mode", mod.guard_mode), ("advice_blocked", mod.advice_blocked), ("read_settings", mod.read_settings)):
+        for fname, fn in (("advice_blocked", mod.advice_blocked), ("read_settings", mod.read_settings)):
             off: "list[int]" = []
             on: "list[int]" = []
             for i in range(HEAD_RUNS + 5):

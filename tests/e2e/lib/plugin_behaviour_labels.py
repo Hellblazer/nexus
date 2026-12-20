@@ -28,7 +28,6 @@ from typing import Any, Callable
 #: What the project-strict fixture's tracked ``.nexus/project.json`` carries: every project key.
 PROJECT_SETTINGS: dict[str, Any] = {
     "version": 1,
-    "subagent_git": "strict",
     "preflight": "tools/leg-preflight.sh",
     "ci_wait": "leg-ci-wait <sha>",
     "credential_helper": "The project's tools/leg-credentials.sh checks the token and runs a command with it set in the environment.",
@@ -38,7 +37,6 @@ PROJECT_SETTINGS: dict[str, Any] = {
 #: What the user-strict fixture's account ``conexus.json`` carries: every user key but telemetry (it needs an engine).
 USER_SETTINGS: dict[str, Any] = {
     "version": 1,
-    "subagent_git": "strict",
     "t1_nudge": True,
     "board_reminder": True,
     "advice_block": ["whole_disk_scan"],

@@ -122,7 +122,7 @@ def _assert_what_the_type_gets(ctx: str, agent_type: str) -> None:
     assert "[t1seed07]" in ctx and "(12 more)" in ctx, "the seeded T1 index did not reach the hook's output"
     assert ("Code topic label number 1" in ctx) is storage_docs and (_NX_TIERS in ctx) is storage_docs, agent_type
     assert ("\n5. " in ctx) is brief_check, "the project's own questions follow the four generic ones: " + agent_type
-    assert "| Git |" in ctx and "| Search scope |" in ctx and "| Preflight |" in ctx, "a project key is missing from the measured string"
+    assert "| Git |" not in ctx and "| Search scope |" in ctx and "| Preflight |" in ctx, "a project key is missing from the measured string"
 
 
 @pytest.mark.parametrize("agent_type", sorted(_TYPES))
