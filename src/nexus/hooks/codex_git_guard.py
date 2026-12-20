@@ -81,12 +81,13 @@ def run(payload: dict | None) -> HookResult:
     if not isinstance(payload, dict) or not is_child(payload):
         return HookResult(stdout=None)
     from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 -- deferred: a parent's call never spawns, so it does not pay for it
+    from nexus.util.nx_argv import argv_off_cwd  # noqa: PLC0415 -- deferred for the same reason
 
     script = scripts_dir().joinpath(*RULE_SCRIPT)
     if not script.is_file():
         return _not_run("its script is not in this install")
     try:
-        done = run_bounded(_command(script), timeout=GUARD_TIMEOUT_S, input=json.dumps(payload))
+        done = run_bounded(argv_off_cwd(_command(script)), timeout=GUARD_TIMEOUT_S, input=json.dumps(payload))
     except subprocess.TimeoutExpired:
         return _not_run(f"no answer within {GUARD_TIMEOUT_S:g} s")
     except OSError as exc:

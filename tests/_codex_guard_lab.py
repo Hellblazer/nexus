@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from nexus.daemon.service_registry import service_identity
 from tests._codex_hook_harness import AppServer, FakeModel, answer
 import http.server
 import threading
@@ -368,7 +369,7 @@ def lab_dir(prefix: str) -> Path:
         return Path(tempfile.mkdtemp(prefix=prefix)).resolve()
     import pwd  # noqa: PLC0415 (POSIX only; the Windows run skips this module)
 
-    base = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache" / "nexus-guard-lab"
+    base = Path(pwd.getpwuid(int(service_identity())).pw_dir) / ".cache" / "nexus-guard-lab"
     base.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=prefix, dir=base)).resolve()
 

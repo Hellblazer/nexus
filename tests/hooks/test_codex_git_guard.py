@@ -29,6 +29,7 @@ from nexus import bounded_subprocess
 from nexus._hook_runtime.codex_adapter import adapt_stdout
 from nexus.hooks import codex_git_guard as guard
 from tests._codex_hook_oracle import parser_verdict
+from tests._module_seam import setattr_in
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPTURED = json.loads((ROOT / "tests/fixtures/codex_hooks/pre_tool_use_child_bash.captured.json").read_text(encoding="utf-8"))
@@ -109,7 +110,7 @@ def denies(answer: str | None) -> bool:
 
 
 @pytest.mark.parametrize("command", ["git push --force origin develop", "git push -f origin develop", TEXT_DENY, "git reflog expire --all",
-                                     "git config --global user.name x"])
+                                     "git config core.hooksPath /tmp/x"])
 def test_a_childs_text_rule_command_is_denied_in_any_directory_with_an_answer_codex_accepts(layout: Layout, command: str) -> None:
     for cwd in (layout.dirty, layout.clean, layout.nested):
         answer = codex_answer(payload(command, cwd))
@@ -165,7 +166,7 @@ def test_a_parent_call_starts_no_process_and_prints_no_notice_even_with_no_scrip
     def spawned(*a: object, **k: object) -> None:
         raise AssertionError("a process was started for a parent's call")
 
-    monkeypatch.setattr(subprocess, "Popen", spawned)
+    setattr_in(monkeypatch, bounded_subprocess, "subprocess.Popen", spawned)
     monkeypatch.setattr(bounded_subprocess, "run_bounded", spawned)
     monkeypatch.setattr(guard, "scripts_dir", lambda: layout.clean / "nowhere")
     result = guard.run(payload(TEXT_DENY, layout.dirty, child=False))
@@ -303,7 +304,7 @@ def _running(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, encoding="utf-8", check=False).stdout.strip()
     return bool(state) and not state.startswith("Z")
 
 
@@ -316,7 +317,7 @@ def test_hitting_the_limit_kills_the_git_process_the_script_started(layout: Layo
     result = guard.run(payload("git checkout -- f", layout.dirty))
     assert result.stdout is not None and "no answer within" in json.loads(result.stdout)["systemMessage"]
     assert pidfile.exists(), "non-vacuity: the script did start the stub git"
-    pid = int(pidfile.read_text().strip())
+    pid = int(pidfile.read_text(encoding="utf-8").strip())
     for _ in range(80):  # the kill is sent before run() returns; this waits only for the orphan to be reaped
         if not _running(pid):
             break
@@ -371,7 +372,7 @@ def test_the_verb_starts_the_script_with_a_console_interpreter(monkeypatch: pyte
     """A Windows ``pythonw`` child has no stdout to write the answer to."""
     from nexus.util import nx_argv  # noqa: PLC0415
 
-    monkeypatch.setattr(sys, "executable", r"C:\Python\pythonw.exe")
+    setattr_in(monkeypatch, guard, "sys.executable", r"C:\Python\pythonw.exe")
     monkeypatch.setattr(nx_argv, "_platform", lambda: "win32")
     assert guard._command(Path("rule.py"))[0] == r"C:\Python\python.exe"
     monkeypatch.setattr(nx_argv, "_platform", lambda: "linux")
