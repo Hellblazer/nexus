@@ -38,7 +38,9 @@ move a checkout's HEAD. The guard's modes come from the `subagent_git`
 setting (RDR-259): **seatbelt**, the default, denies a short list of
 unrecoverable forms; **strict** runs the full rule; this RDR adds **target**.
 
-## Amendment 2026-12-19 (PROPOSED, not accepted): nexus returns to the seatbelt
+## Amendment 2026-12-19: nexus returns to the seatbelt
+
+Accepted by Sam on 2026-12-19 (T2 `nexus/sam-ruling-rdr260-seatbelt-only-2026-12-19`).
 
 **Change.** nexus sets `subagent_git` back to `"seatbelt"`, row A retires, and Phase 2's soak ends without a pass.
 A report-only check tells a session when the primary is no longer a clean `develop`.
