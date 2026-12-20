@@ -467,29 +467,17 @@ public final class IdentityRepository {
     /**
      * Binds the identity: the compare-and-set on {@code expectedGeneration}, then the policy of {@code event}.
      * Returns the identity as it stands, plus {@code event}, {@code generation_changed} and {@code noop}.
-     */
-    public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
-                                    IdentityEvidence ev) {
-        return bind(tenant, id, event, expectedGeneration, ev, null);
-    }
-
-    /**
-     * As {@link #bind(String, String, String, Integer, IdentityEvidence)}, for a bind from the data credential:
-     * {@code dataCaller} is the session whose live identity token the request carried (null for the tenant credential,
-     * which adds nothing). Only {@code release} reads it: RDR-268 Step 8, see {@link #releaseEphemeral}.
-     */
-    public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
-                                    IdentityEvidence ev, DataCaller dataCaller) {
-        return bind(tenant, id, event, expectedGeneration, ev, dataCaller, false);
-    }
-
-    /**
-     * As {@link #bind(String, String, String, Integer, IdentityEvidence, DataCaller)}, with {@code dataCredential} true when
-     * the request came in on the data credential (nexus-j1zen). A {@code start} or {@code resume} of a delegated identity
-     * then needs the identity to be live: an ended, lapsed or otherwise unheld child is not brought back, because the
-     * holder's process it would name is readable on the board and the bind needs no token. A delegated identity is
-     * created by {@code POST /v1/identity/delegated}, kept by {@code renew} and {@code refresh} and closed by {@code end};
-     * no client starts or resumes one. The tenant credential and every other kind keep their rules.
+     *
+     * <p>{@code dataCaller} is the session whose live identity token the data credential carried (null for the tenant
+     * credential, which adds nothing). Only {@code release} reads it: RDR-268 Step 8, see {@link #releaseEphemeral}.
+     *
+     * <p>{@code dataCredential} is true when the request came in on the data credential, false for the tenant credential
+     * (nexus-j1zen). There is no default: every caller says which. The data credential never {@code start}s, {@code resume}s
+     * or takes over a delegated identity, in any state: the bind needs no token and returns one, and the holder's host, pid
+     * and {@code started_at} it would name are readable on the board, so a live child would hand its token to anyone with
+     * that credential, and a lapsed one the same after a {@code renew}. A delegated identity is created by
+     * {@code POST /v1/identity/delegated}, kept by {@code renew} and {@code refresh} and closed by {@code end}; no client
+     * starts or resumes one. The tenant credential and every other kind keep their rules.
      */
     public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
                                     IdentityEvidence ev, DataCaller dataCaller, boolean dataCredential) {
@@ -513,9 +501,9 @@ public final class IdentityRepository {
             boolean noop = false;
             switch (event) {
                 case "start", "resume", "takeover" -> {
-                    if (dataCredential && "delegated".equals(rec.getKind()) && !"live".equals(rec.getState())) {
-                        throw new IdentityException(403, "delegated_not_revivable", "the delegated identity is "
-                            + rec.getState() + ": the data credential does not start or resume it again",
+                    if (dataCredential && "delegated".equals(rec.getKind())) {
+                        throw new IdentityException(403, "delegated_not_restartable", "the data credential does not " + event
+                            + " a delegated identity (it is " + rec.getState() + "): its dispatcher renews and ends it",
                             Map.of("state", rec.getState(), "generation", rec.getGeneration()));
                     }
                     acquire(ctx, rec, event, evidence, now);

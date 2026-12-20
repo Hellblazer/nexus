@@ -147,8 +147,8 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
 
     /**
      * nexus-j1zen (found while building nexus-o5x5r): the data credential alone could bring an ended delegated child back
-     * with {@code start}, because that bind needs no token and acquire did not check the kind. A delegated identity that is
-     * not live is not started or resumed again from the data credential.
+     * with {@code start}, because that bind needs no token and acquire did not check the kind. A delegated identity
+     * is not started or resumed from the data credential (round 2 widened this to every state: see the live-child test).
      */
     @Test
     void aDataStartWithNoTokenMayNotReviveAnEndedDelegatedChild() {
@@ -161,7 +161,7 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
 
         assertThat(r.text("identity_token")).as(r.raw()).isNull();
         assertThat(r.status()).as(r.raw()).isEqualTo(403);
-        assertThat(r.error()).isEqualTo("delegated_not_revivable");
+        assertThat(r.error()).isEqualTo("delegated_not_restartable");
         assertThat(get(null, "/v1/identity/" + c.id()).text("state")).as("still ended").isEqualTo("ended");
     }
 
@@ -184,7 +184,7 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
     }
 
     @Test
-    void aDataStartOrResumeMayNotBringBackALapsedDelegatedChildButRenewAndRefreshStillDo() {
+    void aDataStartOrResumeMayNotBringBackALapsedDelegatedChildButRenewStillExtendsItWithNoToken() {
         Seat parent = bindSeat("lapse-parent", 224);
         Child c = child(parent, 225);
         String bind = "/v1/identity/" + c.id() + "/bind";
@@ -193,14 +193,41 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
         for (String event : new String[] {"start", "resume"}) {
             Resp r = data(null, bind, bindBody(c.evidence(), event, c.generation()));
             assertThat(r.status()).as("lapsed " + event + ": " + r.raw()).isEqualTo(403);
-            assertThat(r.error()).isEqualTo("delegated_not_revivable");
+            assertThat(r.error()).isEqualTo("delegated_not_restartable");
             assertThat(r.text("identity_token")).isNull();
         }
         assertThat(get(null, "/v1/identity/" + c.id()).text("state")).as("not revived").isEqualTo("lapsed");
 
         Resp renewed = data(null, "/v1/identity/" + c.id() + "/renew", Map.of("generation", c.generation()));
         assertThat(renewed.status()).as("the dispatcher's renewal revives it: " + renewed.raw()).isEqualTo(200);
+        assertThat(renewed.text("identity_token")).as("a renewal hands out no token").isNull();
         assertThat(get(null, "/v1/identity/" + c.id()).text("state")).isEqualTo("live");
+    }
+
+    /**
+     * nexus-j1zen, review round 2: a tokenless renew revives a lapsed child, and a live child needs no renew, so a start or
+     * resume that names the holder's own host, pid and started_at (all readable on the board) must not hand out a token in
+     * either state.
+     */
+    @Test
+    void aRenewedLapsedChildAndALiveChildAreNotStartedOrResumedWithTheHoldersOwnEvidence() {
+        Seat parent = bindSeat("evidence-parent", 237);
+        Child lapsed = child(parent, 238);
+        setState(lapsed.id(), "lapsed");
+        assertThat(data(null, "/v1/identity/" + lapsed.id() + "/renew", Map.of("generation", lapsed.generation())).status())
+            .isEqualTo(200);
+        Child live = child(parent, 239);
+
+        for (Child c : new Child[] {lapsed, live}) {
+            for (String event : new String[] {"start", "resume"}) {
+                Resp r = data(null, "/v1/identity/" + c.id() + "/bind", bindBody(c.evidence(), event, c.generation()));
+                assertThat(r.status()).as(c.id() + " " + event + ": " + r.raw()).isEqualTo(403);
+                assertThat(r.error()).isEqualTo("delegated_not_restartable");
+                assertThat(r.text("identity_token")).as(c.id() + " " + event + " returns no token").isNull();
+            }
+        }
+        assertThat(get(null, "/v1/identity/" + lapsed.id()).text("state")).isEqualTo("live");
+        assertThat(get(null, "/v1/identity/" + live.id()).text("state")).isEqualTo("live");
     }
 
     @Test
@@ -214,8 +241,9 @@ class IdentityDataSelfServiceTest extends IdentityFenceHarness {
         assertThat(refreshed.status()).as(refreshed.raw()).isEqualTo(200);
         assertThat(refreshed.text("identity_token")).isNotBlank();
         Resp stranger = data(null, bind, bindBody(childBind(228), "start", c.generation()));
-        assertThat(stranger.status()).as("a start from another process is held, as before: " + stranger.raw()).isEqualTo(409);
-        assertThat(stranger.error()).isEqualTo("held");
+        assertThat(stranger.status()).as("a data start of a delegated child is refused whoever sends it: " + stranger.raw()).isEqualTo(403);
+        assertThat(stranger.error()).isEqualTo("delegated_not_restartable");
+        assertThat(stranger.text("identity_token")).isNull();
         assertThat(data(null, bind, bindBody(c.evidence(), "end", c.generation())).status()).isEqualTo(200);
         assertThat(get(null, "/v1/identity/" + c.id()).text("state")).isEqualTo("ended");
     }
