@@ -480,6 +480,19 @@ public final class IdentityRepository {
      */
     public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
                                     IdentityEvidence ev, DataCaller dataCaller) {
+        return bind(tenant, id, event, expectedGeneration, ev, dataCaller, false);
+    }
+
+    /**
+     * As {@link #bind(String, String, String, Integer, IdentityEvidence, DataCaller)}, with {@code dataCredential} true when
+     * the request came in on the data credential (nexus-j1zen). A {@code start} or {@code resume} of a delegated identity
+     * then needs the identity to be live: an ended, lapsed or otherwise unheld child is not brought back, because the
+     * holder's process it would name is readable on the board and the bind needs no token. A delegated identity is
+     * created by {@code POST /v1/identity/delegated}, kept by {@code renew} and {@code refresh} and closed by {@code end};
+     * no client starts or resumes one. The tenant credential and every other kind keep their rules.
+     */
+    public Map<String, Object> bind(String tenant, String id, String event, Integer expectedGeneration,
+                                    IdentityEvidence ev, DataCaller dataCaller, boolean dataCredential) {
         requireId(id);
         if (event == null || !BIND_EVENTS.contains(event)) {
             throw new IdentityException(400, "bad_event", "event must be one of " + new java.util.TreeSet<>(BIND_EVENTS));
@@ -499,7 +512,14 @@ public final class IdentityRepository {
             int before = rec.getGeneration();
             boolean noop = false;
             switch (event) {
-                case "start", "resume", "takeover" -> acquire(ctx, rec, event, evidence, now);
+                case "start", "resume", "takeover" -> {
+                    if (dataCredential && "delegated".equals(rec.getKind()) && !"live".equals(rec.getState())) {
+                        throw new IdentityException(403, "delegated_not_revivable", "the delegated identity is "
+                            + rec.getState() + ": the data credential does not start or resume it again",
+                            Map.of("state", rec.getState(), "generation", rec.getGeneration()));
+                    }
+                    acquire(ctx, rec, event, evidence, now);
+                }
                 case "clear", "fork" -> keep(ctx, rec, event, evidence, now);
                 case "refresh" -> {
                     if (isHeld(rec)) {

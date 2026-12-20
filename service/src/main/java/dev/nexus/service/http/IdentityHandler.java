@@ -417,7 +417,7 @@ public final class IdentityHandler implements HttpHandler {
                             Map.of("identity", id, "token_identity", releaser.identity()));
                     }
                 }
-                Map<String, Object> bound = repo.bind(tenant, id, event, integer(body, "expected_generation"), evidence(body), releaser);
+                Map<String, Object> bound = repo.bind(tenant, id, event, integer(body, "expected_generation"), evidence(body), releaser, !tenantScope(scope));
                 return TOKEN_EVENTS.contains(event) ? withToken(tenant, bound) : bound;
             }
             case "gone" -> {
