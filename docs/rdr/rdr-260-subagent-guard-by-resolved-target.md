@@ -38,6 +38,31 @@ move a checkout's HEAD. The guard's modes come from the `subagent_git`
 setting (RDR-259): **seatbelt**, the default, denies a short list of
 unrecoverable forms; **strict** runs the full rule; this RDR adds **target**.
 
+## Amendment 2026-12-20: the target and strict modes are deleted
+
+Approved by Sam on 2026-12-20 (T2 `nexus/sam-ruling-delete-target-strict-guard-2026-12-20`). Bead nexus-h0krx.3.
+
+**Change.** The guard has one mode, the seatbelt. The `target` rule, the proximity scan that `strict` ran, the segment
+admission module, the soak oracle and the soak report script are deleted. This replaces Phase 3, which deleted the scan
+and kept `strict` as a name for the target rule. Decision 3 no longer holds.
+
+**The setting.** `subagent_git` stays a key with one legal value, `"seatbelt"`, which is also its default and the value
+a bad one falls to. A file that still says `"strict"` or `"target"` is reported as a settings problem that names the
+removal: the session notice shows it and `nx settings check` exits 1. The seatbelt applies.
+
+**What a user loses.** A project or user that had set `strict` or `target` no longer has subagent writes in the primary
+checkout blocked, only the seatbelt's short list. A settings file that cannot be read used to force `strict`; it is now
+reported and its keys fall to their defaults. A seatbelt module that cannot be imported used to bring in the full scan;
+the guard now records a hook error and passes the command.
+
+**What stays.** `advice_block` still combines the working tree, the copy at `HEAD`, the checkout a command runs in and
+the user file, so the `HEAD` read stays. `.config/nexus/remote-test-hosts` has no effect, and `nx settings show` says so.
+
+**Going back.** Revert the deletion and release. The amendment of 2026-12-19 says when to reopen the question, and to
+test a `git` wrapper before any more text rules.
+
+Sections below that describe `target`, `strict` or the soak are kept as the record of what was built and tried.
+
 ## Amendment 2026-12-19: nexus returns to the seatbelt
 
 Accepted by Sam on 2026-12-19 (T2 `nexus/sam-ruling-rdr260-seatbelt-only-2026-12-19`).
@@ -1888,3 +1913,5 @@ temporary log.
   found an `env -S` operand attached to the flag (`env -S"HOME=<dir>" git status`) and a name reference (`declare -n r=HOME;
   r=<dir>`) still passing; both now deny, with a real-git run each, and an `env -S` naming a git dir is unresolved for every
   target (nexus-h0krx.21).
+- 2026-12-20: Amendment: the `target` and `strict` modes are deleted and the seatbelt is the guard's only mode
+  (nexus-h0krx.3; T2 `nexus/sam-ruling-delete-target-strict-guard-2026-12-20`).
