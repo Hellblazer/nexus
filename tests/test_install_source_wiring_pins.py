@@ -247,18 +247,40 @@ def test_every_override_home_bounds_pdftext_below_07(resolved_under_home: dict[s
 
 
 @pytest.fixture(scope="module")
-def built_wheel_requires(tmp_path_factory: pytest.TempPathFactory) -> list[Requirement]:
-    """The ``Requires-Dist`` of the wheel this checkout builds."""
+def built_wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The wheel this checkout builds (one build for every test below)."""
     out = tmp_path_factory.mktemp("wheel")
     built = subprocess.run(
         [_uv(), "build", "--wheel", "--out-dir", str(out), str(_REPO)], capture_output=True, text=True, check=False,
     )
     assert built.returncode == 0, built.stderr
     (wheel,) = out.glob("conexus-*.whl")
-    with zipfile.ZipFile(wheel) as zf:
+    return wheel
+
+
+@pytest.fixture(scope="module")
+def built_wheel_requires(built_wheel: Path) -> list[Requirement]:
+    """The ``Requires-Dist`` of the wheel this checkout builds."""
+    with zipfile.ZipFile(built_wheel) as zf:
         (meta_name,) = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
         meta = email.message_from_bytes(zf.read(meta_name))
     return [Requirement(r) for r in meta.get_all("Requires-Dist") or []]
+
+
+def test_the_built_wheel_carries_the_plugins_hook_scripts_the_codex_git_guard_runs(built_wheel: Path) -> None:
+    """nexus-e7rm4: ``nx-hook codex-git-guard`` runs ``nexus/_resources/hook-scripts/routing/...`` from the installed package, a
+    build-time mapping of ``conexus/hooks/scripts``. Every plugin script is in the wheel, byte for byte, and none twice."""
+    source = _REPO / "conexus" / "hooks" / "scripts"
+    expected = {
+        f"nexus/_resources/hook-scripts/{p.relative_to(source).as_posix()}": p.read_bytes()
+        for p in source.rglob("*") if p.is_file() and "__pycache__" not in p.parts
+    }
+    assert "nexus/_resources/hook-scripts/routing/subagent_git_write_requires_orchestrator.py" in expected
+    with zipfile.ZipFile(built_wheel) as zf:
+        names = zf.namelist()
+        assert len(names) == len(set(names)), "a file is in the wheel twice"
+        in_wheel = {n: zf.read(n) for n in names if n.startswith("nexus/_resources/hook-scripts/") and "__pycache__" not in n}
+    assert in_wheel == expected
 
 
 def test_the_pdftext_bound_travels_in_the_built_wheels_requires_dist(built_wheel_requires: list[Requirement]) -> None:
