@@ -234,6 +234,27 @@ def test_ttl_three_records_get_ttl_30_with_every_other_field_unchanged(db: T2Dat
     for n in names:
         assert after[n]["ttl"] == 30
         assert _same_but_ttl(after[n]) == _same_but_ttl(before[n]), n      # content, tags, agent, session, timestamp,
+
+    # the client's import itself: an omitted pair keeps the stored one, a given pair is written as given
+    stamp, when = "2026-12-01T10:00:00Z", "2026-12-05T08:30:00Z"
+    db.put(project="pair-import", title="t", content="c")
+    for _ in range(3):
+        db.get(project="pair-import", title="t", chosen=True)
+
+    def pair() -> tuple[int, str]:
+        (row,) = db.memory.get_all("pair-import")
+        return row["chosen_count"], row["chosen_at"]
+
+    count, picked_at = pair()
+    assert count == 3 and picked_at != ""
+    db.memory.import_entry("pair-import", "t", "c", stamp, access_count=9)
+    assert pair() == (3, picked_at)
+    db.memory.import_entry("pair-import", "t", "c", stamp, chosen_count=7, chosen_at=when)
+    assert pair() == (7, when)
+    db.memory.import_entries_batch([HttpMemoryStore.build_import_row("pair-import", "t", "c", stamp)])
+    assert pair() == (7, when)
+    db.memory.import_entries_batch([HttpMemoryStore.build_import_row("pair-import", "t", "c", stamp, chosen_count=0)])
+    assert pair() == (0, "")                                              # a count with no time stores NULL
     # access_count and last_accessed included: the import wrote them as they were
 
 

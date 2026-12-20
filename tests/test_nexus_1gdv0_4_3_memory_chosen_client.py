@@ -4,6 +4,8 @@
 ``get`` and ``resolve_title`` send ``chosen=true`` only when asked, so the default request is the one an older
 engine already answers. ``import_entry`` and ``build_import_row`` carry ``chosen_count`` / ``chosen_at`` only when
 the caller gives a count: an omitted pair makes the engine keep the stored one (the gate TTL write relies on that).
+The same import against the engine is in tests/integration/test_memory_gate_ttl.py; counting against it is in
+tests/test_nexus_1gdv0_4_4_memory_chosen_sites.py.
 """
 from __future__ import annotations
 
@@ -273,55 +275,3 @@ def test_normalize_leaves_a_row_from_an_older_engine_without_the_keys():
     old = _normalize(_row())
     assert "chosen_count" not in old and "chosen_at" not in old
     assert _normalize(None) is None
-
-
-# ── the engine: counting and keep-on-omit (test a, b), two tenants in all ────────
-
-@pytest.mark.integration
-@pytest.mark.t2_tenant
-def test_chosen_reads_count_chosen_and_the_default_counts_access_only(db: T2Database) -> None:
-    for title in ("by-id", "by-title", "by-resolve", "plain"):
-        db.put(project="p", title=title, content=title)
-
-    def heat(title: str) -> tuple[int, int]:
-        (row,) = [r for r in db.memory.get_all("p") if r["title"] == title]      # get_all counts nothing
-        assert row["chosen_at"] == "" if row["chosen_count"] == 0 else row["chosen_at"] != ""
-        return row["access_count"], row["chosen_count"]
-
-    ids = {r["title"]: r["id"] for r in db.memory.get_all("p")}
-    assert [heat(t) for t in ("by-id", "by-title", "by-resolve", "plain")] == [(0, 0)] * 4
-
-    db.get(id=ids["by-id"], chosen=True)
-    db.get(project="p", title="by-title", chosen=True)
-    entry, _ = db.resolve_title("p", "by-resolve", chosen=True)
-    assert entry is not None and entry["title"] == "by-resolve"
-    db.get(id=ids["plain"])
-    db.get(project="p", title="plain")
-    db.resolve_title("p", "plain")
-
-    assert heat("by-id") == (1, 1) and heat("by-title") == (1, 1) and heat("by-resolve") == (1, 1)
-    assert heat("plain") == (3, 0)
-
-
-@pytest.mark.integration
-@pytest.mark.t2_tenant
-def test_import_keeps_the_stored_pair_when_omitted_and_writes_it_verbatim_when_given(db: T2Database) -> None:
-    mem = db.memory
-    db.put(project="p", title="t", content="c")
-    for _ in range(3):
-        db.get(project="p", title="t", chosen=True)
-
-    def stored() -> tuple[int, str]:
-        (row,) = [r for r in mem.get_all("p") if r["title"] == "t"]
-        return row["chosen_count"], row["chosen_at"]
-
-    count, when = stored()
-    assert count == 3 and when != ""
-    mem.import_entry("p", "t", "c", TS, access_count=9)                   # no chosen_count: the engine keeps the pair
-    assert stored() == (3, when)
-    mem.import_entry("p", "t", "c", TS, chosen_count=7, chosen_at=CHOSEN_AT)
-    assert stored() == (7, CHOSEN_AT)
-    mem.import_entries_batch([HttpMemoryStore.build_import_row("p", "t", "c", TS)])
-    assert stored() == (7, CHOSEN_AT)                                     # an omitting batch row keeps it too
-    mem.import_entries_batch([HttpMemoryStore.build_import_row("p", "t", "c", TS, chosen_count=0)])
-    assert stored() == (0, "")                                            # a count with a null time stores NULL

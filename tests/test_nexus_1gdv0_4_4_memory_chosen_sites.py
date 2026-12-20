@@ -226,5 +226,6 @@ def test_the_cloud_leg_probes_prove_chosen_is_read_and_move_no_counter() -> None
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(HttpMemoryStore, "_get", ignores_chosen)
-        with pytest.raises(SystemExit, match="chosen=maybe was accepted on /resolve"):
-            exec(compile(probes[1], "probe", "exec"), {})  # noqa: S102
+        for probe in probes:
+            with pytest.raises((SystemExit, AssertionError), match="chosen=maybe (was accepted|answered)"):
+                exec(compile(probe, "probe", "exec"), {})  # noqa: S102
