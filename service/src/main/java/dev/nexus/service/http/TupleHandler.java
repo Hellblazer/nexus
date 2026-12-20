@@ -335,7 +335,9 @@ public final class TupleHandler implements HttpHandler {
         // field is not read), and its absence is not a refusal. RDR-253 Step 2: with an identity
         // token it is the session id of the identity's newest binding row under the token's
         // generation (IdentityFence.senderSession); otherwise the minted session's, as before.
-        // A send is not a fenced operation: it is open to any caller, token or none.
+        // A send is not a fenced operation: it is open to any caller, token or none. Its one check is of the target
+        // (nexus-7zu1h): mail to an identity the engine has no record of is refused, since nobody can claim it.
+        fence.mailboxTarget(tenant, subspace);
         String senderSession = fence.senderSession(tenant);
         // RDR-252 (nexus-igea9.4): an ack on --owner has its from set to the identity the owner decision counts this
         // stamp for (the session index's, a delegated one as its parent), whatever the client typed.
@@ -663,6 +665,10 @@ public final class TupleHandler implements HttpHandler {
                 HttpUtil.send(ex, 403, "{\"error\":" + HttpUtil.jsonString(reserved) + ",\"code\":\"reserved_dim\"}");
                 return;
             }
+        }
+        // nexus-7zu1h: a reply to an identity the engine has no record of is refused before the ack, so the claim stays.
+        if (reply != null) {
+            fence.mailboxTarget(tenant, reply.subspace());
         }
         // nexus-g2ckl: a reply is stamped with the acker's session, as out stamps its rows (an identity
         // token's current session, else the minted one); never read from the body.
