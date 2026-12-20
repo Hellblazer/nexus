@@ -285,56 +285,30 @@ def test_a_script_that_leaves_a_grandchild_holding_the_pipe_is_answered_at_the_b
     assert elapsed < 1.0 + bounded_subprocess.REAP_TIMEOUT_S, elapsed
 
 
-def _hanging_git(tmp_path: Path) -> tuple[Path, Path]:
-    """A ``git`` that records its pid and then outlives any limit this file sets (a shell stub: the process waits, not Python)."""
-    bin_dir = tmp_path / "stub-bin"
-    bin_dir.mkdir()
-    pidfile = tmp_path / "stub-git.pid"
-    git = bin_dir / "git"
-    git.write_text(f'#!/bin/sh\necho $$ > "{pidfile}"\nexec sleep 60\n', encoding="utf-8")
-    git.chmod(0o755)
-    return bin_dir, pidfile
-
-
-def _running(pid: int) -> bool:
-    """Whether *pid* is a live process: a zombie waiting to be reaped does not count."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, encoding="utf-8", check=False).stdout.strip()
-    return bool(state) and not state.startswith("Z")
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the stub is a shell script and the group kill is POSIX")
-def test_hitting_the_limit_kills_the_git_process_the_script_started(layout: Layout, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The state rules ask git about the checkout. A git that outlives the limit is killed with the script, not left running."""
-    bin_dir, pidfile = _hanging_git(tmp_path)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(guard, "GUARD_TIMEOUT_S", 1.0)
-    result = guard.run(payload("git checkout -- f", layout.dirty))
+def test_hitting_the_limit_ends_the_processes_the_script_started(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """On every system: a process the script started is ended with it. It writes to a file without pause, so a file that has
+    stopped growing is a process that has ended (the shell-script ``git`` case is in test_codex_git_guard_posix.py)."""
+    beats = tmp_path / "beats"
+    child = ("import sys, threading\n"
+             "with open(sys.argv[1], 'ab', buffering=0) as out:\n"
+             "    for _ in range(3000):\n"
+             "        out.write(b'.')\n"
+             "        threading.Event().wait(0.02)\n")
+    source = ("import subprocess, sys, threading\n"
+              f"subprocess.Popen([sys.executable, '-c', {child!r}, {str(beats)!r}])\n"
+              "threading.Event().wait()\n")
+    monkeypatch.setattr(guard, "_command", lambda script: _script(tmp_path, source))
+    monkeypatch.setattr(guard, "GUARD_TIMEOUT_S", 3.0)
+    result = guard.run(payload("git commit -m x", tmp_path))
     assert result.stdout is not None and "no answer within" in json.loads(result.stdout)["systemMessage"]
-    assert pidfile.exists(), "non-vacuity: the script did start the stub git"
-    pid = int(pidfile.read_text(encoding="utf-8").strip())
-    for _ in range(80):  # the kill is sent before run() returns; this waits only for the orphan to be reaped
-        if not _running(pid):
+    assert beats.exists() and beats.stat().st_size > 0, "non-vacuity: the script did start the process"
+    sizes = [beats.stat().st_size]
+    for _ in range(20):  # the end is asked for before run() returns; a few more writes may land
+        threading.Event().wait(0.25)
+        sizes.append(beats.stat().st_size)
+        if sizes[-1] == sizes[-2]:
             break
-        threading.Event().wait(0.05)
-    assert not _running(pid), f"the stub git ({pid}) is still running after the limit"
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the stub is a shell script and the group kill is POSIX")
-def test_hitting_the_limit_leaves_the_later_commands_on_the_line_unchecked(layout: Layout, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """The cost of the limit, stated in the verb's docstring: a force push that follows a slow probe on one line is not read."""
-    line = "git checkout -- f && git push --force origin develop"
-    assert denies(codex_answer(payload(line, layout.clean))), "non-vacuity: with git answering, the line is denied"
-    bin_dir, _ = _hanging_git(tmp_path)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setattr(guard, "GUARD_TIMEOUT_S", 1.0)
-    result = guard.run(payload(line, layout.clean))
-    assert result.stdout is not None and set(json.loads(result.stdout)) == {"systemMessage"}
+    assert sizes[-1] == sizes[-2], f"the process is still writing after the limit: {sizes}"
 
 
 # -- the script the verb runs ---------------------------------------------------------------------------------------------------------
@@ -344,16 +318,16 @@ def _files(tree: Path) -> dict[str, bytes]:
     return {p.relative_to(tree).as_posix(): p.read_bytes() for p in sorted(tree.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
 
 
-def test_the_script_directory_in_the_package_is_the_claude_plugins_own_files() -> None:
-    """A Windows checkout holds a copy of the directory where a POSIX one holds a symlink to it; either way the contents are the
-    plugin's, byte for byte, and a difference fails here."""
-    mapped = ROOT / "src/nexus/_resources/hook-scripts"
-    plugin = ROOT / "conexus/hooks/scripts"
-    assert mapped.exists(), "the package has no hook-scripts directory"
-    if mapped.is_symlink():
-        assert mapped.resolve() == plugin.resolve()
-    assert _files(mapped) == _files(plugin)
-    assert _files(plugin), "non-vacuity: the plugin directory holds files"
+def test_the_scripts_in_the_package_are_the_claude_plugins_own_files() -> None:
+    """A Windows checkout holds a copy of each file where a POSIX one holds a link to it; either way the contents are the plugin's,
+    byte for byte, and a difference fails here. The files are the ones the wheel ships (tests/test_install_source_wiring_pins.py)."""
+    import tomllib  # noqa: PLC0415
+
+    build = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]["wheel"]
+    prefix = "conexus/hooks/scripts/"
+    shipped = {k.removeprefix(prefix) for k in build["force-include"] if k.startswith(prefix)}
+    assert shipped, "non-vacuity: the wheel ships no hook script"
+    assert _files(ROOT / "src/nexus/_resources/hook-scripts") == {f: (ROOT / prefix / f).read_bytes() for f in shipped}
 
 
 def test_the_script_the_verb_runs_is_the_claude_plugins_own_file() -> None:
