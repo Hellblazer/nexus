@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._tmp_root import child_env_with_tmpdir
+
 _NAME = "_git_push_develop_record_helpers"
 if _NAME not in sys.modules:
     _spec = importlib.util.spec_from_file_location(_NAME, Path(__file__).with_name("test_git_push_develop_sh_record.py"))
@@ -96,7 +98,7 @@ def test_the_code_is_printed_once_and_is_in_no_stdout_no_argv_and_no_file(repos,
     _vector_od(fake_nx[0])
     scratch = tmp_path / "tmp"
     scratch.mkdir()
-    proc, _records_, _tip = _push(repos, fake_nx, env={**MARKER, "TMPDIR": str(scratch), "FAKE_NX_RECORD_STATUS": OK_UNKNOWN})
+    proc, _records_, _tip = _push(repos, fake_nx, env=child_env_with_tmpdir({**MARKER, "FAKE_NX_RECORD_STATUS": OK_UNKNOWN}, scratch))
     assert proc.stdout.count(CODE) == 0 and proc.stderr.count(CODE) == 1
     assert CODE not in fake_nx[1].read_text(), "no nx call carries the code"
     scanned = [p for p in tmp_path.rglob("*") if p.is_file() and not p.is_symlink()]

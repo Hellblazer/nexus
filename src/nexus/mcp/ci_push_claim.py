@@ -166,7 +166,7 @@ def _claim(base: str, sha: str, code: str, deps: Deps) -> str:
                       + (f" (its identity is held by {held}; it is taken up here when that process ends)" if held else ""))
     base, sha, code = base.strip(), sha.strip().lower(), code.strip().lower()
     if not _BASE.fullmatch(base) or "--" in base:
-        raise Refused("base is the CI board's topic of the branch (for develop, nexus-develop)")
+        raise Refused("base is the CI board's topic of the branch, as the push's PUSH_CLAIM line names it")
     if not _SHA.fullmatch(sha):
         raise Refused("sha is the 40 hex digits of the pushed tip")
     if not _CODE.fullmatch(code):
@@ -252,7 +252,7 @@ def claim(base: str, sha: str, code: str, deps: Deps | None = None) -> str:
 
 
 def ci_push_claim(
-    base: Annotated[str, Field(description="The CI board topic of the branch, as the push printed it (nexus-develop).")],
+    base: Annotated[str, Field(description="The CI board topic of the branch, as the push's PUSH_CLAIM line printed it.")],
     sha: Annotated[str, Field(description="The pushed tip, 40 hex digits.")],
     code: Annotated[str, Field(description="The one-time code the push script printed, 32 hex digits.")],
 ) -> str:
