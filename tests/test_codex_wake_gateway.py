@@ -33,7 +33,7 @@ def test_identity_http_response_during_poll(monkeypatch: pytest.MonkeyPatch, rou
         assert session or request.url.path == f"/v1/identity/{IDENTITY}"
         requests.append((h.now, session))
         if h.now == 5 and session == (route == "session"):
-            return httpx.Response(status, text="sensitive gateway detail")
+            return httpx.Response(status, json={"message": "sensitive gateway detail"})
         row = dict(state="live", liveness="live", generation=OWNER.generation)
         if session:
             row.update(session_id=sid, identity=IDENTITY, current_generation=OWNER.generation)
@@ -55,7 +55,7 @@ def test_identity_http_response_during_poll(monkeypatch: pytest.MonkeyPatch, rou
         else:
             with pytest.raises(IdentityApiError) as exc:
                 run()
-            assert exc.value.status == status
+            assert exc.value.status == status and exc.value.message == "sensitive gateway detail"
             assert h.now == 5 and not h.queued
             assert any(f"identity read returned HTTP {status}" in line and "Stopping" in line for line in h.lines)
         assert "sensitive" not in repr(h.lines)
