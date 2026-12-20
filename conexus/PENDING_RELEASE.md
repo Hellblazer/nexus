@@ -43,15 +43,10 @@ above -- still declared there is correct, not stale -- and stays exactly where
 it is until moved back deliberately.
 
 ---
-## Awaiting the next release (pinned: v8.10.6)
+## Awaiting the next release (pinned: v8.10.8)
 
 ONE PATH PER BULLET, on the bullet's FIRST line.
 
-- `conexus/skills/orchestration/SKILL.md`: Review Gate step 4 dispatches the confirmation pass at the fix commit, beside the fix's tests (nexus-88rql); the brief template says a dispatch hook copies the T1 entries a brief names and the `map` entries, shared brief text goes in one entry, the first agent puts a `map` entry of file:line sites, and a reviewer's hand-back is its record (nexus-k5dzn); a fix round reruns its reds and the tests the diff since the reviewed commit selects, and the full affected run (or the full suite without a selector) comes once on the tree you push or merge, a red there is fixed like any finding (nexus-88rql)
-- `codex/conexus/skills/orchestration/full-skill-1.md`: a Codex skill over 7,000 bytes is a stub plus numbered parts of at most 16,000 bytes, with hard stops for side-effect skills (nexus-kw1qs)
-- `codex/conexus/skills/orchestration/full-skill-2.md`: a Codex skill over 7,000 bytes is a stub plus numbered parts of at most 16,000 bytes, with hard stops for side-effect skills (nexus-kw1qs); a fix round reruns its reds and the tests the diff since the reviewed commit selects, and the full affected run (or the full suite without a selector) comes once on the tree you push or merge, a red there is fixed like any finding (nexus-88rql)
-- `codex/conexus/skills/orchestration/full-skill-3.md`: a Codex skill over 7,000 bytes is a stub plus numbered parts of at most 16,000 bytes, with hard stops for side-effect skills (nexus-kw1qs)
 
 ## Deferred to the next client release
 
-- `codex/conexus/skill-files.json` records checksums for the installed Conexus skills and their numbered parts (nexus-kw1qs).
