@@ -6,8 +6,9 @@ Design of record: T2 nexus/design-sessionstart-progressive-disclosure-2026-11-20
 used to inject 7-9 KB on resume, clear and fork, about half of it reference context. The hook now prints the rules and the
 state of THIS session, plus one static index line (``nexus.hooks.session_context.BRIEF_INDEX_LINE``). The 30-day usage review
 (T2 nexus/sessionstart-pd-usage-review-2026-12-20) found the topics memory, beads, caps, map and rdr loaded by one session on
-one day, and Sam removed them on 2026-12-20 (nexus-hczdo): ``bd ready``, ``memory_search``, ``collection_list`` and the search
-tools answer the same questions. ``me`` is the one topic left.
+one day, and Sam removed them on 2026-12-20 (nexus-hczdo). In their place: ``bd ready`` for ready beads, ``memory_search`` and
+``memory_get`` for T2 notes, ``nx context show`` for the topic map, the index in the RDR folder's ``README.md`` for RDRs, and the
+MCP tools' own descriptions and ``nx --help`` for capabilities. ``me`` is the one topic left.
 
 * The CLI verb (:mod:`nexus.commands.brief`) and the MCP tool (``brief`` in :mod:`nexus.mcp.core`) call :func:`render` and
   print its text. A topic that does not exist (a removed one included) answers ``ok=False`` and lists the live topics.

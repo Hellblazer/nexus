@@ -199,13 +199,13 @@ class TestRunPrintsNothingThatMoved:
 
 
 class TestTheIndexLine:
-    def test_it_is_one_static_line_naming_only_me_with_a_gloss(self) -> None:
+    def test_it_is_one_static_line_that_names_the_command_and_the_tool_for_me(self) -> None:
         line = session_context.BRIEF_INDEX_LINE
-        assert "\n" not in line and len(line.encode("utf-8")) <= 100, len(line.encode("utf-8"))
-        assert "nx brief" in line and "`brief`" in line
+        assert "\n" not in line and len(line.encode("utf-8")) <= 90, len(line.encode("utf-8"))
+        assert "`brief`" in line
         assert session_context.BRIEF_TOPICS == ("me",)
         for topic in session_context.BRIEF_TOPICS:
-            assert f"{topic} (" in line, f"{topic} has no gloss in the index line"
+            assert f"`nx brief {topic}`" in line, f"{topic} is not named in the index line"
 
     def test_it_is_printed_after_the_identity_notes_line_and_before_hygiene(self, monkeypatch, tmp_path: Path) -> None:
         monkeypatch.setattr(identity_notes, "notes_lines", lambda sid, **k: ["Your notes (identity/i5): a, b"])

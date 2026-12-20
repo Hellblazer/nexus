@@ -42,26 +42,6 @@ def test_a_removed_topic_is_refused_and_the_live_topics_are_listed(removed: str)
     assert removed not in brief._RENDERERS
 
 
-def test_the_scan_leaves_this_processs_logging_alone_when_asked(monkeypatch) -> None:
-    """The scan's own ``configure_hook_logging`` is for a hook process; a caller with its own sink passes
-    ``configure_logging=False``."""
-    calls: list[bool] = []
-    monkeypatch.setattr(t2_prefix_scan, "configure_hook_logging", lambda: calls.append(True))
-
-    class _Store:
-        def get_projects_with_prefix(self, prefix):
-            return []
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr(t2_prefix_scan, "HttpMemoryStore", lambda **k: _Store())
-    assert t2_prefix_scan.scan("p", configure_logging=False) == ""
-    assert calls == []
-    assert t2_prefix_scan.scan("p") == ""
-    assert calls == [True]
-
-
 # -- me: the seat's own startup note, printed as data --------------------------
 
 

@@ -20,12 +20,12 @@ from nexus.hooks import session_context
 @pytest.mark.parametrize("topic", ["me"])
 def test_every_topic_the_index_names_is_reachable_through_a_brief_topic_the_index_names(topic: str) -> None:
     """The index line is the only pointer SessionStart leaves. The topic names are spelled out here, not read back from the same
-    tuple the code uses (an alias of itself cannot fail): each must be a rendered topic of ``nexus.brief`` AND named, with a gloss,
+    tuple the code uses (an alias of itself cannot fail): each must be a rendered topic of ``nexus.brief`` AND named
     in the index line."""
     assert topic in brief._RENDERERS, f"{topic} is named at session start but nothing renders it"
-    assert f"{topic} (" in session_context.BRIEF_INDEX_LINE, f"{topic} is rendered but the index line does not name it"
+    assert f"nx brief {topic}" in session_context.BRIEF_INDEX_LINE, f"{topic} is rendered but the index line does not name it"
 
 
 def test_no_topic_is_rendered_that_the_index_does_not_name() -> None:
-    named = {t for t in brief._RENDERERS if f"{t} (" in session_context.BRIEF_INDEX_LINE}
+    named = {t for t in brief._RENDERERS if f"nx brief {t}" in session_context.BRIEF_INDEX_LINE}
     assert named == set(brief._RENDERERS) == {"me"}

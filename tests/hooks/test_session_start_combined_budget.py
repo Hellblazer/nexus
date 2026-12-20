@@ -10,8 +10,7 @@ History. nexus-h33x8.5 first held this sum under 6,000 bytes against a 12,817-by
 block, the Knowledge Map and the RDR count were half of it). SessionStart progressive disclosure (T2
 nexus/design-sessionstart-progressive-disclosure-2026-11-20, approved by Sam) moved those blocks behind ``nx brief <topic>``
 and lowered the ceilings here to the measured values, so the total cannot creep back unnoticed. The topics memory, beads, caps, map and rdr were removed on Sam's ruling of 2026-12-20 (nexus-hczdo), which took the
-hook's index line from 227 B to 80 B. The topics memory, beads, caps, map and rdr were removed on Sam's ruling of 2026-12-20 (nexus-hczdo), which took the
-hook's index line from 227 B to 80 B.
+hook's index line from 227 B to 78 B; rewording it to read on its own made it 73 B.
 
 What is counted, per start (the always-on set):
 
@@ -48,16 +47,16 @@ from nexus.hooks import identity_notes, session_context, t2_prefix_scan
 
 #: Sam's ceilings (T2 nexus/sam-ruling-clear-start-bytes-2026-11-20): 3,200 B for every start but /clear, 3,600 B for /clear,
 #: which also prints the resume line. Measured on the progressive-disclosure build: guidance 1,900 B + hook 1,279 B = 3,179 B,
-#: and 3,581 B on /clear with the resume line at its 400-byte cap.
+#: and 3,581 B on /clear with the resume line at its 400-byte cap. Measured at nexus-hczdo: guidance 1,943 B + hook 1,094 B = 3,037 B.
 _COMBINED_BUDGET_BYTES = 3200
 _CLEAR_COMBINED_BUDGET_BYTES = 3600
 
-#: guidance 1,900 B + hook 1,279 B + sn static 1,143 B = 4,322 B. Rounded up by about 1.3%.
+#: Measured at nexus-hczdo: guidance 1,943 B + hook 1,094 B + sn static 1,143 B = 4,180 B (4,322 B on the progressive-disclosure build); the ceiling is 4.8% over it.
 _BOUNDED_SESSIONSTART_BUDGET_BYTES = 4380
 
-#: The hook's own always-on output with the notes line at its worst case: 1,099 B (T1 contract, the notes line at its 300 B
-#: cap, the 80 B index line that names only ``me``, joins), down from 1,248 B before nexus-hczdo removed the other five topics.
-#: The ceiling is the measured value plus about 5%, and the floor assertion below (0.9 of it) fails when the text shrinks again.
+#: The hook's own always-on output with no notes line and no threads due: 1,094 B measured (the T1 contract and the 73 B index
+#: line that names only ``me``, joins), down from 1,248 B before nexus-hczdo removed the other five topics. A notes line adds up
+#: to its 300 B cap. The ceiling is 6% over the measured value, and the floor assertion below (0.9 of it) fails when the text shrinks again.
 _HOOK_ALWAYS_ON_BUDGET_BYTES = 1160
 
 #: The conditional lines' allowances (see the module docstring). Each is its cap plus the join before it.
@@ -95,7 +94,6 @@ def _real_hook_output(monkeypatch, tmp_path: Path, notes: list[str] | None = Non
     flag.write_text("", encoding="utf-8")
     monkeypatch.setattr(_audience, "_ACCOUNT_HOME_OVERRIDE", str(tmp_path / "acct"))
     (tmp_path / ".beads").mkdir(exist_ok=True)
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd == "bd")  # a beads project has bd on PATH
     (tmp_path / "docs" / "rdr").mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))

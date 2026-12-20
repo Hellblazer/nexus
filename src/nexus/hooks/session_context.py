@@ -18,8 +18,8 @@ identity-notes line (RDR-253 Step 6 part 3), the fire-only T2 reachability line,
 prime`` where the beads plugin is off for the project, ONE static index line naming ``nx
 brief me``, and the nexus-1if7b hygiene block. The reference blocks that used to follow (the
 T2 memory scan, ``bd ready``, the capabilities block, the RDR-072 L1 Knowledge Map, the RDR
-count) are gone; ``nx brief`` keeps only the ``me`` topic (:mod:`nexus.brief`), and the rest is
-read with ``bd ready``, ``memory_search``, ``collection_list`` and the search tools. The hook
+count) are gone; ``nx brief`` keeps only the ``me`` topic (:mod:`nexus.brief`). In their place: ``bd ready``, ``memory_search``
+and ``memory_get``, ``nx context show`` (the map cache), the RDR folder's ``README.md`` and the MCP tools' own descriptions. The hook
 no longer runs the scan, ``bd ready`` or ``nx``. It still spawns ``git`` once
 (the repo name), calls T2 for the reachability probe, and, with a session id, calls
 ``board_due`` and ``identity_notes`` (both read T2). It stats the Knowledge Map cache's mtime
@@ -105,7 +105,6 @@ because ``marketplace.json`` pins ``source.ref`` to a release tag — see
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -126,7 +125,7 @@ BRIEF_TOPICS: tuple[str, ...] = ("me",)
 
 #: The ONE line SessionStart prints for what is on demand. Static: it names no state, so it cannot fail, and a brief that
 #: does not load leaves the session without that context, never without a rule.
-BRIEF_INDEX_LINE: str = "More on demand (`nx brief me` or the `brief` MCP tool): me (your startup note)"
+BRIEF_INDEX_LINE: str = "Your startup note, if you have one: `nx brief me` or the `brief` MCP tool"
 
 
 def debug(msg: str) -> None:
@@ -135,13 +134,8 @@ def debug(msg: str) -> None:
         print(f"[session-hook] {msg}", file=sys.stderr)  # noqa: T201 — carried: stderr, not the stdout decision channel
 
 
-def which(cmd: str) -> bool:
-    """Return True if cmd is found on PATH."""
-    return shutil.which(cmd) is not None
-
-
 def _spawn(argv: list[str], timeout: int, cwd: str | None = None) -> tuple["subprocess.CompletedProcess[str] | None", str]:
-    """Run *argv* bounded. *argv* arrives already resolved off the cwd (:func:`run_command` and :func:`_render_beads` pass
+    """Run *argv* bounded. *argv* arrives already resolved off the cwd (:func:`run_command` and :func:`_render_bd_prime` pass
     ``argv_off_cwd(...)``). Returns ``(process, problem)``: *process* is ``None`` when it never ran to an exit (*problem*
     says why: not found, timed out, an OS error), and ``problem`` is empty when it did."""
     from nexus.bounded_subprocess import run_bounded  # noqa: PLC0415 — deferred: a hook process pays its import cost on every invocation, and a module-scope import of this pulls structlog + ~231 modules (measured on verification_config: 14ms/106 -> 62-84ms/337). Deferred, it is paid only when we actually spawn

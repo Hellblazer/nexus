@@ -31,7 +31,6 @@ def project(monkeypatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(board_due, "due_lines", lambda sid, **k: [])
     monkeypatch.setattr(identity_notes, "notes_lines", lambda sid, **k: [])
     monkeypatch.setattr(session_context, "_render_bd_prime", lambda project_dir: [])
-    monkeypatch.setattr(session_context, "which", lambda cmd: False)
     return proj
 
 
@@ -83,11 +82,10 @@ def test_every_project_gets_the_same_index_line_naming_only_me(project: Path, mo
     """The line is static since the topics memory, beads, caps, map and rdr were removed (nexus-hczdo): no data gate
     decides what it names, so a project with beads and an RDR directory gets the same line as a bare one."""
     line = session_context.BRIEF_INDEX_LINE
-    assert line == "More on demand (`nx brief me` or the `brief` MCP tool): me (your startup note)"
+    assert line == "Your startup note, if you have one: `nx brief me` or the `brief` MCP tool"
     assert _out({"cwd": str(project)}).endswith(line)
     (project / ".beads").mkdir()
     (project / "docs" / "rdr").mkdir(parents=True)
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd == "bd")
     assert _out({"cwd": str(project)}).endswith(line)
 
 

@@ -228,7 +228,6 @@ def test_a_delegated_child_never_falls_back_to_its_token_file(config: Path, monk
 
 @pytest.fixture
 def quiet_hook(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(session_context, "which", lambda cmd: False)
     monkeypatch.setenv("NEXUS_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     monkeypatch.setattr("nexus.hooks.board_due.due_lines", lambda sid, **k: [])

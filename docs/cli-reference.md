@@ -6037,7 +6037,7 @@ A `#`, `##` or `###` heading starts a thread; fields before any heading belong t
 
 ## nx brief
 
-Reference context that SessionStart does not inject, on demand. SessionStart prints the T1 contract, the threads due, one identity-notes line, a warning when T2 is unreachable, `bd prime` where the beads plugin is off, and one index line naming the one topic left. The `brief` MCP tool returns the same text. The topics `memory`, `beads`, `caps`, `map` and `rdr` were removed (nexus-hczdo): use `memory_search`, `bd ready`, `collection_list` and the search tools instead.
+Reference context that SessionStart does not inject, on demand. SessionStart prints the T1 contract, the threads due, one identity-notes line, a warning when T2 is unreachable, `bd prime` where the beads plugin is off, and one index line naming the one topic left. The `brief` MCP tool returns the same text. The topics `memory`, `beads`, `caps`, `map` and `rdr` were removed (nexus-hczdo). Use these instead: `bd ready` lists ready beads, `memory_search` and `memory_get` read T2 notes, `nx context show` prints the topic map that `nx context refresh` builds, the index in the RDR folder's `README.md` lists the RDRs, and the MCP tools' own descriptions and `nx --help` list what nexus can do.
 
 ```
 nx brief [TOPIC]
@@ -6057,7 +6057,7 @@ A topic that cannot be produced prints one line saying why on stderr and exits 1
 
 ## nx context
 
-Project context cache for agent cold-start acceleration. Generates a compact topic map (~200 tokens) from taxonomy data and caches it for injection at session start.
+Project context cache for agent cold-start acceleration. Generates a compact topic map (~200 tokens) from taxonomy data and caches it. The SubagentStart hook adds the cache to a subagent's start (`nexus.hooks.subagent_start`); SessionStart does not print it and only checks its age. `nx context show` prints it.
 
 ```
 nx context refresh

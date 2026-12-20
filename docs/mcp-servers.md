@@ -167,7 +167,7 @@ reference context it used to print is loaded on demand, one topic at a time.
 
 | Tool | Purpose |
 |---|---|
-| `brief` | Reference context SessionStart does not inject. `topic` is `me` (this seat's own startup note, `identity/<id>` titled `startup`, printed as data for the session to read: nothing executes a note). No `topic` returns the index. The same text as the `nx brief` CLI verb ([CLI reference](cli-reference.md#nx-brief)), A topic that fails returns an error line and costs only that context. Read-only |
+| `brief` | Reference context SessionStart does not inject. `topic` is `me` (this seat's own startup note, `identity/<id>` titled `startup`, printed as data for the session to read: nothing executes a note). No `topic` returns the index. The same text as the `nx brief` CLI verb ([CLI reference](cli-reference.md#nx-brief)). A topic that fails returns an error line and costs only that context. Read-only |
 
 ### Hook-tier tools (internal plumbing, RDR-215)
 

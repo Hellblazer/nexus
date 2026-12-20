@@ -77,7 +77,6 @@ def test_session_context_spawns_git_and_bd_off_the_cwd(windows_box, spawned, mon
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd in {"nx", "bd"})
     # SessionStart spawns only the repo-name probe (progressive disclosure); no `bd ready`, no scan.
     session_context.run(None)
     assert _heads(spawned) == [GIT], spawned
@@ -95,7 +94,6 @@ def test_session_context_with_only_a_planted_git_and_bd_spawns_nothing(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-    monkeypatch.setattr(session_context, "which", lambda cmd: cmd in {"nx", "bd"})
     session_context.run(None)  # never raises into the hook
     (tmp_path / ".beads").mkdir()
     session_context._render_bd_prime(tmp_path)  # nor into the primer
