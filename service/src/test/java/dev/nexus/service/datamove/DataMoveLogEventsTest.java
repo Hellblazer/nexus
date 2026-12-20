@@ -363,7 +363,8 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
     /** {@code stage=FINISH} is reachable only from a finisher that answers FAILED or BLOCKED; {@link VerifyingFinisher} never does. */
     @Test
     void aFinisherThatSaysFailed_orBlocked_isOneEventEach_noneIsSilent() {
-        register("le-seam-failed", "plain_rows", 50, 0);
+        // 5 chunks of 20,000 rows a move: the verdict comes after the chunks and does not depend on their count
+        register("le-seam-failed", "plain_rows", 20_000, 0);
         var failing = realWorker(c -> MoveFinisher.Result.failed("the finisher's verdict"));
         List<Event> failedEvents = capture(() -> failing.runCycle());
         assertThat(of(failedEvents, "data_move_failed", "le-seam-failed")).hasSize(1);
@@ -372,7 +373,7 @@ class DataMoveLogEventsTest extends DataMoveIntegrationBase {
         assertThat(of(failedEvents, "data_move_failed", "le-seam-failed").get(0).get("stage")).isEqualTo("FINISH");
 
         ctx().deleteFrom(table("nexus", "data_moves")).execute();
-        register("le-seam-blocked", "plain_rows", 50, 0);
+        register("le-seam-blocked", "plain_rows", 20_000, 0);
         var blocking = realWorker(c -> MoveFinisher.Result.blocked("the finisher waits"));
         List<Event> blockedEvents = capture(() -> blocking.runCycle());
         assertThat(of(blockedEvents, "data_move_blocked", "le-seam-blocked")).hasSize(1);

@@ -13,6 +13,7 @@ import dev.nexus.service.PgContainerHelper;
 import dev.nexus.service.VectorSeeds;
 import dev.nexus.service.db.CatalogRepository;
 import dev.nexus.service.db.DrivingTableIsolationCheck;
+import dev.nexus.service.jooq.nexus.Routines;
 import dev.nexus.service.vectors.LeafIndexPass;
 import dev.nexus.service.vectors.Rdr229ChunksFk;
 import dev.nexus.service.vectors.Rdr229SwapMove;
@@ -22,12 +23,16 @@ import org.jooq.Field;
 import org.jooq.JSONB;
 import org.jooq.Record;
 import org.jooq.SQLDialect;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -75,7 +80,12 @@ abstract class Rdr229SwapMovesFixtures extends DataMoveIntegrationBase {
     /** The stamp moves' rows as the walk wrote them, by table: captured to assert the walk registered them (P3.1), the precondition of every swap. */
     static final Map<String, Map<String, Object>> stampRows = new LinkedHashMap<>();
 
+    private static final Logger LOG = LoggerFactory.getLogger(Rdr229SwapMovesFixtures.class);
+
     final List<String> tenantsUsed = new ArrayList<>();
+
+    /** The leaves of nexus.chunks before the first scenario: what {@link #removeScenario} must come back to. */
+    private List<String> leavesAtStart;
 
     /** The tenants of one scenario: one per child table (each seeds a chunk of its own) and one for the centroids. */
     record Tenants(String catalogDocumentChunks, String chunkOrphanedAt, String topicAssignments, String centroids) {
@@ -132,6 +142,17 @@ abstract class Rdr229SwapMovesFixtures extends DataMoveIntegrationBase {
     }
 
     @BeforeAll
+    void captureLeavesAtStart() {
+        leavesAtStart = chunkLeaves();
+    }
+
+    /** A tenant still locked after the last test would have skipped every end check in {@link #removeScenario}: the class fails instead. */
+    @AfterAll
+    void noTenantLeftLocked() {
+        assertThat(tenantsUsed).as("tenants whose partitions stayed locked through the last test").isEmpty();
+    }
+
+    @BeforeAll
     void captureStampRows() {
         for (String table : List.of("chunks", "taxonomy_centroids")) {
             Record row = ctx().selectFrom(table("nexus", "data_moves")).where(LABEL.eq(StampLabels.labelFor(table))).fetchOne();
@@ -145,13 +166,41 @@ abstract class Rdr229SwapMovesFixtures extends DataMoveIntegrationBase {
         dropIdKeys();
     }
 
+    /**
+     * The scenario's rows, then its partitions: each tenant's leaves of chunks and taxonomy_centroids would otherwise pile up and every later
+     * migration pass and validation in the class would walk them. A tenant whose leaves are locked (55P03, autovacuum for one: the drop never
+     * cancels it) keeps them and is tried again after the next test; any other failure is rethrown once every tenant was tried.
+     */
     @AfterEach
+    @SuppressWarnings("deprecation")
     void removeScenario() {
+        closeWorkers();   // a worker still inside a chunk holds locks the drop below would wait for
         dropIdKeys();
+        List<String> locked = new ArrayList<>();
+        RuntimeException failed = null;
         for (String t : tenantsUsed) {
             StampMoveSeeds.clean(ctx(), t);
+            try {
+                Routines.dropTenantPartitions(ctx().configuration(), t);
+            } catch (DataAccessException e) {
+                if ("55P03".equals(e.sqlState())) {
+                    LOG.warn("event=test_tenant_partitions_locked tenant={} retried=after_next_test", t);
+                    locked.add(t);
+                } else if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
+            }
         }
         tenantsUsed.clear();
+        tenantsUsed.addAll(locked);
+        if (failed != null) {
+            throw failed;
+        }
+        if (locked.isEmpty()) {
+            assertThat(chunkLeaves()).as("the leaves of chunks the class started with: every scenario's own were dropped").isEqualTo(leavesAtStart);
+        }
     }
 
     // ── fixtures ────────────────────────────────────────────────────────────────────────────────────────────

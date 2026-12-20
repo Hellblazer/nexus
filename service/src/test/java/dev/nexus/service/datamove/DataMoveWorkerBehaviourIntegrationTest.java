@@ -204,7 +204,8 @@ class DataMoveWorkerBehaviourIntegrationTest extends DataMoveIntegrationBase {
 
     @Test
     void aFinisherThatReportsThePause_isToldToForgetTheMove() throws Exception {
-        register("b-forget-out", "plain_rows", 10, 0);
+        // 5 chunks of 20,000 rows: the finisher's outcome does not depend on the chunk count, and each extra chunk only costs time
+        register("b-forget-out", "plain_rows", 20_000, 0);
         List<String> forgotten = new CopyOnWriteArrayList<>();
         var w = worker(installed(), null, FailureHandler.BLOCK_ALWAYS,
             forgetting(forgotten, c -> MoveFinisher.Result.paused(c.move())));
