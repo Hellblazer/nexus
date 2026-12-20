@@ -462,8 +462,8 @@ def _claim(s: Scene, who: Actor, sha: str, code: str) -> str:
     from nexus import ci_push_gate  # noqa: PLC0415
     from nexus.mcp import ci_push_claim  # noqa: PLC0415
 
-    deps = ci_push_claim.Deps(thread=lambda: "journey-thread", identity=lambda: who.identity, held_by=lambda: "",
-                              store=lambda: s.store, resolver=ci_push_gate.default_resolver)
+    deps = ci_push_claim.Deps(thread=lambda: "journey-thread", identity=lambda: who.identity, is_child=lambda: False,
+                              held_by=lambda: "", store=lambda: s.store, resolver=ci_push_gate.default_resolver)
     assert who.token_file is not None
     with _as_actor(who.token_file):
         return ci_push_claim.claim(s.topic, sha, code, deps)
