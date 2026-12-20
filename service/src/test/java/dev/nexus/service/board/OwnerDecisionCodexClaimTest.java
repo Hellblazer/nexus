@@ -357,12 +357,22 @@ class OwnerDecisionCodexClaimTest {
     }
 
     @Test
-    void aNonMemberNextPusherIsNeverNextUp() {
+    void aLiveSeatOutsideTheGroupWhoPushedALaterSuspectIsNeverNextUp() {
+        OwnerFixture f = new OwnerFixture().ephemeral("E").seat("S2").notMember("S2");   // live, a seat, not in the group
+        f.pushCommitted("X", "G0", null).claim("X", "G0", OwnerFixture.CODE, "E");
+        f.pushCommitted("Y", "X", null).claim("Y", "X", OwnerFixture.CODE, "S2").done("Y", "failure");
+
+        assertThat(body(f.decide())).as("only the membership test can refuse S2").containsEntry("owner", "E").containsEntry("next", "L");
+    }
+
+    @Test
+    void aMemberThatIsNotALiveSeatWhoPushedALaterSuspectIsNeverNextUp() {
         OwnerFixture f = new OwnerFixture().ephemeral("E").ephemeral("E2");
+        f.members.add("E2");   // in the group, live, but an ephemeral: only the live-seat test can refuse it
         f.pushCommitted("X", "G0", null).claim("X", "G0", OwnerFixture.CODE, "E");
         f.pushCommitted("Y", "X", null).claim("Y", "X", OwnerFixture.CODE, "E2").done("Y", "failure");
 
-        assertThat(body(f.decide())).containsEntry("owner", "E").containsEntry("next", "L");
+        assertThat(body(f.decide())).as("only the live-seat test can refuse E2").containsEntry("owner", "E").containsEntry("next", "L");
     }
 
     @Test
