@@ -436,7 +436,7 @@ def test_log_routing_event_drop_record_preserves_rule_outcome_and_escape_reason(
     tmp_path, monkeypatch,
 ):
     """nexus-gjv9b review fold-in round 6, found via a full-suite red on
-    tests/test_routing_subagent_git_write.py: the drop-meter record must
+    an escape-token test: the drop-meter record must
     carry the ORIGINAL event's rule/outcome/escape_reason, not just a
     generic error/cause -- an escape-token fire (nexus-mzvwa.9's
     over-use-visibility concern) that hits an engine-down window must
