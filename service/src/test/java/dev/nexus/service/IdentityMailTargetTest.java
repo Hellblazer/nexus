@@ -149,6 +149,38 @@ class IdentityMailTargetTest extends IdentityFenceHarness {
     }
 
     @Test
+    void anIdentityShapedAddressOutsideTheMailboxTemplateIsNotRefusedAsUnknown() {
+        // board/<topic> takes any topic: the check is for mailbox/i<digits> only
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("subspace", "board/" + UNKNOWN);
+        m.put("keys", Map.of("topic", UNKNOWN));
+        m.put("dims", Map.of("from", "peer"));
+        m.put("body", "post");
+        m.put("nonce", "m-board-" + UUID.randomUUID());
+        Resp r = post(null, "/v1/tuples/out", m);
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        m.put("mode", "replace");
+        m.put("nonce", "m-board-replace-" + UUID.randomUUID());
+        Resp replaced = post(null, "/v1/tuples/out", m);
+        assertThat(replaced.status()).as(replaced.raw()).isEqualTo(200);
+    }
+
+    @Test
+    void anAckReplyToAnUnknownIdentityThatTheClaimFenceRefusesStillAnswersTheFence() {
+        Seat owner = bindSeat("fenced-replier", 206);
+        String claimId = claimedMail(owner);
+        Resp tokenless = post(null, "/v1/tuples/ack", ack(claimId, UNKNOWN));
+        assertThat(tokenless.status()).as(tokenless.raw()).isEqualTo(403);
+        assertThat(tokenless.error()).isEqualTo("identity_token_required");
+        Seat peer = bindSeat("fence-peer", 207);
+        Resp byPeer = post(peer.token(), "/v1/tuples/ack", ack(claimId, UNKNOWN));
+        assertThat(byPeer.status()).as(byPeer.raw()).isEqualTo(403);
+        assertThat(byPeer.error()).isEqualTo("not_owner");
+        Resp ok = post(owner.token(), "/v1/tuples/ack", ack(claimId, null));
+        assertThat(ok.status()).as("the claim was never touched: " + ok.raw()).isEqualTo(200);
+    }
+
+    @Test
     void anotherTenantsIdentityIsUnknown() {
         Seat mine = bindSeat("tenant-bound", 205);
         assertThat(outTo(TENANT_TOKEN, mine.id(), "m-same-tenant", null).status()).isEqualTo(200);
