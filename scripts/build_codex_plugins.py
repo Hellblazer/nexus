@@ -34,6 +34,7 @@ HOOK_PACKAGES: frozenset[str] = frozenset({"conexus"})
 #: client's wheel carries none of them, so a fix to one of them is a plugin-only release.
 GUARD_SCRIPT: str = "routing/subagent_git_write_requires_orchestrator.py"
 HOOK_SCRIPTS_SOURCE: str = "hooks/scripts"
+SCRIPTS_MANIFEST: str = "hooks/scripts-manifest.json"
 
 
 def guard_script_files(scripts: Path) -> list[str]:
@@ -934,8 +935,15 @@ def build(output: Path, *, root: Path = ROOT, local: bool = False, verify_ref: b
             write(package / "hooks/guidance.md", (ADAPTERS / "guidance.md").read_text(encoding="utf-8"))
             write(package / "hooks/mail-wake.md", (ADAPTERS / "mail-wake.md").read_text(encoding="utf-8"))
             scripts = root / source["path"] / HOOK_SCRIPTS_SOURCE
+            listed = {}
             for rel in guard_script_files(scripts):
-                write(package / HOOK_SCRIPTS_SOURCE / rel, (scripts / rel).read_text(encoding="utf-8"), bool((scripts / rel).stat().st_mode & 0o111))
+                text = (scripts / rel).read_text(encoding="utf-8")
+                write(package / HOOK_SCRIPTS_SOURCE / rel, text, bool((scripts / rel).stat().st_mode & 0o111))
+                listed[rel] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            # What the package ships under hooks/scripts, for ``nx doctor``: the plugin's contents hash covers these files, so an edited,
+            # removed or extra one makes Codex ask for approval again and skip the hooks. It travels with the package, so a plugin-only
+            # release that changes a script changes it too (nexus-e7rm4).
+            write(package / SCRIPTS_MANIFEST, _json(listed))
         write(package / "plugin.json", _json(manifest))
         if name in {"conexus", "sn"}:
             write(package / "mcp.json", _json({

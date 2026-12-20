@@ -538,3 +538,98 @@ def test_doctor_and_setup_refuse_ambiguous_hook_trust(home: tuple[Path, Path], t
     assert "multiple" in _texts(rows, "warn")
     assert "hooks trusted" not in _texts(rows, "ok")
     assert "multiple" in (cd.review_notice(codex_home) or "")
+
+
+# -- the guard's scripts in the installed package (nexus-e7rm4) -----------------------------------------------------------------------------
+
+
+def _scripts_texts(rows: list[cd.Row]) -> str:
+    return "\n".join(r.text for r in rows if r.text.startswith("Codex Git guard"))
+
+
+def test_an_unchanged_package_has_no_finding_about_its_scripts(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    manifest = json.loads((installed / "hooks/scripts-manifest.json").read_text(encoding="utf-8"))
+    assert len(manifest) > 1 and (installed / "hooks/scripts/routing/subagent_git_write_requires_orchestrator.py").is_file(), "non-vacuity"
+    assert _scripts_texts(_check(codex_home, tmp_path)) == ""
+    (installed / "hooks/scripts/__pycache__").mkdir(exist_ok=True)
+    (installed / "hooks/scripts/__pycache__/x.cpython-313.pyc").write_bytes(b"\0")
+    assert _scripts_texts(_check(codex_home, tmp_path)) == "", "bytecode the guard itself writes is not a change (Codex ignores it too)"
+
+
+def test_an_edited_script_is_named_with_what_to_do(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    text = _scripts_texts(_check(codex_home, tmp_path))
+    assert "changed since it was installed: _exec_path.py" in text and "missing" not in text and "not part of the package" not in text
+    assert "Reinstall the conexus plugin" in text and "approve its hooks again" in text and "does not run" in text
+
+
+def test_a_removed_script_is_named(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/routing/_lib.py").unlink()
+    text = _scripts_texts(_check(codex_home, tmp_path))
+    assert "missing: routing/_lib.py" in text and "changed since" not in text
+
+
+def test_an_extra_file_under_the_scripts_is_named(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/routing/planted.py").write_text("", encoding="utf-8")
+    text = _scripts_texts(_check(codex_home, tmp_path))
+    assert "not part of the package: routing/planted.py" in text and "missing" not in text
+
+
+def test_each_kind_of_change_is_named_in_one_row(home: tuple[Path, Path], tmp_path: Path) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_interpreter.py").write_text("x", encoding="utf-8")
+    (installed / "hooks/scripts/_audience.py").unlink()
+    (installed / "hooks/scripts/new.py").write_text("", encoding="utf-8")
+    rows = [r for r in _check(codex_home, tmp_path) if r.text.startswith("Codex Git guard")]
+    assert len(rows) == 1 and rows[0].level == "warn" and rows[0].review_pending
+    assert all(x in rows[0].text for x in ("_interpreter.py", "_audience.py", "new.py"))
+
+
+def test_a_script_with_windows_line_ends_is_not_a_change(home: tuple[Path, Path], tmp_path: Path) -> None:
+    """A Windows install may hold the package with ``\\r\\n``; the manifest is over ``\\n``."""
+    codex_home, installed = home
+    _config(codex_home, installed)
+    script = installed / "hooks/scripts/_exec_path.py"
+    script.write_bytes(script.read_bytes().replace(b"\n", b"\r\n"))
+    assert _scripts_texts(_check(codex_home, tmp_path)) == ""
+
+
+def test_no_codex_package_gives_no_script_finding(tmp_path: Path) -> None:
+    empty = tmp_path / "empty-home"
+    empty.mkdir()
+    assert _scripts_texts(_check(empty, tmp_path)) == ""
+    (empty / "config.toml").write_text(f'[plugins."{PLUGIN_ID}"]\nenabled = true\n', encoding="utf-8")
+    assert _scripts_texts(_check(empty, tmp_path)) == "", "enabled but not cached: the hooks row says so, this one has nothing to compare"
+
+
+def test_a_package_without_a_manifest_gives_no_script_finding(home: tuple[Path, Path], tmp_path: Path) -> None:
+    """An older package has neither the scripts nor the manifest."""
+    codex_home, installed = home
+    (installed / "hooks/scripts-manifest.json").unlink()
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    assert _scripts_texts(_check(codex_home, tmp_path)) == ""
+
+
+def test_setup_status_shows_the_script_finding_without_a_codex_launcher(home: tuple[Path, Path]) -> None:
+    codex_home, installed = home
+    _config(codex_home, installed)
+    (installed / "hooks/scripts/_exec_path.py").write_text("# edited\n", encoding="utf-8")
+    rows = cd.check(codex=None, home=codex_home)
+    assert "_exec_path.py" in _scripts_texts(rows)
+
+
+def test_the_manifest_lists_exactly_what_the_build_copies() -> None:
+    manifest = json.loads((ROOT / "codex/conexus/hooks/scripts-manifest.json").read_text(encoding="utf-8"))
+    on_disk = {p.relative_to(ROOT / "codex/conexus/hooks/scripts").as_posix() for p in (ROOT / "codex/conexus/hooks/scripts").rglob("*.py")
+               if "__pycache__" not in p.parts}
+    assert set(manifest) == on_disk and len(on_disk) > 1

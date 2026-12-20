@@ -229,7 +229,7 @@ deny object Codex cannot parse, and a hook that outlives its timeout each let th
 `completed`). The guard fails open. `nx-hook` exits 0 on every error. When the script cannot run (missing, no answer
 within 8 s, crash, invalid output) the hook prints a notice that the guard did not run, for a delegated agent's call
 only. When Codex does not run the hook at all (it is not trusted, an upgrade changed the plugin and your approvals lapsed,
-or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. A changed or removed script in the installed package counts as an upgrade: Codex reads the plugin's contents hash, scripts included, and asks for approval again (observed: "plugin contents changed; hook approval required", and the command ran unchecked). The script itself exits 0
+or `nx-hook` is not on the `PATH` Codex starts commands with) nothing runs and nothing prints. A changed or removed script in the installed package counts as an upgrade: Codex reads the plugin's contents hash, scripts included, and asks for approval again (observed: "plugin contents changed; hook approval required", and the command ran unchecked). `nx doctor` compares the installed package's `hooks/scripts` with the `hooks/scripts-manifest.json` the package ships (the sha256 of each script, written by the build) and names each edited, missing or extra file, with the fix: reinstall the plugin, then approve its hooks again in Codex. A package with no manifest, or no installed package, gives no finding. The script itself exits 0
 without a word if its rules fail to load, and notes the error in its `hook.log`.
 
 **Time.** The registration gives the hook 15 s; the verb kills a script that has not answered after 8 s (and the git process
