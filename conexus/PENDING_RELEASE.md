@@ -141,6 +141,8 @@ ONE PATH PER BULLET, on the bullet's FIRST line.
 - `codex/conexus/skills/upgrade/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
 - `codex/conexus/skills/why-was-this-written/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
 - `codex/conexus/skills/writing-nx-skills/full-skill-1.md`: the embedded Codex guidance names the sixth hook, the Git check before a shell command (nexus-e7rm4)
+- `conexus/hooks/scripts/routing/_user_git_seatbelt.py` (nexus-h0krx): a refused file checkout or
+  restore names the safe route: copy the file outside the repository, then write the committed version back.
 
 ## Deferred to the next client release
 

@@ -717,11 +717,21 @@ def decide(command: str, cwd: "str | None") -> "Hit | None":
     return _scan(command, cwd, 0)
 
 
+#: Offered for a refused single-file restore. ``cat-file --filters`` and not ``git show``: ``show`` skips the
+#: repository's filters, so it would write an LFS pointer over the file.
+_RESTORE_ROUTE = (
+    "To restore a file, first copy it outside the repository, then run "
+    "git cat-file --filters <commit>:./<file> > <file>. "
+)
+_RESTORE_LABELS = frozenset({"checkout of a path", "restore"})
+
+
 def deny_text(hit: Hit) -> str:
-    """The short deny: what was stopped, why, and what stays allowed."""
+    """The short deny: what was stopped, why, the safe route where there is one, and what stays allowed."""
+    route = _RESTORE_ROUTE if hit.label in _RESTORE_LABELS else ""
     return (
         f"git {hit.label} was stopped: it can destroy history or uncommitted work that "
-        "cannot be recovered. If you mean it, ask the user to run it. Commit, add, push, "
+        f"cannot be recovered. {route}If you mean it, ask the user to run it. Commit, add, push, "
         "pull, fetch, rebase, merge, branch and tag operations, reset --soft and --mixed "
         "and read-only commands are not blocked."
     )

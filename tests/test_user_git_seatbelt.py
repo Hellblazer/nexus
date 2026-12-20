@@ -423,6 +423,38 @@ def test_deny_text_is_short_and_free_of_the_lexicon():
         assert not LEXICON.search(text), LEXICON.search(text)
 
 
+def test_a_refused_restore_names_the_safe_route_and_no_other_form_does():
+    for label in ("checkout of a path", "restore"):
+        text = sb.deny_text(sb.Hit(label, "state"))
+        assert "first copy it outside the repository" in text
+        assert "git cat-file --filters <commit>:./<file> > <file>" in text
+        assert len(text) < 560, len(text)
+        assert not LEXICON.search(text), LEXICON.search(text)
+    for label in ("checkout -f", "reset --hard", "branch -D/-M", "worktree remove --force"):
+        assert "cat-file" not in sb.deny_text(sb.Hit(label, "state"))
+
+
+def test_the_offered_restore_route_is_allowed_and_applies_the_repository_filters(dirty_repo):
+    """``git show`` would write the stored bytes; here those are lower case and the checked-out file is upper case."""
+    _git(dirty_repo, "config", "filter.up.clean", "tr A-Z a-z")
+    _git(dirty_repo, "config", "filter.up.smudge", "tr a-z A-Z")
+    (dirty_repo / ".gitattributes").write_text("*.up filter=up\n", encoding="utf-8")
+    (dirty_repo / "sub").mkdir()
+    target = dirty_repo / "sub" / "a.up"
+    target.write_bytes(b"HELLO\n")
+    _git(dirty_repo, "add", ".gitattributes", "sub/a.up")
+    _git(dirty_repo, "commit", "-qm", "filtered")
+    target.write_bytes(b"CHANGED\n")
+
+    sub = str(target.parent)
+    assert sb.decide("git checkout -- a.up", sub).label == "checkout of a path"
+    assert sb.decide("cp a.up /elsewhere/a.up && git cat-file --filters HEAD:./a.up > a.up", sub) is None
+    restored = subprocess.run(
+        ["git", "cat-file", "--filters", "HEAD:./a.up"], cwd=sub, capture_output=True, check=True
+    ).stdout
+    assert restored == b"HELLO\n"
+
+
 # ---------------------------------------------------------------------------
 # The real hook argv, no flag on the account
 # ---------------------------------------------------------------------------
@@ -468,7 +500,8 @@ def test_a_dirty_user_checkout_gets_the_short_deny(dirty_repo, no_flag_home):
     out = _hook("git checkout -- f", dirty_repo, no_flag_home)
     assert out["permissionDecision"] == "deny"
     reason = out["permissionDecisionReason"]
-    assert len(reason) < 420 and not LEXICON.search(reason)
+    assert "git cat-file --filters" in reason
+    assert len(reason) < 560 and not LEXICON.search(reason)
 
 
 def test_a_user_branch_delete_gets_the_short_deny(clean_repo, no_flag_home):
