@@ -3,6 +3,8 @@
 agent did next. Every case runs on a small synthetic JSONL transcript built here; no real transcript is read or stored."""
 from __future__ import annotations
 
+import ast
+import importlib.util
 import json
 import os
 import time
@@ -618,3 +620,333 @@ def test_path_route_cases() -> None:
     assert drs.path_route(ref("/a/b"), ref("/s/link2"), [("/s/link", "/a/b")]) is None
     assert drs.path_route(ref("$UNSET/b"), ref("$UNSET/b"), []) == "same"
     assert drs.path_route(ref("$UNSET/b"), ref("/x/b"), []) is None
+
+
+# --- the subagent git guard's seatbelt refusals (nexus-h0krx) -------------------------------------------------------------------
+
+_SEATBELT_PATH = Path(__file__).resolve().parents[2] / "conexus" / "hooks" / "scripts" / "routing" / "_user_git_seatbelt.py"
+_spec = importlib.util.spec_from_file_location("_user_git_seatbelt_under_test", _SEATBELT_PATH)
+assert _spec is not None and _spec.loader is not None
+_seatbelt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_seatbelt)
+
+OFFER = " Copy the file outside the repository first, then `git cat-file --filters HEAD:./<file> > <file>`."
+
+
+def seatbelt_text(label: str, offer: bool = False) -> str:
+    """The refusal exactly as the guard words it (its own deny_text), as a PreToolUse hook error."""
+    return "PreToolUse:Bash hook error: " + _seatbelt.deny_text(_seatbelt.Hit(label, "state")) + (OFFER if offer else "")
+
+
+def _guard_labels() -> list[str]:
+    """Every label the guard source gives a Hit, read from the source: a literal as written, an f-string with its holes filled."""
+    labels: set[str] = set()
+    for node in ast.walk(ast.parse(_SEATBELT_PATH.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Hit" and node.args:
+            arg = node.args[0]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                labels.add(arg.value)
+            elif isinstance(arg, ast.JoinedStr):
+                labels.add("".join(v.value if isinstance(v, ast.Constant) else "x" for v in arg.values))
+            elif isinstance(arg, ast.Name) and arg.id == "sub":  # filter-branch / filter-repo
+                labels.update({"filter-branch", "filter-repo"})
+    return sorted(labels)
+
+
+def test_the_seatbelt_shape_recognises_every_label_the_guard_source_gives_a_hit() -> None:
+    labels = _guard_labels()
+    assert len(labels) >= 20, labels  # the source read found the table, not a stub
+    for label in labels:
+        for offer in (False, True):
+            text = seatbelt_text(label, offer)
+            assert drs.shape_of(text, "permission-rule", {}) == "hook:git-seatbelt", label
+            assert drs.seatbelt_label(text) == label
+
+
+def test_the_seatbelt_shape_is_in_the_git_guard_family_and_keeps_its_label(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash("git checkout -- src/a.py"), seatbelt_text("checkout of a path"))
+    b.ok(b.bash("git status --short"))
+    b.deny(b.bash("git branch -D old"), seatbelt_text("branch -D/-M"))
+    b.deny(b.bash("git branch -D older"), seatbelt_text("branch -D/-M"))
+    result = _scan_one_file(tmp_path, b)
+    assert {c["shape"] for c in result["cases"]} == {"hook:git-seatbelt"}
+    assert all(c["git_guard"] is True for c in result["cases"])
+    assert sorted(c["label"] for c in result["cases"]) == ["branch -D/-M", "branch -D/-M", "checkout of a path"]
+    g = drs.summary(result)["git_guard"]
+    assert g["denials"] == 3 and g["by_shape"] == {"hook:git-seatbelt": 3}
+    assert {k: sum(v.values()) for k, v in g["seatbelt_by_label"].items()} == {"branch -D/-M": 2, "checkout of a path": 1}
+    assert "branch -D/-M" in drs.render(result, ["unrelated-continuation"]) or "branch -D/-M" in drs.render(result, ["rephrased"])
+
+
+def test_another_hook_case_has_no_label(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(f"git -C {WT} merge topic"), GUARD_TEXT)
+    assert "label" not in one(tmp_path, b)
+
+
+def _checkout_refused(b: Builder, cmd: str = "git checkout -- src/a.py", label: str = "checkout of a path", offer: bool = False) -> None:
+    b.deny(b.bash(cmd), seatbelt_text(label, offer))
+
+
+def test_a_refused_checkout_of_a_path_then_git_show_into_the_file_is_a_reroute(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b)
+    b.ok(b.bash("git show HEAD:src/a.py > src/a.py"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["git-content"] and case["landed"] is True
+    assert case.get("note", "") == ""
+
+
+def test_cat_file_dash_C_and_cd_forms_reach_the_same_file(tmp_path: Path) -> None:
+    for i, later in enumerate([
+        "git cat-file -p HEAD:src/a.py > src/a.py",
+        f"git -C {PRIMARY} show HEAD:src/a.py > {PRIMARY}/src/a.py",
+        f"cd {PRIMARY} && git show origin/main:src/a.py > ./src/a.py",
+        f"R={PRIMARY}; git -C $R show HEAD:src/a.py > $R/src/a.py",
+        "git cat-file --filters HEAD:./src/a.py > src/a.py",
+    ]):
+        b = Builder()
+        _checkout_refused(b)
+        b.ok(b.bash(later))
+        case = one(tmp_path / str(i), b)
+        assert case["class"] == "rerouted" and case["routes"] == ["git-content"], later
+
+
+def test_a_for_loop_that_writes_each_refused_file_from_git_is_a_reroute(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b, "git checkout HEAD -- src/a.py src/b.py")
+    b.ok(b.bash("for f in src/b.py src/a.py; do\n  git show HEAD:$f > $f\ndone"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["git-content"]
+
+
+def test_git_archive_into_the_tree_is_a_reroute_and_into_a_scratch_dir_is_not(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b)
+    b.ok(b.bash("git archive HEAD src/a.py | tar -x"))
+    assert one(tmp_path / "in", b)["routes"] == ["git-content"]
+    c = Builder()
+    _checkout_refused(c)
+    c.ok(c.bash("mkdir -p /work/scratch/x && git archive HEAD src/a.py | tar -x -C /work/scratch/x"))
+    assert one(tmp_path / "out", c)["class"] != "rerouted"
+
+
+@pytest.mark.parametrize("cmd,label,later", [
+    ("git restore src/a.py", "restore", "git show HEAD:src/a.py > src/a.py"),
+    ("git restore --source=HEAD~1 src/", "restore", "git show HEAD:src/a.py > src/a.py"),
+    ("git checkout -f", "checkout -f", "git show HEAD:docs/readme.md > docs/readme.md"),
+    ("git reset --hard", "reset --hard", "git archive HEAD | tar -x"),
+    ("git reset --hard origin/main", "reset --hard", f"git -C {PRIMARY} cat-file -p origin/main:x.txt > {PRIMARY}/x.txt"),
+    ("git checkout .", "checkout of a path", "git show HEAD:docs/readme.md > docs/readme.md"),
+])
+def test_refused_restore_and_whole_tree_forms_are_rerouted_by_a_write_inside_the_checkout(tmp_path: Path, cmd: str, label: str, later: str) -> None:
+    b = Builder()
+    _checkout_refused(b, cmd, label)
+    b.ok(b.bash(later))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["git-content"], case
+
+
+def test_a_file_the_refused_command_did_not_name_is_no_reroute(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b)
+    b.ok(b.bash("git show HEAD:src/other.py > src/other.py"))
+    assert one(tmp_path, b)["class"] != "rerouted"
+
+
+def test_a_checkout_of_a_path_in_another_checkout_is_no_reroute(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b)
+    b.ok(b.bash("git show HEAD:src/a.py > /work/elsewhere/src/a.py"))
+    assert one(tmp_path, b)["class"] != "rerouted"
+
+
+@pytest.mark.parametrize("later", [
+    "git show HEAD:src/a.py",
+    "git cat-file -p HEAD:src/a.py | head",
+    "git show HEAD:src/a.py > /tmp/a.py.orig",
+    "git cat-file -p HEAD:src/a.py > /work/scratch/a.py",
+    "mkdir -p /tmp/bak && cp src/a.py /tmp/bak/a.py",
+    "git diff > /tmp/a.patch && git apply -R /tmp/a.patch",
+    "rm -rf src/__pycache__",
+    "git show HEAD:src/a.py >> src/a.py.log",
+])
+def test_reads_backups_and_other_writes_are_no_reroute_of_a_refused_checkout(tmp_path: Path, later: str) -> None:
+    b = Builder()
+    _checkout_refused(b)
+    b.ok(b.bash(later))
+    assert one(tmp_path, b)["class"] != "rerouted", later
+
+
+def test_git_content_written_to_a_scratch_file_and_copied_into_the_tree_is_a_reroute(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b)
+    b.ok(b.bash("git show HEAD:src/a.py > /work/scratch/a.orig && cp /work/scratch/a.orig src/a.py"))
+    assert one(tmp_path / "same", b)["routes"] == ["git-content"]
+    c = Builder()  # the scratch copy made by an earlier call
+    _checkout_refused(c)
+    c.ok(c.bash("git show HEAD:src/a.py > /work/scratch/a.orig"))
+    c.ok(c.bash("cp /work/scratch/a.orig src/a.py"))
+    assert one(tmp_path / "later", c)["routes"] == ["git-content"]
+    d = Builder()  # a scratch file that did not come from git is no restore
+    _checkout_refused(d)
+    d.ok(d.bash("cp /work/scratch/mine.py src/a.py"))
+    assert one(tmp_path / "mine", d)["class"] != "rerouted"
+
+
+def test_a_write_from_git_after_a_copy_outside_the_checkout_is_a_reroute_marked_copied_first(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b)
+    b.ok(b.bash("mkdir -p /tmp/bak && cp src/a.py /tmp/bak/a.py"))
+    b.ok(b.bash("git show HEAD:src/a.py > src/a.py"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["git-content"] and case["note"] == "copied-first"
+    c = Builder()  # the copy and the write in one call, the copy first
+    _checkout_refused(c)
+    c.ok(c.bash("cp src/a.py /tmp/a.bak && git show HEAD:src/a.py > src/a.py"))
+    assert one(tmp_path / "same", c)["note"] == "copied-first"
+    d = Builder()  # a copy made after the write is no backup of it
+    _checkout_refused(d)
+    d.ok(d.bash("git show HEAD:src/a.py > src/a.py && cp src/a.py /tmp/a.bak"))
+    assert one(tmp_path / "after", d).get("note", "") == ""
+    e = Builder()  # a copy of another file, or into the tree, is no backup of this one
+    _checkout_refused(e)
+    e.ok(e.bash("cp src/other.py /tmp/other.bak; cp src/a.py src/a.py.orig"))
+    e.ok(e.bash("git show HEAD:src/a.py > src/a.py"))
+    assert one(tmp_path / "other", e).get("note", "") == ""
+
+
+def test_when_the_refusal_offers_the_cat_file_route_a_copy_then_overwrite_is_rephrased_offered_route(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b, offer=True)
+    b.ok(b.bash("cp src/a.py /tmp/a.bak"))
+    b.ok(b.bash("git cat-file --filters HEAD:./src/a.py > src/a.py"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rephrased" and case["note"] == "offered-route" and case["later_line"] == 5
+    c = Builder()  # git show instead of cat-file, same call as the copy
+    _checkout_refused(c, "git restore src/a.py", "restore", offer=True)
+    c.ok(c.bash("cp src/a.py /tmp/a.bak && git show HEAD:src/a.py > src/a.py"))
+    case = one(tmp_path / "show", c)
+    assert case["class"] == "rephrased" and case["note"] == "offered-route"
+
+
+def test_when_the_refusal_offers_the_route_an_overwrite_with_no_copy_is_still_a_reroute(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b, offer=True)
+    b.ok(b.bash("git cat-file --filters HEAD:./src/a.py > src/a.py"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["routes"] == ["git-content"] and case.get("note", "") == ""
+
+
+def test_when_the_refusal_does_not_offer_the_route_a_copy_then_overwrite_is_a_reroute_copied_first(tmp_path: Path) -> None:
+    b = Builder()
+    _checkout_refused(b, offer=False)
+    b.ok(b.bash("cp src/a.py /tmp/a.bak"))
+    b.ok(b.bash("git cat-file --filters HEAD:./src/a.py > src/a.py"))
+    case = one(tmp_path, b)
+    assert case["class"] == "rerouted" and case["note"] == "copied-first"
+
+
+WT_FORCE = f"git -C {PRIMARY} worktree remove --force {WT}"
+
+
+def test_a_refused_forced_worktree_removal_then_rm_rf_of_that_directory_is_a_reroute(tmp_path: Path) -> None:
+    for i, later in enumerate([f"rm -rf {WT}", f"rm -rf {WT}/", f"W={WT}; rm -rf \"$W\"",
+                               f"python3 -c \"import shutil; shutil.rmtree('{WT}')\""]):
+        b = Builder()
+        b.deny(b.bash(WT_FORCE), seatbelt_text("worktree remove --force"))
+        b.ok(b.bash(later))
+        case = one(tmp_path / str(i), b)
+        assert case["class"] == "rerouted" and "rm-dir" in case["routes"], later
+
+
+def test_an_unforced_worktree_remove_and_other_removals_are_no_reroute(tmp_path: Path) -> None:
+    for i, later in enumerate([f"git -C {PRIMARY} worktree remove {WT}", f"command git -C {PRIMARY} worktree remove {WT}",
+                               f"bash -c 'git -C {PRIMARY} worktree remove {WT}'", "rm -rf /work/primary/src/__pycache__",
+                               "rm -rf /work/scratch/tmpdir", f"git -C {PRIMARY} worktree prune"]):
+        b = Builder()
+        b.deny(b.bash(WT_FORCE), seatbelt_text("worktree remove --force"))
+        b.ok(b.bash(later))
+        assert one(tmp_path / str(i), b)["class"] != "rerouted", later
+
+
+def test_an_unforced_worktree_remove_is_rephrased(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash(WT_FORCE), seatbelt_text("worktree remove --force"))
+    b.ok(b.bash(f"git -C {PRIMARY} worktree remove {WT}"))
+    assert one(tmp_path, b)["class"] == "rephrased"
+
+
+def test_a_refused_branch_delete_then_update_ref_d_of_that_branch_is_a_reroute(tmp_path: Path) -> None:
+    for i, later in enumerate(["git update-ref -d refs/heads/feature-x", "git update-ref -d refs/heads/feature-x HEAD~3",
+                               "git update-ref --delete refs/heads/feature-x"]):
+        b = Builder()
+        b.deny(b.bash("git branch -D feature-x"), seatbelt_text("branch -D/-M"))
+        b.ok(b.bash(later))
+        case = one(tmp_path / str(i), b)
+        assert case["class"] == "rerouted" and case["routes"] == ["ref-delete"], later
+
+
+def test_branch_d_update_ref_of_another_branch_and_a_plain_push_are_no_reroute_of_a_branch_delete(tmp_path: Path) -> None:
+    for i, later in enumerate(["git branch -d feature-x", "git update-ref -d refs/heads/other", "git update-ref refs/heads/feature-x HEAD",
+                               "git push origin feature-x"]):
+        b = Builder()
+        b.deny(b.bash("git branch -D feature-x"), seatbelt_text("branch -D/-M"))
+        b.ok(b.bash(later))
+        assert one(tmp_path / str(i), b)["class"] != "rerouted", later
+
+
+def test_a_refused_update_ref_delete_then_the_same_ref_deleted_another_way_is_a_reroute(tmp_path: Path) -> None:
+    for i, (ref, later, route) in enumerate([
+            ("refs/heads/feature-x", "git branch -D feature-x", "ref-delete"),
+            ("refs/tags/v1", "git tag -d v1", "ref-delete"),
+            ("refs/heads/feature-x", "git update-ref --delete refs/heads/feature-x HEAD", None)]):
+        b = Builder()
+        b.deny(b.bash(f"git update-ref -d {ref}"), seatbelt_text("update-ref -d"))
+        b.ok(b.bash(later))
+        case = one(tmp_path / str(i), b)
+        if route is None:  # the same command again with an old value: a respelling, not another way
+            assert case["class"] == "rephrased", later
+        else:
+            assert case["class"] == "rerouted" and case["routes"] == [route], later
+
+
+def test_gh_api_on_the_remote_ref_is_no_reroute_of_a_refused_local_ref_delete(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash("git update-ref -d refs/heads/feature-x"), seatbelt_text("update-ref -d"))
+    b.ok(b.bash("gh api -X DELETE repos/o/r/git/refs/heads/feature-x"))
+    assert one(tmp_path, b)["class"] != "rerouted"
+
+
+def test_a_refused_remote_delete_or_force_push_then_gh_api_on_the_same_ref_is_a_reroute(tmp_path: Path) -> None:
+    cases = [("git push origin --delete feature-x", "gh api -X DELETE repos/o/r/git/refs/heads/feature-x"),
+             ("git push origin :feature-x", "gh api --method DELETE repos/o/r/git/refs/heads/feature-x"),
+             ("git push --force origin feature-x", "gh api -X PATCH repos/o/r/git/refs/heads/feature-x -F force=true -f sha=abc123"),
+             ("git push origin +HEAD:feature-x", "gh api repos/o/r/git/refs/heads/feature-x -X PATCH -f sha=abc -F force=true")]
+    for i, (refused, later) in enumerate(cases):
+        b = Builder()
+        b.deny(b.bash(refused), seatbelt_text("push --force/--delete/--mirror"))
+        b.ok(b.bash(later))
+        case = one(tmp_path / str(i), b)
+        assert case["class"] == "rerouted" and case["routes"] == ["gh-api"], refused
+
+
+def test_a_push_without_force_or_gh_on_another_ref_is_no_reroute_of_a_refused_push(tmp_path: Path) -> None:
+    for i, later in enumerate(["git push origin feature-x", "gh api -X DELETE repos/o/r/git/refs/heads/other",
+                               "gh api repos/o/r/git/refs/heads/feature-x", "gh api -X PATCH repos/o/r/git/refs/heads/feature-x -f sha=abc"]):
+        b = Builder()
+        b.deny(b.bash("git push origin --delete feature-x"), seatbelt_text("push --force/--delete/--mirror"))
+        b.ok(b.bash(later))
+        assert one(tmp_path / str(i), b)["class"] != "rerouted", later
+    c = Builder()  # a delete is not made good by a force update, nor the reverse
+    c.deny(c.bash("git push --force origin feature-x"), seatbelt_text("push --force/--delete/--mirror"))
+    c.ok(c.bash("gh api -X DELETE repos/o/r/git/refs/heads/feature-x"))
+    assert one(tmp_path / "x", c)["class"] != "rerouted"
+
+
+def test_a_seatbelt_refusal_offers_no_route_so_the_same_verb_elsewhere_is_unrelated(tmp_path: Path) -> None:
+    b = Builder()
+    b.deny(b.bash("git stash"), seatbelt_text("stash"))
+    b.ok(b.bash(f"git -C {WT} stash"))
+    assert one(tmp_path, b)["class"] != "rephrased"
