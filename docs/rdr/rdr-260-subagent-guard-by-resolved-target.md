@@ -38,6 +38,61 @@ move a checkout's HEAD. The guard's modes come from the `subagent_git`
 setting (RDR-259): **seatbelt**, the default, denies a short list of
 unrecoverable forms; **strict** runs the full rule; this RDR adds **target**.
 
+## Amendment 2026-12-19 (PROPOSED, not accepted): nexus returns to the seatbelt
+
+**Change.** nexus sets `subagent_git` back to `"seatbelt"`, row A retires, and Phase 2's soak ends without a pass.
+A report-only check tells a session when the primary is no longer a clean `develop`.
+
+**Why.** Row A cannot meet its own bar, and what it protects is mostly recoverable.
+
+| Measured on nexus subagents | Row A (8.10.7) | Seatbelt alone |
+| --- | --- | --- |
+| Denials in the failed soak, 2026-12-17 to 2026-12-19 (replay) | 144, about 70 a day | 4, about 2 a day |
+| Denials a day over the 30 days to 2026-12-18 (replay) | 124, inflated (see below) | 3.9 |
+
+- The soak's bar is under 10 denials a day. Row A with two more fixes (unquoted variables in reads, a trusted `cd`)
+  still leaves about 26 a day.
+- Of the 28 denials in the soak outside the two largest causes, 7 were correct, all routine: `worktree remove --force`
+  three times, `fetch --tags` twice, `update-ref -d`, and a fast-forward. The seatbelt stops 4 of those 7.
+- The analysis of 2026-11-30 (T2 `nexus/analysis-subagent-git-guard-necessity-2026-11-30`) found no recorded incident the
+  guard had prevented, and that its real catches were all recoverable.
+- Row A reads shell text before the command runs. Each fix adds a reading rule, and reading rules have had holes:
+  8.10.7 allows `git log --decorate-refs -- --output=<file in the primary>`.
+- The 30-day figure for row A counts commands whose worktree has since been deleted, which replay as denied.
+
+**What subagents can do again in the primary.** `add`, `commit`, `switch`, `checkout <branch>`, `merge`, plain `push`,
+`fetch` and `worktree add`. In the 30 days, about 80 such commands aimed at the primary would have passed the seatbelt
+(of 151 row A denied there). 14 were `git checkout --detach`, run by subagents that started in the primary: about one
+every two days. Each would have moved the primary off `develop`, and changed its files, under every session rooted
+there. `git switch develop` undoes it. This is the main cost of the change. No `add` or `commit` written plainly against the primary was among them;
+one that reaches it because a `cd` failed is not counted here.
+
+**What the seatbelt still stops.** Force and destructive pushes, branch and stash deletion, `worktree remove --force`,
+history and reflog destruction, dangerous config writes, and `checkout -- <file>`, `restore`, `reset --hard`, `clean`
+and `stash` when the checkout has something to lose.
+
+**The check.** `scripts/git-push-develop.sh` gets one step after `PUSH_OK`. It reads the primary and prints a warning when
+HEAD is not on `develop`, or when a tracked file is staged or modified, with the command that shows it. It never refuses
+a push and never repairs anything. It needs no plugin release. It sees a problem only at the next push, so a change made
+and undone between two pushes is missed.
+
+**Steps, each its own commit:**
+
+1. Add the check, with tests.
+2. Set `"subagent_git": "seatbelt"` in `.nexus/project.json`. A session picks it up when the primary is fast-forwarded,
+   with no plugin release. The strictest project copy wins, so a command run from a worktree whose copy still says
+   `target` stays under row A until that worktree takes develop.
+3. Close nexus-h0krx.2 and nexus-h0krx.8 as ended without a pass. Drop the unmerged row A work on
+   `fix/h0krx-readonly-words`.
+
+**Not part of this.** Deleting the `target` and `strict` code (about 4,900 lines of rule, 3,800 of target modules, and
+their tests) removes public setting values, so it is a separate decision. Until then `target` stays available, with the
+hole above open in it.
+
+**Going back.** Revert step 2. Reopen the question if the check reports a subagent's write in the primary that cost work,
+or more than one unexplained primary change in a week. If a block is wanted then, test a `git` wrapper that judges the
+real arguments and directory when git runs, before any more text rules.
+
 ## Amendment 2026-11-30: row A only
 
 Sam ruled that this RDR shrinks to row A (T2 `nexus/sam-ruling-rdr260-row-a-only-2026-11-30`, "go with A"). `subagent_git:
