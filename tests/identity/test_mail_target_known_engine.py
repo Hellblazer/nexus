@@ -146,10 +146,17 @@ class TestReply:
     def test_keys_that_are_not_an_object_come_back_as_the_ordinary_error_and_the_claim_stays_ackable(
         self, sender, keys,
     ) -> None:
+        # a plain name: the unknown-identity check does not answer first, so the keys themselves are what is refused
         claim_id, claimant = _claimed_request()
-        msg = tuple_ack(claim_id, claimant, reply={"subspace": "mailbox/i5", "keys": keys, "body": "x"})
-        assert msg.startswith("Error"), msg
-        assert "AttributeError" not in msg and "has no attribute" not in msg, msg
+        msg = tuple_ack(claim_id, claimant, reply={"subspace": f"mailbox/{_uniq('seat-name')}", "keys": keys, "body": "x"})
+        assert msg.startswith("Error") and "reply.keys must be an object" in msg, msg
+        assert tuple_ack(claim_id, claimant).startswith("Acked claim")
+
+    def test_dims_that_are_not_an_object_are_refused_and_the_claim_stays_ackable(self, sender) -> None:
+        claim_id, claimant = _claimed_request()
+        name = _uniq("seat-name")
+        msg = tuple_ack(claim_id, claimant, reply={"subspace": f"mailbox/{name}", "keys": {"to": name}, "dims": "kind=ack", "body": "x"})
+        assert msg.startswith("Error") and "has no attribute" not in msg and "object" in msg, msg
         assert tuple_ack(claim_id, claimant).startswith("Acked claim")
 
     def test_a_reply_to_a_plain_address_asks_the_engine_nothing(self, sender, monkeypatch) -> None:

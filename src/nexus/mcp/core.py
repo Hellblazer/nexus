@@ -9437,6 +9437,9 @@ def _reply_spec_from_tool_arg(reply: dict[str, Any] | None) -> ReplySpec | None:
         raise ValueError("reply.subspace is required")
     if not reply.get("keys"):
         raise ValueError("reply.keys is required and must be non-empty")
+    for field in ("keys", "dims"):
+        if reply.get(field) is not None and not isinstance(reply[field], dict):
+            raise ValueError(f"reply.{field} must be an object, got {type(reply[field]).__name__}")
     return ReplySpec(**reply)
 
 

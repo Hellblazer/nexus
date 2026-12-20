@@ -229,7 +229,7 @@ def check_reply_target(
     record of, and ``mailbox/<session id>``.
 
     Run BEFORE the ack, so a refusal consumes nothing. The address checked is the subspace's and the ``to`` key's
-    (a ``keys`` that is not an object has no ``to``, and is left for the engine's own validation to answer). A session id
+    (a ``keys`` that is not an object has no ``to``, and ``tuple_ack`` refuses it before this runs). A session id
     is always refused: every reader (the prompt drain hook, the channel waiter, ``nx tuple wait``, the Codex wake) reads
     the identity mailbox only. *session_identity* (:func:`identity_session_lookup`'s shape) is read only to name the
     identity the session is bound to, as in :func:`_session_id_refusal`; when it cannot answer the refusal is the plain
