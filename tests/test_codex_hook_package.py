@@ -25,7 +25,7 @@ from nexus.mcp import mail_peek
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEX = ROOT / "codex"
-EVENTS = {"SessionStart", "UserPromptSubmit", "PreCompact", "Stop", "SessionEnd"}
+EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PreCompact", "Stop", "SessionEnd"}
 COMMAND_FIELDS = {"type", "command", "commandWindows", "timeout", "async", "statusMessage", "onFailure", "additionalContextLimit"}
 MCP_FIELDS = {"type", "server", "tool", "input", "timeout", "statusMessage", "onFailure", "additionalContextLimit"}
 SESSION_END_CAP_S = 3  # codex-rs/hooks/src/events/session_end.rs clamps a SessionEnd hook to 1-3 s
@@ -69,7 +69,7 @@ def test_every_handler_has_only_fields_codex_reads_and_an_explicit_whole_second_
         assert isinstance(handler["timeout"], int) and not isinstance(handler["timeout"], bool) and handler["timeout"] > 0, event
         assert handler.get("onFailure", "continue") == "continue", f"{event}: a hook here fails open"
         seen += 1
-    assert seen == 5
+    assert seen == 6
 
 
 def test_command_hooks_run_the_codex_flavoured_nx_hook_verbs() -> None:
@@ -81,8 +81,8 @@ def test_command_hooks_run_the_codex_flavoured_nx_hook_verbs() -> None:
         assert words[0] == "nx-hook" and words[-1] == "--codex" and "commandWindows" not in handler, handler
         assert words[1] in VERB_TABLE, f"{words[1]} is not a verb of this CLI"
         verbs[event] = words[1]
-    assert verbs == {"SessionStart": "codex-session-start", "PreCompact": "codex-compact", "Stop": "codex-stop-review",
-                     "SessionEnd": "codex-session-end"}
+    assert verbs == {"SessionStart": "codex-session-start", "PreToolUse": "codex-git-guard", "PreCompact": "codex-compact",
+                     "Stop": "codex-stop-review", "SessionEnd": "codex-session-end"}
 
 
 def test_the_prompt_hook_is_the_argument_free_mailbox_peek_tool_with_a_whole_second_budget() -> None:
@@ -121,11 +121,11 @@ def test_the_render_is_the_committed_tree(tmp_path: Path) -> None:
 
 def test_no_rendered_text_says_codex_runs_no_hook_that_the_package_registers() -> None:
     """The package registers hooks, so the guidance in every skill cannot say hook events do not apply or that Codex runs no start
-    hook; it says what the five hooks do and that an untrusted one is skipped silently."""
+    hook; it says what the six hooks do and that an untrusted one is skipped silently."""
     stale = ("hook events, channels and automatic session cleanup do not apply", "Codex runs no start hook", "runs no start hook")
     offenders = [str(p.relative_to(ROOT)) for p in (ROOT / "codex").rglob("*.md") if any(s in p.read_text(encoding="utf-8") for s in stale)]
     assert offenders == []
     guidance = (ROOT / "codex" / "conexus" / "hooks" / "guidance.md").read_text(encoding="utf-8")
-    for needle in ("five Codex hooks", "threads-board entry", "mail notice", "checkpoint", "NX_CODEX_REQUIRE_REVIEWS=1", "/hooks",
+    for needle in ("six Codex hooks", "threads-board entry", "mail notice", "checkpoint", "NX_CODEX_REQUIRE_REVIEWS=1", "/hooks",
                    "without a message", "nx doctor"):
         assert needle in guidance, needle

@@ -1,5 +1,5 @@
 {
-  "description": "Conexus session hooks for Codex. The mail check at each prompt, the session guidance, the compaction checkpoint, the review continuation and the T1 flush at session end. Each fails open.",
+  "description": "Conexus session hooks for Codex. The mail check at each prompt, the session guidance, the compaction checkpoint, the review continuation, the subagent Git guard and the T1 flush at session end. Each fails open.",
   "hooks": {
     "SessionStart": [
       {
@@ -23,6 +23,19 @@
             "tool": "mailbox_peek",
             "input": {},
             "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "nx-hook codex-git-guard --codex",
+            "timeout": 10,
+            "statusMessage": "Checking Git use against the project rules"
           }
         ]
       }

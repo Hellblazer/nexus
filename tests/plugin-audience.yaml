@@ -395,6 +395,15 @@ codex_registrations:
   evidence: 'RDR-268: the mail notice at each prompt, from the mailbox_peek tool'
   target_state: as is
   phase: '-'
+- key: PreToolUse nx-hook codex-git-guard --codex
+  event: PreToolUse
+  modules:
+  - nexus.hooks.codex_git_guard
+  audience: EVERY-USER
+  gate: none
+  evidence: 'RDR-268 Gap 2, nexus-e7rm4: runs the Claude plugin''s subagent Git guard unchanged for a delegated Codex child''s shell call (rule U1a/U1b: the project''s or user''s subagent_git setting decides, the seatbelt is the default); the parent thread has no agent_id and passes'
+  target_state: as is
+  phase: '-'
 - key: PreCompact nx-hook codex-compact --codex
   event: PreCompact
   modules:
@@ -600,6 +609,11 @@ modules:
     predicates: []
     not_injected:
       _PASSTHROUGH: a rollout field name the hook reads; never injected
+  nexus.hooks.codex_git_guard:
+    wrapper: none
+    predicates: []
+    not_injected:
+      RULE_SCRIPT: the path of the rule script inside the wheel; never injected
   nexus.hooks.codex_binding:
     wrapper: none
     predicates: []
@@ -961,6 +975,12 @@ constants:
   audience: EVERY-USER
   gate: none
   evidence: The credential guard refuses for everyone; a project adds its own helper text with credential_helper
+  target_state: as is
+  phase: '3'
+- id: nexus.hooks.codex_git_guard:NOT_RUN
+  audience: EVERY-USER
+  gate: none
+  evidence: 'nexus-e7rm4: the system message a Codex user reads when the Git guard could not run, so the guard is not silently absent; neutral text, no project vocabulary'
   target_state: as is
   phase: '3'
 - id: nexus.hooks.codex_session_start:_FIXED_LINES

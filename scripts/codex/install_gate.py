@@ -14,7 +14,7 @@ Steps (each reports its checks):
            ``nexus`` files must equal this tree's, so ``nx-mcp-codex`` and ``nx-mcp-catalog`` come from here.
 2. install ``build_codex_plugins.py --local``, ``codex plugin marketplace add``, ``codex plugin add`` for every plugin.
    hooks   the rendered manifest declares ``extensions["com.openai"].hooks``; Codex's own ``hooks/list`` (``codex app-server``) shows
-           the five conexus hooks loaded from the installed plugin, all untrusted in a fresh home and all trusted once each listed
+           the six conexus hooks loaded from the installed plugin, all untrusted in a fresh home and all trusted once each listed
            hash is written to ``config.toml``; each command hook is run as Codex would (installed ``nx-hook`` on PATH, ``PLUGIN_ROOT``
            set) on a sample input and its output held to the generated output schema of its event.
 3. prompt  ``codex debug prompt-input``: the conexus skills appear namespaced, the user-only skills do not, and no
@@ -416,10 +416,13 @@ class StdioServer:
 # Hooks (RDR-268 Steps 4 and 7)
 
 #: What the conexus hooks file declares: the event names of ``hooks/list`` and how many handlers each has.
-HOOK_EVENTS: dict[str, int] = {"sessionStart": 1, "userPromptSubmit": 1, "preCompact": 1, "stop": 1, "sessionEnd": 1}
+HOOK_EVENTS: dict[str, int] = {"sessionStart": 1, "userPromptSubmit": 1, "preToolUse": 1, "preCompact": 1, "stop": 1, "sessionEnd": 1}
 #: An input for each hook event, with the fields of the generated input schemas (codex-rs/hooks/schema/generated).
 HOOK_SAMPLES: dict[str, dict[str, Any]] = {
     "SessionStart": {"hook_event_name": "SessionStart", "source": "startup", "model": "m", "permission_mode": "default"},
+    # A delegated child's shell call (agent_id) that the guard denies in any project mode: a force push is in the seatbelt's text rules.
+    "PreToolUse": {"hook_event_name": "PreToolUse", "turn_id": "t", "tool_use_id": "u", "model": "m", "permission_mode": "default",
+                   "tool_name": "Bash", "tool_input": {"command": "git push --force origin develop"}, "agent_id": "a1", "agent_type": "default"},
     "PreCompact": {"hook_event_name": "PreCompact", "trigger": "manual", "turn_id": "t", "model": "m"},
     "Stop": {"hook_event_name": "Stop", "turn_id": "t", "stop_hook_active": False, "last_assistant_message": "done", "model": "m",
              "permission_mode": "default"},
@@ -433,7 +436,7 @@ SAMPLE_ROLLOUT_LINE = {"type": "response_item", "payload": {"type": "custom_tool
                                                            "input": "*** Begin Patch\n*** End Patch\n",
                                                            "internal_chat_message_metadata_passthrough": {"turn_id": SAMPLE_TURN}}}
 OUTPUT_SCHEMAS = ROOT / "tests" / "fixtures" / "codex_hooks"
-_EVENT_SLUG = {"SessionStart": "session-start", "PreCompact": "pre-compact", "Stop": "stop", "UserPromptSubmit": "user-prompt-submit"}
+_EVENT_SLUG = {"SessionStart": "session-start", "PreToolUse": "pre-tool-use", "PreCompact": "pre-compact", "Stop": "stop", "UserPromptSubmit": "user-prompt-submit"}
 
 
 def hook_problems(manifest: Mapping[str, Any], hooks_file: Mapping[str, Any], listed: list[dict[str, Any]], installed: Path) -> list[str]:
@@ -856,6 +859,9 @@ class Gate:
                     if event == "Stop" and not problems:
                         problems += [] if (json.loads(done.stdout or "{}").get("decision") == "block") else [
                             "the Stop hook did not continue an edit turn that dispatched no review, so its output was never checked"]
+                    if event == "PreToolUse" and not problems:
+                        denied = (json.loads(done.stdout or "{}").get("hookSpecificOutput") or {}).get("permissionDecision") == "deny"
+                        problems += [] if denied else ["the Git guard did not deny a child's force push, so its output was never checked"]
                     if event == "SessionStart":
                         context = (json.loads(done.stdout).get("hookSpecificOutput") or {}).get("additionalContext", "") if not problems else ""
                         problems += [] if "Running this workflow in Codex" in context and "location of this" not in context else [
@@ -864,7 +870,7 @@ class Gate:
                           done.returncode == 0 and not problems, f"exit {done.returncode}; {problems or 'output ok'}; {done.stderr.strip()[-200:]}")
                     ran += 1
         r.count("hook scripts run", ran)
-        r.add("hooks", "every command hook of the file was run", ran == 4, f"{ran} of 4")
+        r.add("hooks", "every command hook of the file was run", ran == 5, f"{ran} of 5")
 
     # -- step 3: what the model sees -----------------------------------------------------------------------------
 

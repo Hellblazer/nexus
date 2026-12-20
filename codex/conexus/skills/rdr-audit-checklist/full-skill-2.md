@@ -1,6 +1,10 @@
 Part 2 of 2 of rdr-audit-checklist
 This part ends with the line `End of skill rdr-audit-checklist`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+## Management Subcommands
+
+Three management subcommands let users and agents inspect scheduled audits from inside Codex without shelling out to OS primitives manually. They read triggers a user installed by hand (a launchd job named `com.nexus.rdr-audit.<project>.90d` or a cron line containing `rdr-audit`);  nothing in the plugin or the CLI creates one, so on most machines `list` prints `No audits scheduled`. Invoked as the first positional argument: `$conexus:rdr-audit list`, `$conexus:rdr-audit status <project>`, etc. If the first token is not one of the reserved subcommand words, the argument is treated as a project name and the skill routes to the default audit-dispatch flow instead.
+
 ### Safety Split (core user-protection invariant)
 
 All three subcommands are **read-only**: `list`, `status`, `history`

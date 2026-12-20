@@ -658,7 +658,7 @@ def test_the_codex_hooks_file_is_in_the_manifest(manifest, codex_hooks_json) -> 
     """RDR-268 Step 4: the Codex package registers hooks the Claude plugin's lint never saw. Every registration of
     ``codex/conexus/hooks/hooks.json`` names its audience and implementing module, and the manifest names no hook the file lacks."""
     assert am.codex_problems(manifest, codex_hooks_json, ROOT) == []
-    assert len(am.codex_registrations(codex_hooks_json)) == len(manifest["codex_registrations"]) == 5
+    assert len(am.codex_registrations(codex_hooks_json)) == len(manifest["codex_registrations"]) == 6
 
 
 def test_a_codex_registration_with_no_entry_or_a_stale_one_fails(manifest, codex_hooks_json) -> None:

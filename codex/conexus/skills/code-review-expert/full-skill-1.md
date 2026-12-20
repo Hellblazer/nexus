@@ -43,14 +43,15 @@ arrives as the user's next message. Do not go on as if you had an answer.
 
 Codex allows four active agents in all, and the one you are counts as one, so at most three children run at once. Preserve independent review requirements
 and report missing capabilities. Claude permissions, Claude model names, Claude
-hook events and channels do not apply here. This package registers five Codex hooks of its own: at the start of a thread
+hook events and channels do not apply here. This package registers six Codex hooks of its own: at the start of a thread
 (the Codex notes and your threads-board entry), at each prompt (the mail notice),
+before a shell command (the project's Git rules for a dispatched agent's writes and pushes),
 before a compaction (a checkpoint that the next thread start restores), at stop (a
 review check, off unless `NX_CODEX_REQUIRE_REVIEWS=1`) and at session end (a flush
 of flagged scratch, best effort). Codex runs a hook only after the user trusts it
 and skips an untrusted one without a message. When `nx doctor` reports pending review,
 point the user to **Review hooks** if offered, or to `/hooks` inside the interactive Codex CLI.
-In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all five hooks.
+In desktop chat `/hooks` sends a message. Even a version-only upgrade can require review of all six hooks.
 This package registers no hook at the start of a dispatched agent (whether the thread-start hook runs in a spawned child was not tested), so such an agent gets what its brief says.
 
 Verify the Nexus service and scope before writes. T1 can reset on reconnect.
@@ -207,20 +208,6 @@ grep -r "catch\|throws\|Result\|Optional" --include="*.java" src/ | head -20
 
 # Naming conventions, look at analogous implementations in the same package
 grep -r "class.*Service\|class.*Handler\|class.*Manager" --include="*.java" src/
-
-# Style patterns for the feature being reviewed
-grep -r "similar-method-or-concept" --include="*.java" src/
-```
-
-If the project's code collection has been re-indexed with small chunks, supplement
-with semantic search for conceptual patterns:
-
-mcp__nexus__search(query="error handling patterns in this module", corpus="code", limit=10
-
-Use Grep as the primary path; the search tool as a supplement for conceptual queries when
-cross-file pattern discovery cannot be expressed as a grep.
-
-After establishing the pattern baseline, proceed to review the code against the discovered conventions.
 
 
 

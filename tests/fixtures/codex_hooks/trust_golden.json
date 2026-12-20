@@ -1,5 +1,5 @@
 {
- "codex": "0.177.4 hooks/list currentHash, declaration half",
+ "codex": "0.177.4 hooks/list currentHash, declaration half (PreToolUse: 0.179.0-alpha.5.1)",
  "hooks": {
   "PreCompact": {
    "group": {
@@ -12,6 +12,20 @@
     ]
    },
    "hash": "sha256:a99ae661b1cb15d8bbd449213d2acd2b19ecd7674f2c9f72a7c460bd2c4f8877"
+  },
+  "PreToolUse": {
+   "group": {
+    "hooks": [
+     {
+      "command": "nx-hook codex-git-guard --codex",
+      "statusMessage": "Checking Git use against the project rules",
+      "timeout": 10,
+      "type": "command"
+     }
+    ],
+    "matcher": "Bash"
+   },
+   "hash": "sha256:9af161e1822f29ddd5a0766f6d3f9c4fb598daaf60d270cf835e8870ddaa22af"
   },
   "SessionEnd": {
    "group": {

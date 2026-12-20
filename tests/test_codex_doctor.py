@@ -108,7 +108,7 @@ def test_every_hook_trusted_is_one_ok_row(home: tuple[Path, Path], tmp_path: Pat
     codex_home, installed = home
     _config(codex_home, installed)
     rows = _check(codex_home, tmp_path)
-    assert "5 conexus hooks trusted" in _texts(rows, "ok")
+    assert "6 conexus hooks trusted" in _texts(rows, "ok")
     assert not [r for r in rows if r.level == "warn"]
 
 
@@ -117,7 +117,7 @@ def test_a_fresh_home_leaves_every_hook_untrusted_and_says_what_that_costs(home:
     _config(codex_home, installed, trust=set())
     rows = _check(codex_home, tmp_path)
     warned = _texts(rows, "warn")
-    assert "5 untrusted" in warned and "SessionStart" in warned and "Stop" in warned and "without a message" in warned
+    assert "6 untrusted" in warned and "SessionStart" in warned and "Stop" in warned and "without a message" in warned
     assert "/hooks" in warned
     assert not [r for r in rows[1:] if r.level == "ok" and "hooks trusted" in r.text], "an all-untrusted listing reports no ok hook row"
 
@@ -127,7 +127,7 @@ def test_some_untrusted_names_them_and_counts_the_trusted(home: tuple[Path, Path
     _config(codex_home, installed, skip={"Stop", "SessionEnd"})
     rows = _check(codex_home, tmp_path)
     assert "2 untrusted (SessionEnd, Stop)" in _texts(rows, "warn")
-    assert "3 of 5 conexus hooks trusted" in _texts(rows, "ok")
+    assert "4 of 6 conexus hooks trusted" in _texts(rows, "ok")
 
 
 def _assert_review(text: str, reason: str) -> None:
@@ -201,7 +201,7 @@ def test_pending_review_keeps_the_setup_result_and_never_runs_codex(
     assert config.read_bytes() == before
 
 
-def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_them(
+def test_version_only_refresh_invalidates_all_six_approvals_without_rewriting_them(
         home: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     codex_home, installed = home
     root = codex_home / "plugins/cache/nexus-plugins/conexus"
@@ -220,7 +220,7 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
     monkeypatch.setattr(plugin_lockstep, "wheel_version", lambda: "8.10.1")
     monkeypatch.setattr(cd, "find_codex", lambda: Path("/bin/codex"))
     monkeypatch.setattr(cd, "_run", _run())
-    assert "5 conexus hooks trusted" in cd.render(cd.check(codex=cd.find_codex()))
+    assert "6 conexus hooks trusted" in cd.render(cd.check(codex=cd.find_codex()))
     new = root / "8.10.1"
 
     def run(argv, **kwargs):
@@ -243,7 +243,7 @@ def test_version_only_refresh_invalidates_all_five_approvals_without_rewriting_t
     assert (new / "hooks/hooks.json").read_bytes() == hooks
     answer = _first_run.codex_status_answer(setup_tools.NOTHING_MISSING)
     for text in (first, upgrade(), answer, cd.render(cd.check(codex=cd.find_codex()))):
-        _assert_review(text or "", "5 changed since trusted")
+        _assert_review(text or "", "6 changed since trusted")
     assert "service unavailable" in _first_run.codex_status_answer("service unavailable")
     assert config.read_bytes() == before
 
@@ -253,7 +253,7 @@ def test_a_changed_plugin_file_distrusts_every_hook(home: tuple[Path, Path], tmp
     _config(codex_home, installed)
     (installed / "hooks" / "guidance.md").write_text("changed\n", encoding="utf-8")
     rows = _check(codex_home, tmp_path)
-    assert "5 changed since trusted" in _texts(rows, "warn")
+    assert "6 changed since trusted" in _texts(rows, "warn")
     assert "hooks trusted" not in _texts(rows, "ok")
 
 
@@ -270,7 +270,7 @@ def test_a_changed_declaration_distrusts_that_hook_only(home: tuple[Path, Path],
     (codex_home / "config.toml").write_text(re.sub(r'trusted_content_hash = "[^"]+"', f'trusted_content_hash = "{current}"', text),
                                             encoding="utf-8")
     rows = _check(codex_home, tmp_path)
-    assert "1 changed since trusted (Stop)" in _texts(rows, "warn") and "4 of 5" in _texts(rows, "ok")
+    assert "1 changed since trusted (Stop)" in _texts(rows, "warn") and "5 of 6" in _texts(rows, "ok")
 
 
 def test_an_approval_without_a_content_hash_is_not_claimed_trusted(home: tuple[Path, Path], tmp_path: Path) -> None:
@@ -331,7 +331,7 @@ def test_an_event_codex_did_not_ship_is_never_reported_trusted(home: tuple[Path,
     rows = _check(codex_home, tmp_path)
     assert "1 for an event this check does not know (FutureEvent)" in _texts(rows, "warn")
     assert "/hooks" in _texts(rows, "warn")
-    assert "5 of 6 conexus hooks trusted" in _texts(rows, "ok"), "the unknown event is not among the trusted"
+    assert "6 of 7 conexus hooks trusted" in _texts(rows, "ok"), "the unknown event is not among the trusted"
 
 
 def test_the_known_events_are_the_ones_the_schema_fixtures_cover() -> None:
@@ -522,7 +522,7 @@ def test_the_declaration_hash_is_what_a_real_codex_reported() -> None:
     (``hooks/list`` ``currentHash``, the part before the slash), so the doctor's re-implementation is checked against a value it did
     not compute. The install gate repeats the comparison live, with the content hash, on every run."""
     golden = json.loads((ROOT / "tests" / "fixtures" / "codex_hooks" / "trust_golden.json").read_text(encoding="utf-8"))["hooks"]
-    assert len(golden) == 5
+    assert len(golden) == 6
     for event, entry in golden.items():
         assert cd.declaration_hash(event, entry["group"], entry["group"]["hooks"][0]) == entry["hash"], event
 

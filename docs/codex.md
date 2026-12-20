@@ -113,8 +113,8 @@ belong to Claude Code. Codex exposes those workflows and agent roles as
 
 ### Trust the hooks
 
-The conexus plugin registers five Codex hooks: session notes, the mail check at each
-prompt, a checkpoint before a compaction, an optional review check at stop, and a
+The conexus plugin registers six Codex hooks: session notes, the mail check at each
+prompt, a Git check before a dispatched agent's shell command, a checkpoint before a compaction, an optional review check at stop, and a
 flush of flagged scratch at session end. Codex runs a plugin hook only after you
 trust it, and it skips an untrusted hook without a message, so a fresh install has
 none of them running. If setup, upgrade or `nx doctor` says **hook review pending**,
@@ -133,7 +133,7 @@ Conexus is installed. Only you can approve its hooks in Codex.
 4. Confirm the hooks show as **Active**, start a fresh session and run `nx doctor`.
 
 Codex checks the plugin contents as well as each hook declaration. Even changing
-only the version in `plugin.json` can invalidate all five approvals, as it did
+only the version in `plugin.json` can invalidate all six approvals, as it did
 from 8.10.0 to 8.10.1. Setup and upgrade leave the saved approvals alone.
 Four hooks also need `nx-hook` on the `PATH` Codex uses. Check `command -v nx-hook`
 in a login shell. The prompt hook uses MCP. [MCP hosts](mcp-hosts.md#hooks-and-trusting-them) lists each hook.
@@ -190,7 +190,7 @@ missing from your `PATH`, use the bundled Codex executable from the Desktop app.
    `CODEX_HOME` as Desktop.
 2. If a `nx codex wake` watcher is running, stop it: it keeps sending the
    notice of the version it started under. Quit and reopen Desktop,
-   [review the five Conexus hooks](#trust-the-hooks),
+   [review the six Conexus hooks](#trust-the-hooks),
    and check their saved status with `nx doctor`.
 3. Open the actual receiving thread and run one ordinary turn (the SessionStart
    hook runs on that turn). For Desktop
@@ -418,7 +418,7 @@ and the rules in [MCP hosts](mcp-hosts.md#servers-in-your-own-codex-config-nx-co
   its turn.
 - **Claude-only parts.** Claude's hook events, automatic dispatch, channel
   notifications and Tool Spill do not apply in Codex. The package registers
-  five hooks of its own, which you [trust](#trust-the-hooks) before they run.
+  six hooks of its own, which you [trust](#trust-the-hooks) before they run.
 - **Serena.** Activate your project in Serena explicitly.
 
 ## Troubleshooting

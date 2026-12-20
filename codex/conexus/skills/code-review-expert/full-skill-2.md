@@ -1,6 +1,20 @@
 Part 2 of 2 of code-review-expert
 This part ends with the line `End of skill code-review-expert`. If this output begins with `Warning: truncated output`, or does not end with that line, it was cut: stop, and read the file again in line ranges.
 
+# Style patterns for the feature being reviewed
+grep -r "similar-method-or-concept" --include="*.java" src/
+```
+
+If the project's code collection has been re-indexed with small chunks, supplement
+with semantic search for conceptual patterns:
+
+mcp__nexus__search(query="error handling patterns in this module", corpus="code", limit=10
+
+Use Grep as the primary path; the search tool as a supplement for conceptual queries when
+cross-file pattern discovery cannot be expressed as a grep.
+
+After establishing the pattern baseline, proceed to review the code against the discovered conventions.
+
 ## The tree under review
 
 You share the tree with its author and usually with a second reviewer. Read it
