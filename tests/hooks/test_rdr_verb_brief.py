@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """``nexus.hooks.rdr_verb`` after SessionStart progressive disclosure (T2 nexus/design-sessionstart-progressive-disclosure-2026-11-20).
 
-A healthy RDR tree is silent at session start: its count line is the ``rdr`` topic of ``nx brief``
-(:func:`nexus.hooks.rdr_verb.brief_lines`), built from the same summary the hook builds its remedy lines from. What still prints
+A healthy RDR tree is silent at session start: its count line is built and not printed (the ``rdr`` topic of ``nx brief``
+was removed, nexus-hczdo). What still prints
 at session start is every line that asks for an action or says a check was cut short: the not-indexed verdict and remedy, the
 unknown-index-state verdict, the late-T2 note, and the unchecked-fix pointers. The rest of the verb is tested in
 ``tests/hooks/test_rdr_verb.py``.
@@ -75,53 +75,23 @@ def test_not_indexed_still_prints_the_count_line_and_the_remedy_at_session_start
     assert f"Run: nx index repo {root}" in out
 
 
-def test_brief_lines_carry_the_count_and_the_remedy_but_not_the_fix_check(rdr_hook_mod, tmp_path, monkeypatch) -> None:
+def test_a_not_indexed_tree_prints_the_remedy_but_not_the_fix_check_pointer_when_nothing_was_edited(rdr_hook_mod, tmp_path, monkeypatch) -> None:
     mod = rdr_hook_mod
     root = _rdr_tree(tmp_path)
     _stub_tree(mod, monkeypatch, root, indexed=False, statuses={"1": "draft"})
-    monkeypatch.setattr(mod, "_load_gated_commits", lambda repo: {"1": "abcdef0"})
+    monkeypatch.setattr(mod, "_load_gated_commits", lambda repo: {})
     monkeypatch.setattr(mod, "_load_gated_blobs", lambda repo: {})
-    monkeypatch.setattr(mod, "_unchecked_fix_edits", lambda *a, **k: pytest.fail("the brief does not run the fix check"))
-    lines = mod.brief_lines()
+    monkeypatch.setattr(mod, "configure_hook_logging", lambda: None)
+    lines = mod._summary().lines
     assert lines[0] == f"RDR: 1 documents (1 RDRs: 1 draft) in {_RDR_REL} but NOT indexed.", lines
     assert any("Run: nx index repo" in ln for ln in lines)
 
 
-def test_brief_lines_are_empty_without_an_rdr_tree_and_leave_no_run_state_behind(rdr_hook_mod, tmp_path, monkeypatch) -> None:
-    mod = rdr_hook_mod
-    monkeypatch.setattr(mod, "_repo_root", lambda: tmp_path)
-    assert mod.brief_lines() == []
-    root = _rdr_tree(tmp_path / "other")
-    _stub_tree(mod, monkeypatch, root, indexed=True)
-    assert mod.brief_lines()
-    assert mod._run_deadline is None and not mod._T2_PENDING
-
-
-# ── the brief never reconfigures the caller's logging; the hook does ──────────────────────────────────────────
-
-
-def test_brief_lines_never_configure_hook_logging_and_run_does(rdr_hook_mod, tmp_path, monkeypatch) -> None:
-    """``nx brief rdr`` runs in the CLI and, many times, in the MCP server, whose logging sink hook-mode setup would replace.
-    Pinned at the caller (``_summary(configure_logging=False)``), not only at the callee: reverting either call to the default
-    turns this red."""
+def test_the_hook_verb_configures_its_own_logging_before_it_starts_workers(rdr_hook_mod, tmp_path, monkeypatch) -> None:
     mod = rdr_hook_mod
     root = _rdr_tree(tmp_path)
     _stub_tree(mod, monkeypatch, root, indexed=True)
     configured: list[str] = []
     monkeypatch.setattr(mod, "configure_hook_logging", lambda: configured.append("hook"))
-    assert mod.brief_lines()
-    assert configured == [], "brief_lines reconfigured the process's logging"
     mod.run(None)
-    assert configured == ["hook"], "the hook verb must configure its own logging before it starts workers"
-
-
-def test_brief_lines_survive_a_configure_hook_logging_that_raises(rdr_hook_mod, tmp_path, monkeypatch) -> None:
-    mod = rdr_hook_mod
-    root = _rdr_tree(tmp_path)
-    _stub_tree(mod, monkeypatch, root, indexed=True)
-
-    def boom() -> None:
-        raise AssertionError("configure_hook_logging called from brief_lines")
-
-    monkeypatch.setattr(mod, "configure_hook_logging", boom)
-    assert mod.brief_lines()[0].startswith("RDR: 1 documents")
+    assert configured == ["hook"]

@@ -2,9 +2,9 @@
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
 """The one detector for a ``bd`` that is installed but has no beads database (GH #1689).
 
-Three readers tell that case from a ``bd`` that is broken, and each must say which it saw: the console's needs-sam read
-(``nexus.console.routes.threads``: "skipped", not "error"), the ``nx brief beads`` topic (``nexus.hooks.session_context``)
-and the ``nx command-context`` preamble (``nexus.commands.command_context``). They share this module so the sentinel has
+Two readers tell that case from a ``bd`` that is broken, and each must say which it saw: the console's needs-sam read
+(``nexus.console.routes.threads``: "skipped", not "error") and the ``nx command-context`` preamble
+(``nexus.commands.command_context``). They share this module so the sentinel has
 one owner. Stdlib only: the SessionStart hook module imports it and stays import-light.
 """
 from __future__ import annotations

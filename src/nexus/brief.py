@@ -1,33 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
-"""``nx brief <topic>``: the reference context SessionStart no longer injects, on demand.
+"""``nx brief <topic>``: reference context SessionStart does not inject, on demand.
 
 Design of record: T2 nexus/design-sessionstart-progressive-disclosure-2026-11-20 (approved by Sam 2026-11-20). SessionStart
-used to inject 7-9 KB on resume, clear and fork, about half of it reference context (the T2 memory scan, ready beads and the
-bd primer, the capabilities block, the Knowledge Map, the RDR count). The hook now prints the rules and the state of THIS
-session, plus one static index line (``nexus.hooks.session_context.BRIEF_INDEX_LINE``); each of those blocks is a topic here,
-loaded by the model or the person when the work calls for it.
+used to inject 7-9 KB on resume, clear and fork, about half of it reference context. The hook now prints the rules and the
+state of THIS session, plus one static index line (``nexus.hooks.session_context.BRIEF_INDEX_LINE``). The 30-day usage review
+(T2 nexus/sessionstart-pd-usage-review-2026-12-20) found the topics memory, beads, caps, map and rdr loaded by one session on
+one day, and Sam removed them on 2026-12-20 (nexus-hczdo): ``bd ready``, ``memory_search``, ``collection_list`` and the search
+tools answer the same questions. ``me`` is the one topic left.
 
-* One source. Every topic renders through the function the hook used (``nexus.hooks.session_context``,
-  ``nexus.hooks.rdr_verb.brief_lines``): there is no copy to drift, and a brief is versioned with the code. The CLI verb
-  (:mod:`nexus.commands.brief`) and the MCP tool (``brief`` in :mod:`nexus.mcp.core`) call :func:`render` and print its text.
+* The CLI verb (:mod:`nexus.commands.brief`) and the MCP tool (``brief`` in :mod:`nexus.mcp.core`) call :func:`render` and
+  print its text. A topic that does not exist (a removed one included) answers ``ok=False`` and lists the live topics.
 * Fail safe. :func:`render` never raises: a topic that breaks answers ``ok=False`` and one line saying so. What a session
   must see to work safely stays at session start and is not a topic: the T2 reachability line (nexus-8fvp2), ``bd prime``
-  where the beads plugin is off (nexus-dg7i6.4), the T1 contract, the threads due, the notes line. The full-prefix MCP rule
-  in ``caps`` is carried by CLAUDE.md and AGENTS.md. A brief that fails costs a session context, not those.
+  where the beads plugin is off (nexus-dg7i6.4), the T1 contract, the threads due, the notes line.
 * ``me`` is this seat's own standing context, the ``startup`` note of its T2 project ``identity/<id>``. It is printed for the
   session to read and decide on; nothing here, and nothing in the SessionStart hook, executes a note. Notes are data.
 * One usage record per call: a ``brief_load`` structlog event and one JSON line in ``<config>/logs/brief.log`` (through
   :mod:`nexus.hooks.usage_log`, which rotates it at 1 MB). Each carries ``topic``, ``ok``, ``bytes``, ``source`` (``cli`` or
   ``mcp``), ``session_id`` and ``repo``. SessionStart writes one ``session_start`` line per start into the same file: the
-  denominator. The CLI logs at WARNING with no file sink, so a structlog line alone would never reach a review. The
-  30-day review: owner marginalia; due 30 days after the release that ships this change; retire a topic loaded in under 5% of
-  sessions, and promote one loaded in over 60% back to the always-on block.
+  denominator. The CLI logs at WARNING with no file sink, so a structlog line alone would never reach a review.
 """
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Any, NamedTuple
 
 import click
@@ -43,11 +39,6 @@ TOPICS: tuple[str, ...] = session_context.BRIEF_TOPICS
 
 #: One line each, for ``nx brief`` with no topic and the MCP tool description.
 TOPIC_HELP: dict[str, str] = {
-    "memory": "T2 notes of this project: titles, newest first, with snippets (the scan SessionStart used to print)",
-    "beads": "ready beads, and a short usage primer when the beads plugin is off for this project",
-    "caps": "notes on the nexus tools: search filters, MCP prefix, pagination, enrich commands",
-    "map": "the Knowledge Map: topic labels per collection for this repo (nx context refresh builds it)",
-    "rdr": "RDR counts by status and whether docs/rdr is indexed, with the remedy when it is not",
     "me": "this seat's own startup note (identity notes titled startup), printed for you to read and act on",
 }
 
@@ -78,44 +69,6 @@ def index_text() -> str:
         "Context that SessionStart does not inject. Ask for a topic with `nx brief <topic>` "
         f"(or the `brief` MCP tool):\n{rows}"
     )
-
-
-def _project_dir(cwd: str) -> Path:
-    """The project the hook keyed T2 and bd by: ``CLAUDE_PROJECT_DIR``, else the working directory."""
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR", cwd)).resolve()
-
-
-def _text(lines: list[str]) -> str:
-    return "\n".join(lines).strip()
-
-
-def _memory(cwd: str) -> str:
-    return _text(session_context._render_t2_memory(str(_project_dir(cwd)))) or (
-        "memory: nothing to show (no repo here, or no T2 notes for it)"
-    )
-
-
-def _beads(cwd: str) -> str:
-    if not session_context.which("bd"):
-        return "beads: `bd` is not on PATH, so there is no ready list to show"
-    return _text(session_context._render_beads(_project_dir(cwd))) or "beads: nothing to show (`bd ready` printed nothing)"
-
-
-def _caps(cwd: str) -> str:  # noqa: ARG001 — every topic takes the cwd; this one is static
-    return _text(session_context._build_capabilities_block())
-
-
-def _map(cwd: str) -> str:
-    # The cache is keyed by the process cwd, not CLAUDE_PROJECT_DIR: that is what `nx context refresh` wrote it under.
-    return _text(session_context._render_knowledge_map(cwd)) or (
-        "map: no Knowledge Map cache for this repo; `nx context refresh` builds one"
-    )
-
-
-def _rdr(cwd: str) -> str:  # noqa: ARG001 — the RDR tree is found from the process cwd by the hook's own helper
-    from nexus.hooks import rdr_verb  # noqa: PLC0415 — deferred: only this topic pays for the verb's imports
-
-    return _text(rdr_verb.brief_lines()) or "rdr: no RDR directory in this repo"
 
 
 def _own_notes_project() -> str:
@@ -200,7 +153,7 @@ def _record(topic: str, result: BriefResult, source: str, cwd: str) -> None:
         return
 
 
-_RENDERERS = {"memory": _memory, "beads": _beads, "caps": _caps, "map": _map, "rdr": _rdr, "me": _me}
+_RENDERERS = {"me": _me}
 
 
 def render(topic: str, *, cwd: str | None = None, source: str = "cli") -> BriefResult:

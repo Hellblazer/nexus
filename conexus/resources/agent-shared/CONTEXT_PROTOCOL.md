@@ -18,7 +18,7 @@ These agents **MUST proactively search** for context before starting:
 
 **Search Sources in Order**:
 1. **Bead**: where the project has a `.beads/` directory, `bd show <id>` for task context, design field, dependencies
-2. **Project Infrastructure**: the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart prints only an index (read the rest on demand with `nx brief <topic>` or the `brief` tool)
+2. **Project Infrastructure**: the SubagentStart hook injects T2 memory context into a dispatched agent; SessionStart does not print T2 notes (read them with `memory_get` or `memory_search`, and ready beads, where the project tracks work in beads, with `bd ready`)
 3. **T3 store**: mcp__plugin_conexus_nexus__search( `query="[topic]", corpus="knowledge", limit=5`
 4. **Catalog link graph**: `mcp__plugin_conexus_nexus__query( question="[topic]", follow_links="implements" )` — the `query` tool automatically boosts results from documents with precise `implements` links
 5. **T2 memory**: mcp__plugin_conexus_nexus__memory_get( `project="{project}", title="ACTIVE_INDEX.md"`

@@ -16,21 +16,21 @@ nexus/design-sessionstart-progressive-disclosure-2026-11-20).** The rules and th
 of THIS session, and one index line: the T1 contract, the threads due, the one
 identity-notes line (RDR-253 Step 6 part 3), the fire-only T2 reachability line, ``bd
 prime`` where the beads plugin is off for the project, ONE static index line naming ``nx
-brief <topic>`` and when to load it, and the nexus-1if7b hygiene block. The reference
-blocks that used to follow (the T2 memory scan, ``bd ready``, the capabilities block, the
-RDR-072 L1 Knowledge Map) are rendered by the functions below on demand: ``nx brief`` and
-the ``brief`` MCP tool (:mod:`nexus.brief`) call them, so there is one source and no second
-copy. The hook no longer runs the scan, ``bd ready`` or ``nx``. It still spawns ``git`` once
+brief me``, and the nexus-1if7b hygiene block. The reference blocks that used to follow (the
+T2 memory scan, ``bd ready``, the capabilities block, the RDR-072 L1 Knowledge Map, the RDR
+count) are gone; ``nx brief`` keeps only the ``me`` topic (:mod:`nexus.brief`), and the rest is
+read with ``bd ready``, ``memory_search``, ``collection_list`` and the search tools. The hook
+no longer runs the scan, ``bd ready`` or ``nx``. It still spawns ``git`` once
 (the repo name), calls T2 for the reachability probe, and, with a session id, calls
 ``board_due`` and ``identity_notes`` (both read T2). It stats the Knowledge Map cache's mtime
 for the hygiene block and reads nothing from it.
 
-What did NOT move behind a brief, because it is a rule or a failure signal and not context:
-the T2 reachability line (nexus-8fvp2: a T2 that cannot be reached is never silent), and
-``bd prime`` for a project whose beads plugin is off (nexus-dg7i6.4: its only primer). What
-did move and is not repeated at start: the full-prefix MCP rule in the capabilities block
-(``mcp__plugin_conexus_nexus__``), which CLAUDE.md and AGENTS.md carry. The index line is
-static, so a failing ``nx brief`` costs a session that context and never the rest.
+What stayed at start because it is a rule or a failure signal and not context: the T2
+reachability line (nexus-8fvp2: a T2 that cannot be reached is never silent), and ``bd prime``
+for a project whose beads plugin is off (nexus-dg7i6.4: its only primer). The full-prefix MCP
+rule from the old capabilities block (``mcp__plugin_conexus_nexus__``) is carried by CLAUDE.md
+and AGENTS.md. The index line is static, so a failing ``nx brief`` costs a session that
+context and never the rest.
 
 **"Move, do not rewrite" (RDR-215 Approach item 9).** The body below is
 carried mechanically from the script: same helper functions, same control
@@ -65,7 +65,7 @@ than silently folded in:
 
 **Payload: the session id only.** The script never read stdin -- it
 resolved everything from ``CLAUDE_PROJECT_DIR``/``os.getcwd()`` and local
-environment variables (the renders ``nx brief`` calls still do; the hook itself reads ``os.getcwd()`` for the hygiene check). Since nexus-ct74m ``run`` reads one payload field,
+environment variables (the hook itself reads ``os.getcwd()`` for the hygiene check). Since nexus-ct74m ``run`` reads one payload field,
 ``session_id``, to find the session's threads board entry and print its due
 threads (``nexus.hooks.board_due``); a payload without one prints no such
 section. Like the identity-notes line's ``identity_notes``, that module is imported
@@ -120,50 +120,13 @@ NX_TIMEOUT = int(os.environ.get('NX_TIMEOUT', '10'))
 BD_TIMEOUT = int(os.environ.get('BD_TIMEOUT', '5'))
 
 
-#: The topics of ``nx brief`` / the ``brief`` MCP tool, in index order (:mod:`nexus.brief` renders them). Held here, with the
-#: index line, because this module is stdlib-only and prints the line on every start.
-BRIEF_TOPICS: tuple[str, ...] = ("memory", "beads", "caps", "map", "rdr", "me")
+#: The topics of ``nx brief`` / the ``brief`` MCP tool (:mod:`nexus.brief` renders them). Held here, with the index line,
+#: because this module is stdlib-only and prints the line on every start.
+BRIEF_TOPICS: tuple[str, ...] = ("me",)
 
-#: The ONE line SessionStart prints for everything that moved behind ``nx brief``. Static: it names no state, so it cannot
-#: fail, and a brief that does not load leaves the session without that context, never without a rule.
-BRIEF_INDEX_LINE: str = (
-    "More on demand (`nx brief <topic>` or the `brief` MCP tool): "
-    "beads (ready, bd usage) before choosing work; memory (T2 titles), map (topic labels) before researching; "
-    "caps (tool notes) | rdr (RDR counts) | me (your startup note)"
-)
-
-#: nexus-sby49.3 (I2): the line's parts, so the two topics that need data are named only where the data is. The
-#: full line above is these five joined, and is what a project with a ``.beads/`` directory and an RDR directory gets.
-_INDEX_HEAD: str = "More on demand (`nx brief <topic>` or the `brief` MCP tool): "
-_INDEX_BEADS: str = "beads (ready, bd usage) before choosing work; "
-_INDEX_CORE: str = "memory (T2 titles), map (topic labels) before researching; caps (tool notes)"
-_INDEX_RDR: str = " | rdr (RDR counts)"
-_INDEX_ME: str = " | me (your startup note)"
-
-
-def _has_beads(project_dir: Path) -> bool:
-    """The beads topic is named where the project tracks work in beads: a ``.beads/`` directory with ``bd`` on PATH (plan
-    S2-1). Names a topic more often than it must on any doubt: a data gate that fails shows the line it always showed."""
-    try:
-        return (project_dir / ".beads").is_dir() and which("bd")
-    except Exception:  # noqa: BLE001 — a gate that cannot be read leaves the topic in
-        return True
-
-
-def _has_rdr_dir(project_dir: Path) -> bool:
-    """The rdr topic is named where the project has an RDR directory (``docs/rdr``, or its ``.nexus.yml`` path)."""
-    try:
-        from nexus.hooks.rdr_verb import _rdr_dir  # noqa: PLC0415 — deferred: only this gate pays for the verb's imports
-
-        return _rdr_dir(project_dir).is_dir()
-    except Exception:  # noqa: BLE001 — a gate that cannot be read leaves the topic in
-        return True
-
-
-def brief_index_line(project_dir: Path) -> str:
-    """The ONE index line for *project_dir*: ``beads`` and ``rdr`` only where the project has beads or an RDR directory."""
-    return (_INDEX_HEAD + (_INDEX_BEADS if _has_beads(project_dir) else "") + _INDEX_CORE
-            + (_INDEX_RDR if _has_rdr_dir(project_dir) else "") + _INDEX_ME)
+#: The ONE line SessionStart prints for what is on demand. Static: it names no state, so it cannot fail, and a brief that
+#: does not load leaves the session without that context, never without a rule.
+BRIEF_INDEX_LINE: str = "More on demand (`nx brief me` or the `brief` MCP tool): me (your startup note)"
 
 
 def debug(msg: str) -> None:
@@ -225,41 +188,6 @@ def run_command(args: list[str], timeout: int, cwd: str | None = None) -> str | 
     return None
 
 
-#: Ready-beads render caps (nexus-h33x8.5 fix-pass, VERIFICATION 1 combined
-#: budget): was 10 lines / 500 chars each, uncapped total. An overflow
-#: count line replaces the lines dropped, so the trim is visible rather
-#: than a silent truncation.
-_READY_BEADS_MAX_LINES = 5
-_READY_BEADS_MAX_CHARS = 160
-
-
-def _render_ready_beads(
-    ready_output: str | None,
-    *,
-    max_lines: int = _READY_BEADS_MAX_LINES,
-    max_chars: int = _READY_BEADS_MAX_CHARS,
-) -> list[str]:
-    """Render the ``## Ready Beads`` block from raw ``bd ready`` stdout.
-
-    Pure function (no subprocess call) so the combined SessionStart byte
-    budget can be tested against a representative fixture string instead
-    of live, daily-varying ``bd ready`` output (nexus-h33x8.5 fix-pass).
-    Returns ``[]`` for empty/None input — caller appends nothing.
-    """
-    if not ready_output:
-        return []
-    all_lines = ready_output.split("\n")
-    shown = all_lines[:max_lines]
-    lines = ["## Ready Beads", "```"]
-    lines.extend(line[:max_chars] for line in shown)
-    overflow = len(all_lines) - len(shown)
-    if overflow > 0:
-        lines.append(f"… ({overflow} more — `bd ready` for full list)")
-    lines.append("```")
-    lines.append("")
-    return lines
-
-
 #: nexus-mtheb: the top-level T1 contract, first in the SessionStart context.
 #: T1 inter-agent use was designed five times and faded each time; the survey of
 #: 2026-11-01 found 0 T1 writes in ~45 dispatches across 9 sessions, with the
@@ -290,62 +218,12 @@ def _t1_top_lines(payload: object) -> list[str]:
     return list(_T1_TOP_LINES)
 
 
-def _build_capabilities_block() -> list[str]:
-    """Static ``## nx Capabilities`` reference lines.
-
-    Condensed (nexus-h33x8.5 fix-pass, VERIFICATION 1 combined budget)
-    from the original prose-heavy form — every distinct backtick-quoted
-    token (tool name, flag, example) is preserved; only connective prose
-    ("MCP tool", "for metadata filtering", a second redundant prefix
-    example) was cut. Pure/static so it is directly measurable and
-    testable without a subprocess.
-    """
-    return [
-        "## nx Capabilities",
-        "",
-        '`search` MCP tool: `where="KEY>=VALUE"` filter, `cluster_by="semantic"` '
-        'grouping, `topic="Label"` scoping, `where="section_type!=references"` '
-        "noise filter (results carry `chunk_text_hash`)",
-        "`query` MCP tool: document-level, catalog-aware (`author`, `content_type`, "
-        "`subtree`, `follow_links`, `depth`), taxonomy-boosted",
-        "`nx_answer` MCP tool: reduce many documents (minutes); `search`/`query`: lookups (seconds)",
-        "`answer_plan_save`/`answer_plan_search` MCP tools: T2 library of nx_answer's retrieval plans (never implementation plans)",
-        "`scratch` MCP tool: T1, shared with this session's subagents (see the T1 block above)",
-        "`search`/`links`/`link` MCP tools (nexus-catalog): metadata-first; "
-        "`chash:` spans preferred for link creation",
-        "`nx enrich bib COLLECTION` (Semantic Scholar) | `nx enrich aspects "
-        "COLLECTION` (aspects)",
-        "Pagination: search/store_list/memory_search page; footer shows `offset=N`",
-        "MCP prefix: `mcp__plugin_conexus_nexus__` "
-        "(e.g. `mcp__plugin_conexus_nexus__search`)",
-        "",
-    ]
-
-
-def _render_t2_memory(cwd: str) -> list[str]:
-    """The ``## T2 Memory (Active Project)`` block for the repo at *cwd*: the project name from ``git rev-parse
-    --show-toplevel``, the body from :func:`nexus.hooks.t2_prefix_scan.scan` in-process (bead nexus-b5ugt: no plugin path
-    is resolved). ``[]`` when *cwd* is not in a repo or the scan found nothing. Carried from the hook; the caller decides
-    whether ``nx`` is available, as :mod:`nexus.brief` runs inside it."""
-    toplevel = run_command(['git', 'rev-parse', '--show-toplevel'], timeout=5, cwd=cwd)
-    project_name = Path(toplevel).name if toplevel else None
-    if not project_name:
-        return []
-    from nexus.hooks.t2_prefix_scan import scan  # noqa: PLC0415 — deferred: only a real T2 section pays the import
-
-    memory_output = scan(project_name, configure_logging=False)
-    if not memory_output:
-        return []
-    return ["## T2 Memory (Active Project)", memory_output, ""]
-
-
 def _render_bd_prime(project_dir: Path) -> list[str]:
     """``bd prime``, when the beads plugin's own hook will not run (nexus-dg7i6.4).
 
     A project can disable the beads plugin to drop its skill-listing entries; its one load-bearing contribution, the
     SessionStart ``bd prime``, is printed here instead. ``[]`` outside a beads repo, with the plugin on, or when the
-    primer is empty. It runs ``bd prime`` on its own: SessionStart no longer runs ``bd ready`` before it, and
-    ``nx brief beads`` calls it after its own ``bd ready``."""
+    primer is empty. It runs ``bd prime`` on its own: SessionStart does not run ``bd ready`` before it."""
     cwd = str(project_dir)
     try:
         if (project_dir / '.beads').is_dir():
@@ -358,38 +236,6 @@ def _render_bd_prime(project_dir: Path) -> list[str]:
     except Exception:  # noqa: BLE001 — a hook must never fail; keep the sections already gathered
         debug("bd prime section skipped")
     return []
-
-
-def _render_beads(project_dir: Path) -> list[str]:
-    """The ``## Ready Beads`` block, then ``bd prime`` when it applies. ``[]`` when ``bd`` is not on PATH, or when ``bd
-    ready`` ran clean and listed nothing.
-
-    A ``bd`` that ran and did NOT list answers one line saying why, never ``[]`` (GH #1689: "printed nothing" reached an
-    agent for a bd that had exited 1 for want of a database). No database is told apart from a failure by the one detector
-    (:mod:`nexus.beads_state`) the console's needs-sam read also uses."""
-    if not which('bd'):
-        debug("bd command not found")
-        return []
-    from nexus.util.nx_argv import argv_off_cwd  # noqa: PLC0415 - stdlib-only, function-level so the hook module itself stays import-light
-
-    try:
-        argv = argv_off_cwd(['bd', 'ready'])
-    except FileNotFoundError:
-        return ["beads: `bd` was not found on PATH outside the project directory"]
-    proc, problem = _spawn(argv, BD_TIMEOUT, str(project_dir))
-    if proc is None:
-        return [f"beads: `bd ready` {problem}"]
-    if proc.returncode != 0:
-        from nexus.beads_state import NO_BEADS_DATABASE_NOTE, failure_summary, is_no_beads_database  # noqa: PLC0415 — deferred: only a failed bd pays
-
-        if is_no_beads_database(proc.stderr, proc.stdout):
-            return [f"beads: {NO_BEADS_DATABASE_NOTE}; nothing to show"]
-        return [f"beads: `bd ready` failed ({failure_summary(proc.returncode, proc.stderr, proc.stdout)})"]
-    lines = _render_ready_beads(proc.stdout.strip() or None)
-    # A bd that just failed or timed out on `bd ready` is not asked again (returned above); one that ran clean and listed
-    # nothing is asked for its primer (it used to be skipped, because the runner could not tell the two apart).
-    lines.extend(_render_bd_prime(project_dir))
-    return lines
 
 
 def _knowledge_map_path(cwd: str) -> str:
@@ -405,21 +251,6 @@ def _knowledge_map_path(cwd: str) -> str:
     )
     per_repo = os.path.join(config_dir, "context", f"{repo_name}-{repo_hash}.txt")
     return per_repo if os.path.exists(per_repo) else os.path.join(config_dir, "context_l1.txt")
-
-
-def _render_knowledge_map(cwd: str) -> list[str]:
-    """The RDR-072 L1 Knowledge Map: the cache file, verbatim, or ``[]`` when there is none or it cannot be read."""
-    try:
-        path = _knowledge_map_path(cwd)
-        if os.path.exists(path):
-            # UTF-8 as written; the locale default is cp1252 on Windows (nexus-3fme8).
-            with open(path, encoding="utf-8") as f:
-                context_l1 = f.read().strip()
-            if context_l1:
-                return [context_l1, ""]
-    except Exception:  # noqa: BLE001 — carried: a hook must never fail
-        pass  # Non-fatal — hook must never fail
-    return []
 
 
 def repo_names(cwd: str) -> tuple[str, str]:
@@ -457,7 +288,7 @@ def _t2_reachability_lines(project: str) -> list[str]:
 
 
 def _record_session_start(session_id: str, repo: str, source: str) -> None:
-    """One ``session_start`` line in the usage file: the denominator for the 30-day ``nx brief`` review."""
+    """One ``session_start`` line in the usage file: the denominator for the ``nx brief`` usage record."""
     from nexus.hooks import usage_log  # noqa: PLC0415 — deferred with the rest of the optional work
 
     usage_log.append("session_start", session_id=session_id, repo=repo, source=source)
@@ -465,7 +296,7 @@ def _record_session_start(session_id: str, repo: str, source: str) -> None:
 
 def run(payload: dict | None) -> HookResult:
     """Run the SessionStart context hook: the T1 contract, the due threads, the identity-notes line, the fire-only T2
-    line, ``bd prime`` where the beads plugin is off, the one ``nx brief`` index line, and the hygiene block.
+    line, ``bd prime`` where the beads plugin is off, the one ``nx brief me`` index line, and the hygiene block.
 
     Carried from ``session_start_hook.py``'s ``main()``: the ``HookResult`` return in place of ``print()``/``sys.exit(0)``
     is the one structural deviation. Everything that is reference context (T2 memory, ready beads, the bd primer, the
@@ -505,7 +336,7 @@ def run(payload: dict | None) -> HookResult:
     output_lines.extend(_render_bd_prime(project_dir))
 
     # --- Everything else is on demand: one static line names it ---
-    output_lines.append(brief_index_line(project_dir))
+    output_lines.append(BRIEF_INDEX_LINE)
 
     # --- Hygiene (nexus-1if7b) — actionable maintenance signals ---
     # Strict "in moderation" surface: emit a section only when there's

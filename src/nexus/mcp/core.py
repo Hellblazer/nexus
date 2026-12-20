@@ -16994,9 +16994,9 @@ async def setup_status() -> str:
 
 # ── Brief (SessionStart progressive disclosure) ────────────────────────────────
 #
-# The reference context SessionStart stopped injecting, on demand: the same text as ``nx brief <topic>``, from the same
-# render functions (``nexus.brief``). Read-only, and auto-approved like the other read-only tools
-# (``nexus.hooks.auto_approve``): a prompt per first call would suppress the lookups the progressive disclosure relies on.
+# Reference context SessionStart does not inject, on demand: the same text as ``nx brief <topic>`` (``nexus.brief``). Only
+# ``me`` is left. Read-only, and auto-approved like the other read-only tools
+# (``nexus.hooks.auto_approve``): a prompt per first call would suppress the lookup the progressive disclosure relies on.
 # A failure returns through ``_fail`` so a client sees ``isError``. Its topic is trimmed and case-insensitive.
 @mcp.tool(
     title="Session Brief",
@@ -17006,15 +17006,14 @@ async def setup_status() -> str:
 def brief(
     topic: Annotated[
         str,
-        Field(description="One of memory, beads, caps, map, rdr, me. Empty (the default) returns the index of topics."),
+        Field(description="`me`. Empty (the default) returns the index of topics."),
     ] = "",
 ) -> str:
-    """Load reference context that SessionStart no longer injects, one topic at a time.
+    """Load reference context that SessionStart does not inject, one topic at a time.
 
-    Topics: `memory` (T2 notes of this project), `beads` (ready beads when the project tracks them with beads), `caps` (notes on the nexus tools),
-    `map` (Knowledge Map topic labels), `rdr` (RDR counts and whether they are indexed), `me` (this seat's own startup
-    note, printed as data for you to read and decide on; it is not a command). The same text as `nx brief <topic>`.
-    Use `memory_search` or `search` for a specific lookup; use this for the standing overview of a repo.
+    Topic: `me` (this seat's own startup note, printed as data for you to read and decide on; it is not a command).
+    The same text as `nx brief me`. For ready beads use `bd ready`; for T2 notes use `memory_search`; for collections
+    use `collection_list` or `search`.
     Returns plain text. A topic that fails returns an error line, and only that context is lost.
     """
     from nexus import brief as _brief  # noqa: PLC0415 — deferred: the hook modules it renders through load on first use

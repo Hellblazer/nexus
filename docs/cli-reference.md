@@ -6037,26 +6037,21 @@ A `#`, `##` or `###` heading starts a thread; fields before any heading belong t
 
 ## nx brief
 
-Reference context that SessionStart no longer injects, on demand (progressive disclosure: SessionStart prints the T1 contract, the threads due, one identity-notes line, a warning when T2 is unreachable, `bd prime` where the beads plugin is off, and one index line saying when to load each topic; the rest is a topic here). Each topic prints what the hook used to inject, rendered by the same code, for the repo in the working directory. The `brief` MCP tool returns the same text.
+Reference context that SessionStart does not inject, on demand. SessionStart prints the T1 contract, the threads due, one identity-notes line, a warning when T2 is unreachable, `bd prime` where the beads plugin is off, and one index line naming the one topic left. The `brief` MCP tool returns the same text. The topics `memory`, `beads`, `caps`, `map` and `rdr` were removed (nexus-hczdo): use `memory_search`, `bd ready`, `collection_list` and the search tools instead.
 
 ```
 nx brief [TOPIC]
 ```
 
-With no `TOPIC`, prints the topics and what each holds.
+With no `TOPIC`, prints the topics and what each holds. A removed topic is a usage error naming the topics that are left.
 
 | Topic | Prints |
 |-------|--------|
-| `memory` | T2 notes of this project: titles, newest first, with snippets |
-| `beads` | Ready beads (`bd ready`), and the `bd prime` usage primer when the beads plugin is off for this project |
-| `caps` | notes on the nexus tools: search filters, the MCP tool prefix, pagination, enrich commands |
-| `map` | The Knowledge Map for this repo (the cache `nx context refresh` writes) |
-| `rdr` | RDR counts by status and whether `docs/rdr` is indexed, with the remedy when it is not |
 | `me` | This seat's startup note: the entry titled `startup` in the identity's own project (`identity/<id>`), printed as data for you to read and decide on. Nothing executes it. Says so in one line when the session has no identity or the note does not exist; for a note that does not exist, a seat is told the `nx memory put --mine` command, and any other caller is given the identity guard's own reason for refusing it that write (an ephemeral and a delegated identity get different wording, and a lookup the engine did not answer prints a "could not confirm" line); if the lookup itself fails the line carries a neutral hint |
 
-A topic that cannot be produced prints one line saying why on stderr and exits 1; the other topics are unaffected. Every call appends one JSON line (`ts`, `event` of `brief_load`, `topic`, `ok`, `bytes`, `source`, `session_id`, `repo`) to `<config>/logs/brief.log`, and every SessionStart appends one `session_start` line (`ts`, `session_id`, `repo`, `source`) to the same file: the denominator. Past 1 MB the file moves to `brief.log.1` (replacing an older one) and a new file starts; two processes crossing the cap together can lose or duplicate a line, which a usage count tolerates.
+A topic that cannot be produced prints one line saying why on stderr and exits 1. Every call appends one JSON line (`ts`, `event` of `brief_load`, `topic`, `ok`, `bytes`, `source`, `session_id`, `repo`) to `<config>/logs/brief.log`, and every SessionStart appends one `session_start` line (`ts`, `session_id`, `repo`, `source`) to the same file: the denominator. Past 1 MB the file moves to `brief.log.1` (replacing an older one) and a new file starts; two processes crossing the cap together can lose or duplicate a line, which a usage count tolerates.
 
-**The 30-day review.** Owner: marginalia. Due: 30 days after the release that ships this change. Count, per topic, the distinct non-empty `session_id`s with a `brief_load` line over the distinct non-empty `session_id`s with a `session_start` line, for the repos that matter (`repo` is the main repository's name, the same for every worktree of it). A `brief_load` from the MCP tool carries the session id the MCP server started with, so a load after a `/clear` counts under the pre-clear id. Retire a topic loaded in under 5% of sessions; promote one loaded in over 60% back to the always-on block.
+**The 30-day review** (2026-12-20) found memory, beads, caps, map and rdr loaded by one session on one day, and they were removed; the usage record stays so the same count can be run on `me`.
 
 ---
 
@@ -6080,7 +6075,7 @@ nx context show
 |------|-------------|
 | `--global` | Generate a single global cache (all collections) instead of per-repo |
 
-The per-repo cache is stored at `~/.config/nexus/context/<repo>-<hash>.txt`. The global cache (via `--global`) is at `~/.config/nexus/context_l1.txt`. `nx context show`, `nx brief map` and the SessionStart hygiene check resolve the per-repo path first, falling back to the global file; the SubagentStart hook no longer falls back to it (`nexus.hooks.subagent_start`) and reads only the per-repo cache. The cache is automatically regenerated after `nx taxonomy discover` and `nx index repo`.
+The per-repo cache is stored at `~/.config/nexus/context/<repo>-<hash>.txt`. The global cache (via `--global`) is at `~/.config/nexus/context_l1.txt`. `nx context show` and the SessionStart hygiene check resolve the per-repo path first, falling back to the global file; the SubagentStart hook no longer falls back to it (`nexus.hooks.subagent_start`) and reads only the per-repo cache. The cache is automatically regenerated after `nx taxonomy discover` and `nx index repo`.
 
 ---
 

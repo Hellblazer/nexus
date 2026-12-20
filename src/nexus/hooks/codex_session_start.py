@@ -44,7 +44,7 @@ _FIXED_LINES: str = """
 - Mail: a mail notice naming the sender and a message reference appears at the start of a prompt when mail is waiting
   (the `mailbox_peek` hook); it never carries a body. Read, claim and acknowledge through the mailbox skill and `mcp__nexus__tuple_in`.
 - T1 scratch is shared by every thread of this conversation tree; put what a sub-agent needs there and name the id in its brief.
-- `nx brief <topic>` (or the `brief` tool) loads reference on demand: beads, memory, map, caps, rdr, me.
+- `nx brief me` (or the `brief` tool) loads your startup note on demand.
 - This hook adds a start-of-thread note only. It does not enforce anything: a missing hook, an untrusted hook or a hook that
   fails leaves the session running without it.
 """

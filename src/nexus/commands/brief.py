@@ -10,10 +10,9 @@ from nexus.hooks.session_context import BRIEF_TOPICS
 @click.command("brief")
 @click.argument("topic", required=False, type=click.Choice(BRIEF_TOPICS, case_sensitive=False))
 def brief_cmd(topic: str | None) -> None:
-    """Print context SessionStart does not inject: T2 memory titles, ready beads, tool notes, the Knowledge Map, the RDR count, or your startup note.
+    """Print context SessionStart does not inject: your startup note (topic `me`).
 
-    With no TOPIC, lists the topics. Each topic prints the same text the SessionStart hook used to inject, from the
-    same code, for the repo in the working directory.
+    With no TOPIC, lists the topics.
     """
     from nexus import brief  # noqa: PLC0415 — deferred: keeps CLI startup light
 

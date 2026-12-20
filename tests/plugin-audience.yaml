@@ -810,38 +810,8 @@ constants:
   phase: '2'
 - id: nexus.hooks.session_context:BRIEF_INDEX_LINE
   audience: EVERY-USER
-  gate: data
-  evidence: 'I2: the whole index line; brief_index_line() names beads and rdr only where the project has them'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_HEAD
-  audience: EVERY-USER
   gate: none
-  evidence: 'I2: the always-on part of the index line'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_CORE
-  audience: EVERY-USER
-  gate: none
-  evidence: 'I2: the always-on part of the index line'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_ME
-  audience: EVERY-USER
-  gate: none
-  evidence: 'I2: the always-on part of the index line'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_BEADS
-  audience: EVERY-USER
-  gate: data
-  evidence: 'I2: named only where the project has .beads/ and bd is on PATH'
-  target_state: as is
-  phase: '2'
-- id: nexus.hooks.session_context:_INDEX_RDR
-  audience: EVERY-USER
-  gate: data
-  evidence: 'I2: named only where the project has an RDR directory'
+  evidence: 'one static line naming only the me topic (nexus-hczdo); the data gates for beads and rdr went with those topics'
   target_state: as is
   phase: '2'
 - id: nexus.hooks.subagent_stop_t1_nudge:NUDGE

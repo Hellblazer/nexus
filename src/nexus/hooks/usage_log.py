@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (c) 2026 Hal Hildebrand. All rights reserved.
-"""The usage file behind the 30-day review of ``nx brief`` topics: ``<config>/logs/brief.log``, one JSON object a line.
+"""The usage file behind the review of ``nx brief`` topics: ``<config>/logs/brief.log``, one JSON object a line.
 
 Two events share it, written through :func:`append`: ``brief_load`` (one per ``nx brief`` / MCP ``brief`` call, with the
 topic, the session id and the repo) and ``session_start`` (one per SessionStart, the denominator for "loaded in N% of

@@ -440,8 +440,7 @@ def test_guidance_imperative_does_not_tell_sessions_to_use_the_step_log_tool():
 
 
 class TestRdrFactsGateFailsClosed:
-    """The SessionStart gate leaves the bullet out when the probe cannot read the project directory, as SubagentStart's gate does
-    (``session_context._has_rdr_dir`` names the index topic on any doubt; this gate must not)."""
+    """The SessionStart gate leaves the bullet out when the probe cannot read the project directory, as SubagentStart's gate does."""
 
     def test_a_probe_that_raises_leaves_the_bullet_out(self, monkeypatch, tmp_path):
         (tmp_path / "docs" / "rdr").mkdir(parents=True)

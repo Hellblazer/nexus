@@ -104,7 +104,7 @@ def _run_bd(args: list[str], root: Path) -> tuple[str, str]:
 
     *note* is empty when ``bd`` ran and exited 0 (*stdout* may still be empty: a database with no rows).  Otherwise it
     says why there is no list: ``bd`` is not installed, it timed out, it has no database here (the one detector,
-    :mod:`nexus.beads_state`, that the console and ``nx brief`` share), or it failed with its own first line.  A false
+    :mod:`nexus.beads_state`, that the console shares), or it failed with its own first line.  A false
     "unavailable or no results" is what GH #1689 removed: the preamble used to drop the exit code and stderr.
     """
     try:

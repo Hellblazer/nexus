@@ -9,7 +9,9 @@ History. nexus-h33x8.5 first held this sum under 6,000 bytes against a 12,817-by
 7-9 KB on resume, clear and fork (the reference blocks: the T2 memory scan, ready beads, the bd primer, the capabilities
 block, the Knowledge Map and the RDR count were half of it). SessionStart progressive disclosure (T2
 nexus/design-sessionstart-progressive-disclosure-2026-11-20, approved by Sam) moved those blocks behind ``nx brief <topic>``
-and lowered the ceilings here to the measured values, so the total cannot creep back unnoticed.
+and lowered the ceilings here to the measured values, so the total cannot creep back unnoticed. The topics memory, beads, caps, map and rdr were removed on Sam's ruling of 2026-12-20 (nexus-hczdo), which took the
+hook's index line from 227 B to 80 B. The topics memory, beads, caps, map and rdr were removed on Sam's ruling of 2026-12-20 (nexus-hczdo), which took the
+hook's index line from 227 B to 80 B.
 
 What is counted, per start (the always-on set):
 
@@ -17,7 +19,7 @@ What is counted, per start (the always-on set):
   largest conditional block absent would not be a budget), the stale-process probe mocked for determinism.
 * the context hook: the REAL ``session_context.run`` output, with the one identity-notes line at its worst case (six titles at
   the 60-character cut and the capped overflow note, through the real render) and no threads due. That is the T1 contract,
-  the notes line, the one static ``nx brief`` index line, and nothing else; the hygiene block fires only on a stale cache.
+  the notes line, the one static ``nx brief me`` index line, and nothing else; the hygiene block fires only on a stale cache.
 * sn's static ``session-start-section.md``: a plain file read, and not ours, so it is counted separately in the bounded sum.
 * a ``/clear`` start also prints the RDR-253 Step 6 resume line, at its 400-byte cap plus the blank line before it.
 
@@ -53,9 +55,10 @@ _CLEAR_COMBINED_BUDGET_BYTES = 3600
 #: guidance 1,900 B + hook 1,279 B + sn static 1,143 B = 4,322 B. Rounded up by about 1.3%.
 _BOUNDED_SESSIONSTART_BUDGET_BYTES = 4380
 
-#: The hook's own always-on output with the notes line at its worst case: 1,279 B (T1 contract 603 B, the notes line at its
-#: 300 B cap, the 227 B index line with its when-to-load clause, joins). The figure that says the reference blocks stayed out.
-_HOOK_ALWAYS_ON_BUDGET_BYTES = 1340
+#: The hook's own always-on output with the notes line at its worst case: 1,099 B (T1 contract, the notes line at its 300 B
+#: cap, the 80 B index line that names only ``me``, joins), down from 1,248 B before nexus-hczdo removed the other five topics.
+#: The ceiling is the measured value plus about 5%, and the floor assertion below (0.9 of it) fails when the text shrinks again.
+_HOOK_ALWAYS_ON_BUDGET_BYTES = 1160
 
 #: The conditional lines' allowances (see the module docstring). Each is its cap plus the join before it.
 _T2_LINE_ALLOWANCE = t2_prefix_scan.REACHABILITY_LINE_MAX + 1
@@ -148,7 +151,7 @@ def test_combined_sessionstart_total_stays_under_its_ceiling(monkeypatch, tmp_pa
     combined = guidance_bytes + hook_bytes
     assert combined < _COMBINED_BUDGET_BYTES, (
         f"combined SessionStart total {combined}B (guidance {guidance_bytes}B + context hook {hook_bytes}B) "
-        f">= budget {_COMBINED_BUDGET_BYTES}B: move reference context behind `nx brief` instead of raising the ceiling"
+        f">= budget {_COMBINED_BUDGET_BYTES}B: drop reference context instead of raising the ceiling"
     )
     assert combined > _COMBINED_BUDGET_BYTES * 0.9, (
         f"{combined}B is far under {_COMBINED_BUDGET_BYTES}B: the ceiling is no longer the measured value, so it no longer "
@@ -157,14 +160,14 @@ def test_combined_sessionstart_total_stays_under_its_ceiling(monkeypatch, tmp_pa
 
 
 def test_the_context_hook_prints_only_the_always_on_set(monkeypatch, tmp_path: Path) -> None:
-    """The hook's own output: the T1 contract, the notes line, the index line. Nothing that moved behind ``nx brief`` is in it,
+    """The hook's own output: the T1 contract, the notes line, the index line. Nothing that used to sit behind ``nx brief`` is in it,
     and its size is held where the reference blocks cannot return."""
     out = _real_hook_output(monkeypatch, tmp_path)
     assert _bytes(out) < _HOOK_ALWAYS_ON_BUDGET_BYTES, f"{_bytes(out)}B >= {_HOOK_ALWAYS_ON_BUDGET_BYTES}B"
     assert _bytes(out) > _HOOK_ALWAYS_ON_BUDGET_BYTES * 0.9, f"{_bytes(out)}B: re-measure and lower the ceiling"
     lines = [ln for ln in out.split("\n") if ln]
     assert lines[0].startswith("## T1:") and lines[-1] == session_context.BRIEF_INDEX_LINE
-    assert "before choosing work" in lines[-1], "the index line carries its when-to-load clause"
+    assert "`nx brief me`" in lines[-1], "the index line names the one topic left"
     for moved in ("## T2 Memory", "## Ready Beads", "## nx Capabilities", "## Knowledge Map"):
         assert moved not in out
 
