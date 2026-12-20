@@ -1500,10 +1500,23 @@ wrong-target check, and it is advisory, not enforced.
   read (Alternative 5; Open Question 4) and a named seat per thread against
   resuming the thread's identity (Alternative 6; Open Question 3). Source:
   nexus-c6t9v.4.
-- Decided, not built: how does a push from a Codex thread get attributed to the
+- Decided and built: how does a push from a Codex thread get attributed to the
   thread's identity? Sam, 2026-12-20 (nexus-o5x5r): the Codex-side Nexus MCP server
   writes the push record with the thread's in-memory token, no credential goes to
   disk, and the engine changes so that the thread can own a CI failure it pushed.
+  As built: the push script writes the sha256 of a one-time code into the push
+  record and prints the code last. The thread calls the Codex-only tool
+  `ci_push_claim` with it, which writes a second push row stamped by the thread. The
+  engine takes the claimer as the pusher when the code matches the hash, and mails
+  the thread a notice when it owns a red. A delegated agent's claim is refused; its
+  parent claims from the lines the agent hands back. An unclaimed push goes to the
+  board leader with reason `codex_push_unclaimed`. The code grants no access, and
+  it does stay in Codex's own session files, because the thread's tool output holds
+  it. A recorded run with Codex 0.178.0, a real engine and a scripted model covered
+  push, claim, red, notice, acknowledgment, fix and green, and the refusals
+  (`tests/test_codex_push_claim_live.py`). It did not cover a live model, or the
+  wake of an idle thread before its acknowledgment deadline. The engine half needs
+  an engine release.
   The state before that work: A push made from a Codex shell is recorded unstamped, because the shell
   holds no Nexus session or token. `nx-mcp-codex` removes `NX_SESSION_ID`,
   `NX_T1_SESSION` and `NX_T1_SESSION_ID` from its environment
@@ -1750,7 +1763,8 @@ exception is open, carried by the bead named, and does not block the close:
   that its plain commits and pushes pass, as for a Claude subagent.
 - nexus-o5x5r, push attribution when the shell has no Nexus session stamp.
   Blocked; the supported route is a design held for a decision. Update
-  2026-12-20: decided (Open Questions), not built.
+  2026-12-20: decided and built (Open Questions); it takes effect with the next
+  engine and client releases.
 - nexus-u7020, eval on the Desktop app's own model.
 - nexus-6n1kh, eval against the real Java engine.
 - nexus-wifcx, the peer-messaging case with relayed consent.
@@ -1801,3 +1815,4 @@ with follow-ups ea8d291017 and 903c029138.
 | 2026-12-19 | Step 8's live-holder bound (a holder whose pid lives while its renewals stopped keeps the thread until it exits) is accepted by Sam as a recorded limit (board ask `rdr268-live-holder-bound`, "2. accept"); no code change. |
 | 2026-12-19 | Closed as Implemented, with named exceptions (see Close Record). The sentences that said the Step 17 lapsed-lease run, the Step 2 measurements and the cold start and guard runs were owed now cite the closed beads that record them (nexus-c6t9v.3.10, .1.6, .1.18, .3.11). The Codex Git guard (nexus-e7rm4) is the unmet part of Gap 2. |
 | 2026-12-20 | Amended after the close (status stays closed): the Codex Git guard is built and denies a delegated agent's destructive Git commands only (Sam, nexus-e7rm4), so Gap 2, Agents and enforcement, Consequences, Step 17 and the Close Record say so; the push-attribution question is decided (Sam, nexus-o5x5r), not built. |
+| 2026-12-20 | Amended after the close (status stays closed): push attribution is built (nexus-o5x5r), so the Open Questions entry and the Close Record say what was built and what the recorded run did not cover. |
