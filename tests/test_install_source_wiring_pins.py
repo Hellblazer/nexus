@@ -10,6 +10,7 @@ nexus-cp9b8 shape). Every one of these lines was measured absent on
 """
 from __future__ import annotations
 
+import ast
 import email
 import json
 import os
@@ -63,8 +64,6 @@ def test_the_install_facades_stay_pure_re_exports() -> None:
     generation_match_prefixes calls it inside the core's namespace where a
     facade rebinding cannot reach.
     """
-    import ast
-
     for facade in ("src/nexus/install_census.py", "src/nexus/install_layout.py"):
         tree = ast.parse(_text(facade))
         defs = [
@@ -267,20 +266,71 @@ def built_wheel_requires(built_wheel: Path) -> list[Requirement]:
     return [Requirement(r) for r in meta.get_all("Requires-Dist") or []]
 
 
-def test_the_built_wheel_carries_the_plugins_hook_scripts_the_codex_git_guard_runs(built_wheel: Path) -> None:
-    """nexus-e7rm4: ``nx-hook codex-git-guard`` runs ``nexus/_resources/hook-scripts/routing/...`` from the installed package, a
-    build-time mapping of ``conexus/hooks/scripts``. Every plugin script is in the wheel, byte for byte, and none twice."""
-    source = _REPO / "conexus" / "hooks" / "scripts"
-    expected = {
-        f"nexus/_resources/hook-scripts/{p.relative_to(source).as_posix()}": p.read_bytes()
-        for p in source.rglob("*") if p.is_file() and "__pycache__" not in p.parts
-    }
-    assert "nexus/_resources/hook-scripts/routing/subagent_git_write_requires_orchestrator.py" in expected
+_HOOK_SCRIPTS = _REPO / "conexus" / "hooks" / "scripts"
+_GUARD_SCRIPT = "routing/subagent_git_write_requires_orchestrator.py"
+
+
+def _guard_files_in_pyproject() -> set[str]:
+    """The hook scripts the wheel ships, relative to ``conexus/hooks/scripts``, from pyproject's force-include."""
+    build = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]
+    prefix = "conexus/hooks/scripts"
+    mapped = {k: v for k, v in build["wheel"]["force-include"].items() if k.startswith(prefix)}
+    for source, target in mapped.items():
+        assert target == source.replace(prefix, "nexus/_resources/hook-scripts", 1), (source, target)
+    assert {i for i in build["sdist"]["include"] if i.startswith(prefix)} == set(mapped), "wheel and sdist differ"
+    return {k.removeprefix(prefix).lstrip("/") for k in mapped}
+
+
+def _imported_hook_scripts(start: str) -> set[str]:
+    """*start* and every hook script it imports, directly or through another one, imports inside functions included."""
+    by_stem = {p.stem: p.relative_to(_HOOK_SCRIPTS).as_posix() for p in _HOOK_SCRIPTS.rglob("*.py")}
+    assert len(by_stem) == len(list(_HOOK_SCRIPTS.rglob("*.py"))), "two hook scripts share a name"
+    found, todo = set(), [start]
+    while todo:
+        name = todo.pop()
+        if name in found:
+            continue
+        found.add(name)
+        for node in ast.walk(ast.parse((_HOOK_SCRIPTS / name).read_text(encoding="utf-8"))):
+            parts: list[str] = []
+            if isinstance(node, ast.Import):
+                parts = [x for a in node.names for x in a.name.split(".")]
+            elif isinstance(node, ast.ImportFrom):
+                parts = [*(node.module or "").split("."), *(a.name for a in node.names)]
+            todo += [by_stem[x] for x in parts if x in by_stem]
+    return found
+
+
+def test_the_wheel_ships_exactly_the_hook_scripts_the_codex_git_guard_imports() -> None:
+    """nexus-e7rm4: a module the guard imports and the wheel lacks would turn off part of the rules without an error; one it does
+    not import would leave the plugin-only release lane for nothing (scripts/plugin_channel.py)."""
+    needed = _imported_hook_scripts(_GUARD_SCRIPT)
+    assert len(needed) > 1, "the import walk followed nothing"
+    assert _guard_files_in_pyproject() == needed
+
+
+def test_the_codex_git_guard_denies_from_the_built_wheel(built_wheel: Path, tmp_path: Path) -> None:
+    """nexus-e7rm4: the wheel carries the guard's scripts byte for byte, and the guard run from the unpacked wheel, with no
+    checkout beside it, denies a delegated child's destructive command."""
+    prefix = "nexus/_resources/hook-scripts/"
     with zipfile.ZipFile(built_wheel) as zf:
         names = zf.namelist()
         assert len(names) == len(set(names)), "a file is in the wheel twice"
-        in_wheel = {n: zf.read(n) for n in names if n.startswith("nexus/_resources/hook-scripts/") and "__pycache__" not in n}
-    assert in_wheel == expected
+        in_wheel = {n.removeprefix(prefix): zf.read(n) for n in names if n.startswith(prefix)}
+        zf.extractall(tmp_path / "wheel")
+    assert in_wheel == {f: (_HOOK_SCRIPTS / f).read_bytes() for f in _guard_files_in_pyproject()}
+    call = json.loads((_REPO / "tests/fixtures/codex_hooks/pre_tool_use_child_bash.captured.json").read_text(encoding="utf-8"))
+    call |= {"cwd": str(tmp_path), "tool_input": {"command": "git branch -D topic"}}
+    program = ("import json, sys; from nexus.hooks import codex_git_guard as g; "
+               "r = g.run(json.load(sys.stdin)); print(json.dumps([g.__file__, r.stdout]))")
+    done = subprocess.run(
+        [sys.executable, "-c", program], input=json.dumps(call), capture_output=True, text=True, encoding="utf-8",
+        check=False, cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path / "wheel")},
+    )
+    assert done.returncode == 0, done.stderr
+    ran_from, answer = json.loads(done.stdout)
+    assert Path(ran_from).is_relative_to(tmp_path / "wheel"), ran_from
+    assert json.loads(answer)["hookSpecificOutput"]["permissionDecision"] == "deny", answer
 
 
 def test_the_pdftext_bound_travels_in_the_built_wheels_requires_dist(built_wheel_requires: list[Requirement]) -> None:

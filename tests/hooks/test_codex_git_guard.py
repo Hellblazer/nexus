@@ -356,14 +356,6 @@ def test_the_script_directory_in_the_package_is_the_claude_plugins_own_files() -
     assert _files(plugin), "non-vacuity: the plugin directory holds files"
 
 
-def test_the_pyproject_maps_the_plugins_script_directory_into_the_wheel_and_the_sdist() -> None:
-    import tomllib  # noqa: PLC0415
-
-    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["hatch"]["build"]["targets"]
-    assert config["wheel"]["force-include"]["conexus/hooks/scripts"] == "nexus/_resources/hook-scripts"
-    assert "conexus/hooks/scripts" in config["sdist"]["include"]
-
-
 def test_the_script_the_verb_runs_is_the_claude_plugins_own_file() -> None:
     assert _files(guard.scripts_dir().joinpath(*guard.RULE_SCRIPT).parent)[RULE_SCRIPT.name] == RULE_SCRIPT.read_bytes()
 
