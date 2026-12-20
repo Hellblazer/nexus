@@ -49,9 +49,13 @@ PRs #1375/#1376):
   a verdict (`ci_service_verdict.livelock_line`; `scripts/stage0_checks.py` prints
   it on every run as a `PUSH_STAGE0_ADVISORY SERVICE_CI_LIVELOCK` line, `fired=yes`
   when it fires, `unchecked` when GitHub cannot be read).
-  The release PR that carries this workflow change reruns the Java suite once
-  (the pinned-tag skip needs an unchanged `service-ci.yml`); that is expected and
-  one-time.
+  A pull request into `main` skips the Java suite on either of two lookups, and any
+  doubt runs it: `service/` is the pinned engine tag's tree with a green Java run on
+  it and the pull request leaves `service-ci.yml` alone (nexus-jh1f2 cut 6); or the
+  newest develop push run with a Java verdict on the same `service/` tree,
+  `service-ci.yml` and maven-cache action is green (nexus-m6m69, Sam 2026-12-20). The
+  `service change detection` job prints the commit, and for the second the run, it
+  relied on. A changed `service-ci.yml` therefore needs one green develop run first.
 - **Full matrix breadth only at merge boundaries.** PRs run the full
   matrix; interior branch pushes run the minimal representative.
 - **Tag cadence is a cost decision.** Batch related work into one cut.

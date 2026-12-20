@@ -251,7 +251,7 @@ def test_a_dispatched_run_tests_the_tree_the_paths_filter_is_not_consulted(svc: 
 
     def decided(event: str, service: str, same: str) -> tuple[int, str]:
         return _run(decide, tmp_path, {}, {"steps.filter.outputs.service": service, "steps.release_tag.outputs.same": same,
-                                           "github.event_name": event})
+                                           "steps.develop_pass.outputs.passed": "false", "github.event_name": event})
 
     code, out = decided("workflow_dispatch", "", "false")      # the filter step did not run: its output is empty
     assert code == 0 and "service=true" in out

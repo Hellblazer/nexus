@@ -204,11 +204,12 @@ class TestServiceCiChangesGuard:
     this test covers the guard's own logic regardless)."""
 
     @staticmethod
-    def _script(service: str, same: str = "false", event: str = "push") -> str:
+    def _script(service: str, same: str = "false", event: str = "push", passed: str = "false") -> str:
         doc = _load(SERVICE_CI_YML)
         step = _find_step(doc, "changes", "Report the decision")
         return _render(step["run"], {"steps.filter.outputs.service": service,
                                      "steps.release_tag.outputs.same": same,
+                                     "steps.develop_pass.outputs.passed": passed,
                                      "github.event_name": event})
 
     @pytest.mark.parametrize("bad", MALFORMED_INPUTS)
@@ -251,6 +252,23 @@ class TestServiceCiChangesGuard:
             proc = _run(self._script("true", same=bad), github_output=out)
             assert proc.returncode == 1, (bad, proc.stdout, proc.stderr)
             assert "service" not in _read_output(out)
+
+    @pytest.mark.parametrize(("service", "passed", "expected"), [("true", "true", "false"), ("true", "false", "true"), ("false", "true", "false")])
+    def test_a_develop_pass_on_the_same_inputs_skips_the_suite(self, service: str, passed: str, expected: str) -> None:
+        """nexus-m6m69."""
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "gh_output"
+            proc = _run(self._script(service, passed=passed), github_output=out)
+            assert proc.returncode == 0, (proc.stdout, proc.stderr)
+            assert _read_output(out) == {"service": expected}
+
+    @pytest.mark.parametrize("bad", MALFORMED_INPUTS)
+    def test_rejects_a_malformed_develop_pass_answer(self, bad: str) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "gh_output"
+            proc = _run(self._script("true", passed=bad), github_output=out)
+            assert proc.returncode == 1, (bad, proc.stdout, proc.stderr)
+            assert "develop-pass step" in proc.stdout
 
     def test_job_output_is_wired_to_the_validated_step_not_the_raw_filter(self) -> None:
         """Structural pin for the side-channel fix: `changes.outputs.service`
