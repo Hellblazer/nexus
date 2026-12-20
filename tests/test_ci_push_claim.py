@@ -156,16 +156,9 @@ def test_a_record_with_no_base_is_refused() -> None:
     assert "names no base" in _claim(store) and store.written == []
 
 
-
-
-
-
-
-
 def test_an_open_red_on_another_tip_does_not_refuse() -> None:
     store = Store([_record()], owners=_red("i3", "d" * 40, tip="d" * 40))
     assert _claim(store).startswith("CLAIM RECORDED")
-
 
 
 def test_an_engine_failure_is_an_answer_that_never_carries_the_code(caplog: pytest.LogCaptureFixture) -> None:
